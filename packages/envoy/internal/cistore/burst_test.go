@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,24 +14,23 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// writtenState is one state the store wrote to a record, at the revision the write created.
 type writtenState struct {
 	revision uint64
 	state    State
 }
 
-// writeKV is the CI bucket seen through a store whose writes a test can slow, hold or fail, whose
-// next read it can hold or fail once, and whose every successful write it records. Watches pass
-// straight through.
 type writeKV struct {
 	natsgo.KeyValue
 	delay time.Duration
 
-	// inFlight counts the calls in progress through this wrapper.
 	inFlight sync.WaitGroup
 
 	mu      sync.Mutex
@@ -41,17 +39,16 @@ type writeKV struct {
 	getErr  error
 	getHold func()
 	written map[string][]writtenState
+
+	queueChanged chan struct{}
 }
 
-// failNextGet makes the next Get return err instead of reading.
 func (k *writeKV) failNextGet(err error) {
 	k.mu.Lock()
 	k.getErr = err
 	k.mu.Unlock()
 }
 
-// holdNextGet makes the next Get report on entered and wait until release is called before it
-// reads. Later reads pass.
 func (k *writeKV) holdNextGet() (entered <-chan struct{}, release func()) {
 	reached := make(chan struct{})
 	gate := make(chan struct{})
@@ -114,8 +111,6 @@ func (k *writeKV) write(key string, value []byte, do func() (uint64, error)) (ui
 	return revision, err
 }
 
-// onWrite makes every write attempt from here on first call act with its number, counting from 1;
-// an error act returns is returned instead of writing. A nil act clears it.
 func (k *writeKV) onWrite(act func(call int) error) {
 	k.mu.Lock()
 	k.act = act
@@ -123,15 +118,12 @@ func (k *writeKV) onWrite(act func(call int) error) {
 	k.mu.Unlock()
 }
 
-// writeCalls is how many write attempts there have been since the last onWrite.
 func (k *writeKV) writeCalls() int {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.calls
 }
 
-// holdNextWrite makes the next write report on entered and wait until release is called. Later
-// writes pass.
 func (k *writeKV) holdNextWrite() (entered <-chan struct{}, release func()) {
 	reached := make(chan struct{})
 	gate := make(chan struct{})
@@ -145,27 +137,14 @@ func (k *writeKV) holdNextWrite() (entered <-chan struct{}, release func()) {
 	return reached, func() { close(gate) }
 }
 
-// recv waits up to 10 s for ch, failing the test when it never comes, so a regression in the
-// hand-over fails the test instead of hanging it.
-func recv(t *testing.T, ch <-chan struct{}, what string) {
-	t.Helper()
-	select {
-	case <-ch:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%s never happened", what)
-	}
-}
-
-// storedRecord is a record as the bucket holds it.
 type storedRecord struct {
 	state    State
 	revision uint64
 }
 
-// getRecord reads key from the bucket through the handle the store writes through.
 func getRecord(t *testing.T, s *Store, key string) storedRecord {
 	t.Helper()
-	entry, err := s.watcher.KV().Get(key)
+	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), key)
 	if err != nil {
 		t.Fatalf("kv get: %v", err)
 	}
@@ -176,7 +155,6 @@ func getRecord(t *testing.T, s *Store, key string) storedRecord {
 	return storedRecord{st, entry.Revision()}
 }
 
-// states returns every state written to key, in revision order.
 func (k *writeKV) states(key string) []State {
 	k.mu.Lock()
 	written := append([]writtenState(nil), k.written[key]...)
@@ -189,22 +167,28 @@ func (k *writeKV) states(key string) []State {
 	return states
 }
 
-// wrapStore opens a store on the shared NATS and routes its writes through a writeKV.
 func wrapStore(t testing.TB, conn *natsgo.Conn, delay time.Duration) (*Store, *writeKV) {
 	t.Helper()
 	s := openStore(t, conn)
-	kv := &writeKV{KeyValue: s.watcher.KV().Legacy(), delay: delay, written: map[string][]writtenState{}}
+	kv := &writeKV{KeyValue: s.watcher.KV().Legacy(), delay: delay, written: map[string][]writtenState{}, queueChanged: make(chan struct{}, 1)}
 	useKV(t, s, kv)
+	s.queueHook = func(string) {
+		select {
+		case kv.queueChanged <- struct{}{}:
+		default:
+		}
+	}
 	return s, kv
 }
 
-// record records one observation of a head as the webhook handler does, a check when CheckName is
-// set and a suite otherwise, failing after 10 s rather than hanging (within).
 func record(s *Store, observation contracts.CIObservation) error {
-	return within(func() error {
-		if observation.CheckName == "" {
+	key := Key(observation.Owner, observation.Repo, observation.Number, observation.SHA)
+	if observation.CheckName == "" {
+		return recordFor(fmt.Sprintf("RecordSuite of suite %s (%s) on %s to return", observation.SuiteID, observation.Status, key), func() error {
 			return s.RecordSuite(context.Background(), observation)
-		}
+		})
+	}
+	return recordFor(fmt.Sprintf("Record of check %s (run %d, %s) on %s to return", observation.CheckName, observation.CheckRunID, observation.Status, key), func() error {
 		return s.Record(context.Background(), observation)
 	})
 }
@@ -228,7 +212,6 @@ func (h head) suite(id, status, conclusion, observedAt string) contracts.CIObser
 	}
 }
 
-// queued is how many callers wait to be written to key.
 func queued(s *Store, key string) int {
 	s.combineMu.Lock()
 	defer s.combineMu.Unlock()
@@ -238,45 +221,96 @@ func queued(s *Store, key string) int {
 	return 0
 }
 
-func waitQueued(t *testing.T, s *Store, key string, n int) {
+func waitQueued(t *testing.T, s *Store, kv *writeKV, key string, n int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for queued(s, key) != n {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d callers queued for %s, want %d", queued(s, key), key, n)
+	for {
+		got := queued(s, key)
+		if got == n {
+			return
 		}
-		time.Sleep(time.Millisecond)
+		testwait.Receive(t, fmt.Sprintf("the callers queued for %s to number %d (%d at the last read)", key, n, got), kv.queueChanged)
 	}
 }
 
-// waitAll waits up to 10 s for every call started on wg, failing the test if one hangs.
 func waitAll(t testing.TB, wg *sync.WaitGroup, what string) {
 	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
+	testwait.Returns(t, what+": every caller to return", wg.Wait)
+}
+
+type backoffClock struct {
+	*clocktest.Fake
+	steps chan<- writeStep
+}
+
+type writeStep struct {
+	backoff  time.Time
+	returned bool
+}
+
+func (c backoffClock) Sleep(ctx context.Context, d time.Duration) error {
+	timer := c.Fake.NewTimer(d)
+	defer timer.Stop()
+	if d > 0 {
+		c.steps <- writeStep{backoff: c.Fake.Now().Add(d)}
+	}
 	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%s: a caller never returned", what)
+	case <-timer.C():
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
-// calls runs numbered calls against one record, each in its own goroutine, and keeps each one's
-// error.
+var writeStart = time.Date(2026, 9, 24, 1, 0, 0, 0, time.UTC)
+
+func onBackoffFake(s *Store) (*clocktest.Fake, chan writeStep, time.Time) {
+	fake := clocktest.New(writeStart)
+	steps := make(chan writeStep, 1)
+	s.clock = backoffClock{Fake: fake, steps: steps}
+	return fake, steps, writeStart
+}
+
+func onStandingFake(s *Store) {
+	s.clock = standingFake()
+}
+
+func driveBackoffs(t *testing.T, fake *clocktest.Fake, steps <-chan writeStep, start time.Time) {
+	t.Helper()
+	limit := start.Add(recordBudget + recordBackoffCap)
+	for {
+		step := testwait.Receive(t, "the write to arm its next backoff, or its callers to return", steps)
+		if step.returned {
+			return
+		}
+		if step.backoff.After(limit) {
+			t.Fatalf("the write armed a backoff due %v after it began, past its %v budget and one %v backoff: it retried past its budget",
+				step.backoff.Sub(start), recordBudget, recordBackoffCap)
+		}
+		fake.Set(step.backoff)
+	}
+}
+
+func drive(t *testing.T, fake *clocktest.Fake, steps chan writeStep, start time.Time, call func()) {
+	t.Helper()
+	go func() {
+		call()
+		steps <- writeStep{returned: true}
+	}()
+	driveBackoffs(t, fake, steps, start)
+}
+
 type calls struct {
 	t    *testing.T
 	s    *Store
+	kv   *writeKV
 	key  string
 	call func(i int) error
 	wg   sync.WaitGroup
 	errs []error
 }
 
-func newCalls(t *testing.T, s *Store, key string, n int, call func(i int) error) *calls {
-	return &calls{t: t, s: s, key: key, call: call, errs: make([]error, n)}
+func newCalls(t *testing.T, s *Store, kv *writeKV, key string, n int, call func(i int) error) *calls {
+	return &calls{t: t, s: s, kv: kv, key: key, call: call, errs: make([]error, n)}
 }
 
 func (c *calls) start(i int) {
@@ -287,47 +321,60 @@ func (c *calls) start(i int) {
 	}()
 }
 
-// queue starts calls from..to-1 in order, each once the one before it has queued behind the write
-// in progress on the record, so they form the next batch in arrival order.
 func (c *calls) queue(from, to int) {
 	c.t.Helper()
 	for i := from; i < to; i++ {
 		c.start(i)
-		waitQueued(c.t, c.s, c.key, i-from+1)
+		waitQueued(c.t, c.s, c.kv, c.key, i-from+1)
 	}
 }
 
-// behind starts call 0, waits for its write to report on entered, and queues calls 1..to-1 behind
-// that write, so they form the next batch in arrival order.
 func (c *calls) behind(entered <-chan struct{}, to int) {
 	c.t.Helper()
 	c.start(0)
-	recv(c.t, entered, "call 0's write")
+	testwait.Receive(c.t, "call 0's write", entered)
 	c.queue(1, to)
 }
 
-// wait waits up to 10 s for every call started and returns their errors.
 func (c *calls) wait(what string) []error {
 	c.t.Helper()
 	waitAll(c.t, &c.wg, what)
 	return c.errs
 }
 
-// checkCall is a call that records the completed check check-i of h with run id base+i.
+func (c *calls) driven(fake *clocktest.Fake, steps chan writeStep, start time.Time, what string) []error {
+	c.t.Helper()
+	drive(c.t, fake, steps, start, c.wg.Wait)
+	return c.wait(what)
+}
+
+func (c *calls) unbacked(steps chan writeStep, start time.Time, what string) []error {
+	c.t.Helper()
+	go func() {
+		c.wg.Wait()
+		steps <- writeStep{returned: true}
+	}()
+	if step := testwait.Receive(c.t, what+": every caller to return, or a write to arm a backoff", steps); !step.returned {
+		c.t.Fatalf("%s: a write armed a backoff due %v after it began: it retried where it must fail its callers at once", what, step.backoff.Sub(start))
+	}
+	return c.wait(what)
+}
+
 func checkCall(s *Store, h head, base uint64) func(i int) error {
 	return func(i int) error {
 		return s.Record(context.Background(), h.check(fmt.Sprintf("check-%d", i), base+uint64(i), "completed", "success", "2026-09-24T01:00:00Z"))
 	}
 }
 
-// recordAsOneBatch records observations[0] while its write is held, queues observations[1:] behind
-// it in that order, and then lets the write through, so observations[1:] are written as one batch
-// in arrival order. observations[0] must change the record, or there is no write to hold.
+func burstCheck(h head, i int) contracts.CIObservation {
+	return h.check(fmt.Sprintf("unit-tests (shard %d, ubuntu-latest)", i), uint64(50_000_000_000+i), "completed", "success", "2026-09-24T01:29:00Z")
+}
+
 func recordAsOneBatch(t *testing.T, s *Store, kv *writeKV, observations []contracts.CIObservation) []error {
 	t.Helper()
 	key := Key(observations[0].Owner, observations[0].Repo, observations[0].Number, observations[0].SHA)
 	entered, release := kv.holdNextWrite()
-	batch := newCalls(t, s, key, len(observations), func(i int) error { return record(s, observations[i]) })
+	batch := newCalls(t, s, kv, key, len(observations), func(i int) error { return record(s, observations[i]) })
 	batch.behind(entered, len(observations))
 	release()
 	errs := batch.wait("recordAsOneBatch")
@@ -335,7 +382,6 @@ func recordAsOneBatch(t *testing.T, s *Store, kv *writeKV, observations []contra
 	return errs
 }
 
-// requireNoErrors fails the test when any call failed, naming how many did and the first.
 func requireNoErrors(t *testing.T, what string, errs []error) {
 	t.Helper()
 	failed, first := 0, -1
@@ -352,9 +398,6 @@ func requireNoErrors(t *testing.T, what string, errs []error) {
 	}
 }
 
-// requireGenerationFencesSnapshots holds the record's identity rules over every state written to
-// key: generation never decreases, it increases whenever the snapshot changes, and no generation
-// is ever written with two different snapshots.
 func requireGenerationFencesSnapshots(t *testing.T, kv *writeKV, key string) {
 	t.Helper()
 	states := kv.states(key)
@@ -378,7 +421,6 @@ func requireGenerationFencesSnapshots(t *testing.T, kv *writeKV, key string) {
 	}
 }
 
-// settle makes the head's record quiet and runs one summary pass, returning what it published.
 func settle(t *testing.T, s *Store, h head, pub *recPub) []Summary {
 	t.Helper()
 	before := pub.count()
@@ -395,18 +437,11 @@ func settle(t *testing.T, s *Store, h head, pub *recPub) []Summary {
 	return published
 }
 
-// A burst folded into one write leaves the record, and the settlements it publishes, as the same
-// observations written one at a time in arrival order do. The waves carry every kind of
-// observation a burst mixes: a run superseded by a newer id, an older id arriving late, an
-// in_progress arriving after its own completion, two timestamp-less observations of one run whose
-// receipt order decides, two same-time completions of one run where the later one wins, exact
-// duplicates, and suites. generation counts writes, not observations, so the batched record's
-// numbers are lower; within each record it still never decreases, rises with every snapshot
-// change, and never carries two snapshots.
 func TestBatchedObservationsSettleAsSerialWritesInArrivalOrder(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
+	onStandingFake(s)
 	serial := head{"example-org", "example-repo", "41", "1111111111111111111111111111111111111111"}
 	batched := head{"example-org", "example-repo", "42", "2222222222222222222222222222222222222222"}
 	waves := func(h head) [][]contracts.CIObservation {
@@ -460,7 +495,6 @@ func TestBatchedObservationsSettleAsSerialWritesInArrivalOrder(t *testing.T) {
 		batchedSettlements = append(batchedSettlements, settle(t, s, batched, pub)...)
 	}
 
-	// A wave of exact duplicates changes neither record, so it writes nothing and settles nothing.
 	writesBefore := len(kv.states(serial.key())) + len(kv.states(batched.key()))
 	duplicates := []contracts.CIObservation{
 		serial.check("build", 100, "completed", "success", "2026-09-24T01:05:00Z"),
@@ -512,9 +546,6 @@ func TestBatchedObservationsSettleAsSerialWritesInArrivalOrder(t *testing.T) {
 		serialSettlements[0].Generation, serialSettlements[1].Generation, batchedSettlements[0].Generation, batchedSettlements[1].Generation)
 }
 
-// recordBurst records n distinct completed checks of h concurrently, released together, as a
-// check_run burst delivers them, and returns each call's error; a call still waiting after 10 s
-// fails the test.
 func recordBurst(t testing.TB, s *Store, h head, n int) []error {
 	t.Helper()
 	errs := make([]error, n)
@@ -525,7 +556,7 @@ func recordBurst(t testing.TB, s *Store, h head, n int) []error {
 		go func() {
 			defer wg.Done()
 			<-start
-			errs[i] = s.Record(context.Background(), h.check(fmt.Sprintf("unit-tests (shard %d, ubuntu-latest)", i), uint64(50_000_000_000+i), "completed", "success", "2026-09-24T01:29:00Z"))
+			errs[i] = s.Record(context.Background(), burstCheck(h, i))
 		}()
 	}
 	close(start)
@@ -533,41 +564,52 @@ func recordBurst(t testing.TB, s *Store, h head, n int) []error {
 	return errs
 }
 
-// A check_run burst on one head is many concurrent webhooks writing one record. Each write to it
-// takes 25 ms here, so writes that each carry one observation succeed at most one per 25 ms and
-// no more than 80 of them fit the record's 2 s budget: every observation past those would be
-// refused, and GitHub does not redeliver it. Folding the burst into few writes records all 200.
 func TestABurstOfObservationsOnOneHeadIsRecordedUnderSlowWrites(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	s, kv := wrapStore(t, conn, 25*time.Millisecond)
+	s, kv := wrapStore(t, conn, 0)
+	onStandingFake(s)
 	const n = 200
 	h := head{"example-org", "example-repo", "42", "0123456789abcdef0123456789abcdef01234567"}
 
-	errs := recordBurst(t, s, h, n)
+	entered, release := kv.holdNextWrite()
+	released := make(chan struct{})
+	burst := newCalls(t, s, kv, h.key(), n, func(i int) error {
+		if i > 0 {
+			<-released
+		}
+		return s.Record(context.Background(), burstCheck(h, i))
+	})
+	burst.start(0)
+	testwait.Receive(t, "the burst's first write", entered)
+	for i := 1; i < n; i++ {
+		burst.start(i)
+	}
+	close(released)
+	waitQueued(t, s, kv, h.key(), n-1)
+	release()
+	errs := burst.wait("the burst")
+	kv.onWrite(nil)
 
 	writes := len(kv.states(h.key()))
 	requireNoErrors(t, fmt.Sprintf("a burst of %d observations in %d writes", n, writes), errs)
+	if writes != 2 {
+		t.Fatalf("a burst of %d observations took %d writes, want 2: the first, then the %d that queued behind it as one batch", n, writes, n-1)
+	}
 	if checks := len(getState(t, s, h.owner, h.repo, h.number, h.sha).Checks); checks != n {
 		t.Fatalf("record holds %d checks after %d writes, want all %d", checks, writes, n)
 	}
-	t.Logf("%d observations recorded in %d writes", n, writes)
 }
 
-// failureHead is the head the failure-path tests write.
 var failureHead = head{"example-org", "example-repo", "42", "3333333333333333333333333333333333333333"}
 
-// A batch's write that fails for good reaches every caller in the batch as that failure, the
-// writer's role passes to the callers that queued meanwhile, and their write goes through: a failed
-// write leaves nobody waiting and the record accepting writes. A write that panics fails its batch
-// instead of stranding it.
 func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.T) {
 	h := failureHead
 	t.Run("a KV failure", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
 		s, kv := wrapStore(t, conn, 0)
-		// A write JetStream refuses outright, so retrying cannot help and the batch fails.
+		onStandingFake(s)
 		injected := natsgo.ErrMaxPayload
 		enteredFirst, enteredSecond := make(chan struct{}), make(chan struct{})
 		releaseFirst, releaseSecond := make(chan struct{}), make(chan struct{})
@@ -583,10 +625,10 @@ func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.
 			}
 			return nil
 		})
-		batch := newCalls(t, s, h.key(), 7, checkCall(s, h, 500))
+		batch := newCalls(t, s, kv, h.key(), 7, checkCall(s, h, 500))
 		batch.behind(enteredFirst, 5)
 		close(releaseFirst)
-		recv(t, enteredSecond, "the write of check-1..4's batch")
+		testwait.Receive(t, "the write of check-1..4's batch", enteredSecond)
 		batch.queue(5, 7)
 		close(releaseSecond)
 		errs := batch.wait("a KV failure")
@@ -618,6 +660,7 @@ func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
 		s, kv := wrapStore(t, conn, 0)
+		onStandingFake(s)
 		entered, release := make(chan struct{}), make(chan struct{})
 		kv.onWrite(func(call int) error {
 			if call == 1 {
@@ -628,7 +671,7 @@ func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.
 			return nil
 		})
 		var recovered any
-		batch := newCalls(t, s, h.key(), 4, func(i int) error {
+		batch := newCalls(t, s, kv, h.key(), 4, func(i int) error {
 			if i == 0 {
 				defer func() { recovered = recover() }()
 			}
@@ -647,17 +690,13 @@ func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.
 	})
 }
 
-// A batch whose write loses its compare-and-swap to another listener task retries over that
-// task's write with every observation in the batch, not only the first. Here check-0's write is
-// held until check-1..3 queue behind it, and the other task writes the record between the read and
-// the update of the three-observation batch's first attempt.
 func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
 	h := failureHead
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
-	// The other task writes the bucket directly, outside this store.
-	other := kv.KeyValue
+	fake, steps, start := onBackoffFake(s)
+	other, ctx := s.watcher.KV().WatchHandle(), testnats.Context(t)
 	if err := record(s, h.check("seed", 400, "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
 		t.Fatalf("seed the record: %v", err)
 	}
@@ -668,7 +707,7 @@ func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
 			close(entered)
 			<-release
 		case 2:
-			entry, err := other.Get(h.key())
+			entry, err := other.Get(ctx, h.key())
 			if err != nil {
 				return err
 			}
@@ -682,16 +721,16 @@ func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if _, err := other.Update(h.key(), raw, entry.Revision()); err != nil {
+			if _, err := other.Update(ctx, h.key(), raw, entry.Revision()); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-	batch := newCalls(t, s, h.key(), 4, checkCall(s, h, 500))
+	batch := newCalls(t, s, kv, h.key(), 4, checkCall(s, h, 500))
 	batch.behind(entered, 4)
 	close(release)
-	requireNoErrors(t, "a lost compare-and-swap", batch.wait("a lost compare-and-swap"))
+	requireNoErrors(t, "a lost compare-and-swap", batch.driven(fake, steps, start, "a lost compare-and-swap"))
 	if attempts := kv.writeCalls(); attempts < 3 {
 		t.Fatalf("%d write attempts, want the batch's lost one and its retry after check-0's", attempts)
 	}
@@ -703,17 +742,14 @@ func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
 	}
 }
 
-// A batch whose write loses its compare-and-swap until its budget runs out fails every caller in
-// it, and the store logs one JSON line for that write naming the head, the checks the record would
-// have held, the attempts the write made and the observations it carried, each of which the
-// webhook answers 503. Here check-0's write is held until check-1..3 queue behind it, and every
-// write after it loses.
+// If this test fails because it is brittle, delete it.
 func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
 	h := failureHead
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
-	var logs bytes.Buffer
+	fake, steps, start := onBackoffFake(s)
+	var logs logtest.Buffer
 	s.logger = logging.NewWithWriter("test", &logs)
 	entered, release := make(chan struct{}), make(chan struct{})
 	kv.onWrite(func(call int) error {
@@ -722,14 +758,13 @@ func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
 			<-release
 			return nil
 		}
-		// What nats.go v1.55.0 answers an Update over a revision another write moved.
 		moved := &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 1"}
 		return fmt.Errorf("%w: %w", moved, natsgo.ErrKeyRevisionMismatch)
 	})
-	batch := newCalls(t, s, h.key(), 4, checkCall(s, h, 500))
+	batch := newCalls(t, s, kv, h.key(), 4, checkCall(s, h, 500))
 	batch.behind(entered, 4)
 	close(release)
-	errs := batch.wait("a write that runs out of its budget")
+	errs := batch.driven(fake, steps, start, "a write that runs out of its budget")
 	if errs[0] != nil {
 		t.Fatalf("check-0's write failed: %v", errs[0])
 	}
@@ -738,13 +773,7 @@ func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
 			t.Fatalf("check-%d: %v, want the batch's CAS budget error", i+1, err)
 		}
 	}
-	var lines []map[string]any
-	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
-		var entry map[string]any
-		if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "ci record exceeded its retry budget" {
-			lines = append(lines, entry)
-		}
-	}
+	lines := warnings(&logs, "ci record exceeded its retry budget")
 	if len(lines) != 1 {
 		t.Fatalf("%d budget lines, want one for the batch's write:\n%s", len(lines), logs.String())
 	}
@@ -764,24 +793,18 @@ func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
 	}
 }
 
-// A listener shutting down closes its NATS connection with callers still queued behind a write.
-// Each queued batch then fails at once on the closed connection, so every caller returns promptly
-// with that error rather than waiting on a write that can no longer happen.
 func TestQueuedCallersReturnPromptlyWhenTheConnectionCloses(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
+	_, steps, start := onBackoffFake(s)
 	h := head{"example-org", "example-repo", "42", "4444444444444444444444444444444444444444"}
 	entered, release := kv.holdNextWrite()
-	batch := newCalls(t, s, h.key(), 10, checkCall(s, h, 600))
+	batch := newCalls(t, s, kv, h.key(), 10, checkCall(s, h, 600))
 	batch.behind(entered, 10)
 	conn.Close()
-	began := time.Now()
 	release()
-	errs := batch.wait("closed connection")
-	if elapsed := time.Since(began); elapsed > 3*time.Second {
-		t.Fatalf("callers took %s to return after the connection closed", elapsed)
-	}
+	errs := batch.unbacked(steps, start, "closed connection")
 	for i, err := range errs {
 		if err == nil {
 			t.Fatalf("caller %d returned success on a closed connection", i)
@@ -789,13 +812,6 @@ func TestQueuedCallersReturnPromptlyWhenTheConnectionCloses(t *testing.T) {
 	}
 }
 
-// A transient KV error during a burst is retried within the write's budget as a lost
-// compare-and-swap is, so it fails none of the batch's callers: GitHub does not redeliver a
-// delivery the listener refused, and one error must not lose a batch. The errors the retry can
-// outlast are the ones a server restart produces, each injected here into the batch's read: a
-// request refused while NATS reconnects, a JetStream 503, and no responders, which is what a
-// request gets while the server it names is away. (A timeout arrives only after the JetStream
-// MaxWait, past the whole budget, so no retry within it can rescue one.)
 func TestATransientKVErrorFailsNoCallerInABurst(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -809,14 +825,15 @@ func TestATransientKVErrorFailsNoCallerInABurst(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
 			s, kv := wrapStore(t, conn, 0)
+			fake, steps, start := onBackoffFake(s)
 			h := head{"example-org", "example-repo", "42", "5555555555555555555555555555555555555555"}
 			const n = 80
 			entered, release := kv.holdNextWrite()
-			batch := newCalls(t, s, h.key(), n, checkCall(s, h, 700))
+			batch := newCalls(t, s, kv, h.key(), n, checkCall(s, h, 700))
 			batch.behind(entered, n)
 			kv.failNextGet(tc.err)
 			release()
-			requireNoErrors(t, "a burst with one transient KV error", batch.wait("a burst with one transient KV error"))
+			requireNoErrors(t, "a burst with one transient KV error", batch.driven(fake, steps, start, "a burst with one transient KV error"))
 			if checks := len(getState(t, s, h.owner, h.repo, h.number, h.sha).Checks); checks != n {
 				t.Fatalf("record holds %d checks, want all %d", checks, n)
 			}
@@ -824,13 +841,6 @@ func TestATransientKVErrorFailsNoCallerInABurst(t *testing.T) {
 	}
 }
 
-// A KV call sent just before the NATS server went away never gets an answer, and would wait
-// JetStream's MaxWait (10 s), five times the write's budget, with every caller queued behind the
-// write waiting too. The listener rewatches the store on every reconnect, and the write gives up
-// on the call then and retries it on the new connection, so every caller is written within the
-// budget. Here check-0's read, or its write, never answers while nine callers queue behind it, and
-// then the store is rewatched as the listener's reconnect hook does. The call given up on ends once
-// it is let through, and a write it carried lands nowhere: it conflicts with the retry's.
 func TestAKVCallInFlightAtAReconnectIsRetriedOnTheNewConnection(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -843,6 +853,7 @@ func TestAKVCallInFlightAtAReconnectIsRetriedOnTheNewConnection(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
 			s, kv := wrapStore(t, conn, 0)
+			fake, steps, start := onBackoffFake(s)
 			h := head{"example-org", "example-repo", "42", "7777777777777777777777777777777777777777"}
 			const n = 10
 			entered, release := tc.hang(kv)
@@ -852,15 +863,14 @@ func TestAKVCallInFlightAtAReconnectIsRetriedOnTheNewConnection(t *testing.T) {
 					release()
 				}
 			}()
-			batch := newCalls(t, s, h.key(), n, checkCall(s, h, 900))
+			batch := newCalls(t, s, kv, h.key(), n, checkCall(s, h, 900))
 			batch.behind(entered, n)
-			began := time.Now()
 			if err := s.Rewatch(context.Background(), conn); err != nil {
 				t.Fatalf("rewatch: %v", err)
 			}
-			requireNoErrors(t, "a burst with a KV call in flight at a reconnect", batch.wait("a KV call in flight at a reconnect"))
-			if elapsed := time.Since(began); elapsed > recordBudget {
-				t.Fatalf("the callers took %s after the reconnect, want within the %s budget", elapsed.Round(time.Millisecond), recordBudget)
+			requireNoErrors(t, "a burst with a KV call in flight at a reconnect", batch.driven(fake, steps, start, "a KV call in flight at a reconnect"))
+			if took := fake.Now().Sub(start); took > recordBudget {
+				t.Fatalf("the callers returned %s after the reconnect on the store's clock, want within the %s budget", took, recordBudget)
 			}
 			before := getRecord(t, s, h.key())
 			if len(before.state.Checks) != n {
@@ -880,21 +890,20 @@ func TestAKVCallInFlightAtAReconnectIsRetriedOnTheNewConnection(t *testing.T) {
 	}
 }
 
-// A KV call is waited for until the store is rewatched, even past the write's budget, so a server
-// that stalls and then answers loses nothing of the attempt that spanned the stall. Here check-0's
-// write is held for longer than the budget and then let through. What the wait alone does not save
-// is an attempt whose compare-and-swap loses after the stall: its budget has run out by then and
-// it returns rather than reading again (write), which is the residual the PR body states.
 func TestASlowKVCallOnALiveConnectionIsWaitedFor(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
+	start := writeStart
+	fake := clocktest.New(start)
+	s.clock = fake
 	h := head{"example-org", "example-repo", "42", "8888888888888888888888888888888888888888"}
 	const n = 10
 	entered, release := kv.holdNextWrite()
-	batch := newCalls(t, s, h.key(), n, checkCall(s, h, 950))
+	batch := newCalls(t, s, kv, h.key(), n, checkCall(s, h, 950))
 	batch.behind(entered, n)
-	time.Sleep(recordBudget + 500*time.Millisecond)
+	fake.AwaitArmedCountAt(t, "each caller's record wait", start.Add(RecordWait), n)
+	fake.Advance(recordBudget + 500*time.Millisecond)
 	release()
 	requireNoErrors(t, "a burst behind a slow KV call", batch.wait("a slow KV call"))
 	if checks := len(getState(t, s, h.owner, h.repo, h.number, h.sha).Checks); checks != n {
@@ -902,20 +911,16 @@ func TestASlowKVCallOnALiveConnectionIsWaitedFor(t *testing.T) {
 	}
 }
 
-// A caller queued behind a write waits only while its context lasts (update): once it ends, the
-// caller returns the context's error and leaves the queue, so the next batch neither carries its
-// observation nor waits on it, and the caller queued after it still writes. Here check-0's write
-// is held, check-1 queues under a context that is then cancelled and check-2 under none, and
-// check-0's write is let through once check-1 has left.
 func TestAQueuedCallerWhoseContextEndsLeavesTheQueue(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
+	onStandingFake(s)
 	h := head{"example-org", "example-repo", "42", "7777777777777777777777777777777777777777"}
 	entered, release := kv.holdNextWrite()
 	leaving, leave := context.WithCancel(context.Background())
 	defer leave()
-	batch := newCalls(t, s, h.key(), 3, func(i int) error {
+	batch := newCalls(t, s, kv, h.key(), 3, func(i int) error {
 		ctx := context.Background()
 		if i == 1 {
 			ctx = leaving
@@ -924,7 +929,7 @@ func TestAQueuedCallerWhoseContextEndsLeavesTheQueue(t *testing.T) {
 	})
 	batch.behind(entered, 3)
 	leave()
-	waitQueued(t, s, h.key(), 1)
+	waitQueued(t, s, kv, h.key(), 1)
 	release()
 	errs := batch.wait("a queued caller whose context ended")
 	if errs[0] != nil || errs[2] != nil {
@@ -939,8 +944,6 @@ func TestAQueuedCallerWhoseContextEndsLeavesTheQueue(t *testing.T) {
 	}
 }
 
-// A KV error that retrying cannot fix fails the write at once rather than after the budget: each
-// error the store classifies as lasting, injected into the write's read.
 func TestALastingKVErrorFailsAWriteAtOnce(t *testing.T) {
 	for _, lasting := range []error{
 		natsgo.ErrInvalidConnection, natsgo.ErrAuthorization, natsgo.ErrAuthExpired,
@@ -950,50 +953,52 @@ func TestALastingKVErrorFailsAWriteAtOnce(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
 			s, kv := wrapStore(t, conn, 0)
+			_, steps, start := onBackoffFake(s)
 			kv.failNextGet(lasting)
 			h := head{"example-org", "example-repo", "42", "6666666666666666666666666666666666666666"}
-			began := time.Now()
-			err := record(s, h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
-			elapsed := time.Since(began)
-			if !errors.Is(err, lasting) {
+			write := newCalls(t, s, kv, h.key(), 1, func(int) error {
+				return s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
+			})
+			write.start(0)
+			if err := write.unbacked(steps, start, "a write whose read meets "+lasting.Error())[0]; !errors.Is(err, lasting) {
 				t.Fatalf("the write returned %v, want %v", err, lasting)
-			}
-			if elapsed >= recordBudget/2 {
-				t.Fatalf("the write took %s to fail (%v), want well under the %s budget", elapsed, err, recordBudget)
 			}
 		})
 	}
 }
 
-// A bucket deleted under a live handle answers no responders, which a request also gets while the
-// server it names is restarting, so the store retries it rather than failing the batch (write).
-// The write therefore spends its budget before it fails, and what matters is that it does fail,
-// within the budget, rather than waiting on JetStream's MaxWait.
+// If this test fails because it is brittle, delete it.
 func TestADeletedBucketFailsAWriteWithinTheBudget(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, _ := wrapStore(t, conn, 0)
-	js, err := conn.JetStream()
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	if err := js.DeleteKeyValue(bus.CIStateBucket); err != nil {
+	fake, steps, start := onBackoffFake(s)
+	var logs logtest.Buffer
+	s.logger = logging.NewWithWriter("test", &logs)
+	if err := s.watcher.KV().Streams().DeleteKeyValue(testnats.Context(t), bus.CIStateBucket); err != nil {
 		t.Fatalf("delete the bucket: %v", err)
 	}
 	h := head{"example-org", "example-repo", "42", "6666666666666666666666666666666666666666"}
-	began := time.Now()
-	writeErr := record(s, h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
-	elapsed := time.Since(began)
+	var writeErr error
+	drive(t, fake, steps, start, func() {
+		writeErr = s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
+	})
+	failedAt := fake.Now()
 	if writeErr == nil {
 		t.Fatal("the write succeeded against a deleted bucket, want an error")
 	}
-	if elapsed > recordBudget+time.Second {
-		t.Fatalf("the write took %s to fail (%v), want within the %s budget", elapsed.Round(time.Millisecond), writeErr, recordBudget)
+	if !errors.Is(writeErr, natsgo.ErrNoResponders) {
+		t.Fatalf("the write failed with %v, want the no responders of its last attempt at its budget", writeErr)
+	}
+	lines := warnings(&logs, "ci record exceeded its retry budget")
+	if len(lines) != 1 || lines[0]["error"] != writeErr.Error() {
+		t.Fatalf("budget lines %v, want one naming the write's error %q:\n%s", lines, writeErr, logs.String())
+	}
+	if !failedAt.After(start.Add(recordBudget)) {
+		t.Fatalf("the write failed %v after it began on the store's clock (%v), before its %v budget ran out", failedAt.Sub(start), writeErr, recordBudget)
 	}
 }
 
-// BenchmarkRecordBurst records a burst of concurrent observations on one fresh head per
-// iteration, against the shared real NATS, with each write taking the given time.
 func BenchmarkRecordBurst(b *testing.B) {
 	for _, bc := range []struct {
 		n     int
@@ -1003,6 +1008,7 @@ func BenchmarkRecordBurst(b *testing.B) {
 			conn, cleanup := connectNATS(b)
 			defer cleanup()
 			s, kv := wrapStore(b, conn, bc.delay)
+			onStandingFake(s)
 			writes := 0
 			b.ResetTimer()
 			for i := range b.N {

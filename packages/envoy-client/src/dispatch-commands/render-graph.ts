@@ -3,6 +3,7 @@ import type {
   ArtifactBlock,
   AskWithTrees,
   GraphEdge,
+  GraphEdgeKind,
   GraphNode,
   GraphReferences,
   IssueCoverage,
@@ -15,41 +16,42 @@ import { ITEM_KINDS, type ItemKind, type ParsedDispatchRef } from "../dispatch-o
 import { messageFor } from "../errors";
 import { LEFT_OUT, type LeftOutPart, type ReadCut } from "./as-of";
 import { dispatchAnswered } from "./failures";
+import { attributeValueText } from "./one-line-json";
 
-/** A graph read's edges as a read shows them: edge type, the other node and its address,
- *  excerpt, when, and on a document's, ask's, comment's or message's read its block at the
- *  queried end. */
-function referenceLines(read: GraphReferences | string): string[] {
+export type EdgeDirection = "in" | "out";
+
+function referenceLines(read: GraphReferences | string, direction: EdgeDirection): string[] {
   if (typeof read === "string") return [`- ${read}`];
   const edges = read.edges ?? [];
   if (edges.length === 0) return ["- none"];
-  return edges.map(edgeLine);
+  return edges.map((edge) => edgeLine(edge, direction));
 }
 
-/** Whether `kind`, a graph node's, is one of the items whose blocks are its own (`ITEM_KINDS`):
- *  the parents a block node naming no document has. One set serves every read of such a node
- *  (`edgeLine`, `nodeLine`), so a part of an ask reads as its ask, as a block of a comment reads
- *  as its comment. */
-function isItemKind(kind: GraphNode["kind"] | undefined): kind is ItemKind {
+const INVERSE_KINDS: ReadonlyMap<GraphEdgeKind, string> = new Map([
+  ["blocked_by", "blocks"],
+  ["child_of", "parent of"],
+  ["owned_by", "owns"],
+  ["followed_by", "follows"],
+]);
+
+export function inboundWords(kinds: readonly GraphEdgeKind[]): string {
+  const words = kinds.map((kind) => INVERSE_KINDS.get(kind) ?? kind).join(",");
+  return kinds.some((kind) => !INVERSE_KINDS.has(kind)) ? `${words} from` : words;
+}
+
+function isItemKind(kind: string | undefined): kind is ItemKind {
   return ITEM_KINDS.some((item) => item === kind);
 }
 
-/** One edge of a graph read. A part of an ask, or a block of a comment or message (a block node
- *  naming no document), shows as its item, then the block: `ask <item ref> block <part id>`,
- *  `comment <item ref> block <id>`. Where the row names a comment or message its author
- *  withdrew, the mark every read prints for a deleted post (`deletedMark`) stands where its
- *  excerpt would: the server sends none, so the row would otherwise carry a bare time and leave
- *  the deletion unsaid. Where it names one its author edited, the mark every line prints for an
- *  edited post (`editedMark`) follows its excerpt, or stands alone where the row has none, so the
- *  row never gives a post's words without saying they may not be the ones it first held. */
-export function edgeLine(edge: GraphEdge): string {
+export function edgeLine(edge: GraphEdge, direction: EdgeDirection): string {
   const { node } = edge;
-  const words = edge.excerpt === undefined ? "" : `${textHead(edge.excerpt.text)} · `;
+  const words = direction === "out" ? edge.kind : inboundWords([edge.kind]);
+  const head = edge.excerpt === undefined ? "" : `${textHead(edge.excerpt.text)} · `;
   const excerpt =
     node.deleted_at == null
       ? node.edited_at == null
-        ? words
-        : `${words}${editedMark(node.edited_at)} · `
+        ? head
+        : `${head}${editedMark(node.edited_at)} · `
       : `${deletedMark(node.deleted_at, node.deleted_by)} · `;
   const block = edge.block === undefined ? "" : ` (block ${edge.block.ref ?? edge.block.id})`;
   const parent = node.parent ?? undefined;
@@ -61,19 +63,13 @@ export function edgeLine(edge: GraphEdge): string {
     item === undefined
       ? `${node.kind} ${node.ref ?? node.id}`
       : `${item.kind} ${item.ref ?? item.id} block ${node.block_id ?? node.id}`;
-  return `- ${edge.kind} ${source} (${excerpt}${edge.created_at})${block}`;
+  return `- ${words} ${source} (${excerpt}${edge.created_at})${block}`;
 }
 
-/**
- * How a read degrades a graph or references section the server cannot serve. Dispatch's own 404 is a
- * server without the route; any other failure, a gateway's 404 page included, is named.
- */
 function unavailableReason(error: unknown): string {
   return dispatchAnswered(error, 404) ? "unavailable" : `unavailable: ${messageFor(error)}`;
 }
 
-/** `read`'s answer, or why the server could not serve it (`unavailableReason`). The part `part`
- *  names comes from a route that holds no history, so at a cut it is not read and is left out. */
 async function presentOrUnavailable<T>(
   cut: ReadCut | undefined,
   part: LeftOutPart,
@@ -87,8 +83,6 @@ async function presentOrUnavailable<T>(
   }
 }
 
-/** One direction of a node's reference graph: the answer's node and its edges, or why the server
- *  could not serve it. The graph holds no history, so at a cut it is not read and is left out. */
 export function graphReferences(
   client: DispatchClient,
   query: GraphReferencesQuery,
@@ -97,8 +91,6 @@ export function graphReferences(
   return presentOrUnavailable(cut, LEFT_OUT.graph, () => client.getReferences(query));
 }
 
-/** The issue's references, or why the server could not serve them; left out at a cut, as the
- *  graph they come from holds no history. */
 export function issueReferencesOrUnavailable(
   client: DispatchClient,
   key: string,
@@ -107,13 +99,6 @@ export function issueReferencesOrUnavailable(
   return presentOrUnavailable(cut, LEFT_OUT.issueReferences, () => client.getIssueReferences(key));
 }
 
-/**
- * What the issue's requirements lack, or why the server could not say: a Dispatch that does not
- * serve the coverage read yet answers `unavailable`, and any other failure is named, as the
- * references and graph sections do (unavailableReason). A swallowed failure would make a spec with
- * uncovered requirements read exactly like a fully covered one. The coverage read holds no
- * history, so at a cut it is left out.
- */
 export function issueCoverageOrReason(
   client: DispatchClient,
   key: string,
@@ -122,13 +107,6 @@ export function issueCoverageOrReason(
   return presentOrUnavailable(cut, LEFT_OUT.coverage, () => client.issueCoverage(key));
 }
 
-/**
- * The sections every read ends with: the `Node:` line (the read node's maker, last change and
- * parent), `Referenced by:` (edges pointing at the node, mentions and structure alike) and
- * `Links:` (edges it writes), read from the reference graph in both directions. A graph the
- * server cannot serve degrades to one "unavailable" row, like the References section, so the
- * read itself still answers; at a cut the row says that the sections were left out.
- */
 export async function graphSections(
   client: DispatchClient,
   ref: string,
@@ -141,31 +119,20 @@ export async function graphSections(
   return graphSectionLines(incoming, outgoing);
 }
 
-/** The `Node:` line, `Referenced by:` and `Links:` of a node's graph read in both directions.
- *  `Referenced by:` lists every edge into the node unless the read gives the section's lines
- *  (`referencedBy`): an issue's read lists there the rows of its references read's `linked_from`
- *  with the issue node's structural edges (`issueSummary`). */
 export function graphSectionLines(
   incoming: GraphReferences | string,
   outgoing: GraphReferences | string,
-  referencedBy: readonly string[] = referenceLines(incoming)
+  referencedBy: readonly string[] = referenceLines(incoming, "in")
 ): string[] {
   return [
     ...(typeof incoming === "string" ? [] : nodeLine(incoming.node)),
     "Referenced by:",
     ...referencedBy,
     "Links:",
-    ...referenceLines(outgoing),
+    ...referenceLines(outgoing, "out"),
   ];
 }
 
-/**
- * The read node's facts on one line: `Node: <kind> <ref> · made by <actors> at <time> · changed
- * by <actors> at <time> · part of <parent> (version <N>)`, the parent's version a revision when
- * the parent is an item of its own blocks (`ITEM_KINDS`) rather than a document. An empty actor
- * list is "nobody recorded"; a null time, version or parent leaves its part out. A server older
- * than the facts sends no `made_by`, and the read prints no line.
- */
 function nodeLine(node: GraphNode): string[] {
   if (node.made_by === undefined) return [];
   const fact = (by: Actor[] | null | undefined, time: string | null | undefined) =>
@@ -182,32 +149,11 @@ function nodeLine(node: GraphNode): string[] {
   ];
 }
 
-/** What a block read's head reads of the block's node: the graph's node of the block, or at a cut
- *  the facts the block's own document, ask or post gives (`read.ts`). */
 export type BlockNode = Pick<
   GraphNode,
   "block_id" | "document" | "changed_version" | "text" | "pin" | "deleted_at" | "edited_at"
 >;
 
-/**
- * A block read's head, from the node its reference names and, for a block of a document, the
- * live block `GET /api/v1/artifacts/{id}/blocks` lists under its id (`typedBlockOf`). A
- * document's block: the block, its type, the document it is in (`ref.document`, the reference
- * before the `#b-`), every attribute it carries — a `check`'s `serves`, `surface`, `run`, `when`,
- * `negative_control` and `ci_check`, a `plan_task`'s `serves` and `needs` — the version its text
- * last changed in and that text, the claim a `check` makes among it. A comment's or message's block:
- * one line naming the block, its item and the comment revision its text last changed in (`Block
- * b2 of comment <id> (changed in revision 1):`), then its text; neither has a type or attributes.
- * A block of a comment or message its author edited ends that line with the mark every line
- * prints for an edited post (`editedMark`: `… (changed in revision 2) · edited <time>:`): the
- * revision says only when this block's own text last changed, which an edit of another block of
- * the post leaves as it was, and the line is the head of every read of the block, a pinned one's
- * included. A part of an ask reads the same way, under the name `noun` gives it (`Option b2 of
- * ask <id> (changed in revision 1):`), the revision being the ask's parts'; its node carries no
- * edit mark. A block no current version or revision holds has no changed version, text, type or
- * attribute. Then for a pinned ref how the block stands against the version or revision it pins
- * and its text there.
- */
 export function blockLines(
   node: BlockNode,
   ref: ParsedDispatchRef,
@@ -223,8 +169,8 @@ export function blockLines(
           ...(typed === undefined ? [] : [`Type: ${typed.type}`]),
           `Document: ${node.document ?? ref.document}`,
           ...(typed?.attributes ?? []).map(
-            (attribute) =>
-              `${attribute.name}: ${attribute.value === "" ? "(empty)" : attribute.value}`
+            ({ name, kind, value }) =>
+              `${name}: ${value === "" ? "(empty)" : attributeValueText(kind, value)}`
           ),
           ...(node.changed_version === undefined
             ? []
@@ -232,8 +178,6 @@ export function blockLines(
           ...(node.text === undefined ? [] : ["Text:", node.text]),
         ]
       : [
-          // Dispatch answers no read of a deleted post's block (404, `itemBlockReferenceNode`), so
-          // the post a node read here is of stands, and its edit mark is the post's.
           `${withEditedMark(
             `${noun} ${blockID} of ${ref.item.kind} ${ref.item.id}${node.changed_version === undefined ? "" : ` (changed in revision ${node.changed_version})`}`,
             node.edited_at
@@ -257,15 +201,6 @@ export function blockLines(
   ];
 }
 
-/**
- * The live block of the document a block reference names, under the id the reference carries:
- * its type and the attributes a typed block holds. The reference names its document's owner and
- * slug (`spec` for an issue's spec), so one read serves it and the document is never resolved.
- * A block of a comment or a message has neither type nor attributes, and so has a block the
- * live document no longer holds — a pinned reference's, say — so both answer nothing. A listing
- * the caller cannot read leaves the block's head as it read before the listing, rather than
- * failing the read.
- */
 export async function typedBlockOf(
   client: DispatchClient,
   ref: ParsedDispatchRef
@@ -282,14 +217,6 @@ export async function typedBlockOf(
   }
 }
 
-/**
- * What a block read's head calls a part of an ask: its answer, one of its options, or, where the
- * ask places every part it holds, its question — no node carries a part's type, so the ask's own
- * read is what says which part an id names (`AskOption.id`, `AskAnswer.id`, `Ask.revision`). A
- * part the ask does not place is a `Part`: its options read with no id (the parts are not
- * indexed yet, or the index stands on other options than the row now holds), or the reference is
- * pinned to a part the ask has since removed.
- */
 export function askPartNoun(
   ask: AskWithTrees,
   node: Pick<GraphNode, "pin">,

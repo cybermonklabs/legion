@@ -16,13 +16,16 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
-// clock is a test's clock, which a test moves to tell a first write's recorded_at from a rewrite's.
 type clock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -40,8 +43,6 @@ func (c *clock) advance(d time.Duration) {
 	c.mu.Unlock()
 }
 
-// registry is one test's store over its own NATS account, with the bucket's raw handle beside it so
-// a test can say what the bucket holds.
 type registry struct {
 	store *legionagents.Store
 	raw   natsgo.KeyValue
@@ -62,7 +63,7 @@ func openRegistryAt(t *testing.T, uri string) *registry {
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -73,7 +74,6 @@ func openRegistryAt(t *testing.T, uri string) *registry {
 	return &registry{store: store, raw: raw, clock: c}
 }
 
-// contents is every key the bucket holds and its value.
 func (r *registry) contents(t *testing.T) map[string]string {
 	t.Helper()
 	keys, err := r.raw.Keys()
@@ -94,8 +94,6 @@ func (r *registry) contents(t *testing.T) map[string]string {
 	return held
 }
 
-// agent is a valid entry of the session id on issue's role, under the Legion project token
-// project, started at started.
 func agent(project, issue, role, id, started string) legionagents.Entry {
 	return legionagents.Entry{
 		SessionID:     id,
@@ -124,21 +122,10 @@ func sessionIDs(agents []legionagents.Agent) []string {
 	return ids
 }
 
-func TestRoleTokenIsTheDaemonsToken(t *testing.T) {
-	if got := legionagents.RoleToken("infra", "INFRA-448", "tester"); got != "legion-infra-infra-448-tester" {
-		t.Fatalf("RoleToken = %q, want legion-infra-infra-448-tester", got)
-	}
-	if got := legionagents.RoleToken("sjawharlegion", "LEGION-7", "architect"); got != "legion-sjawharlegion-legion-7-architect" {
-		t.Fatalf("RoleToken = %q, want legion-sjawharlegion-legion-7-architect", got)
-	}
-}
-
-// One entry written is read back whole by each read: by its session, its role token and its issue,
-// carrying the recorded_at the store stamped at the write and no replacement.
 func TestAnEntryRoundTripsThroughEveryRead(t *testing.T) {
 	r := openRegistry(t)
 	want := agent("infra", "INFRA-448", "tester", "ses-tester", "2026-10-26T03:15:00Z")
-	want.RecordedAt = "1999-01-01T00:00:00Z" // a writer's recorded_at is not the store's
+	want.RecordedAt = "1999-01-01T00:00:00Z"
 	stored, err := r.store.Put(ctx(t), want)
 	if err != nil {
 		t.Fatalf("put: %v", err)
@@ -204,8 +191,6 @@ func TestABatchRoundTripsInOrder(t *testing.T) {
 	}
 }
 
-// Writing the same session again rewrites all three keys with the new title, harness and start,
-// and keeps the recorded_at of its first write.
 func TestARewriteKeepsRecordedAtAndRewritesEveryKey(t *testing.T) {
 	r := openRegistry(t)
 	first := agent("infra", "INFRA-448", "tester", "ses-tester", "2026-10-26T03:15:00Z")
@@ -250,8 +235,6 @@ func mapsEqual(a, b map[string]string) bool {
 	return true
 }
 
-// A session belongs to one issue and role for good: a write naming another Legion project, issue
-// or role for a recorded session is refused, naming what it is recorded for, and writes nothing.
 func TestARePutMovingASessionIsRefusedAndWritesNothing(t *testing.T) {
 	r := openRegistry(t)
 	if _, err := r.store.Put(ctx(t), agent("infra", "INFRA-448", "tester", "ses-tester", "2026-10-26T03:15:00Z")); err != nil {
@@ -277,8 +260,6 @@ func TestARePutMovingASessionIsRefusedAndWritesNothing(t *testing.T) {
 	}
 }
 
-// Each entry the registry does not store is refused as invalid, by either write, and nothing is
-// written.
 func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 	r := openRegistry(t)
 	valid := func() legionagents.Entry {
@@ -307,8 +288,6 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 		{"a role_token of another Legion project", func(e *legionagents.Entry) {
 			e.RoleToken = "legion-sjawharlegion-infra-448-tester"
 		}, "role_token"},
-		// The Dispatch project is INFRA and the Legion project token here is sjawharlegion: a token
-		// built from the Dispatch project's segment is not the daemon's.
 		{"a role_token built from the Dispatch project", func(e *legionagents.Entry) {
 			e.LegionProject = "sjawharlegion"
 		}, "role_token"},
@@ -339,8 +318,6 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 	}
 }
 
-// A batch member that would move a recorded session refuses the batch before its first write, and
-// so does one that moves a session an earlier member of the same batch records.
 func TestABatchMemberMovingASessionRefusesTheWholeBatch(t *testing.T) {
 	r := openRegistry(t)
 	if _, err := r.store.Put(ctx(t), agent("infra", "INFRA-448", "tester", "ses-tester", "2026-10-26T03:15:00Z")); err != nil {
@@ -384,8 +361,6 @@ func TestABatchPastTheBoundIsRefusedWhole(t *testing.T) {
 	}
 }
 
-// Within one role token the session that started next replaced the one before it, at its own
-// start; the newest has no replacement. The derivation is made at each read, never stored.
 func TestEachReadDerivesWhoReplacedASession(t *testing.T) {
 	r := openRegistry(t)
 	_, err := r.store.PutAll(ctx(t), []legionagents.Entry{
@@ -434,8 +409,6 @@ func TestEachReadDerivesWhoReplacedASession(t *testing.T) {
 	}
 }
 
-// Each listing reads only its own issue's or role token's keys, and an issue lists its agents by
-// role in the order of the default steps, then newest first.
 func TestListingsFilterByIssueAndRoleToken(t *testing.T) {
 	r := openRegistry(t)
 	_, err := r.store.PutAll(ctx(t), []legionagents.Entry{
@@ -469,10 +442,7 @@ func TestListingsFilterByIssueAndRoleToken(t *testing.T) {
 	}
 }
 
-// A role the deployment defines in its settings is stored as the six are: its entry is valid and
-// read back by its role token, and an issue lists its agents after the six, by role name. A token
-// is bounded by the longest role the grammar takes, 32 bytes, not by the longest of the six.
-func TestAnEntryOfADeploymentRoleIsValidAndListedAfterTheSix(t *testing.T) {
+func TestAnEntryOfAPlanRoleIsValidAndListedAfterTheSix(t *testing.T) {
 	r := openRegistry(t)
 	if _, err := r.store.Put(ctx(t), agent("infra", "INFRA-448", "checker", "ses-checker", "2026-10-26T01:00:00Z")); err != nil {
 		t.Fatalf("put a checker: %v", err)
@@ -498,21 +468,19 @@ func TestAnEntryOfADeploymentRoleIsValidAndListedAfterTheSix(t *testing.T) {
 	}
 
 	project, issue := strings.Repeat("p", 64), strings.Repeat("A", 27)+"-1234"
-	longest := legionagents.RoleToken(project, issue, strings.Repeat("r", 32))
+	longest := legionclaim.RoleToken(project, issue, strings.Repeat("r", 32))
 	if len(longest) != 137 {
 		t.Fatalf("the longest token is %d bytes, want 137", len(longest))
 	}
 	if err := legionagents.ValidateRoleToken(longest); err != nil {
 		t.Fatalf("the token of a 32-byte role: %v", err)
 	}
-	err = legionagents.ValidateRoleToken(legionagents.RoleToken(project, issue, strings.Repeat("r", 33)))
+	err = legionagents.ValidateRoleToken(legionclaim.RoleToken(project, issue, strings.Repeat("r", 33)))
 	if !errors.Is(err, legionagents.ErrInvalid) || !strings.Contains(err.Error(), "role_token is 138 bytes, past 137") {
 		t.Fatalf("the token of a 33-byte role: %v, want role_token is 138 bytes, past 137", err)
 	}
 }
 
-// A read of a session, issue or role token the registry holds nothing for is a real absence: the
-// session is ErrNotFound, and a listing answers no agents.
 func TestAnAbsenceIsAnsweredAsOne(t *testing.T) {
 	r := openRegistry(t)
 	if _, err := r.store.Put(ctx(t), agent("infra", "INFRA-448", "tester", "ses-tester", "2026-10-26T03:15:00Z")); err != nil {
@@ -529,8 +497,6 @@ func TestAnAbsenceIsAnsweredAsOne(t *testing.T) {
 	}
 }
 
-// The project.<legion_project> key is the daemon's own record (INFRA-204), and no read reaches it,
-// whatever it holds.
 func TestAProjectKeyIsIgnoredByEveryRead(t *testing.T) {
 	r := openRegistry(t)
 	if _, err := r.store.Put(ctx(t), agent("infra", "INFRA-448", "tester", "ses-tester", "2026-10-26T03:15:00Z")); err != nil {
@@ -553,8 +519,6 @@ func TestAProjectKeyIsIgnoredByEveryRead(t *testing.T) {
 	}
 }
 
-// A read naming a session id, issue or role token the registry could never hold is refused as
-// invalid before anything is sent.
 func TestAReadOfAMalformedNameIsRefused(t *testing.T) {
 	r := openRegistry(t)
 	if _, err := r.store.Get(ctx(t), "ses.tester"); !errors.Is(err, legionagents.ErrInvalid) {
@@ -574,8 +538,6 @@ func TestAReadOfAMalformedNameIsRefused(t *testing.T) {
 	}
 }
 
-// The bucket is file-backed: what a store wrote is there for the store a restarted server's next
-// connection opens.
 func TestEntriesSurviveANATSRestart(t *testing.T) {
 	server, uri := testnats.Start(t)
 	r := openRegistryAt(t, uri)
@@ -592,8 +554,6 @@ func TestEntriesSurviveANATSRestart(t *testing.T) {
 	}
 }
 
-// Reopen moves the store to a new connection, as the listener's reconnect hook does when the bus
-// replaces a closed one.
 func TestReopenMovesTheStoreToANewConnection(t *testing.T) {
 	uri := testnats.URL(t)
 	first := testnats.Connect(t, uri)
@@ -618,8 +578,6 @@ func TestReopenMovesTheStoreToANewConnection(t *testing.T) {
 	}
 }
 
-// heldReads holds the first n reads of key until all n have arrived, so n writes of one session all
-// read it before any of them claims it.
 type heldReads struct {
 	natsgo.KeyValue
 	key     string
@@ -650,7 +608,6 @@ func (h *heldReads) Get(key string) (natsgo.KeyValueEntry, error) {
 	return entry, err
 }
 
-// keys is the bucket's keys, sorted.
 func (r *registry) keys(t *testing.T) []string {
 	t.Helper()
 	held := r.contents(t)
@@ -662,14 +619,13 @@ func (r *registry) keys(t *testing.T) []string {
 	return keys
 }
 
-// listsUnder requires the session lists of issue and of its role token to be want.
 func (r *registry) listsUnder(t *testing.T, issue, role string, want []string) {
 	t.Helper()
 	byIssue, err := r.store.ByIssue(ctx(t), issue)
 	if err != nil {
 		t.Fatalf("by issue %s: %v", issue, err)
 	}
-	byRole, err := r.store.ByRoleToken(ctx(t), legionagents.RoleToken("infra", issue, role))
+	byRole, err := r.store.ByRoleToken(ctx(t), legionclaim.RoleToken("infra", issue, role))
 	if err != nil {
 		t.Fatalf("by role token of %s %s: %v", issue, role, err)
 	}
@@ -681,9 +637,6 @@ func (r *registry) listsUnder(t *testing.T, issue, role string, want []string) {
 	}
 }
 
-// Two writes moving one session to different issues, both reading it before either claims it,
-// record it once: one is stored, the other is refused naming the winner's issue, and only the
-// winner's issue and role token list the session.
 func TestConcurrentWritesOfOneSessionRecordItOnce(t *testing.T) {
 	r := openRegistry(t)
 	r.store.WrapBucket(func(kv natsgo.KeyValue) natsgo.KeyValue {
@@ -716,8 +669,6 @@ func TestConcurrentWritesOfOneSessionRecordItOnce(t *testing.T) {
 	}
 }
 
-// claimFirst runs before the first claim of key through the handle it wraps: another writer's
-// claim of the same session lands between a batch's read and its write.
 type claimFirst struct {
 	natsgo.KeyValue
 	key    string
@@ -732,9 +683,22 @@ func (c *claimFirst) Create(key string, value []byte) (uint64, error) {
 	return c.KeyValue.Create(key, value)
 }
 
-// A batch whose session another write claims after the batch read it is refused at that entry as a
-// conflict once the entries before it are written: a *PartialWriteError naming how many, and the
-// claimed session is listed under the other write's issue alone.
+func (c *claimFirst) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return claimFirstJS{KeyValue: inner, claim: c}
+}
+
+type claimFirstJS struct {
+	jetstream.KeyValue
+	claim *claimFirst
+}
+
+func (c claimFirstJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if key == c.claim.key {
+		c.claim.once.Do(c.claim.before)
+	}
+	return c.KeyValue.Create(ctx, key, value, opts...)
+}
+
 func TestABatchLosingASessionMidWriteNamesWhatItWrote(t *testing.T) {
 	uri := testnats.URL(t)
 	r := openRegistryAt(t, uri)
@@ -765,7 +729,6 @@ func TestABatchLosingASessionMidWriteNamesWhatItWrote(t *testing.T) {
 	r.listsUnder(t, "INFRA-450", "reviewer", []string{"ses-first"})
 }
 
-// failingPuts fails every index key write after the first left, as a write that ends partway.
 type failingPuts struct {
 	natsgo.KeyValue
 	mu   sync.Mutex
@@ -782,9 +745,25 @@ func (f *failingPuts) Put(key string, value []byte) (uint64, error) {
 	return f.KeyValue.Put(key, value)
 }
 
-// A write that ends after its claim leaves the session key, and no issue key, so it orphans no
-// index key: a later write moving the session to another issue is refused and changes nothing, and
-// the same write sent again completes the session's listings.
+func (f *failingPuts) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return failingPutsJS{KeyValue: inner, puts: f}
+}
+
+type failingPutsJS struct {
+	jetstream.KeyValue
+	puts *failingPuts
+}
+
+func (f failingPutsJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	f.puts.mu.Lock()
+	defer f.puts.mu.Unlock()
+	if f.puts.left == 0 {
+		return 0, errors.New("the write ended here")
+	}
+	f.puts.left--
+	return f.KeyValue.Put(ctx, key, value)
+}
+
 func TestAWriteEndingAfterItsClaimIsCompletedByItsRetry(t *testing.T) {
 	for name, tc := range map[string]struct {
 		puts int
@@ -838,8 +817,6 @@ func TestAWriteEndingAfterItsClaimIsCompletedByItsRetry(t *testing.T) {
 	}
 }
 
-// A write that ends after its claim leaves the role key holding the session's older entry, or none
-// yet: Get answers the session key's entry all the same, replaced by the role token's later session.
 func TestGetAnswersTheSessionKeyWithItsReplacementAfterAnEndedWrite(t *testing.T) {
 	for name, recorded := range map[string]bool{"over an older entry": true, "with no role key yet": false} {
 		t.Run(name, func(t *testing.T) {
@@ -878,12 +855,11 @@ func TestGetAnswersTheSessionKeyWithItsReplacementAfterAnEndedWrite(t *testing.T
 	}
 }
 
-// stalledWatchKV hands out a watch over the real bucket that delivers nothing at all: no key and
-// no end-of-existing-keys marker, as a bucket whose consumer has stopped answering (the store
-// package's earlyEndKV stalls a scan the same way). Only the read's own bounds end a listing
-// through it. Its stop closes what it handed out, so the drain the scan leaves behind ends with
-// it.
-type stalledWatchKV struct{ jetstream.KeyValue }
+type stalledWatchKV struct {
+	jetstream.KeyValue
+
+	watching chan<- struct{}
+}
 
 func (k stalledWatchKV) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
 	watcher, err := k.KeyValue.Watch(ctx, keys, opts...)
@@ -894,6 +870,7 @@ func (k stalledWatchKV) Watch(ctx context.Context, keys string, opts ...jetstrea
 		for range watcher.Updates() {
 		}
 	}()
+	k.watching <- struct{}{}
 	return &stalledWatcher{KeyWatcher: watcher, updates: make(chan jetstream.KeyValueEntry)}, nil
 }
 
@@ -911,38 +888,147 @@ func (w *stalledWatcher) Stop() error {
 	return w.KeyWatcher.Stop()
 }
 
-// stallMargin is what a read of a stalled bucket may take beyond its own bound before the test
-// calls it unbounded: the scheduling of one goroutine, not another wait.
-const stallMargin = 500 * time.Millisecond
-
-// A listing of a bucket that stops delivering fails within the caller's context, not at some
-// longer bound of the scan's own: the route that reads under legionagents.ReadTimeout answers its
-// 503 inside the listener's HTTP write timeout rather than dropping the connection
-// (dispatch://INFRA-448). Get fails there too, since its session key is answered and only its role
-// token's listing stalls.
 func TestAStalledListingFailsWithinTheReadTimeout(t *testing.T) {
 	uri := testnats.URL(t)
 	r := openRegistryAt(t, uri)
-	if _, err := r.store.Put(ctx(t), agent("infra", "INFRA-448", "tester", "ses-stalled", "2026-10-26T03:15:00Z")); err != nil {
+	if _, err := r.store.Put(testwait.Context(t), agent("infra", "INFRA-448", "tester", "ses-stalled", "2026-10-26T03:15:00Z")); err != nil {
 		t.Fatalf("put: %v", err)
 	}
 	stalled := openRegistryAt(t, uri)
-	stalled.store.WrapWatch(func(kv jetstream.KeyValue) jetstream.KeyValue { return stalledWatchKV{KeyValue: kv} })
+	watching := make(chan struct{}, 1)
+	stalled.store.WrapWatch(func(kv jetstream.KeyValue) jetstream.KeyValue {
+		return stalledWatchKV{KeyValue: kv, watching: watching}
+	})
 	for name, read := range map[string]func(context.Context) error{
 		"Get":     func(c context.Context) error { _, err := stalled.store.Get(c, "ses-stalled"); return err },
 		"ByIssue": func(c context.Context) error { _, err := stalled.store.ByIssue(c, "INFRA-448"); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, cancel := context.WithTimeout(context.Background(), legionagents.ReadTimeout)
+			fake := clocktest.New(time.Now())
+			c, cancel := fake.WithTimeout(context.Background(), legionagents.ReadTimeout)
 			defer cancel()
-			start := time.Now()
-			err := read(c)
-			elapsed := time.Since(start)
-			if err == nil {
-				t.Fatalf("%s on a stalled watch answered no error, after %s", name, elapsed)
+			returned := make(chan error, 1)
+			go func() { returned <- read(c) }()
+			testwait.Until(t, name+" to start its watch of the stalled bucket", func() (bool, bool) {
+				select {
+				case <-watching:
+					return true, true
+				default:
+				}
+				select {
+				case err := <-returned:
+					t.Fatalf("%s returned (%v) before it started its watch of the stalled bucket", name, err)
+				default:
+				}
+				return false, false
+			})
+			fake.Advance(legionagents.ReadTimeout)
+			err := testwait.Receive(t, name+" to return once its caller's context ended", returned)
+			if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, kvwatch.ErrScanTimedOut) {
+				t.Fatalf("%s on a stalled watch returned %v once its caller's context ended, want that context's end (%v) and not the scan's idle bound (%v)",
+					name, err, context.DeadlineExceeded, kvwatch.ErrScanTimedOut)
 			}
-			if bound := legionagents.ReadTimeout + stallMargin; elapsed > bound {
-				t.Fatalf("%s on a stalled watch failed after %s (%v), want its failure within %s", name, elapsed, err, bound)
+		})
+	}
+}
+
+type inspectedAgentWrites struct {
+	jetstream.KeyValue
+	key     string
+	inspect func(context.Context)
+}
+
+func (w inspectedAgentWrites) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if key == w.key {
+		w.inspect(ctx)
+	}
+	return w.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (w inspectedAgentWrites) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if key == w.key {
+		w.inspect(ctx)
+	}
+	return w.KeyValue.Update(ctx, key, value, last)
+}
+
+func (w inspectedAgentWrites) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	if key == w.key {
+		w.inspect(ctx)
+	}
+	return w.KeyValue.Put(ctx, key, value)
+}
+
+func TestEveryAgentWriteKeepsItsCallersContextAndPerCallBound(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, key string
+		rewrite   bool
+	}{
+		{name: "create", key: "session.ses-context"},
+		{name: "update", key: "session.ses-context", rewrite: true},
+		{name: "role index", key: "role.legion-acme-acme-448-tester.ses-context"},
+		{name: "issue index", key: "issue.ACME-448.ses-context"},
+		{name: "project", key: "project.acme", rewrite: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := openRegistry(t)
+			entry := agent("acme", "ACME-448", "tester", "ses-context", "2026-10-26T03:15:00Z")
+			project := legionagents.Project{Answering: true, UpdatedAt: "2026-10-26T03:15:00Z"}
+			if row.rewrite {
+				if row.name == "project" {
+					if _, err := r.store.PutProject(ctx(t), "acme", project); err != nil {
+						t.Fatalf("seed the project: %v", err)
+					}
+					project.Answering = false
+				} else if _, err := r.store.Put(ctx(t), entry); err != nil {
+					t.Fatalf("seed the entry: %v", err)
+				}
+				entry.Title = "the rewritten entry"
+			}
+			before, beforeErr := r.raw.Get(row.key)
+			if beforeErr != nil && !errors.Is(beforeErr, natsgo.ErrKeyNotFound) {
+				t.Fatalf("read %s before its write: %v", row.key, beforeErr)
+			}
+			type contextKey struct{}
+			caller, cancel := context.WithCancel(context.WithValue(context.Background(), contextKey{}, row.name))
+			defer cancel()
+			inspected := 0
+			r.store.WrapWatch(func(kv jetstream.KeyValue) jetstream.KeyValue {
+				return inspectedAgentWrites{KeyValue: kv, key: row.key, inspect: func(given context.Context) {
+					inspected++
+					if got := given.Value(contextKey{}); got != row.name {
+						t.Errorf("write context value = %v, want the caller's %q", got, row.name)
+					}
+					if deadline, ok := given.Deadline(); !ok || deadline.After(time.Now().Add(legionagents.ReadTimeout)) {
+						t.Errorf("write deadline = %v (present %t), want the store's per-call ReadTimeout or sooner", deadline, ok)
+					}
+					cancel()
+					if !errors.Is(given.Err(), context.Canceled) {
+						t.Errorf("write context after its caller canceled = %v, want context.Canceled", given.Err())
+					}
+				}}
+			})
+			var err error
+			if row.name == "project" {
+				_, err = r.store.PutProject(caller, "acme", project)
+			} else {
+				_, err = r.store.Put(caller, entry)
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("write canceled before its send = %v, want context.Canceled", err)
+			}
+			if inspected != 1 {
+				t.Fatalf("inspected %d writes of %s, want one", inspected, row.key)
+			}
+			after, afterErr := r.raw.Get(row.key)
+			if errors.Is(beforeErr, natsgo.ErrKeyNotFound) {
+				if !errors.Is(afterErr, natsgo.ErrKeyNotFound) {
+					t.Fatalf("read %s after the canceled write = %v, %v; want it still absent", row.key, after, afterErr)
+				}
+			} else if afterErr != nil || after.Revision() != before.Revision() || string(after.Value()) != string(before.Value()) {
+				t.Fatalf("read %s after the canceled write = %v, %v; want its previous revision %d and value", row.key, after, afterErr, before.Revision())
 			}
 		})
 	}

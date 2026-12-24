@@ -1,6 +1,3 @@
-// What SessionConsumers reads of the notification stream itself, its identity and sequences, read
-// once for every call waiting on a read, and the identity Client.StreamID reads for Dispatch's outbox.
-
 package bus
 
 import (
@@ -10,17 +7,14 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// sessionStreamState is what SessionConsumers reads of the stream: its identity, the first sequence
-// it still holds and the last it stored.
 type sessionStreamState struct {
 	id                string
 	firstSeq, lastSeq uint64
 }
 
-// streamID is the stream's identity as s read it, and ErrNoStreamID for a stream that carries none:
-// the one answer of Client.StreamID and SessionConsumers.StreamID.
 func (s sessionStreamState) streamID() (string, error) {
 	if s.id == "" {
 		return "", ErrNoStreamID
@@ -28,32 +22,21 @@ func (s sessionStreamState) streamID() (string, error) {
 	return s.id, nil
 }
 
-// sessionStreamReadWait bounds one read of the stream's state (streamState).
 const sessionStreamReadWait = 5 * time.Second
 
-// streamRead is one read of the stream's state, which every streamState call waiting on it shares.
+const sessionStreamReadOverlap = 250 * time.Millisecond
+
 type streamRead struct {
-	// client is the client the read is sent on, whose connection names a wait that ends first
-	// (wait).
 	client *Client
-	// done is closed once state and err are set.
-	done  chan struct{}
-	state sessionStreamState
-	err   error
+	done   chan struct{}
+	state  sessionStreamState
+	err    error
 }
 
-// streamState reads the stream's identity and sequences with its info. Calls made at once share a
-// read: a call waits for the next read to begin, after the one in flight answers, and every call
-// waiting when it begins gets its answer. So no call gets a state read before it was made, and a
-// burst of calls, such as the restarts of every session at a listener's start, sends one stream
-// info per round trip rather than one per call. A call returns ctx's error if ctx ends first,
-// named ErrReconnecting while NATS is reconnecting (streamRead.wait).
 func (s *SessionConsumers) streamState(ctx context.Context) (sessionStreamState, error) {
 	return s.joinStreamRead().wait(ctx)
 }
 
-// joinStreamRead returns the next read of the stream's state to begin (streamState), starting the
-// goroutine that sends the reads when none runs.
 func (s *SessionConsumers) joinStreamRead() *streamRead {
 	s.streamMu.Lock()
 	read := s.streamNext
@@ -70,10 +53,6 @@ func (s *SessionConsumers) joinStreamRead() *streamRead {
 	return read
 }
 
-// wait returns what the read read, once it has answered, or ctx's error if ctx ends first. While
-// nats.go connects or reconnects the client's connection, that error is ErrReconnecting (namedOn),
-// as the read's own error would be: the read is then waiting for the connection
-// (Client.requestConfirmed), and a caller whose ctx ends first is told why.
 func (r *streamRead) wait(ctx context.Context) (sessionStreamState, error) {
 	select {
 	case <-r.done:
@@ -83,8 +62,6 @@ func (r *streamRead) wait(ctx context.Context) (sessionStreamState, error) {
 	}
 }
 
-// readStreamStates sends the stream reads streamState calls wait for, one at a time, each within
-// sessionStreamReadWait, until none waits.
 func (s *SessionConsumers) readStreamStates() {
 	for {
 		s.streamMu.Lock()
@@ -96,14 +73,37 @@ func (s *SessionConsumers) readStreamStates() {
 			return
 		}
 		s.streamMu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), sessionStreamReadWait)
-		read.state, read.err = s.client.readStreamState(ctx)
-		cancel()
-		close(read.done)
+		go s.sendStreamRead(read)
+		overlap := time.NewTimer(sessionStreamReadOverlap)
+		select {
+		case <-read.done:
+		case <-overlap.C:
+		}
+		overlap.Stop()
 	}
 }
 
-// readStreamState reads the stream's identity and sequences with one stream info.
+func (s *SessionConsumers) sendStreamRead(read *streamRead) {
+	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.Background(), s.client.streamReadWait())
+	defer cancel()
+	read.state, read.err = s.client.readStreamState(ctx)
+	if read.err == nil {
+		read.state = s.trailed(read.state)
+	}
+	close(read.done)
+}
+
+func (s *SessionConsumers) trailed(state sessionStreamState) sessionStreamState {
+	s.streamMu.Lock()
+	until, by := s.trailUntil, s.trailBy
+	s.streamMu.Unlock()
+	if until.IsZero() || !s.client.ownClock().Now().Before(until) {
+		return state
+	}
+	state.lastSeq -= min(by, state.lastSeq)
+	return state
+}
+
 func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error) {
 	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+Stream, nil)
 	if err != nil {
@@ -132,18 +132,24 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 	}, nil
 }
 
-// StreamID reads the stream's identity, its StreamIDMetadataKey metadata, with one stream info
-// within ctx's bound (storedMessageWait when ctx sets none), and answers ErrNoStreamID for a stream
-// that carries none, as SessionConsumers.StreamID does. Dispatch's outbox reads it to tell the
-// stream its expiry notices' cursor counts in from one created again since
-// (internal/dispatch/outbox, keptExpiryStart): a cursor's sequence names a message of the stream
-// it was read from and no other, and a stream with no identity cannot be told from another. The
-// read is the one SessionConsumers makes (streamState), over a subject the listener's and
-// Dispatch's grants both hold.
 func (c *Client) StreamID(ctx context.Context) (string, error) {
+	id, _, err := c.StreamIDAndLastSequence(ctx)
+	return id, err
+}
+
+func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
 	state, err := c.readStreamState(ctx)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return state.streamID()
+	id, err := state.streamID()
+	return id, state.lastSeq, err
+}
+
+func (c *Client) FirstStoredSequence(ctx context.Context) (uint64, error) {
+	state, err := c.readStreamState(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return state.firstSeq, nil
 }

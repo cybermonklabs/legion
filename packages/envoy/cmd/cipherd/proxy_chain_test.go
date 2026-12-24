@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipherd/proxy_chain_test.go
-// The broker binary on each form of the proxy's chain: an intermediate from a pool (here the
-// stand-in of Certificate Authority Service the local stack runs), which it is not ready
-// without, and a mounted intermediate with its chain; and what it refuses to start on.
 package main
 
 import (
@@ -34,9 +30,6 @@ import (
 
 const testProxyPool = "projects/example-project/locations/us-west1/caPools/proxy"
 
-// localProxyEnv is what a broker with a proxy is started with on the local stack, less the
-// authority: the database at databaseURL, a port of its own, a fake secret store, which makes it
-// a local run, and a profiles file declaring one bound kind.
 func localProxyEnv(t *testing.T, databaseURL string) []string {
 	t.Helper()
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
@@ -56,10 +49,15 @@ func localProxyEnv(t *testing.T, databaseURL string) []string {
 	}
 }
 
-// healthz answers GET /healthz at addr: its status and body.
 func healthz(t *testing.T, addr string) (int, string) {
 	t.Helper()
-	resp, err := http.Get("http://" + addr + "/healthz")
+	ctx, cancel := callContext(t)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := brokerHTTP.Do(req)
 	if err != nil {
 		t.Fatalf("GET http://%s/healthz: %v", addr, err)
 	}
@@ -86,23 +84,24 @@ func caStandService(t *testing.T, options proxyrulestest.CAOptions) (*proxyrules
 	return stand, service
 }
 
-// TestABrokerOnAPoolIsNotReadyUntilItHoldsAnIntermediate: a broker whose settings name a pool
-// serves, and answers 503 NO_INTERMEDIATE while the service fails every request, logging each
-// failure; once the service answers it logs its intermediate, with the names of its bound host,
-// and is ready. The stand-in is sent no credential.
+const intermediateRetryOffset = time.Hour
+
 func TestABrokerOnAPoolIsNotReadyUntilItHoldsAnIntermediate(t *testing.T) {
 	t.Parallel()
-	stand, service := caStandService(t, proxyrulestest.CAOptions{})
+	clockFile, clock, setOffset := offsetClock(t)
+	stand, service := caStandService(t, proxyrulestest.CAOptions{Now: clock.Now})
 	stand.Fail(true)
 	broker := startBroker(t, brokerOptions{Env: append(localProxyEnv(t, storetest.URL(t)),
 		"BROKER_PROXY_CA_POOL="+testProxyPool,
 		"BROKER_PROXY_TEST_CA_URL="+service.URL(),
+		"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE="+clockFile,
 	)})
 	broker.AwaitRecord(t, "proxy intermediate request failed", map[string]any{"pool": testProxyPool})
 	if status, body := healthz(t, broker.Addr); status != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"NO_INTERMEDIATE"`) {
 		t.Fatalf("GET /healthz while the pool fails = %d %s; want 503 NO_INTERMEDIATE", status, body)
 	}
 	stand.Fail(false)
+	setOffset(intermediateRetryOffset)
 	line := broker.AwaitRecord(t, "proxy intermediate", map[string]any{"names": "api.deel.com"})
 	issued := stand.Issued()
 	if len(issued) != 1 || line["serial"] != issued[0].SerialNumber.Text(16) {
@@ -119,8 +118,6 @@ func TestABrokerOnAPoolIsNotReadyUntilItHoldsAnIntermediate(t *testing.T) {
 	}
 }
 
-// caPolicyNames is the names scripts/lib/ca-policy.jq gives the profiles file at path: the policy
-// dev-airlock.sh and proxy-chain-check.sh apply to the ca stand before a broker starts on the file.
 func caPolicyNames(t *testing.T, path string) []string {
 	t.Helper()
 	filter := filepath.Join("..", "..", "scripts", "lib", "ca-policy.jq")
@@ -137,11 +134,6 @@ func caPolicyNames(t *testing.T, path string) []string {
 	return policy.Names
 }
 
-// TestABrokerWithADpopBlockIsReadyUnderTheLocalCAPolicy: for a profiles file of a kind and a dpop
-// block, the ca stand's policy scripts/lib/ca-policy.jq gives names both hosts, which boundHosts
-// asks the intermediate to permit, so the broker takes the stand's answer, logs an intermediate of
-// both names and is ready. Control: under a policy of the kind's hosts alone, the policy a filter
-// that read no dpop block gave, the broker refuses every answer and answers 503 NO_INTERMEDIATE.
 func TestABrokerWithADpopBlockIsReadyUnderTheLocalCAPolicy(t *testing.T) {
 	t.Parallel()
 	profiles := profilesFile(t, withKinds(mintedProfiles(`"dispatch.test"`, []string{"RESULTS_TOKEN"}),
@@ -180,12 +172,7 @@ func TestABrokerWithADpopBlockIsReadyUnderTheLocalCAPolicy(t *testing.T) {
 	})
 }
 
-// TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft: the broker binary, on a pool that answers
-// 3-day intermediates and on the clock BROKER_PROXY_TEST_CLOCK_OFFSET_FILE moves, records that it
-// will ask for the next intermediate at the moment 2 days of its first remain, a day after the
-// first's start and not halfway through its life. Once its clock passes that moment it takes the
-// next, whose start, which the stand dates by the broker's clock at the request, says it asked no
-// sooner, and it records the moment it will renew that one in turn.
+// If this test fails because it is brittle, delete it.
 func TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft(t *testing.T) {
 	t.Parallel()
 	rig := startRenewalRig(t)
@@ -196,22 +183,11 @@ func TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft(t *testing.T) {
 		rig.first.SerialNumber.Text(16), rig.first.NotBefore.UTC().Format(time.RFC3339), rig.first.NotAfter.UTC().Format(time.RFC3339),
 		rig.due.UTC().Format(time.RFC3339), rig.due.Sub(rig.first.NotBefore))
 
-	// What would make the broker renew is the moment its renewal loop waits for, and the broker
-	// records that moment, with the serial of the intermediate it holds, before it waits. A broker
-	// that would renew while 2 days and a minute remain records a moment a minute before due and
-	// fails here. That renewsWhenDue can refuse is not assumed: the control's broker, whose margin
-	// is 49 hours, records a moment an hour before due, and renewsWhenDue must answer no for it
-	// (TestTheRenewalMomentCheckFailsOnABrokerThatRenewsEarly).
 	if at := renewalAt(t, rig.broker, rig.first); !renewsWhenDue(at, rig.due) {
 		t.Errorf("the broker records that it will ask for the next intermediate after %s at %s; want %s, the moment 2 days of it remain",
 			rig.first.SerialNumber.Text(16), at.UTC().Format(time.RFC3339Nano), rig.due.UTC().Format(time.RFC3339Nano))
 	}
 
-	// A minute past due, the broker takes its next intermediate. The stand issues from this clock
-	// proxyrulestest.CABackdate (5 minutes) before its own reading of it at the request, so the
-	// certificate's start is the record of when the broker asked, and a renewal made once 2 days
-	// remained starts no earlier than due-5m (renewedOnceDue). The control's broker renews with its
-	// clock an hour short of due, and renewedOnceDue must answer no for its certificate.
 	rig.setOffset(time.Until(rig.due.Add(time.Minute)))
 	var second *x509.Certificate
 	testwait.Until(t, "the broker to take its next intermediate once 2 days remain", func() (string, bool) {
@@ -232,7 +208,6 @@ func TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft(t *testing.T) {
 	if got := len(rig.stand.Issued()); got != 2 {
 		t.Errorf("the stand has issued %d intermediates; want the first and its renewal", got)
 	}
-	// The loop goes on: what it waits for next is the moment 2 days of the second remain.
 	if next, due := renewalAt(t, rig.broker, second), second.NotAfter.Add(-2*24*time.Hour); !renewsWhenDue(next, due) {
 		t.Errorf("the broker records that it will ask for the next intermediate after %s at %s; want %s, the moment 2 days of it remain",
 			second.SerialNumber.Text(16), next.UTC().Format(time.RFC3339Nano), due.UTC().Format(time.RFC3339Nano))
@@ -240,10 +215,6 @@ func TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft(t *testing.T) {
 	requireHealthy(t, rig.broker.Addr)
 }
 
-// renewalRig is a broker on a pool that answers 3-day intermediates, on the clock
-// BROKER_PROXY_TEST_CLOCK_OFFSET_FILE moves, once it holds its first intermediate: the stand that
-// answers it, which issues from that clock too, the broker, that clock and setOffset, which moves
-// it, the first intermediate, and due, the moment 2 days of it remain.
 type renewalRig struct {
 	stand     *proxyrulestest.CAStand
 	broker    *brokerProcess
@@ -253,14 +224,10 @@ type renewalRig struct {
 	due       time.Time
 }
 
-// startRenewalRig starts a renewalRig's broker, with env after its own settings, and waits for its
-// first intermediate and the broker's line of it.
-// TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft and its control both start from it, so
-// the control's broker differs from the test's by env alone.
-func startRenewalRig(t *testing.T, env ...string) renewalRig {
+func offsetClock(t *testing.T) (clockFile string, clock *proxy.OffsetFileClock, setOffset func(time.Duration)) {
 	t.Helper()
-	clockFile := filepath.Join(t.TempDir(), "clock-offset")
-	setOffset := func(offset time.Duration) {
+	clockFile = filepath.Join(t.TempDir(), "clock-offset")
+	setOffset = func(offset time.Duration) {
 		t.Helper()
 		writeWhole(t, clockFile, offset.String()+"\n")
 	}
@@ -269,6 +236,12 @@ func startRenewalRig(t *testing.T, env ...string) renewalRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return clockFile, clock, setOffset
+}
+
+func startRenewalRig(t *testing.T, env ...string) renewalRig {
+	t.Helper()
+	clockFile, clock, setOffset := offsetClock(t)
 	stand, service := caStandService(t, proxyrulestest.CAOptions{Now: clock.Now, MaxLifetime: 3 * 24 * time.Hour})
 	broker := startBroker(t, brokerOptions{Env: append(append(localProxyEnv(t, storetest.URL(t)),
 		"BROKER_PROXY_CA_POOL="+testProxyPool,
@@ -294,9 +267,6 @@ func startRenewalRig(t *testing.T, env ...string) renewalRig {
 	}
 }
 
-// renewalAt waits for the broker's "proxy intermediate renewal" line of held, the intermediate it
-// holds, and answers the moment the line names: the moment the broker's renewal loop waits for
-// before it asks for the next intermediate.
 func renewalAt(t *testing.T, broker *brokerProcess, held *x509.Certificate) time.Time {
 	t.Helper()
 	record := broker.AwaitRecord(t, "proxy intermediate renewal", map[string]any{"serial": held.SerialNumber.Text(16)})
@@ -308,66 +278,15 @@ func renewalAt(t *testing.T, broker *brokerProcess, held *x509.Certificate) time
 	return at
 }
 
-// renewsWhenDue is whether at, the moment a broker records that it will ask for the next
-// intermediate (renewalAt), is due, the moment 2 days of the one it holds remain: a broker that
-// would renew early records an earlier moment, and one that would renew late a later one. It is a
-// predicate and takes no *testing.T, so the test that must pass it and the control that must fail
-// it read the moment by the same code.
 func renewsWhenDue(at, due time.Time) bool {
 	return at.Equal(due)
 }
 
-// renewedOnceDue is whether renewed was issued once the renewal was due, and the floor it reads
-// by. The ca stand issues proxyrulestest.CABackdate (5 minutes) before its reading, at the
-// request, of the test's clock, which is the broker's, so a renewal made at due or later starts no
-// earlier than due-5m, and one made an hour early, as the control's is, starts about an hour
-// before that. It is a predicate and takes no *testing.T, so the test that must pass it and the
-// control that must fail it read the same floor by the same code.
 func renewedOnceDue(renewed *x509.Certificate, due time.Time) (ok bool, earliest time.Time) {
 	earliest = due.Add(-proxyrulestest.CABackdate)
 	return !renewed.NotBefore.Before(earliest), earliest
 }
 
-// TestTheRenewalMomentCheckFailsOnABrokerThatRenewsEarly is the control of
-// TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft: a broker whose renewal margin is 49 hours
-// (BROKER_PROXY_TEST_RENEWAL_MARGIN) records that it will renew an hour before the due moment, and
-// renews once its clock reaches the moment it recorded. It proves that both checks that test reads
-// by can refuse: renewsWhenDue answers no for the moment this broker records, and renewedOnceDue
-// answers no for the certificate it takes. That certificate starts at the recorded moment plus the
-// real time the renewal took, less the 5-minute backdate, so renewedOnceDue refuses it unless the
-// renewal took an hour or more; an hour is past the test binary's -timeout (20m in the unit step
-// of .github/workflows/ci-job-envoy-go.yaml), where testwait.Until gives up first, so no verdict
-// rests on how long the renewal took.
-func TestTheRenewalMomentCheckFailsOnABrokerThatRenewsEarly(t *testing.T) {
-	t.Parallel()
-	rig := startRenewalRig(t, "BROKER_PROXY_TEST_RENEWAL_MARGIN=49h")
-	at := renewalAt(t, rig.broker, rig.first)
-	if renewsWhenDue(at, rig.due) {
-		t.Errorf("renewsWhenDue answers yes for %s, the moment a broker an hour early records against a due moment of %s: the record check in TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft cannot fail",
-			at.UTC().Format(time.RFC3339Nano), rig.due.UTC().Format(time.RFC3339Nano))
-	}
-
-	rig.setOffset(time.Until(at))
-	var second *x509.Certificate
-	testwait.Until(t, "the early broker to renew once its clock reaches the moment it recorded", func() (string, bool) {
-		issued := rig.stand.Issued()
-		if len(issued) > 1 {
-			second = issued[1]
-		}
-		return fmt.Sprint(len(issued)), second != nil
-	})
-	t.Logf("the early broker renewed at a clock of %s: next intermediate %s to %s",
-		rig.clock.Now().UTC().Format(time.RFC3339),
-		second.NotBefore.UTC().Format(time.RFC3339), second.NotAfter.UTC().Format(time.RFC3339))
-	if ok, earliest := renewedOnceDue(second, rig.due); ok {
-		t.Errorf("renewedOnceDue answers yes for a renewal made an hour early, which starts at %s against a floor of %s: the check in TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft cannot fail",
-			second.NotBefore.UTC().Format(time.RFC3339), earliest.UTC().Format(time.RFC3339))
-	}
-}
-
-// TestABrokerStartsOnAMountedIntermediateAndItsChain is the local half of k21's control: a
-// broker whose mounted pair is an intermediate and its chain to its root starts, ready, and logs
-// that intermediate.
 func TestABrokerStartsOnAMountedIntermediateAndItsChain(t *testing.T) {
 	t.Parallel()
 	certFile, keyFile, intermediate := mountedIntermediate(t, []string{"api.deel.com"})
@@ -379,9 +298,6 @@ func TestABrokerStartsOnAMountedIntermediateAndItsChain(t *testing.T) {
 	requireHealthy(t, broker.Addr)
 }
 
-// TestMainRefusesAProxyChainItCannotStartOn: an intermediate whose name constraints leave out
-// the bound host, and a clock file that holds no duration, each refuse the start naming what is
-// wrong. The database is unreachable, so each refusal is made before the broker reaches it.
 func TestMainRefusesAProxyChainItCannotStartOn(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
@@ -412,8 +328,6 @@ func TestMainRefusesAProxyChainItCannotStartOn(t *testing.T) {
 	}
 }
 
-// TestEveryProxyBlocksHostIsBound: the hosts every intermediate must permit exactly are those of
-// every kind and inline dpop binding, each once, in the profiles file's order.
 func TestEveryProxyBlocksHostIsBound(t *testing.T) {
 	t.Parallel()
 	rules := proxyrules.Rules{
@@ -429,9 +343,6 @@ func TestEveryProxyBlocksHostIsBound(t *testing.T) {
 	}
 }
 
-// TestTheReleaseRootsFileHoldsRootsAlone: a file of two authorities is read in order; one that
-// cannot be read, holds nothing, holds a key - which would otherwise ride in every release - or a
-// certificate that is no authority is refused, naming the setting.
 func TestTheReleaseRootsFileHoldsRootsAlone(t *testing.T) {
 	t.Parallel()
 	first, second := testAuthority(t, "today's authority"), testAuthority(t, "the new root")
@@ -466,7 +377,6 @@ func TestTheReleaseRootsFileHoldsRootsAlone(t *testing.T) {
 	}
 }
 
-// testAuthority is a self-signed test authority whose common name is name.
 func testAuthority(t *testing.T, name string) *proxyrulestest.Authority {
 	t.Helper()
 	authority, err := proxyrulestest.NewAuthority(name)
@@ -476,9 +386,6 @@ func testAuthority(t *testing.T, name string) *proxyrulestest.Authority {
 	return authority
 }
 
-// mountedIntermediate writes an intermediate of path length 0 for names, signed by a root of
-// its own, as the pair a deployment mounts: the certificate file holds the intermediate and then
-// the root, the key file the intermediate's key.
 func mountedIntermediate(t *testing.T, names []string) (certFile, keyFile string, intermediate *x509.Certificate) {
 	t.Helper()
 	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

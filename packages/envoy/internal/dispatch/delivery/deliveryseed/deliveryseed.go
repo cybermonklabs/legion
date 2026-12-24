@@ -1,31 +1,3 @@
-// Package deliveryseed writes one delivery history into a Dispatch database and answers what it
-// wrote. The Delivery measures and Pipeline routes count thousands of pull requests, runs and
-// jobs at once. A check that compares two computations of those measures needs a history of that
-// size. Write is the one writer of that history. Tests in several packages call it through
-// deliverytest.Seed, which only test files may import.
-//
-// Write stores the rows GitHub intake and the reconcile leave behind: the one delivery_settings
-// row, two projects and the issues the pull requests name, the first project's default repository
-// (the deploy repository), the pull requests merged into three repositories, the deploy
-// workflow's push runs on main of the deploy repository, and the PR-checks workflow's pull_request
-// runs of that same repository (the one repository whose runs Dispatch reads), each run with its
-// jobs. Every value comes from one math/rand/v2 PCG source seeded by Spec.Seed and every time from
-// Spec.Now, so one spec writes the same history on every run. Each table is one statement that
-// unnests its columns as arrays. Inserting eighty thousand jobs one statement per row takes
-// minutes against a real Postgres database.
-//
-// Containment (delivery/containment.go) ships a pull request of the deploy repository with the
-// earliest-completing successful production job of a deploy run on main that GitHub created after
-// the merge. It reads the merge time, the run's creation time and the run's jobs, and no commit,
-// head or ancestry row, so the history writes none: the runs' creation times alone decide which
-// deploy ships which pull request. Deploy runs are created about twenty times a day, so most
-// merged pull requests ship within an hour or two, and many deploys ship none. In the last
-// outageSpan of the history every production job fails, so the pull requests merged then are
-// still waiting at its end. A pull request of the other two repositories is never tracked by a
-// deploy (ComputeDeployedStatus), as in production.
-//
-// One database holds one such history: delivery_settings is a single row, so a second Write
-// replaces the first one's settings.
 package deliveryseed
 
 import (
@@ -41,34 +13,22 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
-	// DefaultProject is the project a Spec that names none is written under.
 	DefaultProject = "DELIV"
 
-	// DefaultDays is how many days of history a Spec that asks for no number writes: more than
-	// the 84 days the widest delivery window reads (api/delivery.go's maxDeliveryWindow), so a
-	// window of any allowed width fits inside the history.
 	DefaultDays = 120
 
-	// pcgStream is the second word of the PCG source, fixed so Spec.Seed alone picks the history.
-	// It is "delivery" in ASCII.
 	pcgStream = 0x64656c6976657279
 
-	// outageSpan is the end of the history in which every production job fails, so the pull
-	// requests merged in it, about six of the deploy repository's, wait past the end, as they do
-	// while production is broken.
 	outageSpan = 12 * time.Hour
 
-	// firstRunID is the id the oldest run gets. Run ids rise with creation, as GitHub's do.
 	firstRunID int64 = 9_000_000_001
 
-	// The deploy workflow's four jobs, in the order they run, and the PR-checks workflow's
-	// roll-up job, which fails when any other check fails. The settings name the last three
-	// deploy jobs, so every Pipeline card has a job to follow.
 	buildJob        = "build / image"
 	stagingApplyJob = "staging-release / apply"
 	stagingE2EJob   = "staging-e2e / run"
@@ -76,22 +36,14 @@ const (
 	rollupJob       = "checks-complete"
 )
 
-// DefaultNow is the moment a Spec that names none ends its history: a fixed UTC midnight, never
-// the wall clock, so two runs of one Spec write the same rows.
 var DefaultNow = time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 
-// projectKey is what projects.key admits (migration 0001).
 var projectKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 
-// system is the actor of every row this package writes that records one. Its id is deliverytest,
-// the package the history was written from before Write moved here, so the rows stay the same.
 var system = model.Actor{Kind: "system", ID: "deliverytest"}
 
-// authors are the population authors every pull request is written by.
 var authors = []string{"dev-ana", "dev-ben", "dev-chi", "dev-dai", "dev-eli"}
 
-// deployStages are the deploy workflow's jobs, each with how long it usually takes and how widely
-// that spreads (the sigma of a log-normal draw).
 var deployStages = []struct {
 	name   string
 	median time.Duration
@@ -103,7 +55,6 @@ var deployStages = []struct {
 	{productionJob, 6 * time.Minute, 0.3},
 }
 
-// The deploy stages a run can fail or be cancelled in, by their index in deployStages.
 const (
 	buildStage = iota
 	stagingApplyStage
@@ -111,11 +62,6 @@ const (
 	productionStage
 )
 
-// checkJobs are the PR-checks workflow's jobs besides the roll-up: how long each usually takes,
-// how often it fails, and the share of runs that run it (the rest skip it, which no measure
-// times). The two jobs most runs skip reach the slowest-jobs table's floor of
-// measures.SlowestMinResults timed results only over a few days, while every other job reaches it
-// in one.
 var checkJobs = []struct {
 	name   string
 	median time.Duration
@@ -133,26 +79,8 @@ var checkJobs = []struct {
 	{"security / scan", 4 * time.Minute, 0.01, 1},
 }
 
-// smokeTimeout is how long `e2e / smoke` runs before GitHub stops it; a third of its failures are
-// that timeout.
 const smokeTimeout = 30 * time.Minute
 
-// Spec is the history Write stores: the project it belongs to, the moment it ends, how many days
-// it covers, and the seed of every random draw. A zero field takes its default: DefaultProject,
-// DefaultNow, DefaultDays; a zero Seed is a seed like any other.
-//
-// OneProject, off by default, names an issue of the project on every pull request (issue_key,
-// Title and Attribution.TitleKeys): a new issue wherever the history would name one of the second
-// project, and a new plain issue (plainIssue) wherever it would name none. Because Write sets
-// default_repo only on Project (to DeployRepo) and leaves the other two repositories unowned,
-// callers that want issue_key alone to attribute every repository's pull requests to Project
-// clear the stored attribution inputs themselves. OneProject takes the same random draws, so the
-// history is the default one with those issues moved to the project and added to it (and the
-// project's issues numbered to match).
-//
-// IssueOffset, zero by default, is how many of the project's issue numbers another history took
-// already: the project's issues are numbered from IssueOffset+1, so this history can be written
-// beside that one. It takes the same random draws, so only the project's issue keys move.
 type Spec struct {
 	Project     string    `json:"project"`
 	Now         time.Time `json:"now"`
@@ -162,7 +90,6 @@ type Spec struct {
 	IssueOffset int       `json:"issue_offset,omitempty"`
 }
 
-// withDefaults is the spec with every zero field given its default.
 func (spec Spec) withDefaults() Spec {
 	if spec.Project == "" {
 		spec.Project = DefaultProject
@@ -177,47 +104,23 @@ func (spec Spec) withDefaults() Spec {
 	return spec
 }
 
-// Fixture is what Write stored, in the terms a caller asserts against, and the base's own verdict
-// on it: which deploys reached production and which pull requests they shipped, by
-// delivery.ProductionApplies and delivery.ContainingRun over the rows written.
 type Fixture struct {
-	// Spec is the spec Write was given, with every default filled in.
-	Spec Spec
-	// Project is the project whose issues most pull requests name, and whose default repository
-	// is the deploy repository; SecondProject is the project (with no default repository of its
-	// own) whose issues a few pull requests name on their rows.
-	Project, SecondProject string
-	// DeployRepo is the repository the settings name; Repos is the three repositories, the
-	// deploy repository first.
-	DeployRepo string
-	Repos      []string
-	// Settings is the delivery_settings row as Write gave it to delivery.PutSettings.
-	Settings delivery.DeliverySettings
-	// From and To are the two ends of the history: To is the Spec's Now, From is Days days
-	// before it. Every pull request merged, and every run was created, in [From, To).
-	From, To time.Time
-	// Issues is every issue key written, by project; UnownedP0 is the open P0 issues with no
-	// claim and no route among them, which the measures list.
-	Issues    map[string][]string
-	UnownedP0 []string
-	// PullRequests is every pull request written, oldest merge first and those merged in one
-	// instant by id, as delivery.ListPullRequestsInWindow lists them. UpdatedAt is left zero: the
-	// database stamps it.
-	PullRequests []delivery.DeliveryPullRequest
-	// Runs is every run written, by run id, and Jobs every job of each, by run id in
-	// delivery.ListRunJobs' order. A run or job still going at To carries no completion and no
-	// conclusion, as GitHub reports it.
-	Runs []delivery.DeliveryRun
-	Jobs map[int64][]delivery.DeliveryRunJob
-	// Applies is every deploy run's production apply (delivery.ProductionApplies over the deploy
-	// runs on main); Deployed and Waiting are the deploy repository's pull requests a deploy
-	// shipped by To and those still waiting at it (delivery.ContainingRun); ShippedNone is the
-	// applies that shipped no pull request.
+	Spec                           Spec
+	Project, SecondProject         string
+	DeployRepo                     string
+	Repos                          []string
+	Settings                       delivery.DeliverySettings
+	From, To                       time.Time
+	Issues                         map[string][]string
+	UnownedP0                      []string
+	PullRequests                   []delivery.DeliveryPullRequest
+	Runs                           []delivery.DeliveryRun
+	Jobs                           map[int64][]delivery.DeliveryRunJob
 	Applies                        []delivery.Apply
+	Shipped                        map[int]int64
 	Deployed, Waiting, ShippedNone int
 }
 
-// Summary is one line naming the history and its counts, which deliverytest.Seed logs.
 func (f Fixture) Summary() string {
 	jobs, deployRuns := 0, 0
 	for _, run := range f.Runs {
@@ -244,7 +147,6 @@ func (f Fixture) Summary() string {
 		len(f.Issues[f.Project]), f.Project, len(f.Issues[f.SecondProject]), f.SecondProject, len(f.UnownedP0))
 }
 
-// Write writes the history spec names into the database pool is on and answers what it wrote.
 func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
 	spec = spec.withDefaults()
 	second := spec.Project + "X"
@@ -283,12 +185,9 @@ func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
 	if err := s.write(ctx, pool); err != nil {
 		return Fixture{}, err
 	}
-	s.judge()
 	return s.fixture, nil
 }
 
-// seeding is one run of Write: the spec, the one random source, the history's two edges, the
-// issues and runs built so far, and the Fixture it answers.
 type seeding struct {
 	spec       Spec
 	rng        *rand.Rand
@@ -297,13 +196,10 @@ type seeding struct {
 	fixture    Fixture
 	prs        []delivery.DeliveryPullRequest
 	issues     []issue
-	// issueAt is each issue key's index in issues.
-	issueAt map[string]int
-	runs    []seededRun
+	issueAt    map[string]int
+	runs       []seededRun
 }
 
-// issue is one issue the history writes: what the issues table holds of it, and the latest merge
-// of a pull request naming it, which its close follows.
 type issue struct {
 	key, project, title string
 	number              int32
@@ -313,53 +209,40 @@ type issue struct {
 	open                bool
 }
 
-// seededRun is one run with its jobs, before the run ids are given out.
 type seededRun struct {
 	run  delivery.DeliveryRun
 	jobs []delivery.DeliveryRunJob
 }
 
-// within is a moment in [0, span), to the second, as GitHub times everything.
 func (s *seeding) within(span time.Duration) time.Duration {
 	return time.Duration(s.rng.Int64N(int64(span/time.Second))) * time.Second
 }
 
-// between is a duration in [low, high], to the second.
 func (s *seeding) between(low, high time.Duration) time.Duration {
 	return low + time.Duration(s.rng.Int64N(int64((high-low)/time.Second)+1))*time.Second
 }
 
-// count is a whole number in [low, high].
 func (s *seeding) count(low, high int) int {
 	return low + s.rng.IntN(high-low+1)
 }
 
-// chance is true with probability p.
 func (s *seeding) chance(p float64) bool {
 	return s.rng.Float64() < p
 }
 
-// lasting is a log-normal duration around median, to the second and at least one: how long one
-// job or one review takes, most near the median and a few far longer.
 func (s *seeding) lasting(median time.Duration, sigma float64) time.Duration {
 	drawn := time.Duration(float64(median) * math.Exp(sigma*s.rng.NormFloat64())).Round(time.Second)
 	return max(drawn, time.Second)
 }
 
-// part is a share of span between low and high, to the second: how far into a job it failed or
-// was cancelled.
 func (s *seeding) part(span time.Duration, low, high float64) time.Duration {
 	return time.Duration(float64(span) * (low + (high-low)*s.rng.Float64())).Round(time.Second)
 }
 
-// sha is a commit id: forty hex digits from the random source.
 func (s *seeding) sha() string {
 	return fmt.Sprintf("%016x%016x%08x", s.rng.Uint64(), s.rng.Uint64(), s.rng.Uint32())
 }
 
-// pullRequests draws every pull request of the history: each repository's merges spread over
-// each day, about twelve a day into the deploy repository, four into the second repository and
-// three into the third.
 func (s *seeding) pullRequests() {
 	perDay := [][2]int{{10, 14}, {2, 6}, {1, 5}}
 	for day := range s.spec.Days {
@@ -370,7 +253,6 @@ func (s *seeding) pullRequests() {
 			}
 		}
 	}
-	// Numbers rise with creation within each repository, as GitHub's do.
 	slices.SortStableFunc(s.prs, func(a, b delivery.DeliveryPullRequest) int {
 		return cmp.Or(a.CreatedAt.Compare(*b.CreatedAt), a.MergedAt.Compare(*b.MergedAt), strings.Compare(a.Repo, b.Repo))
 	})
@@ -383,9 +265,6 @@ func (s *seeding) pullRequests() {
 	}
 }
 
-// pullRequest draws one pull request merged into repo at merged: open for about seventy minutes
-// before it (a long tail to days), first committed some hours before it opened (one in ten has no
-// first commit GitHub reports), and one in five a rework of earlier work.
 func (s *seeding) pullRequest(repo string, merged time.Time) {
 	open := min(max(s.lasting(70*time.Minute, 1.1), 3*time.Minute), 5*24*time.Hour)
 	created := merged.Add(-open)
@@ -401,12 +280,6 @@ func (s *seeding) pullRequest(repo string, merged time.Time) {
 	})
 }
 
-// nameIssues gives each pull request, in creation order, the issue it names: about one in twenty
-// an issue of the second project (of the project under Spec.OneProject), a little over half an
-// issue of the project (a new one, or now and then one a recent pull request already named), and
-// the rest none, or under Spec.OneProject a new issue of the project of their own, which takes no
-// draw (plainIssue). Each issue closes half an hour after the last pull request naming it merged,
-// and stays open where that falls past the history's end.
 func (s *seeding) nameIssues() {
 	elsewhere := s.fixture.SecondProject
 	if s.spec.OneProject {
@@ -445,8 +318,6 @@ func (s *seeding) nameIssues() {
 	}
 }
 
-// newIssue writes one issue of project, opened some hours before the pull request that first
-// names it, a quarter of them with no priority and the rest P1 to P3.
 func (s *seeding) newIssue(project string, before time.Time) string {
 	var priority *int16
 	if !s.chance(0.25) {
@@ -455,14 +326,10 @@ func (s *seeding) newIssue(project string, before time.Time) string {
 	return s.addIssue(project, priority, before.Add(-s.between(time.Hour, 48*time.Hour)))
 }
 
-// plainIssue writes one issue of project with no priority, opened an hour before the pull request
-// that names it, and takes no draw of the random source, so the history around it is the one the
-// same spec writes without it.
 func (s *seeding) plainIssue(project string, before time.Time) string {
 	return s.addIssue(project, nil, before.Add(-time.Hour))
 }
 
-// addIssue writes one issue of project, the next number of it, with priority, opened at opened.
 func (s *seeding) addIssue(project string, priority *int16, opened time.Time) string {
 	number := s.nextNumber(project)
 	key := fmt.Sprintf("%s-%d", project, number)
@@ -475,8 +342,6 @@ func (s *seeding) addIssue(project string, priority *int16, opened time.Time) st
 	return key
 }
 
-// nextNumber is the number the next issue of project takes: after the issues the history has
-// written of it, and after Spec.IssueOffset for the history's own project.
 func (s *seeding) nextNumber(project string) int32 {
 	taken := len(s.fixture.Issues[project])
 	if project == s.fixture.Project {
@@ -485,8 +350,6 @@ func (s *seeding) nextNumber(project string) int32 {
 	return int32(taken + 1)
 }
 
-// unownedP0 writes two open P0 issues of the project with no claim and no route, which the
-// measures list as unowned and judge the P0 target by.
 func (s *seeding) unownedP0() {
 	for _, age := range []time.Duration{72 * time.Hour, 20 * time.Hour} {
 		number := s.nextNumber(s.fixture.Project)
@@ -501,8 +364,6 @@ func (s *seeding) unownedP0() {
 	}
 }
 
-// deployRuns draws the deploy workflow's push runs on main of the deploy repository, eighteen to
-// twenty-two a day.
 func (s *seeding) deployRuns() {
 	for day := range s.spec.Days {
 		start := s.from.AddDate(0, 0, day)
@@ -512,11 +373,6 @@ func (s *seeding) deployRuns() {
 	}
 }
 
-// deployRun draws one deploy run GitHub created at created. Its four jobs run one after another,
-// and a job that fails or is cancelled leaves the jobs after it skipped: about three in four runs
-// reach production, the production job fails in one in twenty and is cancelled in one in thirty,
-// and the rest stop in an earlier stage. In the outage at the end of the history every production
-// job fails.
 func (s *seeding) deployRun(created time.Time) {
 	started := created.Add(s.between(5*time.Second, time.Minute))
 	if !started.Before(s.spec.Now) {
@@ -576,8 +432,6 @@ func (s *seeding) deployRun(created time.Time) {
 	}, jobs)
 }
 
-// checkRuns draws the PR-checks workflow's pull_request runs of the deploy repository, fifty-five
-// to sixty-five a day.
 func (s *seeding) checkRuns() {
 	var numbers []int
 	for _, pr := range s.prs {
@@ -593,10 +447,6 @@ func (s *seeding) checkRuns() {
 	}
 }
 
-// checkRun draws one PR-checks run of pull request number that started at started: its nine
-// checks run side by side, each failing at its own rate, and the roll-up job follows them and
-// fails when any failed. One run in twenty is cancelled partway, which cancels every check still
-// running and the roll-up.
 func (s *seeding) checkRun(started time.Time, number int) {
 	if !started.Before(s.spec.Now) {
 		return
@@ -652,14 +502,10 @@ func (s *seeding) checkRun(started time.Time, number int) {
 	}, jobs)
 }
 
-// job is one job of a run as GitHub reports it once it has finished.
 func job(name string, started, completed time.Time, conclusion delivery.DeliveryJobConclusion) delivery.DeliveryRunJob {
 	return delivery.DeliveryRunJob{Name: name, StartedAt: &started, CompletedAt: &completed, Conclusion: &conclusion}
 }
 
-// addRun keeps a run as the database holds it at the history's end: a job GitHub had not started
-// by then is not listed yet, a job still going has no completion and no conclusion, and so has
-// the run while any of its jobs, or the run itself, is still going.
 func (s *seeding) addRun(run delivery.DeliveryRun, jobs []delivery.DeliveryRunJob) {
 	now := s.spec.Now
 	listed := jobs[:0]
@@ -680,8 +526,6 @@ func (s *seeding) addRun(run delivery.DeliveryRun, jobs []delivery.DeliveryRunJo
 	s.runs = append(s.runs, seededRun{run: run, jobs: listed})
 }
 
-// numberRuns gives out the run ids, rising with creation, and fills in each run's repository and
-// URL and each job's run.
 func (s *seeding) numberRuns() {
 	slices.SortStableFunc(s.runs, func(a, b seededRun) int {
 		return cmp.Or(a.run.Created().Compare(b.run.Created()), a.run.StartedAt.Compare(b.run.StartedAt), strings.Compare(a.run.HeadSHA, b.run.HeadSHA))
@@ -703,43 +547,34 @@ func (s *seeding) numberRuns() {
 	}
 }
 
-// judge is the base's own verdict on what was written: every deploy run's production apply, the
-// deploy repository's pull requests each apply shipped first, and the applies that shipped none.
-func (s *seeding) judge() {
-	var deploys []delivery.DeliveryRun
-	for _, run := range s.fixture.Runs {
-		if run.Kind == delivery.DeliveryRunKindDeploy {
-			deploys = append(deploys, run)
-		}
+func (s *seeding) ship(ctx context.Context, pool *store.Pool) error {
+	shipping, err := linearhistory.ShipLinearly(ctx, pool, s.fixture.Settings)
+	if err != nil {
+		return fmt.Errorf("ship the history of %s: %w", s.spec.Project, err)
 	}
-	s.fixture.Applies = delivery.ProductionApplies(deploys, s.fixture.Jobs, s.fixture.Settings.Production()).Applies
+	s.fixture.Applies, s.fixture.Shipped = shipping.Applies, map[int]int64{}
 	shipped := map[int64]int{}
-	for _, pr := range s.fixture.PullRequests {
+	for i, pr := range s.fixture.PullRequests {
 		if pr.Repo != s.fixture.DeployRepo {
 			continue
 		}
-		if apply := delivery.ContainingRun(pr, s.fixture.DeployRepo, s.fixture.Applies); apply != nil {
-			s.fixture.Deployed++
-			shipped[apply.RunID]++
+		run, held := shipping.Shipped[pr.Number]
+		if !held {
+			s.fixture.Waiting++
 			continue
 		}
-		s.fixture.Waiting++
+		s.fixture.Shipped[i] = run
+		s.fixture.Deployed++
+		shipped[run]++
 	}
 	for _, apply := range s.fixture.Applies {
 		if shipped[apply.RunID] == 0 {
 			s.fixture.ShippedNone++
 		}
 	}
+	return nil
 }
 
-// write stores the history, one statement per table: the settings through delivery.PutSettings,
-// the one write of that row, and every other table as arrays unnested into one insert, so a
-// history of eighty thousand jobs costs a handful of round trips. The tables go in the order their
-// foreign keys need: projects and issues before the pull requests that name them, and the runs
-// before their jobs. A project that has a row already keeps it, so the history can join a project
-// another history made first, and takes the history's default repository only where it has none.
-// A project it makes names alice as its default assignee, the column every project fills (store
-// migration 20261111210103); no delivery measure reads it.
 func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	exec := func(what, statement string, args ...any) error {
 		if _, err := pool.Exec(ctx, statement, args...); err != nil {
@@ -768,11 +603,12 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	if err := s.writePullRequests(exec); err != nil {
 		return err
 	}
-	return s.writeRuns(exec)
+	if err := s.writeRuns(exec); err != nil {
+		return err
+	}
+	return s.ship(ctx, pool)
 }
 
-// writeIssues stores every issue. An issue closes half an hour after the last pull request
-// naming it merged, and is still open where that falls at or past the history's end.
 func (s *seeding) writeIssues(exec func(what, statement string, args ...any) error, actor string) error {
 	count := len(s.issues)
 	keys, projects, titles, statuses, ranks := make([]string, count), make([]string, count), make([]string, count), make([]string, count), make([]string, count)
@@ -802,9 +638,6 @@ func (s *seeding) writeIssues(exec func(what, statement string, args ...any) err
 		actor, keys, projects, numbers, titles, statuses, ranks, priorities, opened, closed)
 }
 
-// writePullRequests stores every pull request as a complete row (partial false), with the
-// attribution inputs the completing fetch reads: the issue key its title names, and no cited
-// issue, branch key or commit key. The answer's PullRequests are then put in merge order.
 func (s *seeding) writePullRequests(exec func(what, statement string, args ...any) error) error {
 	count := len(s.prs)
 	repos, titles, urls, authorsOf, shas := make([]string, count), make([]string, count), make([]string, count), make([]string, count), make([]string, count)
@@ -838,9 +671,6 @@ func (s *seeding) writePullRequests(exec func(what, statement string, args ...an
 	return nil
 }
 
-// writeRuns stores every run and then every job. A run whose jobs had all finished by the
-// history's end carries jobs_complete, as delivery.UpsertRunJobs records a listing GitHub gave
-// after the run ended.
 func (s *seeding) writeRuns(exec func(what, statement string, args ...any) error) error {
 	count := len(s.fixture.Runs)
 	ids := make([]int64, count)
@@ -893,7 +723,6 @@ func (s *seeding) writeRuns(exec func(what, statement string, args ...any) error
 		s.fixture.DeployRepo, jobRuns, jobNames, jobStarted, jobCompleted, jobConclusions)
 }
 
-// maxTime is the later of two moments.
 func maxTime(a, b time.Time) time.Time {
 	if a.After(b) {
 		return a
@@ -901,7 +730,6 @@ func maxTime(a, b time.Time) time.Time {
 	return b
 }
 
-// minTime is the earlier of two moments.
 func minTime(a, b time.Time) time.Time {
 	if a.Before(b) {
 		return a

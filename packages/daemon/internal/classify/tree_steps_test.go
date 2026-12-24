@@ -8,11 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// specOnly is the list `gates.design: root-issues` resolves to.
 var specOnly = []record.DesignStep{record.DesignStepSpec}
 
-// treeRow is one registered gate row of LEGION-208 at version 2, approved at that version when
-// open, else approved at none.
 func treeRow(step record.DesignStep, open bool) record.DesignGate {
 	row := record.DesignGate{Issue: "LEGION-208", Step: step, ArtifactID: "artifact-" + string(step), LatestVersion: 2}
 	if open {
@@ -21,7 +18,6 @@ func treeRow(step record.DesignStep, open bool) record.DesignGate {
 	return row
 }
 
-// treeRows is the rows by their step.
 func treeRows(rows ...record.DesignGate) map[record.DesignStep]record.DesignGate {
 	gates := make(map[record.DesignStep]record.DesignGate, len(rows))
 	for _, row := range rows {
@@ -30,11 +26,6 @@ func treeRows(rows ...record.DesignGate) map[record.DesignStep]record.DesignGate
 	return gates
 }
 
-// A tree is gated on the steps the deployment gates and on criteria when its root registered the
-// Verification document beside a deployment that gates spec and not criteria. No other row joins
-// the list: a decisions row under spec alone, a criteria row under `off` and a criteria row under
-// a deployment without spec all leave the deployment's own list, and a deployment that gates
-// criteria already names it once.
 func TestTreeStepsAddCriteriaOnlyWhereTheRootRegisteredItBesideSpecAlone(t *testing.T) {
 	criteria := treeRows(treeRow(record.DesignStepCriteria, false))
 	for _, tc := range []struct {
@@ -47,17 +38,12 @@ func TestTreeStepsAddCriteriaOnlyWhereTheRootRegisteredItBesideSpecAlone(t *test
 			want: specOnly},
 		{name: "spec alone, a criteria row", deployment: specOnly, rows: criteria,
 			want: []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}},
-		{name: "spec alone, a decisions row", deployment: specOnly, rows: treeRows(treeRow(record.DesignStepDecisions, false)),
-			want: specOnly},
 		{name: "off, a criteria row kept", deployment: []record.DesignStep{}, rows: criteria, want: []record.DesignStep{}},
-		{name: "decisions and spec, a criteria row",
-			deployment: []record.DesignStep{record.DesignStepDecisions, record.DesignStepSpec}, rows: criteria,
-			want: []record.DesignStep{record.DesignStepDecisions, record.DesignStepSpec, record.DesignStepCriteria}},
+		{name: "criteria alone, a criteria row", deployment: []record.DesignStep{record.DesignStepCriteria}, rows: criteria,
+			want: []record.DesignStep{record.DesignStepCriteria}},
 		{name: "criteria and spec, a criteria row",
 			deployment: []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}, rows: criteria,
 			want: []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}},
-		{name: "decisions alone, a criteria row", deployment: []record.DesignStep{record.DesignStepDecisions}, rows: criteria,
-			want: []record.DesignStep{record.DesignStepDecisions}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := TreeSteps(tc.deployment, tc.rows); !slices.Equal(got, tc.want) {
@@ -66,20 +52,13 @@ func TestTreeStepsAddCriteriaOnlyWhereTheRootRegisteredItBesideSpecAlone(t *test
 		})
 	}
 
-	// The deployment's list is the configuration every tree reads, so a tree that adds criteria
-	// never writes it into the room the list's own array has left.
-	backing := []record.DesignStep{record.DesignStepSpec, record.DesignStepDecisions}
+	backing := []record.DesignStep{record.DesignStepSpec, record.DesignStepSpec}
 	if got := TreeSteps(backing[:1], criteria); !slices.Equal(got, []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}) ||
-		backing[1] != record.DesignStepDecisions {
+		backing[1] != record.DesignStepSpec {
 		t.Fatalf("TreeSteps over a list with room = %v, leaving the list's array %v; want the criteria step added and the array as it was", got, backing)
 	}
 }
 
-// Under spec alone a registered criteria row holds the tree as the spec row does, in each of the
-// three rules that read a tree's rows: the tree's work runs only once both are approved, the step
-// that holds it is the first closed of the two with the spec first, and the step a person is
-// asked about is the same. A root without a criteria row is gated on the spec alone, and under
-// `off` a criteria row kept from before holds nothing.
 func TestTheGateRulesHoldARegisteredCriteriaRowUnderSpecAlone(t *testing.T) {
 	spec, specClosed := treeRow(record.DesignStepSpec, true), treeRow(record.DesignStepSpec, false)
 	criteria, criteriaClosed := treeRow(record.DesignStepCriteria, true), treeRow(record.DesignStepCriteria, false)
@@ -88,10 +67,8 @@ func TestTheGateRulesHoldARegisteredCriteriaRowUnderSpecAlone(t *testing.T) {
 		deployment []record.DesignStep
 		rows       map[record.DesignStep]record.DesignGate
 		open       bool
-		// closed is the step FirstClosedStep names, "" when every step is open.
-		closed record.DesignStep
-		// standing is the step StandingGate names, "" when it stands on none.
-		standing record.DesignStep
+		closed     record.DesignStep
+		standing   record.DesignStep
 	}{
 		{name: "the spec approved, the Verification document not", deployment: specOnly, rows: treeRows(spec, criteriaClosed),
 			closed: record.DesignStepCriteria, standing: record.DesignStepCriteria},
@@ -122,7 +99,6 @@ func TestTheGateRulesHoldARegisteredCriteriaRowUnderSpecAlone(t *testing.T) {
 	}
 }
 
-// stepsOf is the steps rows holds, in the order a gate runs them.
 func stepsOf(rows map[record.DesignStep]record.DesignGate) []record.DesignStep {
 	var steps []record.DesignStep
 	for _, step := range record.DesignSteps {

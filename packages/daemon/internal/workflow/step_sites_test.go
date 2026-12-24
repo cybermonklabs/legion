@@ -9,26 +9,22 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// stepClock is the clock of every engine these tests build: each start and end they read is
-// stamped with it.
 var stepClock = time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
 
-// stepEngine is the engine the step record tests drive: testEngine with no design gate, the fixed
-// clock stepClock, and agent as the daemon's read of a step's agent (nil reads none).
 func stepEngine(agent func(claim.Token) StepAgent) *Engine {
 	return gatedStepEngine(config.DesignGateOff, agent)
 }
 
-// gatedStepEngine is stepEngine on a deployment whose design gate is policy, as the daemon builds
-// its engine at boot.
 func gatedStepEngine(policy config.DesignGate, agent func(claim.Token) StepAgent) *Engine {
 	engine := testEngine(policy, nil)
 	engine.cfg.Clock = func() time.Time { return stepClock }
@@ -38,35 +34,63 @@ func gatedStepEngine(policy config.DesignGate, agent func(claim.Token) StepAgent
 	return engine
 }
 
-// placeOf is the place of kind at step in the task default, the key an expected id is computed
-// from (StepID).
 func placeOf(kind string, step int) record.StepPlace {
 	return record.StepPlace{Task: "default", Kind: kind, Place: step}
 }
 
-// stepRoot is the root LEGION-208 standing at at, generation 1, with its open pull request #42.
 func stepRoot(t *testing.T, pool *pgxpool.Pool, at phase.Phase) record.Issue {
 	t.Helper()
-	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-		Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
-	seedIssue(t, pool, root)
-	seedTreeLifecycle(t, pool, root.Key)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
+	return stepRootOf(t, pool, "LEGION-208", at)
+}
+
+func stepRootOf(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase) record.Issue {
+	t.Helper()
+	return stepRootAt(t, pool, key, at, 1)
+}
+
+func stepRootAt(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, generation uint64) record.Issue {
+	t.Helper()
+	root := stepRootIssue(t, pool, key, at, generation)
+	seedStepRootPullRequest(t, pool, root)
 	return root
 }
 
-// stepChild is the child key of LEGION-208 standing at at, generation 3.
+func stepRootIssue(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, generation uint64) record.Issue {
+	t.Helper()
+	root := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key,
+		Project: "LEGION", Title: "root", Phase: at, Generation: generation, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	seedIssue(t, pool, root)
+	seedTreeLifecycle(t, pool, root.Key)
+	return root
+}
+
+func seedStepRootPullRequest(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
+	t.Helper()
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+		Branch: claim.IssueBranch(root.Key), HeadSHA: "head", Failing: []string{}})
+}
+
 func stepChild(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, hold *record.Hold) record.Issue {
 	t.Helper()
-	parent := "LEGION-208"
-	child := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent, Project: "LEGION",
-		Title: key, Parent: &parent, Phase: at, Hold: hold, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
-	seedIssue(t, pool, child)
+	child := stepChildRecord(key, at, hold)
+	seedAt(t, pool, child, at)
 	return child
 }
 
-// seedChildPR gives LEGION-209 its pull request #43 in state, with its merge commit where merged.
+func stepChildOn(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, ownPlan func()) record.Issue {
+	t.Helper()
+	child := stepChildRecord(key, at, nil)
+	seedIssue(t, pool, child)
+	ownPlan()
+	return child
+}
+
+func stepChildRecord(key string, at phase.Phase, hold *record.Hold) record.Issue {
+	parent := "LEGION-208"
+	return record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent, Project: "LEGION",
+		Title: key, Parent: &parent, Phase: at, Hold: hold, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
+}
+
 func seedChildPR(t *testing.T, pool *pgxpool.Pool, state record.PullRequestState) {
 	t.Helper()
 	pr := record.PullRequest{State: state, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43,
@@ -77,25 +101,42 @@ func seedChildPR(t *testing.T, pool *pgxpool.Pool, state record.PullRequestState
 	seedPR(t, pool, pr)
 }
 
-// mergingChild seeds LEGION-209 at the retro under LEGION-208, with its open pull request, and
-// moves it into merging through engine: the start of its merge step, which the test then ends.
 func mergingChild(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	stepChild(t, pool, "LEGION-209", phase.Retro, nil)
 	seedChildPR(t, pool, record.PullRequestOpen)
-	move(t, pool, engine, "LEGION-209", TriggerRetroCompleted, "", record.PhaseRow{})
+	move(t, pool, engine, "LEGION-209", TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 }
 
-// holdFrom holds key from the phase from, where the death of that phase's worker's claim leaves it.
 func holdFrom(t *testing.T, pool *pgxpool.Pool, key string, from phase.Phase) {
 	t.Helper()
 	held := issueRecord(t, pool, key)
-	held.Phase, held.Hold = phase.Held, &record.Hold{From: from}
-	seedIssue(t, pool, *held)
+	held.Hold = &record.Hold{From: from}
+	seedAt(t, pool, *held, phase.Held)
 }
 
-// onStored runs write in one transaction on key's record as the store holds it, as a fact applies
-// it (applyInTx).
+func startedUncounted(t *testing.T, pool *pgxpool.Pool, key string, at record.StepPlace) {
+	t.Helper()
+	execSQL(t, pool, `delete from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4`, key, at.Task, at.Kind, at.Place)
+}
+
+func releaseBeforeEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, entry int64, raised time.Time) {
+	t.Helper()
+	tag, err := pool.Exec(t.Context(), `update phases set entry = $3, entry_raised_at = $4 where issue = $1 and role = $2`, key, string(role), entry, raised)
+	if err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("write the %s's entry %d of %s as the release before wrote it: %d rows, %v", role, entry, key, tag.RowsAffected(), err)
+	}
+}
+
+func entryOnOpenRun(t *testing.T, pool *pgxpool.Pool, key string, place record.StepPlace, entry record.RunEntry) {
+	t.Helper()
+	tag, err := pool.Exec(t.Context(), `update step_starts set entry = $5, entry_task = $6, given_task = $7
+		where issue = $1 and task = $2 and kind = $3 and place = $4 and run = 'open'`, key, place.Task, place.Kind, place.Place, entry.Entry, entry.Task, entry.Given)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("write entry %d on the open run of %s at %+v: %d rows, %v", entry.Entry, key, place, tag.RowsAffected(), err)
+	}
+}
+
 func onStored(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, write func(ctx context.Context, tx pgx.Tx, issue record.Issue) error) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -107,22 +148,21 @@ func onStored(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, writ
 	})
 }
 
-// move runs one transition of key on trigger (into target, for a backward move) through engine,
-// on the record as the store holds it, with handoff as the completion's row.
-func move(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, trigger TriggerKind, target phase.Phase, handoff record.PhaseRow) {
+func move(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow) {
 	t.Helper()
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 		if err != nil {
 			return err
 		}
-		// A move no completion records (a backward move) says why, as the engine
-		// requires of its notice; the other moves carry the reason unread.
-		return engine.transition(ctx, tx, issue, trigger, target, handoff, pr, "the step test's move")
+		s, err := firstScope(ctx, tx, engine, issue)
+		if err != nil {
+			return err
+		}
+		return engine.transition(ctx, tx, s, trigger, target, handoff, pr, "the step test's move")
 	})
 }
 
-// stepWrites is every step record row issue's outbox holds, in the order they were written.
 func stepWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StepRecord {
 	t.Helper()
 	var got []record.StepRecord
@@ -139,7 +179,15 @@ func stepWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StepRec
 func isStart(w record.StepRecord) bool { return w.StartedAt != nil && w.EndedAt == nil }
 func isEnd(w record.StepRecord) bool   { return w.EndedAt != nil && w.Result != nil }
 
-// writesAt is the writes of one place among writes, those of kind at step, in their order.
+func mergeRuns(t *testing.T, pool *pgxpool.Pool, issue string) int {
+	t.Helper()
+	var runs int
+	if err := pool.QueryRow(t.Context(), `select count(*) from step_starts where issue = $1 and kind = 'merge'`, issue).Scan(&runs); err != nil {
+		t.Fatalf("count the merge runs of %s: %v", issue, err)
+	}
+	return runs
+}
+
 func writesAt(writes []record.StepRecord, kind string, step int) []record.StepRecord {
 	var at []record.StepRecord
 	for _, w := range writes {
@@ -150,8 +198,6 @@ func writesAt(writes []record.StepRecord, kind string, step int) []record.StepRe
 	return at
 }
 
-// runOf is the latest start and the latest end among writes of kind at step, the zero record for
-// none.
 func runOf(writes []record.StepRecord, kind string, step int) (start, end record.StepRecord) {
 	for _, w := range writesAt(writes, kind, step) {
 		if isStart(w) {
@@ -164,7 +210,6 @@ func runOf(writes []record.StepRecord, kind string, step int) (start, end record
 	return start, end
 }
 
-// resultOf is the result an end write carries, "" for a start.
 func resultOf(w record.StepRecord) string {
 	if w.Result == nil {
 		return ""
@@ -172,8 +217,6 @@ func resultOf(w record.StepRecord) string {
 	return *w.Result
 }
 
-// assertEnd fails unless w is the end of kind/step of issue's generation with result, returning
-// to returned (nil: returning nowhere).
 func assertEnd(t *testing.T, w record.StepRecord, kind string, step int, generation uint64, result string, returned *int) {
 	t.Helper()
 	if !isEnd(w) || w.Kind != kind || w.Step != step || w.Generation != generation || resultOf(w) != result || w.Task != "default" {
@@ -184,19 +227,15 @@ func assertEnd(t *testing.T, w record.StepRecord, kind string, step int, generat
 	}
 }
 
-// A record's start and its end are two writes, maybe made by two daemons with a restart between
-// them, and they meet in one record only when both compute one id. The count of starts is what
-// carries it: a row of the store, raised by the start and read unchanged by the end.
 func TestTheStartAndTheEndOfARunShareAnIDAcrossARestart(t *testing.T) {
 	t.Parallel()
 	run := func(t *testing.T, between func(pool *pgxpool.Pool)) (start, end record.StepRecord, pool *pgxpool.Pool) {
 		pool = migratedPool(t)
-		stepRoot(t, pool, phase.Implementing)
-		move(t, pool, stepEngine(nil), "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
+		seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
+		move(t, pool, stepEngine(nil), "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		between(pool)
-		// The restart: a new engine on a new store over the same database, and its boot.
 		rebooted(t, pool)
-		move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterPassed, "", record.PhaseRow{})
+		move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 		start, end = runOf(stepWrites(t, pool, "LEGION-208"), "step", 3)
 		return start, end, pool
 	}
@@ -213,9 +252,7 @@ func TestTheStartAndTheEndOfARunShareAnIDAcrossARestart(t *testing.T) {
 	}
 	t.Run("control", func(t *testing.T) {
 		start, end, _ := run(t, func(pool *pgxpool.Pool) {
-			if _, err := pool.Exec(t.Context(), `delete from step_starts where issue = 'LEGION-208'`); err != nil {
-				t.Fatalf("delete the count: %v", err)
-			}
+			countedNone(t, pool, "LEGION-208")
 		})
 		if start.ID == "" || end.ID == start.ID {
 			t.Fatalf("with the count deleted between the engines the end's id is %s and the start's %s; the count is what carries the id, so they must differ", end.ID, start.ID)
@@ -223,23 +260,17 @@ func TestTheStartAndTheEndOfARunShareAnIDAcrossARestart(t *testing.T) {
 	})
 }
 
-// The end of a run writes again the moment its start wrote, so the record's start is one moment
-// whichever of the two writes reaches Dispatch first: the start is stamped to the microsecond,
-// the precision the count of starts keeps it at, and the end, written by another engine after a
-// restart, carries that moment and its own later one. The two engines' clocks differ and read
-// nanoseconds, so an end that wrote its own moment as the start, or a start finer than what its
-// end reads back, shows here.
 func TestAnEndWritesTheMomentItsStartWrote(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Implementing)
+	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 	began := time.Date(2026, 11, 17, 1, 2, 3, 456789123, time.UTC)
 	ended := began.Add(90*time.Minute + 987654321*time.Nanosecond)
 	starting, ending := stepEngine(nil), stepEngine(nil)
 	starting.cfg.Clock = func() time.Time { return began }
 	ending.cfg.Clock = func() time.Time { return ended }
-	move(t, pool, starting, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
-	move(t, pool, ending, "LEGION-208", TriggerTesterPassed, "", record.PhaseRow{})
+	move(t, pool, starting, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, ending, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 	start, end := runOf(stepWrites(t, pool, "LEGION-208"), "step", 3)
 	if want := began.Truncate(time.Microsecond); start.StartedAt == nil || !start.StartedAt.Equal(want) {
 		t.Fatalf("the start of testing began at %v, want %s, the moment its engine read to the microsecond", start.StartedAt, want)
@@ -249,19 +280,16 @@ func TestAnEndWritesTheMomentItsStartWrote(t *testing.T) {
 	}
 }
 
-// A review's request for changes ends the review failed, naming the implementation step it sends
-// the work back to, and starts the implementer again: a second start of step 2, which is another
-// record than the first.
 func TestAFailedReviewEndsFailedAndStartsTheImplementerAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Planning)
+	seedAt(t, pool, stepRoot(t, pool, phase.Planning), phase.Planning)
 	engine := stepEngine(nil)
-	move(t, pool, engine, "LEGION-208", TriggerPlannerCompleted, "", record.PhaseRow{})
-	move(t, pool, engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
-	move(t, pool, engine, "LEGION-208", TriggerTesterPassed, "", record.PhaseRow{})
+	move(t, pool, engine, "LEGION-208", TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 	before := len(stepWrites(t, pool, "LEGION-208"))
-	move(t, pool, engine, "LEGION-208", TriggerReviewRejected, "", record.PhaseRow{})
+	move(t, pool, engine, "LEGION-208", TriggerReviewRejected, record.TaskPlace{}, record.PhaseRow{})
 	writes := stepWrites(t, pool, "LEGION-208")
 	if len(writes) != before+2 {
 		t.Fatalf("the rejection wrote %d step rows, want its end and one start: %+v", len(writes)-before, writes[before:])
@@ -279,16 +307,12 @@ func TestAFailedReviewEndsFailedAndStartsTheImplementerAgain(t *testing.T) {
 	}
 }
 
-// A move back to the retro returns the work to place 0, the retro's: the end of the merge it
-// interrupts is failed, its merger having asked for the move, and names returned_to 0, present in
-// the row the outbox holds, where the forward end of the retro before it names none. A 0 left out
-// would read as a return to nowhere.
 func TestAMoveBackToTheRetroReturnsToPlaceZero(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Retro)
+	seedAt(t, pool, stepRoot(t, pool, phase.Retro), phase.Retro)
 	engine := stepEngine(nil)
-	move(t, pool, engine, "LEGION-208", TriggerRetroCompleted, "", record.PhaseRow{})
+	move(t, pool, engine, "LEGION-208", TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 	applyFacts(t, pool, engine)("merger-moves-back", intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Retro,
 		Reason: "the retro missed a finding"})
 	if got := issueAt(t, pool, "LEGION-208"); got != phase.Retro {
@@ -313,9 +337,6 @@ func TestAMoveBackToTheRetroReturnsToPlaceZero(t *testing.T) {
 	}
 }
 
-// A head that conflicts with its base moves no issue (dispatch://INFRA-4374): the merge forward
-// keeps the phase, so the step the issue stands in neither ends nor starts again, and its run goes
-// on through the merge.
 func TestAConflictEndsNoStep(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
@@ -328,27 +349,28 @@ func TestAConflictEndsNoStep(t *testing.T) {
 	}
 }
 
-// One run of a step gets one end, however many writes end it: a second end of the same run, in
-// the same transaction or a later one, finds the first end's mark in the store and queues nothing,
-// and so does a second end of a step that started under the release before. The promotion's start
-// of a step whose run is open writes nothing either (StartStepRecord), since that run goes on; a
-// start once the run ended opens the next run, whose end is queued again.
 func TestTwoEndsOfOneRunQueueOneRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Implementing)
+	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 	stepChild(t, pool, "LEGION-209", phase.Testing, nil)
+	startedUncounted(t, pool, "LEGION-209", placeOf("step", 3))
 	engine := stepEngine(nil)
-	move(t, pool, engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	endTwice := func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		w, err := engine.walk(ctx, tx, issue)
+		s, err := firstScope(ctx, tx, engine, issue)
 		if err != nil {
 			return err
 		}
-		if err := engine.endStep(ctx, tx, issue, w, stepStopped); err != nil {
+		w := s.walk
+		run, _, err := engine.store.LatestRun(ctx, tx, issue.Key, placeOf("step", 3))
+		if err != nil {
 			return err
 		}
-		return engine.endStep(ctx, tx, issue, w, stepStopped)
+		if err := engine.endStep(ctx, tx, run, issue, w, standingIn(record.StandsAt(issue)), stepStopped); err != nil {
+			return err
+		}
+		return engine.endStep(ctx, tx, run, issue, w, standingIn(record.StandsAt(issue)), stepStopped)
 	}
 	for _, key := range []string{"LEGION-208", "LEGION-209"} {
 		onStored(t, pool, engine, key, endTwice)
@@ -385,24 +407,90 @@ func TestTwoEndsOfOneRunQueueOneRow(t *testing.T) {
 	}
 }
 
-// The end of a step carries the session and the model the daemon reads of its agent at that end,
-// one read's pair, and the handoff record the ending role's completion named; the start carries
-// neither, since Dispatch keeps the first value it is given of each field and only the end names
-// the model. A daemon that reads no agent writes neither, so the record names no session and no
-// model.
+func TestThePromotionRecordsEachJoinedStepsOwnNumberedAgent(t *testing.T) {
+	t.Parallel()
+	for _, joined := range []struct {
+		words string
+		at    phase.Phase
+		roles []claim.Role
+	}{
+		{"tester+reviewer", phase.Testing, []claim.Role{claim.RoleTester, claim.RoleReviewer}},
+		{"reviewer+tester", phase.Reviewing, []claim.Role{claim.RoleReviewer, claim.RoleTester}},
+	} {
+		t.Run(joined.words, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			root := stepRoot(t, pool, joined.at)
+			parsed, err := plan.ParseSteps("implementer " + joined.words)
+			if err != nil {
+				t.Fatalf("parse joined steps: %v", err)
+			}
+			seedPlanSteps(t, pool, root.Key, root.Generation, planSteps(plan.BuiltinRoles(), root.Key, root.Generation, "a", parsed))
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"), stepPlace(2), record.TaskRunning)
+			})
+			standAsRows(t, pool, root.Key)
+			if _, err := pool.Exec(t.Context(), `update plan_steps set agent = role || '-2'
+				where issue = $1 and generation = $2 and position in (2, 3)`, root.Key, int64(root.Generation)); err != nil {
+				t.Fatalf("name the joined agents: %v", err)
+			}
+			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				return engine.StartStepRecord(ctx, tx, root)
+			})
+			onStored(t, pool, engine, root.Key, engine.StartStepRecord)
+			writes := stepWrites(t, pool, root.Key)
+			if len(writes) != 2 {
+				t.Fatalf("two promotions wrote %+v, want one start of each joined step", writes)
+			}
+			for i, role := range joined.roles {
+				want, err := claim.AgentToken("legion", root.Key, claim.Agent(string(role)+"-2"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				write := writes[i]
+				place := record.StepPlace{Task: "a", Kind: "step", Place: i + 2}
+				if !isStart(write) || write.Task != "a" || write.Step != i+2 || write.Role != string(role) ||
+					write.Agent != string(want) || write.ID != StepID(root.Key, root.Generation, place, 1) {
+					t.Fatalf("the %s's promotion record = %+v, want step %d of a under %s", role, write, i+2, want)
+				}
+			}
+			if got := issueOf(t, pool, engine, root.Key); got.Phase != joined.at {
+				t.Fatalf("promotion changed the join phase to %s, want %s", got.Phase, joined.at)
+			}
+			if got := taskOf(t, pool, engine, root.Key); got.Place != stepPlace(2) {
+				t.Fatalf("promotion changed the join's place to %+v, want step 2", got.Place)
+			}
+		})
+	}
+}
+
+func seedLaunch(t *testing.T, pool *pgxpool.Pool, agent string, generation uint64, profile string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `insert into claim_launches (claim, generation, role_profile) values ($1, $2, nullif($3::text, ''))`,
+		agent, int64(generation), profile); err != nil {
+		t.Fatalf("record the launch of %s at %d: %v", agent, generation, err)
+	}
+}
+
 func TestTheEndNamesTheModelThatAnswered(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Testing)
+	seedAt(t, pool, stepRoot(t, pool, phase.Testing), phase.Testing)
+	startedUncounted(t, pool, "LEGION-208", placeOf("step", 3))
 	raisedAt := stepClock.Add(-time.Hour)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Entry: 1, EntryRaisedAt: raisedAt})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester})
+	releaseBeforeEntry(t, pool, "LEGION-208", claim.RoleTester, 1, raisedAt)
+	tester := treeRoleToken(t, "LEGION-208", claim.RoleTester)
+	seedLaunch(t, pool, tester, 1, "legacy")
+	seedLaunch(t, pool, tester, 2, "rebuilt")
 	var asked []claim.Token
 	engine := stepEngine(func(agent claim.Token) StepAgent {
 		asked = append(asked, agent)
 		return StepAgent{Session: "s1", Model: "second/second-model"}
 	})
 	report := "0b0e4c3e-5d0a-4a35-9c55-1f2e3d4c5b6a"
-	move(t, pool, engine, "LEGION-208", TriggerTesterPassed, "", record.PhaseRow{Role: claim.RoleTester, HandoffRecord: report})
+	move(t, pool, engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{Role: claim.RoleTester, HandoffRecord: report})
 	writes := stepWrites(t, pool, "LEGION-208")
 	if len(writes) != 2 {
 		t.Fatalf("step rows = %+v, want the end of testing and the start of reviewing", writes)
@@ -412,36 +500,59 @@ func TestTheEndNamesTheModelThatAnswered(t *testing.T) {
 	if end.Session == nil || *end.Session != "s1" || end.Model == nil || *end.Model != "second/second-model" {
 		t.Fatalf("the end's session %v and model %v, want s1 and second/second-model", end.Session, end.Model)
 	}
+	if end.Profile == nil || *end.Profile != "rebuilt" {
+		t.Fatalf("the end's profile %v, want rebuilt, its agent's latest launch's", end.Profile)
+	}
 	if end.Report == nil || *end.Report != report || end.StartedAt == nil || !end.StartedAt.Equal(raisedAt) || !end.EndedAt.Equal(stepClock) {
 		t.Fatalf("the end = %+v, want report %s, started at the tester's entry %s and ended at %s", end, report, raisedAt, stepClock)
 	}
-	if start.Session != nil || start.Model != nil || !start.StartedAt.Equal(stepClock) {
-		t.Fatalf("the start = %+v, want no session, no model, started at %s", start, stepClock)
+	if start.Session != nil || start.Model != nil || start.Profile != nil || !start.StartedAt.Equal(stepClock) {
+		t.Fatalf("the start = %+v, want no session, no model, no profile, started at %s", start, stepClock)
 	}
-	if len(asked) != 1 || string(asked[0]) != treeRoleToken(t, "LEGION-208", claim.RoleTester) {
+	if len(asked) != 1 || string(asked[0]) != tester {
 		t.Fatalf("the agents asked = %v, want the tester's at the end alone", asked)
 	}
 
 	t.Run("no agent read", func(t *testing.T) {
 		pool := migratedPool(t)
-		stepRoot(t, pool, phase.Testing)
-		move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterPassed, "", record.PhaseRow{})
-		for _, w := range stepWrites(t, pool, "LEGION-208") {
+		seedAt(t, pool, stepRoot(t, pool, phase.Testing), phase.Testing)
+		seedLaunch(t, pool, treeRoleToken(t, "LEGION-208", claim.RoleTester), 1, "rebuilt")
+		move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+		writes := stepWrites(t, pool, "LEGION-208")
+		for _, w := range writes {
 			if w.Session != nil || w.Model != nil {
 				t.Fatalf("write = %+v, want no session and no model with no StepAgent", w)
 			}
 		}
+		if end := writes[0]; end.Profile == nil || *end.Profile != "rebuilt" {
+			t.Fatalf("the end's profile %v, want rebuilt: the profile is the launch's row's, not the agent read's", end.Profile)
+		}
 	})
+
+	for _, tc := range []struct {
+		name     string
+		launches []string
+	}{
+		{name: "a latest launch that names no profile", launches: []string{"rebuilt", ""}},
+		{name: "an agent with no launch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedAt(t, pool, stepRoot(t, pool, phase.Testing), phase.Testing)
+			for i, profile := range tc.launches {
+				seedLaunch(t, pool, treeRoleToken(t, "LEGION-208", claim.RoleTester), uint64(i+1), profile)
+			}
+			engine := stepEngine(func(claim.Token) StepAgent { return StepAgent{Session: "s1", Model: "second/second-model"} })
+			move(t, pool, engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+			for _, w := range stepWrites(t, pool, "LEGION-208") {
+				if w.Profile != nil {
+					t.Fatalf("write = %+v, want no profile", w)
+				}
+			}
+		})
+	}
 }
 
-// The report of a step is the handoff its role's completion named, whichever of that completion
-// and the review event lands first: an event that decides the round first ends the review before
-// the reviewer completes, and the completion then names its handoff on that ended run's record,
-// so one write of the run carries it. That write is the run's: its id, its role, its type, its
-// agent and its generation, for a review this release started and counted (count 1) as for one
-// that ran at the upgrade (count 0), whose end the store gave the count. The review's handoff is
-// the review's alone: the sign-off that ends accepting passes the reviewer's row, and the record
-// of acceptance names no report.
 func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 	t.Parallel()
 	const report = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
@@ -465,12 +576,10 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				pool := migratedPool(t)
 				seedReview(t, pool, "green")
+				startedUncounted(t, pool, "LEGION-208", placeOf("step", 4))
 				engine := testEngine(config.DesignGateRootIssues, nil)
 				var starts int64
 				if counted {
-					// The start this release counted is in the store before the daemon boots, so
-					// it is written with no boot pass before it (factTx); the boot then finds
-					// the run open and opens nothing.
 					factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 						issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
 						if err != nil {
@@ -479,14 +588,18 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 						return engine.StartStepRecord(ctx, tx, *issue)
 					})
 					starts = 1
+				} else {
+					openUncountedRuns(t, pool, engine)
 				}
+				entryOnOpenRun(t, pool, "LEGION-208", placeOf("step", 4),
+					record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42."})
 				apply := applyFacts(t, pool, engine)
 				review := func() {
 					apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: tc.decision, CommitID: headOne, Author: testReviewApp,
-						Body: reviewBody("the review", headOne)})
+						Body: "the review", Submitted: reviewerSubmitted(headOne)})
 				}
 				complete := func() {
-					if result := apply("reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
+					if result := complete(t, pool, engine, "reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
 						Claim: reviewClaim, Summary: "reviewed", HandoffRecord: report, HandoffVersion: 1}); result.Refusal != nil {
 						t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
 					}
@@ -526,8 +639,6 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 				if len(ends) != 1 || len(reports) != 1 || reports[report] != 1 {
 					t.Fatalf("the writes of the review = %+v with reports %v, want one end and one write naming %s", reviewWrites, reports, report)
 				}
-				// A completion that lands first names its handoff on the end; one that lands after
-				// the end writes the report alone, the one write that is neither start nor end.
 				if tc.completeFirst && (ends[0].Report == nil || len(late) != 0) || !tc.completeFirst && (ends[0].Report != nil || len(late) != 1) {
 					t.Fatalf("the review's end = %+v and its later writes %+v, want the report on the end when the completion landed first, else on one write after it",
 						ends[0], late)
@@ -551,16 +662,12 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 	}
 }
 
-// Two starts of a step raise no phase entry: accepting, whose role is the architect that owns the
-// issue (here the tree's: the root is its own architect's), and merging on a pull request GitHub
-// already merged, where no merger starts. Each still writes its start, and the merge's close ends
-// it passed, under the agent its start named, none.
 func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 	t.Parallel()
 	t.Run("accepting", func(t *testing.T) {
 		pool := migratedPool(t)
-		stepRoot(t, pool, phase.Reviewing)
-		move(t, pool, stepEngine(nil), "LEGION-208", TriggerReviewApproved, "", record.PhaseRow{})
+		seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
+		move(t, pool, stepEngine(nil), "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 		writes := stepWrites(t, pool, "LEGION-208")
 		if len(writes) != 2 {
 			t.Fatalf("step rows = %+v, want the end of reviewing and the start of accepting", writes)
@@ -572,11 +679,12 @@ func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 	})
 	t.Run("a merge GitHub made", func(t *testing.T) {
 		pool := migratedPool(t)
-		stepRoot(t, pool, phase.Retro)
+		seedAt(t, pool, stepRoot(t, pool, phase.Retro), phase.Retro)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 			Branch: "legion/LEGION-208", HeadSHA: "head", MergeSHA: "merge", Failing: []string{}})
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Entry: 4, EntryRaisedAt: stepClock.Add(-48 * time.Hour)})
-		move(t, pool, stepEngine(nil), "LEGION-208", TriggerRetroCompleted, "", record.PhaseRow{})
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger})
+		releaseBeforeEntry(t, pool, "LEGION-208", claim.RoleMerger, 4, stepClock.Add(-48*time.Hour))
+		move(t, pool, stepEngine(nil), "LEGION-208", TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 		writes := stepWrites(t, pool, "LEGION-208")
 		if len(writes) != 3 {
 			t.Fatalf("step rows = %+v, want the end of the retro, the start of the merge and its end", writes)
@@ -587,31 +695,32 @@ func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 			t.Fatalf("the merge's start = %+v, want a merge with no agent", start)
 		}
 		assertEnd(t, end, "merge", 0, 1, "passed", nil)
-		// The end writes again the moment its start wrote, never the merger's entry of an earlier
-		// merge (stepClock less 48 hours), since no merger started for this one.
+		assertMadeMergePullRequest(t, start, end)
 		if end.ID != start.ID || end.Agent != "" || end.StartedAt == nil || !end.StartedAt.Equal(*start.StartedAt) {
 			t.Fatalf("the merge's end = %+v, want the start's id %s, no agent and the start's moment %v", end, start.ID, start.StartedAt)
 		}
-		if got := issueAt(t, pool, "LEGION-208"); got != phase.Done {
-			t.Fatalf("LEGION-208 stands at %s, want done", got)
+		if got := issueAt(t, pool, "LEGION-208"); got != phase.Verifying {
+			t.Fatalf("LEGION-208 stands at %s, want verifying: its close waits for its checks", got)
+		}
+		if runs := mergeRuns(t, pool, "LEGION-208"); runs != 0 {
+			t.Fatalf("step_starts holds %d runs of LEGION-208's merge, want none: no merger ran it", runs)
 		}
 	})
 }
 
-// The acceptance of a child is its own architect's, the owner of its acceptance by rule
-// (record.OwnerClaim), whatever architect runs now: the record of step 5 names the child's own
-// architect at the start the review's approval writes and at the end the root's sign-off writes,
-// and the end names the session and the model the daemon reads of that token (the start names
-// neither: startStep); so does the end of a run of accepting the release before started, which no
-// start counted. The one owner-step of the start is queued on the child's key, which the daemon's
-// executor sends to the child's own architect alone (noticeArchitect) and holds for that claim,
-// with the run it tells and the task of the acceptance. The root's architect keeps its two acts on
-// the child in accepting: its sign_off is taken, and so is its request_backward_move. This holds
-// for each state of the child's own claim: it holds its role, it failed, it has no claim, and the
-// operator suspended it.
-//
-// The control: Engine.startAgent's phase.Accepting case answering the tree's architect, in place of
-// record.OwnerClaim(issue), makes the record name the root's architect in the last three cases.
+func assertMadeMergePullRequest(t *testing.T, start, end record.StepRecord) {
+	t.Helper()
+	if start.StepPullRequest != nil {
+		t.Errorf("the synthetic merge's start names %v, want no pull request", *start.StepPullRequest)
+	}
+	if want := (record.StepPullRequest{Repo: "sjawhar/legion", Number: 42}); end.StepPullRequest == nil || *end.StepPullRequest != want {
+		t.Errorf("the synthetic merge's end names %q, want sjawhar/legion#42", pullRequestOfWrite(&end))
+	}
+	if got := commitOf(end.EndCommit); got != "head" {
+		t.Errorf("the synthetic merge ends at %q, want the pull request's head", got)
+	}
+}
+
 func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 	t.Parallel()
 	tree, own := treeRoleToken(t, "LEGION-208", claim.RoleArchitect), treeRoleToken(t, "LEGION-209", claim.RoleArchitect)
@@ -621,8 +730,7 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 	}
 	agent := func(token claim.Token) StepAgent { return reads[string(token)] }
 	for _, tc := range []struct {
-		name string
-		// state is the child architect's claim, "" for none, suspended by by.
+		name  string
 		state supervise.ClaimState
 		by    supervise.SuspendSource
 	}{
@@ -636,7 +744,7 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 			seed := func(t *testing.T, at phase.Phase) (*pgxpool.Pool, *Engine) {
 				t.Helper()
 				pool := migratedPool(t)
-				stepRoot(t, pool, phase.Implementing)
+				seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 				stepChild(t, pool, "LEGION-209", at, nil)
 				seedChildPR(t, pool, record.PullRequestOpen)
 				if tc.state != "" {
@@ -662,7 +770,7 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 
 			t.Run("the approval starts it and the root's architect signs it off", func(t *testing.T) {
 				pool, engine := seed(t, phase.Reviewing)
-				move(t, pool, engine, "LEGION-209", TriggerReviewApproved, "", record.PhaseRow{})
+				move(t, pool, engine, "LEGION-209", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 				told := noticesOf(t, pool, "LEGION-209", record.OwnerStepNotice)
 				want := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
 				if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != want || told[0].Phase != phase.Accepting ||
@@ -686,7 +794,7 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 			})
 			t.Run("the root's architect moves it back", func(t *testing.T) {
 				pool, engine := seed(t, phase.Reviewing)
-				move(t, pool, engine, "LEGION-209", TriggerReviewApproved, "", record.PhaseRow{})
+				move(t, pool, engine, "LEGION-209", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 				applyFacts(t, pool, engine)("move-back", rootsMoveBack(t, pool, engine, "LEGION-209", phase.Implementing, "the evidence does not cover the migration"))
 				if got := issueAt(t, pool, "LEGION-209"); got != phase.Implementing {
 					t.Fatalf("LEGION-209 stands at %s after the root architect's move back, want implementing", got)
@@ -694,6 +802,7 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 			})
 			t.Run("a run the release before started", func(t *testing.T) {
 				pool, engine := seed(t, phase.Accepting)
+				startedUncounted(t, pool, "LEGION-209", placeOf("step", 5))
 				applyFacts(t, pool, engine)("sign-off", rootsSignOff(t, pool, engine, "LEGION-209"))
 				writes := writesAt(stepWrites(t, pool, "LEGION-209"), "step", 5)
 				if len(writes) != 1 || writes[0].ID != StepID("LEGION-209", 3, placeOf("step", 5), 0) {
@@ -706,16 +815,15 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 	}
 }
 
-// A step running when this release deploys has no count of starts and no record in Dispatch. Its
-// end still writes one record: the count 0, every identity field, and its start from the role's
-// entry, so the route makes the node.
 func TestAnIssueRunningAtTheUpgradeEndsWithOneRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	stepRoot(t, pool, phase.Testing)
+	seedAt(t, pool, stepRoot(t, pool, phase.Testing), phase.Testing)
+	startedUncounted(t, pool, "LEGION-208", placeOf("step", 3))
 	t0 := stepClock.Add(-3 * time.Hour)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Entry: 2, EntryRaisedAt: t0})
-	move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterPassed, "", record.PhaseRow{})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester})
+	releaseBeforeEntry(t, pool, "LEGION-208", claim.RoleTester, 2, t0)
+	move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 	writes := stepWrites(t, pool, "LEGION-208")
 	if len(writes) != 2 {
 		t.Fatalf("step rows = %+v, want the end of testing and the start of reviewing", writes)
@@ -728,14 +836,6 @@ func TestAnIssueRunningAtTheUpgradeEndsWithOneRecord(t *testing.T) {
 	}
 }
 
-// A merge that ran under the release before ends with the agent and the moment its start would
-// have named, and its merger's entry names them only when this visit to merging raised it. A merge
-// GitHub had made when the retro's completion brought the issue to merging started no merger, so
-// the entry its merger still holds is an earlier visit's, raised before that completion: that
-// merge ends with no agent and no start. One whose merger this visit started ends under that
-// merger, at its entry, which the move into merging raised (enter) after that completion, or at
-// its very moment where the clock gave the two one reading. Each merge waits on a child, whose
-// departure closes the root.
 func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 	t.Parallel()
 	retroCompleted := stepClock.Add(-2 * time.Hour)
@@ -750,51 +850,64 @@ func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			stepRoot(t, pool, phase.Merging)
+			seedAt(t, pool, stepRoot(t, pool, phase.Merging), phase.Merging)
+			startedUncounted(t, pool, "LEGION-208", placeOf("merge", 0))
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/LEGION-208", HeadSHA: "head", MergeSHA: "merge", Failing: []string{}})
 			stepChild(t, pool, "LEGION-209", phase.Testing, nil)
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Entry: 5, EntryRaisedAt: retroCompleted.Add(-time.Hour),
-				CompletedAt: retroCompleted})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Entry: 2, EntryRaisedAt: tc.entry})
-			applyFacts(t, pool, stepEngine(nil))("child-done", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2,
-				Type: "issue.updated", Status: "done", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V"})
-			if got := issueAt(t, pool, "LEGION-208"); got != phase.Done {
-				t.Fatalf("LEGION-208 stands at %s once its last child left, want done", got)
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, CompletedAt: retroCompleted})
+			releaseBeforeEntry(t, pool, "LEGION-208", claim.RoleImplementer, 5, retroCompleted.Add(-time.Hour))
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger})
+			releaseBeforeEntry(t, pool, "LEGION-208", claim.RoleMerger, 2, tc.entry)
+			applyFacts(t, pool, stepEngine(nil))("boot", intake.DaemonBooted{Boot: 1})
+			if got := issueAt(t, pool, "LEGION-208"); got != phase.Verifying {
+				t.Fatalf("LEGION-208 stands at %s after the boot took its merge, want verifying", got)
 			}
 			writes := stepWrites(t, pool, "LEGION-208")
+			if !tc.merger {
+				id := StepID("LEGION-208", 1, placeOf("merge", 0), 1)
+				if len(writes) != 2 || writes[0].ID != id || writes[1].ID != id {
+					t.Fatalf("step rows = %+v, want the merge's start and end at the count 1", writes)
+				}
+				start, end := writes[0], writes[1]
+				if !isStart(start) || start.Kind != "merge" || start.Role != "merger" || start.Agent != "" {
+					t.Fatalf("the merge's start = %+v, want a merge with no agent", start)
+				}
+				assertEnd(t, end, "merge", 0, 1, "passed", nil)
+				assertMadeMergePullRequest(t, start, end)
+				if end.Agent != "" || end.Role != "merger" || end.StartedAt == nil || !end.StartedAt.Equal(*start.StartedAt) {
+					t.Fatalf("the merge's end = %+v, want no agent and the start's moment %v: the merger's entry %s is an earlier visit's",
+						end, start.StartedAt, tc.entry)
+				}
+				if runs := mergeRuns(t, pool, "LEGION-208"); runs != 0 {
+					t.Fatalf("step_starts holds %d runs of LEGION-208's merge, want none: no merger ran it", runs)
+				}
+				return
+			}
 			if len(writes) != 1 || writes[0].ID != StepID("LEGION-208", 1, placeOf("merge", 0), 0) {
 				t.Fatalf("step rows = %+v, want the merge's one end at the count 0", writes)
 			}
 			end := writes[0]
 			assertEnd(t, end, "merge", 0, 1, "passed", nil)
-			if tc.merger && (end.Agent != treeRoleToken(t, "LEGION-208", claim.RoleMerger) || end.StartedAt == nil || !end.StartedAt.Equal(tc.entry)) {
+			if end.Agent != treeRoleToken(t, "LEGION-208", claim.RoleMerger) || end.StartedAt == nil || !end.StartedAt.Equal(tc.entry) {
 				t.Fatalf("the merge's end = %+v, want the merger of this visit, started at its entry %s", end, tc.entry)
-			}
-			if !tc.merger && (end.Agent != "" || end.StartedAt != nil) {
-				t.Fatalf("the merge's end = %+v, want no agent and no start: the merger's entry %s is an earlier visit's", end, tc.entry)
 			}
 		})
 	}
 }
 
-// An issue at admitted runs no step: the architect works that phase (phase.RoleFor), and the
-// task's first step is planning. So an end and a start of the step an issue at admitted stands in
-// write nothing, and the opening of its gate (StartFirstPhase) writes the start of planning and no
-// end. It is what the three readers of phase.RoleFor in steps.go answer for admitted
-// (internal/textcheck's roleForReaders): startAgent and upgradedStart are never asked there, and
-// endOfTransition's answer is read by no end.
 func TestAnIssueAtAdmittedRunsNoStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Admitted)
 	engine := stepEngine(nil)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		w, err := engine.walk(ctx, tx, root)
+		s, err := firstScope(ctx, tx, engine, root)
 		if err != nil {
 			return err
 		}
-		if err := engine.endStep(ctx, tx, root, w, stepStopped); err != nil {
+		w := s.walk
+		if err := engine.endStep(ctx, tx, record.Run{}, root, w, standingIn(record.StandsAt(root)), stepStopped); err != nil {
 			return err
 		}
 		return engine.StartStepRecord(ctx, tx, root)

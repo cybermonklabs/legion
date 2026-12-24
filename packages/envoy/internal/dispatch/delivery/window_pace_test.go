@@ -1,9 +1,5 @@
 package delivery
 
-// The merge window reconcile's pace: each GraphQL query is followed by a wait that holds the
-// reconcile to its share of GitHub's processing time, and a heavy complete pass stays within the
-// 4 minutes a pass must stay within.
-
 import (
 	"context"
 	"encoding/json"
@@ -11,62 +7,77 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 )
 
-// windowHeavyTook is how long each query of windowHeavyPass takes: 11.1 s per 9 queries, as
-// GitHub answered the search pages of cybermonklabs/legion.
-const windowHeavyTook = 11100 * time.Millisecond / 9
+const windowHeavyTook = 2700 * time.Millisecond
 
-// At the window's share of 20 s a minute (WindowGraphQLTimePerMinute), each query of a pass is
-// followed by a wait of twice its duration.
-func TestEachWindowQueryWaitsTwiceItsDuration(t *testing.T) {
+func TestAHeavyCompletePassWaitsForNoShareOfItsOwn(t *testing.T) {
 	t.Parallel()
-	waits, _ := windowHeavyPass(t, WindowGraphQLTimePerMinute)
-	if len(waits) != 55 {
-		t.Fatalf("the pass made %d waits, want one after each of its 55 queries", len(waits))
+	heavy := windowPacedPass(t, windowHeavyTook, 0, []windowPacedRepo{
+		{name: "acme/widgets", pages: 9, retained: 360},
+		{name: "acme/other", pages: 8, retained: 360},
+	})
+	if heavy.err != nil || heavy.queries != 55 {
+		t.Fatalf("after %s, the pass made %d queries and returned %v, want both repositories, 55 queries and no error", heavy.took, heavy.queries, heavy.err)
 	}
-	for _, wait := range waits {
-		if wait != 2*windowHeavyTook {
-			t.Fatalf("a query of %s was followed by a wait of %s, want %s", windowHeavyTook, wait, 2*windowHeavyTook)
-		}
+	if want := 55 * windowHeavyTook; heavy.took != want {
+		t.Fatalf("the pass took %s of the reconcile's clock, want %s, its queries' own time", heavy.took, want)
 	}
 }
 
-// A heavy complete pass at the window's share takes no more than 204 s. Negative control: the
-// same pass at a share of 5 s a minute runs past the 4 minutes a complete pass must stay within.
-func TestAHeavyCompletePassStaysWithinItsBound(t *testing.T) {
+func TestTwelveSlowOpenPagesLeaveTimeForTheQueueAndRetainedHeads(t *testing.T) {
 	t.Parallel()
-	if _, pass := windowHeavyPass(t, WindowGraphQLTimePerMinute); pass > 204*time.Second {
-		t.Fatalf("the complete pass took %s, want at most 204s", pass)
+	const repo = "acme/widgets"
+	read := windowPacedPass(t, 6*time.Second, 5*time.Second, []windowPacedRepo{
+		{name: repo, pages: 12, retained: 40},
+	})
+	if read.err != nil || read.queries != 15 || !read.complete[repo] {
+		t.Fatalf("after %s: %d GraphQL queries, complete=%v, err=%v; want 12 open pages, 1 queue read, 2 retained-head reads and a complete repository",
+			read.took, read.queries, read.complete[repo], read.err)
 	}
-	if _, pass := windowHeavyPass(t, 5*time.Second); pass <= windowPassTimeout {
-		t.Fatalf("control: the same pass at a share of 5 s a minute took %s, want more than %s", pass, windowPassTimeout)
+	if read.took != 165*time.Second || read.took >= 240*time.Second {
+		t.Fatalf("pass took %s; want 165s (90s HTTP and 75s slot wait), below the 240s deadline", read.took)
 	}
+	t.Logf("complete pass: %d GraphQL queries, %s elapsed (90s HTTP, 75s slot wait)", read.queries, read.took)
 }
 
-// windowHeavyPass runs a heavy complete pass on a fake clock, with the reconcile paced to share,
-// and answers each wait and the pass's time on that clock: each query takes windowHeavyTook, over
-// 9 search pages of one repository and 8 of the other, 36 pages of direct reads of 720 retained
-// approvals, and the two queue reads, 55 queries in all. It fails the test unless the pass made
-// the 55 queries.
-func windowHeavyPass(t *testing.T, share time.Duration) ([]time.Duration, time.Duration) {
+type windowPacedRepo struct {
+	name            string
+	pages, retained int
+}
+
+type windowPacedRead struct {
+	queries  int
+	took     time.Duration
+	complete map[string]bool
+	err      error
+}
+
+func windowPacedPass(t *testing.T, httpTime, slotWait time.Duration, repos []windowPacedRepo) windowPacedRead {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
-	for _, repo := range []string{"acme/widgets", "acme/other"} {
-		if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state) select $1, n, 'head-' || n, 'branch-' || n, 'main', 'open' from generate_series(1, 360) n`, repo); err != nil {
+	names := make([]string, 0, len(repos))
+	lastPage := make(map[string]int, len(repos))
+	for _, repo := range repos {
+		names = append(names, repo.name)
+		lastPage[repo.name] = repo.pages
+		if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state) select $1, n, 'head-' || n, 'branch-' || n, 'main', 'open' from generate_series(1, $2::int) n`, repo.name, repo.retained); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(ctx, `insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at) select $1, n, 'alice', n, 'APPROVED', 'head-' || n, now() from generate_series(1, 360) n`, repo); err != nil {
+		if _, err := pool.Exec(ctx, `insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at) select $1, n, 'alice', n, 'APPROVED', 'head-' || n, now() from generate_series(1, $2::int) n`, repo.name, repo.retained); err != nil {
 			t.Fatal(err)
 		}
 	}
+	pace := newWindowPace(httpTime)
 	var mu sync.Mutex
-	now := time.Now()
-	queries := 0
 	pages := map[string]int{}
-	var waits []time.Duration
 	fake := newFakeGitHub(t)
 	fake.handle("POST /graphql", func(w http.ResponseWriter, req *http.Request) {
 		var body struct {
@@ -76,57 +87,79 @@ func windowHeavyPass(t *testing.T, share time.Duration) ([]time.Duration, time.D
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
+		pace.query()
 		mu.Lock()
 		defer mu.Unlock()
-		queries++
-		now = now.Add(windowHeavyTook)
 		name := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"])
 		data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 		switch {
 		case strings.Contains(body.Query, "mergeQueue"):
 			data["repository"] = map[string]any{"nameWithOwner": name, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}}, "mergeQueue": nil}
-		case strings.Contains(body.Query, "search("):
-			key := fmt.Sprint(body.Variables["query"])
-			pages[key]++
-			last := 9
-			if strings.Contains(key, "acme/other") {
-				last = 8
-			}
-			data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": pages[key] < last, "endCursor": fmt.Sprint(pages[key])}, "nodes": []any{}}
+		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
+			pages[name]++
+			data["repository"] = map[string]any{"nameWithOwner": name,
+				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": pages[name] < lastPage[name], "endCursor": fmt.Sprint(pages[name])}, "nodes": []any{}}}
 		default:
 			repository := map[string]any{"nameWithOwner": name}
 			for i, n := range windowAliasNumbers(body.Variables) {
 				pull := windowTestPull(n, "main")
 				pull["latestOpinionatedReviews"] = map[string]any{"nodes": []any{}, "pageInfo": map[string]any{"hasNextPage": false}}
-				repository[fmt.Sprintf("p%d", i)] = pull
+				repository[fmt.Sprintf("p%d", i)] = windowWritersPull(body.Query, pull, nil)
 			}
 			data["repository"] = repository
 		}
 		mustEncode(t, w, map[string]any{"data": data})
 	})
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{}) })
-	r := NewWindowReconcile(pool, fake.newTestClient(), &windowTestCI{present: true}, []string{"acme/widgets", "acme/other"}, nil)
-	r.share = share
-	r.now = func() time.Time {
-		mu.Lock()
-		defer mu.Unlock()
-		return now
+	limits := windowPacedSlots{Store: ratelimit.New(pool), pace: pace, delay: slotWait}
+	client := fake.newHoldingClient(githubapp.WithLimits(limits), githubapp.WithRateLimitClock(pace))
+	r := NewWindowReconcile(pool, client, &windowTestCI{present: true}, names, nil)
+	r.clock = pace
+	queries, took, err := pace.run(func() error { return r.Pass(ctx) })
+	return windowPacedRead{queries: queries, took: took, complete: windowReviewsRead(t, r, names...), err: err}
+}
+
+type windowPacedSlots struct {
+	*ratelimit.Store
+	pace  *windowPace
+	delay time.Duration
+}
+
+func (s windowPacedSlots) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bool) (func(), error) {
+	if !bulk {
+		return nil, fmt.Errorf("repository pass requested the targeted GraphQL lane for installation %d", installation)
 	}
-	r.wait = func(_ context.Context, d time.Duration) error {
-		mu.Lock()
-		defer mu.Unlock()
-		waits = append(waits, d)
-		now = now.Add(d)
-		return nil
+	if err := s.pace.Sleep(ctx, s.delay); err != nil {
+		return nil, err
 	}
-	start := r.now()
-	if err := r.Pass(ctx); err != nil {
-		t.Fatalf("Pass at a share of %s: %v", share, err)
+	return s.Store.TakeGraphQLSlot(ctx, installation, bulk)
+}
+
+type windowPace struct {
+	*clocktest.Fake
+	took    time.Duration
+	queries atomic.Int64
+}
+
+func newWindowPace(took time.Duration) *windowPace {
+	return &windowPace{Fake: clocktest.New(windowTestStart), took: took}
+}
+
+func (p *windowPace) query() {
+	p.queries.Add(1)
+	p.Advance(p.took)
+}
+
+func (p *windowPace) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if queries != 55 {
-		t.Fatalf("the pass at a share of %s made %d queries, want 55", share, queries)
-	}
-	return waits, now.Sub(start)
+	p.Advance(d)
+	return ctx.Err()
+}
+
+func (p *windowPace) run(call func() error) (int, time.Duration, error) {
+	start, before := p.Now(), p.queries.Load()
+	err := call()
+	return int(p.queries.Load() - before), p.Now().Sub(start), err
 }

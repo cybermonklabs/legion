@@ -1,21 +1,63 @@
-/**
- * A sideways scroll box a test sizes, an open panel that scrolls down laid out as a browser lays
- * it out, the `ResizeObserver` that tells a box it changed, and the end of a windowed table's
- * scroll. happy-dom lays nothing out, so `scrollWidth`, `clientWidth` and `clientHeight` read 0
- * and `scrollLeft` and `scrollTop` take any number, and its `ResizeObserver` never calls back; a
- * rule that reads them only runs where a test says how big the box is and when that changed.
- */
-
+import { spyOn } from "bun:test";
 import { act } from "@testing-library/react";
 
-/** A box `client` px wide around `scroll` px of content. A test may change either afterwards. */
+export interface WatchedScroll {
+  readonly element: Element | null;
+  readonly how: "scrollBy" | "scrollIntoView" | "scrollLeft" | "scrollTo" | "scrollTop";
+  readonly with: readonly unknown[];
+}
+
+export function watchScrolls(note: (scroll: WatchedScroll) => void): () => void {
+  const onElement = (how: WatchedScroll["how"]) =>
+    function (this: Element, ...args: unknown[]): void {
+      note({ element: this, how, with: args });
+    };
+  const spies = [
+    spyOn(Element.prototype, "scrollBy").mockImplementation(onElement("scrollBy")),
+    spyOn(Element.prototype, "scrollIntoView").mockImplementation(onElement("scrollIntoView")),
+    spyOn(Element.prototype, "scrollTo").mockImplementation(onElement("scrollTo")),
+    spyOn(window, "scrollBy").mockImplementation((...args: unknown[]) =>
+      note({ element: null, how: "scrollBy", with: args })
+    ),
+    spyOn(window, "scrollTo").mockImplementation((...args: unknown[]) =>
+      note({ element: null, how: "scrollTo", with: args })
+    ),
+  ];
+  const written = (["scrollLeft", "scrollTop"] as const).map((how) => {
+    const real = Object.getOwnPropertyDescriptor(Element.prototype, how);
+    Object.defineProperty(Element.prototype, how, {
+      configurable: true,
+      get(this: Element) {
+        return real?.get?.call(this);
+      },
+      set(this: Element, value: number) {
+        note({ element: this, how, with: [value] });
+        real?.set?.call(this, value);
+      },
+    });
+    return [how, real] as const;
+  });
+  const root = document.documentElement;
+  const port = Object.getOwnPropertyDescriptor(root, "clientHeight");
+  Object.defineProperty(root, "clientHeight", {
+    configurable: true,
+    get: () => window.innerHeight,
+  });
+  return () => {
+    for (const spy of spies) spy.mockRestore();
+    for (const [how, real] of written) {
+      if (real !== undefined) Object.defineProperty(Element.prototype, how, real);
+    }
+    if (port === undefined) Reflect.deleteProperty(root, "clientHeight");
+    else Object.defineProperty(root, "clientHeight", port);
+  };
+}
+
 export interface ScrollBox {
   client: number;
   scroll: number;
 }
 
-/** `element` reads its widths from `box`, and its `scrollLeft` stops at both ends of the scroll,
- *  as a browser's does. */
 export function layOutScrollBox(element: HTMLElement, box: ScrollBox): void {
   let left = 0;
   Object.defineProperties(element, {
@@ -31,18 +73,8 @@ export function layOutScrollBox(element: HTMLElement, box: ScrollBox): void {
   });
 }
 
-/** How long a windowed table waits after its box's last scroll event to mark the scroll ended:
- *  `@tanstack/virtual-core`'s `isScrollingResetDelay`, 150 ms by default, which `DataTable`
- *  keeps, as a debounce on the window's own timer. */
 const WINDOW_SCROLL_END_MS = 150;
 
-/** Waits, inside `act`, past the end a windowed table marks after its box's last scroll event.
- *  That end is a state update of the table's own on a timer, which can fire outside `act` while
- *  the row reads on or before its cleanup, and React reports it: `DataTable.test.tsx`'s
- *  screen-reader row failed so once in a loaded run of 3,553 rows ("update outside act in
- *  Deploys"), and fails so every time with a 300 ms pause after its scroll. A row that scrolls a
- *  windowed table's box calls this right after its last scroll, so the end lands inside `act`
- *  whatever the load: timers fire in the order they are due. */
 export async function endWindowScroll(): Promise<void> {
   await act(() => {
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -51,16 +83,8 @@ export async function endWindowScroll(): Promise<void> {
   });
 }
 
-/** An element of an open panel, and where it stands in what the panel holds: its top, in px down
- *  from the top of what the panel holds, and its height. */
 type Placed = [element: Element, top: number, height: number];
 
-/**
- * Lays an open panel out as a browser would, which happy-dom does not: its box is 200 px tall at
- * `at` px down the window inside a 1 px border, so it shows 198 px of the `holds` px it holds.
- * Each element of `placed` stands where it says, moved up by the panel's `scrollTop`, which stops
- * at both ends of the scroll, as a browser's does.
- */
 export function layOutPanel(panel: HTMLElement, holds: number, placed: Placed[], at = 100): void {
   const shown = 198;
   let scrolled = 0;
@@ -81,18 +105,13 @@ export function layOutPanel(panel: HTMLElement, holds: number, placed: Placed[],
   }
 }
 
-/** `controls` one under another from 8 px into their panel (its padding), 44 px tall and 8 px
- *  apart. */
 export function stacked(controls: Element[]): Placed[] {
   return controls.map((control, index) => [control, 8 + 52 * index, 44]);
 }
 
 export interface ResizeControl {
-  /** Every element a live observer watches. */
   readonly observed: () => readonly Element[];
-  /** How many observers are live. */
   readonly live: () => number;
-  /** Reports a change of `target` to its observers, or of every observed box when omitted. */
   readonly resize: (target?: Element) => void;
   readonly restore: () => void;
 }

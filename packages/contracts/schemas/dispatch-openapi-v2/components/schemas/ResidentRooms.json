@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "rooms": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "rooms"
+  ],
+  "type": "object"
+}

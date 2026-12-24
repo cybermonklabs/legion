@@ -1,13 +1,5 @@
-/**
- * How a reply into a stored exchange is delivered: the mode its own attempts already used.
- *
- * One rule, read by every surface that answers a message a session was sent — the Agents page's
- * row, and the Inbox's reading pane, where a reply to an Agent row must behave exactly as one
- * sent from that row.
- */
-
 import type {
-  Agent,
+  AgentStateRow,
   Message,
   MessageDelivery,
   MessageRead,
@@ -16,10 +8,9 @@ import type {
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode, plainDelivery } from "../conversation/delivery";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import type { AgentReply } from "./AgentMessageComposer";
 
-/** The most recent delivery attempt across a root message and every reply under it. */
 export function newestAttempt(
   items: readonly Pick<Message, "deliveries">[]
 ): MessageDelivery | undefined {
@@ -32,13 +23,8 @@ export function newestAttempt(
   return last;
 }
 
-/** The delivery a reply into this exchange inherits: the agent, in the mode of the exchange's
- *  most recent attempt across the root and every delivered reply. Where that is a Send the agent
- *  does not take, or there is none (a reply to the agent's own message), it is a Send where the
- *  agent takes it, else a BTW where it takes that, else its plain mode - an Aside to an agent
- *  that takes neither. */
 export function exchangeDelivery(
-  agent: Agent,
+  agent: Pick<AgentStateRow, "capabilities" | "session_id">,
   read: MessageRead
 ): NonNullable<ReplyTarget["thread"]> {
   const last = newestAttempt([read.message, ...(read.replies ?? [])]);
@@ -56,9 +42,11 @@ export function exchangeDelivery(
   };
 }
 
-/** What a reply to `node` in `read`'s exchange is addressed as: the quoted message, the
- *  conversation it belongs to (an issue, or none), and the delivery above. */
-export function agentReplyTo(agent: Agent, read: MessageRead, node: MessageWithTrees): AgentReply {
+export function agentReplyTo(
+  agent: Pick<AgentStateRow, "capabilities" | "session_id">,
+  read: MessageRead,
+  node: MessageWithTrees
+): AgentReply {
   return {
     issueKey: read.message.issue_key,
     target: {

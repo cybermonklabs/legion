@@ -15,31 +15,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The hand-over is a door into the workflow with no Dispatch event and no PATCH of its own: the
-// outbox re-admits a child as a root of its own from the record and the durable fence, so nothing
-// of the issue's Dispatch state reaches admission here but what the outbox's own read answered.
-// That read's repository is what the fact carries (intake.Handover.ResolvedRepo), and these tests
-// read what admission makes of it — the same following of Dispatch's resolution a live event and
-// the boot listing make (the engine's ApplyRepositoryChange). dispatch://INFRA-2865 measured what
-// its absence costs: a new generation opened on the repository the issue had left.
-
-// fencedRoot is the done root lingering after its sign-off, and fencedChild the member it
-// hands to Legion as a root of its own.
 const fencedRoot, fencedChild = "LEGION-208", "LEGION-209"
 
-// seedHandOverFence records that root and that child, both on repo at branch, the child in a run
-// of its own, with the durable fence the linger's hand-over wrote for it.
 func seedHandOverFence(t *testing.T, pool *pgxpool.Pool, repo, branch string) {
 	t.Helper()
-	until := fixedNow.Add(time.Hour)
+	until := fixedNow.Add(-time.Hour)
 	parent := fencedRoot
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		for _, put := range []error{
-			records.PutIssue(ctx, tx, record.Issue{Key: fencedRoot, Repo: repo, DefaultBranch: branch, GitHubRepo: repo, Tree: fencedRoot,
+			seedPut(ctx, tx, records, record.Issue{Key: fencedRoot, Repo: repo, DefaultBranch: branch, GitHubRepo: repo, Tree: fencedRoot,
 				Project: testProject, Title: fencedRoot, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A",
 				HandedOver: handed, LingerUntil: &until, LastDispatchSeq: 3}),
-			records.PutIssue(ctx, tx, record.Issue{Key: fencedChild, Repo: repo, DefaultBranch: branch, GitHubRepo: repo, Tree: fencedRoot,
+			seedPut(ctx, tx, records, record.Issue{Key: fencedChild, Repo: repo, DefaultBranch: branch, GitHubRepo: repo, Tree: fencedRoot,
 				Project: testProject, Title: fencedChild, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress",
 				DispatchStatus: "todo", Rank: "B", HandedOver: handed, LastDispatchSeq: 4}),
 			records.PutHandover(ctx, tx, record.Handover{Issue: fencedChild, Tree: fencedRoot, Generation: 1}),
@@ -51,21 +39,15 @@ func seedHandOverFence(t *testing.T, pool *pgxpool.Pool, repo, branch string) {
 	})
 }
 
-// consumeHandOver applies the fact the outbox applies to complete the hand-over, carrying resolved
-// as the repository its Dispatch read answered with — "" for a read that answered none — and what
-// the outbox's preparation of it read of GitHub for that repository (the daemon's
-// prepareHandover), as testRepositories answers it.
 func consumeHandOver(t *testing.T, pool *pgxpool.Pool, admission *Admission, resolved string) {
 	t.Helper()
 	consumeHandOverRead(t, pool, admission, resolved, 0)
 }
 
-// consumeHandOverRead is consumeHandOver with the sequence Dispatch had run to at the outbox's
-// read (intake.Handover.Seq), 0 for none.
 func consumeHandOverRead(t *testing.T, pool *pgxpool.Pool, admission *Admission, resolved string, seq int64) {
 	t.Helper()
 	read := testRepositories.prepared(intake.DispatchIssue{ResolvedRepo: resolved})
-	if _, err := intake.ApplyFact(context.Background(), pool, "outbox", "handover:"+fencedChild+":1",
+	if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover:"+fencedChild+":1",
 		intake.Handover{Issue: fencedChild, Tree: fencedRoot, Generation: 1, ResolvedRepo: resolved, Seq: seq,
 			RepositoryRead: read.RepositoryRead, RepositoryRefusal: read.RepositoryRefusal, RepositoryRefusalKind: read.RepositoryRefusalKind},
 		admission.engine, admission); err != nil {
@@ -73,7 +55,6 @@ func consumeHandOverRead(t *testing.T, pool *pgxpool.Pool, admission *Admission,
 	}
 }
 
-// handOverMessages is every Dispatch message the hand-over queued, in the order they were queued.
 func handOverMessages(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	var bodies []string
@@ -85,8 +66,6 @@ func handOverMessages(t *testing.T, pool *pgxpool.Pool) []string {
 	return bodies
 }
 
-// assertReadmitted fails unless the child came back as a root of its own at its next generation:
-// the hand-over's own work, which no repository question moves.
 func assertReadmitted(t *testing.T, got record.Issue) {
 	t.Helper()
 	if got.Tree != fencedChild || got.Generation != 2 || got.LingerUntil != nil {
@@ -94,12 +73,8 @@ func assertReadmitted(t *testing.T, got record.Issue) {
 	}
 }
 
-// A child handed to Legion as a root of its own, whose repository Dispatch changed while it was
-// out of the workflow, comes back on the repository Dispatch resolves it to now: the outbox's read
-// answered acme/tools where the record held acme/widgets, so the new generation is on acme/tools
-// at that repository's own default branch, keeping acme/widgets as the repository the issue left
-// and the moment it moved. Nothing is said to the issue: its record followed Dispatch.
 func TestRepositoryCorrectionFollowsAHandOver(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedHandOverFence(t, pool, "acme/widgets", "main")
@@ -123,10 +98,8 @@ func TestRepositoryCorrectionFollowsAHandOver(t *testing.T) {
 	}
 }
 
-// A hand-over whose Dispatch read answered no repository carries none, and an absent resolution is
-// no statement by Dispatch that the issue is on no repository: the child comes back on the
-// repository its own record holds, with no correction written and nothing said to it.
 func TestRepositoryCorrectionIsNotMadeByAHandOverWhoseDispatchReadAnsweredNoRepository(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedHandOverFence(t, pool, "acme/widgets", "main")
@@ -150,11 +123,8 @@ func TestRepositoryCorrectionIsNotMadeByAHandOverWhoseDispatchReadAnsweredNoRepo
 	}
 }
 
-// A hand-over onto a repository the project serves no installation of leaves the record where it
-// is and the change waiting on it, as the live event and the boot listing do: the child still
-// comes back as a root of its own, on the repository it holds, and is told once why its repository
-// has not moved. The waiting pair is what the first pass that finds the repository served reads.
 func TestRepositoryCorrectionOfAHandOverOntoAnUnservedRepositoryWaitsOnTheRecord(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedHandOverFence(t, pool, "acme/widgets", "main")
@@ -176,24 +146,13 @@ func TestRepositoryCorrectionOfAHandOverOntoAnUnservedRepositoryWaitsOnTheRecord
 	}
 }
 
-// A hand-over corrects nothing from a Dispatch read older than the record (intake.Handover.Seq
-// below record.Issue.LastDispatchSeq): the outbox reads GitHub between its read of Dispatch and the
-// fact's apply, and a person's change of the repository applied in that time is Dispatch's newer
-// word, which the old read would undo. Here the outbox read the child at sequence 5, then an event
-// at sequence 6 moved it onto sjawhar/legion and was applied first. The hand-over's read names
-// acme/tools, which would move the record back, or acme/gadgets, whose review App is not
-// installed, which would leave a change waiting and tell the issue so. Either way the record stays
-// on sjawhar/legion with nothing waiting and nothing said, and the child is still re-admitted.
-// Control: with that check deleted from admit's consumeHandover, both rows fail.
 func TestAHandOverWhoseReadIsOlderThanTheRecordCorrectsNothing(t *testing.T) {
+	t.Parallel()
 	for _, resolved := range []string{"acme/tools", "acme/gadgets"} {
 		t.Run(resolved, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			seedHandOverFence(t, pool, "acme/widgets", "main")
-			// The child is todo and handed to Legion already, as Dispatch shows it where the
-			// outbox makes no write, so a person's edit of it admits no orphan and the fence stays
-			// for the hand-over (admit's orphan).
 			child := issue(t, pool, fencedChild)
 			child.Status = "todo"
 			putIssue(t, pool, child)
@@ -224,15 +183,8 @@ func TestAHandOverWhoseReadIsOlderThanTheRecordCorrectsNothing(t *testing.T) {
 	}
 }
 
-// A hand-over whose Dispatch read is at the record's own sequence is no older than the record
-// (record.Issue.Outdates, as of a read): the read says the issue's log ran no further than the
-// event the record took last, and it carries what Dispatch resolves the issue to as of the read,
-// which a move of the project's default repository changes with no event of the issue. Here the
-// record took sequence 4 on acme/widgets and the outbox read the child at sequence 4 resolved to
-// acme/tools, so the child comes back on acme/tools, at that repository's default branch, with
-// nothing said. Control: with consumeHandover asking whether its read is older as of an event,
-// the child comes back on acme/widgets.
 func TestAHandOverWhoseReadIsAtTheRecordsSequenceCorrectsTheRecord(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedHandOverFence(t, pool, "acme/widgets", "main")

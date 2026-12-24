@@ -10,27 +10,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// stepsSentence finds a task's sentence that lists its steps (stepsLine), which every task of a
-// run with plan rows carries: the task text tests read it off the task of an earlier phase of the
-// same run, so a retro's task is held to the line the code writes for that run, not to a copy of
-// its words.
 var stepsSentence = regexp.MustCompile(" " + regexp.QuoteMeta(stepsLabel) + `: [^.]*\.`)
 
-// architectTopic is the role topic of issue's architect, which an agent publishes a finding to:
-// the Envoy role topic prefix and the architect's claim token, as the daemon spells a role's
-// topic everywhere it publishes one.
 func architectTopic(t *testing.T, issue string) string {
 	t.Helper()
 	return notify.RoleTopicPrefix + treeRoleToken(t, issue, claim.RoleArchitect)
 }
 
-// taskTree runs the tree these tests read a retro task in: the root LEGION-208, its child
-// LEGION-209 in implementing, and the grandchild LEGION-210 under LEGION-209, with its pull request
-// numbered pr (none for 0), started and in implementing. LEGION-209's architect owns the grandchild,
-// and LEGION-208's is the tree's root architect, so the two topics a task could name differ. It
-// answers the steps sentence of the grandchild's implementer task.
 func taskTree(t *testing.T, r *retroRig, pr int) string {
 	t.Helper()
 	r.root(t, phase.Implementing)
@@ -49,11 +38,6 @@ func taskTree(t *testing.T, r *retroRig, pr int) string {
 	return steps
 }
 
-// The task of a retro after a close (P11) opens as every retro task does, carries the task's steps
-// as every task of its run does, names the pull request only where the issue has one, and sends a
-// finding to the tree's root architect: it names the role topic of LEGION-208's architect, the
-// root's, and never that of LEGION-209's, which owns the grandchild that closed. The start that
-// carries it names no phase.
 func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -67,7 +51,7 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 			t.Parallel()
 			r := newRetroRig(t)
 			steps := taskTree(t, r, tc.pr)
-			mark := r.mark(t)
+			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-210", "done")
 
 			start := assertOneRetroStart(t, r.pool, "LEGION-210", 3, mark)
@@ -80,7 +64,7 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 			if !strings.Contains(start.Task, steps) {
 				t.Fatalf("the retro task after the close lacks the run's steps %q:\n%s", steps, start.Task)
 			}
-			named := fmt.Sprintf(" %s: #%d.", pullRequestLabel, tc.pr)
+			named := fmt.Sprintf(" %s: sjawhar/legion#%d.", pullRequestLabel, tc.pr)
 			if tc.pr != 0 && !strings.Contains(start.Task, named) {
 				t.Fatalf("the retro task after the close lacks %q:\n%s", named, start.Task)
 			}
@@ -91,12 +75,7 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 	}
 }
 
-// The retro task of an issue still in the workflow whose pull request merged before its retro
-// sends a finding to the tree's root architect too (R2): it names the root architect's role topic
-// and never the owning architect's, beside the retro's first line, the run's steps and the pull
-// request. The control is the same issue whose pull request is open: its retro is the ordinary
-// one, and its task names no architect's topic.
-func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t *testing.T) {
+func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -108,10 +87,16 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRetroRig(t)
-			steps := taskTree(t, r, 44)
+			taskTree(t, r, 44)
 			if tc.merged {
 				r.apply("merged-44", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44"})
 				issueStandsIn(t, r.pool, "LEGION-210", phase.Implementing)
+			}
+			walksTodaysLine(t, r.pool, "LEGION-210", issueRecord(t, r.pool, "LEGION-210").Generation)
+			r.walkTo(t, "LEGION-210", phase.Testing)
+			steps := stepsSentence.FindString(lastStart(t, r.pool, "LEGION-210", claim.RoleTester))
+			if steps == "" {
+				t.Fatal("the grandchild's tester task names no steps")
 			}
 			r.walkTo(t, "LEGION-210", phase.Retro)
 
@@ -127,18 +112,51 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t 
 			if !strings.Contains(task, steps) {
 				t.Fatalf("the retro task lacks the run's steps %q:\n%s", steps, task)
 			}
-			if named := fmt.Sprintf(" %s: #44.", pullRequestLabel); !strings.Contains(task, named) {
+			if named := fmt.Sprintf(" %s: sjawhar/legion#44.", pullRequestLabel); !strings.Contains(task, named) {
 				t.Fatalf("the retro task lacks %q:\n%s", named, task)
 			}
 			if owner := architectTopic(t, "LEGION-209"); strings.Contains(task, owner) {
 				t.Fatalf("the retro task names %s, the owning architect's topic:\n%s", owner, task)
 			}
-			root := architectTopic(t, "LEGION-208")
-			if tc.merged && !strings.Contains(task, root) {
-				t.Fatalf("the retro task of an open issue whose pull request merged names no %s, the root architect's topic:\n%s", root, task)
+			if root := architectTopic(t, "LEGION-208"); strings.Contains(task, root) {
+				t.Fatalf("the open issue's retro task names %s, the root architect's topic:\n%s", root, task)
 			}
-			if !tc.merged && strings.Contains(task, root) {
-				t.Fatalf("the retro task of an open issue whose pull request is open names %s, want the ordinary retro task:\n%s", root, task)
+			for _, clause := range []string{openMergedFindingsClause, pendingSiblingClause} {
+				if got := strings.Contains(task, clause); got != tc.merged {
+					t.Fatalf("the retro task contains the selected findings clause: %t, want %t:\n%s", got, tc.merged, task)
+				}
+			}
+		})
+	}
+}
+
+func TestTheRetroAfterAMergeIntoAnyBaseNamesReportDefect(t *testing.T) {
+	t.Parallel()
+	for _, base := range []string{"legion/LEGION-209", "main"} {
+		t.Run("merged into "+base, func(t *testing.T) {
+			t.Parallel()
+			r := newRetroRig(t)
+			taskTree(t, r, 44)
+			walksTodaysLine(t, r.pool, "LEGION-210", issueRecord(t, r.pool, "LEGION-210").Generation)
+			r.walkTo(t, "LEGION-210", phase.Testing)
+			r.apply("merged-44", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44", Base: base})
+			if got := recordedPR(t, r.pool, "LEGION-210"); got.State != record.PullRequestMerged || got.Base != base || !got.MergedAsOwn {
+				t.Fatalf("the grandchild's pull request after its merge into %s = %+v, want it merged there as its task's own merge", base, got)
+			}
+			mark := lastOutboxID(t, r.pool)
+			for _, to := range []phase.Phase{phase.Reviewing, phase.Accepting, phase.Retro} {
+				r.walkTo(t, "LEGION-210", to)
+				issueStandsIn(t, r.pool, "LEGION-210", to)
+			}
+
+			retro := phaseStartsOf(supervisesSince(t, r.pool, "LEGION-210", mark), phase.Retro)
+			if len(retro) != 1 {
+				t.Fatalf("starts of the grandchild's retro = %+v, want one", retro)
+			}
+			task, root := retro[0].Task, architectTopic(t, "LEGION-208")
+			if !strings.Contains(task, openMergedFindingsClause) || strings.Contains(task, root) {
+				t.Fatalf("the retro task of an issue whose pull request merged into %s, want it to report an unmet requirement with report_defect and name no %s, the root architect's topic:\n%s",
+					base, root, task)
 			}
 		})
 	}

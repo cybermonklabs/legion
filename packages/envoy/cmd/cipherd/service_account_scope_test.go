@@ -11,16 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// TestAnAccountProvesOnlyTheServiceItIsListedFor drives the REAL compiled broker on a real
-// Postgres, over HTTP alone, with two registered services that each log in with a token of their
-// own: example-service runs its pods as two accounts, other-service as one. A token login enrols
-// a pod only when BROKER_SERVICES lists that pod's account for the login's own service, so an
-// account listed for one service proves nothing under another service's launcher credential: a
-// pod enrolled by other-service's credential while running as one of example-service's accounts,
-// and a pod enrolled by example-service's credential while running as other-service's account,
-// are each refused 403 POD_NOT_LAUNCHED, and no enrollment, grant or record is written for them.
-// The pod running as other-service's own account under its credential enrols and is granted that
-// service's secret, so the refusals are the account check and not a service that cannot be served.
 func TestAnAccountProvesOnlyTheServiceItIsListedFor(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -60,7 +50,7 @@ func TestAnAccountProvesOnlyTheServiceItIsListedFor(t *testing.T) {
 	}})
 	addr := process.Addr
 	requireHealthy(t, addr)
-	broker := podclient.Pods{T: t, Base: "http://" + addr, Token: podclient.IssuerTokens(t, issuer, podKey, podAudience)}
+	broker := testPods(t, "http://"+addr, podclient.IssuerTokens(t, issuer, podKey, podAudience))
 
 	exampleLauncher := broker.LogIn(service, loginAccount)
 	otherLauncher := broker.LogIn(otherService, otherLogin)

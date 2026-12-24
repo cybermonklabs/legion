@@ -1,8 +1,4 @@
-/**
- * The mod's half of the link (`../hooks/mod.ts`), for a test that drives a whole channel-server
- * process: it polls the socket the server bound, answers the calls the server makes, and sends
- * the events a real session would. What the real mod adds beyond this is Claude Code itself.
- */
+import { until } from "@legion/test-fixtures/wait"
 import {
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_REQUESTS,
@@ -16,40 +12,24 @@ import {
   type ModResultValue,
 } from "../hooks/mod-protocol"
 
-/** One call the server asked the mod to make. */
 export interface ModCall {
   readonly call: ModCallName
   readonly args: ModCallArguments[ModCallName]
 }
 
-/** What this mod answers each call with; a call with no answer here gets the default below. */
 export type ModAnswers = {
   [N in ModCallName]?: (args: ModCallArguments[N]) => ModCallResults[N] | Promise<ModCallResults[N]>
 }
 
 export interface FakeMod {
-  /** Every call the server made, in order. */
   readonly calls: readonly ModCall[]
-  /** The calls of one name, in order. */
   madeOf<N extends ModCallName>(call: N): readonly ModCallArguments[N][]
-  /** Sends one event, as the mod's hooks do. */
   send(event: ModEvent): Promise<void>
-  /** Stops polling; the server's link stays up. */
   stop(): Promise<void>
 }
 
-/** A row id for each prompt Claude Code takes, which is a row of its own. */
 let prompts = 0
 
-/**
- * The row Claude Code writes for a prompt the mod submitted, as 2.1.310 writes it: by the
- * `prompt` door, under the plugin's origin, carrying `asUser` where the submit did and Claude
- * Code's own framing in front of the text where it did not
- * (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q7-int.jsonl:52-53`). The mod stamps the row
- * it wrote, which is what the server claims it by (`ModEvent`'s `wrote`); it answers the
- * server with the prompt alone, since that row is the prompt's own
- * (`../hooks/mod-protocol.ts`, `ModCallResults["session.message"]`).
- */
 function promptRow(
   args: ModCallArguments["session.message"],
 ): Extract<ModEvent, { kind: "append" }> {
@@ -73,19 +53,23 @@ export async function startFakeMod(
   options: {
     readonly sessionId: string
     readonly answers?: ModAnswers
-    /** Sent as the first event, as a real mod's `session.start` does; true by default. */
     readonly hello?: boolean
+    readonly exited?: Promise<unknown>
+    readonly wrote?: () => string
+    readonly signal?: AbortSignal
   },
 ): Promise<FakeMod> {
   const calls: ModCall[] = []
   let stopped = false
+  const pollEnded = (): boolean => stopped || options.signal?.aborted === true
 
-  const post = async (route: string, body: unknown): Promise<unknown> => {
+  const post = async (route: string, body: unknown, signal?: AbortSignal): Promise<unknown> => {
     const answer = await fetch(`${MOD_URL_BASE}${route}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
       unix: socketPath,
+      ...(signal === undefined ? {} : { signal }),
     })
     return answer.json()
   }
@@ -96,9 +80,6 @@ export async function startFakeMod(
       case "session.message": {
         const own = answers["session.message"]
         if (own !== undefined) return await own(request.args)
-        // What the real mod does with a session that has no turn running: the message is the
-        // prompt, Claude Code writes its row before the submit resolves, and the mod answers
-        // the server with the prompt and no row (`../hooks/mod-writer.ts`, `writeMessage`).
         await send(promptRow(request.args))
         return { as: "prompt" }
       }
@@ -126,7 +107,35 @@ export async function startFakeMod(
         const own = answers["command.list"]
         return own === undefined ? [] : await own(request.args)
       }
-      default: {
+      case "session.state":
+        return (
+          (await answers["session.state"]?.(request.args)) ?? {
+            interactive: false,
+            idle: true,
+            unread: [],
+          }
+        )
+      case "session.withdraw":
+        return (await answers["session.withdraw"]?.(request.args)) ?? { armed: false }
+      case "session.withdraw-cancel":
+        return (await answers["session.withdraw-cancel"]?.(request.args)) ?? { cancelled: false }
+      case "composer.prepare":
+        return (await answers["composer.prepare"]?.(request.args)) ?? { deny: "not interactive" }
+      case "composer.ready":
+        return (await answers["composer.ready"]?.(request.args)) ?? { ready: false }
+      case "composer.finish":
+        return (
+          (await answers["composer.finish"]?.(request.args)) ?? {
+            kind: "refused",
+            reason: "not interactive",
+          }
+        )
+      case "composer.run": {
+        const own = answers["composer.run"]
+        if (own === undefined) throw new Error("not interactive")
+        return await own(request.args)
+      }
+      case "set-effort": {
         const own = answers["set-effort"]
         return own === undefined ? { effort: request.args.effort } : await own(request.args)
       }
@@ -134,21 +143,23 @@ export async function startFakeMod(
   }
 
   const poll = async (): Promise<void> => {
-    while (!stopped) {
+    while (!pollEnded()) {
       let requests: readonly ModRequest[] = []
       try {
         const body = (await post(MOD_ROUTE_REQUESTS, {})) as { requests?: readonly ModRequest[] }
         requests = body.requests ?? []
       } catch {
-        // The server went away; a real mod backs off and gives up, and so does this.
         return
       }
       for (const request of requests) {
+        if (pollEnded()) return
         calls.push({ call: request.call, args: request.args })
         try {
           const value = await answerOf(request)
+          if (pollEnded()) return
           await post(MOD_ROUTE_RESULTS, { results: [{ id: request.id, ok: true, value }] })
         } catch (error) {
+          if (pollEnded()) return
           await post(MOD_ROUTE_RESULTS, {
             results: [{ id: request.id, ok: false, error: String(error) }],
           }).catch(() => undefined)
@@ -157,27 +168,59 @@ export async function startFakeMod(
     }
   }
 
-  const send = async (event: ModEvent): Promise<void> => {
-    await post(MOD_ROUTE_EVENTS, { events: [event] })
+  const send = async (event: ModEvent, signal?: AbortSignal): Promise<void> => {
+    await post(MOD_ROUTE_EVENTS, { events: [event] }, signal)
   }
 
-  // The server binds its socket while its MCP transport starts, so a mod started beside it
-  // probes until the socket answers, as the real mod does.
-  const deadline = Date.now() + 20_000
-  for (;;) {
+  const abortOnExit = (controller: AbortController, before: string, during: string): void => {
+    void options.exited?.then(
+      (code) => {
+        const output = options.wrote === undefined ? "" : `; it wrote: ${options.wrote()}`
+        controller.abort(new Error(`the server exited (${String(code)}) before ${before}${output}`))
+      },
+      (error: unknown) => {
+        controller.abort(new Error(`could not read the server's exit ${during}`, { cause: error }))
+      },
+    )
+  }
+
+  const sendUntilExit = async (event: ModEvent): Promise<void> => {
+    const exit = new AbortController()
+    abortOnExit(
+      exit,
+      `it took the mod's ${event.kind} event`,
+      `while the mod sent its ${event.kind} event`,
+    )
+    await send(event, exit.signal)
+  }
+
+  if (options.hello !== false) {
+    const probe = new AbortController()
+    const signal =
+      options.signal === undefined ? probe.signal : AbortSignal.any([options.signal, probe.signal])
+    abortOnExit(probe, "its mod socket answered", "while probing its mod socket")
     try {
-      if (options.hello !== false) {
-        await send({
-          kind: "hello",
-          sessionId: options.sessionId,
-          claudeVersion: "2.1.310",
-          interactive: true,
-        })
-      }
-      break
-    } catch (error) {
-      if (Date.now() > deadline) throw error
-      await Bun.sleep(50)
+      await until("the server's mod socket to answer the mod's hello", async () => {
+        signal.throwIfAborted()
+        try {
+          await send(
+            {
+              kind: "hello",
+              sessionId: options.sessionId,
+              claudeVersion: "2.1.310",
+              interactive: true,
+            },
+            signal,
+          )
+        } catch {
+          signal.throwIfAborted()
+          return false
+        }
+        signal.throwIfAborted()
+        return true
+      })
+    } finally {
+      probe.abort()
     }
   }
   void poll()
@@ -186,7 +229,7 @@ export async function startFakeMod(
     calls,
     madeOf: <N extends ModCallName>(call: N): readonly ModCallArguments[N][] =>
       calls.filter((made) => made.call === call).map((made) => made.args as ModCallArguments[N]),
-    send,
+    send: sendUntilExit,
     async stop() {
       stopped = true
     },

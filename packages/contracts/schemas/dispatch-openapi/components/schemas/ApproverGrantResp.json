@@ -1,0 +1,67 @@
+{
+  "properties": {
+    "approver": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "decided_by": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "enrollment": {
+      "$ref": "#/components/schemas/RecordEnrollmentResp"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "grant_id": {
+      "type": "string"
+    },
+    "granted": {
+      "enum": [
+        "automatic",
+        "approval"
+      ],
+      "type": "string"
+    },
+    "names": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "record_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "grant_id",
+    "granted",
+    "record_id",
+    "enrollment",
+    "names",
+    "approver",
+    "decided_by",
+    "expires_at",
+    "created_at"
+  ],
+  "type": "object"
+}

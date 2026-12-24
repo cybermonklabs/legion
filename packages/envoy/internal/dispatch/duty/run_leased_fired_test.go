@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// startLeasedLoop runs the loop and waits for it to stop at cleanup.
 func startLeasedLoop(t *testing.T, fake *clocktest.Fake, logger *slog.Logger, leases duty.Leases, name string, interval time.Duration, pass func(context.Context)) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
@@ -32,7 +31,6 @@ func startLeasedLoop(t *testing.T, fake *clocktest.Fake, logger *slog.Logger, le
 	})
 }
 
-// startLoggedLeasedLoop starts a process with its own log and waits for it to stop at cleanup.
 func startLoggedLeasedLoop(t *testing.T, fake *clocktest.Fake, leases duty.Leases, name string, interval time.Duration, pass func(context.Context)) *logtest.Buffer {
 	t.Helper()
 	logs := &logtest.Buffer{}
@@ -41,7 +39,6 @@ func startLoggedLeasedLoop(t *testing.T, fake *clocktest.Fake, leases duty.Lease
 	return logs
 }
 
-// leasedTick is what one gate logs: the due it received, its period, and whether it ran the pass.
 type leasedTick struct {
 	due, period time.Time
 	ran         bool
@@ -49,7 +46,6 @@ type leasedTick struct {
 
 var leasedTickLine = regexp.MustCompile(`msg="dispatch duty: leased pass (ran|skipped)" lease=\S+ due=(\S+) period=(\S+)`)
 
-// nextLeasedTick reads the next line of this lease and requires that the gate reached its period read.
 func nextLeasedTick(t *testing.T, logs *logtest.Buffer, name, what string) leasedTick {
 	t.Helper()
 	line := testwait.Next(t, "the Exclusive log line for "+what, logs.Stream(), func(line string) bool {
@@ -70,7 +66,6 @@ func nextLeasedTick(t *testing.T, logs *logtest.Buffer, name, what string) lease
 	return leasedTick{due: due, period: period, ran: fields[1] == "ran"}
 }
 
-// lateLeases holds the second process before it takes the lease, after it has taken its first tick.
 type lateLeases struct {
 	duty.Leases
 	entered chan<- struct{}
@@ -91,10 +86,6 @@ func (l lateLeases) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return l.Leases.Acquire(ctx)
 }
 
-// An overrun tick serves the period when it fell due, not the period when the loop finally took
-// it. The first overdue tick is kept, later overdue ticks are dropped, and the loop resumes on
-// the grid. A second process that comes late to the gate still agrees with the first process on
-// which periods its ticks belong to; otherwise it can take a period before the first's next tick.
 func TestRunLeasedHandsExclusiveTheMomentEachTickFired(t *testing.T) {
 	t.Parallel()
 	const name, interval = "fired-moment-loop", time.Minute
@@ -123,14 +114,11 @@ func TestRunLeasedHandsExclusiveTheMomentEachTickFired(t *testing.T) {
 		}
 	}
 
-	// The first pass runs from 12:01:50 to 12:04:05. The 12:02:50 tick is retained, but the
-	// 12:03:50 tick is dropped. The 12:04:50 tick then serves the period the retained tick did not.
 	firstTickSet := make(chan struct{})
 	overran := false
 	first := startLoggedLeasedLoop(t, fake, leasesOf(t, database), name, interval, func(ctx context.Context) {
 		if !overran {
 			overran = true
-			// Do not move the fake again until the test's Set has returned.
 			select {
 			case <-firstTickSet:
 				fake.Advance(2*interval + 15*time.Second)
@@ -145,9 +133,6 @@ func TestRunLeasedHandsExclusiveTheMomentEachTickFired(t *testing.T) {
 	fire("the first process's tick after the overrun", at(4), 1)
 	requireTick(first, "the first process's tick after the overrun", at(4), true)
 
-	// Both processes take the 12:05:50 tick, but the second cannot take its lease until 12:07:05.
-	// By then the first process has served both 12:05 and 12:06, and both of the second's ticks
-	// must be refused, including its 12:06:50 tick taken a quarter of a minute late.
 	entered, release := make(chan struct{}), make(chan struct{})
 	secondLeases := leasesOf(t, storetest.SecondProcess(t, database))
 	second := startLoggedLeasedLoop(t, fake, lateLeases{Leases: secondLeases, entered: entered, release: release}, name, interval, func(context.Context) {})

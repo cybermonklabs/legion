@@ -12,44 +12,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// handoffBodies is what GET /api/v1/issues/{key}/handoffs/bodies answers: the bodies of the
-// handoffs it answered, and the ids it left for a later request.
 type handoffBodies struct {
-	// Bodies holds one entry for each id answered, in the order asked.
 	Bodies []handoffBody `json:"bodies"`
-	// Left is each id asked that Bodies holds no entry of, in the order asked: the id whose entry
-	// would have taken the answer past contracts.HandoffBodiesMaxBytes, and every id after it.
-	Left []string `json:"left"`
+	Left   []string      `json:"left"`
 }
 
-// handoffBody is one id the answer answered: the handoff's body, the exact text written, or null
-// for an id that is no handoff of the issue the path names. For a caller that asked for the
-// trees, FieldTrees is the tree of each text the body's card draws, as handoffRead carries them,
-// and nil where they would take the answer past its limit (getHandoffBodies).
 type handoffBody struct {
-	ID         string                       `json:"id"`
-	Body       *string                      `json:"body"`
-	FieldTrees map[string]model.DisplayTree `json:"field_trees,omitempty"`
+	ID         string                              `json:"id"`
+	Body       *string                             `json:"body"`
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
 }
 
-// getHandoffBodies is GET /api/v1/issues/{key}/handoffs/bodies?ids=<id>,<id>: the bodies of up to
-// contracts.HandoffBodiesMaxIDs handoffs of one issue in one answer, so the issue page reads the
-// bodies of the entries in view in one request rather than one GET /api/v1/handoffs/{id} each.
-//
-// The answer adds each entry's size as it is sent to a count: its body as a JSON string as
-// WriteJSON's encoder writes it, HTML escaping included, and its trees where it carries them. It
-// stops before the first entry that would take the count past contracts.HandoffBodiesMaxBytes,
-// and names that id and every id after it in Left. The first id asked is always answered, so the
-// page always moves on; a first entry whose body and trees together pass the limit is sent with
-// its body and no trees, and the page reads that one text itself.
-//
-// The ids are held to their rules before anything is read (parseHandoffBodyIDs), and a key that
-// names no issue is 404 NOT_FOUND, as GET /api/v1/issues/{key} answers it. The route writes
-// nothing: the trees are read where they stand (shapeBuilt), since they are values inside a
-// stored text, which no writer stores a tree of.
 func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -72,10 +48,6 @@ func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// parseHandoffBodyIDs reads the route's one `ids`, each id the canonical spelling of a uuid. Its
-// refusals come in this order, each 400: `ids` absent, empty or given more than once, an empty
-// id, or an id asked twice, in any spelling of it (INVALID_QUERY); more than
-// contracts.HandoffBodiesMaxIDs ids (INVALID_QUERY); an id that is not a uuid (HANDOFF_ID_INPUT).
 func parseHandoffBodyIDs(values []string) ([]string, error) {
 	switch {
 	case len(values) > 1:
@@ -115,10 +87,6 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 	return ids, nil
 }
 
-// readHandoffBodies is the body of each of ids that is a handoff of the issue key names, by id, in
-// one read-only transaction that first reads the issue, so the two answer one moment. A key that
-// names no issue is pgx.ErrNoRows, which writeHandlerError answers 404 NOT_FOUND in the words GET
-// /api/v1/issues/{key} refuses it with.
 func (s *server) readHandoffBodies(ctx context.Context, key string, ids []string) (map[string]string, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -148,10 +116,6 @@ func (s *server) readHandoffBodies(ctx context.Context, key string, ids []string
 	return bodies, tx.Commit(ctx)
 }
 
-// answerHandoffBodies is the answer for ids, each answered from stored, the bodies of those that
-// are handoffs of the issue. It counts the bodies first, so the trees are read only for the
-// entries whose bodies alone fit; then, for a caller that asked for the trees, it counts each of
-// those entries' trees beside its body and stops again where the two pass the limit.
 func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (handoffBodies, error) {
 	entries := make([]handoffBody, 0, len(ids))
 	sizes := make([]int, 0, len(ids))
@@ -191,23 +155,16 @@ func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (ha
 					return handoffBodies{}, err
 				}
 			}
-			switch {
-			case count+sizes[index]+treesSize <= contracts.HandoffBodiesMaxBytes:
-				entries[index].FieldTrees = reads[index].FieldTrees
-				count += treesSize
-			case index > 0:
+			if index > 0 && count+sizes[index]+treesSize > contracts.HandoffBodiesMaxBytes {
 				return handoffBodies{Bodies: entries[:index], Left: ids[index:]}, nil
 			}
-			// Every entry kept counts its body. The first is kept whatever its size, without its
-			// trees where they pass the limit.
-			count += sizes[index]
+			entries[index].FieldTrees = reads[index].FieldTrees
+			count += sizes[index] + treesSize
 		}
 	}
 	return handoffBodies{Bodies: entries, Left: ids[len(entries):]}, nil
 }
 
-// encodedLength is how many bytes WriteJSON's encoder writes for value, HTML escaping included and
-// the newline it ends with left out, counted rather than kept.
 func encodedLength(value any) (int, error) {
 	var counted byteCount
 	if err := json.NewEncoder(&counted).Encode(value); err != nil {
@@ -216,7 +173,6 @@ func encodedLength(value any) (int, error) {
 	return int(counted) - 1, nil
 }
 
-// byteCount is a writer that keeps nothing and counts the bytes it is given.
 type byteCount int
 
 func (c *byteCount) Write(written []byte) (int, error) {

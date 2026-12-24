@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fixJitter makes every jittered wait draw what draw answers for its bound, until the test ends.
 func fixJitter(t *testing.T, draw func(n time.Duration) time.Duration) {
 	t.Helper()
 	saved := *duty.JitterN
@@ -21,7 +20,6 @@ func fixJitter(t *testing.T, draw func(n time.Duration) time.Duration) {
 	t.Cleanup(func() { *duty.JitterN = saved })
 }
 
-// passClock records the fake-clock time each pass started at.
 type passClock struct {
 	mu sync.Mutex
 	at []time.Time
@@ -39,15 +37,8 @@ func (c *passClock) times() []time.Time {
 	return append([]time.Time(nil), c.at...)
 }
 
-// Every wait after a pass is the interval less up to a tenth of it, never more: at the smallest
-// draw the gap is exactly the interval, at the largest it is just over 0.9 of one. So a pass comes
-// at most one interval after the pass before it, two processes' ticks do not stay in step, and
-// every gap is longer than the lease period a leased pass hands Exclusive (duty.LeasePeriod), so no
-// tick lands inside a period its own previous pass served. Each pass is handed the moment its timer
-// fired as its due time, the moment a leased pass buckets its period by (Exclusive).
+//nolint:paralleltest // its rows fix duty.JitterN (fixJitter), the package variable every jittered wait reads.
 func TestRunJitteredWaitsMoreThanNineTenthsAndAtMostOneIntervalAfterEveryPass(t *testing.T) {
-	// Not parallel: its rows fix duty.JitterN (fixJitter), the package variable every jittered
-	// wait reads.
 	const interval = 5 * time.Minute
 	period := duty.LeasePeriod(interval)
 	for _, tc := range []struct {
@@ -74,7 +65,7 @@ func TestRunJitteredWaitsMoreThanNineTenthsAndAtMostOneIntervalAfterEveryPass(t 
 						passes.record()
 					})
 				}()
-				time.Sleep(6 * interval)
+				synctest.Sleep(6 * interval)
 				stop(t, "RunJittered", cancel, done)
 
 				at := passes.times()
@@ -98,7 +89,6 @@ func TestRunJitteredWaitsMoreThanNineTenthsAndAtMostOneIntervalAfterEveryPass(t 
 	}
 }
 
-// A caller with nothing to do never starts the loop.
 func TestRunJitteredDoesNotStartWhenIdle(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -110,13 +100,6 @@ func TestRunJitteredDoesNotStartWhenIdle(t *testing.T) {
 	})
 }
 
-// A loop that speeds up while work remains - the block-index reconciliation asks for a two-second
-// step after a full batch and the full interval otherwise - must make its first pass at start and
-// then every pass at the step it asked for, with the step as each tick's period. A loop that held
-// its ticks to the interval, or judged a step's tick by the interval's period, would serve the
-// step's ticks an interval apart: one batch per interval while thousands of blocks wait to be
-// indexed. And no tick may come sooner than its wait after the pass before it ended, which is what
-// keeps two of a lone loop's ticks out of one period.
 func TestRunLeasedAfterEachPassTicksAtStartAndThenAtTheWaitEachPassAsksFor(t *testing.T) {
 	t.Parallel()
 	leases := leasesOf(t, storetest.Open(t))
@@ -136,14 +119,12 @@ func TestRunLeasedAfterEachPassTicksAtStartAndThenAtTheWaitEachPassAsksFor(t *te
 	go func() {
 		defer close(done)
 		duty.RunLeasedAfterEachPassOn(ctx, fake, nil, leases, "block-index", interval, func(ctx context.Context, period time.Duration) time.Duration {
-			// The test's Set must finish before the pass moves the clock again.
 			select {
 			case <-tickSet:
 			case <-ctx.Done():
 				return step
 			}
 			began := fake.Now()
-			// A pass takes time so a timer measured from its tick's due arms too early.
 			fake.Advance(step / 2)
 			select {
 			case ran <- passTimes{began: began, ended: fake.Now(), period: period}:
@@ -177,9 +158,6 @@ func TestRunLeasedAfterEachPassTicksAtStartAndThenAtTheWaitEachPassAsksFor(t *te
 	}
 }
 
-// A loop whose first tick is one interval in - the issue-ask repair (the boot makes its own pass
-// first) - must not pass at start: the boot pass would run twice on each deploy. Cancellation
-// during the first pass waits for that pass to return and stops the ticker before the loop returns.
 func TestRunLeasedWaitsAnIntervalBeforeTheFirstTickWhenAsked(t *testing.T) {
 	t.Parallel()
 	const interval = 300 * time.Millisecond

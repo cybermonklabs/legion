@@ -15,6 +15,8 @@
 -- '' on every existing row: a count made before this migration names no start, so nothing takes it
 -- back, and the planned mark of a head that arrived before it is settled only by that head's own
 -- push, as before.
+--
+-- It carries no way back.
 alter table pull_requests
   add column head_counted_from text not null default '',
   add column head_arrived_from text not null default '';

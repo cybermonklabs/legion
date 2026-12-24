@@ -2,8 +2,11 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -18,55 +21,53 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// tscTriggers select tsc, dependency-cruiser and Knip beside their classes: a change to what
-// decides how the tree resolves and compiles.
 var tscTriggers = []string{"package.json", "bun.lock", "tsconfig*.json"}
 
-// tscExcluded holds each tracked tsconfig*.json that is not a program of the report, with the
-// reason.
 var tscExcluded = map[string]string{
-	"docs/site/tsconfig.json":             "it includes .astro/types.d.ts, which `astro sync` writes in the docs job, so the program does not compile from the tree alone",
-	"packages/proof-editor/tsconfig.json": "it opens the upstream sources, which do not type-check; packages/proof-editor/tsconfig.check.json is that package's program",
+	"docs/site/tsconfig.json":                                                   "it includes .astro/types.d.ts, which `astro sync` writes and git does not track, so the program does not compile from the tree alone",
+	"packages/dispatch/tsconfig.base.json":                                      "it holds the options the package's programs extend and no file list, so read alone its default include opens the whole package as one program",
+	"tools/moves/internal/transform/testdata/specifiers/tsconfig.json":          "it is a fixture of legion-carry's specifier pass, whose imports name missing and ambiguous files on purpose, so it is no program",
+	"tools/moves/internal/transform/testdata/specifiers/suffixes/tsconfig.json": "it is a fixture of legion-carry's specifier pass, whose imports name missing and ambiguous files on purpose, so it is no program",
 }
 
-// tscFlags are on the command line, so a tsconfig cannot turn them off. --strict changes no count
-// while every program is strict, and keeps a head tsconfig that sets "strict": false from turning
-// the other three flags' findings into fixed ones.
 var tscFlags = []string{
-	"--noEmit", "--pretty", "false", "--incremental", "false",
+	"--noEmit", "--pretty", "false", "--incremental", "false", "--noErrorTruncation",
 	"--strict", "--noUncheckedIndexedAccess", "--exactOptionalPropertyTypes", "--noImplicitOverride",
 }
 
-// tscParallel is how many tsc processes run at once.
+var tscCompositeFlags = func() []string {
+	i := slices.Index(tscFlags, "--incremental")
+	return slices.Delete(slices.Clone(tscFlags), i, i+2)
+}()
+
 const tscParallel = 4
 
+const tscCleanTimeout = run.CleanupAfterContext
+
 var (
-	// tscLockEntry is the root bun.lock's top-level typescript package: `"typescript":
-	// ["typescript@5.9.3", ...]`. A nested copy is keyed `"<dependent>/typescript"`.
-	tscLockEntry = regexp.MustCompile(`(?m)^\s*"typescript":\s*\["typescript@([^"]+)"`)
-	// tscFileLine is a diagnostic of one file: `PATH(LINE,COL): error TSNNNN: MESSAGE`.
-	tscFileLine = regexp.MustCompile(`^(.+)\((\d+),(\d+)\): (?:error|warning|message) (TS\d+): (.*)$`)
-	// tscGlobalLine is a diagnostic of no file: `error TSNNNN: MESSAGE`.
+	tscLockEntry  = regexp.MustCompile(`(?m)^\s*"typescript":\s*\["typescript@([^"]+)"`)
+	tscFileLine   = regexp.MustCompile(`^(.+)\((\d+),(\d+)\): (?:error|warning|message) (TS\d+): (.*)$`)
 	tscGlobalLine = regexp.MustCompile(`^(?:error|warning|message) (TS\d+): (.*)$`)
 )
 
-// tsc is the TypeScript compiler of the head's node_modules, run over each program the change
-// reaches with the flags of tscFlags.
-type tsc struct{}
+type tsc struct {
+	discovery [2]tscDiscovery
+}
 
-// NewTsc returns the adapter of tsc.
-func NewTsc() run.Tool { return tsc{} }
+type tscDiscovery struct {
+	root, compiler string
+	configs        map[string]tscConfig
+}
 
-func (tsc) Name() string       { return census.Tsc }
-func (tsc) Triggers() []string { return tscTriggers }
-func (tsc) Configs() []string  { return nil }
+func NewTsc() run.Tool { return &tsc{} }
 
-// Plan reads the pin, the version the head's root bun.lock resolves for typescript, then picks
-// the programs: with whole, every program of either side; else, on each side, the programs whose
-// file list (tsc --listFilesOnly) holds a changed file of that side. The plan is the union. A
-// changed file that no program's list holds is one tsc never reads: the plan names it in Unread,
-// for a PARTIAL row.
-func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole bool) (run.Plan, error) {
+func (*tsc) Name() string       { return census.Tsc }
+func (*tsc) Triggers() []string { return tscTriggers }
+func (*tsc) Configs() []string  { return nil }
+
+func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole bool) (run.Plan, error) {
+	t.discovery = [2]tscDiscovery{}
+	var discovery [2]tscDiscovery
 	lock, err := os.ReadFile(filepath.Join(env.HeadRoot, "bun.lock"))
 	if err != nil {
 		return run.Plan{}, &run.Unreadable{Reason: fmt.Sprintf("the head's root bun.lock, which pins tsc: %v", err)}
@@ -76,7 +77,7 @@ func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole boo
 		return run.Plan{}, err
 	}
 	var units, unread []string
-	for _, side := range []struct {
+	for i, side := range []struct {
 		name  string
 		root  string
 		files []string
@@ -106,7 +107,13 @@ func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole boo
 		if err := PrepareJS(ctx, side.root); err != nil {
 			return run.Plan{}, err
 		}
-		lists, err := tscListFiles(ctx, tscCompiler(env), side.root, programs)
+		compiler := tscCompiler(env)
+		configs, err := tscConfigs(ctx, compiler, side.root, programs)
+		if err != nil {
+			return run.Plan{}, err
+		}
+		discovery[i] = tscDiscovery{root: side.root, compiler: compiler, configs: configs}
+		lists, err := tscListFiles(ctx, compiler, side.root, tscChecked(programs, configs))
 		if err != nil {
 			return run.Plan{}, err
 		}
@@ -115,16 +122,14 @@ func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole boo
 			return run.Plan{}, err
 		}
 		unread = append(unread, tscUnlisted(lists, real, side.files)...)
-		units = tscUnion(units, tscSelect(lists, real, side.files))
+		units = tscUnion(units, tscReferrers(configs, tscSelect(lists, real, side.files)))
 	}
 	slices.Sort(unread)
+	t.discovery = discovery
 	return run.Plan{Pin: pin, Units: units, Whole: whole, Unread: slices.Compact(unread)}, nil
 }
 
-// Run type-checks each program of the plan that exists on this side, in the side's root, with the
-// head's tsc. A side that holds none of them, such as an empty base, reads nothing and installs
-// nothing.
-func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
+func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (result run.Result, err error) {
 	var programs []string
 	for _, p := range plan.Units {
 		if _, err := os.Stat(filepath.Join(side.Root, filepath.FromSlash(p))); err == nil {
@@ -145,35 +150,97 @@ func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (
 	if err != nil {
 		return run.Result{}, err
 	}
-	found := make([][]tscDiagnostic, len(programs))
-	err = tscEach(programs, func(i int, program string) error {
-		out, err := command(ctx, side.Root, nil, "bun", append([]string{compiler, "-p", program}, tscFlags...)...)
-		if err != nil {
-			return err
-		}
-		diagnostics, err := tscParse(out)
-		if err != nil {
-			// tscParse fails only with *run.Unreadable; the reason names the program.
-			return &run.Unreadable{Reason: program + ": " + err.Error()}
-		}
-		found[i] = diagnostics
-		return nil
-	})
+	version = strings.TrimPrefix(version, "Version ")
+	configs, err := t.configs(ctx, compiler, side.Root, programs)
 	if err != nil {
 		return run.Result{}, err
 	}
-	return run.Result{Version: strings.TrimPrefix(version, "Version "), Inputs: len(programs), Findings: tscUnique(found)}, nil
+	steps := tscStepsFor(programs, configs)
+	if len(steps.Check) == 0 {
+		return run.Result{Version: version}, nil
+	}
+	twin, snapshotErr := tscSnapshot(ctx, side.Root)
+	roots := []string{side.Root}
+	if twin != "" {
+		roots = append(roots, twin)
+	}
+	defer func() {
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tscCleanTimeout)
+		defer cancel()
+		cleanErr := tscEach(roots, func(_ int, root string) error {
+			return tscBuild(cleanCtx, compiler, root, true, steps.Clean)
+		})
+		if twin != "" {
+			out, removeErr := command(cleanCtx, filepath.Dir(twin), nil, "rm", "-rf", "--", twin)
+			if removeErr == nil && out.Exit != 0 {
+				removeErr = fmt.Errorf("remove tsc twin %s exited %d: %s", twin, out.Exit, lastLines(out.Stderr, 20))
+			}
+			if cleanErr == nil {
+				cleanErr = removeErr
+			}
+		}
+		if err == nil && cleanErr != nil {
+			result, err = run.Result{}, cleanErr
+		}
+	}()
+	if snapshotErr != nil && ctx.Err() != nil {
+		return run.Result{}, snapshotErr
+	}
+	original, err := tscRunAt(ctx, compiler, side.Root, steps)
+	if err != nil {
+		return run.Result{}, err
+	}
+	if snapshotErr != nil {
+		return run.Result{}, snapshotErr
+	}
+	counterfactual, err := tscRunAt(ctx, compiler, twin, steps)
+	if err != nil {
+		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("tsc twin of %s: %v", side.Root, err)}
+	}
+	identity, err := tscIdentity(ctx, compiler, side.Root, twin)
+	if err != nil {
+		return run.Result{}, err
+	}
+	paired, err := identity.pair(steps.Check, original, counterfactual)
+	if err != nil {
+		return run.Result{}, err
+	}
+	return run.Result{Version: version, Inputs: len(steps.Check), Findings: tscUnique(paired)}, nil
 }
 
-// tscDiagnostic is one diagnostic tsc printed, with the column its finding does not keep.
+func (t *tsc) configs(ctx context.Context, compiler, root string, programs []string) (map[string]tscConfig, error) {
+	var planned map[string]tscConfig
+	for _, d := range t.discovery {
+		if d.root == root && d.compiler == compiler {
+			planned = d.configs
+			break
+		}
+	}
+	configs := make(map[string]tscConfig, len(programs))
+	var missing []string
+	for _, p := range programs {
+		if c, ok := planned[p]; ok {
+			configs[p] = c
+		} else {
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) == 0 {
+		return configs, nil
+	}
+	read, err := tscConfigs(ctx, compiler, root, missing)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(configs, read)
+	return configs, nil
+}
+
 type tscDiagnostic struct {
 	diag.Finding
 	Column int
 }
 
-// tscUnique is the findings of every program, each diagnostic once: two programs whose file lists
-// hold one file both print its errors, and the same file, line, column, code and message is one
-// error, not two.
 func tscUnique(perProgram [][]tscDiagnostic) []diag.Finding {
 	seen := map[string]bool{}
 	var findings []diag.Finding
@@ -190,12 +257,10 @@ func tscUnique(perProgram [][]tscDiagnostic) []diag.Finding {
 	return findings
 }
 
-// tscCompiler is the head's TypeScript compiler, which both sides run.
 func tscCompiler(env run.Env) string {
 	return filepath.Join(env.HeadRoot, "node_modules", "typescript", "lib", "tsc.js")
 }
 
-// tscLockVersion is the version a root bun.lock resolves for its top-level typescript package.
 func tscLockVersion(lock []byte) (string, error) {
 	m := tscLockEntry.FindSubmatch(lock)
 	if m == nil {
@@ -204,8 +269,6 @@ func tscLockVersion(lock []byte) (string, error) {
 	return string(m[1]), nil
 }
 
-// tscPrograms lists the programs of the tree at root: every tracked tsconfig*.json but those of
-// tscExcluded, sorted.
 func tscPrograms(ctx context.Context, root string) ([]string, error) {
 	out, err := gitx.Run(ctx, root, nil, "ls-files", "-z", "--", ":(glob)**/tsconfig*.json")
 	if err != nil {
@@ -221,39 +284,62 @@ func tscPrograms(ctx context.Context, root string) ([]string, error) {
 	return programs, nil
 }
 
-// tscListFiles runs `tsc -p <program> --listFilesOnly` in root for each program and returns each
-// program's files as tsc prints them: absolute paths.
-func tscListFiles(ctx context.Context, compiler, root string, programs []string) (map[string][]string, error) {
-	lists := make([][]string, len(programs))
-	err := tscEach(programs, func(i int, program string) error {
-		out, err := command(ctx, root, nil, "bun", compiler, "-p", program, "--listFilesOnly")
-		if err != nil {
-			return err
-		}
-		if out.Exit != 0 {
-			return &run.Unreadable{Reason: fmt.Sprintf("tsc -p %s --listFilesOnly exited %d: %s", program, out.Exit, lastLines(append(out.Stdout, out.Stderr...), 20))}
-		}
-		files, err := tscListParse(out.Stdout)
-		if err != nil {
-			return &run.Unreadable{Reason: fmt.Sprintf("tsc -p %s --listFilesOnly: %v", program, err)}
-		}
-		lists[i] = files
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	byProgram := make(map[string][]string, len(programs))
-	for i, p := range programs {
-		byProgram[p] = lists[i]
-	}
-	return byProgram, nil
+type tscConfig struct {
+	Composite  bool
+	References []string
+	Solution   bool
 }
 
-// tscListParse reads a --listFilesOnly list. tsc prints each file as an absolute path on a line
-// of its own, ending in a newline, and the list holds at least the program's default library; a
-// capture cut short (as a pipe was, when Bun exited before it drained) ends inside a line, or
-// holds no file, and is refused rather than read as a shorter list.
+func tscConfigs(ctx context.Context, compiler, root string, programs []string) (map[string]tscConfig, error) {
+	return tscReadEach(ctx, compiler, root, programs, func(program string) []string {
+		return []string{"--showConfig", "-p", program}
+	}, tscConfigParse)
+}
+
+func tscConfigParse(program string, stdout []byte) (tscConfig, error) {
+	var shown struct {
+		CompilerOptions *struct {
+			Composite bool `json:"composite"`
+		} `json:"compilerOptions"`
+		References []struct {
+			Path string `json:"path"`
+		} `json:"references"`
+		Files   []string `json:"files"`
+		Include []string `json:"include"`
+	}
+	if err := json.Unmarshal(stdout, &shown); err != nil {
+		return tscConfig{}, fmt.Errorf("it printed no JSON object (%d bytes): %v", len(stdout), err)
+	}
+	if shown.CompilerOptions == nil {
+		return tscConfig{}, fmt.Errorf("it printed no compilerOptions (%d bytes)", len(stdout))
+	}
+	config := tscConfig{Composite: shown.CompilerOptions.Composite, Solution: len(shown.Files) == 0 && len(shown.Include) == 0}
+	for _, r := range shown.References {
+		ref := path.Join(path.Dir(program), r.Path)
+		if !strings.HasSuffix(ref, ".json") {
+			ref = path.Join(ref, "tsconfig.json")
+		}
+		config.References = append(config.References, ref)
+	}
+	return config, nil
+}
+
+func tscChecked(programs []string, configs map[string]tscConfig) []string {
+	var checked []string
+	for _, p := range programs {
+		if !configs[p].Solution {
+			checked = append(checked, p)
+		}
+	}
+	return checked
+}
+
+func tscListFiles(ctx context.Context, compiler, root string, programs []string) (map[string][]string, error) {
+	return tscReadEach(ctx, compiler, root, programs, func(program string) []string {
+		return []string{"-p", program, "--listFilesOnly"}
+	}, func(_ string, stdout []byte) ([]string, error) { return tscListParse(stdout) })
+}
+
 func tscListParse(stdout []byte) ([]string, error) {
 	text := string(stdout)
 	if text == "" || !strings.HasSuffix(text, "\n") {
@@ -268,8 +354,6 @@ func tscListParse(stdout []byte) ([]string, error) {
 	return files, nil
 }
 
-// tscSelect returns, sorted, each program whose list (absolute paths under root) holds one of the
-// changed repository-relative files.
 func tscSelect(lists map[string][]string, root string, changed []string) []string {
 	want := make(map[string]bool, len(changed))
 	for _, f := range changed {
@@ -288,8 +372,29 @@ func tscSelect(lists map[string][]string, root string, changed []string) []strin
 	return programs
 }
 
-// tscUnlisted returns, sorted, each changed repository-relative file that no program's list
-// (absolute paths under root) holds: a file tsc never reads.
+func tscReferrers(configs map[string]tscConfig, selected []string) []string {
+	reaches := make(map[string]bool, len(configs))
+	for _, p := range selected {
+		reaches[p] = true
+	}
+	for grew := true; grew; {
+		grew = false
+		for p, c := range configs {
+			if !reaches[p] && slices.ContainsFunc(c.References, func(r string) bool { return reaches[r] }) {
+				reaches[p], grew = true, true
+			}
+		}
+	}
+	var programs []string
+	for p := range reaches {
+		if !configs[p].Solution {
+			programs = append(programs, p)
+		}
+	}
+	sort.Strings(programs)
+	return programs
+}
+
 func tscUnlisted(lists map[string][]string, root string, changed []string) []string {
 	listed := map[string]bool{}
 	for _, files := range lists {
@@ -309,7 +414,6 @@ func tscUnlisted(lists map[string][]string, root string, changed []string) []str
 	return unlisted
 }
 
-// tscUnion is the sorted union of two program lists.
 func tscUnion(a, b []string) []string {
 	seen := make(map[string]bool, len(a)+len(b))
 	var all []string
@@ -323,19 +427,17 @@ func tscUnion(a, b []string) []string {
 	return all
 }
 
-// tscEach calls fn for each program, tscParallel at a time, and returns the first error in the
-// order of programs.
-func tscEach(programs []string, fn func(i int, program string) error) error {
-	errs := make([]error, len(programs))
+func tscEach[T any](items []T, fn func(i int, item T) error) error {
+	errs := make([]error, len(items))
 	slots := make(chan struct{}, tscParallel)
 	var wg sync.WaitGroup
-	for i, p := range programs {
+	for i, item := range items {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			errs[i] = fn(i, p)
+			errs[i] = fn(i, item)
 		}()
 	}
 	wg.Wait()
@@ -347,10 +449,85 @@ func tscEach(programs []string, fn func(i int, program string) error) error {
 	return nil
 }
 
-// tscParse reads one program's tsc run. Exit 0, 1 and 2 are results; each diagnostic line is a
-// finding, and each indented line after it continues its message. A diagnostic of TS2307 (a
-// module not found) or of TS5000 to TS6999 (options and configuration) means the program was not
-// read, as is any other exit, a line of no known form, or a failing exit with no diagnostic.
+func tscReadEach[T any](ctx context.Context, compiler, root string, programs []string, args func(program string) []string, parse func(program string, stdout []byte) (T, error)) (map[string]T, error) {
+	read := make([]T, len(programs))
+	err := tscEach(programs, func(i int, program string) error {
+		argv := args(program)
+		out, err := command(ctx, root, nil, "bun", append([]string{compiler}, argv...)...)
+		if err != nil {
+			return err
+		}
+		shown := strings.Join(argv, " ")
+		if out.Exit != 0 {
+			return &run.Unreadable{Reason: fmt.Sprintf("tsc %s exited %d: %s", shown, out.Exit, lastLines(append(out.Stdout, out.Stderr...), 20))}
+		}
+		value, err := parse(program, out.Stdout)
+		if err != nil {
+			return &run.Unreadable{Reason: fmt.Sprintf("tsc %s: %v", shown, err)}
+		}
+		read[i] = value
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	byProgram := make(map[string]T, len(programs))
+	for i, p := range programs {
+		byProgram[p] = read[i]
+	}
+	return byProgram, nil
+}
+
+type tscSteps struct {
+	Build []string
+	Check []tscCheck
+	Clean []string
+}
+
+type tscCheck struct {
+	Program string
+	Flags   []string
+}
+
+func tscStepsFor(programs []string, configs map[string]tscConfig) tscSteps {
+	var steps tscSteps
+	var references, composite []string
+	for _, p := range tscChecked(programs, configs) {
+		c := configs[p]
+		if !c.Composite {
+			steps.Check = append(steps.Check, tscCheck{Program: p, Flags: tscFlags})
+			continue
+		}
+		steps.Check = append(steps.Check, tscCheck{Program: p, Flags: tscCompositeFlags})
+		references = append(references, c.References...)
+		composite = append(composite, p)
+	}
+	steps.Build = tscUnion(nil, references)
+	steps.Clean = tscUnion(steps.Build, composite)
+	return steps
+}
+
+func tscBuild(ctx context.Context, compiler, root string, clean bool, programs []string) error {
+	if len(programs) == 0 {
+		return nil
+	}
+	args := []string{compiler, "-b"}
+	if clean {
+		args = append(args, "--clean")
+	} else {
+		args = append(args, "--noCheck")
+	}
+	args = append(args, programs...)
+	out, err := command(ctx, root, nil, "bun", args...)
+	if err != nil {
+		return err
+	}
+	if out.Exit < 0 || out.Exit > 2 {
+		return &run.Unreadable{Reason: fmt.Sprintf("tsc %s exited %d: %s", strings.Join(args[1:], " "), out.Exit, lastLines(append(out.Stdout, out.Stderr...), 20))}
+	}
+	return nil
+}
+
 func tscParse(out output) ([]tscDiagnostic, error) {
 	if out.Exit < 0 || out.Exit > 2 {
 		return nil, &run.Unreadable{Reason: fmt.Sprintf("tsc exited %d: %s", out.Exit, lastLines(append(out.Stdout, out.Stderr...), 20))}
@@ -393,8 +570,6 @@ func tscParse(out output) ([]tscDiagnostic, error) {
 	return findings, nil
 }
 
-// tscCannotRead reports whether a diagnostic code means tsc could not read its program: TS2307,
-// or a code from TS5000 to TS6999.
 func tscCannotRead(code string) bool {
 	n, err := strconv.Atoi(strings.TrimPrefix(code, "TS"))
 	return err == nil && (n == 2307 || (n >= 5000 && n <= 6999))

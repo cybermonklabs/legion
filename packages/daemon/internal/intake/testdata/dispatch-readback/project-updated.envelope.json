@@ -1,0 +1,12 @@
+{
+  "event_id": "dispatch-5",
+  "source": "dispatch",
+  "source_event_id": "5",
+  "source_session": "00000000-0000-7000-8000-000000000001",
+  "topic": "notifications.dispatch.project.ACME.project.updated",
+  "dedupe_key": "dispatch-5",
+  "issued_at": 1796746813755,
+  "payload_summary": "project updated",
+  "payload": "{\"id\":5,\"issue_key\":null,\"artifact_id\":null,\"project\":\"ACME\",\"seq\":2,\"type\":\"project.updated\",\"actor\":{\"kind\":\"session\",\"id\":\"00000000-0000-7000-8000-000000000001\"},\"notify\":false,\"created_at\":\"2026-12-08T16:20:13.755677Z\",\"payload\":{\"created_at\":\"2026-12-08T16:20:13.153446Z\",\"gated_steps\":[\"spec\"],\"key\":\"ACME\",\"name\":\"Capture\",\"open_asks\":0,\"proven_sessions\":false,\"rank_order\":\"priority_first\"},\"quiet\":false}",
+  "trace_id": "dispatch-5"
+}

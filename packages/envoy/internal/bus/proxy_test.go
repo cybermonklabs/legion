@@ -13,22 +13,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// relayProxy relays NATS connections to a server, so a test can act on the link between a client
-// and the server. With delay set it holds each new connection that long before it dials the
-// server, which is how a slow dial looks, and with refuse set it closes the connection after the
-// delay instead, which is how a dial to a NATS that is gone looks. Once armed, it forwards nothing
-// more the client sends on the connections it relays at that moment, as a failing link loses a
-// request in flight; drop closes every connection it relays, so nats.go reconnects in place,
-// through a relay that forwards again.
 type relayProxy struct {
-	listener net.Listener
-	target   string
-	relayed  string
-	delay    atomic.Int64
-	refuse   atomic.Bool
-	// held receives once for each connection the delay holds.
-	held chan struct{}
-	// swallowed receives once what an armed connection held back carries the trigger arm named.
+	listener  net.Listener
+	target    string
+	relayed   string
+	holding   atomic.Bool
+	delay     atomic.Int64
+	refuse    atomic.Bool
+	held      chan struct{}
+	reported  atomic.Int64
+	opened    chan struct{}
+	open      func()
+	done      chan struct{}
 	swallowed chan struct{}
 
 	mu      sync.Mutex
@@ -36,39 +32,33 @@ type relayProxy struct {
 	links   []*relayLink
 }
 
-// relayLink is one relayed connection; server is nil until the proxy has dialled it.
 type relayLink struct {
 	client, server net.Conn
 	swallow        atomic.Bool
 }
 
-// startRelayProxy relays to the server uri names, from a loopback address of its own
-// (testport.LoopbackIP). Its url is uri pointed at the proxy.
 func startRelayProxy(t *testing.T, uri string) *relayProxy {
-	t.Helper()
-	return startRelayProxyFrom(t, testport.LoopbackIP().String(), uri)
-}
-
-// startRelayProxyFrom relays to the server uri names from a port it holds on host, so a test that
-// needs the server reached by an address of this machine other than loopback names that address.
-// Its url is uri pointed at the proxy, userinfo and all.
-func startRelayProxyFrom(t *testing.T, host, uri string) *relayProxy {
 	t.Helper()
 	server, err := url.Parse(uri)
 	if err != nil {
 		t.Fatalf("parse %q: %v", uri, err)
 	}
+	host := testport.LoopbackIP().String()
 	listener, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
 		t.Fatalf("proxy listen on %s: %v", host, err)
 	}
 	relayed := *server
 	relayed.Host = listener.Addr().String()
+	opened := make(chan struct{})
 	p := &relayProxy{
 		listener:  listener,
 		target:    server.Host,
 		relayed:   relayed.String(),
 		held:      make(chan struct{}, 16),
+		opened:    opened,
+		open:      sync.OnceFunc(func() { close(opened) }),
+		done:      make(chan struct{}),
 		swallowed: make(chan struct{}, 1),
 	}
 	t.Cleanup(p.close)
@@ -77,6 +67,8 @@ func startRelayProxyFrom(t *testing.T, host, uri string) *relayProxy {
 }
 
 func (p *relayProxy) url() string { return p.relayed }
+
+func (p *relayProxy) hold() { p.holding.Store(true) }
 
 func (p *relayProxy) serve() {
 	for {
@@ -93,9 +85,23 @@ func (p *relayProxy) relay(client net.Conn) {
 	p.mu.Lock()
 	p.links = append(p.links, link)
 	p.mu.Unlock()
+	if p.holding.Load() {
+		p.report()
+		select {
+		case <-p.opened:
+		case <-p.done:
+			_ = client.Close()
+			return
+		}
+	}
 	if delay := time.Duration(p.delay.Load()); delay > 0 {
-		p.held <- struct{}{}
-		time.Sleep(delay)
+		p.report()
+		select {
+		case <-time.After(delay):
+		case <-p.done:
+			_ = client.Close()
+			return
+		}
 	}
 	if p.refuse.Load() {
 		_ = client.Close()
@@ -116,8 +122,14 @@ func (p *relayProxy) relay(client net.Conn) {
 	p.forward(link)
 }
 
-// forward copies what the client sends to the server until either side ends, holding it back
-// while the link swallows.
+func (p *relayProxy) report() {
+	p.reported.Add(1)
+	select {
+	case p.held <- struct{}{}:
+	default:
+	}
+}
+
 func (p *relayProxy) forward(link *relayLink) {
 	defer func() { _ = link.server.Close() }()
 	buf := make([]byte, 32*1024)
@@ -149,8 +161,6 @@ func (p *relayProxy) carriesTrigger(held []byte) bool {
 	return len(p.trigger) > 0 && bytes.Contains(held, p.trigger)
 }
 
-// arm swallows what the client sends on every connection relayed at this moment, and reports on
-// swallowed once what one of them held back carries trigger.
 func (p *relayProxy) arm(trigger string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -174,5 +184,28 @@ func (p *relayProxy) drop() {
 
 func (p *relayProxy) close() {
 	_ = p.listener.Close()
+	close(p.done)
 	p.drop()
+}
+
+const relayGreeting = "INFO {}\r\n"
+
+func greetingServer(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", net.JoinHostPort(testport.LoopbackIP().String(), "0"))
+	if err != nil {
+		t.Fatalf("greeting server listen: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = io.WriteString(conn, relayGreeting)
+			_ = conn.Close()
+		}
+	}()
+	return listener.Addr().String()
 }

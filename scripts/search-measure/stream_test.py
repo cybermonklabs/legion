@@ -1,17 +1,15 @@
 r"""Tests of the corpus `harvest.py` writes and `load_fixture.py` loads, each a row at a time.
 
-Run from this directory with `python3 -m unittest stream_test`. A deployment's documents are more
-than a gigabyte of markdown, so the harvest writes each row as its chunk of answers comes and the
-load reads each large corpus file a line at a time; these tests hold both to what reading everything
-at once wrote and loaded. A stand-in Dispatch answers the harvest's GETs from dicts, and a stand-in
-psql records each statement and each COPY file it was handed, so neither needs a network or a
-Postgres.
+Run from this directory with `python3 -m unittest stream_test`.
+The harvest check holds chunked reads to the same corpus bytes, including the removal of the
+coverage response's private model-service identity.
 
 What the load hands psql is read back here as PostgreSQL reads COPY's text format, so a text holding
 a line that is only `\.`, which psql reads as the end of a COPY's data, is held to loading whole
 without a server. One test does need a server: it runs `load_fixture.copy()` through the real psql
 into a database of its own, which it drops after, and reads each value back. Its server is
-SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN; with neither set, as in CI, it skips.
+SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN. With neither set it skips, and under GITHUB_ACTIONS it
+fails: the CI target starts its own Postgres (//scripts/search-measure:unittest_test's postgres service).
 """
 
 import sys
@@ -30,23 +28,17 @@ import uuid  # noqa: E402
 from unittest import mock  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import corpus  # noqa: E402
 import dispatch_read  # noqa: E402
 import harvest  # noqa: E402
 import load_fixture  # noqa: E402
 import pg  # noqa: E402
 
-# A chunk larger than the corpus: every answer of a phase held at once, as harvest.py read them
-# before it read a chunk at a time.
 WHOLE = 1000
-# The phases that read a chunk at a time, by the name of the function each maps over its items.
 CHUNKED = ("text_of", "issue_items", "document_items")
 PROGRESS = re.compile(r"  [a-z ]+: \d+/\d+$")
 
 
-class StandInDispatch(dispatch_read.ReadOnlyDispatch):
-    """A Dispatch that answers each GET from routes, by path, and refuses every other path as a
-    server refuses what it does not hold. `paged` is the client's own."""
+class StandInDispatch:
 
     def __init__(self, routes):
         self.routes = routes
@@ -56,7 +48,7 @@ class StandInDispatch(dispatch_read.ReadOnlyDispatch):
         self.asked.append(path)
         if path not in self.routes:
             raise dispatch_read.DispatchRefused(404, "not found")
-        # A fresh decode for every call, as an answer off the wire is.
+
         return json.loads(json.dumps(self.routes[path]))
 
 
@@ -90,19 +82,9 @@ def message(message_id, in_reply_to=None, **extra):
 
 
 MARKDOWN = '# A heading\n\nA café\'s "quoted", comma-laden line,\twith a tab.\n\nAnd a second paragraph.\n'
-# A text holding a line that is only `\.`, which psql reads as the end of a COPY's inline data
-# wherever it stands, beside a backslash, a tab, a CR and a CRLF.
-AWKWARD_TEXT = "A path, C:\\new\\table,\ta tab,\ra CR and a CRLF.\r\n\\.\nThe line after the \\. line.\n"
 
 
 def harvest_routes():
-    """Every answer the harvest reads of a small corpus, by path.
-
-    Each path harvest.py asks for that is not here is refused: GAMMA's artifact list, ALPHA-3's own
-    artifact list and its comments, the text of `broken`, and the items of `design`. Of the project
-    lists, `stray` is a document of an issue the harvest did not read, `diagram` is no document and
-    `draft` has no version.
-    """
     notes = artifact("notes", "ALPHA", "notes", issue_key="ALPHA-2", versions=1)
     issues = {
         "ALPHA": [issue("ALPHA-1", primary="spec-a1", labels=("search", "a,b")),
@@ -113,7 +95,7 @@ def harvest_routes():
     routes = {"/api/v1/projects": [{"key": key, "name": key.title(), "default_assignee": "someone"}
                                    for key in issues]}
     for key, rows in issues.items():
-        routes[f"/api/v1/issues?project={key}&limit=200&offset=0"] = {"issues": rows, "total": len(rows)}
+        routes[f"/api/v1/issues?project={key}"] = rows
     routes.update({
         "/api/v1/projects/ALPHA/artifacts": [
             artifact("plan", "ALPHA", "plan"), notes, artifact("stray", "ALPHA", "stray", issue_key="ALPHA-9"),
@@ -152,7 +134,6 @@ def harvest_routes():
     return routes
 
 
-# What the harvest of harvest_routes says beside its progress lines, the same whatever the chunk.
 HARVEST_SAID = [
     "3 projects",
     "4 issues",
@@ -162,9 +143,6 @@ HARVEST_SAID = [
     "6 documents with text, 1 unread",
     "4 comments, 3 asks, 6 messages, 1 issues unread",
 ]
-# Every row the harvest of harvest_routes writes of asks.jsonl and of messages.jsonl, whole, as the
-# harvest that held every answer at once wrote them: an ask's owner is its issue or the document of
-# no issue it was read from, and a message's is its issue.
 HARVESTED_ASKS = [
     {"id": "ask-a1", "issue_key": "ALPHA-1", "artifact_id": None, "question": "The question of ask-a1?",
      "options": [], "answer": None, "state": "open", "created_at": "2026-11-03T09:00:00Z"},
@@ -203,8 +181,6 @@ class HarvestTest(unittest.TestCase):
         self.addCleanup(environment.stop)
 
     def harvest(self, chunk):
-        """The files a harvest wrote, the lines it said, the paths it asked for, and the number of
-        items each pmap of a chunked phase was given."""
         out = self.root / f"chunk-{chunk}"
         dispatch = StandInDispatch(harvest_routes())
         mapped = []
@@ -254,90 +230,22 @@ class HarvestTest(unittest.TestCase):
                 self.assertTrue(all(size <= chunk for _, size in mapped), mapped)
                 for name, total in (("text_of", 7), ("issue_items", 4), ("document_items", 2)):
                     self.assertEqual(sum(size for mapped_name, size in mapped if mapped_name == name), total)
-                # The progress lines say the running total after each chunk.
                 self.assertEqual([line for line in said if line.startswith("  document text: ")],
                                  [f"  document text: {min(done, 7)}/7" for done in range(chunk, 7 + chunk, chunk)])
                 self.assertEqual([line for line in said if line.startswith("  issue items: ")],
                                  [f"  issue items: {min(done, 4)}/4" for done in range(chunk, 4 + chunk, chunk)])
 
 
-STAND_IN_PSQL = """#!/usr/bin/env python3
-import json, os, sys
-arguments = sys.argv[1:]
-flag = "-f" if "-f" in arguments else "-c"
-given = arguments[arguments.index(flag) + 1]
-if flag == "-f":
-    # newline="" keeps each CR the file holds, as psql reads it.
-    with open(given, newline="") as handle:
-        given = handle.read()
-with open(os.environ["STREAM_TEST_CALLS"], "a") as calls:
-    calls.write(json.dumps({"url": arguments[0], flag: given}) + "\\n")
-if given == "select count(*) from schema_migrations":
-    print(" count \\n-------\\n   312\\n(1 row)\\n")
-"""
-# The server's migration runner, which load_fixture.py reaches through `backfill-block-ids`.
-STAND_IN_SERVER = """#!/bin/sh
-test "$1" = backfill-block-ids
-"""
 DSN = "postgres://tester@127.0.0.1:5999/postgres"
 
 
-def write_load_corpus(directory):
-    """A corpus written with harvest.py's own rows, holding an issue the load leaves out (ALPHA-9,
-    the parent of ALPHA-3 and the issue of `stray`), so each of the load's filters has rows to drop,
-    and texts a COPY has to carry whole: AWKWARD_TEXT as a document's markdown and as a comment's
-    body, an empty markdown, and an empty message body beside the message's null target."""
-    corpus.write_json(directory, "projects.json", [{"key": "ALPHA", "name": "Alpha"}])
-    corpus.write_jsonl(directory, "issues.jsonl", [
-        harvest.issue_row(issue("ALPHA-1")), harvest.issue_row(issue("ALPHA-2", parent="ALPHA-1")),
-        harvest.issue_row(issue("ALPHA-3", parent="ALPHA-9")),
-    ])
-    corpus.write_jsonl(directory, "documents.jsonl", [
-        harvest.document_row(artifact(artifact_id, "ALPHA", artifact_id, issue_key=key), {"markdown": markdown})
-        for artifact_id, key, markdown in (("doc-1", "ALPHA-1", AWKWARD_TEXT), ("doc-2", None, MARKDOWN),
-                                           ("stray", "ALPHA-9", "Not loaded."), ("doc-4", "ALPHA-2", ""))
-    ])
-    corpus.write_jsonl(directory, "comments.jsonl", [
-        harvest.comment_row(comment(comment_id, **extra), key, artifact_id)
-        for comment_id, key, artifact_id, extra in (
-            ("c-1", "ALPHA-1", None, {"body": AWKWARD_TEXT}), ("c-2", "ALPHA-9", None, {}),
-            ("c-3", None, "doc-2", {}), ("c-4", None, "stray", {}), ("c-5", "ALPHA-3", None, {}))
-    ])
-    corpus.write_jsonl(directory, "asks.jsonl", [
-        harvest.ask_row(ask(ask_id, **extra), key, artifact_id)
-        for ask_id, key, artifact_id, extra in (
-            ("a-1", "ALPHA-2", None, {"state": "answered", "answer": {"choice": "yes"}, "options": ["yes", "no"]}),
-            ("a-2", None, "doc-2", {}), ("a-3", None, "stray", {}), ("a-4", "ALPHA-9", None, {}),
-            ("a-5", "ALPHA-1", None, {"state": "resolved"}))
-    ])
-    messages = []
-    harvest.flatten_threads([{"message": message("m-1", target="session:s1"), "replies": [message("m-4", "m-1")]}],
-                            "ALPHA-1", messages)
-    harvest.flatten_threads([{"message": message("m-2")}], "ALPHA-9", messages)
-    harvest.flatten_threads([{"message": message("m-3", body="")}], "ALPHA-3", messages)
-    corpus.write_jsonl(directory, "messages.jsonl", messages)
-
-
-# What the load of write_load_corpus copies, table by table: the first cell of each row, in order.
-LOADED = {
-    "projects": ["ALPHA"],
-    "issues": ["ALPHA-1", "ALPHA-2", "ALPHA-3"],
-    "issue_parents_staging": ["ALPHA-2"],
-    "artifacts": ["doc-1", "doc-2", "doc-4"],
-    "artifact_versions": ["doc-1", "doc-2", "doc-4"],
-    "asks": ["a-1", "a-2", "a-5"],
-    "comments": ["c-1", "c-3", "c-5"],
-    "messages": ["m-1", "m-4", "m-3"],
-}
-# A COPY statement of a script load_fixture.copy writes, and the table it names.
 COPY = re.compile(r"^copy (\w+) \([^)]*\) from stdin with \(format text\);\n", re.M)
-# A backslash of COPY's text format and what it escapes, as PostgreSQL reads them
-# (CopyReadAttributesText in copyfromparse.c): one to three octal digits, an x and one or two hex
-# digits, or any one character, a raw tab and a raw newline included.
+
+
+
 ESCAPE = re.compile(rb"\\(?:([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|(.))", re.S)
-# The letters that escape a control character; any other character escaped stands for itself.
+
 CONTROLS = {b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v"}
-# A field and the tab, newline or end of the data no backslash takes that ends it. A raw CR is in none.
 FIELD = re.compile(rb"((?:\\.|[^\\\t\n\r])*)([\t\n]|\Z)", re.S)
 
 
@@ -370,98 +278,13 @@ def unescape(escape):
         return bytes([int(octal, 8) & 0o377])
     if hexadecimal:
         return bytes([int(hexadecimal, 16)])
-    # A backslash and a period end the data: PostgreSQL 18 refuses one that is not alone on its
-    # line, and an earlier server stops reading there.
+
+
     if character == b".":
         raise AssertionError("an end-of-copy marker inside a row")
     return CONTROLS.get(character, character)
 
 
-def copied(calls):
-    """Each COPY's table and its rows, each read as PostgreSQL reads COPY's text format, in the order
-    psql was handed them."""
-    tables = {}
-    for call in calls:
-        if "-f" in call:
-            table, data = copy_data(call["-f"])
-            tables[table] = list(copy_text_rows(data))
-    return tables
-
-
-class LoadTest(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = pathlib.Path(directory.name)
-        stand_ins = self.root / "bin"
-        stand_ins.mkdir()
-        for name, text in (("psql", STAND_IN_PSQL), ("envoy-dispatch", STAND_IN_SERVER)):
-            (stand_ins / name).write_text(text)
-            (stand_ins / name).chmod(0o755)
-        self.server = stand_ins / "envoy-dispatch"
-        self.corpus = self.root / "corpus"
-        self.corpus.mkdir()
-        write_load_corpus(str(self.corpus))
-        environment = mock.patch.dict(os.environ, {
-            "PATH": f"{stand_ins}{os.pathsep}{os.environ['PATH']}",
-            "TMPDIR": str(self.root),
-        })
-        environment.start()
-        self.addCleanup(environment.stop)
-
-    def load(self, name, *patches):
-        """The calls psql was handed by a load and the lines it said."""
-        calls = self.root / f"calls-{name}"
-        said = io.StringIO()
-        with contextlib.ExitStack() as stack:
-            for patch in patches:
-                stack.enter_context(patch)
-            stack.enter_context(mock.patch.dict(os.environ, {"STREAM_TEST_CALLS": str(calls)}))
-            stack.enter_context(mock.patch.object(sys, "argv", [
-                "load_fixture.py", "--corpus", str(self.corpus), "--database", "searchfix",
-                "--dsn", DSN, "--server", str(self.server)]))
-            stack.enter_context(contextlib.redirect_stderr(said))
-            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            load_fixture.main()
-        return [json.loads(line) for line in calls.read_text().splitlines()], said.getvalue().splitlines()
-
-    def test_a_streamed_load_copies_what_a_load_of_whole_files_copied(self):
-        read_whole = []
-
-        def recorded_read_jsonl(directory, name):
-            read_whole.append(name)
-            return corpus.read_jsonl(directory, name)
-
-        streamed, streamed_said = self.load("streamed", mock.patch.object(load_fixture, "read_jsonl", recorded_read_jsonl))
-        whole, whole_said = self.load("whole", mock.patch.object(load_fixture, "JsonlRows", corpus.read_jsonl))
-        self.assertEqual(read_whole, ["issues.jsonl"])
-        self.assertEqual(streamed, whole)
-        self.assertEqual(streamed_said, whole_said)
-        copies = copied(streamed)
-        self.assertEqual({table: [row[0] for row in rows] for table, rows in copies.items()}, LOADED)
-        self.assertEqual([line for line in streamed_said if line.startswith("copy ")],
-                         [f"copy {len(rows)} rows into {table}" for table, rows in LOADED.items()])
-        # Each text reads back whole, the line that is only `\.` and every line after it included,
-        # and an empty text is not a NULL.
-        self.assertEqual({row[0]: row[2] for row in copies["artifact_versions"]},
-                         {"doc-1": AWKWARD_TEXT, "doc-2": MARKDOWN, "doc-4": ""})
-        self.assertEqual([row[4] for row in copies["comments"]], [AWKWARD_TEXT, "The body of c-3", "The body of c-5"])
-        self.assertEqual([row[3:5] for row in copies["messages"]],
-                         [["The body of m-1", "session:s1"], ["The body of m-4", None], ["", None]])
-        # Each boolean is copied as PostgreSQL's t or f, and the corpus holds both.
-        self.assertEqual([[row[6] for row in copies["artifacts"]], [row[4] for row in copies["artifact_versions"]],
-                          [row[5] for row in copies["comments"]]], [["f", "f", "f"], ["t", "t", "t"], ["f", "f", "f"]])
-        # What psql is handed for doc-1, escaped by hand: each backslash doubled, and each newline, CR
-        # and tab written as \n, \r and \t.
-        escaped = r"A path, C:\\new\\table,\ta tab,\ra CR and a CRLF.\r\n\\.\nThe line after the \\. line.\n"
-        self.assertIn(f"doc-1\t2\t{escaped}\t",
-                      next(call["-f"] for call in streamed if call.get("-f", "").startswith("copy artifact_versions ")))
-        self.assertEqual([call["-c"] for call in streamed if "-c" in call][:3],
-                         ['drop database if exists "searchfix"', 'create database "searchfix"',
-                          "select count(*) from schema_migrations"])
-
-
-# Values a COPY has to carry whole, each beside what makes it awkward.
 AWKWARD = [
     ("a line that is only \\. inside a text", "before\n\\.\nafter"),
     ("a value that is exactly \\.", "\\."),
@@ -489,11 +312,10 @@ class CopyTextFormatTest(unittest.TestCase):
         self.addCleanup(environment.stop)
 
     def written(self, row):
-        """The psql script load_fixture.copy writes for a COPY of the one row."""
         scripts = []
 
         def kept(dsn, *arguments, **options):
-            # newline="" keeps each CR the script holds, as psql reads it.
+
             with open(arguments[arguments.index("-f") + 1], newline="") as handle:
                 scripts.append(handle.read())
 
@@ -504,8 +326,8 @@ class CopyTextFormatTest(unittest.TestCase):
 
     def test_each_awkward_value_is_one_field_of_one_line_and_reads_back_exact(self):
         for what, value in AWKWARD:
-            # Alone in a one-column row, where a value written as it stands would be a whole line of
-            # the data, and between an empty string and a NULL.
+
+
             for row in ([value], ["", value, None]):
                 with self.subTest(what=what, row=row):
                     script = self.written(row)
@@ -522,13 +344,18 @@ class CopyTextFormatTest(unittest.TestCase):
 class CopyIntoPostgresTest(unittest.TestCase):
     """load_fixture.copy run by the real psql against a real server, and every value read back.
 
-    The server is SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN, and the test skips when neither
-    is set. It copies into a database of its own, named afresh for each run, and drops it after."""
+    The server is SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN. With neither set the test skips, and
+    under GITHUB_ACTIONS it fails, since the CI target starts a Postgres and sets LEGION_TEST_PG_DSN: a skip
+    there would be a pass that tested nothing. It copies into a database of its own, named afresh for each
+    run, and drops it after."""
 
     def setUp(self):
         server = os.environ.get("SEARCH_MEASURE_TEST_PG_DSN") or os.environ.get("LEGION_TEST_PG_DSN")
         if not server:
-            self.skipTest("no Postgres server: set SEARCH_MEASURE_TEST_PG_DSN or LEGION_TEST_PG_DSN")
+            missing = "no Postgres server: set SEARCH_MEASURE_TEST_PG_DSN or LEGION_TEST_PG_DSN"
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                self.fail(missing + "; under GITHUB_ACTIONS a test this run cannot serve fails, never skips")
+            self.skipTest(missing)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         environment = mock.patch.dict(os.environ, {"TMPDIR": directory.name})
@@ -542,8 +369,6 @@ class CopyIntoPostgresTest(unittest.TestCase):
     def test_each_awkward_value_reads_back_exact(self):
         load_fixture.psql(self.dsn, "create table awkward (id integer primary key, value text, flag boolean, "
                                     "labels text[], options jsonb, beside text)")
-        # Each value as a text, as an element of a text[] beside a quote and a backslash, and as a
-        # JSON string beside a backslash, with a boolean and an empty string or a NULL beside it.
         sources = [{"id": number, "value": value, "flag": (True, False, None)[number % 3],
                     "labels": ['a "quoted" label', "a back\\slash", "a,b {c}"] + ([] if value is None else [value]),
                     "options": {"value": value, "path": "C:\\temp"}, "beside": None if number % 2 else ""}

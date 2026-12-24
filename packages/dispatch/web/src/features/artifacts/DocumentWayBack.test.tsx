@@ -1,24 +1,26 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { details } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { Artifact } from "../../api/types";
+import type { Artifact, IssueDetails } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath, parseIssuePath } from "../refs/routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ArtifactHeader } from "./ArtifactHeader";
+import { DeletedDocument } from "./DeletedDocument";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -51,6 +53,7 @@ function document(overrides: Partial<Artifact> = {}): Artifact {
 
 function toolbar(): DocumentToolbar {
   return {
+    artifactId: "artifact-1",
     connection: "connected",
     copyBlockLink: () => Promise.resolve(true),
     isNamingVersion: false,
@@ -60,23 +63,42 @@ function toolbar(): DocumentToolbar {
   };
 }
 
+test("Name version says it is busy while the version is named", () => {
+  const artifact = document({ primary: true });
+  const header = (isNamingVersion: boolean) => (
+    <MemoryRouter>
+      <ArtifactHeader
+        artifact={artifact}
+        highlight={false}
+        showVersionPicker={false}
+        toolbar={{ ...toolbar(), isNamingVersion }}
+        version={undefined}
+      >
+        {null}
+      </ArtifactHeader>
+    </MemoryRouter>
+  );
+  const view = render(header(false));
+  try {
+    const opener = screen.getByRole("button", { name: "Name version" });
+    view.rerender(header(true));
+    expect(opener.textContent).toBe("Naming…");
+    expect(opener).toHaveAccessibleName("Naming…");
+    expect(opener).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    view.unmount();
+  }
+});
+
 function Location(): ReactNode {
   const { pathname, search } = useLocation();
   return <output data-testid="location">{`${pathname}${search}`}</output>;
 }
 
-/** The address of `artifact`'s own page on its issue. */
 function pathOf(artifact: Artifact): string {
   return buildIssuePath({ key: "CORE-1", kind: "artifact", slug: artifact.slug });
 }
 
-/**
- * The document's own page, cut to the header and a link to each of the issue's documents: as on
- * the issue's page, the header draws the document the route names, and one header is drawn for
- * one document after another as the route moves. The artifact comes from the issue's document
- * list read, which is the read the two controls mark stale, so a correction that lands shows its
- * new title here without the page being loaded again.
- */
 function Page({ isClosed }: { readonly isClosed: boolean }): ReactNode {
   const { pathname } = useLocation();
   const route = parseIssuePath(pathname);
@@ -111,9 +133,6 @@ function Page({ isClosed }: { readonly isClosed: boolean }): ReactNode {
   );
 }
 
-/** Renders that page at `path`, with a document list of one that the writes below move, and
- *  hands back its query client, which a case that stops a late write reaches as the shell's
- *  indicator does. */
 function renderPage(path: string, isClosed = false) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -121,7 +140,9 @@ function renderPage(path: string, isClosed = false) {
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
-        <Page isClosed={isClosed} />
+        <main id="main-content" tabIndex={-1}>
+          <Page isClosed={isClosed} />
+        </main>
         <Location />
       </QueryClientProvider>
     </MemoryRouter>
@@ -131,8 +152,6 @@ function renderPage(path: string, isClosed = false) {
 
 const documentPath = buildIssuePath({ key: "CORE-1", kind: "artifact", slug: "lauch-notes" });
 
-// The correction writes the name alone and the slug does not move, so the person stays on the
-// address they were on and the title they corrected is the one the page shows them.
 test("the correction sends the rename and shows the new title with no reload", async () => {
   const user = userEvent.setup();
   let stored = document();
@@ -159,8 +178,6 @@ test("the correction sends the rename and shows the new title with no reload", a
         keyedAttempt
       )
     );
-    // The list read moved on its own, so the header and the issue's document list both show the
-    // corrected title, and the address did not change.
     expect(await screen.findByRole("heading", { name: "Launch notes" })).not.toBeNull();
     expect(screen.getByTestId("location").textContent).toBe(documentPath);
   } finally {
@@ -170,7 +187,6 @@ test("the correction sends the rename and shows the new title with no reload", a
   }
 });
 
-/** Types `title` over the open correction's field and saves it. */
 async function saveTitle(user: UserEvent, title: string): Promise<void> {
   const field = screen.getByRole("textbox", { name: "Title" });
   await user.clear(field);
@@ -179,14 +195,6 @@ async function saveTitle(user: UserEvent, title: string): Promise<void> {
   await user.click(screen.getByRole("button", { name: "Save" }));
 }
 
-/**
- * Dispatch's answers, held until the case gives them: a mocked write returns `answer(reply)`,
- * whose `reply` returns the answer or throws the refusal, and `give()` gives every answer held
- * since its last call inside `act`, once the press that sent it is out, as docs/testing.md
- * ("The act rule of a Dispatch unit test") says. On the held clock a press's own wait ends a
- * few turns after its last event, so an answer given at once lands after that wait and updates
- * the page outside `act`.
- */
 function heldAnswers() {
   let held = Promise.withResolvers<void>();
   return {
@@ -203,13 +211,6 @@ function heldAnswers() {
   };
 }
 
-// A correction the reader stopped belongs to the press that made it, never to the title it
-// carried. Here the stopped correction to "Launch notes" had reached Dispatch, a correction to
-// "Launch plan" landed after it, and the person corrects the title back to "Launch notes". Sent
-// under the stopped press's key, that press would be answered with what the stopped one did -
-// Dispatch makes no request twice under one key - and the title would stay "Launch plan" with
-// the form closed as if it were saved. So it goes under a key of its own, and the title ends as
-// the person last wrote it.
 test("correcting the title back to one a stopped correction carried goes under its own key and lands", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -217,10 +218,6 @@ test("correcting the title back to one a stopped correction carried goes under i
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
     Promise.resolve([stored])
   );
-  // Dispatch as it keeps a key (`api/request_keys.go`): the first request under a key makes the
-  // correction, and each later one under it is answered with that answer, nothing made again.
-  // While the line is down no answer comes back, though the correction was made; once it is up,
-  // each answer is held for the case to give (`heldAnswers`).
   const answers = new Map<string, Artifact>();
   const held = heldAnswers();
   let answering = false;
@@ -271,10 +268,6 @@ test("correcting the title back to one a stopped correction carried goes under i
   }
 });
 
-// The heading of a page whose correction the reader stopped still shows the title the page read
-// before the press, which may no longer be the title: here the correction had reached Dispatch.
-// So the page reads the document again, and the heading shows the title Dispatch holds, which is
-// what the form's sentence sends the reader to read before pressing Save again.
 test("a stopped correction reads the document again, so the heading shows the title Dispatch holds", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -315,7 +308,6 @@ test("a stopped correction reads the document again, so the heading shows the ti
   }
 });
 
-// Every name rule is the server's, so its refusal is shown as the sentence it came as.
 test("a refused correction shows the server's own sentence", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
@@ -342,10 +334,6 @@ test("a refused correction shows the server's own sentence", async () => {
   }
 });
 
-// INFRA-3135. The focus follows the form: Correct title opens it with the focus in Title, and
-// Cancel closes it with the focus back on Correct title. By the keyboard the same: Enter on the
-// button opens it, and Enter in Title with the title as it stands closes it, the focus again on
-// the button that opened it rather than dropped on the page.
 test("Correct title puts the focus in Title, and closing the form gives it back to the button", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
@@ -368,10 +356,48 @@ test("Correct title puts the focus in Title, and closing the form gives it back 
   }
 });
 
-// The removal leaves the person on the document's own address, which the issue no longer holds,
-// so the artifacts panel's own branch says it is gone. A version route is normalised away: the
-// version the person was reading went with the document.
-test("the removal sends the delete and leaves the person on the gone document's address", async () => {
+test("a pointer press of Cancel that puts the focus on the page's main element, as Safari's does, gives it back to Correct title", async () => {
+  const user = userEvent.setup();
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+  const view = renderPage(documentPath);
+
+  try {
+    await screen.findByRole("heading", { name: "Lauch notes" });
+    await user.click(screen.getByRole("button", { name: "Correct title" }));
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+    const main = screen.getByRole("main");
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    const focusAtClick: (Element | null)[] = [];
+    cancel.addEventListener(
+      "mousedown",
+      (event) => {
+        event.preventDefault();
+        main.focus();
+      },
+      { once: true }
+    );
+    cancel.addEventListener("click", () => focusAtClick.push(window.document.activeElement), {
+      capture: true,
+      once: true,
+    });
+    await user.click(cancel);
+    expect(focusAtClick).toEqual([main]);
+    expect(screen.queryByRole("form", { name: "Correct title" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Correct title" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+  }
+});
+
+async function deleteThrough(user: UserEvent): Promise<HTMLElement> {
+  await user.click(screen.getByRole("button", { name: "Delete" }));
+  const dialog = screen.getByRole("dialog", { name: /^Delete / });
+  await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+  return dialog;
+}
+
+test("the delete asks first, says the removal is permanent, sends the delete and leaves the person on the document's address", async () => {
   const user = userEvent.setup();
   let stored: Artifact[] = [document()];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
@@ -385,11 +411,18 @@ test("the removal sends the delete and leaves the person on the gone document's 
 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const asked = screen.getByRole("dialog", { name: "Delete Lauch notes?" });
+    expect(asked).toHaveTextContent(
+      "Delete Lauch notes?Removal is permanent: Dispatch keeps no copy of this document, and nothing brings it back."
+    );
+    await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(deleteArtifact).not.toHaveBeenCalled();
+    await deleteThrough(user);
 
     await waitFor(() => expect(deleteArtifact).toHaveBeenCalledWith("artifact-1", keyedAttempt));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(documentPath));
-    // The list read moved, and it no longer holds the document.
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Lauch notes" })).toBeNull());
   } finally {
     view.unmount();
@@ -398,27 +431,95 @@ test("the removal sends the delete and leaves the person on the gone document's 
   }
 });
 
-// Dispatch removes only a document that holds nothing, and its refusal names which test the
-// document failed; that sentence is shown where the person pressed.
-test("a refused removal shows the server's own sentence", async () => {
+test("Remove hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<IssueDetails>();
+  const current: IssueDetails = {
+    ...details,
+    artifacts: [document()],
+  };
+  const getIssue = spyOn(api, "getIssue")
+    .mockResolvedValueOnce(current)
+    .mockReturnValue(read.promise);
+  const remove = spyOn(api, "deleteArtifact").mockReturnValue(write.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const stopFixup = emulateChromiumFocusFixup();
+  function IssueDocument(): ReactNode {
+    const issue = useQuery({
+      queryKey: ["issue", "CORE-1"],
+      queryFn: () => api.getIssue("CORE-1"),
+    });
+    const artifact = issue.data?.artifacts?.[0];
+    return artifact === undefined ? null : (
+      <ArtifactHeader
+        artifact={artifact}
+        highlight={false}
+        showVersionPicker={false}
+        toolbar={toolbar()}
+        version={undefined}
+      >
+        {null}
+      </ArtifactHeader>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[documentPath]}>
+      <QueryClientProvider client={client}>
+        {}
+        <main>
+          <Link to={buildIssuePath({ key: "CORE-1", kind: "issue" })}>Overview</Link>
+          <IssueDocument />
+        </main>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const opener = await screen.findByRole("button", { name: "Delete" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Delete Lauch notes?" });
+    const pressed = within(dialog).getByRole("button", { name: "Delete" });
+    await afterFrameAndTasks();
+    expect(pressed).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+    await act(async () => write.resolve());
+    await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(
+      pressed,
+      "the dialog's held Delete kept the focus while the issue read was out"
+    ).toHaveFocus();
+    await act(async () => read.resolve({ ...current, artifacts: [] }));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    expect(opener).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(globalThis.document.activeElement).toBe(screen.getByRole("link", { name: "Overview" }));
+  } finally {
+    stopFixup();
+    view.unmount();
+    client.clear();
+    getIssue.mockRestore();
+    remove.mockRestore();
+  }
+});
+
+test("a refused delete shows the server's own sentence in the dialog and the document stays", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+  const refusal = "artifact lauch-notes (Lauch notes) is not untouched: it holds written text";
   const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
-    new ApiError(409, {
-      code: "ARTIFACT_NOT_UNTOUCHED",
-      error:
-        "Lauch notes is not untouched: it holds writing; a document is removed only while it holds nothing",
-    })
+    new ApiError(409, { code: "ARTIFACT_NOT_UNTOUCHED", error: refusal })
   );
   const view = renderPage(documentPath);
 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    const dialog = await deleteThrough(user);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Lauch notes is not untouched: it holds writing; a document is removed only while it holds nothing"
-    );
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
+    expect(screen.getByRole("dialog", { name: "Delete Lauch notes?" })).toBe(dialog);
     expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
@@ -427,23 +528,70 @@ test("a refused removal shows the server's own sentence", async () => {
   }
 });
 
-// A removal is a `DELETE`, which sends no key, and Dispatch keeps no answer for one. Here the
-// reader stopped a removal that had reached Dispatch while the line was down: the document is
-// gone, and no answer came back. Pressed while its refusal is on screen, Remove is the Retry of
-// that removal (`retry`), a new `DELETE` to Dispatch, which finds no document and answers
-// `404 ARTIFACT_NOT_FOUND`. That is the removal done - the document is gone, which is what the
-// person asked - so the page shows the document removed and no refusal.
-test("Remove after a stopped removal that landed takes the not-found as done", async () => {
+test("a delete refused as deleted shows the server's words in the dialog", async () => {
+  const user = userEvent.setup();
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+  const refusal =
+    "artifact lauch-notes (Lauch notes) was deleted by user bob at 2026-11-30T10:00:00Z, and this Dispatch does not restore documents yet";
+  const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
+    new ApiError(410, { code: "ARTIFACT_DELETED", error: refusal })
+  );
+  const view = renderPage(documentPath);
+
+  try {
+    await screen.findByRole("heading", { name: "Lauch notes" });
+    const dialog = await deleteThrough(user);
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
+    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    deleteArtifact.mockRestore();
+  }
+});
+
+test("while the delete is out, the dialog stays open and its Delete is held", async () => {
+  const user = userEvent.setup();
+  let stored: Artifact[] = [document()];
+  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+    Promise.resolve(stored)
+  );
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(async () => {
+    await landed;
+    stored = [];
+  });
+  const view = renderPage(documentPath);
+
+  try {
+    await screen.findByRole("heading", { name: "Lauch notes" });
+    const dialog = await deleteThrough(user);
+    await waitFor(() => expect(deleteArtifact).toHaveBeenCalledTimes(1));
+    const held = within(dialog).getByRole("button", { name: "Deleting…" });
+    expect(held).toHaveAttribute("aria-disabled", "true");
+    expect(held).not.toBeDisabled();
+    await user.click(held);
+    expect(deleteArtifact).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("dialog", { name: "Delete Lauch notes?" })).toBe(dialog);
+
+    await act(async () => land());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("heading", { name: "Lauch notes" })).toBeNull();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    deleteArtifact.mockRestore();
+  }
+});
+
+test("Delete after a stopped delete that landed takes the not-found as done", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   let stored: Artifact[] = [document()];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
     Promise.resolve(stored)
   );
-  // Dispatch as it answers a `DELETE`, whatever key the page hands the call: one that finds the
-  // document removes it, and one after it finds none. While the line is down no answer comes
-  // back, though the first removal reached Dispatch and was made; once it is up, each answer is
-  // held for the case to give (`heldAnswers`).
   const held = heldAnswers();
   let answering = false;
   const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
@@ -466,23 +614,20 @@ test("Remove after a stopped removal that landed takes the not-found as done", a
 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await deleteThrough(user);
     await stopTheLateWrite(view.queryClient);
     expect(screen.getByRole("alert")).not.toBeNull();
-    // The key each call is handed is the one the page holds that press under, which a `DELETE`
-    // does not send: what it tells here is that Remove made the stopped press again.
     const stoppedKey = deleteArtifact.mock.calls[0]?.[1]?.key;
     const stopped = deleteArtifact.mock.calls.length;
 
     answering = true;
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
     await held.give();
     await tick(1_000);
 
     expect(deleteArtifact).toHaveBeenCalledTimes(stopped + 1);
     expect(deleteArtifact.mock.calls.at(-1)?.[1]?.key).toBe(stoppedKey);
     expect(screen.queryByRole("alert")).toBeNull();
-    // The removal landed, so the page read the document list again, which no longer holds it.
     expect(screen.queryByRole("heading", { name: "Lauch notes" })).toBeNull();
   } finally {
     view.unmount();
@@ -492,7 +637,6 @@ test("Remove after a stopped removal that landed takes the not-found as done", a
   }
 });
 
-/** A second document of the issue, which the reader moves to from the first. */
 const releaseNotes = document({
   id: "artifact-2",
   name: "Release notes",
@@ -500,11 +644,7 @@ const releaseNotes = document({
   slug: "release-notes",
 });
 
-// One header is drawn for one document after another as the route moves, and a refusal belongs
-// to the document whose removal it refused. The reader who moves on from that document is shown
-// none of it, and Remove there removes the document now shown: a Retry of the refused removal
-// would ask for it again, refused the same way each time, and this document could not be removed.
-test("after a refused removal, the next document's page shows no refusal and its Remove removes it", async () => {
+test("after a refused delete, the next document's page shows no refusal and its Delete deletes it", async () => {
   const user = userEvent.setup();
   let stored: Artifact[] = [document(), releaseNotes];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
@@ -513,16 +653,17 @@ test("after a refused removal, the next document's page shows no refusal and its
   const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
     new ApiError(409, {
       code: "ARTIFACT_NOT_UNTOUCHED",
-      error:
-        "Lauch notes is not untouched: it holds writing; a document is removed only while it holds nothing",
+      error: "artifact lauch-notes (Lauch notes) is not untouched: it holds written text",
     })
   );
   const view = renderPage(documentPath);
 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
-    await user.click(screen.getByRole("button", { name: "Remove" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Lauch notes is not untouched");
+    const dialog = await deleteThrough(user);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("is not untouched");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("is not untouched");
 
     await user.click(screen.getByRole("link", { name: "Release notes" }));
     await screen.findByRole("heading", { name: "Release notes" });
@@ -532,7 +673,7 @@ test("after a refused removal, the next document's page shows no refusal and its
       stored = [document()];
       return Promise.resolve();
     });
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await deleteThrough(user);
 
     await waitFor(() => expect(deleteArtifact).toHaveBeenCalledTimes(2));
     expect(deleteArtifact).toHaveBeenLastCalledWith("artifact-2", keyedAttempt);
@@ -543,10 +684,7 @@ test("after a refused removal, the next document's page shows no refusal and its
   }
 });
 
-// A removal lands when Dispatch answers it, by when the reader may have moved to another
-// document. The way back to the gone document's address is for a reader still on its page: one
-// who moved on stays on the page they moved to, which is still there.
-test("a removal that lands after the reader moved to another document leaves them on that one", async () => {
+test("a delete that lands after the reader moved to another document leaves them on that one", async () => {
   const user = userEvent.setup();
   let stored: Artifact[] = [document(), releaseNotes];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
@@ -561,8 +699,9 @@ test("a removal that lands after the reader moved to another document leaves the
 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await deleteThrough(user);
     await waitFor(() => expect(deleteArtifact).toHaveBeenCalledWith("artifact-1", keyedAttempt));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
 
     await user.click(screen.getByRole("link", { name: "Release notes" }));
     await screen.findByRole("heading", { name: "Release notes" });
@@ -577,11 +716,89 @@ test("a removal that lands after the reader moved to another document leaves the
   }
 });
 
-// A correction belongs to the document it was made on, as a removal does: the open form, the
-// title typed into it and what became of its Save. Here Dispatch had not answered it when the
-// reader stopped it. The reader who moves on to the next document is shown none of it, and Save
-// there corrects the document now shown, to the title typed for it: the form left open would
-// rename this document to the other's title, the heading under it already this one's.
+test("a correction that lands with the focus still in its form gives the focus back to Correct title", async () => {
+  const user = userEvent.setup();
+  let stored = document();
+  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+    Promise.resolve([stored])
+  );
+  const held = heldAnswers();
+  const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) =>
+    held.answer(() => {
+      stored = { ...stored, name: input.name };
+      return stored;
+    })
+  );
+  const view = renderPage(documentPath);
+
+  try {
+    await screen.findByRole("heading", { name: "Lauch notes" });
+    await user.click(screen.getByRole("button", { name: "Correct title" }));
+    await saveTitle(user, "Launch notes");
+    await waitFor(() => expect(renameArtifact).toHaveBeenCalledTimes(1));
+    expect(
+      screen.getByRole("form", { name: "Correct title" }).contains(window.document.activeElement),
+      "the correction going out took the focus out of the form"
+    ).toBe(true);
+
+    await held.give();
+    expect(await screen.findByRole("heading", { name: "Launch notes" })).not.toBeNull();
+    expect(screen.queryByRole("form", { name: "Correct title" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Correct title" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    renameArtifact.mockRestore();
+  }
+});
+
+test("a correction that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  let stored: Artifact[] = [document(), releaseNotes];
+  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+    Promise.resolve(stored)
+  );
+  const held = heldAnswers();
+  const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) =>
+    held.answer(() => {
+      const renamed = document({ name: input.name });
+      stored = stored.map((each) => (each.id === renamed.id ? renamed : each));
+      return renamed;
+    })
+  );
+  const view = renderPage(documentPath);
+
+  try {
+    await screen.findByRole("heading", { name: "Lauch notes" });
+    await user.click(screen.getByRole("button", { name: "Correct title" }));
+    await saveTitle(user, "Launch notes");
+    await waitFor(() => expect(renameArtifact).toHaveBeenCalledTimes(1));
+
+    const other = screen.getByRole("link", { name: "Release notes" });
+    act(() => other.focus());
+    stored = [document()];
+    await act(() => view.queryClient.refetchQueries({ queryKey: ["artifacts", "CORE-1"] }));
+    expect(other, "the list read again still draws the document removed").not.toBeInTheDocument();
+    expect(
+      window.document.activeElement,
+      "the other document's link went with the focus elsewhere"
+    ).toBe(window.document.body);
+
+    await held.give();
+    expect(await screen.findByRole("heading", { name: "Launch notes" })).not.toBeNull();
+    expect(screen.queryByRole("form", { name: "Correct title" })).toBeNull();
+    await afterFrameAndTasks();
+    expect(
+      window.document.activeElement,
+      "the correction landing took the focus off the page's body a live update had left it on"
+    ).toBe(window.document.body);
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    renameArtifact.mockRestore();
+  }
+});
+
 test("after a stopped correction, the next document's page shows none of it and Save renames that document", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -589,7 +806,6 @@ test("after a stopped correction, the next document's page shows none of it and 
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
     Promise.resolve(stored)
   );
-  // Once the line is up, each answer is held for the case to give (`heldAnswers`).
   const held = heldAnswers();
   let answering = false;
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((id, input) => {
@@ -646,9 +862,8 @@ test("after a stopped correction, the next document's page shows none of it and 
   }
 });
 
-// A removal the reader stopped may have been made, so the row does not say it failed. Remove is
-// its Retry (`retry`), so the row says what a press of Remove does with the stopped removal.
-test("a removal the reader stopped says Remove makes it again, not that it failed", async () => {
+// If this test fails because it is brittle, delete it.
+test("a delete the reader stopped says Delete makes it again, not that it failed", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
@@ -660,16 +875,17 @@ test("a removal the reader stopped says Remove makes it again, not that it faile
 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
-    await user.click(screen.getByRole("button", { name: "Remove" }));
+    const dialog = await deleteThrough(user);
     await stopTheLateWrite(view.queryClient);
 
-    expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the removal of “Lauch notes”", "made", {
-        again: "Remove",
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      stoppedWriteNote("the delete of “Lauch notes”", "made", {
+        again: "Delete",
         method: "DELETE",
         stopped: new SendStoppedError(),
       })
     );
+    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -678,9 +894,7 @@ test("a removal the reader stopped says Remove makes it again, not that it faile
   }
 });
 
-// A closed issue takes no correction and no removal, as it takes no upload: each control says
-// why before it is pressed, and pressing it writes nothing.
-test("a closed issue refuses both ways back on the document's own page", async () => {
+test("a closed issue refuses the correction and the delete on the document's own page", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
   const renameArtifact = spyOn(api, "renameArtifact").mockResolvedValue(document());
@@ -690,7 +904,7 @@ test("a closed issue refuses both ways back on the document's own page", async (
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
     const correct = screen.getByRole("button", { name: "Correct title" });
-    const remove = screen.getByRole("button", { name: "Remove" });
+    const remove = screen.getByRole("button", { name: "Delete" });
     expect(correct).toHaveAttribute("aria-disabled", "true");
     expect(correct).toHaveAttribute(
       "title",
@@ -699,13 +913,14 @@ test("a closed issue refuses both ways back on the document's own page", async (
     expect(remove).toHaveAttribute("aria-disabled", "true");
     expect(remove).toHaveAttribute(
       "title",
-      "This issue is closed. Reopen it to remove this document."
+      "This issue is closed. Reopen it to delete this document."
     );
 
     await user.click(correct);
     expect(screen.queryByRole("form", { name: "Correct title" })).not.toBeInTheDocument();
-    await user.click(remove);
     expect(renameArtifact).not.toHaveBeenCalled();
+    await user.click(remove);
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(deleteArtifact).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -715,9 +930,7 @@ test("a closed issue refuses both ways back on the document's own page", async (
   }
 });
 
-// A project's document is not removed: the header that covers both pages offers the correction
-// there and no removal at all.
-test("a project document's page offers the correction and no removal", async () => {
+test("a project document's page offers the correction and no delete, and a role document no delete", async () => {
   const projectDocument = document({
     issue_key: null,
     ref_key: "CORE/lauch-notes",
@@ -728,16 +941,70 @@ test("a project document's page offers the correction and no removal", async () 
   try {
     await screen.findByRole("heading", { name: "Lauch notes" });
     expect(screen.getByRole("button", { name: "Correct title" })).not.toBeNull();
-    expect(screen.queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
   }
+
+  const plan = document({
+    name: "plan.md",
+    ref_key: "CORE-1/plan-md",
+    role: "plan",
+    slug: "plan-md",
+  });
+  const listPlan = spyOn(api, "listArtifacts").mockResolvedValue([plan]);
+  const planPage = renderPage(buildIssuePath({ key: "CORE-1", kind: "artifact", slug: "plan-md" }));
+
+  try {
+    await screen.findByRole("heading", { name: "plan.md" });
+    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+  } finally {
+    planPage.unmount();
+    listPlan.mockRestore();
+  }
 });
 
-// The spec's name is how the spec is written whole, so the server refuses a correction of it
-// whatever name the press carries: its header offers no correction, where an ordinary
-// document's header offers one.
+const deletedNotes = document({
+  deleted_at: "2026-11-30T10:00:00Z",
+  deleted_by: { id: "bob", kind: "user" },
+});
+
+function renderDeletedPage(artifact: Artifact) {
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const view = render(
+    <MemoryRouter initialEntries={[documentPath]}>
+      <QueryClientProvider client={queryClient}>
+        <DeletedDocument artifact={artifact} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return { ...view, queryClient };
+}
+
+test("the deleted page names who deleted it, says documents are not restored, and offers no Restore", async () => {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const view = renderDeletedPage(deletedNotes);
+
+  try {
+    const page = screen.getByRole("region", { name: "Lauch notes" });
+    expect(page.textContent).toContain("Deleted by bob at ");
+    expect(within(page).getByText((_, element) => element?.tagName === "TIME")).toHaveAttribute(
+      "datetime",
+      "2026-11-30T10:00:00Z"
+    );
+    expect(within(page).getByText("This Dispatch does not restore documents yet.")).not.toBeNull();
+    expect(within(page).queryByRole("button", { name: "Restore" })).toBeNull();
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+    listAgents.mockRestore();
+  }
+});
+
 test("the issue's spec offers no correction and an ordinary document does", async () => {
   const spec = document({
     name: "spec.md",

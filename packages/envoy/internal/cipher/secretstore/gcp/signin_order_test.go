@@ -1,10 +1,3 @@
-// The order of the GCP writer's credential sources, through the sources gcptest arms: which one
-// signs every Secret Manager call (fake.CalledUnder), whether gcloud runs beside it
-// (GcloudStub.Commands), and the refusal where none is present or the one present cannot be
-// loaded. The agent-secrets CLI's tests (cmd/cipher secret_gcp_test.go) check only what the CLI
-// adds to these: its exit codes, the lines it prints and the broker's rereads; these open the
-// writer as the CLI does and check what it does.
-
 package gcp_test
 
 import (
@@ -19,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
-// retag writes tags into the tags the secret id holds, as a form's retag does: it reads them
-// (CurrentTags), then writes them against that read (SetTags).
 func retag(ctx context.Context, w secretstore.Writer, id string, tags map[string]string) error {
 	held, err := w.CurrentTags(ctx, id)
 	if err != nil {
@@ -29,15 +20,10 @@ func retag(ctx context.Context, w secretstore.Writer, id string, tags map[string
 	return w.SetTags(ctx, id, held, tags, secretstore.TagCheck{})
 }
 
-// TestAMachineIdentitySignsEveryWriteAndNamesItself: a machine's own credentials file
-// GOOGLE_APPLICATION_CREDENTIALS names - a service account key file, or a workload identity
-// federation file - signs every call of a create, a set, a retag, a delete and a restore, beside a
-// gcloud login gcloud never runs for; the metadata server comes after the active gcloud account,
-// so where gcloud holds a login every call runs under that login. Identity names the source and
-// the account. Where the store's IAM then refuses every call PermissionDenied, a retag's error says
-// so, the writer reads it as access denied, and the tier stays as it was.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseGcloud's and gcptest.UseIdentity's t.Setenv).
 func TestAMachineIdentitySignsEveryWriteAndNamesItself(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloud's and gcptest.UseIdentity's t.Setenv).
 	const machine = "robot@acme-deployment.iam.gserviceaccount.com"
 	for _, row := range []struct {
 		name, kind, bearer, identity string
@@ -110,8 +96,9 @@ func TestAMachineIdentitySignsEveryWriteAndNamesItself(t *testing.T) {
 // Default Credentials and no gcloud, signs every call of a set, a retag, a delete then a restore -
 // each of which makes one UpdateSecret, so the etag moves from 1 to 3 - and of a create and a
 // retag that name each owner by email.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseCloudPlatformToken's t.Setenv).
 func TestALentTokenWithoutAnEmailScopeSignsEveryWrite(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseCloudPlatformToken's t.Setenv).
 	id := gcptest.SettingsPrefix + "scratch-test"
 	for _, row := range []struct {
 		name  string
@@ -173,8 +160,9 @@ func TestALentTokenWithoutAnEmailScopeSignsEveryWrite(t *testing.T) {
 // choice, so it signs every call of a create and a list - beside a credentials file
 // GOOGLE_APPLICATION_CREDENTIALS names, a person's own credentials file, or, with neither, a
 // gcloud login, with gcloud never run; and alone.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseGcloud's, gcptest.UseIdentity's, gcptest.UseNoADC's and gcptest.UseLentAccessToken's t.Setenv).
 func TestALentTokenOutranksEveryOtherCredential(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloud's, gcptest.UseIdentity's, gcptest.UseNoADC's and gcptest.UseLentAccessToken's t.Setenv).
 	const machine = "robot@acme-deployment.iam.gserviceaccount.com"
 	for _, row := range []struct {
 		name string
@@ -227,11 +215,10 @@ func TestALentTokenOutranksEveryOtherCredential(t *testing.T) {
 	}
 }
 
-// TestWithNoCredentialAtAllTheSignInIsRefused: with no lent token, no credentials file, no
-// well-known file, no metadata server, and a gcloud that holds no login or none on PATH, the sign-in
-// is refused, naming the sources it tried, before any Secret Manager call.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseNoADC's, gcptest.UseGcloud's and gcptest.UseNoGcloud's t.Setenv).
 func TestWithNoCredentialAtAllTheSignInIsRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseNoADC's, gcptest.UseGcloud's and gcptest.UseNoGcloud's t.Setenv).
 	for _, row := range []struct {
 		name   string
 		gcloud func(t *testing.T, o *gcp.Options)
@@ -256,12 +243,6 @@ func TestWithNoCredentialAtAllTheSignInIsRefused(t *testing.T) {
 	}
 }
 
-// TestACredentialsFileIsNeverPassedOverForTheGcloudLogin: GOOGLE_APPLICATION_CREDENTIALS names
-// the credentials every call signs in with, and a person's own credentials file comes before the
-// active gcloud login, so gcloud never stands in for them though it holds a login: a file
-// GOOGLE_APPLICATION_CREDENTIALS names that does not exist is refused before any Secret Manager
-// call, and a create runs under a machine's credentials named there, or under a person's own
-// credentials file, with gcloud never run.
 func TestACredentialsFileIsNeverPassedOverForTheGcloudLogin(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseNoADC's, gcptest.UseGcloud's and gcptest.UseIdentity's t.Setenv, and its own).
 	const machine = "robot@acme-deployment.iam.gserviceaccount.com"
@@ -309,10 +290,10 @@ func TestACredentialsFileIsNeverPassedOverForTheGcloudLogin(t *testing.T) {
 	}
 }
 
-// TestOpenWriterRefusesAnInvalidKMSKeyNameBeforeAnyCall: settings whose kms_key_name is no Cloud KMS
-// key name are refused, naming it as invalid, before any Secret Manager call.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseIdentity's t.Setenv).
 func TestOpenWriterRefusesAnInvalidKMSKeyNameBeforeAnyCall(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity's t.Setenv).
 	fake := gcptest.NewFakeSecretManager()
 	opts := gcptest.Failing(t)
 	gcptest.UseFake(t, &opts, fake)

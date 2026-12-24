@@ -1,0 +1,267 @@
+{
+  "type": "delta",
+  "sub": "legion-1",
+  "seq": "42",
+  "changed_at": "2026-10-03T01:29:00Z",
+  "set": {
+    "columns": [
+      {
+        "id": "queue",
+        "label": "Queue",
+        "cards": []
+      },
+      {
+        "id": "design",
+        "label": "Design",
+        "cards": [
+          {
+            "key": "ACME-3",
+            "title": "The queued root",
+            "priority": 2,
+            "resolved_priority": 2,
+            "priority_from": null,
+            "phase": "admitted",
+            "phase_since": "2026-10-02T21:00:00Z",
+            "slot": 1,
+            "waiting_place": null,
+            "roles": [
+              "architect"
+            ],
+            "blocked_by": [],
+            "needs": [],
+            "waiting_on": null,
+            "slot_use": "working",
+            "waiting": null,
+            "tree": "ACME-3",
+            "children": 0
+          }
+        ]
+      },
+      {
+        "id": "planning",
+        "label": "Planning",
+        "cards": []
+      },
+      {
+        "id": "implementing",
+        "label": "Implementing",
+        "cards": [
+          {
+            "key": "ACME-2",
+            "title": "The implementer's child",
+            "priority": 1,
+            "resolved_priority": 1,
+            "priority_from": null,
+            "phase": "implementing",
+            "phase_since": "2026-10-02T21:00:00Z",
+            "slot": 0,
+            "waiting_place": null,
+            "roles": [
+              "implementer"
+            ],
+            "blocked_by": [],
+            "needs": [],
+            "waiting_on": null,
+            "slot_use": "working",
+            "waiting": null,
+            "tree": "ACME-1",
+            "children": 0
+          }
+        ]
+      },
+      {
+        "id": "testing",
+        "label": "Testing",
+        "cards": []
+      },
+      {
+        "id": "reviewing",
+        "label": "Reviewing",
+        "cards": []
+      },
+      {
+        "id": "step",
+        "label": "Deployment step",
+        "cards": []
+      },
+      {
+        "id": "accepting",
+        "label": "Accepting",
+        "cards": []
+      },
+      {
+        "id": "retro",
+        "label": "Retro",
+        "cards": []
+      },
+      {
+        "id": "merging",
+        "label": "Merging",
+        "cards": []
+      },
+      {
+        "id": "verifying",
+        "label": "Verifying",
+        "cards": []
+      },
+      {
+        "id": "awaiting_children",
+        "label": "Waiting on children",
+        "cards": [
+          {
+            "key": "ACME-1",
+            "title": "The parent waiting on its child",
+            "priority": 1,
+            "resolved_priority": 1,
+            "priority_from": null,
+            "phase": "awaiting_children",
+            "phase_since": "2026-10-02T20:00:00Z",
+            "slot": null,
+            "waiting_place": null,
+            "roles": [],
+            "blocked_by": [
+              "ACME-2"
+            ],
+            "needs": [
+              "ACME-2"
+            ],
+            "waiting_on": null,
+            "slot_use": null,
+            "waiting": {
+              "reason": "blocked",
+              "since": "2026-10-02T20:00:00Z",
+              "blocked_by": [
+                "ACME-2"
+              ],
+              "needs": [
+                "ACME-2"
+              ]
+            },
+            "tree": "ACME-1",
+            "children": 0
+          }
+        ]
+      },
+      {
+        "id": "awaiting_person",
+        "label": "Waiting on a person",
+        "cards": []
+      },
+      {
+        "id": "held",
+        "label": "Held",
+        "cards": []
+      }
+    ],
+    "header": {
+      "slots_in_use": 2,
+      "slot_cap": 3,
+      "p0_holders": null,
+      "trees": 2,
+      "queue_length": 0,
+      "read_at": "2026-10-03T01:29:30Z",
+      "read_ok": true,
+      "read_error": null
+    },
+    "telemetry": {
+      "state": "configured",
+      "note": null,
+      "window": {
+        "from": "2026-09-26T01:30:00Z",
+        "to": "2026-10-03T01:30:00Z"
+      },
+      "segments": [
+        {
+          "project": "ACME",
+          "issue_key": "ACME-1",
+          "issue_type": "task",
+          "kind": "stage",
+          "segment": "design",
+          "segments": 1,
+          "minutes": 120,
+          "open": 0,
+          "computed_at": "2026-10-02T23:50:00Z"
+        },
+        {
+          "project": "ACME",
+          "issue_key": "ACME-2",
+          "issue_type": "task",
+          "kind": "stage",
+          "segment": "implementing",
+          "segments": 1,
+          "minutes": 270,
+          "open": 1,
+          "computed_at": "2026-10-02T23:50:00Z"
+        },
+        {
+          "project": "ACME",
+          "issue_key": "ACME-3",
+          "issue_type": "task",
+          "kind": "stage",
+          "segment": "design",
+          "segments": 1,
+          "minutes": 15,
+          "open": 1,
+          "computed_at": "2026-10-03T01:29:00Z"
+        }
+      ],
+      "stages": [
+        {
+          "project": "ACME",
+          "issue_key": "ACME-2",
+          "issue_type": "task",
+          "stage": "implementing",
+          "visits": 2,
+          "open_visits": 1,
+          "minutes": 45,
+          "send_backs": 1,
+          "repeat_visits": 1,
+          "repeat_minutes": 0,
+          "open_since": "2026-10-02T21:00:00Z",
+          "computed_at": "2026-10-02T23:50:00Z"
+        }
+      ],
+      "stage_stats": [
+        {
+          "project": "ACME",
+          "issue_type": "task",
+          "kind": "stage",
+          "segment": "implementing",
+          "ended": 4,
+          "p50_minutes": 90,
+          "p90_minutes": 240,
+          "hours": 9.5,
+          "share": 0.5
+        }
+      ],
+      "type_summaries": [
+        {
+          "project": "ACME",
+          "issue_type": "task",
+          "finished": 4,
+          "finished_last_7_days": 4,
+          "p50_hours_to_finish": 20,
+          "p90_hours_to_finish": 48,
+          "open_visits": 2,
+          "oldest_open_visit_minutes": 240,
+          "open_visit_minutes": [
+            240,
+            180
+          ],
+          "largest_segment": "implementing",
+          "largest_share": 0.5
+        }
+      ]
+    }
+  },
+  "items": {},
+  "maps": {},
+  "counts": {},
+  "revs": {
+    "fields": {
+      "columns": "89a49bf6dff67ac9",
+      "header": "6cb7e48c29395f74",
+      "telemetry": "f7b6b8080c9b8c1d"
+    }
+  }
+}

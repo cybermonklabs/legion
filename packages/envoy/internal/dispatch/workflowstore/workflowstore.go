@@ -8,47 +8,61 @@
 //
 // The Legion daemon writes a run twice, at its start and at its end, under one id, and the two
 // writes can arrive in either order, or more than once; the rating of a retro is a third write of
-// the retro's run, in any order with the other two. For an issue a draw put in an experiment's
-// group, it also writes the run's identity with the experiment and the variant after each of the
-// run's own writes, in any order with them too. It writes a run's plan under one id too, when
-// the work starts and again at each later version of the owner's plan that Legion takes. So a
-// write never refuses for its order, and makes the node when none exists. A run's write sets each
-// field the node does not hold yet, but returned_to, which only the write that sets the result
-// sets, and leaves each field it holds (PutStep); it sets the experiment and the variant together
-// or neither. A plan's source, document, version and tasks are one fact, which a write of a higher
-// version replaces whole and any other write leaves (PutPlan). The reads of an issue answer each
-// run with its attempt, which no write stores (IssueSteps), and the plan of its newest run
-// (NewestPlan); the read of a project (ProjectPlans) answers each of its finished issues with its
-// plan, its ratings, its time, its count of failed steps, and the experiment and the variant the
-// step records of its newest run name, nil where they name none. That read also counts each
-// issue's runs against their set model. A run's write that appends a tuple signals its issue on
-// RunsChannel at its commit, and IssueRunsRevision counts the tuples of an issue's runs, which each
-// such commit raises.
+// the retro's run, in any order with the other two, and the commits a run started and ended at,
+// with the check a fix run fixes, are one more, in any order with the others. For an issue a draw
+// put in an experiment's group, it also writes the run's identity with the experiment and the
+// variant after each of the run's own writes, in any order with them too. It writes a run's plan
+// under one id too, when the work starts and again at each later version of the owner's plan that
+// Legion takes. So a write never refuses for its order, and makes the node when none exists. A
+// run's write sets each field the node does not hold yet, but returned_to, which only the write
+// that sets the result sets, and leaves each field it holds (PutStep); it sets the experiment and
+// the variant together or neither. A plan's source, document, version and tasks are one fact.
+// A higher version replaces it whole. The same version of the same source and document can fill
+// missing block IDs or attesters without replacing recorded fields (PutPlan). The reads
+// of an issue answer each run with its attempt, which no write stores (IssueSteps), and the plan of
+// its newest run (NewestPlan); the read of a project (ProjectPlans) answers each of its finished
+// issues with its plan, its ratings, its time, its count of failed steps, its count of fixes, and
+// the experiment and the variant the step records of its newest run name, nil where they name
+// none. That read also counts each issue's runs against their set model. A run's write that
+// appends a tuple signals its issue on RunsChannel at its commit, and IssueRunsRevision counts the
+// tuples of an issue's runs, which each such commit raises.
 //
-// The vocabulary is the graph's node and tuple store's, which this tree does not hold yet, as
-// internal/dispatch/prioritystore's is: the rows copy into that store's tables column for column
-// the day it lands.
+// A run of role acceptance has a second writer beside the daemon: the issue's assignee, or a
+// session acting with the assignee's person-scoped token, records an acceptance under an id of its
+// own, and may write only a run it made itself (PutOwnAcceptance). Each run answers the actor that
+// made it (Step.MadeBy), which tells the two apart.
+//
+// An attestation that names a pull request uses a distinct node kind so an older reader cannot
+// mistake it for an unnamed verdict. Per-run nodes keep each source's corrections and give the
+// verification writer a node change even when that source's newest attestation stays unchanged.
+//
+// This package and prioritystore use graphstore's vocabulary. Their table columns match
+// the corresponding columns in graph_nodes and graph_tuples.
 package workflowstore
 
 import (
-	"context"
 	"errors"
+	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The kinds and the supertags of the two nodes this store writes, a step's run and a plan, and the
-// kinds of the nodes their relations reach: the issue each is part of and the handoff a run
-// reported.
+// The workflow node kinds and the kinds their relations reach.
 const (
-	KindStep    = "step"
-	KindPlan    = "plan"
-	KindIssue   = "issue"
-	KindHandoff = "handoff"
+	KindStep                   = "step"
+	KindPlan                   = "plan"
+	KindAttestation            = "attestation"
+	KindPullRequestAttestation = "pull_request_attestation"
+	KindAttestationRun         = "attestation_run"
+	KindIssue                  = "issue"
+	KindHandoff                = "handoff"
 )
+
+// RoleAcceptance is the role of a run that accepts a task's work: the daemon's run of the
+// architect's acceptance, and an acceptance the issue's assignee records (PutOwnAcceptance).
+const RoleAcceptance = "acceptance"
 
 // KindValue is the to_kind of an attribute tuple (tuple.toKind): its to_id (tuple.toID) holds the
 // value itself rather than an address.
@@ -69,9 +83,11 @@ const (
 	StateLive         = "live"
 )
 
-// NoEvent is the source_event of every row this store writes: a step write appends no event, since
-// an event would feed the daemon's intake with facts it caused. `events.id` is a bigserial, so no
-// event ever carries 0.
+// NoEvent is the source_event of every row this store writes: no event of Dispatch's log causes a
+// write here, since the Legion daemon makes each one through the steps and plans routes. The event
+// of a run's or a plan's write, `step.recorded` or `plan.recorded`, is appended by that route
+// inside the write's own transaction (api/steps.go, commitRecordWrite). `events.id` is a
+// bigserial, so no event ever carries 0.
 const NoEvent int64 = 0
 
 // The three kinds of a run. StepKindStep is a step a plan names, at its place from 1; the retro and
@@ -97,8 +113,14 @@ const (
 // an issue that a draw put in an experiment also holds AttributeExperiment and AttributeVariant:
 // the experiment and the variant drawn. A run's end states AttributeSetModel, the model its role
 // set its agent to. It also states AttributeAnswers, each model that answered the agent during the
-// run with its count of calls. The answers' value tuple holds them as JSON text, as a plan's tasks
-// are held.
+// run with its count of calls, and AttributeProfile, the role profile the launch of its agent ran
+// (Legion's `legacy` or `rebuilt`): a run a Legion daemon before the profile ended holds none, and
+// reads as none, never as a guess. The answers' value tuple holds them as JSON text, as a plan's
+// tasks are held. A run may hold AttributeStartCommit and AttributeEndCommit, the commits its
+// task's head was at when it started and when it ended, and a fix, a run of kind step that fixes a
+// CI check failed at that head, holds AttributeFixCheck, the block id of that check in the issue's
+// Verification document. A run may hold AttributeRepo and AttributePullRequest, the repository and
+// the number of the pull request it worked on, both or neither.
 const (
 	AttributeIssue        = "issue"
 	AttributeProject      = "project"
@@ -112,6 +134,7 @@ const (
 	AttributeSession      = "session"
 	AttributeModel        = "model"
 	AttributeSetModel     = "set_model"
+	AttributeProfile      = "profile"
 	AttributeAnswers      = "answers"
 	AttributeStartedAt    = "started_at"
 	AttributeEndedAt      = "ended_at"
@@ -122,6 +145,11 @@ const (
 	AttributeRatingReason = "rating_reason"
 	AttributeExperiment   = "experiment"
 	AttributeVariant      = "variant"
+	AttributeStartCommit  = "start_commit"
+	AttributeEndCommit    = "end_commit"
+	AttributeFixCheck     = "fix_check"
+	AttributeRepo         = "repo"
+	AttributePullRequest  = "pull_request"
 )
 
 // The attributes of a plan beside its issue, its project and its generation: its source, the
@@ -133,6 +161,13 @@ const (
 	AttributeVersion    = "version"
 	AttributeTasks      = "tasks"
 )
+
+// RecordFields are the names of set, the attributes PutStep or PutPlan answers it set, that its
+// record carries, each the JSON name of a field of model.StepRecord or model.PlanRecord: every one
+// but AttributeProject, which only the node holds.
+func RecordFields(set []string) []string {
+	return slices.DeleteFunc(slices.Clone(set), func(name string) bool { return name == AttributeProject })
+}
 
 // The two sources of a plan: the owner's document, or the default steps of an issue whose owner
 // gave none, or whose experiment's group takes none from its owner.
@@ -146,15 +181,21 @@ const (
 // field the node already holds.
 var (
 	// ErrStepInput is a value outside its form, a write that would make a node and does not name
-	// the step's identity (its task, kind, step, role and generation), or a type or a rating that
-	// the kind the write names or the kind the node holds does not take (typeOfKind,
-	// ratingOfKind). The error's text names the field and the rule.
+	// the step's identity (its task, kind, step, role and generation), or a type, a rating or a
+	// fix_check that the kind the write names or the kind the node holds does not take
+	// (typeOfKind, ratingOfKind, fixCheckOfKind). The error's text names the field and the rule.
 	ErrStepInput = errors.New("step input")
 	// ErrStepUnmade is the second case of ErrStepInput, a write of an id no node holds that does
 	// not name the step's identity, so it makes none: errors.Is answers both for it.
 	ErrStepUnmade = errors.New("no step of this id, and the write does not name its identity")
 	// ErrStepOtherIssue is a write of an id whose node is part of another issue.
 	ErrStepOtherIssue = errors.New("the step is a step of another issue")
+	// ErrStepOtherWriter is a write that may touch only a run its own writer made
+	// (PutOwnAcceptance), of an id whose node another writer made.
+	ErrStepOtherWriter = errors.New("the step is a record another writer made")
+	// ErrAttestationInput is an attestation's value outside its form, or a write that leaves out a
+	// field every attestation write names. The error's text names the field and the rule.
+	ErrAttestationInput = errors.New("attestation input")
 	// ErrPlanInput is a plan's value outside its form, or a plan write that does not name its
 	// generation, its source and its tasks. The error's text names the field and the rule.
 	ErrPlanInput = errors.New("plan input")
@@ -167,15 +208,27 @@ var (
 // StepRead's embedded Step would shadow. A text field the node does not hold reads "", Place 0,
 // and a time, ReturnedTo, Rating or Experiment nil; a ReturnedTo of 0 is place 0 (StepWrite).
 // Answers is nil where the node holds none, and an empty list is a run whose agent made no call.
+// StartCommit and EndCommit are the commits the task's head was at when the run started and when it
+// ended, and FixCheck is the block id of the CI check a fix run fixes. PullRequest is the pull
+// request the run worked on, nil where the node holds none. MadeBy is the actor whose write made
+// the node (workflow_nodes.made_by): a legion-daemon session for a run the daemon recorded, and a
+// person, with the session it acted through, for an acceptance the assignee recorded
+// (PutOwnAcceptance).
+// MadeAt is the first write's time (workflow_nodes.made_at); a retry does not move it.
+// The counted IssuesSteps read leaves MadeAt zero.
 type Step struct {
-	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Result, Report string
-	Generation                                                                                  int64
-	Place                                                                                       int
-	ReturnedTo                                                                                  *int
-	Rating                                                                                      *StepRating
-	Experiment                                                                                  *StepExperiment
-	Answers                                                                                     *[]StepAnswer
-	StartedAt, EndedAt                                                                          *time.Time
+	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report string
+	StartCommit, EndCommit, FixCheck                                                                     string
+	Generation                                                                                           int64
+	Place                                                                                                int
+	ReturnedTo                                                                                           *int
+	Rating                                                                                               *StepRating
+	Experiment                                                                                           *StepExperiment
+	PullRequest                                                                                          *StepPullRequest
+	Answers                                                                                              *[]StepAnswer
+	StartedAt, EndedAt                                                                                   *time.Time
+	MadeAt                                                                                               time.Time
+	MadeBy                                                                                               model.Actor
 }
 
 // StepAnswer is one model that answered a run's agent, with its count of calls, 1 or more. Its
@@ -203,22 +256,36 @@ type StepExperiment struct {
 	Variant    string
 }
 
+// StepPullRequest is the pull request a run worked on: its repository, owner/name as GitHub names
+// it, and its number. They are one value, so a run never holds or is written a repository without
+// its number, nor a number without its repository. A write's Repo "" or Number 0 states none of
+// that half, which the write refuses. The Legion daemon names the pull request the run worked on
+// from its step record.
+type StepPullRequest struct {
+	Repo   string
+	Number int
+}
+
 // StepWrite is one write of a run: the id and the issue it writes, and each field it states, nil
 // where it states nothing. An empty text states nothing either, so a write that knows no model
 // leaves the model to a later write that knows it. ReturnedTo is the place a run returned its task
 // to, and 0 is a place: the retro's and the merge's, which a place alone does not tell apart.
 // Nothing moves back to the merge, the last phase, so a ReturnedTo of 0 is a return to the retro.
-// Only a retro takes a Rating. Any run takes an Experiment. Answers pointing to an empty list
-// states a run whose agent made no call, which a nil Answers does not: it states nothing.
+// Only a retro takes a Rating. Any run takes an Experiment and a PullRequest. Answers pointing to
+// an empty list states a run whose agent made no call, which a nil Answers does not: it states
+// nothing. A commit is a whole commit id (commitid.Valid), and only a run of kind step takes a
+// FixCheck, which has the form of a block id.
 type StepWrite struct {
-	ID, Issue                                                                        string
-	Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Result, Report *string
-	Generation                                                                       *int64
-	Place, ReturnedTo                                                                *int
-	Rating                                                                           *StepRating
-	Experiment                                                                       *StepExperiment
-	Answers                                                                          *[]StepAnswer
-	StartedAt, EndedAt                                                               *time.Time
+	ID, Issue                                                                                 string
+	Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report *string
+	StartCommit, EndCommit, FixCheck                                                          *string
+	Generation                                                                                *int64
+	Place, ReturnedTo                                                                         *int
+	Rating                                                                                    *StepRating
+	Experiment                                                                                *StepExperiment
+	PullRequest                                                                               *StepPullRequest
+	Answers                                                                                   *[]StepAnswer
+	StartedAt, EndedAt                                                                        *time.Time
 }
 
 // StepRead is a run as the read of its issue answers it: its node, and its attempt, the place of
@@ -229,17 +296,30 @@ type StepRead struct {
 }
 
 // PlanTask is one task of a plan: its id, a slug unique in the plan, and its steps in order, each
-// a role or `role:key` (`acceptance:owner`). It has the fields of model.PlanTask and of the plan
-// write's body, which the route converts between, so a field added to one alone fails the build.
+// word a role or `role:key` (`acceptance:owner`), or such steps joined by StepJoin, which run
+// together (`tester+reviewer`), and which every reader reads as its steps (JoinedSteps). It has
+// the fields of model.PlanTask and of the plan write's body, which the route converts between, so
+// a field added to one alone fails the build.
 type PlanTask struct {
-	ID    string   `json:"id"`
-	Steps []string `json:"steps"`
+	ID      string   `json:"id"`
+	BlockID string   `json:"block_id,omitempty"`
+	Steps   []string `json:"steps"`
 	// Needs are the tasks of the plan this task needs, each by its id, as the daemon resolved
 	// them when it took the plan; [] for a task that needs none, and nil where the write carried
 	// no needs (a daemon of the release before), which stores no member and reads as not recorded.
 	// A Dispatch of the release before ignores the member, so a node it stored reads the same.
 	Needs *[]string `json:"needs,omitempty"`
+	// Attesters are the steps of the plan whose attested inputs hold this task, each its task and
+	// its place in that task, as the daemon's engine computes them when it takes the plan; [] for a
+	// task the plan requires no attestation of, and nil where the daemon does not record
+	// attesters. A reader that needs attesters must not treat an omitted list as none required.
+	Attesters *[]PlanAttester `json:"attesters,omitempty"`
 }
+
+// PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
+// of the step in it, from 1. It is model.PlanAttester, the one type of the pair in the route's
+// body, this store and the answer, so a task converts between the three whole.
+type PlanAttester = model.PlanAttester
 
 // Plan is the plan one run of an issue ran from, as its node holds it: its source, the owner's
 // document (nil for the source default) and its tasks.
@@ -274,9 +354,10 @@ type PlanWrite struct {
 // IssuePlan is one finished issue of a project as the read of the project answers it: its plan
 // (the node of its newest run, nil where it has none), the rating of each retro of its runs (nil
 // where no retro rated it; the route answers that as []), the earliest start and the latest end its
-// runs hold (each nil where none holds one), its count of runs of kind step that failed, and the
-// experiment and the variant the records of its newest run name (nil where they name none).
-// SetModelSteps counts its runs that name an agent against their set model.
+// runs hold (each nil where none holds one), its count of runs of kind step that failed, the
+// experiment and the variant the records of its newest run name (nil where they name none), and
+// its count of fixes, the runs that name a fix_check. SetModelSteps counts its runs that name an
+// agent against their set model.
 type IssuePlan struct {
 	Issue, Title       string
 	ClosedAt           time.Time
@@ -286,6 +367,7 @@ type IssuePlan struct {
 	FailedSteps        int
 	Experiment         *StepExperiment
 	SetModelSteps      SetModelSteps
+	Fixes              int
 }
 
 // SetModelSteps counts the runs of one finished issue that name an agent, each run in one count.
@@ -316,8 +398,18 @@ type Window struct {
 	Since, Until *time.Time
 }
 
-// Queryer is the query surface shared by a pool and a transaction. A write takes a pgx.Tx instead,
-// because it moves the node row and appends its tuples together.
-type Queryer interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
+// PlansFilter narrows ProjectPlans past its window. PlannedOrRated keeps only an issue that has a
+// plan or at least one rating, the issues an owner learns from; Limit, above 0, keeps the newest
+// Limit of those by close. The zero value keeps every finished issue of the window.
+type PlansFilter struct {
+	PlannedOrRated bool
+	Limit          int
+}
+
+// PlansRead is what ProjectPlans answers: the issues it lists, newest close first; Total, every
+// issue the window and PlannedOrRated keep, the ones Limit leaves out among them; and
+// FinishedTotal, every finished issue of the window.
+type PlansRead struct {
+	Issues               []IssuePlan
+	Total, FinishedTotal int
 }

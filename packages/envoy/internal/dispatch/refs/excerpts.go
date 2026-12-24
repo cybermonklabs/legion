@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -15,21 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// Execer is the statement surface shared by a pool and a transaction.
 type Execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// MentionExcerpts is, for each target the mentions located in markdown name, the innermost of
-// blocks holding its first mention that lies inside a block - the block with the tightest byte
-// range - as the references route shows it: the block's id and its markdown as BlockExcerpt cuts
-// it. A target none of whose mentions lies inside a block has none. The block is
-// any of blocks, not only a graph node: PlanBlocks makes no node of a block whose id is past
-// text.MaxBlockIDBytes, empty or unstorable, nor of a later holder of a repeated id
-// (uniqueBlocks), and writes the mention from the innermost node holding it, if any. Such a block
-// still gives the excerpt, so its excerpt_block_id can name a block the graph does not hold.
-// located is Mentions of markdown, the one reading a version's index takes, and origins the
-// server's, whose dashboard URLs the excerpt is cut around (BlockExcerpt).
 func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []text.Located, origins text.Origins) map[Target]model.GraphExcerpt {
 	starts := make([]int, len(located))
 	for i, mention := range located {
@@ -57,116 +47,113 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 	return excerpts
 }
 
-// RecordExcerpts stores, on every mention the document fromID writes, the excerpt excerpts holds
-// for its target, or none, as of the document's version: the excerpt GET /api/v1/references
-// answers that mention with. It writes only a row whose excerpt is owed (excerpt_version null) or
-// older than version. A row already holding a later version's excerpt is left as it is, so the
-// reconciliation, which reads the document outside the version write's transaction, never
-// overwrites what a later version stored. A row already holding this version's excerpt is left as
-// it is too: a re-index of a version already indexed - the block index of a document owed one,
-// the forms drain (docs.Service.drainFormsDocument) - reads the same text and the same blocks, and
-// the excerpt that version's write stored was cut as the block's own row was (PlanBlocks writes
-// a block's excerpt only when its text changed), where a cut that moved since (BlockExcerpt)
-// would rewrite the mention's excerpt and leave the block's own as it was.
-//
-// The guard admits a row a version write has just marked owed (ClearExcerpts, excerpt_version
-// null) while the reconciliation, holding an older version's number, read the document, so the
-// row can take that older number. The invariant that keeps the excerpt right: a version write
-// marks its mentions owed only when its transaction recorded no rendering of the tree it wrote,
-// which is an upload whose replacement left the document as it was (ReplaceText returns before
-// applyLive records one). Every other version write cuts its excerpts from the render its
-// markdown came from (docs' indexDocument, which indexes the version's references, excerpts and
-// blocks from one extraction), so IndexDocumentReferences' check that the recorded rendering is
-// the version's markdown never clears. That unchanged upload's markdown is the
-// document the reconciliation read, so the excerpt stored under the older number is the one the
-// version would have stored. StoredExcerpts hides an owed row, and the reconciliation's non-null
-// version makes that same excerpt current again.
-//
-// It returns the targets whose excerpt the route answers differently after the write, in kind and
-// id order: the route serves a row's stored block and text only once its version is set and its
-// text is not null (StoredExcerpts), and the document's name otherwise, so a row moves when what it
-// served before differs from what it serves now. A version write names them on its event; one
-// that writes in a write phase works them out first (ExcerptsMoved) and queues the statement alone
-// (QueueRecordExcerpts).
-func RecordExcerpts(ctx context.Context, q Queryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
-	kinds, ids, blockIDs, texts := excerptColumns(excerpts)
-	// The target's excerpt is one row-valued subquery, so a mention whose target excerpts lacks
-	// (no block holds it) is still updated, with no excerpt, and leaves the drift index. Every
-	// part of the statement reads the one snapshot, so prior holds each row as it was.
-	moved, err := scanTargets(q.Query(ctx, `
-		with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[])),
-		prior as (
-			select to_kind, to_id,
-			       case when excerpt_version is not null then excerpt_text end as served_text,
-			       case when excerpt_version is not null and excerpt_text is not null then coalesce(excerpt_block_id, '') end as served_block
-			from refs
-			where from_kind = 'artifact' and from_id = $1 and (excerpt_version is null or excerpt_version < $2)
-		),
-		written as (
-			update refs r
-			set excerpt_version = $2,
-			    (excerpt_block_id, excerpt_text) = (select e.block_id, e.text from e where e.kind = r.to_kind and e.id = r.to_id)
-			where r.from_kind = 'artifact' and r.from_id = $1
-			  and (r.excerpt_version is null or r.excerpt_version < $2)
-			returning r.to_kind, r.to_id, r.excerpt_text as served_text,
-			          case when r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as served_block
-		)
-		select w.to_kind, w.to_id from written w join prior p on p.to_kind = w.to_kind and p.to_id = w.to_id
-		where (p.served_block, p.served_text) is distinct from (w.served_block, w.served_text)
-		order by w.to_kind, w.to_id
-	`, fromID, version, kinds, ids, blockIDs, texts))
+func RecordExcerpts(ctx context.Context, q store.Queryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
+	moved, err := scanTargets(q.Query(ctx, recordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts))
 	if err != nil {
 		return nil, fmt.Errorf("record reference excerpts of %s: %w", fromID, err)
 	}
 	return moved, nil
 }
 
-// QueueRecordExcerpts queues RecordExcerpts' update on a write phase's batch, without the targets
-// it moved, which the writer worked out in its read phase (ExcerptsMoved). It writes the rows
-// RecordExcerpts writes: an owed one, or one holding an older version's excerpt.
 func QueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
-	kinds, ids, blockIDs, texts := excerptColumns(excerpts)
-	b.Queue("record reference excerpts of "+fromID, `
-		with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[]))
-		update refs r
-		set excerpt_version = $2,
-		    (excerpt_block_id, excerpt_text) = (select e.block_id, e.text from e where e.kind = r.to_kind and e.id = r.to_id)
-		where r.from_kind = 'artifact' and r.from_id = $1
-		  and (r.excerpt_version is null or r.excerpt_version < $2)
-	`, fromID, version, kinds, ids, blockIDs, texts)
+	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
+	b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
 }
 
-// ExcerptsMoved is what RecordExcerpts would return for the document fromID's version, worked out
-// in a writer's read phase for the update it queues in its write phase right after its
-// reconciliation of the document's references: held is the targets the document cites once that
-// reconciliation is written (Replacement.Held), so a new edge, which holds no excerpt yet, is
-// judged as RecordExcerpts would judge it. It reads the excerpts q holds on the document's edges;
-// nothing in the transaction writes them before the update.
-func ExcerptsMoved(ctx context.Context, q Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+const unnestedExcerpts = `with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[]))`
+
+const freshnessBelowVersion = `not exists (select 1 from reference_excerpt_freshness f where f.artifact_id = $1::text::uuid and f.version >= $2)`
+
+const raiseFreshness = `on conflict (artifact_id) do update set version = excluded.version where f.version < excluded.version`
+
+func documentOwedWhole(id string) string {
+	return `exists (select 1 from reference_excerpt_owed o where o.artifact_id = ` + id + `
+		and o.version > coalesce((select f.version from reference_excerpt_freshness f where f.artifact_id = o.artifact_id), 0))`
+}
+
+func documentHoldsMention(id string) string {
+	return `(select 1 from refs m where m.from_kind = 'artifact' and m.from_id = ` + id + `::text limit 1) is not null`
+}
+
+const recordRuleWrites = `
+	cut as (
+		select r.to_kind, r.to_id, e.block_id, e.text,
+		       case when r.excerpt_version is not null then r.excerpt_text end as served_text,
+		       case when r.excerpt_version is not null and r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as served_block
+		from refs r left join e on e.kind = r.to_kind and e.id = r.to_id
+		where r.from_kind = 'artifact' and r.from_id = $1::text and (select recorded from document)
+	),
+	written as (
+		update refs r
+		set excerpt_version = $2, excerpt_block_id = c.block_id, excerpt_text = c.text
+		from cut c
+		where r.from_kind = 'artifact' and r.from_id = $1::text and r.to_kind = c.to_kind and r.to_id = c.to_id
+		  and (r.excerpt_version is null
+		       or (r.excerpt_version < $2 and (select unchecked from document)
+		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (c.block_id, c.text)))
+		returning r.to_kind, r.to_id, c.served_block, c.served_text, r.excerpt_text as text_after,
+		          case when r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as block_after
+	),
+	checked as (
+		insert into reference_excerpt_freshness as f (artifact_id, version)
+		select $1::text::uuid, $2 from document where recorded and unchecked
+		` + raiseFreshness + `
+	),
+	settled as (
+		delete from reference_excerpt_owed o
+		where o.artifact_id = $1::text::uuid and o.version <= $2 and (select recorded from document)
+	)
+	select w.to_kind, w.to_id from written w
+	where (w.served_block, w.served_text) is distinct from (w.block_after, w.text_after)
+	order by w.to_kind, w.to_id`
+
+const recordExcerptsStatement = `
+	` + unnestedExcerpts + `,
+	document as (
+		select (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = $1::text::uuid) <= $2 as recorded,
+		       ` + freshnessBelowVersion + ` as unchecked
+	),` + recordRuleWrites
+
+const queueRecordExcerptsStatement = `
+	` + unnestedExcerpts + `,
+	document as (
+		select true as recorded,
+		       ` + freshnessBelowVersion + ` as unchecked
+	),` + recordRuleWrites
+
+func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	type storedExcerpt struct {
 		version     *int
 		block, text *string
 	}
-	rows, err := q.Query(ctx, `
-		select to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text
-		from refs
-		where from_kind = 'artifact' and from_id = $1
-	`, fromID)
+	rows, err := q.Query(ctx, excerptsMovedQuery, fromID, version)
 	if err != nil {
 		return nil, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
 	}
 	defer rows.Close()
 	stored := make(map[Target]storedExcerpt)
+	unchecked, owedWhole := false, false
 	for rows.Next() {
 		var target Target
 		var row storedExcerpt
-		if err := rows.Scan(&target.Kind, &target.ID, &row.version, &row.block, &row.text); err != nil {
+		if err := rows.Scan(&target.Kind, &target.ID, &row.version, &row.block, &row.text, &unchecked, &owedWhole); err != nil {
 			return nil, fmt.Errorf("scan a reference excerpt of %s: %w", fromID, err)
 		}
 		stored[target] = row
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
+	}
+	servedFrom := func(row storedExcerpt) (model.GraphExcerpt, bool) {
+		if row.version == nil || row.text == nil {
+			return model.GraphExcerpt{}, false
+		}
+		excerpt := model.GraphExcerpt{Text: *row.text}
+		if row.block != nil {
+			excerpt.BlockID = *row.block
+		}
+		return excerpt, true
 	}
 	moved := []Target{}
 	seen := make(map[Target]struct{}, len(held))
@@ -176,23 +163,19 @@ func ExcerptsMoved(ctx context.Context, q Queryer, fromID string, version int, h
 		}
 		seen[target] = struct{}{}
 		row := stored[target]
-		// RecordExcerpts' guard: a row holding this version's excerpt or a later one's is left
-		// as it is, and moves nothing.
-		if row.version != nil && *row.version >= version {
-			continue
-		}
-		// What the route serves: a stored block and text once the version is set and the text is
-		// not null, the document's name otherwise.
-		servedBefore := row.version != nil && row.text != nil
-		var blockBefore, textBefore string
-		if servedBefore {
-			textBefore = *row.text
-			if row.block != nil {
-				blockBefore = *row.block
-			}
-		}
 		after, servedAfter := excerpts[target]
-		if servedBefore != servedAfter || (servedAfter && (blockBefore != after.BlockID || textBefore != after.Text)) {
+		if row.version != nil && (*row.version >= version || !unchecked) {
+			if !owedWhole {
+				continue
+			}
+			after, servedAfter = servedFrom(row)
+		}
+		var before model.GraphExcerpt
+		servedBefore := false
+		if !owedWhole {
+			before, servedBefore = servedFrom(row)
+		}
+		if servedBefore != servedAfter || (servedAfter && before != after) {
 			moved = append(moved, target)
 		}
 	}
@@ -202,8 +185,14 @@ func ExcerptsMoved(ctx context.Context, q Queryer, fromID string, version int, h
 	return moved, nil
 }
 
-// excerptColumns is excerpts as the unnested columns RecordExcerpts' statement reads.
-func excerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockIDs, texts []string) {
+var excerptsMovedQuery = `
+	select r.to_kind, r.to_id, r.excerpt_version, r.excerpt_block_id, r.excerpt_text,
+	       ` + freshnessBelowVersion + `,
+	       ` + documentOwedWhole("$1::text::uuid") + `
+	from refs r
+	where r.from_kind = 'artifact' and r.from_id = $1::text`
+
+func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockIDs, texts []string) {
 	kinds = make([]string, 0, len(excerpts))
 	ids = make([]string, 0, len(excerpts))
 	blockIDs = make([]string, 0, len(excerpts))
@@ -217,25 +206,14 @@ func excerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 	return kinds, ids, blockIDs, texts
 }
 
-// StoredExcerpts is, by citing document, the excerpt stored on each mention of (toKind, toID) a
-// document writes; a mention with none stored, or one the reconciliation owes (excerpt_version
-// null), is absent. It cannot tell a set excerpt_version that is behind its document's latest
-// version: a version a binary predating migration 0092 writes leaves the previous version's
-// excerpt set, and that excerpt is served until MarkStaleExcerpts marks it owed, which the
-// reconciliation does once, in the first pass each process runs. Every build since 0092 records
-// its excerpts in each version write, so no build a deploy replaces leaves one now.
-// It reads refs through refs_to alone.
-//
-// It answers for who: a citing document who may not see stores no excerpt here, and nor does a
-// mention whose excerpt is a block who may not see, so its text is never answered and the route
-// shows the document's name as it does for a mention with no excerpt. The citing document is
-// read by its uuid through artifacts' primary key, since the store keys it by ref_key.
-func StoredExcerpts(ctx context.Context, q Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
+func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
 	rows, err := q.Query(ctx, `
 		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
 		join artifacts a on a.id = r.from_id::uuid
-		where r.to_kind = $1 and r.to_id = $2 and r.from_kind = 'artifact'
+		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
 		  and r.excerpt_text is not null and r.excerpt_version is not null
+		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+		  and `+citingDocumentNotOwedWhole+`
 		  and `+VisibleKind("artifact", "a.ref_key", "$3")+`
 		  and `+VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3")+`
 	`, toKind, toID, VisibilityArg(who))
@@ -258,105 +236,40 @@ func StoredExcerpts(ctx context.Context, q Queryer, who model.Actor, toKind, toI
 	return excerpts, nil
 }
 
-// ExcerptDrift is a document some of whose mentions are owed an excerpt, with its latest version's
-// number when it was listed, and whether a backoff row (reference_excerpt_backoff) stands for it,
-// of that version or an older one: the row the reconciliation deletes once it records the
-// document.
+var citingDocumentNotOwedWhole = `not ` + documentOwedWhole("a.id")
+
 type ExcerptDrift struct {
 	FromID    string
 	Version   int
 	BackedOff bool
 }
 
-// driftedExcerptsQuery lists, in id order, the documents some of whose mentions hold no excerpt
-// version (excerpt_version is null), through the partial index refs_excerpt_drift, which holds
-// exactly those rows: once the reconciliation has caught up, the index is empty and the query reads
-// nothing else. A document whose backoff row names its latest version and is not yet due is left
-// out, so the limit is spent on documents a batch can still record; a row naming an older version
-// is a failure of a version the document has since replaced, and holds nothing back. The
-// exclusion is an anti-join inside the limited distinct, so the plan stays the ordered walk of
-// refs_excerpt_drift that stops after limit documents, whatever the visibility map says; the
-// backoff table holds only failing documents and is read whole once.
-const driftedExcerptsQuery = `
+var driftedExcerptsAtQuery = `
 	select d.from_id,
 	       (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = d.from_id::uuid),
 	       exists (select 1 from reference_excerpt_backoff b where b.artifact_id = d.from_id::uuid)
 	from (
-		select distinct r.from_id from refs r
-		where r.from_kind = 'artifact' and r.excerpt_version is null
-		  and not exists (
+		select distinct owing.from_id
+		from (
+			select r.from_id from refs r
+			where r.from_kind = 'artifact' and r.excerpt_version is null
+			union all
+			select o.artifact_id::text from reference_excerpt_owed o
+			where o.version > coalesce((select f.version from reference_excerpt_freshness f where f.artifact_id = o.artifact_id), 0)
+			  and ` + documentHoldsMention("o.artifact_id") + `
+		) owing
+		where not exists (
 			select 1 from reference_excerpt_backoff b
-			where b.artifact_id = r.from_id::uuid and b.next_attempt_at > now()
+			where b.artifact_id = owing.from_id::uuid and b.next_attempt_at > coalesce($2::timestamptz, now())
 			  and b.version = (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = b.artifact_id)
-		  )
-		order by r.from_id
+		)
+		  and not ` + DocumentRetired("owing.from_id::uuid") + `
+		order by owing.from_id
 		limit $1
 	) d
 	order by d.from_id`
 
-// driftedExcerptsAtQuery lists, in id order, the documents some of whose mentions hold no excerpt
-// version (excerpt_version is null), through the partial index refs_excerpt_drift, which holds
-// exactly those rows: once the reconciliation has caught up, the index is empty and the query reads
-// nothing else. A document whose backoff row names its latest version and is not yet due by the
-// moment the caller passes ($2, the database's now() where null) is left out, so the limit is
-// spent on documents a batch can still record; a row naming an older version is a failure of a
-// version the document has since replaced, and holds nothing back. The exclusion is an anti-join
-// inside the limited distinct, so the plan stays the ordered walk of refs_excerpt_drift that stops
-// after limit documents, whatever the visibility map says; the backoff table holds only failing
-// documents and is read whole once.
-const driftedExcerptsAtQuery = `
-	select d.from_id,
-	       (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = d.from_id::uuid),
-	       exists (select 1 from reference_excerpt_backoff b where b.artifact_id = d.from_id::uuid)
-	from (
-		select distinct r.from_id from refs r
-		where r.from_kind = 'artifact' and r.excerpt_version is null
-		  and not exists (
-			select 1 from reference_excerpt_backoff b
-			where b.artifact_id = r.from_id::uuid and b.next_attempt_at > coalesce($2::timestamptz, now())
-			  and b.version = (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = b.artifact_id)
-		  )
-		order by r.from_id
-		limit $1
-	) d
-	order by d.from_id`
-
-// DriftedExcerpts lists, in id order and at most limit, the documents some of whose mentions are
-// owed an excerpt and that are not waiting out a backoff (DeferExcerpts): every mention indexed
-// before migration 0092, each one rebuild-refs inserts, one a version write could not cut
-// (ClearExcerpts), and one MarkStaleExcerpts found behind. A caller moved to a moment calls
-// DriftedExcerptsAt; this form and its query, driftedExcerptsQuery, go with its last caller.
-func DriftedExcerpts(ctx context.Context, q Queryer, limit int) ([]ExcerptDrift, error) {
-	rows, err := q.Query(ctx, driftedExcerptsQuery, limit)
-	if err != nil {
-		return nil, fmt.Errorf("list drifted reference excerpts: %w", err)
-	}
-	defer rows.Close()
-	drifted := []ExcerptDrift{}
-	for rows.Next() {
-		var document ExcerptDrift
-		if err := rows.Scan(&document.FromID, &document.Version, &document.BackedOff); err != nil {
-			return nil, fmt.Errorf("scan drifted reference excerpt: %w", err)
-		}
-		drifted = append(drifted, document)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list drifted reference excerpts: %w", err)
-	}
-	return drifted, nil
-}
-
-// DriftedExcerptsAt lists, in id order and at most limit, the documents some of whose mentions
-// are owed an excerpt and that are not waiting out a backoff (DeferExcerptsAt): every mention
-// indexed before migration 0092, each one rebuild-refs inserts, one a version write could not cut
-// (ClearExcerpts), and one MarkStaleExcerpts found behind.
-//
-// at is the moment a backoff is judged due by: nil is the database's own now(), which the
-// reference-excerpt reconciliation passes once the docs piece moves it onto this form, the clock DeferExcerptsAt stamps a retry by where it is given no
-// moment, so every next_attempt_at is written and judged on one clock and no process's clock,
-// however far it is off the database's, moves a retry. A test passes a fake's reading, which it
-// also defers with, so a row written base ahead of a moment is due exactly base later.
-func DriftedExcerptsAt(ctx context.Context, q Queryer, limit int, at *time.Time) ([]ExcerptDrift, error) {
+func DriftedExcerptsAt(ctx context.Context, q store.Queryer, limit int, at *time.Time) ([]ExcerptDrift, error) {
 	rows, err := q.Query(ctx, driftedExcerptsAtQuery, limit, at)
 	if err != nil {
 		return nil, fmt.Errorf("list drifted reference excerpts: %w", err)
@@ -376,31 +289,6 @@ func DriftedExcerptsAt(ctx context.Context, q Queryer, limit int, at *time.Time)
 	return drifted, nil
 }
 
-// DeferExcerpts records that the reconciliation could not read or record the document fromID at
-// version, so DriftedExcerpts leaves it out until its next attempt: base after its first failure
-// at that version, doubling with each failure after, never more than ceiling, plus up to a fifth
-// again of random jitter so documents that failed together are not retried together. A row of an
-// older version is replaced and counts from one again: the document has a version that has not
-// failed yet. The exponent is held at 30, past which every delay a caller passes is the ceiling,
-// so the doubling never leaves double precision. It is DeferExcerptsAt at the database's now(),
-// which a caller moved to a moment calls; this form goes with its last caller.
-func DeferExcerpts(ctx context.Context, q Execer, fromID string, version int, base, ceiling time.Duration) error {
-	return DeferExcerptsAt(ctx, q, fromID, version, base, ceiling, nil)
-}
-
-// DeferExcerptsAt records that the reconciliation could not read or record the document fromID at
-// version, so DriftedExcerptsAt leaves it out until its next attempt: base after its first failure
-// at that version, doubling with each failure after, never more than ceiling, plus up to a fifth
-// again of random jitter so documents that failed together are not retried together. A row of an
-// older version is replaced and counts from one again: the document has a version that has not
-// failed yet. The exponent is held at 30, past which every delay a caller passes is the ceiling,
-// so the doubling never leaves double precision.
-//
-// at is the moment the wait counts from, the deferral's own: nil, as the reconciliation passes in
-// production, is the database's now() of the statement that defers, so a document deferred late
-// in a long pass still waits its whole backoff, and the retry is on the clock DriftedExcerptsAt
-// and NextExcerptRetryAt judge it by. A test passes a fake's reading, so that it moves its clock
-// past a backoff instead of waiting out a minute of the database's.
 func DeferExcerptsAt(ctx context.Context, q Execer, fromID string, version int, base, ceiling time.Duration, at *time.Time) error {
 	if _, err := q.Exec(ctx, `
 		insert into reference_excerpt_backoff as b (artifact_id, version, attempts, next_attempt_at)
@@ -418,8 +306,6 @@ func DeferExcerptsAt(ctx context.Context, q Execer, fromID string, version int, 
 	return nil
 }
 
-// ClearExcerptBackoff deletes the backoff row of the document fromID, once the reconciliation has
-// recorded its excerpts.
 func ClearExcerptBackoff(ctx context.Context, q Execer, fromID string) error {
 	if _, err := q.Exec(ctx, `delete from reference_excerpt_backoff where artifact_id = $1::uuid`, fromID); err != nil {
 		return fmt.Errorf("clear the reference excerpt backoff of %s: %w", fromID, err)
@@ -427,32 +313,33 @@ func ClearExcerptBackoff(ctx context.Context, q Execer, fromID string) error {
 	return nil
 }
 
-// NextExcerptRetry is when the earliest document the reconciliation deferred (DeferExcerpts) and
-// still owes falls due, and the zero time when none does: the one timer the reconciliation holds
-// while it waits for no write. A backoff row of an older version than the document's latest does
-// not count: that document is listed now, and the batch that just ran either took it or was full.
-// It first deletes the rows of documents that owe nothing any more - a later version write cut
-// their excerpts, or the document is gone - which no success of the reconciliation's own would
-// reach; the table holds only documents that failed, so both statements read a few rows. A
-// caller moved to a moment calls NextExcerptRetryAt, which answers the wait from that moment
-// rather than a time; this form goes with its last caller.
-func NextExcerptRetry(ctx context.Context, q Queryer) (time.Time, error) {
-	var next *time.Time
-	if err := q.QueryRow(ctx, `
+func documentOwes(id string) string {
+	return `((exists (select 1 from refs r where r.from_kind = 'artifact' and r.excerpt_version is null and r.from_id = ` + id + `::text)
+		or (` + documentOwedWhole(id) + ` and ` + documentHoldsMention(id) + `))
+		and not ` + DocumentRetired(id) + `)`
+}
+
+var (
+	settledExcerptBackoff = `
 		with settled as (
 			delete from reference_excerpt_backoff b
-			where not exists (
-				select 1 from refs r
-				where r.from_kind = 'artifact' and r.excerpt_version is null and r.from_id = b.artifact_id::text
-			)
-		)
-		select min(b.next_attempt_at) from reference_excerpt_backoff b
+			where not ` + documentOwes("b.artifact_id") + `
+		)`
+	countedExcerptBackoff = `
+		from reference_excerpt_backoff b
 		where b.version = (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = b.artifact_id)
-		  and exists (
-			select 1 from refs r
-			where r.from_kind = 'artifact' and r.excerpt_version is null and r.from_id = b.artifact_id::text
-		  )
-	`).Scan(&next); err != nil {
+		  and ` + documentOwes("b.artifact_id")
+)
+
+var (
+	nextExcerptRetryQuery   = settledExcerptBackoff + ` select min(b.next_attempt_at) ` + countedExcerptBackoff
+	nextExcerptRetryAtQuery = settledExcerptBackoff + `
+		select round(extract(epoch from min(b.next_attempt_at) - coalesce($1::timestamptz, now())) * 1000000)::bigint ` + countedExcerptBackoff
+)
+
+func NextExcerptRetry(ctx context.Context, q store.Queryer) (time.Time, error) {
+	var next *time.Time
+	if err := q.QueryRow(ctx, nextExcerptRetryQuery).Scan(&next); err != nil {
 		return time.Time{}, fmt.Errorf("read the next reference excerpt retry: %w", err)
 	}
 	if next == nil {
@@ -461,35 +348,9 @@ func NextExcerptRetry(ctx context.Context, q Queryer) (time.Time, error) {
 	return *next, nil
 }
 
-// NextExcerptRetryAt is how long from at until the earliest document the reconciliation deferred
-// (DeferExcerptsAt) and still owes falls due, and whether one does: the one timer the
-// reconciliation holds while it waits for no write. The wait is measured on the clock the retry
-// was stamped by, at, or the database's now() where at is nil, as the reconciliation will pass it
-// once the docs piece moves it onto this form, so the caller
-// adds it to its own clock and no skew between the two moves the timer; a retry already due is a
-// wait of zero or less. A backoff row of an older version than the document's latest does not
-// count: that document is listed now, and the batch that just ran either took it or was full. It
-// first deletes the rows of documents that owe nothing any more - a later version write cut their
-// excerpts, or the document is gone - which no success of the reconciliation's own would reach;
-// the table holds only documents that failed, so both statements read a few rows.
-func NextExcerptRetryAt(ctx context.Context, q Queryer, at *time.Time) (wait time.Duration, owed bool, err error) {
+func NextExcerptRetryAt(ctx context.Context, q store.Queryer, at *time.Time) (wait time.Duration, owed bool, err error) {
 	var micros *int64
-	if err := q.QueryRow(ctx, `
-		with settled as (
-			delete from reference_excerpt_backoff b
-			where not exists (
-				select 1 from refs r
-				where r.from_kind = 'artifact' and r.excerpt_version is null and r.from_id = b.artifact_id::text
-			)
-		)
-		select round(extract(epoch from min(b.next_attempt_at) - coalesce($1::timestamptz, now())) * 1000000)::bigint
-		from reference_excerpt_backoff b
-		where b.version = (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = b.artifact_id)
-		  and exists (
-			select 1 from refs r
-			where r.from_kind = 'artifact' and r.excerpt_version is null and r.from_id = b.artifact_id::text
-		  )
-	`, at).Scan(&micros); err != nil {
+	if err := q.QueryRow(ctx, nextExcerptRetryAtQuery, at).Scan(&micros); err != nil {
 		return 0, false, fmt.Errorf("read the next reference excerpt retry: %w", err)
 	}
 	if micros == nil {
@@ -498,35 +359,182 @@ func NextExcerptRetryAt(ctx context.Context, q Queryer, at *time.Time) (wait tim
 	return time.Duration(*micros) * time.Microsecond, true, nil
 }
 
-// ClearExcerpts queues, on a write phase's batch, the mark of every mention the document fromID
-// writes as owed an excerpt, keeping the payload each holds for the reconciliation to overwrite.
-// StoredExcerpts does not serve it while excerpt_version is null, so the route uses the
-// document's name until the reconciliation stores the latest excerpt: what a version write that
-// cannot cut its excerpts leaves. Each row it marks announces itself on dispatch_excerpts_owed at
-// commit (refs_excerpts_owed_notify, migration 0153), which wakes the reconciliation in every
-// process.
+func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
+	b.Queue("owe the reference excerpts of "+fromID, `
+		with owed as (
+			insert into reference_excerpt_owed as o (artifact_id, version) values ($1::text::uuid, $2)
+			on conflict (artifact_id) do update set version = excluded.version where o.version < excluded.version
+		)
+		select pg_notify('dispatch_excerpts_owed', '')
+		where `+documentHoldsMention("$1")+`
+	`, fromID, version)
+}
+
 func ClearExcerpts(b *store.WriteBatch, fromID string) {
+	b.Queue("lock the reference excerpts of "+fromID, `
+		select 1 from refs where from_kind = 'artifact' and from_id = $1
+		order by to_kind, to_id
+		for no key update
+	`, fromID)
 	b.Queue("mark the reference excerpts of "+fromID+" owed", `
-		update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1
+		with owed as (
+			update refs set excerpt_version = null
+			where from_kind = 'artifact' and from_id = $1 and excerpt_version is not null
+		)
+		select pg_notify('dispatch_excerpts_owed', '')
+		where exists (select 1 from refs where from_kind = 'artifact' and from_id = $1)
 	`, fromID)
 }
 
-// MarkStaleExcerpts marks owed every mention whose excerpt is older than its document's latest
-// version, and returns how many it marked. Every version write stores its own mentions' excerpts,
-// so only a version a binary predating migration 0092 wrote leaves one behind, and StoredExcerpts
-// serves that older excerpt until this marks it. No index supports it: it reads every artifact
-// mention holding an excerpt (7,537 rows on the 2026-10-10 production dump, 26 ms), so the
-// reconciliation runs it once per process, in its first pass.
-func MarkStaleExcerpts(ctx context.Context, q Execer) (int64, error) {
-	tag, err := q.Exec(ctx, `
-		update refs r set excerpt_version = null
-		where r.from_kind = 'artifact' and r.excerpt_version is not null
-		  and r.excerpt_version < (
-		    select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = r.from_id::uuid
-		  )
-	`)
-	if err != nil {
-		return 0, fmt.Errorf("mark stale reference excerpts: %w", err)
+const staleExcerptsBatch = 100
+
+const staleExcerptsWalkStart = "00000000-0000-0000-0000-000000000000"
+
+type staleExcerptsSeams struct {
+	batch   int
+	locked  func(tx pgx.Tx, documents []string)
+	between func(documents []string)
+}
+
+type staleExcerptsSeamsKey struct{}
+
+type StaleExcerptsReport struct {
+	Batches      int
+	LongestBatch time.Duration
+}
+
+type staleExcerptsReportKey struct{}
+
+func WithStaleExcerptsReport(ctx context.Context, report *StaleExcerptsReport) context.Context {
+	return context.WithValue(ctx, staleExcerptsReportKey{}, report)
+}
+
+func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) context.Context {
+	return context.WithValue(ctx, staleExcerptsSeamsKey{}, seams)
+}
+
+func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
+	seams, _ := ctx.Value(staleExcerptsSeamsKey{}).(staleExcerptsSeams)
+	report, _ := ctx.Value(staleExcerptsReportKey{}).(*StaleExcerptsReport)
+	size := staleExcerptsBatch
+	if seams.batch > 0 {
+		size = seams.batch
 	}
-	return tag.RowsAffected(), nil
+	var owed int64
+	after := staleExcerptsWalkStart
+	for {
+		started := time.Now()
+		documents, marked, err := markStaleExcerptsBatch(ctx, pool, after, size, seams.locked)
+		if err != nil {
+			return 0, fmt.Errorf("mark stale reference excerpts: %w", err)
+		}
+		owed += marked
+		if report != nil && len(documents) > 0 {
+			report.Batches++
+			if elapsed := time.Since(started); elapsed > report.LongestBatch {
+				report.LongestBatch = elapsed
+			}
+		}
+		if len(documents) > 0 && seams.between != nil {
+			seams.between(documents)
+		}
+		if len(documents) < size {
+			return owed, nil
+		}
+		after = documents[len(documents)-1]
+	}
+}
+
+var staleExcerptDocumentsQuery = `
+	select a.id::text, a.issue_key
+	from artifacts a
+	cross join lateral (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text limit 1) mention
+	where a.id > $1::uuid
+	  and greatest(coalesce((select f.version from reference_excerpt_freshness f where f.artifact_id = a.id), 0),
+	               coalesce((select o.version from reference_excerpt_owed o where o.artifact_id = a.id), 0))
+	      < (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = a.id)
+	  and not ` + DocumentRetired("a.id") + `
+	order by a.id
+	limit $2`
+
+var markStaleDocumentStatement = `
+	with document as (
+		select (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = $1::text::uuid) as latest,
+		       (select f.version from reference_excerpt_freshness f where f.artifact_id = $1::text::uuid) as freshness,
+		       (select o.version from reference_excerpt_owed o where o.artifact_id = $1::text::uuid) as owed_version
+	),
+	stale as (
+		select latest, coalesce(owed_version, 0) > coalesce(freshness, 0) as owed_whole from document
+		where latest > greatest(coalesce(freshness, 0), coalesce(owed_version, 0))
+		  and not ` + DocumentRetired("$1::text::uuid") + `
+	),
+	owed as (
+		update refs r set excerpt_version = null
+		where r.from_kind = 'artifact' and r.from_id = $1::text and r.excerpt_version < (select latest from stale)
+		returning 1
+	),
+	checked as (
+		insert into reference_excerpt_freshness as f (artifact_id, version)
+		select $1::text::uuid, latest from stale
+		where not owed_whole
+		  and not exists (select 1 from owed)
+		  and not (select coalesce(bool_or(r.excerpt_version is null), false) from refs r where r.from_kind = 'artifact' and r.from_id = $1::text)
+		` + raiseFreshness + `
+	)
+	select count(*) from owed`
+
+func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size int, locked func(pgx.Tx, []string)) ([]string, int64, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := tx.Query(ctx, staleExcerptDocumentsQuery, after, size)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
+	}
+	var documents []string
+	var owners []store.Owner
+	for rows.Next() {
+		var document string
+		var issueKey *string
+		if err := rows.Scan(&document, &issueKey); err != nil {
+			rows.Close()
+			return nil, 0, fmt.Errorf("scan a document whose excerpts are behind: %w", err)
+		}
+		documents = append(documents, document)
+		owners = append(owners, *store.OwnerOf(issueKey, &document))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
+	}
+	if len(documents) == 0 {
+		return nil, 0, nil
+	}
+	if err := store.LockOwners(ctx, tx, owners...); err != nil {
+		return nil, 0, err
+	}
+	if locked != nil {
+		locked(tx, documents)
+	}
+	var owed int64
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for _, document := range documents {
+			b.Queue("owe the stale reference excerpts of "+document, markStaleDocumentStatement, document).QueryRow(func(row pgx.Row) error {
+				var marked int64
+				if err := row.Scan(&marked); err != nil {
+					return err
+				}
+				owed += marked
+				return nil
+			})
+		}
+		return nil
+	}); err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, 0, err
+	}
+	return documents, owed, nil
 }

@@ -1,25 +1,16 @@
-/**
- * What the unit tests of Threads' records and addresses share (`ThreadRecord.test.tsx`,
- * `draft-matrix.threads.test.tsx`, `ThreadRow.test.tsx`, `NewThread.test.tsx`,
- * `ThreadsView.test.tsx`, `ThreadsView.addresses.test.tsx`, `ThreadsView.live.test.tsx`,
- * `../address-target.test.tsx`): the issue the captured fixtures were read from
- * (`fixtures/README.md`), the server's answers to every read Threads sends, Threads drawn at an
- * address under what the app and the page provide, with the router's
- * address and its Back, and a window whose width a case sets.
- */
 import { spyOn } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, render } from "@testing-library/react";
+import { act, type RenderResult, render } from "@testing-library/react";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
+import { parseIssuePath } from "../../refs/page-routes";
 import type { PublishedReferences } from "../../refs/reference-names";
-import { parseIssuePath } from "../../refs/routes";
 import { useKeymapScope } from "../../shell/keymap";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { NoTooltips } from "../NoTooltips";
@@ -36,20 +27,15 @@ import repliesLimitBody from "./fixtures/replies-limit-200.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { ThreadsView } from "./ThreadsView";
 
-/** The seeded issue the fixtures were read from, and its project. */
 export const KEY = "PDFD720CB-1";
 export const ISSUE = { ...issueDetails(), key: KEY, project: "PDFD720CB" };
 
-/** The address of Threads, and of the record `id`. */
 export function threadsAt(id?: string): string {
   return id === undefined ? `/issues/${KEY}/threads` : `/issues/${KEY}/threads/${id}`;
 }
 
-/** What a case answers a route of All with in place of its captured first page. */
 export type PageAnswers = Partial<Record<"asks" | "comments" | "messages", () => unknown>>;
 
-/** How many reads of each route the page sent: All's three, Agents', and the reader's unread
- *  threads with no limit (Waiting on me's) and with `limit=200` (the read mark's). */
 export interface SentReads {
   agents: number;
   asks: number;
@@ -59,8 +45,6 @@ export interface SentReads {
   limited: number;
 }
 
-/** Answers every read Threads sends with the server's captured answers, a route of All its own
- *  way where `pages` names one, and counts them. */
 export function answerThreads(pages: PageAnswers = {}): SentReads {
   const sent: SentReads = { agents: 0, asks: 0, comments: 0, limited: 0, messages: 0, unread: 0 };
   answerRequests(
@@ -93,12 +77,12 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       return Response.json(repliesUnreadBody);
     }),
     http.get("/api/v1/me/state", () => Response.json(meStateBody)),
-    // An edit reads its comment's blocks as it opens. A server with no blocks route refuses the
-    // read, and the edit then carries no block ids (`MentionComposer`).
-    http.get("/api/v1/comments/:id/blocks", () => new Response(null, { status: 404 })),
-    // New thread's chooser reads the issue's collaborators as it opens, as the `@` picker does.
-    // No capture holds that read, so it answers as every picker's test does: no agent on the
-    // issue (`search-fixture.ts`). A case about the chooser's parties answers it its own way.
+    http.get("/api/v2/comments/:id/body", ({ params }) => {
+      const id = String(params.id);
+      const body = capturedCommentBody(id);
+      if (body === undefined) return new Response(null, { status: 404 });
+      return Response.json({ blocks: [], body, id, indexed: false }, { headers: { ETag: '"0"' } });
+    }),
     http.get("/api/v1/issues/:key/collaborators", () =>
       Response.json(issueCollaborators({ issue_key: KEY }))
     )
@@ -106,34 +90,62 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
   return sent;
 }
 
-/** What the router holds as a case reads it: its own navigation, which a case moves the address
- *  with as the app does, and the address it holds now. */
+function capturedCommentBody(id: string): string | undefined {
+  interface CapturedPost {
+    readonly body: string;
+    readonly id: string;
+  }
+  interface CapturedPage {
+    readonly threads?: readonly {
+      readonly comment: CapturedPost;
+      readonly replies?: readonly CapturedPost[];
+    }[];
+  }
+  const pages = [commentsInBody, commentsInBeforeBody] as unknown as readonly CapturedPage[];
+  for (const page of pages) {
+    for (const thread of page.threads ?? []) {
+      for (const post of [thread.comment, ...(thread.replies ?? [])]) {
+        if (post.id === id) return post.body;
+      }
+    }
+  }
+  return undefined;
+}
+
 interface Held {
+  close?: () => void;
   navigate?: NavigateFunction;
   pathname?: string;
 }
 
-/** Threads at the address the router holds, as the stage draws it, with the router's navigation
- *  and address handed out in `held`. */
 function AtAddress({ held }: { held: Held }): ReactNode {
-  // The page's keys stand in its scope, which the page pushes (`useIssueKeymap`).
   useKeymapScope("issue");
   const { pathname, search } = useLocation();
+  const [issue, setIssue] = useState(ISSUE);
+  held.close = () => setIssue({ ...ISSUE, closed_at: "2026-11-27T09:00:00Z" });
   held.navigate = useNavigate();
   held.pathname = pathname;
   const route = parseIssuePath(pathname, search);
-  return route === undefined ? null : <ThreadsView issue={ISSUE} route={route} />;
+  return route === undefined ? null : <ThreadsView issue={issue} route={route} />;
 }
 
-/** Threads drawn at `path`, signed in as the reader the fixtures were read for, with `published`
- *  the names the page published of what the texts cite. */
+interface DrawnThreads {
+  address(): string | undefined;
+  back(): void;
+  client: QueryClient;
+  closeIssue(): void;
+  go(to: string): void;
+  view: RenderResult;
+  done(): void;
+}
+
 export function drawThreads(
   path: string,
   {
     client = signedInAsReader(newQueryClient()),
     published,
   }: { readonly client?: QueryClient; readonly published?: PublishedReferences } = {}
-) {
+): DrawnThreads {
   const spies = [
     spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
     spyOn(api, "listAgents").mockResolvedValue([]),
@@ -144,24 +156,26 @@ export function drawThreads(
       <AppProviders client={client}>
         {published === undefined ? null : <Publisher published={published} />}
         <NoTooltips>
-          <AtAddress held={held} />
+          <main>
+            <AtAddress held={held} />
+          </main>
         </NoTooltips>
       </AppProviders>
     </MemoryRouter>
   );
   return {
-    /** The address the router holds now. */
     address(): string | undefined {
       return held.pathname;
     },
-    /** Returns to the entry before, as the browser's Back does. */
     back(): void {
       act(() => {
         void held.navigate?.(-1);
       });
     },
     client,
-    /** Moves the address to `to`, as a link the reader follows does. */
+    closeIssue(): void {
+      act(() => held.close?.());
+    },
     go(to: string): void {
       act(() => {
         void held.navigate?.(to);
@@ -175,9 +189,6 @@ export function drawThreads(
   };
 }
 
-/** Whether a window `width` px wide matches `query`, one `(min-width: …)` or `(max-width: …)`
- *  clause in `px` or `rem`, or `not all and` one, as the page's stage asks; any other query
- *  throws, naming it. */
 function widthMatches(width: number, query: string): boolean {
   const negated = /^not all and (.+)$/.exec(query.trim());
   if (negated !== null) return !widthMatches(width, negated[1] ?? "");
@@ -187,7 +198,6 @@ function widthMatches(width: number, query: string): boolean {
   return clause[1] === "min" ? width >= px : width <= px;
 }
 
-/** A window `width` px wide that a case can narrow and widen, as a resize does. */
 export function stubWindow(width: number) {
   const original = window.matchMedia;
   let current = width;

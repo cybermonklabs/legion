@@ -6,12 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/priorities/{id}", Auth: authAny, Versions: onlyV2,
+		Sight: sightUntilPrivate,
 		Description: fmt.Sprintf("Write one priority's title, description or owner, and move its order, "+
 			"a bearer naming its session in actor: each field named is "+
 			"written and each left out is left alone. rank is the priority this one lands above and "+
@@ -35,7 +36,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.patchPriorityV2,
 		Resource: "priorities", Kind: kindItem, Key: "{id}",
 		Body:     requestBody{Kind: bodyJSON, Type: patchPriorityInput{}},
-		Shape:    routeShape{Status: http.StatusOK, Response: model.Priority{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: displaymodel.Priority{}},
 		Scope:    scopeDeployment,
 		IDs:      &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, priorityMissingRefusal, priorityInputRefusal, rankInvalidRefusal, priorityWrittenRefusal},

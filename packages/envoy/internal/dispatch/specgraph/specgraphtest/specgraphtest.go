@@ -1,12 +1,3 @@
-// Package specgraphtest is test support for the tests of more than one package that read the
-// scenarios of specgraph's testdata or write trees for git: specgraph's own tests and the
-// spec-check command's tests. It is an ordinary package rather than a _test.go file because those
-// tests are of two packages, and neither can import the other's test helpers, the reason
-// internal/cmdtest gives for itself. Only test files import it (internal/textcheck's
-// TestOnlyTestFilesImportSpecgraphtest), and besides testexec, whose WriteFile writes the
-// executable entries a test then runs under the fork lock and which does not import specgraph, it
-// imports the standard library alone, so the tests of package specgraph can import it with no
-// cycle.
 package specgraphtest
 
 import (
@@ -14,68 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"strings"
-	"testing"
 	"testing/fstest"
-
-	"github.com/sjawhar/envoy/testexec"
 )
 
-// PutTree writes each entry of files under dir: "file <bytes>" a file, "exec <bytes>" an
-// executable file, and "link <target>" a link.
-func PutTree(t *testing.T, dir string, files map[string]string) {
-	t.Helper()
-	for path, entry := range files {
-		kind, value, _ := strings.Cut(entry, " ")
-		full := filepath.Join(dir, path)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		var err error
-		switch kind {
-		case "file":
-			err = os.WriteFile(full, []byte(value), 0o644)
-		case "exec":
-			err = testexec.WriteFile(full, []byte(value), 0o755)
-		case "link":
-			err = os.Symlink(value, full)
-		default:
-			t.Fatalf("an entry of kind %q", kind)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// subjectRead is, for a check of production and for one of the graph, the member of a result that
-// names the subject that the check reads, the value that As writes there (the deploy d1 and the
-// transaction tx1 of production-and-graph's subject), and the member of the other of the two
-// subjects, which As takes out.
 var subjectRead = map[string]struct{ member, value, other string }{
 	"production": {"deploy", "d1", "graph_tx"},
 	"graph":      {"graph_tx", "tx1", "deploy"},
 }
 
-// As is the scenario at the root of fsys with its check id written as a check of procedure and
-// subject, which a test reads as a check of that kind. In each approved version of the check's
-// document, and in its document in each spec file (files/<commit>/spec.yaml): the members procedure
-// and subject set to procedure and subject, and the member test, which names a program's runner,
-// selector and job, taken out when procedure is no program. As writes no such member: a check
-// written as a program keeps the test that its document names, as production-and-graph's program
-// check of production does, and the reader refuses a program check that names none. For a check of
-// production, each result of it that read a transaction of the graph reads the deploy d1 instead,
-// as a result of production reads a deploy; for a check of the graph, each result of it that read a
-// deploy reads the transaction tx1 instead, as a result of the graph reads a transaction. For a
-// query or an agent of the code, each failing example of it that names the commit that a step
-// planted its fault on (planted_on) reads that commit as its commit, with no planted_on and no
-// fault_paths, as a failing example of such a check counts at its commit: only a program check of
-// the code counts one from planted_on. Each other file holds the bytes of fsys. As refuses a
-// scenario whose approved spec holds no node id, a spec file that does not hold the check's document
-// once, and a document that sets no procedure or no subject, so that no test passes on a change that
-// changed nothing.
 func As(fsys fs.FS, id, procedure, subject string) (fstest.MapFS, error) {
 	out := fstest.MapFS{}
 	err := fs.WalkDir(fsys, ".", func(path string, entry fs.DirEntry, err error) error {
@@ -148,9 +86,6 @@ func As(fsys fs.FS, id, procedure, subject string) (fstest.MapFS, error) {
 	return out, nil
 }
 
-// writtenAs is the printed YAML document of a check, written as a check of procedure and subject:
-// for no program, without the line "test:" and the lines indented under it, and with each other
-// line as it was, such as time_limit, which the printer writes after the test part.
 func writtenAs(document, procedure, subject string) (string, error) {
 	write := func(key, value string) error {
 		prefix := key + ": "
@@ -189,8 +124,6 @@ func writtenAs(document, procedure, subject string) (string, error) {
 	return document, nil
 }
 
-// editVersions changes the document of each version of the node id of the approved spec v by
-// write.
 func editVersions(v any, id string, write func(string) (string, error)) error {
 	file, _ := v.(map[string]any)
 	nodes, _ := file["nodes"].([]any)
@@ -218,8 +151,6 @@ func editVersions(v any, id string, write func(string) (string, error)) error {
 	return nil
 }
 
-// editJSON changes the JSON file name of fsys by change, which takes its tree and changes it in
-// place. Numbers keep their text.
 func editJSON(fsys fstest.MapFS, name string, change func(any) error) error {
 	file, held := fsys[name]
 	if !held {

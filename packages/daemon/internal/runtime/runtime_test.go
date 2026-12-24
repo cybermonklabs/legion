@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The table of every role's identity reads back as it was written: one JSON object, keys sorted,
-// each value the role's name and email. The reader passes over a field of an identity it does not
-// know, since a role's image may run a `legion` of another release than the daemon's, and refuses
-// every other value it cannot use with a reason that names none of the value's names or emails.
 func TestRoleIdentitiesReadBackAndPassOverAnUnknownField(t *testing.T) {
 	identities := map[claim.Role]runtime.GitIdentity{
 		claim.RoleReviewer:    {Name: "rev", Email: "rev@x"},
@@ -30,6 +26,10 @@ func TestRoleIdentitiesReadBackAndPassOverAnUnknownField(t *testing.T) {
 	if read, why := runtime.ReadRoleIdentities(later); why != "" || !maps.Equal(read, want) {
 		t.Fatalf("ReadRoleIdentities(%s) = %v, %q; want %v: a field it does not know is passed over", later, read, why, want)
 	}
+	outside := `{"checker":{"name":"a","email":"b"}}`
+	if read, why := runtime.ReadRoleIdentities(outside); why != "" || read["checker"] != (runtime.GitIdentity{Name: "a", Email: "b"}) {
+		t.Fatalf("ReadRoleIdentities(%s) = %v, %q; want the checker's identity", outside, read, why)
+	}
 
 	const notTable = "not a JSON object of each role's name and email"
 	for _, tc := range []struct{ value, want string }{
@@ -39,7 +39,8 @@ func TestRoleIdentitiesReadBackAndPassOverAnUnknownField(t *testing.T) {
 		{`["implementer"]`, notTable},
 		{`{"implementer":{"name":"secret-name","email":"secret@x"}} {}`, notTable},
 		{`{"implementer":"secret-name"}`, notTable},
-		{`{"wizard":{"name":"secret-name","email":"secret@x"}}`, `a table with "wizard", which is no role`},
+		{`{"Wizard":{"name":"secret-name","email":"secret@x"}}`, `a table with "Wizard", which is no role`},
+		{`{"controller":{"name":"secret-name","email":"secret@x"}}`, `a table with "controller", which is no role`},
 		{`{"implementer":null}`, "a table with an empty name for implementer"},
 		{`{"implementer":{"name":"","email":"secret@x"}}`, "a table with an empty name for implementer"},
 		{`{"implementer":{"name":"secret-name","email":""}}`, "a table with an empty email for implementer"},

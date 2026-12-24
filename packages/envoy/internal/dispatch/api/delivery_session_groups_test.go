@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// recordSessionTitles gives each session its title the way Dispatch learns one: an event the
-// session wrote, carrying its origin's session_title (delivery/agents.go ResolveSessionTitles reads
-// the newest). at stamps the events, so a later call can give a session a newer title.
 func recordSessionTitles(t *testing.T, database *store.Store, at time.Time, titles map[string]string) {
 	t.Helper()
 	ctx := t.Context()
@@ -48,8 +45,6 @@ func recordSessionTitles(t *testing.T, database *store.Store, at time.Time, titl
 	}
 }
 
-// seedSessionTitles records each session's title and a population pull request naming it, so the
-// title rule, which reads the sessions population pull requests name, sees it.
 func seedSessionTitles(t *testing.T, database *store.Store, at time.Time, titles map[string]string) {
 	t.Helper()
 	recordSessionTitles(t, database, at, titles)
@@ -100,8 +95,6 @@ func createSessionGroup(t *testing.T, handler http.Handler, name string, session
 	return group
 }
 
-// expectRefusal asserts response is status with code, and that its message names every one of
-// names.
 func expectRefusal(t *testing.T, label string, response interface {
 	Result() *http.Response
 }, status int, code string, names ...string) {
@@ -170,9 +163,6 @@ func TestCreateSessionGroupRefusesBadInput(t *testing.T) {
 	}
 }
 
-// A member the route does not declare, as a newer build's page may send while a release rolls out,
-// is ignored: the group is created from the members the route declares, and nothing keeps the
-// other one.
 func TestCreateSessionGroupIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -228,8 +218,6 @@ func TestGroupNamesAreUniqueIgnoringCase(t *testing.T) {
 	expectRefusal(t, "a second Alpha", response, http.StatusConflict, "SESSION_GROUP_NAME_TAKEN", "Alpha")
 }
 
-// TestAGroupMayTakeATitleItHoldsWhole: a group may carry a session title as its name when it holds
-// every session with that title, the usual case for an agent that restarted under the same title.
 func TestAGroupMayTakeATitleItHoldsWhole(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -240,8 +228,6 @@ func TestAGroupMayTakeATitleItHoldsWhole(t *testing.T) {
 	}
 }
 
-// TestAGroupNameRefusesATitleOutsideIt: a name another session holds as its title, outside the
-// group, is refused naming that session, on a create, a rename and a removal alike.
 func TestAGroupNameRefusesATitleOutsideIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -298,6 +284,59 @@ func TestPatchRenamesAddsRemoves(t *testing.T) {
 	expectRefusal(t, "removing every session", emptied, http.StatusBadRequest, "SESSION_GROUP_INPUT")
 }
 
+func TestAPatchThatChangesNothingKeepsTheLiveViewEqualToTheRead(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	group := createSessionGroup(t, handler, "Crew", "s1", "s2")
+	path := "/api/v1/delivery/session-groups/" + group.ID
+	changes := func() int {
+		t.Helper()
+		var count int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from delivery_changes where kind = 'session_group'`).Scan(&count); err != nil {
+			t.Fatalf("count session_group changes: %v", err)
+		}
+		return count
+	}
+	updatedAt := func(label string, response interface{ Result() *http.Response }) time.Time {
+		t.Helper()
+		result := response.Result()
+		defer result.Body.Close()
+		var body struct {
+			UpdatedAt time.Time `json:"updated_at"`
+		}
+		if result.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200", label, result.StatusCode)
+		}
+		if err := json.NewDecoder(result.Body).Decode(&body); err != nil {
+			t.Fatalf("%s: decode group: %v", label, err)
+		}
+		return body.UpdatedAt
+	}
+
+	first := updatedAt("first rename", dispatchRequest(t, handler, http.MethodPatch, path, map[string]any{"name": "Release crew"}, "alice"))
+	for _, nothing := range []struct {
+		label string
+		body  map[string]any
+	}{
+		{"the same name again", map[string]any{"name": "Release crew"}},
+		{"a held session added", map[string]any{"add": []string{"s1"}}},
+		{"an unheld session removed", map[string]any{"remove": []string{"s9"}}},
+	} {
+		before := changes()
+		again := updatedAt(nothing.label, dispatchRequest(t, handler, http.MethodPatch, path, nothing.body, "alice"))
+		if logged := changes() - before; !again.Equal(first) || logged != 0 {
+			t.Errorf("%s: a PATCH that changes nothing answered updated_at %s, was %s, and logged %d session_group change rows, want the same updated_at and none",
+				nothing.label, again.Format(time.RFC3339Nano), first.Format(time.RFC3339Nano), logged)
+		}
+	}
+	before := changes()
+	renamed := updatedAt("a rename", dispatchRequest(t, handler, http.MethodPatch, path, map[string]any{"name": "Crew B"}, "alice"))
+	if logged := changes() - before; renamed.Equal(first) || logged != 1 {
+		t.Errorf("a rename answered updated_at %s, was %s, and logged %d session_group change rows, want a moved updated_at and one",
+			renamed.Format(time.RFC3339Nano), first.Format(time.RFC3339Nano), logged)
+	}
+}
+
 func TestDeleteSessionGroup(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -318,14 +357,9 @@ func TestDeleteSessionGroup(t *testing.T) {
 	expectRefusal(t, "a patch of a deleted group", dispatchRequest(t, handler, http.MethodPatch, path, map[string]any{"name": "Gone"}, "alice"), http.StatusNotFound, "NOT_FOUND")
 	expectRefusal(t, "a non-uuid id", dispatchRequest(t, handler, http.MethodDelete, "/api/v1/delivery/session-groups/nope", nil, "alice"), http.StatusBadRequest, "SESSION_GROUP_ID_INPUT")
 
-	// The sessions are free again.
 	createSessionGroup(t, handler, "Crew again", "s1", "s2")
 }
 
-// A group deleted between the route's read of it and its own delete is the condition a missing
-// group is (decision 11): /api/v2 answers it 404 SESSION_GROUP_NOT_FOUND, as it answers a group
-// nothing holds, and /api/v1 the 404 NOT_FOUND it has always answered. A trigger that keeps every
-// group row from its delete stands in for the delete that lands between the two.
 func TestAGroupGoneMidRequestIsAMissingGroup(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

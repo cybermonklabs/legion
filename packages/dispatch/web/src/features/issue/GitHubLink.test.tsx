@@ -1,13 +1,14 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { expect, jest, type Mock, spyOn, test } from "bun:test";
+import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import type { ExternalLink } from "../../api/types";
-import { GitHubLink } from "./GitHubLink";
+import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 
 function renderLink(link: ExternalLink) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -22,9 +23,36 @@ function renderLink(link: ExternalLink) {
 const json = (body: unknown) =>
   new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
 
-// A checks read that failed is said where its result would stand, so a reader tells it from one
-// that has not answered yet; the title and the state already read stay (dispatch://INFRA-5200,
-// c-review F5).
+for (const { value, address } of GITHUB_ADDRESSES) {
+  test(`the link ${value} ${address === null ? "is drawn as its address and asks GitHub nothing" : `reads GitHub's ${address.kind} ${address.owner}/${address.name}#${address.number}`}`, async () => {
+    const answer = (path: string) => `The answer to ${path}`;
+    const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) =>
+      json({ state: "open", title: answer(path) })
+    );
+    const link: ExternalLink = { kind: "url", url: value };
+    const view = renderLink(link);
+    try {
+      expect(isPullRequestLink(link)).toBe(address?.kind === "pull");
+      const drawn = view.q.getByRole("link");
+      if (address === null) {
+        expect(drawn.textContent).toBe(value);
+        expect(githubRest).not.toHaveBeenCalled();
+        return;
+      }
+      const reference = `${address.owner}/${address.name}#${address.number}`;
+      const path = `repos/${address.owner}/${address.name}/${address.kind === "pull" ? "pulls" : "issues"}/${address.number}`;
+      expect(within(drawn).getByText(`#${address.number}`)).toBeDefined();
+      expect(within(drawn).getByText(`${address.owner}/${address.name}`)).toBeDefined();
+      await within(drawn).findByText(answer(path));
+      expect(drawn.getAttribute("title")).toBe(`${reference}: ${answer(path)}`);
+      expect(githubRest.mock.calls).toEqual([[path]]);
+    } finally {
+      view.unmount();
+      githubRest.mockRestore();
+    }
+  });
+}
+
 test("a pull request whose checks could not be read says so beside its title and state", async () => {
   const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
     if (path === "repos/owner/repository/pulls/7") {
@@ -44,8 +72,92 @@ test("a pull request whose checks could not be read says so beside its title and
   }
 });
 
-// An address that is no safe link is text no click opens, cut to its cell; its title carries the
-// whole address and why it is not a link (dispatch://INFRA-5200, c-review F4).
+test("GitHubLink keeps the pull title and marks a first-byte-stalled checks stream unavailable at thirty seconds", async () => {
+  jest.useFakeTimers();
+  let signal: AbortSignal | undefined;
+  let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let waiting = false;
+  let fetch: Mock<typeof globalThis.fetch> | undefined;
+  let client: QueryClient | undefined;
+  let view: RenderResult | undefined;
+  try {
+    fetch = spyOn(globalThis, "fetch");
+    fetch.mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = input.toString();
+      if (path.endsWith("/pulls/7")) {
+        return Response.json({ head: { sha: "abc123" }, state: "open", title: "Streamed checks" });
+      }
+      if (!path.includes("/check-runs?")) throw new Error(`Unexpected GitHub read: ${path}`);
+      signal = init?.signal ?? undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            start(controller) {
+              body = controller;
+              signal?.addEventListener("abort", () => controller.error(signal?.reason), {
+                once: true,
+              });
+            },
+            pull() {
+              waiting = true;
+            },
+          },
+          { highWaterMark: 0 }
+        )
+      );
+    }) as typeof globalThis.fetch);
+    client = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+    });
+    view = render(
+      <QueryClientProvider client={client}>
+        <GitHubLink link={{ kind: "github_pr", url: "https://github.com/acme/widgets/pull/7" }} />
+      </QueryClientProvider>
+    );
+    const { container } = view;
+    await onRealTurns(() => waiting, "GitHubLink waiting for the first checks byte");
+    act(() => jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1));
+    expect(signal?.aborted).toBe(false);
+    expect(within(container).queryByText("checks: unavailable")).toBeNull();
+    act(() => jest.advanceTimersByTime(1));
+    expect(signal?.aborted).toBe(true);
+    expect(signal?.reason).toMatchObject({ name: "AbortError" });
+    await onRealTurns(
+      () => within(container).queryByText("checks: unavailable") !== null,
+      "GitHubLink showing the failed checks read",
+      { each: () => act(() => jest.advanceTimersByTime(1)) }
+    );
+    expect(within(container).getByText("Streamed checks")).toBeInTheDocument();
+    expect(within(container).getByText("open")).toBeInTheDocument();
+    expect(within(container).getByRole("link")).toHaveAttribute(
+      "href",
+      "https://github.com/acme/widgets/pull/7"
+    );
+  } finally {
+    try {
+      view?.unmount();
+    } finally {
+      try {
+        client?.clear();
+      } finally {
+        try {
+          body?.error(new Error("the checks reader was removed"));
+        } finally {
+          try {
+            fetch?.mockRestore();
+          } finally {
+            try {
+              realClock();
+            } finally {
+              jest.useRealTimers();
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
 test("an unsafe address is no link, and its title holds the whole address", () => {
   const url = `javascript:alert(${"1".repeat(80)})`;
   const view = renderLink({ kind: "url", url });
@@ -58,8 +170,6 @@ test("an unsafe address is no link, and its title holds the whole address", () =
   }
 });
 
-// The page keeps a GitHub answer fresh for its 30 s (`APP_QUERY_DEFAULTS`), as long as the
-// interval it is read again on, so a remount inside it asks GitHub nothing.
 test("a remount inside thirty seconds reuses both GitHub answers", async () => {
   jest.useFakeTimers();
   let reads = 0;
@@ -94,8 +204,6 @@ test("a remount inside thirty seconds reuses both GitHub answers", async () => {
   }
 });
 
-// GitHub changes without a Dispatch event, so a mounted link reads its pull and checks again on
-// its own 30 s interval; a hidden page reads nothing, and catches up when it is shown again.
 test("a mounted GitHub pull refreshes every thirty seconds while visible, never while hidden", () =>
   inABrowser(async () => {
     jest.useFakeTimers();
@@ -154,10 +262,8 @@ test("a mounted GitHub pull refreshes every thirty seconds while visible, never 
     }
   }));
 
-// A repository Dispatch holds no App installation for answers 503 GITHUB_TOKEN_UNAVAILABLE until a
-// person installs the App, so a shown link asks it once: not on its interval, and not in a retry.
-// Any other failure, a GitHub outage, is asked again on the interval.
 for (const [code, status, asksAgain] of [
+  ["GITHUB_APP_NOT_INSTALLED", 404, false],
   ["GITHUB_TOKEN_UNAVAILABLE", 503, false],
   ["GITHUB_UPSTREAM", 502, true],
 ] as const) {

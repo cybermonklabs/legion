@@ -1,11 +1,5 @@
 package main
 
-// legacy_record_test.go holds what a listener does with a session record an earlier build wrote,
-// one naming no key (session.SessionEntry.SessionID empty): every listener, the edge included,
-// reads it as its session's for its own bookkeeping, so the edge's fleet-wide sweep keeps a live
-// session's consumer; and the edge's scope test reads it as no project's, so the edge lists it to
-// nobody and answers a send to it as to a missing session.
-
 import (
 	"context"
 	"encoding/json"
@@ -20,14 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// rewriteAsEarlierBuild writes sessionID's record again as a listener of an earlier build writes
-// it: the same fields, a registration time of now, and no session_id.
 func rewriteAsEarlierBuild(t *testing.T, conn *natsgo.Conn, sessionID string) {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -47,7 +41,6 @@ func rewriteAsEarlierBuild(t *testing.T, conn *natsgo.Conn, sessionID string) {
 		t.Fatalf("%s's record %s names no key before the rewrite: this build writes the key", sessionID, got.Value())
 	}
 	delete(fields, "session_id")
-	fields["updated_at"] = time.Now().UnixMilli()
 	legacy, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatalf("encode %s's record: %v", sessionID, err)
@@ -57,26 +50,14 @@ func rewriteAsEarlierBuild(t *testing.T, conn *natsgo.Conn, sessionID string) {
 	}
 }
 
-// awaitEarlierBuildRecord waits until registry reads sessionID's record as live and naming no key.
 func awaitEarlierBuildRecord(t *testing.T, registry *session.SessionRegistry, sessionID string) {
 	t.Helper()
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for {
+	testwait.Until(t, fmt.Sprintf("the registry to read %s as the earlier build's record, live and naming no key", sessionID), func() (string, bool) {
 		entry, state := registry.Lookup(sessionID)
-		if state == session.Live && entry.SessionID == "" && entry.MachineID != "" {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the registry reads %s as %s (%+v), want the earlier build's record, live and naming no key", sessionID, state, entry)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return fmt.Sprintf("%s (%+v)", state, entry), state == session.Live && entry.SessionID == "" && entry.MachineID != ""
+	})
 }
 
-// A live session whose record an earlier build wrote keeps its consumer through a pass of the
-// consumer sweep, which every listener runs over the whole stream: the registry reads the record
-// as live, as before, and so does the reapers' test (sessionMayBeLive). The control is the same
-// session's record deleted: the same pass deletes the consumer of a session that is gone.
 func TestTheSweepKeepsTheConsumerOfALiveSessionAnEarlierBuildRegistered(t *testing.T) {
 	t.Parallel()
 	for _, gone := range []bool{false, true} {
@@ -85,13 +66,13 @@ func TestTheSweepKeepsTheConsumerOfALiveSessionAnEarlierBuildRegistered(t *testi
 			name = "its record deleted (control)"
 		}
 		t.Run(name, func(t *testing.T) {
-			now := &stateClock{}
+			t.Parallel()
 			rig := newSessionConsumerRig(t,
 				session.WithSessionTTL(time.Hour),
-				session.WithSessionClock(now.Now),
 				session.WithSessionLiveWindow(time.Hour),
 				session.WithSessionGoneHorizon(time.Hour),
 			)
+			onStillClock(rig.deps, rig.harness.sessionClock)
 			relays := &sessionRelays{}
 			relays.owned.Store(true)
 			sweep := &sessionConsumerSweep{delivery: rig.deps.consumers, sessions: rig.harness.sessions, deps: rig.deps, relays: relays, logger: rig.harness.config.logger}
@@ -124,11 +105,6 @@ func TestTheSweepKeepsTheConsumerOfALiveSessionAnEarlierBuildRegistered(t *testi
 	}
 }
 
-// The edge grants nothing across a project on a record that names no key: such a record cannot be
-// told from another session's record copied under that key, so a session whose record an earlier
-// listener wrote, of the edge's own project, is listed to no session at the edge and a send to it
-// is answered as to a missing session. The control is the same session's record as this build
-// writes it, naming its key: the edge lists it and takes the send.
 func TestAnEdgeGrantsNoScopeToARecordNamingNoKey(t *testing.T) {
 	t.Parallel()
 	for _, earlier := range []bool{true, false} {
@@ -137,7 +113,9 @@ func TestAnEdgeGrantsNoScopeToARecordNamingNoKey(t *testing.T) {
 			name = "a record this build wrote (control)"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			rig := newEdgeRigServing(t, []string{"PRIV"})
+			onStillClock(rig.deps, rig.harness.sessionClock)
 			const reader, target = "ses_edge_legacy_reader", "ses_inhouse_legacy"
 			token := rig.personToken(reader, "PRIV")
 			requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")

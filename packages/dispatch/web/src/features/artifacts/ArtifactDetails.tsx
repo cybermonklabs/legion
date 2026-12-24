@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
-import { isText } from "../../api/artifact-version";
+import { comparedTexts } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import type { Artifact, Version } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -14,21 +14,15 @@ import {
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ChangeView } from "../doc/ChangeView";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import {
-  artifactVersionUrl,
-  formatArtifactBytes,
-  versionLabel,
-  versionsNewestFirst,
-} from "./ArtifactHeader";
+import { versionLabel, versionsNewestFirst } from "./ArtifactHeader";
+import { formatArtifactBytes } from "./file-words";
+import { artifactVersionUrl } from "./version-address";
 
-// A blob (image/file) has no markdown to diff, so its "compare" is size and checksum, not a
-// text diff — this is what a document's From/To compare falls back to when either side lacks
-// text content.
 function BlobVersionComparison({ after, before }: { after: Version; before: Version }): ReactNode {
   const identical = before.size === after.size && before.sha256 === after.sha256;
 
@@ -63,9 +57,6 @@ function BlobVersionComparison({ after, before }: { after: Version; before: Vers
   );
 }
 
-/** One side of the From/To compare: a list of every version, newest first, whose text box
- *  narrows them. The word over it is for the eye: the trigger is named for the whole side
- *  (`Compare <name> from`), which is what a screen reader hears. */
 function CompareVersionSelect({
   ariaLabel,
   label,
@@ -103,14 +94,8 @@ function CompareVersionSelect({
   );
 }
 
-// Rendered below the document/blob on the artifact page only: the version history, a From/To
-// compare across any two versions, and the artifact's own inbound references. The page's
-// `ArtifactHeader` already offers a version picker plus "Diff vs current" for documents (only
-// current vs. one historical version); this From/To compare covers the arbitrary-pair case
-// (e.g. version 3 vs version 7) that picker can't, for both docs and blobs.
 export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode {
   const [showAllVersions, setShowAllVersions] = useState(false);
-  // A diff is render-heavy and long; it appears only after the reader asks for it.
   const [compareOpen, setCompareOpen] = useState(false);
   const versions = versionsNewestFirst(artifact.versions);
   const namedVersions = versions.filter((version) => version.named);
@@ -133,6 +118,7 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
   });
   const beforeBlob = versions.find((version) => version.number === beforeVersion);
   const afterBlob = versions.find((version) => version.number === afterVersion);
+  const compared = comparedTexts(beforeContent, afterContent);
 
   return (
     <div className="space-y-4">
@@ -209,16 +195,12 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                 />
               </div>
               {artifact.kind === "doc" ? (
-                beforeContent.isError || afterContent.isError ? (
+                compared === "failed" ? (
                   <p className={`text-sm ${dangerText}`}>Could not load versions to compare.</p>
-                ) : isText(beforeContent.data) && isText(afterContent.data) ? (
-                  // The exact characters a change swaps: the reading list's `change-view-diff`.
-                  <ChangeView
-                    after={afterContent.data.markdown}
-                    before={beforeContent.data.markdown}
-                  />
-                ) : (
+                ) : compared === "loading" ? (
                   <p className={`text-sm ${textMutedOnSurface}`}>Loading versions to compare…</p>
+                ) : (
+                  <ChangeView after={compared.after} before={compared.before} />
                 )
               ) : beforeBlob !== undefined && afterBlob !== undefined ? (
                 <BlobVersionComparison after={afterBlob} before={beforeBlob} />

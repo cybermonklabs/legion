@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"reflect"
 	"sync"
@@ -13,30 +14,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A run of provider errors of a phase worker's claim tells the issue's architect and the controller
-// through two outbox rows, a notice and a controller notice, and each row's lane is woken only once
-// both rows have committed. The notices are written on a goroutine of their own, outside any fact
-// (providerErrorRunReached), so their transaction has to open the commit scope itself. Without that
-// scope the records' wake runs at the write, inside the transaction (projectRecords.wakeOnCommit):
-// the lane looks before the row is there, finds nothing, and the notice waits for the outbox's
-// sweep, which runs every outboxLease.
 func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	// A controller that is registered, since an unregistered one is told nothing (admit's
-	// wakeController).
 	token, err := claim.ProjectToken("CAPTURE")
 	if err != nil {
 		t.Fatal(err)
@@ -61,13 +54,12 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	var seenAtWake []int
 	log := slog.New(slog.DiscardHandler)
 	records := projectRecords{Store: record.NewStore(), project: "CAPTURE", log: log, wake: func(string, record.OutboxKind) {
-		// What the woken lane would find: the notices committed by the moment of the wake.
 		visible := notices()
 		mu.Lock()
 		seenAtWake = append(seenAtWake, visible)
 		mu.Unlock()
 	}}
-	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, "CAPTURE", log)
 	w := &workflowRuntime{pool: pool, records: records, admission: admission, engine: engine,
 		handlers: []intake.Handler{engine, admission}, dispatchProject: "CAPTURE", log: log}
@@ -91,17 +83,6 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	}
 }
 
-// A run of provider errors of a phase worker reaches the issue's architect on its own role topic,
-// as every notice of the issue does (deliverNotice), and the project's controller on the
-// controller's role topic, once the registered controller session holds it live, each as
-// `provider-errors on <issue>` and each under its own row's key. The
-// architect is who narrows the work the provider keeps refusing, and the controller is who
-// compacts or refreshes the claim's session, so the controller relays nothing
-// (#4065). A run of the tree's architect's own claim reaches the controller
-// alone: the architect copy would wake the very session the provider keeps refusing, for one more
-// failing turn, and the controller holds that work. A run of a child's own architect's claim
-// reaches the architect above that child, here the root's, and never the child's own architect,
-// which still holds its role, so the controller relays nothing for it either.
 func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testing.T) {
 	t.Parallel()
 	const reason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"
@@ -109,7 +90,7 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 		name      string
 		issue     string
 		role      claim.Role
-		architect string // whose architect topic hears it; "" for none
+		architect string
 	}{
 		{name: "a phase worker's run", issue: "LEGION-1", role: claim.RoleImplementer, architect: "LEGION-1"},
 		{name: "the tree architect's own run", issue: "LEGION-1", role: claim.RoleArchitect},
@@ -120,7 +101,7 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 			ctx := context.Background()
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -138,14 +119,13 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 			}
 			log := quietLogger()
 			projected := projectRecords{Store: records, project: "LEGION", log: log}
-			engine := workflow.New(projected, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+			engine := workflow.New(projected, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 			admission := admit.New(projected, engine, 1, "LEGION", log)
 			w := &workflowRuntime{pool: pool, records: projected, admission: admission, engine: engine,
 				handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", log: log}
 
 			w.providerErrorRunReached(supervise.Claim{Token: mustClaimToken(t, tc.issue, tc.role), Project: "legion", Tree: "LEGION-1",
 				Issue: tc.issue, Role: tc.role, Generation: 1}, reason)
-			// The rows are one transaction, so once the controller's row is there every row is.
 			testwait.Eventually(t, "the provider-errors notices to commit", func() bool {
 				var rows int
 				if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, string(record.OutboxKindControllerNotice)).Scan(&rows); err != nil {
@@ -161,7 +141,7 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 			}
 			publisher := &holderPublisher{}
 			publisher.holds(legionController, "ses-controller")
-			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
+			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}
@@ -194,6 +174,91 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 			}
 			if architect != "" && byTopic[architect].key == byTopic[controller].key {
 				t.Fatalf("the two publishes share the key %q, want each under its own row's key", byTopic[architect].key)
+			}
+		})
+	}
+}
+
+func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *testing.T) {
+	t.Parallel()
+	const reason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"
+	keyed, own := mustClaimToken(t, "LEGION-1", claim.RoleImplementer), mustClaimToken(t, "LEGION-1", claim.RoleTester)
+	for _, tc := range []struct {
+		name         string
+		token, named claim.Token
+	}{
+		{name: "key a's agent on the tester's step", token: keyed, named: keyed},
+		{name: "the tester's own claim", token: own},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			ctx := context.Background()
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+			if err != nil {
+				t.Fatalf("open the store: %v", err)
+			}
+			defer st.Close()
+			token, err := claim.ProjectToken("LEGION")
+			if err != nil {
+				t.Fatal(err)
+			}
+			generation, err := st.MintController(ctx, token, []byte("capability"))
+			if err != nil {
+				t.Fatalf("mint the controller capability: %v", err)
+			}
+			if ok, err := st.RegisterController(ctx, token, generation, "ses-controller", []byte("secret"), time.Now(), 0); err != nil || !ok {
+				t.Fatalf("register the controller = %t, %v", ok, err)
+			}
+			log := quietLogger()
+			projected := projectRecords{Store: records, project: "LEGION", log: log}
+			engine := workflow.New(projected, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+			admission := admit.New(projected, engine, 1, "LEGION", log)
+			w := &workflowRuntime{pool: pool, records: projected, admission: admission, engine: engine,
+				handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", log: log}
+
+			w.providerErrorRunReached(supervise.Claim{Token: tc.token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
+				Role: claim.RoleTester, Generation: 1}, reason)
+			testwait.Eventually(t, "the provider-errors notices to commit", func() bool {
+				var rows int
+				if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, string(record.OutboxKindControllerNotice)).Scan(&rows); err != nil {
+					t.Errorf("count the controller notices: %v", err)
+				}
+				return rows == 1
+			})
+
+			rows, err := pool.Query(ctx, `select id, kind, issue, payload from outbox order by id`)
+			if err != nil {
+				t.Fatalf("read the outbox: %v", err)
+			}
+			defer rows.Close()
+			var got []record.OutboxPayload
+			for rows.Next() {
+				var row record.OutboxRow
+				var kind string
+				var payload []byte
+				if err := rows.Scan(&row.ID, &kind, &row.Issue, &payload); err != nil {
+					t.Fatalf("read the outbox: %v", err)
+				}
+				row.Kind, row.Payload = record.OutboxKind(kind), json.RawMessage(payload)
+				decoded, err := record.DecodeOutboxPayload(row)
+				if err != nil {
+					t.Fatalf("decode outbox row %d: %v", row.ID, err)
+				}
+				got = append(got, decoded)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read the outbox: %v", err)
+			}
+			want := []record.OutboxPayload{
+				record.Notice{Kind: record.ProviderErrorsNotice, Role: claim.RoleTester, Reason: reason},
+				record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: claim.RoleTester, Claim: tc.named, Reason: reason},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("the run of %s queued %+v, want %+v: the architect's notice naming no claim, and the controller's naming %q",
+					tc.token, got, want, tc.named)
 			}
 		})
 	}

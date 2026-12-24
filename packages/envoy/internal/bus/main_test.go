@@ -1,7 +1,10 @@
 package bus
 
 import (
+	"context"
+	"errors"
 	"flag"
+	"net"
 	"os"
 	"strconv"
 	"testing"
@@ -9,30 +12,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// busTestParallelism is how many of this package's tests, and of a test's parallel subtests, run at
-// once when the command line names no -parallel. A -race run of the package alone on 4 CPUs used
-// 1.4% of them over its 720 s (build-cluster Job legion-ci-bus-race-profile-rcv2l, 2026-11-23): its
-// tests wait on NATS, on proxies that never answer and on the bus's own request bounds, not on a
-// core, so go test's default of GOMAXPROCS (4 on CI's arm runner) left them waiting four at a time.
-// Every test calls t.Parallel except those that change or read back something the whole process
-// shares (t.Setenv, lifeCheckEvery, connectedVersion, connectionBuild, the process's goroutines,
-// and the default logger itself in default_logger_test.go) or that hold a wall-clock bound close
-// to what they wait for, which stay serial and run before the rest. A test that reads log lines
-// gives the clients it reads them from a logger of its own (WithLogger), never the default one. A
-// test that needs a server has a JetStream account of its own on the shared one (testnats.URL) or
-// a server of its own. A run takes about 155 accounts, one per test or subtest that asks, under the
-// 256 the server starts with; a run of -count=2 or more passes 256, and the server then declares
-// more by a reload that holds every client while parallel tests run beside it (0.5-0.9 s, measured
-// at -count=4).
-//
-// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const busTestParallelism = 8
 
-// TestMain sets the package's default -parallel and removes the NATS server the package's tests
-// share (testnats.Main).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(busTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
+	}
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("the bus tests' resolver asks no server: CI's sandbox resolves no name, so a name these tests hand the bus must not need one")
+		},
 	}
 	os.Exit(testnats.Main(m))
 }

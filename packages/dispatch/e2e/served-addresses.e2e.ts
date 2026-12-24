@@ -1,66 +1,32 @@
-/** Which links are references is the origin list the server's /auth/whoami names, one list at
+/** @stack real
+ *  Which links are references is the origin list the server's /auth/whoami names, one list at
  *  every Host the server answers, and the row reads it under two servers started with two lists,
  *  where a recording would answer one list for both. */
 
 import { randomBytes, randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject } from "./api";
+import { chromiumLaunch } from "./chromium-network";
 import { connectedDot, documentEditor } from "./editor";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { oidcSignIn } from "./harness-signin";
 import { Supervisor } from "./local-instance-support";
 import { dropDatabase, sqlAt } from "./psql";
 
-/**
- * A link at an address a Dispatch server answers at, or answered at before, is a reference in the
- * web page, and opens at the page's own origin (dispatch://INFRA-5491, c-l-refs). The page knows
- * those addresses only from the server's `GET /auth/whoami` answer, read at run time: the same web
- * build reads a link at a former address as a reference under a server that lists that address,
- * and as an ordinary link under one that does not.
- *
- * Each row stands on the real stack because what decides it is the server: the origins its
- * `/auth/whoami` names, the same list at whichever of its addresses the request came to. So the
- * rows start servers of their own (`e2e/run-server.sh`, with `DISPATCH_SERVED_ORIGINS` and
- * `DISPATCH_FORMER_ORIGINS`) at the canonical address https://a.example.test, behind a TLS front
- * door of this file's own (`e2e/served-hosts-proxy.ts`) that keeps each request's `Host`. Chromium
- * maps every `*.example.test` host to that front door (`--host-resolver-rules`), so a page opened
- * at https://b.example.test is at that address for the browser and for the server alike, and its
- * context ignores the front door's throwaway certificate. A person signs in there through the dev
- * OIDC issuer, as under `DISPATCH_E2E_SIGNIN=oidc` (`e2e/harness-signin.ts`), whose one callback
- * for Dispatch's client is the served address's.
- *
- * A server refuses to start beside a live server process of its database that signs cookies with
- * another key, so the rows' servers cannot share the stack's database with the stack's own server:
- * each row makes a database of its own on the stack's Postgres and drops it at its end. That is why
- * this file keeps Playwright's own `test` rather than the suite's (e2e/test.ts), whose reset empties
- * the stack's database, which these rows never read.
- *
- * The row carries no `@pr` tag, so it runs on the full lane (the merge queue's run and the
- * nightly) and not on the pull-request lane: that lane is at its budget of 150 real-stack rows,
- * which `e2e/__tests__/pull-request-lane.test.ts` holds it to.
- */
-
-/** The canonical address of the rows' servers (`DISPATCH_SERVER_URL`). */
 const canonical = "https://a.example.test";
-/** The address they answer at beside it (`DISPATCH_SERVED_ORIGINS`), where the page is opened. */
 const served = "https://b.example.test";
-/** The address the first server answered at before (`DISPATCH_FORMER_ORIGINS`). */
 const former = "https://old.example.test";
-/** An address that is none of a server's. */
 const other = "https://other.example.test";
 
-/** The person the issuer signs in at every authorization (`--sign-in-as`), a member of the
- *  sign-in pool group the servers admit. */
 const person = oidcSignIn.person;
 
-/** The words that open each paragraph of the document the row writes, one paragraph per address. */
 const labels: Record<string, string> = {
   [canonical]: "At the canonical address",
   [served]: "At the served address",
@@ -73,30 +39,26 @@ const heldPortScript = fileURLToPath(
   new URL("../../../scripts/e2e/lib/held-port.py", import.meta.url)
 );
 const script = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
+const rigPrefix = "served-addresses-";
+const keeperSocket = "server.sock";
 
-/** How many of a process's last lines a refusal quotes. */
+function rigDirectory(): string {
+  const root = socketRoot("served-addresses.e2e.ts's port keeper", (root) =>
+    socketPathRefusal(join(root, `${rigPrefix}XXXXXX`, keeperSocket))
+  );
+  return mkdtempSync(join(root, rigPrefix));
+}
+
 const tailLines = 20;
 
-/** What every row of this file stands on, started once per worker: Chromium's `launchOptions`
- *  name the front door's port, and a browser is launched once per worker. */
 interface ServedAddressesRig {
-  /** The unix socket of the `held-port.py keep` that holds the port each row's servers serve on
-   *  in turn (run-server.sh's `DISPATCH_E2E_LISTEN_FROM`), so the front door forwards to one port
-   *  whichever server is up. */
   readonly keeper: string;
-  /** That port, which the rows' API calls reach directly, past the front door. */
   readonly serverPort: number;
-  /** The front door's port, which Chromium maps every example host to. */
   readonly proxyPort: number;
-  /** The dev OIDC issuer's origin, and the secret of Dispatch's client there. */
   readonly issuer: string;
   readonly clientSecret: string;
 }
 
-/** Starts `argv` under `supervisor` in `env`, from this package's directory, and answers the first
- *  line of its output that `report` matches. Both of its streams are read to their end, so a full
- *  pipe never stops it, and copied to `log` where one is named. A process whose output ends before
- *  such a line is refused, naming how it exited and its last lines. */
 function reported(
   supervisor: Supervisor,
   name: string,
@@ -146,14 +108,13 @@ function reported(
 
 const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }>({
   rig: [
-    // Playwright refuses a first argument that is not a destructuring pattern.
     // biome-ignore lint/correctness/noEmptyPattern: the rig takes no other fixture.
     async ({}, use) => {
       const supervisor = new Supervisor();
-      const dir = mkdtempSync(join(tmpdir(), "served-addresses-"));
+      const dir = rigDirectory();
       try {
         const portFile = join(dir, "server.port");
-        const keeper = join(dir, "server.sock");
+        const keeper = join(dir, keeperSocket);
         const kept = supervisor.startPiped(
           "the port keeper",
           ["python3", heldPortScript, "keep", "--port-file", portFile, "--socket", keeper],
@@ -162,8 +123,6 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
         );
         const keeperError = text(kept.child.stderr).catch(() => "");
         void text(kept.child.stdout).catch(() => "");
-        // The keeper writes the file through a rename once it serves its socket, so a file that
-        // exists holds the whole port.
         await expect
           .poll(
             () =>
@@ -187,9 +146,6 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
           process.env,
           /^served-hosts proxy listening port=(\d+) /
         );
-        // The issuer takes one callback for Dispatch's client, exactly: the served address's,
-        // where the rows sign in. run-signin-issuer.sh builds it where DISPATCH_E2E_ISSUER_BIN names
-        // no build, and a cold build is what the fixture's ten-minute timeout below is for.
         const clientSecret = randomBytes(32).toString("base64url");
         const [, issuer] = await reported(
           supervisor,
@@ -216,17 +172,16 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
   ],
   launchOptions: [
     async ({ rig }, use) => {
-      await use({ args: [`--host-resolver-rules=MAP *.example.test 127.0.0.1:${rig.proxyPort}`] });
+      await use(
+        chromiumLaunch({
+          args: [`--host-resolver-rules=MAP *.example.test 127.0.0.1:${rig.proxyPort}`],
+        })
+      );
     },
     { scope: "worker" },
   ],
 });
 
-/** What run-server.sh reads of this worker's stack, under the plain names a pooled run carries in
- *  its manifest alone: its fakes' ports, and how many stacks share the machine. The database is
- *  `database`, the row's own, and the stack's own port is left out, since a row's server serves on
- *  the rig's. The rows' servers keep no file, embed nothing and verify no service account, so a
- *  run that gives its stack a file store, an embedder or an access issuer gives them none. */
 function stackInputs(database: string): NodeJS.ProcessEnv {
   const env = withoutHarnessPort("dispatch");
   delete env.DISPATCH_E2E_FILE_STORE_ENDPOINT;
@@ -245,10 +200,6 @@ function stackInputs(database: string): NodeJS.ProcessEnv {
   return { ...env, DATABASE_URL: database };
 }
 
-/** Starts a Dispatch server on `database` at the canonical address on the rig's port, signing
- *  people in through the rig's issuer with `signingKey`, serving `served` and naming
- *  `formerOrigins` as its former addresses (none when undefined), and returns the supervisor that
- *  stops it once it answers. Its output goes to `log`. */
 async function startServer(
   rig: ServedAddressesRig,
   database: string,
@@ -297,11 +248,6 @@ async function startServer(
   return supervisor;
 }
 
-/** Signs `person` in at the served address in `page`: the page's "Sign in with Google", which goes
- *  through the issuer's `/authorize`, where the issuer signs `person` in, and back to the served
- *  address's `/auth/callback`. An authorization the issuer refuses fails the sign-in with the
- *  issuer's own answer, and a callback that answers anything but its redirect fails it with the
- *  callback's. */
 async function signIn(page: Page, issuer: string): Promise<void> {
   await page.goto(`${served}/`);
   const answered = page.waitForResponse((response) => {
@@ -318,20 +264,16 @@ async function signIn(page: Page, issuer: string): Promise<void> {
       `the issuer answered the sign-in at ${served} ${answer.status()}: ${(await answer.text()).trim()}`
     );
   }
-  // A redirect's body cannot be read; any other answer's body says why the sign-in stopped.
   const why = answer.status() === 302 ? "" : ` ${await answer.text()}`;
   expect(answer.status(), `/auth/callback for ${person} answered ${answer.status()}${why}`).toBe(
     302
   );
 }
 
-/** The paragraph of `editor` that holds the link at `origin`. */
 function paragraphOf(editor: Locator, origin: string): Locator {
   return editor.locator("p").filter({ hasText: `${labels[origin]}:` });
 }
 
-/** Opens the document at the served address in `page`, once its editor shows every paragraph and
- *  its live room is connected through the front door. */
 async function openDocument(page: Page, issueKey: string): Promise<Locator> {
   await page.goto(`${served}/issues/${issueKey}/spec`);
   const editor = documentEditor(page);
@@ -340,25 +282,18 @@ async function openDocument(page: Page, issueKey: string): Promise<Locator> {
   return editor;
 }
 
-/** `url`, a libpq URL of the stack's Postgres, naming the database `name` in place of its own. The
- *  harness's URL names its server by a socket directory in its query and no host
- *  (`postgres://<user>@/<database>?host=<dir>`, `socketUrl` in e2e/harness-postgres.ts), which
- *  WHATWG's `URL` refuses, so the path between the authority and the query is replaced as text. */
 function databaseUrl(url: string, name: string): string {
-  const parts = /^(postgres(?:ql)?:\/\/[^/?#]*)(?:\/[^?#]*)?(.*)$/.exec(url);
+  const parts = /^(postgres(?:ql)?:\/\/[^/?#]*)(?:\/[^?#]*)?([?#][\s\S]*)?$/.exec(url);
   if (parts === null) throw new Error("this stack's DATABASE_URL is no postgres:// URL");
-  return `${parts[1]}/${name}${parts[2]}`;
+  return `${parts[1]}/${name}${parts[2] ?? ""}`;
 }
 
-// A deployed run has no stack Postgres for a row to make its database on and start its servers
-// against.
 servedTest.skip(
   Boolean(process.env.PLAYWRIGHT_BASE_URL),
   "it starts servers of its own on this stack's Postgres, which a deployed run has none of"
 );
 
 // SLOW(>=2s): it starts a Dispatch server twice, the first on an empty database it migrates, and
-// signs a person in through the dev OIDC issuer.
 servedTest(
   "a link at a served or former address opens at the page's own origin, and is an ordinary link under a server that lists no former address",
   async ({ browser, rig }, testInfo) => {
@@ -383,8 +318,6 @@ servedTest(
       const page = await context.newPage();
       await signIn(page, rig.issuer);
 
-      // The document is written through the API, past the front door, as the agent session every
-      // server of this harness takes; the project's default assignee is the person who signed in.
       const agent = { as: "agent", baseUrl: `http://127.0.0.1:${rig.serverPort}` } as const;
       await createProject(
         { default_assignee: person, key: "SRV", name: "Served addresses" },
@@ -425,8 +358,6 @@ servedTest(
       await expect(page).toHaveURL(`${served}${path}`);
       await expect(page.getByRole("heading", { name: target.title }).first()).toBeVisible();
 
-      // The same web build, served by a server whose former list is empty: one session signs in at
-      // both, since they share the database and the cookie key.
       await page.close();
       await servers[0].stop();
       servers.push(

@@ -1,0 +1,28 @@
+kind: Added
+body: |-
+  The GitHub intake hands each completed run of `ci-results-push.yaml` or `ci-results.yaml` of a
+  project's default repository to the reader of CI-results runs, whether or not the deployment has
+  delivery settings, and logs a recorded or refused read at INFO, `dispatch delivery: read a
+  CI-results run`. An envelope whose read failed or was pending is acknowledged with no read
+  stored, and the CI reconcile pass reads that run.
+
+  The CI reconcile pass reads each CI-results run no event brought, or whose read the intake could
+  not store: after the heads it lists the runs of `ci-results-push.yaml` and `ci-results.yaml` of
+  each project's default repository created since its last listing, never before 7 days ago, and
+  at a process's first pass and once a day after, a sweep of the runs created in the last 72 days,
+  the longest a run can hold a fresh report: a re-run keeps its run's creation time, GitHub lets a
+  run be re-run up to 30 days after its creation, an attempt can last up to 35 days, and the
+  re-run's report is kept 7 days. A sweep cut short, or one that left a run unread or still
+  running, goes on in the next pass from where it stopped. The pass reads each completed run whose
+  latest attempt no read is recorded of, at most 100 a pass, under the pass's bound, pace and rate
+  limits. Its `ci reconcile pass` line adds `ci_results_run_pages`, `ci_results_runs_listed`,
+  `ci_results_runs_read`, `ci_results_runs_recorded`, `ci_results_runs_refused`,
+  `ci_results_runs_pending`, `ci_results_runs_failed` and `ci_results_runs_capped`;
+  `GET /api/v1/ci-reconcile/passes` is unchanged.
+
+  Limits: the listing's watermark and the sweep's position are kept in memory, so each process's
+  first pass lists 72 days of runs again, which costs listing pages and no read of a run whose read
+  is recorded.
+time: 2026-12-01T17:35:09Z
+custom:
+    Issue: pr6722

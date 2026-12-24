@@ -1,11 +1,8 @@
-// Package oidc verifies OIDC tokens against one issuer and one or more audiences — a
-// Kubernetes pod's projected service-account token, for the Dispatch server and
-// the Envoy listener — and signs a person in to Dispatch with the authorization
-// code flow against its sign-in issuer (CodeFlow).
 package oidc
 
 import (
 	"context"
+	"crypto"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -16,11 +13,10 @@ import (
 	"unicode"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// The class of every Verify failure. A caller logs the class and answers 401;
-// no error carries the token. ErrNotYetValid is IAPVerifier's alone: an
-// assertion issued further ahead of this process's clock than the skew allows.
 var (
 	ErrMalformed   = errors.New("oidc: malformed token")
 	ErrIssuer      = errors.New("oidc: token from another issuer")
@@ -31,22 +27,6 @@ var (
 	ErrSignature   = errors.New("oidc: token signature not verified")
 )
 
-// Reason names the class of a Verify failure in one word, for the log line and
-// the error a caller returns. It never repeats any part of the token.
-//
-// An error carrying no sentinel is reported as a signature failure, because
-// classify leaves that class as the residue. Two neighbours of that class are
-// named rather than left in it. A request whose context has ended is
-// ErrCancelled, so the alarming word is not spent on a caller that hung up;
-// an issuer whose key set could not be read — the issuer down, its JWKS
-// 500ing, TLS refused — is ErrIssuerUnavailable, reported as unavailable,
-// because the key source's own ErrKeySet reaches classify (keyset.go) where
-// go-oidc flattened it with %v. What stays in the signature class is a token
-// the issuer never signed, a token naming a key id it publishes nothing under
-// among them. The trade runs the other way too: classify reads the context
-// before the error, so a genuinely bad token presented on an ended request
-// reads cancelled. Both of the named classes mean "no verdict is
-// trustworthy", not "the token was sound".
 func Reason(err error) string {
 	switch {
 	case errors.Is(err, ErrMalformed):
@@ -68,16 +48,6 @@ func Reason(err error) string {
 	}
 }
 
-// Claims are the verified claims of a token. For a projected service-account
-// token Subject is the Kubernetes subject, "system:serviceaccount:<namespace>:<name>".
-// For a Cognito ID token, Username is `cognito:username` (for a person federated
-// from an identity provider, `<provider>_<id>`), Groups is `cognito:groups`,
-// Providers names the providers of its `identities`, and Nonce is the sign-in's
-// nonce; a token that carries none of them leaves them empty. For a Google ID
-// token a domain-mode CodeFlow reads, Email is `email`, EmailVerified is
-// `email_verified` (true only for the JSON true or the string "true"), and
-// HostedDomain is `hd`, the account's Workspace domain; Verify never reads
-// these three, so it leaves them empty.
 type Claims struct {
 	Subject       string
 	Issuer        string
@@ -87,12 +57,12 @@ type Claims struct {
 	Groups        []string
 	Providers     []string
 	Nonce         string
+	Name          string
 	Email         string
 	EmailVerified bool
 	HostedDomain  string
 }
 
-// cognitoClaims are the claims beyond the standard ones that Claims carries.
 type cognitoClaims struct {
 	Username   string   `json:"cognito:username"`
 	Groups     []string `json:"cognito:groups"`
@@ -102,95 +72,75 @@ type cognitoClaims struct {
 	} `json:"identities"`
 }
 
-// Verifier verifies bearer tokens issued by one issuer to one or more audiences.
 type Verifier struct {
-	// byAudience holds one entry for each audience a token may be issued to, in the order the
-	// caller listed them, each with go-oidc's verifier of that audience: the same issuer, the same
-	// keys, and the audience as ClientID. Each constructor builds its own, so it shares no memory
-	// with a caller's list, and it holds one or more. verify checks each token with one of them
-	// (verifierOf).
 	byAudience []audienceVerifier
 	issuer     string
-	// skipExpiry is set when byAudience's verifiers skip the exp check
-	// (gooidc.Config.SkipExpiryCheck), as IAPVerifier's does, which checks the verified exp
-	// itself. classify then reports no failure as ErrExpired: an exp it reads is from a payload
-	// whose signature, issuer or audience failed, and says nothing about a token's age.
 	skipExpiry bool
+	clock      clock.Clock
 }
 
-// audienceVerifier is one audience a Verifier lists and go-oidc's verifier of the tokens issued
-// to it.
+func (v *Verifier) now() time.Time {
+	if v.clock == nil {
+		return time.Now()
+	}
+	return v.clock.Now()
+}
+
 type audienceVerifier struct {
 	audience string
 	verifier *gooidc.IDTokenVerifier
 }
 
-// New reads the issuer's OIDC discovery document now and returns a verifier for
-// tokens issued to audience, over a key cache of its own (NewKeys). ctx bounds
-// discovery only: no key is fetched here, the first Verify reads the key set,
-// and that set refreshes on whatever context the verification runs on, so a
-// boot context cancelling later never disables key rotation.
 func New(ctx context.Context, issuer, audience string) (*Verifier, error) {
+	return NewOn(ctx, issuer, audience, nil)
+}
+
+func NewOn(ctx context.Context, issuer, audience string, c clock.Clock) (*Verifier, error) {
 	keys, err := NewKeys(ctx, issuer)
 	if err != nil {
 		return nil, err
 	}
-	return NewWithKeys(issuer, audience, keys), nil
+	return NewWithKeysOn(issuer, audience, keys, c), nil
 }
 
-// NewWithKeys returns a verifier for tokens issuer issued to audience, checking
-// every signature against keys. It exists so that one key cache serves a
-// process's whole use of an issuer: the broker reads the cluster issuer's set
-// both to verify account, pod and service-login tokens and, for the RFC 8693
-// exchange, to hand the key itself to the OAuth provider (Keys), and building
-// both from one *Keys makes one discovery read at boot, keeps one set in
-// memory, and bounds the reads a token naming an unpublished key id prompts at
-// one per MinRefresh while reads succeed, and one per FailureSpacing while they
-// fail, across both of them.
-func NewWithKeys(issuer, audience string, keys *Keys) *Verifier {
-	return newWithKeys(issuer, []string{audience}, keys)
+type KeySource interface {
+	Key(ctx context.Context, kid, alg string) (crypto.PublicKey, error)
 }
 
-// NewWithKeysFor is NewWithKeys for tokens issuer issued to any of audiences, all checked against
-// the one keys. The caller passes one or more audiences and none of them twice; config.Load holds
-// that for the broker's BROKER_K8S_OIDC_AUDIENCE. An empty list is refused with an error here,
-// where the verifier is built, since a verifier of no audience could take no token. The verifier
-// keeps no reference to audiences.
-//
-// A token is judged by the listed audience it carries, so a token fails for the reason it fails
-// at a verifier of that audience alone: Verify checks it with the go-oidc verifier of the first
-// listed audience its own aud names, or of the first listed audience when it names none
-// (verifierOf). An expired token of the second listed audience is thus ErrExpired, and a token of
-// an audience the list does not hold is ErrAudience, expired or not, as at a verifier of one
-// audience. Each token gets one signature check. An aud written into a forged token gains
-// nothing, because the verifier chosen checks aud again on the payload the signature covers.
-func NewWithKeysFor(issuer string, audiences []string, keys *Keys) (*Verifier, error) {
+func NewWithKeys(issuer, audience string, keys KeySource) *Verifier {
+	return NewWithKeysOn(issuer, audience, keys, nil)
+}
+
+func NewWithKeysOn(issuer, audience string, keys KeySource, c clock.Clock) *Verifier {
+	return newWithKeys(issuer, []string{audience}, keys, c)
+}
+
+func NewWithKeysFor(issuer string, audiences []string, keys KeySource) (*Verifier, error) {
+	return NewWithKeysForOn(issuer, audiences, keys, nil)
+}
+
+func NewWithKeysForOn(issuer string, audiences []string, keys KeySource, c clock.Clock) (*Verifier, error) {
 	if len(audiences) == 0 {
 		return nil, errors.New("oidc: a verifier needs one or more audiences")
 	}
-	return newWithKeys(issuer, audiences, keys), nil
+	return newWithKeys(issuer, audiences, keys, c), nil
 }
 
-// newWithKeys is the verifier NewWithKeys and NewWithKeysFor return, of audiences, which holds one
-// or more: one go-oidc verifier of each audience, in the order listed, all on keys.
-func newWithKeys(issuer string, audiences []string, keys *Keys) *Verifier {
+func newWithKeys(issuer string, audiences []string, keys KeySource, c clock.Clock) *Verifier {
+	v := &Verifier{byAudience: make([]audienceVerifier, len(audiences)), issuer: issuer, clock: c}
 	set := keySet{keys: keys}
-	// SupportedSigningAlgs is set because gooidc.NewVerifier, unlike the verifier a discovered
-	// provider builds, defaults to RS256 alone: the pair named here is the pair keySet parses and
-	// the pair a cluster signs its projected tokens with, so an ES256 cluster's tokens go on
-	// verifying.
 	algs := supportedSigningAlgs()
-	byAudience := make([]audienceVerifier, len(audiences))
 	for i, audience := range audiences {
-		byAudience[i] = audienceVerifier{audience: audience, verifier: gooidc.NewVerifier(issuer, set, &gooidc.Config{
+		config := &gooidc.Config{
 			ClientID:             audience,
 			SupportedSigningAlgs: algs,
-		})}
+			Now:                  v.now,
+		}
+		v.byAudience[i] = audienceVerifier{audience: audience, verifier: gooidc.NewVerifier(issuer, set, config)}
 	}
-	return &Verifier{byAudience: byAudience, issuer: issuer}
+	return v
 }
 
-// supportedSigningAlgs names keySetAlgorithms as go-oidc's configuration takes them.
 func supportedSigningAlgs() []string {
 	algs := make([]string, 0, len(keySetAlgorithms))
 	for _, alg := range keySetAlgorithms {
@@ -199,30 +149,19 @@ func supportedSigningAlgs() []string {
 	return algs
 }
 
-// newVerifier is the sign-in flow's verifier, built on a discovered provider
-// and so on go-oidc's own RemoteKeySet: a CodeFlow verifies the ID tokens of
-// the person signing in, which no other part of this package reads keys for,
-// so there is no second reader to share a *Keys with (codeflow.go).
-func newVerifier(provider *gooidc.Provider, issuer, audience string) *Verifier {
-	return &Verifier{
-		byAudience: []audienceVerifier{{audience: audience, verifier: provider.Verifier(&gooidc.Config{ClientID: audience})}},
-		issuer:     issuer,
+func UnverifiedIssuer(raw string) (string, error) {
+	claims, err := decodeUnverifiedClaims(stripSpaces(raw))
+	if err != nil {
+		return "", err
 	}
+	return claims.Issuer, nil
 }
 
-// Verify checks raw against the issuer's published keys, a listed audience
-// (NewWithKeysFor), and the token's expiry. Every error wraps exactly one of
-// ErrMalformed, ErrIssuer, ErrAudience, ErrExpired, ErrCancelled,
-// ErrIssuerUnavailable, and ErrSignature.
 func (v *Verifier) Verify(ctx context.Context, raw string) (Claims, error) {
 	_, claims, err := v.verify(ctx, raw)
 	return claims, err
 }
 
-// VerifyClaims is Verify that also unmarshals the verified token's payload into each of into: the
-// one way a caller reads a claim Claims does not carry, a private claim or iat. The payload is the
-// one the signature covers, never the token's text read again, so no claim a caller acts on can
-// differ from what the issuer signed. A payload a target cannot hold is ErrMalformed.
 func (v *Verifier) VerifyClaims(ctx context.Context, raw string, into ...any) (Claims, error) {
 	token, claims, err := v.verify(ctx, raw)
 	if err != nil {
@@ -236,26 +175,11 @@ func (v *Verifier) VerifyClaims(ctx context.Context, raw string, into ...any) (C
 	return claims, nil
 }
 
-// verify is Verify's whole check, and it answers the verified token too: token.Claims reads the
-// payload the signature covers (go-oidc keeps the bytes the key set returned), which is where
-// every claim a caller is admitted on is read from.
-//
-// raw is read as go-jose's ParseSigned read a compact token before this check existed: every
-// space is removed (stripSpaces), so a token with a trailing line feed or an inner space verifies
-// as it always did. What is left must be the compact serialization, three base64url segments
-// joined by dots, and anything else is refused as malformed before go-oidc sees it: go-jose also
-// verifies the JWS JSON serialization, whose text can carry a second, unsigned claim set between
-// dots, so the one serialization taken is the one whose middle segment is the signed payload.
-// This refusal is the only compact check the sign-in's verifier has, since its keys come from
-// go-oidc's own RemoteKeySet (newVerifier). A refusal's class is read from raw as given, as it
-// was before.
 func (v *Verifier) verify(ctx context.Context, raw string) (*gooidc.IDToken, Claims, error) {
 	compact := stripSpaces(raw)
 	if !compactSerialization(compact) {
 		return nil, Claims{}, fmt.Errorf("%w: not a JWS compact serialization", ErrMalformed)
 	}
-	// The slot the key source's own error comes back in: go-oidc flattens it
-	// (keyset.go, keySetError).
 	keyCtx, keySetErr := withKeySetError(ctx)
 	token, err := v.verifierOf(compact).Verify(keyCtx, compact)
 	if err != nil {
@@ -281,12 +205,6 @@ func (v *Verifier) verify(ctx context.Context, raw string) (*gooidc.IDToken, Cla
 	}, nil
 }
 
-// verifierOf is the go-oidc verifier verify checks compact with. A verifier of one audience has
-// one, and verifierOf reads nothing of compact to pick it. Of a list it is the verifier of the
-// first listed audience that compact's own aud names, read unverified, else the first listed
-// audience's, so a token whose payload cannot be read is refused by go-oidc as it always was. The
-// unverified aud picks a verifier and admits nothing: the verifier picked checks aud again on the
-// payload the signature covers.
 func (v *Verifier) verifierOf(compact string) *gooidc.IDTokenVerifier {
 	if len(v.byAudience) > 1 {
 		if claims, err := decodeUnverifiedClaims(compact); err == nil {
@@ -298,32 +216,6 @@ func (v *Verifier) verifierOf(compact string) *gooidc.IDTokenVerifier {
 	return v.byAudience[0].verifier
 }
 
-// classify decides the failure class from the token's own claims rather than
-// from the verification library's error text, so the reason a caller logs is
-// the same across library versions. The library checks the signature before any
-// claim, so a token that is wrong in two ways is reported by its claims first
-// and only an otherwise-sound token is left as a signature failure — or, where
-// the issuer's key set could not be read at all, as ErrIssuerUnavailable:
-// keySetErr is the key source's own error, which keyset.go carries past the %v
-// go-oidc formats it with, and an ErrKeySet in it means no verdict was reached.
-// ErrNoKey is not that case and stays in the signature class, a token signed by
-// something the issuer never had.
-//
-// An ended context is decided first and on the context, never on the error:
-// every fmt.Errorf in go-oidc v3.21.0's verify.go formats with %v, so no error
-// leaving IDTokenVerifier.Verify preserves a wrapped context sentinel and
-// errors.Is could not find one. The cost of reading the context instead is that
-// a token that is genuinely bad, presented on a request whose context is
-// already done, is reported cancelled rather than by its fault — every
-// signature failure routes through the cancellable key-set fetch, so this is
-// deterministic, not a race. It is the deliberate side to be wrong on:
-// cancelled says "no verdict is trustworthy", where the alternative spends
-// "signature" — the word an operator reads as a forgery attempt — on callers
-// that merely hung up.
-//
-// A verifier that skips the exp check (skipExpiry) has no ErrExpired here at all: go-oidc returns
-// it no TokenExpiredError, and the exp case below is passed over, so a token whose signature
-// failed is a signature failure (or ErrIssuerUnavailable) whatever its payload's exp says.
 func (v *Verifier) classify(ctx context.Context, raw string, err, keySetErr error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("%w: %v", ErrCancelled, ctxErr)
@@ -347,8 +239,10 @@ func (v *Verifier) classify(ctx context.Context, raw string, err, keySetErr erro
 			listed[i] = each.audience
 		}
 		return fmt.Errorf("%w: %q, want one of %q", ErrAudience, []string(claims.Audience), listed)
-	case !v.skipExpiry && claims.Expiry != 0 && time.Unix(int64(claims.Expiry), 0).Before(time.Now()):
+	case !v.skipExpiry && claims.Expiry != 0 && time.Unix(int64(claims.Expiry), 0).Before(v.now()):
 		return fmt.Errorf("%w at %s", ErrExpired, time.Unix(int64(claims.Expiry), 0).UTC().Format(time.RFC3339))
+	case errors.Is(keySetErr, ErrIssuerUnavailable):
+		return keySetErr
 	case errors.Is(keySetErr, ErrKeySet):
 		return fmt.Errorf("%w: %w", ErrIssuerUnavailable, keySetErr)
 	default:
@@ -356,14 +250,10 @@ func (v *Verifier) classify(ctx context.Context, raw string, err, keySetErr erro
 	}
 }
 
-// lists reports whether audience is one of the verifier's listed audiences.
 func (v *Verifier) lists(audience string) bool {
 	return slices.ContainsFunc(v.byAudience, func(listed audienceVerifier) bool { return listed.audience == audience })
 }
 
-// LooksLikeJWT reports whether s is three dot-separated non-empty segments. It
-// is the callers' cheap discriminator between a JWT and the other bearer shapes
-// they accept, none of which contain a dot.
 func LooksLikeJWT(s string) bool {
 	header := strings.IndexByte(s, '.')
 	if header <= 0 {
@@ -377,17 +267,12 @@ func LooksLikeJWT(s string) bool {
 	return signature != "" && !strings.Contains(signature, ".")
 }
 
-// tokenClaims are the claims a token carries about itself. They are read
-// without verifying the signature and are used to classify a failure, never to
-// authenticate anything.
 type tokenClaims struct {
 	Issuer   string   `json:"iss"`
 	Audience audience `json:"aud"`
 	Expiry   float64  `json:"exp"`
 }
 
-// audience is the "aud" claim, which OIDC allows to be a string or an array of
-// strings.
 type audience []string
 
 func (a *audience) UnmarshalJSON(data []byte) error {
@@ -416,8 +301,6 @@ func decodeUnverifiedClaims(raw string) (tokenClaims, error) {
 	return claims, nil
 }
 
-// tokenPayload is the JSON payload of raw, a compact JWT, decoded from base64url without verifying
-// anything.
 func tokenPayload(raw string) ([]byte, error) {
 	if !LooksLikeJWT(raw) {
 		return nil, errors.New("not three dot-separated segments")
@@ -429,10 +312,6 @@ func tokenPayload(raw string) ([]byte, error) {
 	return payload, nil
 }
 
-// stripSpaces is raw with every space removed (unicode.IsSpace), go-jose's own stripWhitespace,
-// which its ParseSigned applied to every compact token before verify took the compact
-// serialization only; verify applies it first so a token verifies exactly when it did before,
-// the JSON serialization apart.
 func stripSpaces(raw string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) {
@@ -442,9 +321,6 @@ func stripSpaces(raw string) string {
 	}, raw)
 }
 
-// compactSerialization reports whether raw is a JWS in the compact serialization: three non-empty
-// segments of the base64url alphabet, separated by dots. The JSON serialization, and anything
-// else, is not.
 func compactSerialization(raw string) bool {
 	if !LooksLikeJWT(raw) {
 		return false

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -12,19 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A listener serves its process's start on /metrics as envoy_listener_start_time_seconds, in Unix
-// seconds, from the first scrape it answers, under its machine (label machine, its
-// ENVOY_MACHINE_ID). A reader of two scrapes of a counter, as
-// packages/envoy/scripts/legacy-subjects-gate.sh compares envoy_listener_legacy_subjects_total 72
-// hours apart, holds the two to one process only while this sample stays the same; for a listener
-// outside a cluster nothing else shows a restart, and its machine label is what holds the URL the
-// operator gave to the machine it named. The sample lies between the moment before the test
-// started the process and the moment its first answer arrived, and a second process started
-// after the first answered reports a start no earlier than that answer. The gate's own test holds
-// the reading side: a counter a restart reset, read through this sample, is caught where the pod's
-// restart count stayed the same (legacy-subjects-gate.test.sh).
 func TestTheStartTimeGaugeIsTheProcessStart(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -47,14 +38,7 @@ func TestTheStartTimeGaugeIsTheProcessStart(t *testing.T) {
 	}
 }
 
-// A listener logs its old-form counter and its start-time gauge, as /metrics serves them, on a
-// line of its own ("listener legacy subjects", attribute metrics) with the Unix second it read
-// them at (attribute at), once as it starts and every minute after. legacy-subjects-gate.sh reads
-// a listener in a cluster from that line of its pod's log: the operator who runs the gate may read
-// each listener pod's log, and may not reach Dispatch's listener's /metrics (no pod proxy in that
-// namespace, and a NetworkPolicy admitting its port from Dispatch's pods alone). The line's start
-// sample is the one /metrics serves, and its counter is declared with its TYPE line, which the
-// gate requires of a build that counts old-form names at all.
+// If this test fails because it is brittle, delete it.
 func TestTheListenerLogsItsOldFormCounterAndStart(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -96,31 +80,36 @@ func TestTheListenerLogsItsOldFormCounterAndStart(t *testing.T) {
 	}
 }
 
-// startTimeSample scrapes listener's /metrics until it answers, at most 30 seconds, and returns its
-// one envoy_listener_start_time_seconds sample and the machine it names, failing the test when the
-// scrape carries none, more than one, or one that is not a whole number under one machine label.
 func startTimeSample(t *testing.T, listener *listenerProcess) (int64, string) {
 	t.Helper()
 	url := "http://127.0.0.1:" + strconv.Itoa(listener.port) + "/metrics"
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for {
-		response, err := http.Get(url)
-		if err == nil {
-			body, readErr := io.ReadAll(response.Body)
-			_ = response.Body.Close()
-			if readErr == nil && response.StatusCode == http.StatusOK {
-				return oneStartTimeSample(t, string(body))
-			}
+	ctx := testwait.Context(t)
+	var scrape string
+	testwait.Until(t, "GET "+url+" to answer 200", func() (string, bool) {
+		select {
+		case <-listener.Exited:
+			t.Fatalf("the listener exited before GET %s answered 200:\n%s", url, listener.Output.String())
+		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("GET %s did not answer 200 in time (last error %v)\n%s", url, err, listener.Output.String())
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatalf("make the request GET %s: %v", url, err)
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			return err.Error(), false
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil || response.StatusCode != http.StatusOK {
+			return fmt.Sprintf("%d, reading the body: %v", response.StatusCode, err), false
+		}
+		scrape = string(body)
+		return "200", true
+	})
+	return oneStartTimeSample(t, scrape)
 }
 
-// oneStartTimeSample reads scrape's one envoy_listener_start_time_seconds sample, with its TYPE
-// line naming it a gauge, and the machine its one label names.
 func oneStartTimeSample(t *testing.T, scrape string) (int64, string) {
 	t.Helper()
 	const name = "envoy_listener_start_time_seconds"

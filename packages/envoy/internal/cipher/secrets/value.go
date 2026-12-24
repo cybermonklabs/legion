@@ -11,63 +11,55 @@ import (
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
-// The types ParseValue reads, as policy.Types names them. This package cannot import policy, which
-// imports it, so it names them again here; policy's own test holds every entry of policy.Types to
-// a value ParseValue decodes, so the two lists cannot drift apart.
 const (
 	typeGitHubApp            = "github-app"
+	typeGitHubAppKMS         = "github-app-kms"
 	typeGitHubInstallations  = "github-installations"
 	typeGoogleLogin          = "google-login"
 	typeGoogleServiceAccount = "google-service-account"
 	typeAzureLogin           = "azure-login"
 	typeAnthropicFederation  = "anthropic-federation"
+	typeSlackLogin           = "slack-login"
+	typeUserData             = "userdata"
 )
 
-// Value is a type secret's stored value as ParseValue decodes it: the field of the type it was
-// decoded as holds its fields, and every other field is zero.
 type Value struct {
 	GitHubApp            GitHubAppValue
+	GitHubAppKMS         GitHubAppKMSValue
 	GitHubInstallations  GitHubInstallationsValue
 	GoogleLogin          GoogleLoginValue
 	GoogleServiceAccount GoogleServiceAccountValue
 	AzureLogin           AzureLoginValue
 	AnthropicFederation  AnthropicFederationValue
+	SlackLogin           SlackLoginValue
+	UserData             UserDataValue
 }
 
-// GitHubAppValue is a github-app secret's value: the App's id, a run of ASCII digits, and its
-// private key, parsed, which has signed one JWT.
 type GitHubAppValue struct {
 	AppID string
 	Key   *rsa.PrivateKey
 }
 
-// GoogleLoginValue is a google-login secret's value: an authorized_user credential's three fields.
+type GitHubAppKMSValue struct {
+	AppID      string
+	KeyVersion string
+}
+
 type GoogleLoginValue struct {
 	ClientID     string
 	ClientSecret string
 	RefreshToken string
 }
 
-// GoogleServiceAccountValue is a google-service-account secret's value: the one service account
-// it names, an address ValidServiceAccountEmail accepts.
 type GoogleServiceAccountValue struct {
 	ServiceAccount string
 }
 
-// AzureLoginValue is an azure-login secret's value: the Entra tenant and client ids, neither
-// empty nor white space alone. It certifies those fields and never that a mint succeeds, since
-// the mint also needs the broker's projected token, which the value cannot carry.
 type AzureLoginValue struct {
 	TenantID string
 	ClientID string
 }
 
-// AnthropicFederationValue is an anthropic-federation secret's value: the Anthropic
-// organization's UUID, the federation rule (fdrl_...) the exchange asks Anthropic to evaluate, the
-// rule's target Anthropic service account (svac_...), the Google service account whose identity
-// token the exchange presents (an address ValidServiceAccountEmail accepts), and the workspace
-// (wrkspc_...) to scope the token to, empty where the rule is enabled for one workspace alone, in
-// which case the exchange names none (Anthropic's WIF reference, "Token exchange request").
 type AnthropicFederationValue struct {
 	OrganizationID   string
 	FederationRuleID string
@@ -76,12 +68,35 @@ type AnthropicFederationValue struct {
 	WorkspaceID      string
 }
 
-// githubAppSecret, googleLoginSecret, googleServiceAccountSecret, azureLoginSecret and
-// anthropicFederationSecret are the JSON objects each type stores, as ParseValue decodes them.
+type SlackLoginValue struct{ ClientID, TokenURL, Resource, RefreshToken, ClientSecret string }
+
+const (
+	slackUserTokenURL = "https://slack.com/api/oauth.v2.user.access"
+	slackTokenURL     = "https://slack.com/api/oauth.v2.access"
+)
+
+var slackLoginKeyRule = &keyRule{keys: []string{"client_id", "token_url", "resource", "refresh_token", "client_secret"}}
+
+type UserDataValue struct {
+	ServiceAccount string
+	Bucket         string
+	Domain         string
+}
+
+// githubAppSecret, githubAppKMSSecret, googleLoginSecret, googleServiceAccountSecret,
+// azureLoginSecret, anthropicFederationSecret, slackLoginSecret and userDataSecret are the JSON
+// objects each type stores, as ParseValue decodes them. githubAppKMSSecret's PrivateKey is read
+// only to refuse a value that holds one, under its name in any case, as encoding/json matches a
+// field.
 type (
 	githubAppSecret struct {
 		AppID      string `json:"app_id"`
 		PrivateKey string `json:"private_key"`
+	}
+	githubAppKMSSecret struct {
+		AppID      string           `json:"app_id"`
+		KeyVersion string           `json:"kms_key_version"`
+		PrivateKey *json.RawMessage `json:"private_key"`
 	}
 	googleLoginSecret struct {
 		Type         string `json:"type"`
@@ -103,35 +118,28 @@ type (
 		ServiceAccount   string `json:"service_account"`
 		WorkspaceID      string `json:"workspace_id"`
 	}
+	slackLoginSecret struct {
+		ClientID     string          `json:"client_id"`
+		TokenURL     string          `json:"token_url"`
+		Resource     json.RawMessage `json:"resource"`
+		RefreshToken string          `json:"refresh_token"`
+		ClientSecret json.RawMessage `json:"client_secret"`
+	}
+	userDataSecret struct {
+		ServiceAccount string `json:"service_account"`
+		Bucket         string `json:"bucket"`
+		Domain         string `json:"domain"`
+	}
 )
 
-// ParseValue is the one reader of a type secret's stored value: it decodes value as type stores
-// it and refuses every value that type's minter cannot mint from. The six minters call it
-// before anything else they do with the value, and agent-secrets calls it before it writes one,
-// so a value one refuses the other refuses too, in the same words.
-//
-//   - github-app: a JSON object whose app_id is a run of ASCII digits and whose private_key
-//     githubappjwt.ParseKey reads and githubappjwt.Sign signs a JWT with.
-//   - github-installations: a JSON object of installations, each an installation token a minter
-//     stored under its account's GitHub login (parseGitHubInstallations).
-//   - google-login: a JSON object of type authorized_user, naming its client_id, client_secret
-//     and refresh_token.
-//   - google-service-account: a JSON object whose service_account is one account
-//     ValidServiceAccountEmail accepts.
-//   - azure-login: a JSON object naming a tenant_id and a client_id that are not white space alone.
-//   - anthropic-federation: a JSON object whose organization_id is a UUID, whose
-//     federation_rule_id is an fdrl_ id and service_account_id an svac_ id, whose service_account
-//     is one account ValidServiceAccountEmail accepts, and whose workspace_id, when it names one,
-//     is a wrkspc_ id.
-//
-// Any other type is refused. Every error wraps ErrMintStoredValue and never holds a byte of the
-// value: encoding/json's syntax errors quote the byte they stopped at, so no decode's own error
-// is wrapped.
 func ParseValue(secretType, value string) (Value, error) {
 	switch secretType {
 	case typeGitHubApp:
 		parsed, err := parseGitHubApp(value)
 		return Value{GitHubApp: parsed}, err
+	case typeGitHubAppKMS:
+		parsed, err := parseGitHubAppKMS(value)
+		return Value{GitHubAppKMS: parsed}, err
 	case typeGitHubInstallations:
 		parsed, err := parseGitHubInstallations(value)
 		return Value{GitHubInstallations: parsed}, err
@@ -147,13 +155,44 @@ func ParseValue(secretType, value string) (Value, error) {
 	case typeAnthropicFederation:
 		parsed, err := parseAnthropicFederation(value)
 		return Value{AnthropicFederation: parsed}, err
+	case typeSlackLogin:
+		parsed, err := parseSlackLogin(value)
+		return Value{SlackLogin: parsed}, err
+	case typeUserData:
+		parsed, err := parseUserData(value)
+		return Value{UserData: parsed}, err
 	default:
 		return Value{}, fmt.Errorf("%w: %q is no type a minter reads", ErrMintStoredValue, secretType)
 	}
 }
 
-// parseGitHubApp is ParseValue for a github-app value. The JWT it signs proves the key signs
-// and is thrown away: Mint signs its own, at its own clock's now.
+func parseSlackLogin(value string) (SlackLoginValue, error) {
+	refuse := func(why string) (SlackLoginValue, error) {
+		return SlackLoginValue{}, fmt.Errorf("%w: decode Slack login secret: %s", ErrMintStoredValue, why)
+	}
+	var seed *slackLoginSecret
+	if json.Unmarshal([]byte(value), &seed) != nil || seed == nil {
+		return refuse("not a JSON object of its fields")
+	}
+	if why := walkKeys(json.NewDecoder(strings.NewReader(value)), slackLoginKeyRule); why != "" {
+		return refuse(why)
+	}
+	if strings.TrimSpace(seed.ClientID) == "" || !strings.HasPrefix(seed.RefreshToken, "xoxe-") {
+		return refuse("needs a client_id and a refresh_token starting with xoxe-")
+	}
+	if seed.TokenURL != slackUserTokenURL && seed.TokenURL != slackTokenURL {
+		return refuse("token_url must be a supported Slack token endpoint")
+	}
+	got := SlackLoginValue{ClientID: seed.ClientID, TokenURL: seed.TokenURL, RefreshToken: seed.RefreshToken}
+	if seed.Resource != nil && (json.Unmarshal(seed.Resource, &got.Resource) != nil || !strings.HasPrefix(got.Resource, "https://")) {
+		return refuse("resource must start with https://")
+	}
+	if seed.ClientSecret != nil && (json.Unmarshal(seed.ClientSecret, &got.ClientSecret) != nil || strings.TrimSpace(got.ClientSecret) == "") {
+		return refuse("client_secret must not be empty")
+	}
+	return got, nil
+}
+
 func parseGitHubApp(value string) (GitHubAppValue, error) {
 	var secret githubAppSecret
 	if json.Unmarshal([]byte(value), &secret) != nil {
@@ -172,12 +211,38 @@ func parseGitHubApp(value string) (GitHubAppValue, error) {
 	return GitHubAppValue{AppID: secret.AppID, Key: key}, nil
 }
 
-// validGitHubAppID reports whether id is a non-empty run of ASCII digits.
+var githubAppKMSRule = &keyRule{keys: []string{"app_id", "kms_key_version"}}
+
+var kmsKeyVersionPattern = regexp.MustCompile(`^projects/[A-Za-z0-9_-]+/locations/[A-Za-z0-9_-]+/keyRings/[A-Za-z0-9_-]+/cryptoKeys/[A-Za-z0-9_-]+/cryptoKeyVersions/[1-9][0-9]*$`)
+
+func ValidKMSKeyVersion(version string) bool {
+	return kmsKeyVersionPattern.MatchString(version)
+}
+
+func parseGitHubAppKMS(value string) (GitHubAppKMSValue, error) {
+	var secret githubAppKMSSecret
+	if json.Unmarshal([]byte(value), &secret) != nil {
+		return GitHubAppKMSValue{}, fmt.Errorf("%w: decode GitHub App KMS secret: not one JSON object of app_id and kms_key_version", ErrMintStoredValue)
+	}
+	if secret.PrivateKey != nil {
+		return GitHubAppKMSValue{}, fmt.Errorf("%w: a GitHub App KMS secret holds no private key: Cloud KMS holds the App's key, and the value names its key version alone", ErrMintStoredValue)
+	}
+	if why := walkKeys(json.NewDecoder(strings.NewReader(value)), githubAppKMSRule); why != "" {
+		return GitHubAppKMSValue{}, fmt.Errorf("%w: GitHub App KMS secret holds app_id and kms_key_version alone, each as written, and each once: %s", ErrMintStoredValue, why)
+	}
+	if !validGitHubAppID(secret.AppID) || secret.KeyVersion == "" {
+		return GitHubAppKMSValue{}, fmt.Errorf("%w: GitHub App KMS secret needs an app_id and a kms_key_version", ErrMintStoredValue)
+	}
+	if !ValidKMSKeyVersion(secret.KeyVersion) {
+		return GitHubAppKMSValue{}, fmt.Errorf("%w: GitHub App KMS secret's kms_key_version is no Cloud KMS key version's name, projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>", ErrMintStoredValue)
+	}
+	return GitHubAppKMSValue{AppID: secret.AppID, KeyVersion: secret.KeyVersion}, nil
+}
+
 func validGitHubAppID(id string) bool {
 	return id != "" && !strings.ContainsFunc(id, func(r rune) bool { return r < '0' || r > '9' })
 }
 
-// parseGoogleLogin is ParseValue for a google-login value.
 func parseGoogleLogin(value string) (GoogleLoginValue, error) {
 	var secret googleLoginSecret
 	if json.Unmarshal([]byte(value), &secret) != nil {
@@ -189,7 +254,6 @@ func parseGoogleLogin(value string) (GoogleLoginValue, error) {
 	return GoogleLoginValue{ClientID: secret.ClientID, ClientSecret: secret.ClientSecret, RefreshToken: secret.RefreshToken}, nil
 }
 
-// parseGoogleServiceAccount is ParseValue for a google-service-account value.
 func parseGoogleServiceAccount(value string) (GoogleServiceAccountValue, error) {
 	var secret googleServiceAccountSecret
 	if json.Unmarshal([]byte(value), &secret) != nil {
@@ -201,7 +265,6 @@ func parseGoogleServiceAccount(value string) (GoogleServiceAccountValue, error) 
 	return GoogleServiceAccountValue{ServiceAccount: secret.ServiceAccount}, nil
 }
 
-// parseAzureLogin is ParseValue for an azure-login value.
 func parseAzureLogin(value string) (AzureLoginValue, error) {
 	var secret azureLoginSecret
 	if json.Unmarshal([]byte(value), &secret) != nil || strings.TrimSpace(secret.TenantID) == "" || strings.TrimSpace(secret.ClientID) == "" {
@@ -210,11 +273,6 @@ func parseAzureLogin(value string) (AzureLoginValue, error) {
 	return AzureLoginValue{TenantID: secret.TenantID, ClientID: secret.ClientID}, nil
 }
 
-// The shapes of an anthropic-federation value's Anthropic ids: the organization's UUID, and the
-// tagged ids of a federation rule, a service account and a workspace, each its prefix and then
-// ASCII letters and digits. A workspace_id of "default", which Anthropic still takes for the
-// Default Workspace, is refused: Anthropic's reference names it deprecated and asks for the
-// workspace's own wrkspc_ id.
 var (
 	anthropicOrganizationID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	anthropicRuleID         = regexp.MustCompile(`^fdrl_[A-Za-z0-9]+$`)
@@ -222,7 +280,6 @@ var (
 	anthropicWorkspaceID    = regexp.MustCompile(`^wrkspc_[A-Za-z0-9]+$`)
 )
 
-// parseAnthropicFederation is ParseValue for an anthropic-federation value.
 func parseAnthropicFederation(value string) (AnthropicFederationValue, error) {
 	var secret anthropicFederationSecret
 	if json.Unmarshal([]byte(value), &secret) != nil {
@@ -244,4 +301,24 @@ func parseAnthropicFederation(value string) (AnthropicFederationValue, error) {
 		OrganizationID: secret.OrganizationID, FederationRuleID: secret.FederationRuleID,
 		ServiceAccountID: secret.ServiceAccountID, ServiceAccount: secret.ServiceAccount, WorkspaceID: secret.WorkspaceID,
 	}, nil
+}
+
+var userDataBucket = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]$`)
+
+var userDataDomain = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+
+func parseUserData(value string) (UserDataValue, error) {
+	var secret userDataSecret
+	if json.Unmarshal([]byte(value), &secret) != nil {
+		return UserDataValue{}, fmt.Errorf("%w: decode user data secret: not a JSON object of its fields", ErrMintStoredValue)
+	}
+	switch {
+	case !ValidServiceAccountEmail(secret.ServiceAccount):
+		return UserDataValue{}, fmt.Errorf("%w: user data secret must name one <id>@<project>.iam.gserviceaccount.com account in service_account", ErrMintStoredValue)
+	case !userDataBucket.MatchString(secret.Bucket):
+		return UserDataValue{}, fmt.Errorf("%w: user data secret must name one Cloud Storage bucket, with no dot, in bucket", ErrMintStoredValue)
+	case !userDataDomain.MatchString(secret.Domain):
+		return UserDataValue{}, fmt.Errorf("%w: user data secret must name one lowercase domain in domain", ErrMintStoredValue)
+	}
+	return UserDataValue{ServiceAccount: secret.ServiceAccount, Bucket: secret.Bucket, Domain: secret.Domain}, nil
 }

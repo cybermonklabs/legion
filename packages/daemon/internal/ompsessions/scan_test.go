@@ -15,9 +15,8 @@ not json
 {"type":"custom","customType":"envoy-role-claim","data":{"role":"legion-infra-infra-204-tester","session_id":"0001","client_instance_id":"instance-1"},"id":"a2","parentId":null}
 `
 
-// A session describes itself by its title slot (over its header's title), its header, and the role
-// its last envoy-role-claim entry names. A hand-back clears the role. A head-only read omits it.
 func TestDescribeReadsTitleHeaderAndRoleClaim(t *testing.T) {
+	t.Parallel()
 	d := Describe([]byte(describedSession))
 	want := Description{
 		Title: "Legion tester · INFRA-204", TitleSource: "auto", ID: "0001", Timestamp: "2026-10-26T00:00:00.000Z", Cwd: "/work",
@@ -30,8 +29,6 @@ func TestDescribeReadsTitleHeaderAndRoleClaim(t *testing.T) {
 	if released.RoleClaim != "" {
 		t.Errorf("after a hand-back the role claim = %q, want none", released.RoleClaim)
 	}
-	// Only an envoy-role-claim entry names the role: another custom entry whose text holds that
-	// name does not clear it.
 	other := Describe([]byte(describedSession + `{"type":"custom","customType":"note","data":{"text":"envoy-role-claim","role":null},"id":"a3","parentId":"a2"}` + "\n"))
 	if other.RoleClaim != want.RoleClaim {
 		t.Errorf("after another custom entry the role claim = %q, want %q", other.RoleClaim, want.RoleClaim)
@@ -55,6 +52,7 @@ func TestDescribeReadsTitleHeaderAndRoleClaim(t *testing.T) {
 }
 
 func TestDescribeFileLimitsTheHeadRead(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "session.jsonl")
 	content := strings.Repeat("x", headBytes+1) + "\n" + `{"type":"session","id":"0001"}` + "\n"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -68,10 +66,9 @@ func TestDescribeFileLimitsTheHeadRead(t *testing.T) {
 	}
 }
 
-// The table's sessions list with the title column where Oh My Pi set one, and otherwise the title
-// slot of the content Import copied.
 func TestTitlesListsTheColumnOrTheContentsTitle(t *testing.T) {
-	conn := connect(t)
+	t.Parallel()
+	conn, dsn := connect(t)
 	ctx := context.Background()
 	if titled, err := Titles(ctx, conn); err != nil || len(titled) != 0 {
 		t.Fatalf("Titles before any table = %v, %v; want none", titled, err)
@@ -82,7 +79,7 @@ func TestTitlesListsTheColumnOrTheContentsTitle(t *testing.T) {
 	if _, err := Import(ctx, conn, "/s/b.jsonl", []byte(describedSession), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.c.Exec(ctx, "UPDATE omp_session_files SET title = 'Renamed', title_source = 'user' WHERE path = '/s/b.jsonl'"); err != nil {
+	if _, err := connectFor(t, dsn).Exec(ctx, "UPDATE omp_session_files SET title = 'Renamed', title_source = 'user' WHERE path = '/s/b.jsonl'"); err != nil {
 		t.Fatal(err)
 	}
 	titled, err := Titles(ctx, conn)
@@ -98,11 +95,10 @@ func TestTitlesListsTheColumnOrTheContentsTitle(t *testing.T) {
 }
 
 func TestTitlesLimitsTheHeadToBytesAcrossParts(t *testing.T) {
-	conn := connect(t)
+	t.Parallel()
+	conn, _ := connect(t)
 	ctx := context.Background()
 	const path = "/s/long-head.jsonl"
-	// The row ends one byte before the limit. The part starts with the newline of the
-	// first line, so there is no room left for the header.
 	prefix := strings.Repeat("é", headBytes/2-1) + "x"
 	part := "\n" + `{"type":"session","id":"0001"}` + "\n"
 	now := time.Now()

@@ -7,12 +7,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// paceClock is the pacer tests' clock. It moves only when a test moves it, and fires the timers
-// that fall due on the way in the order of their moments, then of their arming, on the moving
-// goroutine and outside its own lock, since a timer's callback is a pacer's turn, which reads the
-// clock and arms the next timer.
 type paceClock struct {
 	mu     sync.Mutex
 	now    time.Time
@@ -35,8 +33,6 @@ func (c *paceClock) Now() time.Time {
 	return c.now
 }
 
-// At arms f for at. A moment the clock has passed fires at the clock's own time on the next move,
-// which is the pacer's "at once".
 func (c *paceClock) At(at time.Time, f func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -44,11 +40,8 @@ func (c *paceClock) At(at time.Time, f func()) {
 	c.timers = append(c.timers, &paceTimer{at: at, order: c.armed, f: f})
 }
 
-// advance moves the clock d forward, firing each timer that falls due at its own moment.
 func (c *paceClock) advance(d time.Duration) { c.move(d, false) }
 
-// late moves the clock d forward first and then fires what fell due, at the new time: a timer
-// goroutine that ran late, which is how a turn comes to find the bucket refilled.
 func (c *paceClock) late(d time.Duration) { c.move(d, true) }
 
 func (c *paceClock) move(d time.Duration, late bool) {
@@ -71,6 +64,7 @@ func (c *paceClock) move(d time.Duration, late bool) {
 		}
 		if next == nil {
 			c.now = until
+			c.timers = slices.DeleteFunc(c.timers, func(t *paceTimer) bool { return t.fired })
 			c.mu.Unlock()
 			return
 		}
@@ -83,7 +77,6 @@ func (c *paceClock) move(d time.Duration, late bool) {
 	}
 }
 
-// waitingTimers is how many timers are armed and have not fired: the pacer stops none.
 func (c *paceClock) waitingTimers() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -96,21 +89,17 @@ func (c *paceClock) waitingTimers() int {
 	return n
 }
 
-// newPacer builds a pacer of perMinute turns a minute in bursts of burst, with no jitter, so that
-// every turn falls on an exact interval, over a clock standing at origin.
 func newPacer(perMinute, burst int) (*Pacer, *paceClock) {
 	clock := newPaceClock()
 	return NewPacer(New(perMinute, burst, nil), clock.Now, clock.At), clock
 }
 
-// turnAt is the moment k intervals after origin: the k-th turn of a pacer busy from origin on.
 func turnAt(k int) time.Time { return origin.Add(time.Duration(k) * interval) }
 
 func message(i int) string { return fmt.Sprintf("message %d", i) }
 
 func other(i int) string { return fmt.Sprintf("other %d", i) }
 
-// queueOf is the queue a test's wake of that name joined: First for a message, Second otherwise.
 func queueOf(name string) Queue {
 	if strings.HasPrefix(name, "message") {
 		return First
@@ -118,13 +107,11 @@ func queueOf(name string) Queue {
 	return Second
 }
 
-// entry is one let-out a test saw: the wake's name and its Let.
 type entry struct {
 	name string
 	let  Let
 }
 
-// out is the let-out of name from q at the k-th turn after origin, turns turns after its Join.
 func out(name string, q Queue, k, turns int) entry {
 	return entry{name, Let{At: turnAt(k), Queue: q, Turns: turns}}
 }
@@ -135,8 +122,6 @@ func (e entry) String() string {
 
 func sameLet(a, b Let) bool { return a.At.Equal(b.At) && a.Queue == b.Queue && a.Turns == b.Turns }
 
-// letLog keeps every let-out a test's places report, in the order they came, whether at the Join
-// or through a release.
 type letLog struct {
 	mu  sync.Mutex
 	out []entry
@@ -148,7 +133,6 @@ func (g *letLog) add(name string, let Let) {
 	g.out = append(g.out, entry{name, let})
 }
 
-// join takes a place in q for the wake name and binds it to the log.
 func (g *letLog) join(p *Pacer, q Queue, name string) *Place {
 	pl := p.Join(q)
 	if let, ok := pl.Bind(func(let Let) { g.add(name, let) }); ok {
@@ -163,7 +147,6 @@ func (g *letLog) entries() []entry {
 	return slices.Clone(g.out)
 }
 
-// check fails the test unless the log holds exactly want, in order.
 func (g *letLog) check(t *testing.T, want []entry) {
 	t.Helper()
 	got := g.entries()
@@ -179,9 +162,6 @@ func (g *letLog) check(t *testing.T, want []entry) {
 	}
 }
 
-// A wake on an idle pacer runs at once and costs the bucket its token, so the wake after it waits
-// one turn. A pacer that queued every wake behind a timer, or armed one for a wake it let out,
-// fails here.
 func TestAPlaceOnAnIdlePacerIsLetOutAtOnce(t *testing.T) {
 	p, clock := newPacer(rate, 1)
 	pl := p.Join(Second)
@@ -211,13 +191,9 @@ func TestAPlaceOnAnIdlePacerIsLetOutAtOnce(t *testing.T) {
 	}
 }
 
-// A message wake raised behind twenty waiting others runs at the next turn, and the twenty run
-// after it in their order, one turn each. A pacer of one queue, the one this package had, lets the
-// message wake out last.
 func TestAMessagePlaceGoesAheadOfTwentyWaitingOthers(t *testing.T) {
 	p, clock := newPacer(rate, 1)
 	var log letLog
-	// The first place takes the idle bucket's token, so that the twenty wait.
 	log.join(p, Second, "spent")
 	for i := range 20 {
 		log.join(p, Second, other(i))
@@ -232,10 +208,6 @@ func TestAMessagePlaceGoesAheadOfTwentyWaitingOthers(t *testing.T) {
 	log.check(t, want)
 }
 
-// Eight message wakes behind twenty others run first in their order, the turn after each three of
-// them going to the next other, and every wake runs one interval after the one before: the queues
-// move wakes ahead and never add a turn. A strict priority runs the eight before any other, and a
-// share of one in two runs an other after every second message.
 func TestMessagePlacesKeepTheirOrderTheShareAndTheRate(t *testing.T) {
 	p, clock := newPacer(rate, 1)
 	var log letLog
@@ -268,8 +240,6 @@ func TestMessagePlacesKeepTheirOrderTheShareAndTheRate(t *testing.T) {
 			t.Errorf("%s came %s after the let-out before it, want at least %s", got[i], gap, interval)
 		}
 	}
-	// Every message wake keeps the pacer's bound: with k message wakes ahead of it, it runs within
-	// k+2+floor(k/3) turns of its Join.
 	for _, e := range got {
 		var k int
 		if _, err := fmt.Sscanf(e.name, "message %d", &k); err != nil {
@@ -281,10 +251,6 @@ func TestMessagePlacesKeepTheirOrderTheShareAndTheRate(t *testing.T) {
 	}
 }
 
-// When the other queue fills after ten message turns, it gets one turn and then waits out three
-// message turns again: the run the share counted while it was empty buys it its next turn, and
-// nothing more is owed. A share that built credit would give the others four turns in a row, and
-// one that counted only while both queues waited would run three messages first.
 func TestAnOtherQueueThatFillsAfterAMessageRunGetsOneTurnNotARow(t *testing.T) {
 	p, clock := newPacer(rate, 1)
 	var log letLog
@@ -308,7 +274,6 @@ func TestAnOtherQueueThatFillsAfterAMessageRunGetsOneTurnNotARow(t *testing.T) {
 		other(3),
 	}
 	for k, name := range order {
-		// The messages joined at origin, the others ten turns later.
 		turn, turns := 11+k, 11+k
 		if queueOf(name) == Second {
 			turns -= 10
@@ -318,11 +283,6 @@ func TestAnOtherQueueThatFillsAfterAMessageRunGetsOneTurnNotARow(t *testing.T) {
 	log.check(t, want)
 }
 
-// A wake that leaves gives its turn to the next head and costs the bucket nothing, so the wakes
-// after it keep one interval between them; the turn it left stands for a place that joins before
-// it comes, and a turn nobody is left to take lets nothing out and is spent. A pacer that charged a
-// token for each Join spaces the rest further apart, one that dropped a left turn makes the next
-// place reserve another, and one that banked a spent turn lets the next place out at once.
 func TestLeaveGivesItsTurnToTheNextHead(t *testing.T) {
 	p, clock := newPacer(rate, 1)
 	var log letLog
@@ -331,7 +291,7 @@ func TestLeaveGivesItsTurnToTheNextHead(t *testing.T) {
 	b := log.join(p, Second, "b")
 	c := log.join(p, Second, "c")
 	log.join(p, Second, "d")
-	a.Leave() // The head, whose turn is pending.
+	a.Leave()
 	c.Leave()
 	clock.advance(2 * interval)
 	log.check(t, []entry{out("spent", Second, 0, 0), out("b", Second, 1, 1), out("d", Second, 2, 2)})
@@ -356,13 +316,11 @@ func TestLeaveGivesItsTurnToTheNextHead(t *testing.T) {
 		t.Fatalf("a Leave of b, let out already, undid its let-out")
 	}
 
-	// The turn e leaves stands for f, which joins before it comes.
 	e := log.join(p, Second, "e")
 	e.Leave()
 	clock.advance(interval / 2)
 	log.join(p, Second, "f")
 	clock.advance(interval / 2)
-	// The turn g leaves comes with nobody to take it, and h, joined after it, waits for the next.
 	g := log.join(p, Second, "g")
 	g.Leave()
 	clock.advance(interval)
@@ -374,10 +332,98 @@ func TestLeaveGivesItsTurnToTheNextHead(t *testing.T) {
 	})
 }
 
-// A mark moves a waiting other to the back of the message queue, behind the messages already
-// there and ahead of the others it waited with; it moves nothing else. A Mark that put the place
-// at the front would run it before the messages, and one that left it where it was would run it
-// last.
+func TestALeaveCountsForEveryPlaceTheShareLetsOutAfterIt(t *testing.T) {
+	p, _ := newPacer(rate, 1)
+	p.Join(Second)
+	s1 := p.Join(Second)
+	a, b, c := p.Join(First), p.Join(First), p.Join(First)
+	leaving := p.Join(First)
+	f5 := p.Join(First)
+	s2 := p.Join(Second)
+	wantLeft := func(t *testing.T, want map[string]int, places map[string]*Place) {
+		t.Helper()
+		for name, pl := range places {
+			if _, left := pl.Waited(); left != want[name] {
+				t.Errorf("%s counts %d leaves ahead of it, want %d", name, left, want[name])
+			}
+		}
+	}
+	places := map[string]*Place{"a": a, "b": b, "c": c, "s1": s1, "f5": f5, "s2": s2}
+
+	leaving.Leave()
+	wantLeft(t, map[string]int{"f5": 1, "s2": 1}, places)
+	s1.Leave()
+	delete(places, "s1")
+	wantLeft(t, map[string]int{"f5": 2, "s2": 2}, places)
+}
+
+func TestAJoinCountsAPassOnlyForThePlacesItNowGoesAheadOf(t *testing.T) {
+	p, _ := newPacer(rate, 1)
+	p.Join(Second)
+	s1, s2 := p.Join(Second), p.Join(Second)
+	p.Join(First)
+	p.Join(First)
+	p.Join(First)
+	f4 := p.Join(First)
+	if got := f4.Passes(); got != 1 {
+		t.Errorf("f4 passes %d places, want 1: s1 still goes before it on the second queue's turn", got)
+	}
+	if passed, _ := s1.Waited(); passed != 3 {
+		t.Errorf("s1 counts %d wakes passing it, want 3, f1 to f3", passed)
+	}
+	if passed, _ := s2.Waited(); passed != 4 {
+		t.Errorf("s2 counts %d wakes passing it, want 4, f1 to f4", passed)
+	}
+
+	m := p.Join(Second)
+	if got := m.Passes(); got != 0 {
+		t.Errorf("m, joined at the back of the second queue after every message place, passes %d places, want 0", got)
+	}
+	if !m.Mark() {
+		t.Fatal("Mark of m, waiting in the second queue, = false")
+	}
+	if got := m.Passes(); got != 1 {
+		t.Errorf("m passes %d places after its mark, want 1, s2", got)
+	}
+	if passed, _ := s2.Waited(); passed != 5 {
+		t.Errorf("s2 counts %d wakes passing it, want 5, f1 to f4 and m", passed)
+	}
+	if passed, _ := s1.Waited(); passed != 3 {
+		t.Errorf("s1 counts %d wakes passing it, want 3: it is let out before m as before", passed)
+	}
+}
+
+func TestAMarkCountsALeaveForEachPlaceThatNowGoesOutBeforeIt(t *testing.T) {
+	p, _ := newPacer(rate, 1)
+	p.Join(Second)
+	s1, s2 := p.Join(Second), p.Join(Second)
+	f1, f2, f3 := p.Join(First), p.Join(First), p.Join(First)
+
+	if !s1.Mark() {
+		t.Fatal("Mark of s1, waiting in the second queue, = false")
+	}
+	if !s2.Before(s1) {
+		t.Fatal("s1's mark did not put s2 ahead of it")
+	}
+	type counts struct{ passes, passed, left int }
+	for _, c := range []struct {
+		name string
+		pl   *Place
+		want counts
+	}{
+		{"s1", s1, counts{passed: 3}},
+		{"s2", s2, counts{passed: 3, left: 1}},
+		{"f1", f1, counts{passes: 2}},
+		{"f2", f2, counts{passes: 2}},
+		{"f3", f3, counts{passes: 2}},
+	} {
+		passed, left := c.pl.Waited()
+		if got := (counts{c.pl.Passes(), passed, left}); got != c.want {
+			t.Errorf("%s counts %+v after s1's mark, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
 func TestMarkMovesAnOtherPlaceToTheBackOfTheMessageQueue(t *testing.T) {
 	p, clock := newPacer(rate, 1)
 	var log letLog
@@ -411,11 +457,6 @@ func TestMarkMovesAnOtherPlaceToTheBackOfTheMessageQueue(t *testing.T) {
 	}
 }
 
-// What Estimate says of each waiting place is the moment it is let out when nothing changes, and
-// Before orders places as those moments do, from the start of a run and halfway through it. The
-// first place is a message let out at once, so the share starts one message into its run: an
-// estimate that read a place's own queue alone, ran a strict priority or forgot the run would be
-// off for some of these places.
 func TestEstimateIsTheMomentAWaitingPlaceIsLetOut(t *testing.T) {
 	p, clock := newPacer(rate, 1)
 	var log letLog
@@ -470,9 +511,6 @@ func TestEstimateIsTheMomentAWaitingPlaceIsLetOut(t *testing.T) {
 	}
 }
 
-// A place let out before its wake was bound — the caller took its place and the turn came first —
-// reports its let-out to the Bind, and the release is never called. A pacer that held an unbound
-// place back, or let it out into nothing, loses the wake.
 func TestBindAfterTheLetOutReturnsTheLet(t *testing.T) {
 	p, clock := newPacer(rate, 1)
 	p.Join(Second)
@@ -489,9 +527,6 @@ func TestBindAfterTheLetOutReturnsTheLet(t *testing.T) {
 	}
 }
 
-// A machine that detaches a waiting wake and takes it up again binds its place a second time: the
-// newer release is the one called, once, and the earlier one never is. A place that left is never
-// released, whatever is bound to it. A pacer that kept the first release, or called both, fails.
 func TestBindAgainReplacesTheRelease(t *testing.T) {
 	p, clock := newPacer(rate, 1)
 	p.Join(Second)
@@ -517,9 +552,6 @@ func TestBindAgainReplacesTheRelease(t *testing.T) {
 	clock.advance(interval)
 }
 
-// A burst of two lets two wakes out at once; from the third on the pace holds, one interval
-// between one let-out and the next. A pacer that let every place out while the bucket said now
-// for the first, or that queued even the burst, fails.
 func TestABurstOfTwoLetsTwoOutAtOnceAndThenPaces(t *testing.T) {
 	p, clock := newPacer(rate, 2)
 	var log letLog
@@ -533,10 +565,6 @@ func TestABurstOfTwoLetsTwoOutAtOnceAndThenPaces(t *testing.T) {
 	})
 }
 
-// A turn whose timer fires late finds the bucket refilled and lets out a place for each token it
-// holds at the moment it fired, each at a turn of its own on a timer armed for that moment, and
-// the pace holds after them. A pacer that let one place out a timer would leave the refilled
-// tokens unspent, and one that let out every waiting place at once would break the rate.
 func TestALateTurnLetsOutOnePlaceForEachTokenTheBucketRefilled(t *testing.T) {
 	p, clock := newPacer(rate, 2)
 	var log letLog
@@ -552,12 +580,6 @@ func TestALateTurnLetsOutOnePlaceForEachTokenTheBucketRefilled(t *testing.T) {
 	})
 }
 
-// The places a late turn lets out are released each on a timer of its own, so the release of one,
-// which for a machine is its whole launch decision, holds back none of the others: here a's
-// release waits until b's has run. The clock runs each timer on a goroutine of its own, as
-// time.AfterFunc does, and one armed for a moment that has come at once. A pacer that called
-// every release of a late turn one after another on that turn's goroutine never releases b, and
-// the test reports it after ten seconds rather than hang.
 func TestALateTurnReleasesEachPlaceOnATimerOfItsOwn(t *testing.T) {
 	var mu sync.Mutex
 	now := origin
@@ -572,7 +594,7 @@ func TestALateTurnReleasesEachPlaceOnATimerOfItsOwn(t *testing.T) {
 		go f()
 	}
 	p := NewPacer(New(rate, 1, nil), func() time.Time { mu.Lock(); defer mu.Unlock(); return now }, at)
-	p.Join(Second) // the burst's one token lets it out at its join
+	p.Join(Second)
 	a, b := p.Join(Second), p.Join(Second)
 	bReleased, aReleased := make(chan struct{}), make(chan struct{})
 	if _, out := a.Bind(func(Let) { <-bReleased; close(aReleased) }); out {
@@ -598,8 +620,6 @@ func TestALateTurnReleasesEachPlaceOnATimerOfItsOwn(t *testing.T) {
 	}
 }
 
-// A rate of zero is the pacing off: every place, of either queue, is let out at its Join, and no
-// timer is armed. A pacer that paced at some rate of its own when the limiter's was off fails.
 func TestPacingOffLetsEveryPlaceOutAtOnce(t *testing.T) {
 	p, clock := newPacer(0, 1)
 	var log letLog
@@ -618,9 +638,6 @@ func TestPacingOffLetsEveryPlaceOutAtOnce(t *testing.T) {
 	}
 }
 
-// A release may call back into the pacer — take a place for a follow-up wake, give up another —
-// since the pacer calls it outside its lock. A pacer that released under its lock deadlocks here,
-// which the test reports after ten seconds rather than hang.
 func TestAReleaseMayJoinAndLeave(t *testing.T) {
 	p, clock := newPacer(rate, 1)
 	var log letLog
@@ -650,9 +667,6 @@ func TestAReleaseMayJoinAndLeave(t *testing.T) {
 	})
 }
 
-// Places taken, marked and read from several goroutines at once get a schedule as orderly as one
-// goroutine's: every place let out once, one turn each, one interval apart, while other goroutines
-// read the places through the turns.
 func TestConcurrentPlacesShareOneSchedule(t *testing.T) {
 	const goroutines, each = 10, 5
 	p, clock := newPacer(rate, 1)
@@ -673,7 +687,7 @@ func TestConcurrentPlacesShareOneSchedule(t *testing.T) {
 			}
 		}()
 	}
-	wg.Wait()
+	testwait.Returns(t, "the 10 joining goroutines to end", wg.Wait)
 
 	stop := make(chan struct{})
 	var readers sync.WaitGroup
@@ -698,7 +712,7 @@ func TestConcurrentPlacesShareOneSchedule(t *testing.T) {
 	}
 	clock.advance(goroutines * each * interval)
 	close(stop)
-	readers.Wait()
+	testwait.Returns(t, "the 2 readers to end", readers.Wait)
 
 	got := log.entries()
 	if len(got) != goroutines*each {
@@ -713,5 +727,46 @@ func TestConcurrentPlacesShareOneSchedule(t *testing.T) {
 		if !e.let.At.Equal(turnAt(k)) {
 			t.Fatalf("let-out %d: %s, want it at +%s", k, e, turnAt(k).Sub(origin))
 		}
+	}
+}
+
+func TestJoinedIsHowAPlaceStoodAtItsJoin(t *testing.T) {
+	const late = interval / 2
+	var now time.Time
+	inline := false
+	at := func(moment time.Time, f func()) {
+		if inline {
+			now = moment.Add(late)
+			f()
+		}
+	}
+	clock := func() time.Time { return now }
+	wantJoined := func(what string, got Joined, ahead int, due time.Time) {
+		t.Helper()
+		if !got.Waited || got.Ahead != ahead || !got.Due.Equal(due) {
+			t.Fatalf("%s joined as %+v, want it waiting %d turns ahead and due at %s", what, got, ahead, due)
+		}
+	}
+
+	now = origin
+	p := NewPacer(New(rate, 1, nil), clock, at)
+	if burst := p.Join(Second).Joined(); burst != (Joined{}) {
+		t.Fatalf("the place the burst let out at once joined as %+v, want it not waiting", burst)
+	}
+	head, behind := p.Join(Second), p.Join(Second)
+	wantJoined("the head of the queue", head.Joined(), 0, origin.Add(interval))
+	wantJoined("the place behind it", behind.Joined(), 1, origin.Add(2*interval))
+
+	now, inline = origin, true
+	p = NewPacer(New(rate, 1, nil), clock, at)
+	p.Join(Second)
+	early := p.Join(Second)
+	let, out := early.Let()
+	if !out || !let.At.Equal(origin.Add(interval+late)) || let.Turns != 1 {
+		t.Fatalf("the place whose turn ran inside its Join is let out %t at %+v, want it let out a turn after its join, at +%s", out, let, interval+late)
+	}
+	wantJoined("the place let out before its Join returned", early.Joined(), 0, origin.Add(interval))
+	if est := early.Estimate(); est.Equal(early.Joined().Due) {
+		t.Fatalf("the let-out place estimates %s, its join's due time: the case reads nothing a later Estimate would not", est)
 	}
 }

@@ -13,23 +13,18 @@ import (
 	awsstore "github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 )
 
-// STS answers GetCallerIdentity with Account and ARN, the sign-in a writer's RequireAccount reads.
 type STS struct{ Account, ARN string }
 
 func (f STS) GetCallerIdentity(context.Context, *sts.GetCallerIdentityInput, ...func(*sts.Options)) (*sts.GetCallerIdentityOutput, error) {
 	return &sts.GetCallerIdentityOutput{Account: aws.String(f.Account), Arn: aws.String(f.ARN)}, nil
 }
 
-// signInVariables are the variables the AWS SDK chooses a sign-in by, which Use empties so the
-// machine running the test chooses none.
 var signInVariables = []string{
 	"AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY",
 	"AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_PROFILE", "AWS_DEFAULT_PROFILE",
 	"AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
 }
 
-// Use makes o, the options an AWS writer of t opens with, write sm, signed in as arn in account,
-// with no credential source named, and empties the variables that would choose a sign-in.
 func Use(t *testing.T, o *awsstore.Options, sm awsstore.WriterAPI, account, arn string) {
 	t.Helper()
 	for _, name := range signInVariables {
@@ -40,8 +35,6 @@ func Use(t *testing.T, o *awsstore.Options, sm awsstore.WriterAPI, account, arn 
 	}
 }
 
-// UseSources makes the clients o opens an AWS writer with report sources as the credential sources
-// the SDK resolved, over the Clients o holds now.
 func UseSources(o *awsstore.Options, sources []aws.CredentialSource) {
 	inner := o.Clients
 	o.Clients = func(ctx context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
@@ -50,15 +43,10 @@ func UseSources(o *awsstore.Options, sources []aws.CredentialSource) {
 	}
 }
 
-// UseSDKLoading makes o load the AWS SDK's own sign-in, the production default, for a test of that
-// loading itself, which points every service the SDK reaches at a stand-in through its environment.
-// It is the one way a test reaches the default, by name.
 func UseSDKLoading(o *awsstore.Options) {
-	o.Clients = awsstore.Options{}.WithDefaults().Clients
+	o.Clients = awsstore.Options{CredentialsEndpointRetryer: endpointRetryer}.WithDefaults().Clients
 }
 
-// Failing are options whose every collaborator fails t on first use, as a test's defaults: a writer
-// a test opens without arming its fakes reaches no real AWS, and the test says which call came.
 func Failing(t testing.TB) awsstore.Options {
 	return awsstore.Options{Clients: func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 		t.Errorf("an AWS writer loaded its clients from options the test did not arm (awstest.Failing): no fake arrived")
@@ -66,11 +54,8 @@ func Failing(t testing.TB) awsstore.Options {
 	}}
 }
 
-// errUnarmed is the failure of a collaborator Failing stands in for.
 var errUnarmed = errors.New("the test armed no fake for this AWS collaborator")
 
-// SignInOnly leaves t with no AWS source but static keys and no address setting, and one attempt
-// per call: each test that calls it sets the source and the address it tests.
 func SignInOnly(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{

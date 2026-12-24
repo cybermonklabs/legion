@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { decode } from "@toon-format/toon";
+import { z } from "zod";
 import {
   createDeliveryLedger,
   DELIVERY_LEDGER_LIMIT,
@@ -11,11 +12,15 @@ import {
   failureNoticeFields,
   type LedgerChange,
   type LedgerSnapshot,
+  LedgerStateSchema,
+  releasedOnResume,
 } from "../delivery-ledger";
 
 const SESSION = "ses-1";
 const AGENT = `notifications.agent.${SESSION}`;
 const ISSUE = "notifications.dispatch.issue.DSP-1.>";
+const TEAM = "notifications.team.deploys";
+const ROLE = "notifications.role.reviewer";
 const T0 = Date.UTC(2026, 9, 26, 12, 0, 0);
 
 const clock = { now: T0 };
@@ -35,13 +40,10 @@ function createHost(followed: string[]) {
     noticeWarnings: [] as FailureNotice[],
     logs: [] as string[],
     writes: [] as Write[],
-    /** What the host does with the notice: a word, an Error it throws, or a promise of either,
-     *  which a row driving a host that moves while the show runs resolves after it moved. */
     noticeWith: (_notice: FailureNotice): unknown => undefined,
     sessionID: () => host.session,
     writeSessionID: () => host.writeSession ?? host.session,
     followedSubjects: () => host.followed,
-    /** Every session the ledger addressed a notice to, in order. */
     noticeSessions: [] as string[],
     async showFailureNotice(
       addressed: string,
@@ -129,6 +131,7 @@ describe("the frames a session was shown", () => {
     expect(ledger.delivered({ event_id: "evt-2" })).toBe(true);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("past the ledger's limit forget the oldest first", async () => {
     for (let index = 0; index < DELIVERY_LEDGER_LIMIT + 1; index += 1) {
       clock.now = T0 + index;
@@ -149,15 +152,11 @@ describe("the frames a session was shown", () => {
     expect(ledger.delivered({ event_id: "evt-late" })).toBe(true);
     expect(host.writes.at(-1)?.delivered).toEqual([{ event_id: "evt-late", at: T0 }]);
 
-    // A write persisting to another session's record records nothing for this one, and says so.
     expect(await ledger.recordDeliveredFor("ses-other", { event_id: "evt-elsewhere" })).toBe(false);
 
     expect(ledger.delivered({ event_id: "evt-elsewhere" })).toBe(false);
   });
 
-  // The write is queued behind the writes before it, and the host can move while it waits: the
-  // answer says the record never reached that session, so its caller reports the loss rather
-  // than reading a `true` that nothing was written for.
   test("recorded for a session the host leaves before the queued write runs answers false", async () => {
     const writing = Promise.withResolvers<void>();
     const landing = Promise.withResolvers<void>();
@@ -169,8 +168,6 @@ describe("the frames a session was shown", () => {
 
     const earlier = ledger.recordDelivered({ event_id: "evt-first" });
     await writing.promise;
-    // Recorded while this session is still the one written for, and queued behind the write in
-    // flight; the host moves before that queue reaches it.
     const queued = ledger.recordDeliveredFor(SESSION, { event_id: "evt-left-in-the-queue" });
     host.writeSession = "ses-other";
     landing.resolve();
@@ -182,8 +179,6 @@ describe("the frames a session was shown", () => {
     ]);
   });
 
-  // A write the host refuses keeps its records for the next write, and the caller is told the
-  // record did not reach the host, so the loss is reported rather than read as kept.
   test("whose write the host refuses answers false, and the next write carries the record", async () => {
     host.writeWith = () => {
       host.writeWith = () => undefined;
@@ -210,8 +205,6 @@ describe("the frames a session was shown", () => {
 
     expect(ledger.delivered({ event_id: "evt-fresh" })).toBe(true);
     expect(ledger.delivered({ event_id: "evt-stale" })).toBe(false);
-    // The restored state is the ledger's own now: with the host following those same topics,
-    // the next followed change writes no state again.
     host.followed = [AGENT, ISSUE];
     await ledger.followedChanged();
     expect(host.writes.at(-1)?.state).toBeUndefined();
@@ -245,6 +238,120 @@ describe("the topics the ledger persists", () => {
   });
 });
 
+describe("the person's unfollows the ledger persists", () => {
+  test("are written with the followed subjects, until released or followed again", async () => {
+    host.followed = [AGENT, ISSUE, TEAM];
+    await ledger.followedChanged();
+    host.followed = [AGENT];
+    await ledger.followedChanged([ISSUE, TEAM, AGENT, ROLE]);
+
+    expect(host.writes.at(-1)?.state).toEqual({
+      topics: [AGENT],
+      unfollowed: [ISSUE, TEAM],
+    });
+    expect(ledger.state()).toEqual({
+      topics: [AGENT],
+      unfollowed: [ISSUE, TEAM],
+    });
+
+    await ledger.released([TEAM]);
+    expect(host.writes.at(-1)?.state).toEqual({ topics: [AGENT], unfollowed: [ISSUE] });
+
+    host.followed = [AGENT, ISSUE];
+    await ledger.followedChanged();
+    expect(host.writes.at(-1)?.state).toEqual({ topics: [AGENT, ISSUE] });
+    expect(ledger.state()).toEqual({ topics: [AGENT, ISSUE] });
+  });
+
+  test("come back from a restore, and a client of the earlier release still reads the state", async () => {
+    const state = { topics: [AGENT], unfollowed: [ISSUE] };
+    ledger.restore({ state, ledger: [] });
+
+    expect(ledger.state()).toEqual(state);
+    await ledger.followedChanged();
+    expect(host.writes).toEqual([]);
+
+    const earlier = z.object({ topics: z.array(z.string()).default([]) });
+    expect(earlier.parse(state)).toEqual({ topics: [AGENT] });
+    expect(LedgerStateSchema.parse({ topics: [AGENT] })).toEqual({ topics: [AGENT] });
+  });
+
+  test("cancels canonical unfollows when the short spelling is followed or confirmed removed", async () => {
+    const short = "team.deploys";
+    const full = "notifications.team.deploys";
+    host.followed = [AGENT];
+    await ledger.followedChanged([short]);
+    expect(ledger.state().unfollowed).toEqual([full]);
+
+    host.followed = [AGENT, short];
+    await ledger.followedChanged();
+    expect(ledger.state().unfollowed).toBeUndefined();
+
+    host.followed = [AGENT];
+    await ledger.followedChanged([full]);
+    await ledger.released([short]);
+    expect(ledger.state().unfollowed).toBeUndefined();
+  });
+
+  test("retains exact short-key releases separately from canonical follows and unfollows", async () => {
+    const short = "github.acme.widgets.pr.7";
+    const full = "notifications.github.acme.widgets.pr.7";
+    host.followed = [AGENT, full];
+    await ledger.followedChanged([ISSUE], [short]);
+    const state = LedgerStateSchema.parse(host.writes.at(-1)?.state);
+    expect(state).toEqual({
+      topics: [AGENT, full],
+      unfollowed: [ISSUE],
+      unreleasedShortKeys: [short],
+    });
+
+    ledger.restore({ state, ledger: [] });
+    expect(ledger.state()).toEqual(state);
+    await ledger.released([], [short]);
+    expect(ledger.state()).toEqual({ topics: [AGENT, full], unfollowed: [ISSUE] });
+
+    ledger.restore({ state, ledger: [] });
+    ledger.restore({ state: { topics: [AGENT] }, ledger: [] });
+    expect(ledger.state()).toEqual({ topics: [AGENT] });
+  });
+});
+
+describe("a resume", () => {
+  test("matches and deduplicates short and full spellings without losing the canonical removal", () => {
+    const short = "team.deploys";
+    const full = "notifications.team.deploys";
+    const state = { topics: [AGENT], unfollowed: [short] };
+    expect(releasedOnResume([short, full], state)).toEqual([full]);
+    expect(releasedOnResume([short, full], state, [short])).toEqual([]);
+  });
+
+  test("releases from the listener's entry only a topic the state records an unfollow of after its last follow", () => {
+    const unfollowed = "notifications.dispatch.issue.DSP-2";
+    const refollowedHere = "notifications.dispatch.issue.DSP-3";
+    const writeFailed = "notifications.dispatch.issue.DSP-4";
+    const derived = "notifications.dispatch.issue.DSP-1";
+    const otherProcess = "notifications.team.other";
+    const entry = [
+      AGENT,
+      ISSUE,
+      unfollowed,
+      refollowedHere,
+      writeFailed,
+      derived,
+      otherProcess,
+      ROLE,
+    ];
+    const state = {
+      topics: [AGENT, ISSUE],
+      unfollowed: [unfollowed, refollowedHere, ISSUE, AGENT, ROLE],
+    };
+
+    expect(releasedOnResume(entry, state, [refollowedHere])).toEqual([unfollowed]);
+    expect(releasedOnResume(entry, { topics: [AGENT] })).toEqual([]);
+    expect(releasedOnResume(entry, undefined)).toEqual([]);
+  });
+});
+
 describe("a frame the session could not be shown", () => {
   test("gets one notice naming it, which is recorded so nothing shows it again", async () => {
     const frame = envelope({ event_id: "evt-lost", payload_summary: "DSP-1 needs review" });
@@ -266,11 +373,6 @@ describe("a frame the session could not be shown", () => {
     expect(host.writes.at(-1)?.delivered).toEqual([{ event_id: "evt-lost", at: T0 }]);
   });
 
-  // The one place the contract leaves the ledger: where the host puts the card. The ledger binds
-  // the work to the session the frame names and then hands the card to the host, so the session
-  // is an argument of the show rather than something the host reads for itself, and a host that
-  // carded whatever conversation it had open could answer that the frame was reported while a
-  // person was shown a message that was never theirs.
   test("is shown to the session the frame names, which the host is told rather than left to read", async () => {
     const frame = envelope({ event_id: "evt-addressed" });
     host.session = SESSION;
@@ -283,15 +385,9 @@ describe("a frame the session could not be shown", () => {
     expect(host.noticeSessions).toEqual([SESSION]);
   });
 
-  // The contract this change is named for, on the one path that can cross it: the host moving
-  // while the notice is in flight. The notice was shown to the session it names before the move,
-  // so the frame is reported and the relay may settle it; what the move takes away is the record,
-  // which only this session's own transcript may carry. An answer of `false` here would hold the
-  // frame on the stream and card the same message a second time on its next delivery.
   test("shown to this session and answered after the host moved is reported, and recorded nowhere", async () => {
     const frame = envelope({ event_id: "evt-shown-then-moved" });
     host.noticeWith = () => {
-      // The host moves while the show runs, as a `/resume` or a `/new` does mid-await.
       host.session = "ses-other";
       host.writeSession = "ses-other";
       return Promise.resolve("shown");
@@ -302,15 +398,11 @@ describe("a frame the session could not be shown", () => {
     );
 
     expect(host.notices.map((notice) => notice.eventId)).toEqual(["evt-shown-then-moved"]);
-    // No record and no write: the transcript that would carry them is another conversation's.
     expect(ledger.delivered(frame)).toBe(false);
     expect(host.writes).toEqual([]);
     expect(host.noticeWarnings).toEqual([]);
   });
 
-  // The other side of the same move: the host refused the notice as it moved, so nobody was told
-  // and the relay must keep the frame. The warning is not raised either, since the person reading
-  // the conversation the host moved to was never the addressee of this message.
   test("refused after the host moved is reported to nobody, and warns nobody", async () => {
     const frame = envelope({ event_id: "evt-refused-then-moved" });
     host.noticeWith = () => {
@@ -334,7 +426,6 @@ describe("a frame the session could not be shown", () => {
 
     host.session = "ses-other";
     host.writeSession = "ses-other";
-    // The answer is what the relay settles on: nobody was told, so the frame stays on the stream.
     expect(
       await ledger.liveFailed(SESSION, frame, new Error("the session it names is closed"))
     ).toBe(false);
@@ -346,7 +437,6 @@ describe("a frame the session could not be shown", () => {
       "delivery ledger: a failed frame was not reported here; the session it names is closed",
     ]);
 
-    // The host is back on the session the frame named: its failure is told there.
     host.session = SESSION;
     host.writeSession = SESSION;
     expect(await ledger.liveFailed(SESSION, frame, new Error("the transcript write failed"))).toBe(
@@ -360,7 +450,6 @@ describe("a frame the session could not be shown", () => {
   test("whose notice the host queued is left for the host to record", async () => {
     host.noticeWith = () => "queued";
 
-    // Queued is the host taking the notice on, so the frame is reported and the relay may ack it.
     expect(
       await ledger.liveFailed(SESSION, envelope({ event_id: "evt-queued" }), new Error("busy"))
     ).toBe(true);
@@ -372,7 +461,6 @@ describe("a frame the session could not be shown", () => {
   test("whose notice failed too is warned about, and recorded nowhere", async () => {
     host.noticeWith = () => new Error("the card could not be written");
 
-    // The notice itself failed, so nobody was told and the relay must keep the frame.
     expect(
       await ledger.liveFailed(SESSION, envelope({ event_id: "evt-twice" }), new Error("busy"))
     ).toBe(false);

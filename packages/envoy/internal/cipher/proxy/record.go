@@ -1,18 +1,9 @@
-// packages/envoy/internal/cipher/proxy/record.go
-// What each answer a handler of the proxy port writes records: an answer id, which the answer
-// carries in its X-Broker-Answer-Id header (answer.Header); its count on broker_answers_total
-// under caller class airlock, the counter the API port's answers are counted on (answer.Count);
-// and, for a refusal, the one line refuse writes (bound.go). The answers net/http writes itself
-// before any handler runs - a 400 for a malformed request, a 431, a 417, and the inner server's
-// 400 "Client sent an HTTP request to an HTTPS server" to plain HTTP on a decrypted connection -
-// record none of these. The API port's recorder is answer.Middleware; this port has its own,
-// because what its refusals name - the host, the reason, the grant - is this package's, and
-// because its answers are tunnels, joins and streams that a recorder holding a body back would
-// break.
 package proxy
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -95,6 +86,11 @@ const (
 	// project-channels secret spent other than on a post to a channel its owner named
 	// (slackPostAllowed).
 	codeChannelNotAllowed = "CHANNEL_NOT_ALLOWED"
+	// serveBound: a request carrying an App token's placeholder outside its GitHub API routes.
+	codeAppTokenRefused = "APP_TOKEN_REFUSED"
+	// serveBound: a request to /installation/token, GitHub's revoke of the installation token a
+	// placeholder stands for, which other grants may spend too.
+	codeTokenRevokeRefused = "TOKEN_REVOKE_REFUSED"
 )
 
 // answerWriter is one answer of the proxy port as it is written: its id, which it sets in the
@@ -130,27 +126,35 @@ type answerWriter struct {
 func (s *Server) record(hijacked int, next func(http.ResponseWriter, *http.Request)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &answerWriter{ResponseWriter: w, id: answer.NewID(), hijacked: hijacked}
-		defer rec.count(s.answers)
+		defer rec.count(r.Context(), s.answers)
 		next(rec, r)
 		if rec.status == 0 {
-			// A handler that wrote nothing answers 200 with no body, which net/http sends once
-			// it returns; the id goes with it.
 			rec.WriteHeader(http.StatusOK)
 		}
 	})
 }
 
-// count counts the answer on answers, under caller class airlock.
-func (w *answerWriter) count(answers *metrics.Counter) {
+// count counts the answer on answers, under caller class airlock. ctx is the context of the
+// request the answer is for, read once the handler has returned and before net/http ends it. An
+// answer of 500 and above the proxy wrote itself, rather than carried, to a request whose context
+// ended with context.Canceled reached nobody: its command closed its connection or ended its
+// request first, as GRANT_UNREADABLE's 503 to a command that left while its grant was read is. It
+// is counted cancelled under its code (answer.CountCallerEnded), as the API port counts an answer
+// whose caller had gone. Every other answer is counted by its status and its code, a 503 that a
+// read's bound ended among them, which is the broker's own failure.
+func (w *answerWriter) count(ctx context.Context, answers *metrics.Counter) {
 	status := w.status
 	if status == 0 {
 		status = http.StatusInternalServerError
 	}
-	if w.carried {
+	switch {
+	case w.carried:
 		answer.CountCarried(answers, status, answer.CallerAirlock)
-		return
+	case w.status >= http.StatusInternalServerError && errors.Is(ctx.Err(), context.Canceled):
+		answer.CountCallerEnded(answers, status, w.code, answer.CallerAirlock)
+	default:
+		answer.Count(answers, status, w.code, answer.CallerAirlock)
 	}
-	answer.Count(answers, status, w.code, answer.CallerAirlock)
 }
 
 // answerOf is the answerWriter w is or wraps, through Unwrap as http.ResponseController reaches
@@ -283,6 +287,17 @@ const (
 	forwardedHeader = "Cipher-Proxy-Forwarded"
 	codeHeader      = "Cipher-Proxy-Code"
 )
+
+// valuesRemovedHeader is the count a request's 407 carries when the read that refused it found
+// its grant ended and took the grant's entry out of this pod's value cache (valuesRemoved): the
+// entries taken out, in broker_airlock_value_entries' own units, set once that removal has
+// finished and before the 407 is written. An answer that took nothing out carries none, nor does
+// a refusal of a placeholder no row holds, which names no grant. A service's answer the proxy
+// carried never carries one, to a bound host (serveBound's ModifyResponse, statusWriter) or in the
+// clear to an unbound one (servePlain's ModifyResponse, plainWriter); a tunnel's bytes the proxy
+// never reads. So the header reads as the proxy's own only on an answer that says
+// Cipher-Proxy-Forwarded: false.
+const valuesRemovedHeader = "Cipher-Proxy-Values-Removed"
 
 // ownAnswer marks an answer the proxy writes itself, before its status is written.
 func ownAnswer(w http.ResponseWriter, code string) {

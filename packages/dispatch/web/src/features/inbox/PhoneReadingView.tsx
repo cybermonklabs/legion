@@ -11,49 +11,53 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { canvasText, card } from "../../theme/classes";
+import { canvasText, card } from "../../theme/shell-classes";
+import { placeInView, putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
-import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
+import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
+import { theAnswerKeeperMovedIt } from "./answer-place";
 import { type InboxListRow, rowId } from "./list-row";
-import { PhoneShape, phoneControl } from "./phone-controls";
+import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 
-/** The reading view's way to the rows beside the open one, in the order the list draws them:
- *  undefined where the open row has no row that side (`PaneSelection.neighbour`). */
 interface ReadingViewSteps {
-  readonly next: (() => void) | undefined;
-  readonly previous: (() => void) | undefined;
+  readonly next: ((event: Event) => void) | undefined;
+  readonly previous: ((event: Event) => void) | undefined;
 }
 
-/** What the Inbox may do with a phone reading view's More from outside it: a key that reaches a
- *  control of the view (`h`, `y`, or a landing on Snooze or Copy reference) acts on it once it is
- *  on the screen, which for a control of the head under More means once More is open. */
 export interface PhoneMore {
   readonly reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
 }
 
-/** The open item's title on a phone's strip: the issue, document or session it belongs to, as
- *  the list's row names it, on one line that ends in an ellipsis. */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-1 items-center" data-inbox-reading-title="">
+    <div
+      className={`flex items-center text-sm ${row.kind === "thread" ? "flex-1 min-w-0" : "flex-auto"}`}
+      data-inbox-reading-title=""
+    >
       {row.kind === "ask" ? (
-        <InboxOwnerLink ask={row.ask} rowOwner={false} />
+        <InboxOwnerLink ask={row.ask} elementTiming="inbox-content" fitStrip rowOwner={false} />
+      ) : row.kind === "answered" ? (
+        <AskOwnerLink
+          elementTiming="inbox-content"
+          fitStrip
+          owner={row.answered.entries[0].owner}
+        />
       ) : (
-        <ThreadOwnerLine className="min-w-0 truncate text-sm font-semibold" thread={row.thread} />
+        <ThreadOwnerLine
+          className="min-w-0 truncate text-sm font-semibold"
+          elementTiming="inbox-content"
+          thread={row.thread}
+        />
       )}
     </div>
   );
 }
 
-/** With the keyboard up, the box the reader types in stays in the part of the body they can
- *  see. The shell caps `<main>` at the keyboard's top edge (`useKeyboardFit`), which shortens
- *  the body under the box; the frame after that cap scrolls the box back into the body. A frame
- *  and not the event's own task: the shell's write is a listener of the same event, and this one
- *  must run after it. */
 function keepTypingInView(): KeyboardWrites {
   let frame = 0;
   return {
@@ -63,57 +67,38 @@ function keepTypingInView(): KeyboardWrites {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const box = document.activeElement;
-        if (box instanceof HTMLTextAreaElement) box.scrollIntoView({ block: "nearest" });
+        if (box instanceof HTMLTextAreaElement) placeInView(box, { block: "nearest" });
       });
     },
   };
 }
 
-/** How far the item must scroll down before the strip slides away: the strip's own 44 px. */
 const STRIP_HEIGHT = 44;
-/** A scroll smaller than this moves the strip neither way: a finger's tremor is no intent. */
 const SCROLL_SLACK = 4;
 
-/**
- * On a phone, the row the reader opened, in place of the list: its reading pane (`children`) in
- * the whole height, scrolling in itself with its answer box, under one strip of 44 px that lies
- * over its top. In this order, which is also the order of the focus and of a screen reader:
- *
- * - **Strip**, one line that never wraps: Back, the item's title, which is the one element that
- *   shortens, the item's marks (`StripMark`: a question's urgency, an approval's state), the
- *   previous and the next item, and **More**. Each control is a shape and no word
- *   (`phoneControl`). It slides away as the reader scrolls the item down and comes back as they
- *   scroll up or as the focus enters it; it stays while More is open, and each row opens with it
- *   in place.
- * - **More**: the pane head's controls (`PaneHead`), in a panel over the item under the strip. A
- *   press outside it, a scroll down, a step to another row, and the head's own moves in the item
- *   (Skip to the answer, Next change) close it. A control's refusal or dialog stays in it while it
- *   is open. The Inbox shows it through `more` for a key that reaches one of its controls.
- * - **Body**: the pane, whose scroller starts its content under the strip, and whose question
- *   card draws a short top (`AskCard`), so the item's words start right under the strip.
- */
 export function PhoneReadingView({
   children,
+  itemControlsHost,
   more,
   onBack,
   row,
+  selectionShown,
   steps,
   viewRef,
 }: {
   children: ReactNode;
+  itemControlsHost: HTMLSpanElement | null;
   more: RefObject<PhoneMore | null>;
   onBack: () => void;
   row: InboxListRow;
+  selectionShown: boolean;
   steps: ReadingViewSteps;
-  /** The view's box, where the Inbox's keys act while it shows (`holdPane`). */
   viewRef: RefCallback<HTMLDivElement>;
 }): ReactNode {
   const id = rowId(row);
   const menuId = useId();
   const [mark, setMark] = useState<HTMLElement | null>(null);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
-  // More is open for one row, and the strip hidden for one row: another row closes the one and
-  // shows the other.
   const [menuFor, setMenuFor] = useState<string | undefined>(undefined);
   const menuOpen = menuFor === id;
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
@@ -123,7 +108,12 @@ export function PhoneReadingView({
     setStripHiddenFor(undefined);
   }, [id]);
   const closeMenu = useCallback(() => setMenuFor(undefined), []);
-  const slots = useMemo(() => ({ closeMenu, mark, menu }), [closeMenu, mark, menu]);
+  useLayoutEffect(() => {
+    if (selectionShown) {
+      closeMenu();
+      setStripHiddenFor(undefined);
+    }
+  }, [closeMenu, selectionShown]);
   const panelRef = useRef<HTMLElement | null>(null);
   const menuRef = useCallback((node: HTMLDivElement | null) => {
     panelRef.current = node;
@@ -134,8 +124,16 @@ export function PhoneReadingView({
     (open: boolean) => (open ? openMenu() : closeMenu()),
     [closeMenu, openMenu]
   );
-  usePanelDismiss({ onOpenChange: onMenuOpenChange, open: menuOpen, panelRef, triggerRef });
-  // What a key asked of More, run in the commit that shows it, once its controls can take focus.
+  const holdPanels = usePanelDismiss({
+    onOpenChange: onMenuOpenChange,
+    open: menuOpen,
+    panelRef,
+    triggerRef,
+  });
+  const slots = useMemo(
+    () => ({ closeMenu, holdPanels, mark, menu }),
+    [closeMenu, holdPanels, mark, menu]
+  );
   const afterShown = useRef<(() => void) | null>(null);
   useImperativeHandle(
     more,
@@ -159,17 +157,18 @@ export function PhoneReadingView({
   }, [menuOpen]);
   const body = useRef<HTMLDivElement>(null);
   useKeyboardFrame(body, true, keepTypingInView);
-  // The pane's one scroller does not bubble its scroll, so the body hears it as it is captured.
   useEffect(() => {
+    if (selectionShown) return;
     const element = body.current;
     if (element === null) return;
-    let last = 0;
+    let last = element.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR)?.scrollTop ?? 0;
     const onScroll = (event: Event) => {
       const scroller = event.target;
       if (!(scroller instanceof HTMLElement) || !scroller.matches(PANE_SCROLLER_SELECTOR)) return;
       const top = scroller.scrollTop;
       const moved = top - last;
       last = top;
+      if (theAnswerKeeperMovedIt(scroller)) return;
       if (top <= STRIP_HEIGHT || moved < -SCROLL_SLACK) {
         setStripHiddenFor(undefined);
       } else if (moved > SCROLL_SLACK) {
@@ -179,87 +178,88 @@ export function PhoneReadingView({
     };
     element.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => element.removeEventListener("scroll", onScroll, { capture: true });
-  }, [id]);
-  // The next row opens at its top, not where the reader left the last one: the pane's scroller
-  // outlives the row. Set before the step, so a flow that places its row (a decision block at
-  // its section) places it after this.
-  const step = (go: (() => void) | undefined) =>
+  }, [id, selectionShown]);
+  const step = (go: ((event: Event) => void) | undefined) =>
     go === undefined
       ? undefined
-      : () => {
+      : (event: { nativeEvent: Event }) => {
           const scroller = body.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
-          if (scroller !== null && scroller !== undefined) scroller.scrollTop = 0;
-          go();
+          if (scroller !== null && scroller !== undefined) putTheBoxAt(scroller, 0);
+          go(event.nativeEvent);
         };
   const previous = step(steps.previous);
   const next = step(steps.next);
+  const itemControls = (
+    <>
+      <button
+        aria-label="Previous item"
+        className={phoneControl}
+        data-inbox-previous=""
+        disabled={previous === undefined}
+        onClick={previous}
+        type="button"
+      >
+        <PhoneShape shape="previous" />
+      </button>
+      <button
+        aria-label="Next item"
+        className={phoneControl}
+        data-inbox-next=""
+        disabled={next === undefined}
+        onClick={next}
+        type="button"
+      >
+        <PhoneShape shape="next" />
+      </button>
+      <button
+        aria-controls={menuId}
+        aria-expanded={menuOpen}
+        aria-label="More"
+        className={phoneControl}
+        data-inbox-more=""
+        onClick={menuOpen ? closeMenu : openMenu}
+        ref={triggerRef}
+        type="button"
+      >
+        <PhoneShape shape="more" />
+      </button>
+    </>
+  );
   return (
-    // One column and one row of `minmax(0, 1fr)`: an implicit track is as wide as its widest
-    // item's narrowest form, and the pane would widen it past the screen. The strip and the panel
-    // are positioned over the body, so only the body takes the grid's cell.
     <div
       className="relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
       data-inbox-reading-row={id}
       data-testid="inbox-reading-view"
       ref={viewRef}
     >
+      {selectionShown ? null : (
+        <div
+          className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+          data-inbox-reading-bar=""
+          data-inbox-strip-hidden={stripHidden ? "" : undefined}
+        >
+          <PhoneBackButton onBack={onBack} />
+          <ReadingViewTitle row={row} />
+          <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
+          {itemControls}
+        </div>
+      )}
+      {selectionShown && itemControlsHost !== null
+        ? createPortal(itemControls, itemControlsHost)
+        : null}
+      {}
       <div
-        className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
-        data-inbox-reading-bar=""
-        data-inbox-strip-hidden={stripHidden ? "" : undefined}
-      >
-        <button
-          aria-label="Back to the Inbox list"
-          className={phoneControl}
-          data-inbox-back=""
-          onClick={onBack}
-          type="button"
-        >
-          <PhoneShape shape="back" />
-        </button>
-        <ReadingViewTitle row={row} />
-        <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
-        <button
-          aria-label="Previous item"
-          className={phoneControl}
-          data-inbox-previous=""
-          disabled={previous === undefined}
-          onClick={previous}
-          type="button"
-        >
-          <PhoneShape shape="previous" />
-        </button>
-        <button
-          aria-label="Next item"
-          className={phoneControl}
-          data-inbox-next=""
-          disabled={next === undefined}
-          onClick={next}
-          type="button"
-        >
-          <PhoneShape shape="next" />
-        </button>
-        <button
-          aria-controls={menuId}
-          aria-expanded={menuOpen}
-          aria-label="More"
-          className={phoneControl}
-          data-inbox-more=""
-          onClick={menuOpen ? closeMenu : openMenu}
-          ref={triggerRef}
-          type="button"
-        >
-          <PhoneShape shape="more" />
-        </button>
-      </div>
-      <div
-        className={`absolute inset-x-0 top-11 z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
+        className={`absolute inset-x-0 ${selectionShown ? "top-0" : "top-11"} z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
         data-inbox-more-menu=""
         hidden={!menuOpen}
         id={menuId}
         ref={menuRef}
+        tabIndex={-1}
       />
-      <div className="min-h-0 min-w-0 [&_[data-testid=inbox-pane-scroller]]:pt-11" ref={body}>
+      <div
+        className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-11"}`}
+        ref={body}
+      >
         <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>
       </div>
     </div>

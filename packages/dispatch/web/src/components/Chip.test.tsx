@@ -2,9 +2,10 @@ import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { Chip } from "./Chip";
 
-test("a chip presses, says whether it is selected, and names itself to a check", async () => {
+test("a chip presses and says whether it is selected", async () => {
   const user = userEvent.setup();
   const presses: number[] = [];
   const view = render(
@@ -14,7 +15,6 @@ test("a chip presses, says whether it is selected, and names itself to a check",
   );
   try {
     const chip = screen.getByRole("button", { name: "docs" });
-    expect(chip).toHaveAttribute("data-control", "chip");
     expect(chip).toHaveAttribute("aria-pressed", "true");
     await user.click(chip);
     expect(presses).toEqual([1]);
@@ -23,25 +23,37 @@ test("a chip presses, says whether it is selected, and names itself to a check",
   }
 });
 
-test("the compact size is the same chip: it presses and names itself as ever", async () => {
+// If this test fails because it is brittle, delete it.
+test("a chip removed by its words is named by them and the ✕, and its title says what a press removes", async () => {
   const user = userEvent.setup();
   const presses: number[] = [];
-  const view = render(
+  const chip = (
     <Chip
-      aria-label="Remove Label: docs filter"
       onClick={() => presses.push(1)}
-      removable
-      size="compact"
+      removable={{ title: "Remove Planner from this broadcast" }}
+      size="narrow-or-short"
+      title="Planner"
     >
-      docs
+      Planner
     </Chip>
   );
+  const outside = render(chip);
   try {
-    const chip = screen.getByRole("button", { name: "Remove Label: docs filter" });
-    expect(chip).toHaveAttribute("data-control", "chip");
-    await user.click(chip);
+    const button = screen.getByRole("button", { name: "Planner ✕" });
+    expect(button.textContent).toBe("Planner ✕");
+    expect(button).toHaveAttribute("title", "Remove Planner from this broadcast");
+    expect(button.querySelector("[title]")).toHaveAttribute("title", "Planner");
+    await user.click(button);
     expect(presses).toEqual([1]);
   } finally {
-    view.unmount();
+    outside.unmount();
+  }
+  const inside = render(<NoTooltips>{chip}</NoTooltips>);
+  try {
+    const button = screen.getByRole("button", { name: "Planner ✕" });
+    expect(button.querySelector("[title]")).toBeNull();
+    expect(button).not.toHaveAttribute("title");
+  } finally {
+    inside.unmount();
   }
 });

@@ -8,17 +8,14 @@ import (
 	"strings"
 )
 
-// structRef is a named struct type, the declaration holding it, and the package that declares it.
 type structRef struct {
 	src  *source
 	spec *ast.TypeSpec
 	decl *ast.GenDecl
 }
 
-// doc is the type's doc comment, or its declaration's when the type is declared alone.
 func (r structRef) doc() string { return docOf(r.spec.Doc, r.decl.Doc) }
 
-// pkg parses one of the broker's own packages, once.
 func (g *graph) pkg(dir string) (*source, error) {
 	if src, ok := g.pkgs[dir]; ok {
 		return src, nil
@@ -31,8 +28,6 @@ func (g *graph) pkg(dir string) (*source, error) {
 	return src, nil
 }
 
-// structOf is the named struct type e names from a file of src: one of src's own types, or
-// pkg.Name from one of the broker's packages. ok is false for any other type.
 func (g *graph) structOf(src *source, file *ast.File, e ast.Expr) (structRef, bool, error) {
 	switch x := e.(type) {
 	case *ast.Ident:
@@ -40,8 +35,6 @@ func (g *graph) structOf(src *source, file *ast.File, e ast.Expr) (structRef, bo
 		if ts == nil {
 			return structRef{}, false, nil
 		}
-		// A name for another package's type — `type answer = pkg.Answer`, which a route uses so
-		// its answer is documented from the type that defines it — resolves to that type.
 		if sel, ok := ts.Type.(*ast.SelectorExpr); ok {
 			return g.structOf(src, src.fileOf(ts), sel)
 		}
@@ -70,15 +63,12 @@ func (g *graph) structOf(src *source, file *ast.File, e ast.Expr) (structRef, bo
 	return structRef{}, false, nil
 }
 
-// jsonField is one JSON field of a struct type, with the object it holds when it holds one.
 type jsonField struct {
 	Name, Type, Doc string
 	Object          *structRef
-	Many            bool // the field is an array of Object
+	Many            bool
 }
 
-// fields reads a struct type's JSON fields from their tags, refusing a field with no doc comment
-// saying what it is or a type refgen cannot name as JSON.
 func (g *graph) fields(ref structRef) ([]jsonField, error) {
 	st, ok := ref.spec.Type.(*ast.StructType)
 	if !ok {
@@ -99,9 +89,6 @@ func (g *graph) fields(ref structRef) ([]jsonField, error) {
 			return nil, fmt.Errorf("%s: field %s of %s has no json tag", ref.src.at(f), f.Names[0].Name, ref.spec.Name.Name)
 		}
 		if jsonTag == "-" {
-			// A field the body writes itself, not as this struct's own JSON: one tagged
-			// refgen:"store-settings" is each store's own settings fields, written after the
-			// fields above (settingsResponse.MarshalJSON).
 			if _, ok := reflect.StructTag(tag).Lookup("refgen"); ok {
 				storeFields, err := g.storeSettingsFields(reflect.StructTag(tag).Get("refgen"), ref.src.at(f))
 				if err != nil {
@@ -121,22 +108,22 @@ func (g *graph) fields(ref structRef) ([]jsonField, error) {
 		if err != nil {
 			return nil, err
 		}
-		if options == "omitempty" {
-			field.Type += " or absent"
+		for option := range strings.SplitSeq(options, ",") {
+			if option == "omitempty" || option == "omitzero" {
+				field.Type += " or absent"
+				break
+			}
 		}
 		out = append(out, field)
 	}
 	return out, nil
 }
 
-// storeSettingsFields is the JSON fields each secret store's own SettingsFields struct declares,
-// in registry file order, for a body field tagged refgen:"store-settings". Any other refgen tag
-// is a mistake, named at where.
 func (g *graph) storeSettingsFields(tag, where string) ([]jsonField, error) {
 	if tag != "store-settings" {
 		return nil, fmt.Errorf("%s: refgen:%q is no tag refgen knows; the one it knows is store-settings", where, tag)
 	}
-	ids, err := storeIDs(g.src.root)
+	ids, err := registryIDs(g.src.root, storeRegistryDir, "backends.go")
 	if err != nil {
 		return nil, err
 	}
@@ -156,12 +143,24 @@ func (g *graph) storeSettingsFields(tag, where string) ([]jsonField, error) {
 		}
 		out = append(out, fields...)
 	}
+	providers, err := providerPackages(g.src.root, g.pkg)
+	if err != nil {
+		return nil, err
+	}
+	for _, provider := range providers {
+		ts, gd := provider.typeSpec("SettingsFields")
+		if ts == nil {
+			continue
+		}
+		fields, err := g.fields(structRef{provider, ts, gd})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, fields...)
+	}
 	return out, nil
 }
 
-// jsonType names a Go field type as its JSON appears on the wire: a pointer is the value or null,
-// a slice an array, a time.Time an RFC 3339 string, and a named struct an object, which it records
-// on field so its own fields can be listed.
 func (g *graph) jsonType(src *source, file *ast.File, e ast.Expr, field *jsonField) (string, error) {
 	switch x := e.(type) {
 	case *ast.StarExpr:
@@ -196,11 +195,6 @@ func (g *graph) jsonType(src *source, file *ast.File, e ast.Expr, field *jsonFie
 		case named && pkgName.Name == "time" && x.Sel.Name == "Time":
 			return "string (RFC 3339 time)", nil
 		case named && pkgName.Name == "json" && x.Sel.Name == "RawMessage":
-			// A json.RawMessage is a document the broker passes through exactly as it holds it,
-			// so the page names it as the JSON it is rather than listing fields the Go type
-			// does not have. store.GrantLogEvent.Raw, which the grant-log route answers, is the
-			// field that drove this: an audit row's own detail object, whose keys belong to
-			// that row's kind and vary with it.
 			return "any JSON value", nil
 		}
 	}
@@ -215,9 +209,11 @@ func (g *graph) jsonType(src *source, file *ast.File, e ast.Expr, field *jsonFie
 	return "object", nil
 }
 
-// writeFields writes a table of ref's JSON fields, then one for each object a field holds, each
-// titled with the object's path from the body (path is "" for the body itself).
 func (g *graph) writeFields(b *strings.Builder, ref structRef, path string) error {
+	return g.writeFieldsBelow(b, ref, path, map[string]string{})
+}
+
+func (g *graph) writeFieldsBelow(b *strings.Builder, ref structRef, path string, listed map[string]string) error {
 	fields, err := g.fields(ref)
 	if err != nil {
 		return err
@@ -226,6 +222,9 @@ func (g *graph) writeFields(b *strings.Builder, ref structRef, path string) erro
 	for _, f := range fields {
 		fmt.Fprintf(b, "| `%s` | `%s` | %s |\n", f.Name, cellCode(f.Type), cell(capitalize(f.Doc)))
 	}
+	key := ref.src.dir + "." + ref.spec.Name.Name
+	listed[key] = path
+	defer delete(listed, key)
 	for _, f := range fields {
 		if f.Object == nil {
 			continue
@@ -237,8 +236,16 @@ func (g *graph) writeFields(b *strings.Builder, ref structRef, path string) erro
 		if f.Many {
 			sub += "[]"
 		}
+		if at, ok := listed[f.Object.src.dir+"."+f.Object.spec.Name.Name]; ok {
+			table := "the body's table"
+			if at != "" {
+				table = "the table of `" + at + "`"
+			}
+			fmt.Fprintf(b, "\n`%s` holds the fields %s lists.\n", sub, table)
+			continue
+		}
 		fmt.Fprintf(b, "\nFields of `%s`:\n\n", sub)
-		if err := g.writeFields(b, *f.Object, sub); err != nil {
+		if err := g.writeFieldsBelow(b, *f.Object, sub, listed); err != nil {
 			return err
 		}
 	}

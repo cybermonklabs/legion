@@ -1,57 +1,24 @@
 #!/usr/bin/env bash
-# Measures in production the time the server takes to answer the priorities read in each of its two
-# forms (the check c-both-forms-production): the p90 of the access log's `elapsed_ms` over three
-# hours of production's own reads of GET /api/v1/priorities, read back from the deployment's
-# container logs. It sends no read of the priorities itself.
-#
-# Inputs: DISPATCH_URL (the deployed Dispatch), MERGE_SHA (the merge commit the fleet must carry)
-# and LOGGING_PROJECT (the project that holds the deployment's container logs), all three
-# required; and FLEET_SINCE, the time an earlier look printed, from which the three hours run.
-# WINDOW_START, which only the check's negative control sets, is the start of the three hours: the
-# look then skips the test of the fleet's commit and the wait for it.
-#
-# A look: /healthz's `fleet_commit`, the commit every live server process serves, must carry
-# MERGE_SHA by GitHub's compare (`identical` or `ahead`); the three hours from FLEET_SINCE must have
-# passed; then `gcloud logging read` gives the access log lines of route /api/v1/priorities in those
-# hours, and the look keeps those of `method=GET` and `status=200`. A line carries no query string,
-# so its `bytes`, the bytes sent after compression, tell the two forms apart: a line below 2,048
-# bytes is the summary (`?summary=true`, two counts and no row), and one at or above it is the full
-# read. Each form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending
-# order.
-#
-# Output: for each form, `the full read: p90 N ms over M reads, at most 200 ms` or `..., over 200
-# ms` and `the full read: smallest S bytes, largest L bytes`, the same two for `the summary`, and
-# `<form>: M reads, fewer than 200` for a form the three hours hold fewer than 200 reads of. A look
-# that waits for the three hours to pass, or for a form's 200 reads, ends on `read again at or
-# after <time> with FLEET_SINCE=<time>` (WINDOW_START=<time> under WINDOW_START), which names the
-# value the next look takes. A look that waits for the fleet ends on a line of its own that says
-# which: the fleet serves no one commit, it does not carry MERGE_SHA, GitHub did not answer, or
-# GitHub's compare says neither way. That line names no value: the next look takes the inputs this
-# one took.
-#
-# Exit codes: 0 both forms at most 200 ms over at least 200 reads each; 1 a form over 200 ms; 2 the
-# look cannot measure (an input unset or malformed, no answer from /healthz, a log read that
-# failed, a line of the route without its fields); 3 a look that waits (a fleet that does not carry
-# the merge or serves no one commit, a compare GitHub does not answer, three hours still to come,
-# or a form with fewer than 200 reads). Exit 1 comes before exit 3.
 
 set -euo pipefail
 set +x
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: DISPATCH_URL=<deployed Dispatch> MERGE_SHA=<merge commit> \
-         LOGGING_PROJECT=<project of the container logs> [FLEET_SINCE=<time>] \
-         priorities-production.sh
-       (FLEET_SINCE as an earlier look printed it, YYYY-MM-DDTHH:MM:SSZ; WINDOW_START=<time> in
-       its place is for the check's negative control alone)
+Usage: DISPATCH_URL=<deployed Dispatch> DISPATCH_TOKEN=<agent bearer> MERGE_SHA=<merge commit> \
+         LOGGING_PROJECT=<project of the container logs> [FLEET_SINCE=<time> FLEET_COMMIT=<commit>] \
+         [PROBE_ID=<id> PROBE_AT=<time> PROBE_STOPPED=<value>] priorities-production.sh
+       (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; each value as an
+       earlier look printed it, each time YYYY-MM-DDTHH:MM:SSZ; WINDOW_START=<time> in place of
+       FLEET_SINCE and FLEET_COMMIT is for the check's negative control alone)
 USAGE
 }
 
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_env DISPATCH_URL MERGE_SHA LOGGING_PROJECT
-require_commands curl date gcloud gh jq sort
+read_bearer
+require_commands curl date gcloud gh jq od sleep sort
 
 # shellcheck disable=SC2031 # the DISPATCH_URL `cli` exports is its own; this one is the caller's
 readonly base="${DISPATCH_URL%/}"
@@ -60,27 +27,31 @@ readonly merge="$MERGE_SHA"
 [[ -z "${FLEET_SINCE:-}" || -z "${WINDOW_START:-}" ]] ||
   cannot_measure "FLEET_SINCE and WINDOW_START both name the start of the three hours: set one"
 
-readonly route=/api/v1/priorities
-readonly forms=(full summary)
-declare -rA title=([full]='the full read' [summary]='the summary')
-readonly summary_below=2048 bound_ms=200 reads_wanted=200 window_s=10800 max_time_s=60
+readonly route=/api/v1/priorities full='the full read'
+readonly summary_below=2048 reads_wanted=200 window_s=10800 max_time_s=60
+readonly forms=(summary)
+declare -rA title=([summary]='the summary')
+declare -rA probe_path=([summary]="$route?summary=true")
+readonly agent_prefix=priorities-production probe_route="$route"
 
 work_dir
 trap 'rm -rf "$work"' EXIT
+printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
-# now: the host's clock, in seconds since the epoch.
-now() {
-  local seconds
-  seconds="$(date -u +%s)"
-  [[ "$seconds" =~ ^[0-9]+$ ]] || cannot_measure "date -u +%s answered $seconds, not a count of seconds"
-  printf '%s' "$seconds"
+probe_first_answer() {
+  jq -e '(.work_under_no_priority.count | type) == "number" and (.priority_work_parked.count | type) == "number"' \
+    "$work/body" >/dev/null 2>&1 ||
+    cannot_measure "${title[$1]}: the first answer of GET ${probe_path[$1]} holds no work_under_no_priority.count and priority_work_parked.count as numbers: $(head -c 300 "$work/body" 2>/dev/null)"
 }
 
+probe_numbers
+probe_inputs
+[[ -z "${WINDOW_START:-}" ]] || ((replay == 0)) ||
+  cannot_measure "WINDOW_START sends no probe and reads none back: set it without PROBE_ID, PROBE_AT and PROBE_STOPPED"
+
 if [[ -n "${WINDOW_START:-}" ]]; then
-  # The negative control: the three hours it names, whatever commit the fleet serves.
   epoch WINDOW_START
   start_s="$epoch_s"
-  since_name=WINDOW_START
   printf "WINDOW_START=%s: this look reads the three hours from that time and skips the test of the fleet's commit\n" \
     "$WINDOW_START"
   now_s="$(now)"
@@ -92,9 +63,7 @@ if [[ -n "${WINDOW_START:-}" ]]; then
 else
   [[ -z "${FLEET_SINCE:-}" ]] || epoch FLEET_SINCE
 
-  # First: the commit every live server process serves, and whether it carries the merge.
-  code="$(curl --compressed --max-time "$max_time_s" -sS -o "$work/healthz" -w '%{http_code}' \
-    "$base/healthz" 2>"$work/curl" </dev/null)" || code=000
+  fetch "$work/healthz" "$base/healthz"
   fleet_commit "$code"
   readonly fleet
   carries "$fleet"
@@ -103,94 +72,116 @@ else
       "$fleet" "$merge" "$compared"
     exit 3
   fi
+  if ((replay)); then
+    [[ "$probe_commit" == "$fleet" ]] || carries "$probe_commit"
+    [[ "$carried" == yes ]] ||
+      cannot_measure "probe $probe_id read $probe_commit, which does not carry $merge (GitHub's compare: $compared): it read another build"
+  fi
 
-  # Second: the three hours from FLEET_SINCE, or from now where no earlier look named it.
   now_s="$(now)"
-  if [[ -n "${FLEET_SINCE:-}" ]]; then
-    start_s="$epoch_s"
-  else
-    start_s="$now_s"
-  fi
-  since_name=FLEET_SINCE
-  if ((now_s < start_s + window_s)); then
-    printf "production's fleet serves %s, which carries the merge: read again at or after %s with FLEET_SINCE=%s\n" \
-      "$fleet" "$(stamp $((start_s + window_s)))" "$(stamp "$start_s")"
-    exit 3
-  fi
+  fleet_since "$now_s"
+  if ((earlier_s > since_s)); then since_s="$earlier_s" since="$FLEET_SINCE"; fi
+  fleet_waits "$now_s" "$window_s"
+  start_s="$since_s"
   printf "production's fleet serves %s, which carries %s (GitHub's compare: %s): this look reads the three hours from %s\n" \
-    "$fleet" "$merge" "$compared" "$(stamp "$start_s")"
+    "$fleet" "$merge" "$compared" "$since"
 fi
-readonly start_s since_name
+readonly start_s
 readonly end_s=$((start_s + window_s))
 start="$(stamp "$start_s")"
 end="$(stamp "$end_s")"
 readonly start end
 
-# Third: the access log lines of the route in those three hours.
 access_log "textPayload:\"route=$route \"" "timestamp>=\"$start\"" "timestamp<\"$end\""
 
-# Fourth: the lines of GET answered 200, each form told by its bytes. The fields before `path` are
-# the first a line holds, and `status`, `elapsed_ms` and `bytes` come after `user_agent`, with only
-# fields the server writes after them (the four timings `db_ms`, `db_calls`, `db_wait_ms` and
-# `roster_wait_ms`, then `credential`, `search_key`, `search_shape` and `aborted` where a line
-# carries them). So the last run of the three is the one the handler wrote, never one out of a
-# quoted user agent.
 readonly head_fields=' msg="dispatch: request" method=([^ ]*) route=([^ ]*) path='
-readonly tail_fields='^.* status=([0-9]+) elapsed_ms=([0-9]+) bytes=([0-9]+) '
-declare -A reads=() smallest=() largest=()
-for form in "${forms[@]}"; do
-  reads[$form]=0 smallest[$form]='' largest[$form]=''
-  : >"$work/elapsed-$form"
-done
-lines=0
-kept=0
+readonly tail_fields='^.* user_agent=("([^"\\]|\\.)*"|[^ "=]*) status=([0-9]+) elapsed_ms=([0-9]+) bytes=([0-9]+) '
+route_lines=0 kept=0 probes=0 summaries=0 reads=0 smallest='' largest=''
+: >"$work/elapsed-full"
 while IFS= read -r line || [[ -n "$line" ]]; do
   line=" $line "
   [[ "$line" =~ $head_fields && "${BASH_REMATCH[2]}" == "$route" ]] || continue
   method="${BASH_REMATCH[1]}"
-  lines=$((lines + 1))
+  route_lines=$((route_lines + 1))
   if [[ ! "$line" =~ $tail_fields ]]; then
     at=unknown
     [[ ! "$line" =~ ^\ time=([^ ]+)\  ]] || at="${BASH_REMATCH[1]}"
-    cannot_measure "the line of $route at $at holds no status, elapsed_ms and bytes"
+    cannot_measure "the line of $route at $at holds no user_agent, status, elapsed_ms and bytes"
   fi
-  status=$((10#${BASH_REMATCH[1]}))
-  elapsed=$((10#${BASH_REMATCH[2]}))
-  bytes=$((10#${BASH_REMATCH[3]}))
+  agent="${BASH_REMATCH[1]}"
+  status=$((10#${BASH_REMATCH[3]}))
+  elapsed=$((10#${BASH_REMATCH[4]}))
+  bytes=$((10#${BASH_REMATCH[5]}))
   if [[ "$method" != GET ]] || ((status != 200)); then continue; fi
   kept=$((kept + 1))
-  if ((bytes < summary_below)); then form=summary; else form=full; fi
-  printf '%d\n' "$elapsed" >>"$work/elapsed-$form"
-  reads[$form]=$((reads[$form] + 1))
-  [[ -n "${smallest[$form]}" ]] && ((smallest[$form] <= bytes)) || smallest[$form]=$bytes
-  [[ -n "${largest[$form]}" ]] && ((largest[$form] >= bytes)) || largest[$form]=$bytes
+  if [[ "$agent" == "$agent_prefix/"* || "$agent" == "\"$agent_prefix/"* ]]; then
+    probes=$((probes + 1))
+    continue
+  fi
+  if ((bytes < summary_below)); then
+    summaries=$((summaries + 1))
+    continue
+  fi
+  printf '%d\n' "$elapsed" >>"$work/elapsed-full"
+  reads=$((reads + 1))
+  [[ -n "$smallest" ]] && ((smallest <= bytes)) || smallest=$bytes
+  [[ -n "$largest" ]] && ((largest >= bytes)) || largest=$bytes
 done <"$work/log"
-printf 'the log from %s to %s holds %d lines of route %s, %d of them GET answered 200\n' \
-  "$start" "$end" "$lines" "$route" "$kept"
+printf 'the log from %s to %s holds %d lines of route %s, %d of them GET answered 200, %d of those sent by a probe\n' \
+  "$start" "$end" "$route_lines" "$route" "$kept" "$probes"
+printf 'the three hours hold %d summaries that people sent, below %d bytes: no verdict reads them\n' \
+  "$summaries" "$summary_below"
 
-# Fifth: each form's p90 by the server's clock.
 failed=0 short=0
-for form in "${forms[@]}"; do
-  name="${title[$form]}"
-  if ((reads[$form] > 0)); then
-    value="$(p90 "$work/elapsed-$form")"
-    if ((value > bound_ms)); then
-      verdict=over
-      failed=1
-    else
-      verdict='at most'
-    fi
-    printf '%s: p90 %d ms over %d reads, %s %d ms\n' "$name" "$value" "${reads[$form]}" "$verdict" "$bound_ms"
-    printf '%s: smallest %d bytes, largest %d bytes\n' "$name" "${smallest[$form]}" "${largest[$form]}"
+if ((reads > 0)); then
+  value="$(p90 "$work/elapsed-full")"
+  if ((value > bound_ms)); then
+    verdict=over
+    failed=1
+  else
+    verdict='at most'
   fi
-  if ((reads[$form] < reads_wanted)); then
-    printf '%s: %d reads, fewer than %d\n' "$name" "${reads[$form]}" "$reads_wanted"
-    short=1
+  printf '%s: p90 %d ms over %d reads, %s %d ms\n' "$full" "$value" "$reads" "$verdict" "$bound_ms"
+  printf '%s: smallest %d bytes, largest %d bytes\n' "$full" "$smallest" "$largest"
+fi
+if ((reads < reads_wanted)); then
+  printf '%s: %d reads, fewer than %d\n' "$full" "$reads" "$reads_wanted"
+  short=1
+fi
+
+if [[ -n "${WINDOW_START:-}" ]]; then
+  printf '%s: not read under WINDOW_START\n' "${title[summary]}"
+  ((failed == 0)) || exit 1
+  if ((short)); then
+    printf 'read again at or after %s with WINDOW_START=%s\n' "$(stamp $((end_s + window_s)))" "$end"
+    exit 3
   fi
-done
+  cannot_measure "WINDOW_START sends no probe: this look measured the full read alone, and not the summary"
+fi
+if ((replay)); then
+  printf 'PROBE_ID given: this look sends nothing and reads back the lines of probe %s\n' "$probe_id"
+else
+  send_probe
+fi
+readonly probe_id probe_at probe_at_s stopped
+probe_sent
+readonly stopped_form
+
+probe_lines
+
+probe_verdicts
 
 ((failed == 0)) || exit 1
+probe_waits
 if ((short)); then
-  printf 'read again at or after %s with %s=%s\n' "$(stamp $((end_s + window_s)))" "$since_name" "$end"
+  ((again_s >= end_s + window_s)) || again_s=$((end_s + window_s))
+  case "$again_with" in
+    '') again_with="PROBE_ID=$probe_id PROBE_AT=$probe_at PROBE_STOPPED=$stopped" ;;
+    'no PROBE_ID') again_with='and no PROBE_ID' ;;
+  esac
+  again_with="FLEET_SINCE=$end FLEET_COMMIT=$fleet $again_with"
+fi
+if ((again_s)); then
+  printf 'read again at or after %s with %s\n' "$(stamp "$again_s")" "$again_with"
   exit 3
 fi

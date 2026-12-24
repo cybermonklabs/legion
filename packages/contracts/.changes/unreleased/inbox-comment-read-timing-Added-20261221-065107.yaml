@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `DISPATCH_TIMING_GET_ROUTES` names `/api/v1/comments/{id}`, the read of one comment thread, so
+  the dashboard can time an Inbox press that opens a thread through it.
+time: 2026-12-21T06:51:07Z
+custom:
+  Issue: inbox-comment-read-timing

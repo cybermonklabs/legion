@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/proxy/clock_test.go
-// The wait the proxy's clocks take until a moment, by sleepUntil and by OffsetFileClock on the
-// file a check writes: no return before it, a return within one step of it, and a return when
-// the wait's context ends.
 package proxy
 
 import (
@@ -25,15 +21,11 @@ func (c systemStepClock) SleepUntil(ctx context.Context, t time.Time) bool {
 	return sleepUntil(ctx, t, c.Now, systemSleepStep)
 }
 
-// systemStepWait is a systemStepClock on a new clocktest.Held fake, whose reading the test moves
-// to a moment with Set, back as well as on.
 func systemStepWait(*testing.T) (Clock, func(at time.Time)) {
 	clock := clocktest.Held()
 	return systemStepClock{clock}, clock.Set
 }
 
-// offsetFileWait is OffsetFileClock itself, made by NewOffsetFileClock from a file under
-// t.TempDir() that holds "0s", whose reading the test moves by writing that file.
 func offsetFileWait(t *testing.T) (Clock, func(at time.Time)) {
 	path := filepath.Join(t.TempDir(), "clock-offset")
 	writeOffset(t, path, 0)
@@ -94,18 +86,13 @@ func writeOffset(t *testing.T, path string, offset time.Duration) {
 // the moment. Each fails the held subtest of every row it reaches, naming that; the two hour
 // reverts fail that row's context subtest too, since its wait returns true before its context ends.
 func TestSleepUntilReturnsAtItsMomentAndNoSooner(t *testing.T) {
-	// heldSteps is how many steps of the wait the clock is held a minute before the moment.
 	const heldSteps = 3
-	// rewrite is how often the clock is moved back while it is held. It is less than a minute,
-	// so the clock, which runs on with the bubble's between two moves, does not reach the moment.
 	const rewrite = time.Second
 	for _, row := range []struct {
 		name string
 		step time.Duration
 		// moved is what moves the clock's reading, as a failure names it.
 		moved string
-		// clock makes, inside the row's bubble, the clock the row waits on and what moves it so
-		// its Now reads a moment.
 		clock func(*testing.T) (Clock, func(at time.Time))
 	}{
 		{"sleepUntil with systemClock's step", systemSleepStep, "the offset", systemStepWait},
@@ -119,7 +106,6 @@ func TestSleepUntilReturnsAtItsMomentAndNoSooner(t *testing.T) {
 				short := target.Add(-time.Minute)
 				returned := make(chan bool, 1)
 				go func() { returned <- clock.SleepUntil(ctx, target) }()
-				// moveTo moves the clock to read at, and fails t when its Now does not read at.
 				moveTo := func(at time.Time) {
 					t.Helper()
 					readAt(at)
@@ -128,7 +114,6 @@ func TestSleepUntilReturnsAtItsMomentAndNoSooner(t *testing.T) {
 							row.moved, at.UTC().Format(time.RFC3339), got.UTC().Format(time.RFC3339), row.moved)
 					}
 				}
-				// stillWaiting fails t when the wait has returned, naming when.
 				stillWaiting := func(when string) {
 					t.Helper()
 					synctest.Wait()

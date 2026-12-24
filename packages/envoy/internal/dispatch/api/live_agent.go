@@ -1,52 +1,27 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The agent view is one live session's own conversation on a page's live socket: its turns, tool
-// calls and streamed output, relayed from the session itself (agentstream), one agent frame each.
-// It keeps every rule of the agent stream (agent_stream.go): a person's alone, nothing written, no
-// frame's bytes logged.
-//
-// A subscription subscribes to the session's frames before anything else, which is what makes the
-// replay safe to stitch on: a frame the session publishes while the replay request is in flight
-// lands in the subscription's buffer rather than falling between the two. It then tells the session
-// a viewer is attached, since a session publishes only while one is, and asks for the replay. All
-// of it runs on the subscription's own goroutine, the replay's wait of up to
-// agentStreamReplayTimeout and every re-arm included, so the socket's read loop never waits on a
-// session.
-//
-// A viewer that cannot keep up ends its subscription (behind) rather than losing a frame. The relay
-// never parses a frame, so it cannot tell a superseded snapshot from a tool result or the settled
-// frame of an earlier message, and dropping the wrong one leaves a tool call reading "running…"
-// until the page reloads. Ending costs the page a subscribe, and the subscribe rebuilds from the
-// session's own replay, which is exactly the state that was lost.
-
-// The events an agent frame names: whether anyone answers on the session's control subject, the
-// history the session can still replay, and one frame it published.
 const (
 	agentEventResponder = "responder"
 	agentEventReplay    = "replay"
 	agentEventFrame     = "frame"
 )
 
-// startAgentView checks an agent view, then starts the view's subscription. Only a credential
-// acting as its person may watch a session's conversation — the person scope, which /ws/live
-// cannot take from the route table because it is one socket serving every view — and the view
-// names its kind and a session uuid alone; a deployment with no relay (no NATS) has nothing to
-// watch. The refusal is the route gate's code (apicode.OAuthScopeRequired), by the name /api/v1
-// gives it, as a frame names every code apicode declares (liveRefusal, which names the socket's own
-// INVALID_FRAME and TOO_MANY_SUBSCRIPTIONS, codes apicode does not declare, by their own names); a
-// frame carries no HTTP header, so it carries no WWW-Authenticate challenge beside it.
 func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub string, view LiveView, _ *EventsLiveResume) (liveSubscription, *LiveError) {
 	if !stream.Holds(model.ScopePerson) {
 		refusal := liveRefusal(sub, apicode.OAuthScopeRequired.V1Name(), "this socket's credential does not hold the "+
@@ -70,27 +45,24 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 		refusal := liveRefusal(sub, apicode.StreamUnavailable.V1Name(), "this deployment has no agent conversation relay (it needs NATS)")
 		return nil, &refusal
 	}
+	ctx, _, err := s.socketViewContext(ctx, stream)
+	if err != nil {
+		refusal := liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees")
+		return nil, &refusal
+	}
 	return s.startAgentSubscription(ctx, stream, sub, sessionID), nil
 }
 
-// startAgentSubscription starts sub's view of sessionID's conversation on a goroutine of its own and
-// returns at once. The goroutine writes the subscription's frames through stream until ctx ends or
-// the subscription is stopped: the responder verdict first, then the session's replay when it has
-// one, then each frame the session publishes, and an ended frame should the view fall behind
-// (behind), or the relay drop the viewer or fail it (dropped).
 func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
-	return runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
+	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
+	running.agentExit = &s.natsExit
+	return running
 }
 
-// relayAgentConversation is one agent subscription's whole life: it returns once the subscription
-// has ended, on its own or because ctx did.
 func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer, sub, sessionID string) {
 	source := s.deps.AgentStream
 	queue := newAgentStreamQueue()
-	// queue.overflow closes once a frame would take the view past its budget; dropped once the
-	// relay ended this viewer, which only the in-memory source's test hook does
-	// (agentstream.Memory.Drop): a session's own frame is never nil. The e2e suite has no other way
-	// to make a page rebuild its transcript from a second replay.
+	lost := source.Disconnected()
 	dropped := make(chan struct{})
 	var droppedOnce sync.Once
 	unsubscribe, err := source.Subscribe(sessionID, func(frame agentstream.Frame) {
@@ -101,17 +73,15 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		queue.push(frame)
 	})
 	if err != nil {
-		endAgentAfterFailure(ctx, stream, sub, "subscribe to the session's frames", err)
+		s.endAgentAfterFailure(ctx, stream, sub, "subscribe to the session's frames", err)
 		return
 	}
 	var stopRelayOnce sync.Once
 	stopRelay := func() { stopRelayOnce.Do(unsubscribe) }
 	defer stopRelay()
-	// The session publishes only while a viewer is attached, so it has to hear from this one
-	// before the first turn, not after it.
 	if err := source.Watch(sessionID); err != nil {
 		stopRelay()
-		endAgentAfterFailure(ctx, stream, sub, "tell the session a viewer is attached", err)
+		s.endAgentAfterFailure(ctx, stream, sub, "tell the session a viewer is attached", err)
 		return
 	}
 
@@ -121,37 +91,35 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			slog.Warn("dispatch: skipped agent frames that are not JSON", "skipped", skipped)
 		}
 	}()
-	// send writes data, which the socket carries as JSON it never parses, as sub's agent frame named
-	// event. A session's bytes that are not JSON could not be carried at all (the writer would close
-	// the socket), so they are skipped and counted. It is false once the subscription has ended.
+	clk := s.clock()
+	var wire agentFrameWire
 	send := func(event string, data []byte) bool {
-		if !json.Valid(data) {
+		frame := liveAgentFrame(sub, event, data)
+		if event == agentEventFrame {
+			frame.Data, frame.timing = wire.prepare(data)
+		} else if !json.Valid(data) {
+			frame.Data = nil
+		}
+		if frame.Data == nil {
 			skipped++
 			return true
 		}
-		return stream.SendWait(ctx, liveAgentFrame(sub, event, data)) == nil
+		return stream.SendWait(ctx, frame) == nil
 	}
-	// answer says whether anyone is listening on the session's control subject, which says whether
-	// it can stream at all - every plugin release that can answers, and one that predates the live
-	// view never does - and then sends the history it answered with. A session that answers with
-	// nothing has simply not spoken yet, and a replay that failed for any other reason leaves the
-	// viewer the live conversation with no history behind it.
-	answer := func(replay agentstream.Frame, responding bool) bool {
-		if !send(agentEventResponder, responderEvent(responding)) {
-			return false
-		}
-		return len(replay) == 0 || send(agentEventReplay, replay)
+	replay := s.replayAgentStream(ctx, source, sessionID)
+	state := replay.state
+	if !send(agentEventResponder, responderEvent(state != replayNoResponder)) {
+		return
 	}
-	replay, responding := s.replayAgentStream(ctx, source, sessionID)
-	if !answer(replay, responding) {
+	if len(replay.frame) > 0 && !send(agentEventReplay, replay.frame) {
 		return
 	}
 
-	// endedBy is why the view has ended, or "": it fell past its budget and lost a frame, or the
-	// relay dropped it as a lost connection does.
 	endedBy := func() string {
 		select {
 		case <-queue.overflow:
+			return liveEndedBehind
+		case <-lost:
 			return liveEndedBehind
 		default:
 		}
@@ -162,46 +130,92 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			return ""
 		}
 	}
-	rearm := time.NewTicker(s.agentWatchInterval)
+	answer := func(reply agentStreamReplay) bool {
+		switch {
+		case state == replayUnanswered && reply.state == replayNoResponder:
+			_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
+			return false
+		case reply.state <= state:
+			return true
+		}
+		if state == replayNoResponder && !send(agentEventResponder, responderEvent(true)) {
+			return false
+		}
+		state = reply.state
+		return len(reply.frame) == 0 || send(agentEventReplay, reply.frame)
+	}
+	type retryReply struct {
+		replay agentStreamReplay
+		err    error
+	}
+	var retryCtx context.Context
+	var replies chan retryReply
+	if state != replayAnswered {
+		var cancelRetry context.CancelFunc
+		retryCtx, cancelRetry = context.WithCancel(ctx)
+		defer cancelRetry()
+		replies = make(chan retryReply, 1)
+	}
+	rearm := clock.NewTicker(clk, agentStreamWatchInterval, false)
 	defer rearm.Stop()
 	for {
 		var frames []agentstream.Frame
 		var size int
+		var reply retryReply
+		var gotReply bool
+		wake := queue.wake
+		if state == replayUnanswered {
+			wake = nil
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-queue.overflow:
+		case <-lost:
 		case <-dropped:
-		case <-queue.wake:
+		case <-wake:
 			frames, size = queue.take()
-		case <-rearm.C:
+		case reply = <-replies:
+			gotReply = true
+		case <-rearm.C():
+			rearm.Took()
+			if endedBy() != "" {
+				break
+			}
 			if err := source.Watch(sessionID); err != nil {
 				stopRelay()
-				endAgentAfterFailure(ctx, stream, sub, "re-arm the session", err)
+				s.endAgentAfterFailure(ctx, stream, sub, "re-arm the session", err)
 				return
 			}
-			if responding {
-				continue
-			}
-			// The session was not on its control subject when this viewer arrived. It may be now -
-			// a session restarted onto a plugin that streams - so every re-arm asks again, and the
-			// first answer delivers its history without the page subscribing again.
-			retry, answered := s.replayAgentStream(ctx, source, sessionID)
-			if !answered {
-				continue
-			}
-			responding = true
-			if !answer(retry, true) {
-				return
+			if state == replayAnswered {
+				rearm.Next()
+			} else {
+				go func(out chan<- retryReply) {
+					readerCtx, _, err := s.socketViewContext(retryCtx, stream)
+					if err != nil {
+						out <- retryReply{err: err}
+						return
+					}
+					out <- retryReply{replay: s.replayAgentStream(readerCtx, source, sessionID)}
+				}(replies)
 			}
 			continue
 		}
-		// A frame goes only while nothing has ended the view: sending what was queued after the
-		// frame the budget lost would stitch a gap into the middle of the conversation, and the
-		// page's subscribe replays it whole, which is the honest answer.
 		if reason := endedBy(); reason != "" {
 			_ = stream.SendWait(ctx, liveEnded(sub, reason))
 			return
+		}
+		if gotReply {
+			if reply.err != nil {
+				stopRelay()
+				s.endAgentAfterFailure(ctx, stream, sub, "renew the socket's reader before replay", reply.err)
+				return
+			}
+			if !answer(reply.replay) {
+				return
+			}
+			rearm.Next()
+			continue
 		}
 		for _, frame := range frames {
 			if !send(agentEventFrame, frame) {
@@ -212,24 +226,142 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	}
 }
 
-// endAgentAfterFailure ends a view whose relay call failed with an ended frame (dropped), so its
-// page subscribes again rather than watching a session that never hears of it. It waits
-// agentStreamRetry first: a page answers an ended frame by subscribing again at once, and a relay
-// that keeps failing would otherwise have the page and the subscription take turns as fast as the
-// failure comes back. A view whose own context ended (stopped, or its socket closed) sends nothing.
-func endAgentAfterFailure(ctx context.Context, stream liveStreamer, sub, what string, err error) {
+func (s *server) endAgentAfterFailure(ctx context.Context, stream liveStreamer, sub, what string, err error) {
 	if ctx.Err() != nil {
 		return
 	}
-	slog.Warn("dispatch: an agent view could not "+what+"; it ends, and its page subscribes again", "error", err)
-	if !waitFor(ctx, agentStreamRetry) {
+	s.log().Warn("dispatch: an agent view could not "+what+"; it ends, and its page subscribes again", "error", err)
+	if s.clock().Sleep(ctx, agentStreamRetry) != nil {
 		return
 	}
 	_ = stream.SendWait(ctx, liveEnded(sub, liveEndedDropped))
 }
 
-// liveAgentFrame is sub's agent frame named event, carrying data: the session's own JSON, or the
-// responder verdict Dispatch writes (responderEvent).
 func liveAgentFrame(sub, event string, data []byte) LiveAgentFrame {
 	return LiveAgentFrame{Type: "agent", Sub: sub, Event: event, Data: data}
+}
+
+type agentFrameWire struct {
+	reader  bytes.Buffer
+	decoder jsontext.Decoder
+}
+
+type agentFrameTiming struct {
+	publishedAt int64
+	closing     int
+}
+
+const maxEpochMillis = 1<<53 - 1
+
+func (w *agentFrameWire) prepare(data []byte) ([]byte, agentFrameTiming) {
+	w.reader = *bytes.NewBuffer(data)
+	d := &w.decoder
+	d.Reset(&w.reader, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	defer func() {
+		w.reader = bytes.Buffer{}
+		d.Reset(&w.reader)
+	}()
+	if d.PeekKind() != '{' {
+		if json.Valid(data) {
+			return data, agentFrameTiming{}
+		}
+		return nil, agentFrameTiming{}
+	}
+	if _, err := d.ReadToken(); err != nil {
+		return nil, agentFrameTiming{}
+	}
+	opening := int(d.InputOffset())
+	var output, hasPublishedAt bool
+	publishedAt := int64(-1)
+	type span struct{ start, end int }
+	var relayFields []span
+	for d.PeekKind() == '"' {
+		start := int(d.InputOffset())
+		key, err := d.ReadToken()
+		if err != nil {
+			return nil, agentFrameTiming{}
+		}
+		name := key.String()
+		if name == "kind" && d.PeekKind() == '"' {
+			kind, err := d.ReadToken()
+			if err != nil {
+				return nil, agentFrameTiming{}
+			}
+			switch kind.String() {
+			case "message", "tool-result":
+				output = true
+			default:
+				output = false
+			}
+			continue
+		}
+		value, err := d.ReadValue()
+		if err != nil {
+			return nil, agentFrameTiming{}
+		}
+		switch name {
+		case "kind":
+			output = false
+		case "publishedAt":
+			if !hasPublishedAt && len(value) <= 16 {
+				if at, err := strconv.ParseInt(string(value), 10, 64); err == nil && at >= 0 && at <= maxEpochMillis {
+					publishedAt = at
+				}
+			} else {
+				publishedAt = -1
+			}
+			hasPublishedAt = true
+		case "relayedAt":
+			end := int(d.InputOffset())
+			if last := len(relayFields) - 1; last >= 0 && relayFields[last].end == start {
+				relayFields[last].end = end
+			} else {
+				relayFields = append(relayFields, span{start, end})
+			}
+		}
+	}
+	if token, err := d.ReadToken(); err != nil || token.Kind() != '}' {
+		return nil, agentFrameTiming{}
+	}
+	closing := int(d.InputOffset()) - 1
+	if len(bytes.Trim(data[closing+1:], " \t\r\n")) != 0 {
+		return nil, agentFrameTiming{}
+	}
+	if !output {
+		publishedAt = -1
+	}
+	if len(relayFields) == 0 {
+		if publishedAt < 0 {
+			return data, agentFrameTiming{}
+		}
+		return data, agentFrameTiming{publishedAt: publishedAt, closing: closing}
+	}
+	clean := make([]byte, 0, len(data))
+	copied := 0
+	for _, field := range relayFields {
+		clean = append(clean, data[copied:field.start]...)
+		copied = field.end
+		if field.start == opening {
+			copied += bytes.IndexByte(data[copied:closing], ',') + 1
+		}
+	}
+	clean = append(clean, data[copied:closing]...)
+	timing := agentFrameTiming{}
+	if publishedAt >= 0 {
+		timing = agentFrameTiming{publishedAt: publishedAt, closing: len(clean)}
+	}
+	return append(clean, data[closing:]...), timing
+}
+
+func (t agentFrameTiming) relay(data []byte, at time.Time) ([]byte, int64, bool) {
+	relayedAt := at.UnixMilli()
+	if relayedAt < 0 || relayedAt > maxEpochMillis {
+		return data, 0, false
+	}
+	const member = `,"relayedAt":`
+	stamped := make([]byte, 0, len(data)+len(member)+16)
+	stamped = append(stamped, data[:t.closing]...)
+	stamped = append(stamped, member...)
+	stamped = strconv.AppendInt(stamped, relayedAt, 10)
+	return append(stamped, data[t.closing:]...), relayedAt - t.publishedAt, relayedAt >= t.publishedAt
 }

@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,7 +26,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -37,14 +38,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The cases here run news of the approved design the whole way, from the fact that moves the gate
-// or the issue to the confirmation that records what a holder was told, through the daemon's own
-// parts: the workflow engine and admission apply each fact as the daemon applies it, the outbox
-// runs each row those facts write through the lanes' own claim, execute and settle (runRow), the
-// supervise machines take the deliveries and send them, and the daemon's store records every claim
-// and delivery and raises the told versions in the write that records a confirmation. Dispatch, the
-// runtime, the worker's connection and Envoy are the doubles; nothing between them is.
-
 const (
 	pathRoot       = "LEGION-800"
 	pathChild      = "LEGION-801"
@@ -52,14 +45,11 @@ const (
 	pathDoc        = "artifact-800"
 )
 
-// pathMember is one issue of a rig's tree: its key, its parent's key ("" for the tree's root,
-// which is the first member a rig is given), and the phase it stands in.
 type pathMember struct {
 	key, parent string
 	at          phase.Phase
 }
 
-// pathRow is one row the outbox held when the rig read it, with its payload decoded.
 type pathRow struct {
 	id      int64
 	kind    record.OutboxKind
@@ -67,17 +57,6 @@ type pathRow struct {
 	payload record.OutboxPayload
 }
 
-// newsPathRig is one tree on a database of its own, gated on its spec, with the daemon's path from
-// a fact to a confirmation wired as production wires it (openSupervision, newOutbox): the engine and
-// admission that apply each fact, the outbox that runs each row, and a supervisor whose machines
-// write to the daemon's store and ask the workflow runtime whether a task's phase holds, whether a
-// root hears, and what a task's news says at its send (PhaseHolds, RootHears, RootTask,
-// DesignNews). Each member holds an open pull request at a head of its own, the phases row of the
-// role its phase names, and the admission slot its work runs under.
-//
-// seen is every row the rig has read from the outbox, by id: a row the lanes run is finished and
-// gone, so the rig reads the outbox before each run and at each count, and what a case counts is
-// every row the daemon wrote, run or not.
 type newsPathRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -93,22 +72,22 @@ type newsPathRig struct {
 	notices   *outboxPublisher
 	root      string
 	seen      map[int64]pathRow
-	// marks is the place of the newest Dispatch event of the root's spec in its event log, the
-	// gate's approval among them, so each event the rig applies is placed after the last.
-	marks int64
-	// skew is how far the outbox's clock runs ahead of the wall's, so a case can let a row's
-	// backoff run out (later).
-	skew atomic.Int64
+	marks     int64
+	skew      atomic.Int64
 }
 
-// newNewsPathRig records members, the first being the tree's root, with the root's spec gate
-// approved at version approved and open.
 func newNewsPathRig(t *testing.T, approved int, members ...pathMember) *newsPathRig {
+	t.Helper()
+	return newNewsPathRigOn(t, nil, approved, members...)
+}
+
+func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, members ...pathMember) *newsPathRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	steps := config.DesignGateRootIssues.Steps()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps}, quietLogger())
+	answers := &workflowRuntime{pool: pool, records: records, gatedSteps: steps, dispatchProject: "LEGION", log: quietLogger()}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, DefaultSteps: defaults}, quietLogger(), answers.workflowCore)
 	r := &newsPathRig{t: t, ctx: context.Background(), pool: pool, records: records, engine: engine,
 		admission: admit.New(records, engine, len(members), "LEGION", quietLogger()), client: &changeSetDispatch{},
 		notices: &outboxPublisher{}, root: members[0].key, seen: map[int64]pathRow{}, marks: 10}
@@ -122,22 +101,24 @@ func newNewsPathRig(t *testing.T, approved int, members ...pathMember) *newsPath
 			LatestVersion: approved, ApprovedVersion: new(approved), ApprovedMark: record.EventMark{Seq: r.marks}, EverOpened: true})
 	})
 	holdSlot(t, pool, keys...)
-	// The daemon's store, with the tree's lifecycle open under the workflow as admission opens it.
 	st := outboxTreeStore(t, pool, r.root)
 	r.sup, r.rt = newOutboxSupervisor(t, "legion", t.TempDir())
-	answers := &workflowRuntime{pool: pool, records: records, gatedSteps: steps, dispatchProject: "LEGION", log: quietLogger()}
+	answers.engine, answers.handlers = engine, []intake.Handler{engine, r.admission}
 	r.sup.deps.Store = st
-	r.sup.deps.PhaseHolds, r.sup.deps.RootHears = answers.phaseHolds, answers.rootHears
+	r.sup.deps.StepStands, r.sup.deps.RootHears = answers.stepStands, answers.rootHears
 	r.sup.deps.RootTask, r.sup.deps.DesignNews = answers.rootTask, answers.designNews
 	r.conns = r.sup.deps.Conns.(*fake.Conns)
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: r.sup, trees: st,
 		dispatch: r.client, notices: r.notices, handlers: []intake.Handler{engine, r.admission}, tokens: outboxTokens{},
 		project: "legion", stateDir: t.TempDir(), gatedSteps: steps,
-		now: func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + r.root}, nil
+		now:           func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
+		owedDelivered: answers.owedTaskDelivered,
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + r.root}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
+		corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
 	}
 	return r
 }
@@ -149,12 +130,8 @@ func (r *newsPathRig) inTx(write func(pgx.Tx) error) {
 	}
 }
 
-// pathHead is the head of key's pull request.
 func pathHead(key string) string { return "head-" + strings.ToLower(key) }
 
-// member records m, the i-th member of the tree, with its pull request open and mergeable at its
-// head, and the phases row of the role its phase names: a reviewer's holding its approval of that
-// head, so that its completion ends the round.
 func (r *newsPathRig) member(m pathMember, i int) {
 	r.t.Helper()
 	issue := record.Issue{Key: m.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
@@ -170,7 +147,7 @@ func (r *newsPathRig) member(m pathMember, i int) {
 			MergeState: record.MergeStateClean, Failing: []string{}}); err != nil {
 			return err
 		}
-		role := phase.RoleFor(m.at)
+		role := recordtest.LineRole(m.at)
 		if role == "" || role == claim.RoleArchitect {
 			return nil
 		}
@@ -182,16 +159,13 @@ func (r *newsPathRig) member(m pathMember, i int) {
 	})
 }
 
-// told raises issue's audience row to version of the spec, writing the row where there is none.
 func (r *newsPathRig) told(issue string, audience record.DesignAudience, version int) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.RaiseTold(r.ctx, tx, issue, audience, raisedTo(map[record.DesignStep]int{record.DesignStepSpec: version}), time.Now())
+		return r.records.RaiseTold(r.ctx, tx, issue, audience, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: version}), time.Now())
 	})
 }
 
-// raisedTo is the raise of each step of versions to its version from whatever the row took
-// (record.Store.RaiseTold with no From): what a case seeds a told row with.
 func raisedTo(versions map[record.DesignStep]int) []record.NewsItem {
 	items := make([]record.NewsItem, 0, len(versions))
 	for step, version := range versions {
@@ -200,24 +174,27 @@ func raisedTo(versions map[record.DesignStep]int) []record.NewsItem {
 	return items
 }
 
-// toldOf is issue's audience row as the record holds it, the zero row where there is none.
-func (r *newsPathRig) toldOf(issue string, audience record.DesignAudience) record.DesignTold {
+func (r *newsPathRig) holderAgent(issue string) claim.Agent {
 	r.t.Helper()
-	var found record.DesignTold
-	r.inTx(func(tx pgx.Tx) error {
-		rows, err := r.records.TreeTold(r.ctx, tx, r.root)
-		for _, row := range rows {
-			if row.Issue == issue && row.Audience == audience {
-				found = row
-			}
-		}
-		return err
-	})
-	return found
+	stands := readIssue(r.t, r.pool, issue)
+	if stands == nil || len(stands.Running) == 0 {
+		return ""
+	}
+	return stands.Running[0].RunsAsAgent
 }
 
-// wantTold fails the test unless issue's audience took version of the spec and is owed the opening
-// exactly when owed says so.
+func (r *newsPathRig) toldOf(issue string, audience record.DesignAudience) record.DesignTold {
+	r.t.Helper()
+	agent := r.holderAgent(issue)
+	var rows []record.DesignTold
+	r.inTx(func(tx pgx.Tx) error {
+		var err error
+		rows, err = r.records.TreeTold(r.ctx, tx, r.root)
+		return err
+	})
+	return record.ToldRow(rows, issue, audience, agent)
+}
+
 func (r *newsPathRig) wantTold(when, issue string, audience record.DesignAudience, version int, owed bool) {
 	r.t.Helper()
 	row := r.toldOf(issue, audience)
@@ -227,9 +204,6 @@ func (r *newsPathRig) wantTold(when, issue string, audience record.DesignAudienc
 	}
 }
 
-// dispatchEvent applies a Dispatch event of the root's spec, as the consumer decodes one, through
-// the engine and then admission, as the daemon applies every Dispatch event: a new version, or a
-// person's approval.
 func (r *newsPathRig) dispatchEvent(kind intake.DispatchArtifactKind, version int) {
 	r.t.Helper()
 	r.marks++
@@ -240,25 +214,21 @@ func (r *newsPathRig) dispatchEvent(kind intake.DispatchArtifactKind, version in
 	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("artifact-%s-%d-%d", kind, version, r.marks), fact, r.engine, r.admission)
 }
 
-// complete applies the completion of key's phase by the role its phase names, as the handoff route
-// applies one once it has read the handoff record back: the tester's with a pass. It reports the
-// run the issue stands in, its generation, and names a handoff record of that run.
 func (r *newsPathRig) complete(key string) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
-	role := phase.RoleFor(issue.Phase)
-	word, _, _ := phase.Handoff(issue.Phase)
+	role := recordtest.LineRole(issue.Phase)
 	fact := intake.HandoffComplete{Generation: issue.Generation, Issue: key, Role: role, Claim: mustClaimToken(r.t, key, role), Summary: "done",
-		Commit: pathHead(key), HandoffRecord: fmt.Sprintf("%s-%d", word, issue.Generation), HandoffVersion: 1}
+		Commit: pathHead(key)}
+	if word, _, _ := phase.Handoff(issue.Phase); word != "" {
+		fact.HandoffRecord, fact.HandoffVersion = fmt.Sprintf("%s-%d", word, issue.Generation), 1
+	}
 	if role == claim.RoleTester {
 		fact.Verdict = "pass"
 	}
-	applyFact(r.t, r.pool, "api", fmt.Sprintf("complete-%s-%s-%d", key, issue.Phase, issue.Generation), fact, r.engine, r.admission)
+	applyCompletion(r.t, r.pool, fmt.Sprintf("complete-%s-%s-%d", key, issue.Phase, issue.Generation), fact, r.engine, r.admission)
 }
 
-// completeThroughTheRoute is machine's worker completing its phase through the daemon's handoff
-// route, as its `legion` tool does, naming the handoff record it wrote under its own session; it
-// answers the route's status and body.
 func (r *newsPathRig) completeThroughTheRoute(machine *supervise.Machine, verdict string) (int, string) {
 	r.t.Helper()
 	held := machine.Claim()
@@ -268,7 +238,8 @@ func (r *newsPathRig) completeThroughTheRoute(machine *supervise.Machine, verdic
 	handoffs := &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Project: "legion", DispatchProject: "LEGION",
-		Pool: r.pool, Handlers: []intake.Handler{r.engine, r.admission}, Record: r.records, Grants: grants, Dispatch: handoffs,
+		Pool: r.pool, Handlers: []intake.Handler{r.engine, r.admission}, Completions: completionRunner(r.pool, r.engine),
+		Record: r.records, Grants: grants, Dispatch: handoffs,
 		Log: quietLogger(),
 	}).Handler
 	grant, err := grants.Mint(held)
@@ -276,7 +247,7 @@ func (r *newsPathRig) completeThroughTheRoute(machine *supervise.Machine, verdic
 		r.t.Fatalf("mint the grant %s completes with: %v", held.Token, err)
 	}
 	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the work is done", Verdict: verdict,
-		HandoffID: handoffs.write(held.Issue, word, held.Session), HandoffVersion: 1})
+		Report: handoffs.report(word, held.Session)})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -285,7 +256,6 @@ func (r *newsPathRig) completeThroughTheRoute(machine *supervise.Machine, verdic
 	return recorder.Code, strings.TrimSpace(recorder.Body.String())
 }
 
-// observe reads every row the outbox holds into seen and answers them, oldest first.
 func (r *newsPathRig) observe() []pathRow {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox order by id`)
@@ -317,7 +287,6 @@ func (r *newsPathRig) observe() []pathRow {
 	return held
 }
 
-// held is the rows the outbox holds now that match.
 func (r *newsPathRig) held(match func(pathRow) bool) []pathRow {
 	r.t.Helper()
 	var found []pathRow
@@ -329,9 +298,6 @@ func (r *newsPathRig) held(match func(pathRow) bool) []pathRow {
 	return found
 }
 
-// run is the lanes' own run of each row the outbox holds now that matches: claimed by id when it
-// is due, executed, and settled — finished, or retried on its backoff where it waits or fails
-// (runRow). It answers the rows it ran.
 func (r *newsPathRig) run(match func(pathRow) bool) []pathRow {
 	r.t.Helper()
 	rows := r.held(match)
@@ -343,7 +309,6 @@ func (r *newsPathRig) run(match func(pathRow) bool) []pathRow {
 	return rows
 }
 
-// still says whether the outbox still holds row, and on how many failed or waiting attempts.
 func (r *newsPathRig) still(row pathRow) (bool, int) {
 	r.t.Helper()
 	var attempts int
@@ -357,16 +322,12 @@ func (r *newsPathRig) still(row pathRow) (bool, int) {
 	return true, attempts
 }
 
-// later runs the outbox's clock ahead by d, past any backoff a row was retried on.
 func (r *newsPathRig) later(d time.Duration) { r.skew.Add(int64(d)) }
 
-// ofKind matches the rows of kind.
 func ofKind(kind record.OutboxKind) func(pathRow) bool {
 	return func(row pathRow) bool { return row.kind == kind }
 }
 
-// startOf matches a start of role on issue: a phase start, or one queued for news alone when
-// newsOnly says so.
 func startOf(issue string, role claim.Role, newsOnly bool) func(pathRow) bool {
 	return func(row pathRow) bool {
 		request, ok := row.payload.(record.SuperviseRequest)
@@ -374,9 +335,6 @@ func startOf(issue string, role claim.Role, newsOnly bool) func(pathRow) bool {
 	}
 }
 
-// addressedTo matches every row addressed to the claim of role on issue, whose token is token, or
-// to that role: a role message to its topic, a start or stop of it, a merge-forward message and a
-// hook prompt to it. A notice is the architect's, whatever role it names.
 func addressedTo(issue string, role claim.Role, token claim.Token) func(pathRow) bool {
 	return func(row pathRow) bool {
 		switch payload := row.payload.(type) {
@@ -393,8 +351,6 @@ func addressedTo(issue string, role claim.Role, token claim.Token) func(pathRow)
 	}
 }
 
-// lastRowID is the newest row id the rig has seen, the outbox read first: every row the daemon
-// writes after it takes a greater id, so a case counts what was written after it by this mark.
 func (r *newsPathRig) lastRowID() int64 {
 	r.t.Helper()
 	r.observe()
@@ -405,8 +361,6 @@ func (r *newsPathRig) lastRowID() int64 {
 	return last
 }
 
-// seenSince is every row the rig has seen with an id above mark that matches, the outbox read
-// first, oldest first.
 func (r *newsPathRig) seenSince(mark int64, match func(pathRow) bool) []pathRow {
 	r.t.Helper()
 	r.observe()
@@ -419,16 +373,11 @@ func (r *newsPathRig) seenSince(mark int64, match func(pathRow) bool) []pathRow 
 	return found
 }
 
-// connect is the worker of role on issue coming up on the process its start launched: its shim's
-// connection registers, it says hello, registers its session and says it is ready, as a launched
-// worker does. It answers the claim's machine and the connection the worker's prompts reach.
 func (r *newsPathRig) connect(issue string, role claim.Role) (*supervise.Machine, *fake.Conn) {
 	r.t.Helper()
 	return connectWorker(r.t, r.ctx, r.sup, issue, role)
 }
 
-// connectWorker is the worker of role on issue, under sup, coming up on the process its start
-// launched (newsPathRig.connect), its connection registered on sup's fake connections.
 func connectWorker(t *testing.T, ctx context.Context, sup *supervisor, issue string, role claim.Role) (*supervise.Machine, *fake.Conn) {
 	t.Helper()
 	token := mustClaimToken(t, issue, role)
@@ -438,7 +387,7 @@ func connectWorker(t *testing.T, ctx context.Context, sup *supervisor, issue str
 	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	generation := machine.Claim().Generation
 	session := fmt.Sprintf("ses-%s-%s", strings.ToLower(issue), role)
 	for _, ev := range []supervise.Event{
@@ -454,13 +403,11 @@ func connectWorker(t *testing.T, ctx context.Context, sup *supervisor, issue str
 	return machine, conn
 }
 
-// delivered waits for the task machine holds to reach the agent, and answers it.
 func (r *newsPathRig) delivered(machine *supervise.Machine) supervise.Delivery {
 	r.t.Helper()
 	return deliveredTask(r.t, machine)
 }
 
-// deliveredTask waits for the task machine holds to reach the agent, and answers it.
 func deliveredTask(t *testing.T, machine *supervise.Machine) supervise.Delivery {
 	t.Helper()
 	testwait.Eventually(t, "the task of "+string(machine.Claim().Token)+" to reach its agent", func() bool {
@@ -470,7 +417,6 @@ func deliveredTask(t *testing.T, machine *supervise.Machine) supervise.Delivery 
 	return *machine.Claim().Pending
 }
 
-// startTurn is the agent beginning the turn that works the task it was sent, which confirms it.
 func (r *newsPathRig) startTurn(machine *supervise.Machine) {
 	r.t.Helper()
 	held := machine.Claim()
@@ -482,9 +428,6 @@ func (r *newsPathRig) startTurn(machine *supervise.Machine) {
 	}
 }
 
-// ownTurn is the agent of machine, holding no task, beginning a turn of its own — an Envoy
-// message's, a person's steer — which no prompt of the daemon's started: the claim is put in
-// working, and a task queued meanwhile waits for that turn's end.
 func ownTurn(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token) {
 	t.Helper()
 	if held := machine.Claim(); held.Pending != nil {
@@ -498,12 +441,10 @@ func ownTurn(ctx context.Context, t *testing.T, machine *supervise.Machine, toke
 	}
 }
 
-// promptsAfter is each prompt conn carried after its first skip, in order.
 func promptsAfter(conn *fake.Conn, skip int) []fake.Prompt {
 	return conn.Prompts()[skip:]
 }
 
-// publishedTo is each message published to token's role topic, in order.
 func (r *newsPathRig) publishedTo(token claim.Token) []string {
 	var bodies []string
 	for _, published := range r.notices.publishes() {
@@ -514,16 +455,6 @@ func (r *newsPathRig) publishedTo(token claim.Token) []string {
 	return bodies
 }
 
-// A5, the whole of it. A tester is in the turn its phase task started when an approved new version
-// of the spec lands, and the news-only start the reconcile queues for it waits behind that turn:
-// the machine refuses a task of news alone while the claim holds the task its turn is working, so
-// the start waits on its backoff and nothing is sent into the running turn. The tester completes
-// in that same turn, through the handoff route, and the issue moves to reviewing. The turn's end
-// retires the phase task, and the start's next run finds the phase over and finishes without
-// acting: the news was never sent and never confirmed, and the record says so — the issue's holder
-// still took version 4 and is still owed the opening. The reviewer's phase start carries that
-// news, and the told version rises, and the opening is cleared, only in the write that confirms
-// the reviewer's task.
 func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheReviewersStart(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
@@ -531,8 +462,6 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	testerToken := mustClaimToken(t, pathRoot, claim.RoleTester)
 
-	// The implementer's completion hands testing to the tester, whose start the outbox runs; the
-	// tester takes the entry's task and begins its turn on it.
 	r.complete(pathRoot)
 	if got := r.run(startOf(pathRoot, claim.RoleTester, false)); len(got) != 1 {
 		t.Fatalf("the tester's start rows = %d, want the one the implementer's completion wrote", len(got))
@@ -541,8 +470,6 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	phaseTask := r.delivered(tester)
 	r.startTurn(tester)
 
-	// A writer saves version 5 and a person approves it while that turn runs. The approval's
-	// reconcile reads what changed and queues the tester's news-only start, which the outbox runs.
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
@@ -563,7 +490,6 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 		t.Fatalf("the tester's prompts = %+v, want its phase task alone: no task goes into a running turn", sent)
 	}
 
-	// The tester completes in that same turn, and the issue moves to reviewing.
 	if status, body := r.completeThroughTheRoute(tester, "pass"); status != http.StatusOK {
 		t.Fatalf("the tester's completion = %d %s, want 200", status, body)
 	}
@@ -571,8 +497,6 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 		t.Fatalf("%s stands in %s after the tester's completion, want reviewing", pathRoot, issue.Phase)
 	}
 
-	// The turn ends and its task is retired. The news-only start's next run finds the tester's
-	// phase over, so it finishes without acting: the news was never sent, never confirmed.
 	endTurn(r.ctx, t, tester, testerToken)
 	if pending := tester.Claim().Pending; pending != nil {
 		t.Fatalf("the tester holds %+v after its turn ended, want its phase task retired", pending)
@@ -590,8 +514,6 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	}
 	r.wantTold("after the tester's news-only start finished", pathRoot, record.AudienceHolder, 4, true)
 
-	// The reconcile the move queued finds no claim to tell yet; the reviewer's phase start carries
-	// the news.
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
 		t.Fatalf("design_changes rows after the move = %d, want the one the move queued", len(got))
 	}
@@ -608,8 +530,6 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
 		t.Fatalf("the reviewer's prompts = %+v, want its phase task, once", prompted)
 	}
-	// The start's own text ends with the daemon's two sentences of the reviewer's round, which stay
-	// the prompt's last two, after the news (renderNews).
 	own, round, named := reviewround.Split(starts[0].payload.(record.SuperviseRequest).Task)
 	if !named || !strings.HasSuffix(prompted[0].Message, round) {
 		t.Fatalf("the reviewer's prompt = %q, want it to end with the two sentences of its round its start names", prompted[0].Message)
@@ -630,14 +550,6 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	r.wantTold("after the reviewer's turn confirmed its task", pathRoot, record.AudienceHolder, 5, false)
 }
 
-// INFRA-3522's condition 3. A reviewer that has finished the turn of its phase task is in a turn
-// of its own, an Envoy message's, when a person approves version 5, so the news task the reconcile
-// queues for it is composed while the gate stands open, and says opened; it holds no task, so the
-// task waits for that turn's end. A writer then saves version 6, which closes the gate again,
-// before the turn ends. The turn's end is when the task is sent, and the send renders it again
-// from the record: the sentence says the gate closed and names version 6, with its reviewer, and
-// says nothing of an opening that no longer stands. The approval of version 5 still stands below
-// version 6, so its item is still told, and the confirmation raises it.
 func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedItSaysClosed(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -664,7 +576,6 @@ func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedIt
 		t.Fatalf("the reviewer's news task as composed = %+v, want it held behind the turn, saying the gate opened at version 5", composed)
 	}
 
-	// Version 6 closes the gate while the task waits.
 	r.dispatchEvent(intake.DispatchArtifactVersion, 6)
 	endTurn(r.ctx, t, reviewer, token)
 	sent := r.delivered(reviewer)
@@ -685,13 +596,6 @@ func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedIt
 	}
 }
 
-// An issue the engine moves into accepting is held by its owning architect, and no start carries
-// news there, since the engine starts no architect. So the transition queues the reconcile of the
-// tree's news when the member it moves is owed some, and that reconcile sends the member's news as
-// a task to the owning architect's claim, in the holder form: the change list and the accepting
-// answer, sign-off or a move back. The owner is the tree's root architect for a child of the root,
-// and the sub-architect running for the child's parent for a grandchild. The member's told version
-// rises at that task's confirmation.
 func TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -708,8 +612,6 @@ func TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsPathRig(t, 5, tc.members...)
-			// Every member took version 5 but the one about to move, which took version 4 and was told
-			// nothing since: no claim held its review when version 5 was approved.
 			for _, member := range tc.members {
 				if member.key != tc.accepting {
 					r.told(member.key, record.AudienceHolder, 5)
@@ -717,7 +619,6 @@ func TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect(t *test
 			}
 			r.told(tc.accepting, record.AudienceHolder, 4)
 			r.told(pathRoot, record.AudienceArchitect, 5)
-			// The architects run: the root's, and the sub-architect's where the case has one.
 			architects := map[string]*fake.Conn{}
 			for _, key := range []string{pathRoot, tc.owner} {
 				if _, started := architects[key]; started {
@@ -779,14 +680,6 @@ func TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect(t *test
 	}
 }
 
-// A merger released before it reads what changed could merge it (Design 6), so its start is held
-// while its member is owed news whose change set is not recorded. The retro's completion moves the
-// issue into merging and queues both the merger's start and the reconcile of the tree's news; the
-// start runs first and waits, launching nothing. The reconcile records the pair, read from Dispatch,
-// or — under a Dispatch without the changes route, which answers 404 on every attempt of the
-// reconcile's row — unavailable with Dispatch's refusal as its reason, on the row's last attempt.
-// Either releases the start once its backoff runs out: the merger is launched with its task
-// carrying the news, and its told version rises at that task's confirmation.
 func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -867,15 +760,6 @@ func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T)
 	}
 }
 
-// oneDeliveryOfTheOpening is the condition of one delivery of the opening (workflow's
-// openingDelivery), for the holder of role on the rig's root, which is between turns on its
-// phase's task: a version that changes nothing of the work closed the gate, so the holder was told
-// "closed" by the role message, and a person then approved it. The version changes decision blocks
-// alone, or, where unchanged, holds the same text as the one before it. The holder is owed the
-// opening and, of the work, nothing: so it gets exactly one delivery of the opening, the news task
-// leading with the opening sentence and saying that nothing its issue holds changed, and why, with
-// no change list, and no role message beside it. Every outbox row and every delivery addressed to
-// the holder's claim or its role from the approval to the end of the case is counted.
 func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unchanged bool) {
 	t.Helper()
 	token := mustClaimToken(t, pathRoot, role)
@@ -890,8 +774,6 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 		t.Fatalf("the %s holds %+v after its turn, want nothing: the case's own premise", role, got.Pending)
 	}
 
-	// A writer saves version 5, which changes decision blocks alone or nothing at all, and the gate
-	// closes: the holder is told so by its role message.
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	closed := r.publishedTo(token)
@@ -899,7 +781,6 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 		t.Fatalf("the %s's role messages after version 5 = %q, want the one closed message", role, closed)
 	}
 
-	// A person approves version 5.
 	mark, promptsBefore := r.lastRowID(), len(conn.Prompts())
 	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: !unchanged, Unchanged: unchanged}, nil
@@ -926,7 +807,7 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
 		t.Fatalf("the %s's prompts after the approval = %+v, want the news task, once", role, prompted)
 	}
-	why := "Version 5 of its spec document (artifact-800) differs from it only in decision blocks."
+	why := "Version 5 of its spec document (artifact-800) differs from it only in ask blocks."
 	if unchanged {
 		why = "Version 5 of its spec document (artifact-800) holds the same text as version 4."
 	}
@@ -946,8 +827,6 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	r.wantTold("after the news task's confirmation", pathRoot, record.AudienceHolder, 5, false)
 }
 
-// The reviewer's half of oneDeliveryOfTheOpening: a reviewer between turns on its review, told the
-// gate closed, gets the decision-only opening once, as the news task, and no role message.
 func TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -957,9 +836,6 @@ func TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *test
 	oneDeliveryOfTheOpening(t, r, claim.RoleReviewer, false)
 }
 
-// The merger's half of oneDeliveryOfTheOpening: a merger waiting between turns, told the gate
-// closed, gets the decision-only opening that releases its merge once, by its news-only start, and
-// no role_message row is written for it.
 func TestAMergerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Retro})
@@ -969,10 +845,6 @@ func TestAMergerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testin
 	oneDeliveryOfTheOpening(t, r, claim.RoleMerger, false)
 }
 
-// oneDeliveryOfTheOpening for a version that holds the same text as the one before it: a reviewer
-// between turns on its review, told the gate closed, gets the opening once, as the news task that
-// says nothing its issue holds changed because the new version holds the same text, and no role
-// message.
 func TestAReviewerToldTheGateClosedGetsOneDeliveryOfAnUnchangedOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -982,9 +854,6 @@ func TestAReviewerToldTheGateClosedGetsOneDeliveryOfAnUnchangedOpening(t *testin
 	oneDeliveryOfTheOpening(t, r, claim.RoleReviewer, true)
 }
 
-// oneDeliveryOfTheOpening for a version that holds the same text as the one before it: a merger
-// waiting between turns, told the gate closed, gets the opening that releases its merge once, by
-// its news-only start, and no role_message row is written for it.
 func TestAMergerToldTheGateClosedGetsOneDeliveryOfAnUnchangedOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Retro})

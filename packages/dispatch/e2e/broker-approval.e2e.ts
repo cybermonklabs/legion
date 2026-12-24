@@ -1,7 +1,10 @@
+/** @stack real decisions made on the real broker, with sign-in and cross-origin refusals */
 import { createServer, type Server } from "node:http";
 
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { usesFakeBroker } from "./harness-broker";
+import { harnessPorts } from "./harness-ports";
+import { realBrokerVariable, usesRealBroker } from "./harness-real-broker";
 import {
   aliceBrokerLogin,
   aliceSecret,
@@ -17,30 +20,24 @@ import {
 import { type BrowserContext, expect, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
-// A secret request is approved on the secrets broker's own page, by a person signed in to the
-// broker, and Dispatch's Inbox only links there. These rows cross that boundary for real: each
-// request is made on the REAL broker (e2e/run-broker.sh) by pods the seeding step enrolls through
-// the dev issuer's tokens, and the fake broker Dispatch's server relays lists it for alice with
-// the real record's `approve_url`, so a click on the Inbox row lands on the real broker's page,
-// whose sign-in goes to the dev issuer. The broker's cookies are `__Host-` and Secure on plain
-// http://127.0.0.1, which Chromium keeps because it treats loopback as a secure context; Dispatch
-// and the broker share that host, so the two keep their cookies under different names in one jar.
-
-/** The broker's session cookie, and both its cookies, which a lapsed session has lost. */
 const sessionCookie = "__Host-broker-session";
 const brokerCookies = /^__Host-broker-/;
-/** What the broker answers a POST from any origin but its own, having written nothing. */
 const originRefusal =
   "This request did not come from the secrets broker's own page, so nothing was changed.";
 
-/** Skips a row this run has no real broker for: the harness starts it beside the fake broker
- *  only (e2e/harness-listeners.ts). Every row of this file runs in `chromium` and in no other
- *  project, since none of the tagged projects selects it. */
 function requireRealBroker(): void {
   test.skip(!usesFakeBroker, "the harness starts the real broker beside the fake broker only");
+  const { devIssuer, realBroker } = harnessPorts();
+  if (usesRealBroker && devIssuer.port !== 0 && realBroker.port !== 0) return;
+  throw new Error(
+    "This row runs on the fake broker, and its stack has no real broker beside it: " +
+      `${realBrokerVariable}=${process.env[realBrokerVariable] ?? ""}, ` +
+      `${realBroker.variable}=${realBroker.port}, ${devIssuer.variable}=${devIssuer.port}. ` +
+      "A run that selects this file starts the pair (e2e/harness-real-broker.ts), and a run " +
+      "against servers it did not start needs a harness that started the pair too."
+  );
 }
 
-/** Lists `requests` in alice's Inbox as the broker lists them, each linking to its real page. */
 async function listForAlice(requests: readonly SeededRequest[]): Promise<void> {
   await setPendingCredentialRequests(
     requests.map((request) => ({
@@ -57,20 +54,17 @@ async function listForAlice(requests: readonly SeededRequest[]): Promise<void> {
   );
 }
 
-/** The Inbox row of the request whose page is `approveUrl`. */
 function inboxRow(page: Page, approveUrl: string) {
   return page
     .getByRole("region", { name: "Credential requests" })
     .locator(`a[href="${approveUrl}"]`);
 }
 
-/** The broker page's block for one record, and its Approve button. */
 function recordOn(page: Page, request: SeededRequest) {
   const record = page.locator(`#record-${request.record_id}`);
   return { approve: record.getByRole("button", { exact: true, name: "Approve" }), record };
 }
 
-/** Every URL `page` requests from now on, and every document its main frame navigates to. */
 function recordTraffic(page: Page): { requests: string[]; documents: string[] } {
   const requests: string[] = [];
   const documents: string[] = [];
@@ -83,21 +77,15 @@ function recordTraffic(page: Page): { requests: string[]; documents: string[] } 
   return { documents, requests };
 }
 
-/** The broker page's header line naming who is signed in. */
 function signedInAs(page: Page, login: string) {
   return page.getByRole("banner").getByText(`Signed in as ${login}.`);
 }
 
-/** The broker's session cookie in `context`, read from every cookie the context holds, since
- *  Playwright's `cookies(url)` drops a Secure cookie for any http URL but localhost's. */
 async function brokerSession(context: BrowserContext) {
   const host = new URL(realBrokerOrigin()).hostname;
   return (await context.cookies()).find((c) => c.domain === host && c.name === sessionCookie);
 }
 
-/** Signs `page`'s browser in to the broker as alice through `request`'s page: no session sends it
- *  to the issuer and back there. The broker's sign-in for a browser with no session names nobody
- *  (it reads no record first), so the issuer is told to sign alice in. */
 async function signInToBroker(page: Page, request: SeededRequest): Promise<void> {
   await queueSignIn(aliceBrokerLogin);
   await page.goto(request.approve_url);
@@ -105,16 +93,13 @@ async function signInToBroker(page: Page, request: SeededRequest): Promise<void>
   await expect(signedInAs(page, aliceBrokerLogin)).toBeVisible();
 }
 
-/** Each seeded request's state, read through the broker's API by the pod that made it, saying so
- *  when the request holds a grant. */
 async function states(state: string): Promise<string[]> {
   return (await seededRequestStates(state)).map((request) =>
     request.grant_id === null ? request.state : `${request.state} with a grant`
   );
 }
 
-// @pr: Sign-in and tokens: a live broker session reaches the record's page with no sign-in, and one Approve grants the credential.
-test("from the Inbox, a live broker session lands on the record's page with no sign-in, and one Approve grants it @pr", async ({
+test("from the Inbox, a live broker session lands on the record's page with no sign-in, and one Approve grants it", async ({
   browser,
 }, testInfo) => {
   requireRealBroker();
@@ -127,7 +112,6 @@ test("from the Inbox, a live broker session lands on the record's page with no s
     alice = await asUser(browser, "alice");
     const page = await alice.newPage();
     await signInToBroker(page, request);
-    // Chromium kept the session cookie the broker set over plain http on loopback.
     expect(await brokerSession(alice)).toMatchObject({
       httpOnly: true,
       path: "/",
@@ -158,8 +142,7 @@ test("from the Inbox, a live broker session lands on the record's page with no s
   }
 });
 
-// @pr: Sign-in and tokens: a lapsed session signs in once and comes back to the same record's page.
-test("from the Inbox, a lapsed broker session signs in once and returns to the same record's page @pr", async ({
+test("from the Inbox, a lapsed broker session signs in once and returns to the same record's page", async ({
   browser,
 }, testInfo) => {
   requireRealBroker();
@@ -184,7 +167,6 @@ test("from the Inbox, a lapsed broker session signs in once and returns to the s
     await expect(page).toHaveURL(request.approve_url);
     await expect(approve).toBeVisible();
     await expect(signedInAs(page, aliceBrokerLogin)).toBeVisible();
-    // One pass: the record's page, the issuer's sign-in, the broker's callback, the page again.
     const signIns = traffic.documents.filter((url) =>
       url.startsWith(`${devIssuerOrigin()}/authorize?`)
     );
@@ -195,7 +177,6 @@ test("from the Inbox, a lapsed broker session signs in once and returns to the s
       `${realBrokerOrigin()}/signin/callback`,
       request.approve_url,
     ]);
-    // A browser with no session is sent to sign in naming nobody: the page reads no record first.
     expect(new URL(signIns[0] ?? "").searchParams.get("login_hint")).toBeNull();
     expect(await states(state)).toEqual(["pending"]);
   } finally {
@@ -220,7 +201,6 @@ test("three pending requests are approved by one click on Approve all 3 shown", 
     alice = await asUser(browser, "alice");
     const page = await alice.newPage();
     await page.goto("/");
-    // A browser with no session is sent to sign in naming nobody, so the issuer is told who.
     await queueSignIn(aliceBrokerLogin);
     await inboxRow(page, first.approve_url).click();
     await expect(page).toHaveURL(first.approve_url);
@@ -231,7 +211,6 @@ test("three pending requests are approved by one click on Approve all 3 shown", 
     await page.getByRole("button", { exact: true, name: "Approve all 3 shown" }).click();
     const outcomes = page.locator(".outcomes li");
     await expect(outcomes).toHaveCount(3);
-    // The count of three above waited for every outcome line, so one read lists them all.
     for (const outcome of await outcomes.all()) {
       await expect(outcome).toContainText(
         `${aliceSecret}: granted (approved by ${aliceBrokerLogin} at`
@@ -248,9 +227,6 @@ test("three pending requests are approved by one click on Approve all 3 shown", 
   }
 });
 
-/** The form a sibling page would post to decide `request`'s record: what the broker's own page
- *  posts, with a token it cannot compute (the session secret is in an HttpOnly cookie of another
- *  origin). */
 function forgedDecision(request: SeededRequest): Record<string, string> {
   return {
     decision: "approve",
@@ -261,8 +237,6 @@ function forgedDecision(request: SeededRequest): Record<string, string> {
   };
 }
 
-/** A page on another 127.0.0.1 port than the broker's: the same site, another origin, as Dispatch
- *  is to the broker in production. Each path serves one attempt on `request`'s record. */
 async function hostileSibling(request: SeededRequest): Promise<{ origin: string; server: Server }> {
   const inputs = Object.entries(forgedDecision(request))
     .map(([name, value]) => `<input type="hidden" name="${name}" value="${value}">`)
@@ -285,8 +259,7 @@ async function hostileSibling(request: SeededRequest): Promise<{ origin: string;
   return { origin: `http://127.0.0.1:${address.port}`, server };
 }
 
-// @pr: Sign-in and tokens: the approval route must refuse a sibling origin's form, credentialed fetch and frame.
-test("a page on a sibling origin cannot decide the record with a form, a credentialed fetch, or a frame @pr", async ({
+test("a page on a sibling origin cannot decide the record with a form, a credentialed fetch, or a frame", async ({
   browser,
 }, testInfo) => {
   requireRealBroker();
@@ -303,8 +276,6 @@ test("a page on a sibling origin cannot decide the record with a form, a credent
       response.url() === `${realBrokerOrigin()}/approve` && response.request().method() === "POST";
     expect(await brokerSession(alice)).toBeDefined();
 
-    // (a) A form posted to the broker carries alice's session (same site, so SameSite=Lax sends
-    // it) and is refused for its origin.
     await page.goto(`${origin}/form`);
     const [formAnswer] = await Promise.all([
       page.waitForResponse(decide),
@@ -317,10 +288,6 @@ test("a page on a sibling origin cannot decide the record with a form, a credent
     await expect(page.getByText(originRefusal)).toBeVisible();
     expect(await states(state)).toEqual(["pending"]);
 
-    // (b) A credentialed fetch is refused. Read as CORS, it fails outright: the broker sends no
-    // CORS header, so Chromium fails the fetch, and reports the request failed rather than
-    // answered. Sent no-cors, as a page that needs no answer would, it is answered opaque to the
-    // script, and the broker refused it (403, the origin check running before any other).
     await page.goto(`${origin}/script`);
     const sendFetch = (mode: "cors" | "no-cors") =>
       page.evaluate(
@@ -350,8 +317,6 @@ test("a page on a sibling origin cannot decide the record with a form, a credent
     expect(await fetchAnswer.headerValue("access-control-allow-origin")).toBeNull();
     expect(await states(state)).toEqual(["pending"]);
 
-    // (c) A frame of the record's page is refused by its frame-ancestors 'none': the broker answers
-    // the page, and the browser renders none of it.
     const [frameAnswer] = await Promise.all([
       page.waitForResponse((response) => response.url() === request.approve_url),
       page.goto(`${origin}/frame`),
@@ -373,8 +338,7 @@ test("a page on a sibling origin cannot decide the record with a form, a credent
   }
 });
 
-// @pr: Sign-in and tokens: signed in as the wrong person, the record's page offers only the switch, which signs in its approver.
-test("signed in as another person, the record's page offers only the switch, which signs in its approver @pr", async ({
+test("signed in as another person, the record's page offers only the switch, which signs in its approver", async ({
   browser,
 }, testInfo) => {
   requireRealBroker();
@@ -386,7 +350,6 @@ test("signed in as another person, the record's page offers only the switch, whi
     await listForAlice([request]);
     alice = await asUser(browser, "alice");
     const page = await alice.newPage();
-    // The issuer signs Bob in at the first sign-in; only the later account switch names Alice.
     await queueSignIn(bobBrokerLogin);
     await page.goto("/");
     await inboxRow(page, request.approve_url).click();

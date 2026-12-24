@@ -16,10 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// startsAt answers where GET /auth/start at host sends the issuer back to (redirect_uri), or the
-// status it answers when it starts no sign-in.
 func startsAt(t *testing.T, handler http.Handler, host string) (int, string) {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -34,13 +34,6 @@ func startsAt(t *testing.T, handler http.Handler, host string) (int, string) {
 	return response.Code, location.Query().Get("redirect_uri")
 }
 
-// servedOriginsReachTheirReaders hands DISPATCH_SERVED_ORIGINS, through the settings read alone, to
-// each reader: boot, which reads each entry, trimmed, as a browser writes an origin and refuses an
-// entry by its position; the router, which answers a request whose Host is a served address's as
-// that address, so the Google sign-in started there comes back to its callback, and every other
-// request as the canonical origin; the document service and the API, which read a dashboard link
-// at a served address as a reference; and rebuild-refs, which refuses a list the server would
-// refuse. The broker token check's reading is TestDispatchReadsItsProofOrigins'.
 func servedOriginsReachTheirReaders(t *testing.T) {
 	t.Helper()
 	pool := signInPool(t, "dispatch-client", "client-secret")
@@ -48,7 +41,7 @@ func servedOriginsReachTheirReaders(t *testing.T) {
 	if want := []string{"https://b.example.test", "http://c.example.test:8080"}; !slices.Equal(boot.ServedOrigins, want) {
 		t.Fatalf("ServedOrigins = %q, want %q", boot.ServedOrigins, want)
 	}
-	handler := routerFor(t, boot, routes.AppContextOptions{SignIn: signInFlow(boot), ServerURL: "https://a.example.test"})
+	handler := routerFor(t, boot, routes.AppContextOptions{SignIn: signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t))), ServerURL: "https://a.example.test"})
 	for host, callback := range map[string]string{
 		"b.example.test":      "https://b.example.test/auth/callback",
 		"c.example.test:8080": "http://c.example.test:8080/auth/callback",
@@ -67,12 +60,6 @@ func servedOriginsReachTheirReaders(t *testing.T) {
 	refusedWith(t, map[string]string{"DISPATCH_SERVED_ORIGINS": "https://b.example.test,https://c.example.test/dispatch"}, "DISPATCH_SERVED_ORIGINS entry 2 of 2: must be an absolute http or https URL")
 }
 
-// formerOriginsReachTheirReaders hands DISPATCH_FORMER_ORIGINS, through the settings read alone,
-// to each reader: boot, which reads each entry as DISPATCH_SERVED_ORIGINS' and refuses an entry by
-// its position; the router, which serves no Google sign-in on a former address's host, at any port,
-// while the canonical origin's still starts; the document service and the API, which still read a
-// dashboard link at a former address as a reference; and rebuild-refs, which refuses a list the
-// server would refuse.
 func formerOriginsReachTheirReaders(t *testing.T) {
 	t.Helper()
 	pool := signInPool(t, "dispatch-client", "client-secret")
@@ -80,7 +67,7 @@ func formerOriginsReachTheirReaders(t *testing.T) {
 	if want := []string{"https://old.example.test"}; !slices.Equal(boot.FormerOrigins, want) {
 		t.Fatalf("FormerOrigins = %q, want %q", boot.FormerOrigins, want)
 	}
-	handler := routerFor(t, boot, routes.AppContextOptions{SignIn: signInFlow(boot), ServerURL: "https://a.example.test"})
+	handler := routerFor(t, boot, routes.AppContextOptions{SignIn: signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t))), ServerURL: "https://a.example.test"})
 	for _, host := range []string{"old.example.test", "old.example.test:8443"} {
 		if status, _ := startsAt(t, handler, host); status != http.StatusNotFound {
 			t.Errorf("GET /auth/start at Host %s: %d, want 404, a former address's", host, status)
@@ -96,12 +83,6 @@ func formerOriginsReachTheirReaders(t *testing.T) {
 	refusedWith(t, map[string]string{"DISPATCH_FORMER_ORIGINS": "https://old.example.test,,https://older.example.test"}, "DISPATCH_FORMER_ORIGINS entry 2 of 3 is empty")
 }
 
-// linksAreReferences fails the test unless the two readers of Dispatch links main builds from boot
-// beside the canonical origin https://a.example.test read each of pages, a dashboard link, as a
-// reference: the document service (documentDeps), which reads the issue the link names, and the
-// API of the router (routerFor), whose GET /api/v1/reference-targets answers 200 for it. A link at
-// an address that is none of the server's is the control: the document service reads it as a URL,
-// and the API answers it 400 INVALID_REFERENCE.
 func linksAreReferences(t *testing.T, boot bootConfig, pages ...string) {
 	t.Helper()
 	const unrelated = "https://other.example.test/issues/ABC-1"
@@ -128,10 +109,6 @@ func linksAreReferences(t *testing.T, boot bootConfig, pages ...string) {
 	}
 }
 
-// bootRefusal is what a server started with env refuses its start with, in main's order: the
-// settings read alone (resolveBootConfig), then, once the canonical origin resolves from them
-// (loadEnvoyConfig, with no envoy.json of the machine's), the addresses beside it
-// (checkServedOrigins). It is nil for a start the server takes.
 func bootRefusal(t *testing.T, env settingValues) error {
 	t.Helper()
 	boot, err := resolveBootConfig(env)
@@ -146,27 +123,15 @@ func bootRefusal(t *testing.T, env settingValues) error {
 	if envoyConfig.Dispatch != nil {
 		serverURL = envoyConfig.Dispatch.ServerURL
 	}
-	return checkServedOrigins(boot, serverURL)
+	return checkAddresses(boot, serverURL)
 }
 
-// TestServedAndFormerAddressesAreRefusedAtBoot: the server refuses to start, naming the setting and
-// the entry, on each list whose addresses share a host name, at any port and whatever the case of
-// the name or a trailing dot: two served addresses, a served address and the canonical origin, two
-// former addresses, a former address and a served address, a former address and the canonical
-// origin, and a former address and a proof origin (DISPATCH_PROOF_ORIGINS). It refuses an entry
-// that is no absolute http or https URL with no path, user, query or fragment, without echoing it;
-// an entry spelt otherwise than a browser writes an origin; an empty entry; and either list under
-// dev sign-in. rebuild-refs refuses each before it opens the database. The control: addresses on
-// host names of their own, a served address also listed as a proof origin among them, start the
-// server.
 func TestServedAndFormerAddressesAreRefusedAtBoot(t *testing.T) {
 	const canonical = "https://a.example.test"
 	for _, row := range []struct {
 		name   string
 		values map[string]string
-		// dev is a server under DISPATCH_DEV_SIGNIN=1, on a loopback canonical origin.
-		dev bool
-		// naming is what the refusal says.
+		dev    bool
 		naming string
 	}{
 		{"two served addresses on one host name at two ports", map[string]string{"DISPATCH_SERVED_ORIGINS": "https://b.example.test,https://b.example.test:8443"}, false,
@@ -223,7 +188,6 @@ func TestServedAndFormerAddressesAreRefusedAtBoot(t *testing.T) {
 				t.Errorf("the server's start: %v, want a refusal saying %q that echoes no user or query", err, row.naming)
 			}
 
-			// rebuild-refs, given a database it cannot reach, refuses the list before it dials it.
 			values["XDG_CONFIG_HOME"] = t.TempDir()
 			values["DATABASE_URL"] = "postgres://dispatch@127.0.0.1:1/never?connect_timeout=1"
 			if row.dev {

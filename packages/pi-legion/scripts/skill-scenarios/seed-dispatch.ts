@@ -1,26 +1,89 @@
-// What seed.ts and owner-walk-seed.ts share of a run's scratch Dispatch: the person who files a
-// run's issues and answers its asks, Dispatch's approval answer, and every handoff record of an
-// issue. e2e/api.ts, which this module imports, reads its port (DISPATCH_E2E_PORT) when it loads.
 import type { Handoff, HandoffSummary } from "@legion/contracts";
-import { baseUrl, e2eAgentToken } from "../../../dispatch/e2e/api";
+import {
+  answerAsk,
+  baseUrl,
+  createIssue,
+  e2eAgentToken,
+  getArtifact,
+  requestApproval,
+  withOpenedAsk,
+} from "@legion/dispatch-e2e/api";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import { ProductionDispatch, REQUEST_TIMEOUT_MS } from "./production-dispatch";
 
-/** The person who files the run's issue, posts the source's input and answers every ask. */
 export const PERSON = "alice";
-/** Dispatch's approval answer (packages/envoy/internal/dispatch/docs/approval_review.go). */
 export const APPROVE = "Approve";
+export const IMPLEMENTER = { kind: "session", id: "01a25ca6-71d2-7c7b-954e-75a751f44b08" } as const;
 
-/** `GET route` as the agent bearer, its JSON answer; a refusal names the route and Dispatch's answer. */
-async function agentGet<T>(route: string): Promise<T> {
-  const response = await fetch(new URL(route, baseUrl), {
-    headers: { Authorization: `Bearer ${e2eAgentToken}` },
-  });
-  if (!response.ok)
-    throw new Error(`GET ${route} failed: ${response.status} ${await response.text()}`);
-  return (await response.json()) as T;
+const SPEC_SETTLE_WAIT_MS = 30_000;
+const SPEC_SETTLE_POLL_MS = 250;
+
+type SeedSession = { kind: "session"; id: string };
+
+export async function approveSpec(artifact: string, actor: SeedSession): Promise<number> {
+  const deadline = Date.now() + SPEC_SETTLE_WAIT_MS;
+  while (((await getArtifact(artifact, { as: "agent" })).versions ?? []).length === 0) {
+    if (Date.now() > deadline)
+      throw new Error(
+        `the spec ${artifact} has no settled version after ${SPEC_SETTLE_WAIT_MS} ms, so nobody can approve it`
+      );
+    await Bun.sleep(SPEC_SETTLE_POLL_MS);
+  }
+  const requested = withOpenedAsk(await requestApproval(artifact, {}, { as: "agent", actor }));
+  await answerAsk(
+    requested.ask.id,
+    { selected: [APPROVE], expected_edited_at: requested.ask.edited_at },
+    { login: PERSON }
+  );
+  return requested.version;
 }
 
-/** Every handoff record of `issue`, newest first as `GET /api/v1/issues/{key}/handoffs` lists
- * them, each read whole by id (`GET /api/v1/handoffs/{id}`) for its body. */
+export async function fileWorldIssue<Part extends string>(
+  project: string,
+  part: Part,
+  text: { title: string; spec: string },
+  parent: string | null,
+  approver: SeedSession | null
+) {
+  const created = await createIssue(
+    { project, force: true, title: text.title, spec: text.spec, parent },
+    { login: PERSON }
+  );
+  const approvedVersion =
+    approver === null ? null : await approveSpec(created.primary_artifact_id, approver);
+  return {
+    key: created.key,
+    part,
+    title: text.title,
+    parent,
+    status: "",
+    spec: { artifact: created.primary_artifact_id, approvedVersion },
+  };
+}
+
+export function agentGet<T>(route: string): Promise<T> {
+  const dispatch = new ProductionDispatch(
+    { url: baseUrl, credential: bearerCredential(e2eAgentToken) },
+    fetch,
+    Bun.sleep
+  );
+  return dispatch.get(route);
+}
+
+export async function agentPost(route: string, input: unknown): Promise<void> {
+  const response = await fetch(new URL(route, baseUrl), {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${e2eAgentToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(input),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok)
+    throw new Error(`POST ${route} failed: ${response.status} ${await response.text()}`);
+}
+
 export async function handoffsOf(issue: string): Promise<Handoff[]> {
   const summaries = await agentGet<HandoffSummary[]>(
     `/api/v1/issues/${encodeURIComponent(issue)}/handoffs`

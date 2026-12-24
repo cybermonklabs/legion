@@ -1,21 +1,25 @@
-import { awaitsDecision, signInScopes } from "@legion/contracts";
+import { awaitsDecision, signInScopes } from "@legion/contracts/dispatch-api-constants";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { useListReadBound } from "../../api/read-bound";
 import type { CredentialPendingRow } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { LabelPill } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
   focusVisibleRing,
   linkHoverText,
   linkText,
   secondaryButtonCompact,
-  textMutedOnCanvas,
-} from "../../theme/classes";
-import { useAgents } from "../conversation/useAgents";
+} from "../../theme/shell-classes";
+import { useAgentStates } from "../refs/agent-registry";
 import { Timestamp } from "../refs/Timestamp";
 import { signInScopesText } from "../settings/dispatch-scope-choices";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -23,28 +27,20 @@ import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { CredentialSessionLines } from "./CredentialSessionLines";
 import { brokerPage } from "./logic/brokerPage";
 import { useMachineCodePage } from "./logic/capabilities";
-import { credentialSessionNamesAnyone } from "./logic/session";
 import { type CredentialRequests, credentialPendingQuery } from "./pending";
 
 const rowLineClass = "flex flex-wrap items-center gap-2 text-sm";
 const rowLinkClass = `${rowLineClass} rounded-lg outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
-/** What a request's kind is called on its line. A machine login's record whose `dispatch_scopes`
- *  is a list is a Dispatch sign-in, decided on the same page but holding no session or secret. */
 function requestKindLabel(row: CredentialPendingRow): string {
   if (signInScopes(row) !== null) return "Dispatch sign-in";
   return row.kind === "launcher_credential" ? "Machine login" : "Secret request";
 }
 
-/** What a request names, as its line lists it. */
 function requestIdentifiers(row: CredentialPendingRow): string {
   return (row.identifiers ?? []).join(", ");
 }
 
-/** What every request's first line shows, pending or expired: its kind, what it names, and when
- *  it was asked. A Dispatch sign-in's line also names the scopes it asks for, in the words Settings
- *  uses for them, a word this build does not know as itself, and "no scope" where it asks for
- *  none. */
 function RequestSummary({ row }: { row: CredentialPendingRow }): ReactNode {
   const asked = signInScopes(row);
   return (
@@ -57,27 +53,15 @@ function RequestSummary({ row }: { row: CredentialPendingRow }): ReactNode {
   );
 }
 
-/** What a Dispatch sign-in's row says under its line in place of a session: a sign-in names no
- *  session, so the reason its request gave, verbatim, is what tells one session or tool's sign-in
- *  from another's; a sign-in that gave none says so. */
-function SignInReasonLine({ reason }: { reason: string }): ReactNode {
+function RequestReasonLine({ reason }: { reason: string }): ReactNode {
   return (
     <span className={`${textMutedOnCanvas} whitespace-pre-wrap [overflow-wrap:anywhere]`}>
-      {/* The reason the request gave, as it typed it: the reading list's
-          `credential-request-reason`. */}
+      {}
       {reason === "" ? "It gives no reason." : reason}
     </span>
   );
 }
 
-/** One pending request's line. A machine (`launcher_credential`) record is decided only through
- *  the code-lookup route, so its line links to the code-entry page rather than trying to deep-link
- *  the specific pending request — and only while this deployment serves that page, which it does
- *  only while the broker serves the device grant (`useMachineCodePage`); with no such page the
- *  line is plain text, since there is nowhere to send the person. A secret request is decided on
- *  the secrets broker's own page, so its line is a plain link there, leaving Dispatch in the same
- *  tab; from a broker that names no page (one older than it), the line is the same summary with
- *  no link at all, since Dispatch decides no secret request of its own any more. */
 function PendingRowLine({ row }: { row: CredentialPendingRow }): ReactNode {
   const machineCodePage = useMachineCodePage();
   const summary = <RequestSummary row={row} />;
@@ -102,31 +86,30 @@ function PendingRowLine({ row }: { row: CredentialPendingRow }): ReactNode {
   );
 }
 
-/** One expired request's lines: the summary a pending row shows, marked "Expired", with a Dismiss
- *  button, and when its deadline passed (the line says only that it passed when the broker names
- *  no deadline). Nobody decided it before that deadline, and every decision of it is refused now,
- *  so it links nowhere - not to the broker's page, not to the machine-code page - and dismissing
- *  it is all that is left: the dismissal takes it out of every list for good, a shared request's
- *  included. Each row makes its own dismissal and shows its own refusal under it (the broker's
- *  message: `NOT_APPROVER`, `RECORD_PENDING`, `RECORD_TERMINAL`, `NOT_FOUND`), as
- *  `RevocableList` does for a revoke; a dismissal that lands and one refused both read the list
- *  again, since either answer says what the broker now holds. The submit guard drops a second
- *  press that lands before the button disables. */
+const CREDENTIAL_REQUESTS_NOT_LOADED = "Couldn't load credential requests.";
+
 function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
-  const label =
-    `Dismiss expired ${requestKindLabel(row).toLowerCase()} ${requestIdentifiers(row)}`.trimEnd();
-  // The row shows a refused dismissal itself, under its own line. The press carries the request
-  // it dismisses and the name it shows by, so a Retry and the words it ends with are of that
-  // request whatever this row is drawn for by then.
+  const [unsettledOf, holdThrough] = useListReadBound(credentialPendingQuery().queryKey);
+  const unsettled = unsettledOf(row.record_id);
+  const request =
+    `expired ${requestKindLabel(row).toLowerCase()} ${requestIdentifiers(row)}`.trimEnd();
+  const label = `Dismiss ${request}`;
   const dismiss = useKeyedWrite({
     inline: true,
     label: (press: { readonly label: string; readonly recordId: string }) => press.label,
-    onSettled: () => {
-      submitGuard.release();
+    onError: () => {
       void queryClient.invalidateQueries({ queryKey: credentialPendingQuery().queryKey });
     },
+    onSettled: () => submitGuard.release(),
+    onMutate: pressOfWrite,
+    onSuccess: (_result, { recordId }, press: WritePress) =>
+      holdThrough(
+        recordId,
+        invalidateWaitingForPaused(queryClient, credentialPendingQuery().queryKey),
+        press
+      ),
     method: "POST",
     write: ({ recordId }, bounds) => api.dismissCredentialRequest(recordId, bounds),
   });
@@ -137,15 +120,14 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
         <RequestSummary row={row} />
         <LabelPill selected>Expired</LabelPill>
         <button
-          aria-label={label}
+          aria-label={dismiss.isPending ? `Dismissing ${request}…` : label}
           className={secondaryButtonCompact}
-          disabled={dismiss.isPending}
-          onClick={() =>
+          {...heldPress(dismiss.isPending, () =>
             submitGuard.guard(() => dismiss.mutate({ label, recordId: row.record_id }))
-          }
+          )}
           type="button"
         >
-          Dismiss
+          {dismiss.isPending ? "Dismissing…" : "Dismiss"}
         </button>
       </div>
       <p className={`mt-0.5 text-xs ${textMutedOnCanvas}`}>
@@ -157,8 +139,7 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
           </>
         )}
       </p>
-      {/* A dismissal the reader stopped may have been made, and Dismiss is a press of its own,
-          under a key of its own: it never makes the stopped dismissal again. */}
+      {}
       {dismiss.isError ? (
         <p className={`mt-0.5 text-xs ${dangerText}`}>
           {dismiss.error instanceof SendStoppedError
@@ -168,34 +149,28 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
             : apiErrorMessage(dismiss.error, "Could not dismiss this request.")}
         </p>
       ) : null}
+      {}
+      {!dismiss.isError && unsettled !== undefined ? (
+        <p className={dangerText}>
+          {CREDENTIAL_REQUESTS_NOT_LOADED} {unsettled}.
+        </p>
+      ) : null}
     </>
   );
 }
 
-/** The Inbox's supplementary credential-requests section, mounted above the ask sections, from the
- *  Inbox's own reading of the list (`useCredentialRequests`), which its banner and empty state read
- *  too. A pending request's line leads to where it is decided; an expired one's is marked, links
- *  nowhere and offers Dismiss (`ExpiredRowLines`), and the broker lists every pending row before
- *  the expired ones. A Dispatch with no secrets broker lists none, so the whole section hides
- *  silently - the one deliberate quiet path; a failure is surfaced only when no list has ever
- *  loaded (a later poll failing keeps showing the last list it held, `useCredentialRequests`'s
- *  `status` stays `listed`). Calls `useAgents` once for every row in the list (before either early
- *  return, so the hook always runs), rather than once per `CredentialSessionLines` instance, for
- *  every row's directory and machine; the shell's one poller (`AgentRegistryPoller`) refreshes
- *  that list, so N listed rows never phase N polls of their own (LEGION-587's review, round 3). A
- *  Dispatch sign-in names no session, so its row shows its reason where another shows its session
- *  (`SignInReasonLine`). */
 export function CredentialRequestsSection({
   credentials: { requests, status },
+  elementTiming,
 }: {
   credentials: CredentialRequests;
+  elementTiming?: string | undefined;
 }): ReactNode {
-  const { agents, isError, isPending, refilling } = useAgents(
-    requests.some((row) => credentialSessionNamesAnyone(row.session)),
-    true
-  );
+  const { agents, isError, isPending, refilling } = useAgentStates({
+    sessions: requests.flatMap((row) => [row.session?.enrollment, row.session?.request]),
+  });
   if (status === "failed") {
-    return <p className={dangerText}>Couldn't load credential requests.</p>;
+    return <p className={dangerText}>{CREDENTIAL_REQUESTS_NOT_LOADED}</p>;
   }
   if (requests.length === 0) {
     return null;
@@ -206,28 +181,34 @@ export function CredentialRequestsSection({
       <h2
         className={`text-base font-semibold ${textMutedOnCanvas}`}
         id="credential-requests-heading"
+        key={elementTiming}
+        {...{ elementtiming: elementTiming }}
       >
         Credential requests
       </h2>
       <ul className="mt-2 space-y-2">
-        {requests.map((row) => (
-          <li key={row.record_id}>
-            {awaitsDecision(row) ? <PendingRowLine row={row} /> : <ExpiredRowLines row={row} />}
-            <div className="mt-0.5 flex flex-col gap-0.5 text-xs">
-              {signInScopes(row) === null ? (
-                <CredentialSessionLines
-                  agents={agents}
-                  isError={isError}
-                  isPending={isPending}
-                  refilling={refilling}
-                  session={row.session}
-                />
-              ) : (
-                <SignInReasonLine reason={row.reason} />
-              )}
-            </div>
-          </li>
-        ))}
+        {requests.map((row) => {
+          const isSignIn = signInScopes(row) !== null;
+          return (
+            <li key={row.record_id}>
+              {awaitsDecision(row) ? <PendingRowLine row={row} /> : <ExpiredRowLines row={row} />}
+              <div className="mt-0.5 flex flex-col gap-0.5 text-xs">
+                {!isSignIn && (
+                  <CredentialSessionLines
+                    agents={agents}
+                    isError={isError}
+                    isPending={isPending}
+                    refilling={refilling}
+                    session={row.session}
+                  />
+                )}
+                {(row.kind === "agent_secret" || isSignIn) && (
+                  <RequestReasonLine reason={row.reason} />
+                )}
+              </div>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

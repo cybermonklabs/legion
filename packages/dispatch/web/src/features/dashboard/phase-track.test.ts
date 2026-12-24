@@ -21,9 +21,6 @@ import testing from "./fixtures/legion-issue/testing.json";
 import unrecorded from "./fixtures/legion-issue/unrecorded.json";
 import { legionRuns, type PhaseTrack, phaseTrack, TRACK_STEPS } from "./phase-track";
 
-/** One row of the plan's phase table: the body the server at this branch's head answered for
- *  the case (`fixtures/README.md`), the `configured` and `state.phase` it holds, and the track
- *  Dashboard draws for it - none, or the step it marks and the words beside it. */
 interface PhaseRow {
   readonly row: string;
   readonly body: LegionIssueResponse;
@@ -48,13 +45,19 @@ const EACH_STEP: readonly PhaseRow[] = STEPS_MARKED.map((row) => ({
   row: `each step: ${row.phase}`,
 }));
 
-/** `awaiting_children`, the phase a parent waits in while a child of it is open. No captured body
- *  holds it, so this one is the captured `another` with only its phase changed, as
- *  `waiting-items.test.ts` changes one member of a captured body for a case the seed does not
- *  hold (`fixtures/README.md`). */
 const awaitingChildren: LegionIssueResponse = {
   ...another,
   state: { ...another.state, phase: "awaiting_children" },
+};
+
+const atDeploymentStep: LegionIssueResponse = {
+  ...another,
+  state: { ...another.state, phase: "step" },
+};
+
+const verifying: LegionIssueResponse = {
+  ...another,
+  state: { ...another.state, phase: "verifying" },
 };
 
 const PHASE_TABLE: readonly PhaseRow[] = [
@@ -94,6 +97,13 @@ const PHASE_TABLE: readonly PhaseRow[] = [
     track: { marked: "merging" },
   },
   {
+    body: verifying,
+    configured: true,
+    phase: "verifying",
+    row: "verifying",
+    track: { marked: "merging", words: PHASE_WORDS.verifying },
+  },
+  {
     body: another,
     configured: true,
     phase: "unknown_state",
@@ -105,8 +115,14 @@ const PHASE_TABLE: readonly PhaseRow[] = [
     configured: true,
     phase: "awaiting_children",
     row: "awaiting_children",
-    // R3's step and words as written, not through the page's list.
     track: { marked: "admitted", words: "Waiting on children" },
+  },
+  {
+    body: atDeploymentStep,
+    configured: true,
+    phase: "step",
+    row: "step",
+    track: { words: PHASE_WORDS.step },
   },
   ...EACH_STEP,
   { body: done, configured: true, phase: "done", row: "done", track: undefined },
@@ -124,10 +140,8 @@ const PHASE_TABLE: readonly PhaseRow[] = [
 describe("the phase table", () => {
   for (const { body, configured, phase, row, track } of PHASE_TABLE) {
     test(row, () => {
-      // The captured body is the case the row names.
       expect(body.configured).toBe(configured);
       expect(body.state?.phase ?? null).toBe(phase);
-      // "An issue Legion runs" (R3) is one that draws a track, and no other.
       expect(legionRuns(body)).toBe(track !== undefined);
       expect(phaseTrack(body)).toEqual(track);
     });
@@ -148,9 +162,10 @@ test("the track's eight steps stand in R3's order, under the page's words for th
   expect([
     PHASE_WORDS.awaiting_person,
     PHASE_WORDS.integrating,
+    PHASE_WORDS.verifying,
     PHASE_WORDS.held,
     PHASE_WORDS.another,
-  ]).toEqual(["Waiting on a person", "Integrating", "Held", "In another phase"]);
+  ]).toEqual(["Waiting on a person", "Integrating", "Verifying", "Held", "In another phase"]);
 });
 
 test("no Legion state read yet is no issue Legion runs, and draws no track", () => {

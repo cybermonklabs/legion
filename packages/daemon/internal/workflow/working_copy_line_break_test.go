@@ -9,19 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// This release's task opens with the working copy line and ends that line with a line break,
-// before the continue line (taskOpening). A send writes the line again from byte 0 up to that line
-// break (workingCopyLine), whatever the directory holds: a full stop followed by a space, the words
-// of a continue line, or a full stop of its own right before the line's. A send whose runtime
-// places the workspace elsewhere than the composing's runtime did, or names a directory where the
-// composing named the branch alone, writes its own line whole. Every other byte is sent as
-// composed, a line break after the line included, and a second send of what the first sent changes
-// nothing. A task that opens with the line but holds no line break is sent as it was kept.
-//
-// A task an earlier release composed holds the line after its continue line and a space, and
-// nothing but the directory marks where such a line ends. A send writes it again whole where the
-// directories hold no full stop followed by a space, and sends it as it was kept where the
-// directory the send would write holds one.
 func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 	t.Parallel()
 	const (
@@ -30,20 +17,17 @@ func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 		fullStopRoot = "/srv/legion v2. state/"
 		continueRoot = "/srv/x. Continue root. Issue: LEGION-208. Phase: reviewing. y/"
 		resume       = " Resume the existing phase work."
-		// thisRelease is what follows the working copy line in a task this release composed.
-		thisRelease = "\nContinue root. Issue: LEGION-208. Phase: reviewing."
+		thisRelease  = "\nContinue root. Issue: LEGION-208. Phase: reviewing."
 	)
-	type dir = func(key string, repo ghrepo.Repository) string
+	type dir = WorkspaceDir
 	under := func(root string) dir {
-		return func(key string, repo ghrepo.Repository) string { return root + repo.String() + "/" + key }
+		return func(key string, repo ghrepo.Repository) string {
+			return root + repo.String() + "/" + key
+		}
 	}
-	// endsWithAFullStop places a workspace in a directory that holds full stops, none followed by a
-	// space, and ends with one, so the line's own full stop follows it right before the line break.
 	endsWithAFullStop := func(key string, repo ghrepo.Repository) string {
 		return "/srv/legion.v2/" + repo.String() + "/" + key + "."
 	}
-	// line is the working copy line of key naming the directory where gives on repo, and naming the
-	// branch alone where where is nil.
 	line := func(where dir, repo ghrepo.Repository) string {
 		if where == nil {
 			return "Working copy: branch legion/" + key + "."
@@ -52,47 +36,43 @@ func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 	}
 	composed := record.Issue{Key: key, Repo: "acme/widgets", Title: "root", Phase: phase.Reviewing}
 	left, moved := ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("zeta/tools")
-	standing := func(where dir) Standing {
-		at, err := standingText(composed, where, todaysWalk(), nil)
+	standing := func(where dir, pr *record.PullRequest) Standing {
+		at, err := standingText(composed, where, todaysWalk(), nil, planTold{}, pr)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return at
 	}
 	for _, tc := range []struct {
-		name string
-		kept string
-		// composedLine is the daemon's working copy line the kept task holds, at is where it stands,
-		// and follows is what the kept task holds right after it.
+		name         string
+		kept         string
 		composedLine string
 		at           int
 		follows      string
-		// send is the directory the engine names at each send (Config.WorkspaceDir).
-		send dir
-		// asKept is whether every send leaves the task as it was kept.
-		asKept bool
+		send         dir
+		asKept       bool
 	}{
 		{name: "a directory that holds a full stop, a space and the words of a continue line",
-			kept:         task(composed, standing(under(continueRoot)), record.PhaseRow{}, &record.PullRequest{Number: 42}, ""),
+			kept:         task(composed, standing(under(continueRoot), &record.PullRequest{Number: 42}), record.PhaseRow{}, ""),
 			composedLine: line(under(continueRoot), left), follows: thisRelease, send: under(continueRoot)},
 		{name: "a directory that holds a full stop and a space, in a resume that carries news after it",
-			kept:         resumeText(composed, standing(under(fullStopRoot))) + "\n\nThe approved spec moved from version 4 to 5.",
+			kept:         resumeText(composed, standing(under(fullStopRoot), nil)) + "\n\nThe approved spec moved from version 4 to 5.",
 			composedLine: line(under(fullStopRoot), left), follows: thisRelease, send: under(fullStopRoot)},
 		{name: "a directory that ends with a full stop, so the line's own stands right before the line break",
-			kept:         task(composed, standing(endsWithAFullStop), record.PhaseRow{}, nil, "the reviewer asked again"),
+			kept:         task(composed, standing(endsWithAFullStop, nil), record.PhaseRow{}, "the reviewer asked again"),
 			composedLine: line(endsWithAFullStop, left), follows: thisRelease, send: endsWithAFullStop},
 		{name: "a runtime whose directories changed between the composing and the send",
-			kept:         resumeText(composed, standing(under(fullStopRoot))),
+			kept:         resumeText(composed, standing(under(fullStopRoot), nil)),
 			composedLine: line(under(fullStopRoot), left), follows: thisRelease, send: under(plainRoot)},
 		{name: "a line composed with the branch alone, sent where the runtime names a directory",
-			kept:         task(composed, standing(nil), record.PhaseRow{}, &record.PullRequest{Number: 42}, ""),
+			kept:         task(composed, standing(nil, &record.PullRequest{Number: 42}), record.PhaseRow{}, ""),
 			composedLine: line(nil, left), follows: thisRelease, send: under(fullStopRoot)},
 		{name: "a task that opens with the line and holds no line break",
 			kept:         line(under(plainRoot), left) + " Continue root. Issue: LEGION-208. Phase: reviewing." + resume,
 			composedLine: line(under(plainRoot), left), follows: " Continue root.", send: under(plainRoot), asKept: true},
 		{name: "a task an earlier release composed, whose new directory holds a full stop and a space",
 			kept:         earlierOpening + line(under(plainRoot), left) + resume,
-			composedLine: line(under(plainRoot), left), at: len(earlierOpening), follows: resume, send: under(fullStopRoot), asKept: true},
+			composedLine: line(under(plainRoot), left), at: len(earlierOpening), follows: resume, send: under(fullStopRoot)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !strings.HasPrefix(tc.kept[tc.at:], tc.composedLine+tc.follows) {
@@ -100,8 +80,6 @@ func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 			}
 			engine := stepEngine(nil)
 			engine.cfg.WorkspaceDir = tc.send
-			// want is the task a send to a process of repo sends: as it was kept, or with the line of
-			// the send's runtime for repo in the composed line's place and every other byte as kept.
 			want := func(repo ghrepo.Repository) string {
 				if tc.asKept {
 					return tc.kept

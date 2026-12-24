@@ -6,18 +6,14 @@ import (
 	"testing"
 )
 
-// Every ask event an issue's close and reopen write for one of its block asks names the document
-// that holds the block (block_artifact), as the ask's own reads name it, so an open page refreshes
-// that document's question map alone (questionMapTargets in the web app's api/event-refresh.ts),
-// where an ask event naming a block and no document refreshes every map the page shows.
 func TestTheCloseAndReopenOfAnIssueNameEachBlockAsksDocument(t *testing.T) {
 	t.Parallel()
-	handler, database, documentService := newClosedSettlementHandler(t)
+	handler, database, documentService, settles := newClosedSettlementHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "The close and reopen name the document", closedSettlementSpec)
 	spec := issue.PrimaryArtifactID
+	settleNow(t, documentService, database, spec, settles)
 	awaitIndexedAskBlock(t, handler, spec, "withdrawn-decision", "Ship it?")
 	ask := requireBlockAsk(t, handler, issue.Key, spec, "withdrawn-decision")
-	awaitSettled(t, database, spec)
 	var before int64
 	if err := database.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&before); err != nil {
 		t.Fatalf("read the last event before the close: %v", err)
@@ -56,7 +52,6 @@ func TestTheCloseAndReopenOfAnIssueNameEachBlockAsksDocument(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the ask's events: %v", err)
 	}
-	// The control: the close withdrew the ask and the reopen restored it, so both events are read.
 	resolved, opened := false, false
 	for _, eventType := range types {
 		resolved = resolved || eventType == "ask.resolved"

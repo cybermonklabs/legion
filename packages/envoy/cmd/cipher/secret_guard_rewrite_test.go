@@ -39,8 +39,9 @@ import (
 // project tags would serve the secret: the message must not claim the guard is there. The kinds'
 // guard is said the same way, for the last proxy tag removed and for a secret that keeps a proxy
 // tag written without it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestAFailedGuardRewriteSaysWhatTheRequestersTagHolds(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	for _, c := range []struct {
 		name, held, args, want, notWant string
 		tags                            map[string]string
@@ -85,15 +86,6 @@ func TestAFailedGuardRewriteSaysWhatTheRequestersTagHolds(t *testing.T) {
 	}
 }
 
-// raceOnTag is a store (any secretsAPI, so it wraps the package's other fakes) on which a write
-// lands and something then goes wrong. Another writer retags the secret API_KEY a github-app with
-// no owners, a pair the broker refuses, just before the first write of the kind racing names:
-// "untag" (a removal retag's removal) or "tag" (a tag write: a set retag's write, or a removal
-// retag's second write, the requesters rewrite). failReadBack names the kind of write after which
-// every DescribeSecret fails with readBackErr (a plain error when nil), as a read-back the network
-// lost, or IAM refused, does. loseAnswer names the kind of write that applies and then answers
-// lostAnswer, as a call the store carried out and whose answer was lost. A refused write is
-// countingTagWrites' (refuseUntag) or refusingTags'.
 type raceOnTag struct {
 	awsstore.WriterAPI
 	racing, failReadBack, loseAnswer string
@@ -101,8 +93,6 @@ type raceOnTag struct {
 	raced, tagged, untagged          bool
 }
 
-// lostAnswer is what a call loseAnswer names answers once it applied: a service fault, which
-// Secrets Manager may answer after acting.
 var lostAnswer = &types.InternalServiceError{Message: aws.String("the fake applied the call and its answer was lost")}
 
 func (r *raceOnTag) race() {
@@ -151,6 +141,30 @@ func (r *raceOnTag) DescribeSecret(ctx context.Context, in *secretsmanager.Descr
 	return r.WriterAPI.DescribeSecret(ctx, in, o...)
 }
 
+func (r *raceOnTag) PutSecretValue(ctx context.Context, in *secretsmanager.PutSecretValueInput, o ...func(*secretsmanager.Options)) (*secretsmanager.PutSecretValueOutput, error) {
+	out, err := r.WriterAPI.PutSecretValue(ctx, in, o...)
+	if err == nil && r.loseAnswer == "put" {
+		return nil, lostAnswer
+	}
+	return out, err
+}
+
+func (r *raceOnTag) DeleteSecret(ctx context.Context, in *secretsmanager.DeleteSecretInput, o ...func(*secretsmanager.Options)) (*secretsmanager.DeleteSecretOutput, error) {
+	out, err := r.WriterAPI.DeleteSecret(ctx, in, o...)
+	if err == nil && r.loseAnswer == "delete" {
+		return nil, lostAnswer
+	}
+	return out, err
+}
+
+func (r *raceOnTag) RestoreSecret(ctx context.Context, in *secretsmanager.RestoreSecretInput, o ...func(*secretsmanager.Options)) (*secretsmanager.RestoreSecretOutput, error) {
+	out, err := r.WriterAPI.RestoreSecret(ctx, in, o...)
+	if err == nil && r.loseAnswer == "restore" {
+		return nil, lostAnswer
+	}
+	return out, err
+}
+
 // TestAGuardRewriteAfterAnAWSRaceSaysWhatLanded: on AWS a tag write is made first and checked
 // after (the AWS writer's readBack), so a removal retag's two writes can fail after they landed. The
 // secret keeps a dispatch-project tag whose requesters list lacks the rollback guard, and
@@ -168,8 +182,9 @@ func (r *raceOnTag) DescribeSecret(ctx context.Context, in *secretsmanager.Descr
 // Every landed row asks the broker to reread the secret: its tags changed. After a race the
 // broker refuses the github-app the other writer left with no owners (github-owners-missing), as
 // its loader does, and the retag prints that refusal.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestAGuardRewriteAfterAnAWSRaceSaysWhatLanded(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	rewrite := guarded("ada@example.com")
 	written := "the removal stands, and API_KEY's requesters were written as " + `"` + rewrite + `"`
 	notMade := "its second write, API_KEY's requesters as " + `"` + rewrite + `"` + ", was not made"
@@ -258,8 +273,9 @@ func TestAGuardRewriteAfterAnAWSRaceSaysWhatLanded(t *testing.T) {
 // was not refused, so the retag does not add that only an administrator changes a shared secret's
 // owner and tier. It says the write landed and its read-back failed, and asks the broker to reread
 // the secret, whose tier did change.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestALandedRetagOfASharedSecretIsNotCalledRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	local := awstest.NewLocal(awstest.Secret("API_KEY", policy.OwnerShared, policy.TierAgent, "v1"))
 	broker := startSecretBroker(t, servedBy(local))
 	stores := newTestStores(t)
@@ -280,9 +296,6 @@ func TestALandedRetagOfASharedSecretIsNotCalledRefused(t *testing.T) {
 	}
 }
 
-// sdkTags is a awstest.Local whose TagResource and UntagResource go through a real Secrets Manager
-// client, so the SDK's own retries and the backend's attempt record (awsAttempts) run as they do in
-// production; every other call goes to the Local.
 type sdkTags struct {
 	*awstest.Local
 	sm *secretsmanager.Client
@@ -296,20 +309,19 @@ func (r sdkTags) UntagResource(ctx context.Context, in *secretsmanager.UntagReso
 	return r.sm.UntagResource(ctx, in, o...)
 }
 
-// sdkScript is, per Secrets Manager operation, what each of its attempts does in turn: apply,
-// apply-drop (apply, then close the connection with no answer), deny, notfound, validation or ise.
-// The last step repeats.
 type sdkScript map[string][]string
 
-// sdkServer is a Secrets Manager endpoint that applies tag calls to a Local as its script says,
-// counting each operation's attempts.
 type sdkServer struct {
 	mu       sync.Mutex
 	attempts map[string]int
 }
 
-// startSDKServer serves script over local and answers a real SDK client for it, with no backoff
-// between retries.
+func noBackoffRetryer() aws.Retryer {
+	return retry.NewStandard(func(o *retry.StandardOptions) {
+		o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+	})
+}
+
 func startSDKServer(t *testing.T, local *awstest.Local, script sdkScript) (*secretsmanager.Client, *sdkServer) {
 	t.Helper()
 	st := &sdkServer{attempts: map[string]int{}}
@@ -338,6 +350,22 @@ func startSDKServer(t *testing.T, local *awstest.Local, script sdkScript) (*secr
 				var in secretsmanager.UntagResourceInput
 				if err = json.Unmarshal(body, &in); err == nil {
 					_, err = local.UntagResource(r.Context(), &in)
+				}
+			case "PutSecretValue":
+				var in secretsmanager.PutSecretValueInput
+				if err = json.Unmarshal(body, &in); err == nil {
+					in.ClientRequestToken = nil
+					_, err = local.PutSecretValue(r.Context(), &in)
+				}
+			case "DeleteSecret":
+				var in secretsmanager.DeleteSecretInput
+				if err = json.Unmarshal(body, &in); err == nil {
+					_, err = local.DeleteSecret(r.Context(), &in)
+				}
+			case "RestoreSecret":
+				var in secretsmanager.RestoreSecretInput
+				if err = json.Unmarshal(body, &in); err == nil {
+					_, err = local.RestoreSecret(r.Context(), &in)
 				}
 			default:
 				t.Errorf("unexpected operation %q", op)
@@ -379,7 +407,6 @@ func startSDKServer(t *testing.T, local *awstest.Local, script sdkScript) (*secr
 		case "ise":
 			fail(500, "InternalServiceError", "an error occurred on the server side")
 		case "limit":
-			// A quota refusal, which the SDK's standard retryer retries as a throttle.
 			fail(400, "LimitExceededException", "the request would exceed a quota")
 		}
 	}))
@@ -387,9 +414,7 @@ func startSDKServer(t *testing.T, local *awstest.Local, script sdkScript) (*secr
 	sm := secretsmanager.New(secretsmanager.Options{
 		Region: "us-east-1", BaseEndpoint: aws.String(srv.URL),
 		Credentials: credentials.NewStaticCredentialsProvider("AKIDEXAMPLE", "not-a-secret", ""),
-		Retryer: retry.NewStandard(func(o *retry.StandardOptions) {
-			o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
-		}),
+		Retryer:     noBackoffRetryer(),
 	})
 	return sm, st
 }
@@ -407,8 +432,9 @@ func (s *sdkServer) count(op string) int {
 // that applied and lost its answer before a denied retry. The retag says so, rereads once, makes no
 // second write after an open removal, and neither names the administrator nor points the person
 // at another sign-in.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestAnAWSTagWriteIsJudgedByItsAttempts(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	rewrite := guarded("ada@example.com")
 	open := []string{"does not hold", "still holds", sharedRetagRefused, "choose another with AWS_PROFILE"}
 	for _, c := range []struct {
@@ -528,8 +554,9 @@ func TestAnAWSTagWriteIsJudgedByItsAttempts(t *testing.T) {
 // the value read, says the value was not checked only once its write is known to have landed: a
 // write IAM refused before acting changed nothing, and one whose answer was lost may not have
 // changed anything, so neither says "the tags are written".
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestTheUncheckedLineFollowsOnlyALandedWrite(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	for _, c := range []struct {
 		name          string
 		store         func(*valueReads) awsstore.WriterAPI
@@ -560,8 +587,9 @@ func TestTheUncheckedLineFollowsOnlyALandedWrite(t *testing.T) {
 // the store refuse it (FAILED_PRECONDITION). The retag says another writer changed the tags, names
 // the `secret show` that reads them, and claims nothing about what the requesters tag holds, which
 // is that writer's. The broker is asked to reread once, since the removal landed.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestARewriteGCPRefusesForARaceSaysAnotherWriterChangedTheTags(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:115); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -588,7 +616,6 @@ func TestARewriteGCPRefusesForARaceSaysAnotherWriterChangedTheTags(t *testing.T)
 		if updates != 2 {
 			return
 		}
-		// Another writer changes the requesters tag between the rewrite's read and its write.
 		fake.Mu.Lock()
 		entry := fake.Secrets[id]
 		entry.Secret.Annotations[policy.TagRequesters] = "bob@example.com"
@@ -621,8 +648,9 @@ func TestARewriteGCPRefusesForARaceSaysAnotherWriterChangedTheTags(t *testing.T)
 // whose read-back then failed, says the tags are written and the value was not checked, as after a
 // clean write: the write landed, so the value went unchecked as surely. It also says the read-back
 // failed, and asks the broker to reread the secret.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestALandedRetagWhoseValueWasNotCheckedSaysSo(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	local := awstest.NewLocal(awstest.Secret("API_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	broker := startSecretBroker(t, servedBy(local))
 	refused := &valueReads{Local: local, refuse: &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized to perform: secretsmanager:GetSecretValue"}}
@@ -659,17 +687,16 @@ func TestALandedRetagWhoseValueWasNotCheckedSaysSo(t *testing.T) {
 //     be asked and names the reread to ask for, and never that the write stands or that the broker
 //     refuses the secret after it, which a person may read as "nothing more to check". After a
 //     rewrite, the one thing it says stands is the removal, which landed.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestATagWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	rewrite := guarded("ada@example.com")
 	notGuessed := []string{"does not hold " + policy.RequestersRollbackGuard + " yet", "still holds " + policy.RequestersRollbackGuard, "the removal landed, so", "and API_KEY's requesters were written as"}
 	const show = "secret show API_KEY`"
 	const retagIfNot = "read the tags as they now stand with `agent-secrets secret show API_KEY`, and run this retag again if they do not hold its change"
 	const notAsked = "could not be asked to reread API_KEY"
 	for _, c := range []struct {
-		name string
-		// loseAt is the tag write of the retag whose answer is lost: a removal retag's removal is
-		// its first, its requesters rewrite its second; a set retag makes one.
+		name             string
 		loseAt           int
 		unlisted         bool
 		rereadFails      bool

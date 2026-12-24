@@ -1,0 +1,103 @@
+package daemon
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+var threeOfOneRole = tasksPlan{order: []string{"a", "b", "c", "d"},
+	needs: map[string][]string{"a": nil, "b": nil, "c": nil, "d": {"a", "b", "c"}},
+	steps: map[string]string{"a": "implementer", "b": "implementer", "c": "implementer", "d": "tester"}}
+
+func TestThreeTasksOfOneRoleRunAtOneTime(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(threeOfOneRole)
+	r.openGate(phase.Implementing)
+	r.noStepWaitsForItsAgent("a", "b", "c")
+	starts := r.takeStarts("a", "b", "c")
+
+	for _, task := range []string{"a", "b", "c"} {
+		if r.together[task] != record.TaskRunning {
+			t.Fatalf("once the first steps of a, b and c were all taken, the tasks stood %v: want the three running at one time", r.together)
+		}
+	}
+	var names []claim.Agent
+	sessions := map[string]string{}
+	dirs := map[string]string{}
+	for _, task := range []string{"a", "b", "c"} {
+		c := starts[task].agent
+		_, name, _ := c.token.Cut()
+		names = append(names, name)
+		held := r.d.claim(c.token)
+		if held.Role != claim.RoleImplementer || held.State != string(supervise.StateWorking) || held.Session != c.session {
+			t.Fatalf("the claim %s that took task %s's first step is held as %s, %s, in session %q: want an implementer's claim working in the session its agent registered, %q",
+				c.token, task, held.Role, held.State, held.Session, c.session)
+		}
+		if other, taken := sessions[c.session]; taken {
+			t.Fatalf("tasks %s and %s run in one session %s: want a session of its own for each", other, task, c.session)
+		}
+		sessions[c.session] = task
+		told := r.told[task]
+		if other, taken := dirs[told.dir]; taken || told.dir == "" {
+			t.Fatalf("task %s was told the working copy %+v, which task %q was told too: want three directories, one for each task", task, told, other)
+		}
+		dirs[told.dir] = task
+		if on := r.inPod(told.dir, "rev-parse", "--abbrev-ref", "HEAD"); on != told.branch {
+			t.Fatalf("the directory %s task %s was told holds a working copy on %s, want its branch %s", told.dir, task, on, told.branch)
+		}
+		want := r.taskDir(told.branch)
+		if told.dir != want {
+			t.Fatalf("task %s was told the directory %s for %s, want that branch's working copy %s", task, told.dir, told.branch, want)
+		}
+	}
+	slices.Sort(names)
+	if want := []claim.Agent{"implementer", "implementer-2", "implementer-3"}; !slices.Equal(names, want) {
+		t.Fatalf("the first steps of a, b and c went to the agents %v, want three agents %v", names, want)
+	}
+	var claims int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from claims where issue = $1 and role = 'implementer'`, r.key).Scan(&claims); err != nil {
+		t.Fatal(err)
+	}
+	if claims != 3 {
+		t.Fatalf("the store holds %d claims of the implementer on %s, want 3", claims, r.key)
+	}
+	r.inOnePod()
+}
+
+func (r *tasksRig) noStepWaitsForItsAgent(tasks ...string) {
+	r.t.Helper()
+	var rows map[string]taskRow
+	var waiting []string
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		rows = r.taskRows()
+		waiting = waiting[:0]
+		open := 0
+		for _, task := range tasks {
+			row := rows[task]
+			if row.state != record.TaskRunning {
+				return false
+			}
+			if row.wait == record.StepWaitAgent {
+				waiting = append(waiting, task)
+			} else if row.wait == record.StepWaitNone && row.open {
+				open++
+			}
+		}
+		return open == len(tasks) || open == 1 && len(waiting) == len(tasks)-1
+	}) {
+		r.t.Fatalf("within %s the tasks of %s stood %v: want %v running", stepRecordsWait, r.key, rows, tasks)
+	}
+	if len(waiting) != 0 {
+		r.t.Fatalf("the first steps of tasks %v wait for their agent while another task's step holds it: want each of %v its own agent at one time. The steps: %v. The tasks: %v",
+			waiting, tasks, threeOfOneRole.steps, rows)
+	}
+}

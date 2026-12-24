@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `dispatch results --project <KEY> --commit <sha> --reads` prints each read Dispatch recorded of
+  a CI-results run of the project at that commit in place of the stored results, newest first: the
+  run and its attempt, the workflow file and event, the outcome, with a refusal's code and reason
+  or a recorded read's count of results, and when Dispatch read it. A commit with no recorded read
+  prints one line that says so, and with `--json` it prints the `run_reads` array as JSON. An
+  answer of a Dispatch build without `run_reads` prints one line that says it answered none, in
+  text and with `--json` alike. `--reads` does not go with `--check` or `--issue`, and without
+  `--reads` the command prints the stored results as before.
+time: 2026-12-03T14:02:24Z
+custom:
+    Issue: pr6722

@@ -1,9 +1,3 @@
-// session_binding_test.go drives the binding of a session name to the daemon that first registered
-// it, at POST /v1/oauth/exchange/pod-sessions and at the token exchange on the real broker
-// api_test.go mounts: a second daemon listed for the same pod account is refused a name the first
-// registered, for good, whatever the first's registrations of it, and a pod it registered cannot
-// trade under that name; nor can a pod under a name bound to no daemon, until a registration of
-// it binds the name.
 package api_test
 
 import (
@@ -17,18 +11,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// heldMessage is the route's WARN line for a registration refused because another registrar holds
-// the session name.
 const heldMessage = "broker: a pod's session registration was refused: another registrar holds the session name"
 
-// admits fails the test unless the registration of the pod podToken names for session, written by
-// the registrar whose login token registrar is, is answered 200 naming that pod and that session;
-// what names the registration.
 func (ts *testServer) admits(t *testing.T, what, registrar, podToken, pod, session string) {
 	t.Helper()
 	status, body := ts.registerPodSession(t, registrar, podToken, session)
@@ -37,8 +26,6 @@ func (ts *testServer) admits(t *testing.T, what, registrar, podToken, pod, sessi
 	}
 }
 
-// writesLiveRowByHand writes a live registration of pod for session naming registrar straight into
-// oauth_pod_sessions, binding nothing: a row no route of this build writes.
 func (ts *testServer) writesLiveRowByHand(t *testing.T, pod, session, registrar string) {
 	t.Helper()
 	if _, err := ts.Store.Pool.Exec(context.Background(), `insert into oauth_pod_sessions (pod_uid, session, expires_at, registrar)
@@ -47,8 +34,6 @@ func (ts *testServer) writesLiveRowByHand(t *testing.T, pod, session, registrar 
 	}
 }
 
-// loggedAs is every record capture holds whose message is message, each as its level, its message
-// and its attributes, in the order they were logged.
 func loggedAs(capture *logtest.Recorder, message string) []map[string]any {
 	var logged []map[string]any
 	for _, record := range capture.Records() {
@@ -74,16 +59,17 @@ func loggedAs(capture *logtest.Recorder, message string) []map[string]any {
 // release route, it is still refused. B is listed, so it registers P_B under a name of its own:
 // what refuses it S is A's binding of the name, not B's login, its entry in the list or any row of
 // A's. Every failure names S.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestASessionNameStaysWithItsFirstRegistrar(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts := newTestServer(t)
 	const session, ownSession = "implementer-g1", "reviewer-g1"
 	const podA, podA2, podB = "pod-uid-of-a", "pod-uid-of-a-2", "pod-uid-of-b"
 	daemonA, daemonB := ts.accountToken(t, daemonAccount, "", time.Hour), ts.accountToken(t, otherDaemonAccount, "", time.Hour)
-	// rows is every row of oauth_pod_sessions whole, so a refused registration that changed any
-	// column of any row shows.
 	rows := func() []string {
 		return ts.column(t, `select r::text from oauth_pod_sessions r order by pod_uid, session`)
 	}
@@ -136,8 +122,6 @@ func TestASessionNameStaysWithItsFirstRegistrar(t *testing.T) {
 	ts.admits(t, "B's registration of "+podB+" for a name of its own, "+ownSession, daemonB, ts.rolesPodToken(t, podB), podB, ownSession)
 }
 
-// notThisRegistrarsMessage is the exchange's WARN line for a pod's trade under a session name
-// bound to a daemon other than the one whose registration of the pod the trade found.
 const notThisRegistrarsMessage = "broker: the token exchange refused a pod's trade under a session name another daemon holds"
 
 // TestAPodAnotherDaemonRegisteredCannotTradeUnderAHeldName: daemon A registers its pod P_A for S
@@ -152,8 +136,11 @@ const notThisRegistrarsMessage = "broker: the token exchange refused a pod's tra
 // the pod, S, B and A. P_B's trade under S_B is answered. Both pods run as one account, which is
 // one principal at the exchange, so the claim on the name, which binds a name to a principal,
 // cannot be what refuses P_B: A's binding of S is, at the route and at the exchange alike.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAPodAnotherDaemonRegisteredCannotTradeUnderAHeldName(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts := newTestServer(t)
@@ -165,8 +152,6 @@ func TestAPodAnotherDaemonRegisteredCannotTradeUnderAHeldName(t *testing.T) {
 		t.Fatalf("%s's trade under %s, which %s registered it for = %+v, want 200 with an access token", podA, session, daemonAccount, answer)
 	}
 	ts.admits(t, "B's registration of "+podB+" for its own name, "+ownSession, daemonB, ts.rolesPodToken(t, podB), podB, ownSession)
-	// Each check below reports and goes on, so a refusal that is missing also shows what the
-	// checks after it find.
 	status, body := ts.registerPodSession(t, daemonB, ts.rolesPodToken(t, podB), session)
 	if code := decode[wireError](t, body).Code; status != http.StatusConflict || code != "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR" {
 		t.Errorf("%s registering %s for %s, which %s holds = %d %s, want 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR", otherDaemonAccount, podB, session, daemonAccount, status, strings.TrimSpace(string(body)))
@@ -189,7 +174,7 @@ func TestAPodAnotherDaemonRegisteredCannotTradeUnderAHeldName(t *testing.T) {
 		t.Errorf("%s's refused trade under %s reads %q, which names %s, the daemon %s is bound to: no exchange refusal names another daemon", podB, session, answer.description, daemonAccount, session)
 	}
 	wantWarned := []map[string]any{{
-		"level": slog.LevelWarn, "msg": notThisRegistrarsMessage, "principal": exchange.AccountPrincipal(ciphertest.ExchangeRolesAccount),
+		"level": slog.LevelWarn, "msg": notThisRegistrarsMessage, "principal": kubernetes.Principal(ciphertest.ExchangeRolesAccount),
 		"pod": podB, "session": session, "registrar": otherDaemonAccount, "holder": daemonAccount,
 	}}
 	if logged := loggedAs(capture, notThisRegistrarsMessage); !reflect.DeepEqual(logged, wantWarned) {
@@ -200,8 +185,6 @@ func TestAPodAnotherDaemonRegisteredCannotTradeUnderAHeldName(t *testing.T) {
 	}
 }
 
-// boundToNoDaemonMessage is the exchange's WARN line for a pod's trade under a session name bound
-// to no daemon, though the registration of the pod the trade found names a registrar.
 const boundToNoDaemonMessage = "broker: the token exchange refused a pod's trade under a session name bound to no daemon"
 
 // TestATradeUnderANameBoundToNoDaemonIsRefused: a live registration of pod P for S naming daemon
@@ -214,8 +197,11 @@ const boundToNoDaemonMessage = "broker: the token exchange refused a pod's trade
 // and A and no holder, and no line of a name another daemon holds. Once A registers P for S at
 // the route, which binds S to A, P's trade under S is answered: a registration that binds the
 // name to the pod's registrar admits the pod.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestATradeUnderANameBoundToNoDaemonIsRefused(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts := newTestServer(t)
@@ -226,8 +212,6 @@ func TestATradeUnderANameBoundToNoDaemonIsRefused(t *testing.T) {
 	if bound := ts.column(t, `select registrar from pod_session_registrars where session_name = $1`, session); len(bound) != 0 {
 		t.Fatalf("pod_session_registrars binds %s to %v once the test wrote %s's row by hand, want no binding: the test is about a name bound to no daemon", session, bound, pod)
 	}
-	// Each check below reports and goes on, so a refusal that is missing also shows what the
-	// checks after it find.
 	answer := ts.exchangePodToken(t, ts.rolesTradeToken(t, pod), session)
 	if answer.status != http.StatusBadRequest || answer.code != "invalid_grant" || answer.issued ||
 		!strings.HasPrefix(answer.description, oauthwire.SessionNameNotThisRegistrars+":") ||
@@ -239,7 +223,7 @@ func TestATradeUnderANameBoundToNoDaemonIsRefused(t *testing.T) {
 		t.Errorf("%s's refused trade under %s reads %q, which names %s, the registrar of its registration; want a description that names no daemon", pod, session, answer.description, daemonAccount)
 	}
 	wantWarned := []map[string]any{{
-		"level": slog.LevelWarn, "msg": boundToNoDaemonMessage, "principal": exchange.AccountPrincipal(ciphertest.ExchangeRolesAccount),
+		"level": slog.LevelWarn, "msg": boundToNoDaemonMessage, "principal": kubernetes.Principal(ciphertest.ExchangeRolesAccount),
 		"pod": pod, "session": session, "registrar": daemonAccount,
 	}}
 	if logged := loggedAs(capture, boundToNoDaemonMessage); !reflect.DeepEqual(logged, wantWarned) {

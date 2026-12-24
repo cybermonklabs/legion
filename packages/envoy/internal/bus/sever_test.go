@@ -12,11 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A connection through the SOCKS5 proxy keeps the TCP socket under the net.Conn the proxy's dialer
-// returns, so a sever resets that socket: the proxy's net.Conn wraps it and has no linger to set.
-// The negative control is a socks5Proxy whose forward dialer records nothing: the dialer then keeps
-// the proxy's own net.Conn, and the row fails.
+// If this test fails because it is brittle, delete it.
 func TestASeverableDialThroughTheProxyKeepsItsTCPSocket(t *testing.T) {
+	t.Parallel()
 	parsed, err := url.Parse(testnats.URL(t))
 	if err != nil {
 		t.Fatalf("parse the server's URL: %v", err)
@@ -41,22 +39,9 @@ func TestASeverableDialThroughTheProxyKeepsItsTCPSocket(t *testing.T) {
 	}
 }
 
-// A severed connection sends nothing it had not sent, without waiting for nats.go's lock, and the
-// client goes on with a connection of its own.
+// If this test fails because it is brittle, delete it.
 //
-// The row holds a write on the client's link (HoldStalledWrite), which holds nats.go's connection
-// lock on a connection that stays connected, and begins a publish of a marker on that connection,
-// which waits for the lock behind the write. Two subtests:
-//   - the link moves (the control): the publish answers nil, and the marker reaches a subscriber of
-//     the row's own.
-//   - severed while the publish waits: Sever returns while the write still holds its socket, and
-//     the waiting publish answers. Once the link moves, the client dials a connection of its own,
-//     and a second marker it publishes there reaches the subscriber, which has received no first
-//     marker by then.
-//
-// A Sever that only closed the connection would wait for nats.go's lock behind the held write, and
-// the guard on Sever's answer fails it; one that reset no socket would let the first marker go out
-// once the link moves.
+//nolint:paralleltest // it reads back something the whole process shares, every goroutine's stack, which HoldStalledWrite reads to find its stalled write, and that read stops the world.
 func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing.T) {
 	testnats.RequireSocketQueues(t)
 	const subject = "testbus.sever.marker"
@@ -68,7 +53,7 @@ func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing
 		if _, err := subscriber.ChanSubscribe(subject, received); err != nil {
 			t.Fatalf("subscribe to the marker: %v", err)
 		}
-		if err := subscriber.Flush(); err != nil {
+		if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the marker's subscription: %v", err)
 		}
 		conn := client.Connection()
@@ -102,8 +87,6 @@ func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing
 			client.Sever()
 			close(severed)
 		}()
-		// A Sever that waits for nats.go's lock waits until the write is thawed, which only the
-		// test's end does (HoldStalledWrite's cleanup), so the wait names it.
 		testwait.Receive(t, "Sever to return while a write holds nats.go's lock", severed)
 		testwait.Receive(t, "the marker's publish to answer after the sever", published)
 		if !conn.IsClosed() {
@@ -118,7 +101,7 @@ func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing
 		if err := replacement.Publish(subject, []byte("after")); err != nil {
 			t.Fatalf("publish the second marker on the replacement connection: %v", err)
 		}
-		if err := replacement.Flush(); err != nil {
+		if err := replacement.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the replacement connection: %v", err)
 		}
 		if msg := testwait.Receive(t, "control: the second marker to reach the subscriber", received); string(msg.Data) != "after" {

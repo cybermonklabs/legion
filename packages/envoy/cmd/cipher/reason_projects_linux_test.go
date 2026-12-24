@@ -1,9 +1,5 @@
-// packages/envoy/cmd/cipher/reason_projects_linux_test.go
 //go:build linux
 
-// Round 4's B9 on cybermonklabs/legion#4135 through the CLI: the real agent-secrets, a real helper
-// and a real broker (ciphertest.NewRig), as machine_linux_test.go drives them. Linux-only for the
-// real helper's pidfd pinning.
 package main
 
 import (
@@ -11,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
@@ -20,18 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestARequestWhoseReasonNamesMoreThanSixteenProjectsIsRefusedAtTheCLI: on a broker that holds a
-// project-access client, `agent-secrets request` with a reason naming the issue keys of 17
-// projects exits 1 with the broker's refusal, which names the bound, and writes nothing; the same
-// request naming 16 is granted at once. A broker with no such client takes either
-// (requests.TestABrokerWithNoProjectAccessTakesAReasonNamingAnyNumberOfProjects).
 func TestARequestWhoseReasonNamesMoreThanSixteenProjectsIsRefusedAtTheCLI(t *testing.T) {
 	t.Parallel()
 	dispatch := projectaccesstest.NewServer(t, nil, nil)
 	rig := ciphertest.NewRig(t, ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, nil))
 	binary := buildAgentSecrets(t)
-	_, sock := serveRealHelper(t, rig.URL, rig.Operator)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "approve", nil); exit != 0 {
+	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
+	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	boxKey, err := proof.NewKey()
@@ -42,7 +34,7 @@ func TestARequestWhoseReasonNamesMoreThanSixteenProjectsIsRefusedAtTheCLI(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	enrolled, err := helper.Call(sock, helper.Request{Op: "enroll-session-key", RuntimeID: "reason-box-" + t.Name(), Thumbprint: thumbprint}, testwait.UntilGiveUp(t))
+	enrolled, err := helper.CallContext(testwait.Context(t), h.sock, helper.Request{Op: "enroll-session-key", RuntimeID: "reason-box-" + t.Name(), Thumbprint: thumbprint})
 	if err != nil || !enrolled.OK {
 		t.Fatalf("enroll-session-key: %+v %v", enrolled, err)
 	}

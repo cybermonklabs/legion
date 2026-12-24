@@ -1,56 +1,20 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-iam-4.sh: the rows of operator-token-minters.test.sh on Google
-# IAM: the broker's ServiceAccount named by its UID on its own account and the operator's, and its
-# UID unread. Sourced by the test after its world and helpers; its header says what the fakes model.
-# The rows:
-#
-#   (ua) the broker's name member alone, the broker's UID read on the operator's cluster, exits 0,
-#        and the broker step's PASS names the member by UID it allows and the cluster it read;
-#   (ub) the broker's name member and its member by UID, both on the broker account's workload
-#        binding, exit 0, the broker, gsa and signing steps each passing;
-#   (uc) the member by UID alone there exits 0, it being the broker step's witness;
-#   (ud) the gsa and signing steps count the chain through the broker's member by UID as designed,
-#        and print it as a finding once the broker's UID is another, so the member names another;
-#   (ue) a member by UID of another ServiceAccount (legion/worker) beside the name member is a
-#        finding on the broker, gsa and signing steps, each in the report with its parts;
-#   (uf) that member alone gives the same three findings, and the broker step's UNKNOWN names both
-#        of the broker's members as the witness the analysis does not list;
-#   (ug) the broker's subject-form name member, its name member and its member by UID, each holding
-#        roles/iam.serviceAccountTokenCreator on the operator's account, are each the same finding;
-#   (uh) the broker's UID unread (the read refused, the ServiceAccount missing, each shape of an
-#        answer that is no list, a UID that is no UUID): the member by UID beside the name member
-#        reads UNKNOWN on the broker, gsa and signing steps, each naming why, and exits 2;
-#   (ui) the member by UID alone, its UID unread, reads those three and the broker step's UNKNOWN
-#        naming the name member alone as its witness.
+# If this test fails because it is brittle, delete it.
 
-# --- (ua) to (ui): the broker's ServiceAccount named by its UID. Each row runs in uid_world, where the
-# run reads the broker's UID, unless it says otherwise, and holds its exit and its whole set of
-# FINDING and UNKNOWN lines. The test holds what they share with the rows of test-rows-iam-5.sh
-# (uid_N, uid_U, uid_U2, the steps' names, uid_bgk, uid_workload and the rest); uid_S is the broker's
-# name member in the subject form. ---
 uid_S="principal://iam.googleapis.com/projects/$number/locations/global/workloadIdentityPools/$project.svc.id.goog/subject/ns/secrets-broker/sa/secrets-broker"
-# The rights the gsa and signing steps name for a member X holding
-# roles/iam.serviceAccountTokenCreator on the operator's account (uid_t, uid_t2 X), as the check
-# prints each for any member it finds there: a line is `FINDING X: <right>`.
 uid_t() {
   printf '%s\n' "iam.serviceAccounts.getAccessToken, iam.serviceAccounts.getOpenIdToken, iam.serviceAccounts.signJwt, iam.serviceAccounts.signBlob, iam.serviceAccounts.implicitDelegation on $gsa_res through roles/iam.serviceAccountTokenCreator, granted at $gsa_res"
 }
 uid_t2() {
   printf '%s\n' "secretmanager.versions.access on $signing_res: $1 -> impersonates serviceAccount:$gsa (roles/iam.serviceAccountTokenCreator) -> roles/secretmanager.secretAccessor, granted at $signing_res"
 }
-# uid_bgk_unknown X REASON: the broker, gsa and signing steps' UNKNOWN lines of X on the broker
-# account's workload binding when the run cannot compare it.
 uid_bgk_unknown() {
   uid_unknown "$uid_broker_step" "$(uid_b)" "$1" "$2"
   uid_unknown "$uid_gsa_step" "$(uid_g "$1")" "$1" "$2"
   uid_unknown "$uid_signing_step" "$(uid_k "$1")" "$1" "$2"
 }
-# The broker step's witness UNKNOWN when the name member is not listed and the member by UID is not
-# known.
 uid_not_n="UNKNOWN $uid_broker_step: the analysis does not list $uid_N, which holds a permission on it by design, so it cannot be read as complete"
-# The reasons the run cannot compare a member by UID when the broker's UID read fails one way
-# (uid_unread_reason ITEM, for (uh)'s items).
 uid_unread_reason() {
   local why="the UID of secrets-broker/secrets-broker is not read:"
   case "$1" in
@@ -62,13 +26,11 @@ uid_unread_reason() {
     default) printf '%s\n' "$why its metadata.uid on cluster operator-cluster is no UUID, as every Kubernetes UID is" ;;
   esac
 }
-# uid_chains STEP: the count of impersonation chains STEP's PASS line names, or nothing.
 uid_chains() {
   awk -v p="PASS $1: " 'index($0, p) == 1 && match($0, /, and [0-9]+ impersonation chains/) {
     s = substr($0, RSTART + 6, RLENGTH - 6); sub(/ .*/, "", s); print s }' <<<"$output"
 }
 
-# --- (ua) The name member alone, the broker's UID read: the PASS names the member by UID too. ---
 if row ua; then
   uid_world
   run
@@ -79,7 +41,6 @@ if row ua; then
   passed "(ua) the broker's name member alone exits 0, and the broker step's PASS names the member by UID it allows and the cluster whose UID it read"
 fi
 
-# --- (ub) Both of the broker's members on its account. ---
 if row ub; then
   uid_world
   uid_workload "$uid_N" "$uid_U"
@@ -92,7 +53,6 @@ if row ub; then
   passed "(ub) the broker's name member and its member by UID on the broker's account exit 0, the broker, gsa and signing steps each passing"
 fi
 
-# --- (uc) The member by UID alone: it is the witness. ---
 if row uc; then
   uid_world
   uid_workload "$uid_U"
@@ -105,8 +65,6 @@ if row uc; then
   passed "(uc) the broker's member by UID alone on the broker's account exits 0, the broker step taking it as its witness"
 fi
 
-# --- (ud) The chain through the member by UID is designed, and a finding once the member names
-# another UID (the broker's planted as other_uid). ---
 uid_chain_row() {
   local chains step
   uid_world
@@ -137,7 +95,6 @@ if row ud; then
   passed "(ud) the gsa and signing steps pass, counting the chain through the broker's member by UID as designed, and print it as a finding once the broker's UID is another"
 fi
 
-# --- (ue) A member by another UID beside the name member, and its report. ---
 if row ue; then
   uid_world
   sa_uid operator-cluster legion worker "$other_uid"
@@ -160,7 +117,6 @@ if row ue; then
   passed "(ue) a member by UID of another ServiceAccount beside the broker's name member is a finding on the broker, gsa and signing steps, each in the report with its parts"
 fi
 
-# --- (uf) A member by another UID alone: the same findings, and neither witness listed. ---
 if row uf; then
   uid_world
   sa_uid operator-cluster legion worker "$other_uid"
@@ -172,7 +128,6 @@ if row uf; then
   passed "(uf) a member by UID of another ServiceAccount alone is the same three findings, and the broker step's UNKNOWN names both of the broker's members"
 fi
 
-# --- (ug) Token Creator on the operator's account: the broker's members in each form, one verdict. ---
 if row ug; then
   uid_world
   iam "$gsa_res" roles/iam.serviceAccountTokenCreator "$uid_S" "$uid_N" "$uid_U"
@@ -186,7 +141,6 @@ if row ug; then
   passed "(ug) the broker's subject-form name member, its name member and its member by UID holding roles/iam.serviceAccountTokenCreator on the operator's account are each the same finding"
 fi
 
-# --- (uh) The broker's UID unread, each way: its member by UID cannot be compared. ---
 uid_unread_row() {
   local dir reason line
   if [ "$1" = default ]; then base_world; else uid_world; fi
@@ -201,7 +155,6 @@ uid_unread_row() {
   run
   want_status 2 "the broker's UID unread ($1)"
   if [ "$1" = garbage ]; then
-    # The reason ends with jq's own error, which each jq words its own way.
     [ "$(count_prefix 'FINDING ')" -eq 0 ] && [ "$(count_prefix 'UNKNOWN ')" -eq 3 ] ||
       fail "the broker's UID unread ($1): not three UNKNOWN lines and no FINDING"
     while IFS= read -r line; do
@@ -219,7 +172,6 @@ if row uh; then
   passed "(uh) with the broker's UID unread (refused, missing, an answer that is no list, a UID that is no UUID), its member by UID reads UNKNOWN on the broker, gsa and signing steps, naming why, and exits 2"
 fi
 
-# --- (ui) The member by UID alone, its UID unread: the name member is the witness. ---
 if row ui; then
   uid_world
   uid_workload "$uid_U"

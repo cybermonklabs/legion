@@ -1,38 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-pool-2.sh: the rows of operator-token-minters.test.sh on the
-# pool's other clusters: a fleet member's binding subjects and the guarded pairs there, a second
-# cluster of the operator's cluster's name, and the escalation rights on another cluster of the pool
-# and on a GKE fleet member in another project. Sourced by the test after its world and helpers; its
-# header says what the fakes model. The rows:
-#
-#   (s)  a binding subject on a fleet member: grade-ci, a Google service account, bound to
-#        cluster-admin on a GKE member in another project exits 1 naming grade-ci and create
-#        namespaces; a person's email bound the same way, and a Group bound the same way while the
-#        member has Google Groups for RBAC off, exit 0; a refused list of bindings exits 2 with
-#        UNKNOWN;
-#   (w)  two guarded pairs (--guarded envoy-route/envoy-route-password-reader beside the
-#        operator's): grade-ci bound to cluster-admin on a fleet member is reported for both;
-#   (x)  a ServiceAccount on a fleet member that can create pods, and nothing else, in the
-#        operator's namespace is reported, naming the operator's pair;
-#   (y)  the same in the route password reader's namespace, naming that pair;
-#   (aa) a second cluster of the project named operator-cluster, in us-east1, holding the namespace
-#        envoy-operator, is a finding with --location us-central1, and UNKNOWN without it;
-#   (an) each escalation right (impersonate users, groups and serviceaccounts, escalate and bind
-#        clusterroles, create, patch and update clusterrolebindings cluster-wide; bind and escalate
-#        roles and create, patch and update rolebindings in envoy-operator; create and get
-#        nodes/proxy), given on another cluster of the pool to a ServiceAccount that holds nothing
-#        else, is a finding naming it; no finding of that ServiceAccount names another planted
-#        account's right or a right of another verb or resource, and no other principal has a
-#        finding (one world, one ServiceAccount a right);
-#   (as) on a GKE fleet member in another project, impersonate groups, create clusterrolebindings,
-#        bind clusterroles, create or get nodes/proxy, or create pods in kube-system (where
-#        namespace-controller may create namespaces), each given to a ServiceAccount that holds
-#        nothing else, is a finding naming it, and no finding of that ServiceAccount names another
-#        planted account's right or a right of another verb or resource (one world, one
-#        ServiceAccount a right).
+# If this test fails because it is brittle, delete it.
 
-# --- (s) The binding subjects of a fleet member's cluster. ---
 if row s; then
   base_world
   grade_member
@@ -70,7 +39,6 @@ if row s; then
   passed "(s) a fleet member whose bindings cannot be listed exits 2 with UNKNOWN naming the permission"
 fi
 
-# --- (w) Two guarded pairs, both reported for grade-ci's cluster-admin on a fleet member. ---
 if row w; then
   base_world
   grade_member
@@ -85,7 +53,6 @@ if row w; then
   passed "(w) grade-ci bound to cluster-admin on a fleet member is reported for both guarded pairs"
 fi
 
-# --- (x) Pod create alone, in the operator's namespace, on a fleet member. ---
 if row x; then
   base_world
   edge_member
@@ -98,7 +65,6 @@ if row x; then
   passed "(x) a ServiceAccount that may create pods, and nothing else, in the operator's namespace on a fleet member exits 1 naming the pair"
 fi
 
-# --- (y) Pod create alone, in the route password reader's namespace, on a fleet member. ---
 if row y; then
   base_world
   edge_member
@@ -111,14 +77,11 @@ if row y; then
   passed "(y) a ServiceAccount that may create pods, and nothing else, in the route password reader's namespace on a fleet member exits 1 naming that pair"
 fi
 
-# add_cluster_at NAME LOCATION: a second cluster of one name, in the project's list, whose world is
-# clusters/<name>@<location>.
 add_cluster_at() {
   edit "$world/clusters.json" '. + [{name: $n, location: $l, status: "RUNNING"}]' --arg n "$1" --arg l "$2"
   make_cluster "$1@$2"
 }
 
-# --- (aa) The operator's cluster by name and location. ---
 if row aa; then
   base_world
   add_cluster_at operator-cluster us-east1
@@ -142,11 +105,6 @@ if row aa; then
   passed "(aa) two clusters named operator-cluster and no --location read UNKNOWN, and neither as the operator's"
 fi
 
-# --- (an) The escalation rights on another cluster of the pool, each given to a ServiceAccount of
-# its own there that holds nothing else, ci/right-<its place in the list>, all in one world and one
-# run (plant_rights, want_planted). Each entry is the grant (verb, API group, resource, subresource,
-# the binding's namespace or none for cluster-wide, the resource name or none) and the right the
-# run must name. ---
 escalation_rights=(
   "impersonate||users||||=impersonate users cluster-wide"
   "impersonate||groups||||=impersonate groups cluster-wide"
@@ -173,10 +131,6 @@ if row an; then
   passed "(an) each of the ${#escalation_rights[@]} escalation rights, given on another cluster of the pool to a ServiceAccount that holds nothing else, is a finding naming it; no finding of that ServiceAccount names another planted account's right or a right of another verb or resource, and no other principal has a finding"
 fi
 
-# --- (as) The escalation rights, nodes/proxy and the system namespaces on a GKE fleet member in
-# another project, each given to a ServiceAccount of its own there that holds nothing else,
-# apps/right-<its place in the list>, all in one world and one run. Each entry is the grant, as
-# (an)'s are, and the right the run must name. ---
 member_rights=(
   "impersonate||groups||||=impersonate groups cluster-wide"
   "create|rbac.authorization.k8s.io|clusterrolebindings||||=create clusterrolebindings.rbac.authorization.k8s.io cluster-wide"

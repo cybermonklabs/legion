@@ -1,11 +1,9 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -14,50 +12,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A session that deregistered before its one-copy stream lost every message comes back at the
-// stream's first sequence and is handed the message stored after the loss
-// (bus.SessionConsumers.create). Its plugin kept the resume point it held before the loss, the
-// sequence of the last message it took, and that point is past the end of the stream the loss
-// left, while the stream still carries the envoy_stream_id it had. The resume record its
-// deregistration wrote, which would lower the start to the floor it holds plus one, went with the
-// stream's messages: the stream stored it after that floor, so a loss that cuts the stream below
-// the floor cuts the record too. So nothing lowers the start the registration asks, its resume
-// point plus one, and the clamp moves that start, past the stream's end, to the stream's first
-// sequence. The messages now at the sequences up to the resume point were stored after the loss
-// and never handed to the session, and a consumer created at the sequence after the stream's last
-// would skip every one of them.
-//
-// The session registers in consumer mode and takes and acks three messages on its agent subject
-// through the test's own view of the session consumers (the rig relays nothing), and its
-// deregistration (DELETE /v1/sessions/<id>) deletes the consumer and records its floor, the last
-// of those three. With the server stopped, the stream's first message block is cut to nothing and
-// its index removed, as the bus's whole-loss tests make the loss
-// (bus.TestRestartAtFloorAfterAOneCopyStreamLostEveryMessageDeliversThePendingMessagesAgain), so
-// the restarted server holds no message of the stream, its last sequence 0, and no resume record.
-// One message is then stored on the session's agent subject, at sequence 1, and the session
-// registers again with its old resume point and the stream's unchanged identity. The answer's
-// consumer_start and the consumer's start are 1, the stream's first sequence; the listener writes
-// one WARN line of the clamp naming the session, the start asked (the old resume point plus one),
-// the stream's last sequence 1, its identity and the start 1; and the consumer hands over the
-// message at 1.
-//
-// The rig runs on a server of its own (testnats.Start), since the test stops it and changes its
-// store (testnats.Server.CutStream), and on a one-copy stream, which has no other copy for the
-// server to recover the cut block from.
 func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSequence(t *testing.T) {
 	t.Parallel()
 	srv, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	reconnect := bus.WithPromptReconnect()
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), reconnect)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	rig := newSessionConsumerRigOn(t, client, url)
-	ctx := context.Background()
+	options := []bus.ConnectOption{reconnect}
+	rig := newSessionConsumerRigWithConnections(t, client, url, url, options, options)
+	ctx := testwait.Context(t)
 	const sessionID = "ses_went_back_registered"
 	agent := contracts.LegacyAgentSubject(sessionID)
 
-	// Another session's messages, so the session's own are above the stream's first sequence.
 	for range 5 {
 		rig.store(t, contracts.LegacyAgentSubject("ses_went_back_registered_bystander"))
 	}
@@ -68,53 +37,45 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 	for range 3 {
 		taken = append(taken, rig.store(t, agent))
 	}
-	pullCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	pull, err := rig.consumers.Pull(pullCtx, sessionID)
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
 	if err != nil {
 		t.Fatalf("pull the session's consumer: %v", err)
 	}
 	for _, seq := range taken {
-		msg, err := pull.Next(pullCtx)
+		msg, err := pull.Next(ctx)
 		if err != nil || msg.StreamSeq != seq {
-			t.Fatalf("the session's consumer handed over seq %d, %v; want the message stored at %d on its agent subject within 5s", msg.StreamSeq, err, seq)
+			t.Fatalf("the session's consumer handed over seq %d, %v; want the message stored at %d on its agent subject", msg.StreamSeq, err, seq)
 		}
 		if err := msg.Ack(); err != nil {
 			t.Fatalf("ack %d: %v", seq, err)
 		}
 	}
 	pull.Stop()
-	// The resume point the session's plugin holds: the last sequence it took.
 	resume := taken[len(taken)-1]
 	awaitAcked(t, rig.consumers, sessionID, resume)
 
 	awaitSessionConsumerStored(t, client.Conn, sessionID)
-	rig.deregister(t, sessionID, "")
+	rig.deregisterWithoutWaiting(t, sessionID, "")
 	rig.awaitNoConsumer(t, sessionID)
-	// The deregistration deletes the consumer off its own goroutine (deleteAfterAnswer), which
-	// holds the session's lock until the delete's reply comes. The server can drop the consumer
-	// before that reply has reached the listener, and the cut below stops the server: a reply lost
-	// to it keeps the lock for the delete's whole budget (sessionConsumerCallTimeout), and the
-	// second registration, waiting on that lock inside its own shorter budget, answers 503. So the
-	// cut waits for the listener's own delete to end, not only for the server to drop the consumer.
 	rig.deps.consumers.deletes.Wait()
 	if floor, err := resumeRecordFloor(client, sessionID); err != nil || floor != resume {
 		t.Fatalf("the session's resume record after its deregistration holds floor %d, %v; want %d, the last message it acked", floor, err, resume)
 	}
 
+	opened := openConnectionNames(t, srv)
 	srv.CutStream(t, bus.Stream, func(int64) int64 { return 0 })
 
-	// Each of the rig's connections reconnects on its own: the listener's bus, its
-	// session-consumer connection and the test's view of the session consumers. The interest
-	// bucket is a stream of its own, which the restarted server can answer after the notification
-	// stream, and the registration below reads the session's row from it first: a read made
-	// before it answers is refused 503, "the message bus did not answer". So the wait ends only
-	// once that read answers too, with the row or with none, since the deregistration removed it.
 	testwait.Eventually(t, "the listener's connections to reconnect and read the stream and the interest bucket", func() bool {
+		reopened := openConnectionNames(t, srv)
+		for name, count := range opened {
+			if reopened[name] < count {
+				return false
+			}
+		}
 		if !client.Connected() {
 			return false
 		}
-		if _, err := client.JS().StreamInfo(bus.Stream); err != nil {
+		if _, err := client.JS().StreamInfo(bus.Stream, natsgo.Context(ctx)); err != nil {
 			return false
 		}
 		if _, err := rig.deps.consumers.consumers.StreamID(ctx); err != nil {
@@ -123,9 +84,7 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 		if _, err := rig.consumers.StreamID(ctx); err != nil {
 			return false
 		}
-		readCtx, cancelRead := context.WithTimeout(ctx, time.Second)
-		defer cancelRead()
-		_, _, err := rig.deps.registry.RefreshAt(readCtx, sessionID)
+		_, _, err := rig.deps.registry.RefreshAt(ctx, sessionID)
 		return err == nil || errors.Is(err, natsgo.ErrKeyNotFound)
 	})
 	if _, last := rig.streamSeqs(t); last != 0 {
@@ -158,21 +117,16 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 		"stream_id":       streamID,
 		"consumer_start":  first,
 	})
-	pullCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	again, err := rig.consumers.Pull(pullCtx, sessionID)
+	again, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
 	if err != nil {
 		t.Fatalf("pull the session's consumer after the loss: %v", err)
 	}
 	defer again.Stop()
-	if msg, err := again.Next(pullCtx); err != nil || msg.StreamSeq != held {
-		t.Fatalf("the session's consumer handed over seq %d, %v; want the message stored at %d after the loss within 5s: a consumer created past the stream's end, or at the sequence after its last, skips it", msg.StreamSeq, err, held)
+	if msg, err := again.Next(ctx); err != nil || msg.StreamSeq != held {
+		t.Fatalf("the session's consumer handed over seq %d, %v; want the message stored at %d after the loss: a consumer created past the stream's end, or at the sequence after its last, skips it", msg.StreamSeq, err, held)
 	}
 }
 
-// resumeRecordFloor is the floor of the resume record the stream holds for sessionID
-// (bus.SessionResumeSubject), read through client, or the read's error: natsgo.ErrMsgNotFound
-// where the stream holds none.
 func resumeRecordFloor(client *bus.Client, sessionID string) (uint64, error) {
 	stored, err := client.JS().GetLastMsg(bus.Stream, bus.SessionResumeSubject(sessionID))
 	if err != nil {
@@ -183,4 +137,15 @@ func resumeRecordFloor(client *bus.Client, sessionID string) (uint64, error) {
 		return 0, err
 	}
 	return record.Floor, nil
+}
+
+func openConnectionNames(t *testing.T, srv *testnats.Server) map[string]int {
+	t.Helper()
+	open := map[string]int{}
+	for _, connection := range srv.Connections(t) {
+		if connection.Stop == nil {
+			open[connection.Name]++
+		}
+	}
+	return open
 }

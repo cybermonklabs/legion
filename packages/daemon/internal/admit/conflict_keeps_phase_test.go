@@ -15,25 +15,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A confirmed conflict moves no phase and writes no start, so it changes nothing of what the cap
-// counts: an issue in accepting, retro or merging, which keep no slot, takes no slot for it, and an
-// issue in testing keeps the slot it already held (record.KeepsSlot). The conflict is read through
-// the workflow engine as the daemon reads it, two CONFLICTING reads of the head a minute apart,
-// against a base that requires a check the head has not passed and requires a current head
-// (rules.Strict) for every issue here. Only merging asks for the merge forward, of the merger.
-// Testing asks nobody and holds nobody whatever the base's rules: the tester's round goes on in
-// the slot it held. In accepting and retro of these default steps the daemon asks nobody either,
-// because the conflict waits for merging. The cap has room for every issue here, so a merge
-// forward that owed a worker a start would put the issue in the waiting line and the pass would
-// grant it a slot. None does. The active set in projection.Project's Admission.Active agrees with
-// the slot rows.
 func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	cases := []struct {
 		row    rowRuleCase
 		number int
@@ -63,7 +53,7 @@ func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 			read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: tc.number, Base: "main", HeadSHA: "head",
 				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: fixedNow.Add(after),
 				Rules: &record.BaseRules{Required: []string{"ci"}, Strict: true}}
-			if result, err := intake.ApplyFact(ctx, pool, "github", "conflict-"+tc.row.key+"-"+after.String(), read, engine, admission); err != nil || result.Refusal != nil {
+			if result, err := applyRankedFact(t, ctx, pool, "github", "conflict-"+tc.row.key+"-"+after.String(), read, engine, admission); err != nil || result.Refusal != nil {
 				t.Fatalf("apply the conflicting read of %s %s after the first = %+v, %v", tc.row.key, after, result.Refusal, err)
 			}
 		}
@@ -86,7 +76,7 @@ func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 		var pr *record.PullRequest
 		inTx(t, pool, func(tx pgx.Tx) {
 			var err error
-			if pr, err = record.NewStore().PullRequest(ctx, tx, key); err != nil {
+			if pr, err = record.NewStore().PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key)); err != nil {
 				t.Fatalf("read the pull request of %s: %v", key, err)
 			}
 		})

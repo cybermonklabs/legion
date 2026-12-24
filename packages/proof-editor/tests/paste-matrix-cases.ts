@@ -1,60 +1,22 @@
 import type { Clipboard } from "./paste";
 
-/**
- * The clipboard matrix of `packages/dispatch/e2e/editor-paste.e2e.ts`, moved here: every row of
- * it whose claim is the document the editor builds out of a clipboard runs headless, in a
- * fraction of the browser's time. The data tables below are that file's own, verbatim, each with
- * the comment that explains it; only the rows whose claim needs the server - Go's reading back
- * of the stored markdown, and the clipboard-to-server-to-reload path - stayed in the browser
- * (INFRA-1415), and the editor-side half of each of those is here too.
- *
- * Each case's `stored` is the markdown the e2e row asserted the *server* had stored, kept
- * verbatim so a reviewer can diff it against the deleted literal. Here the editor's own
- * serializer writes that same document, and the two writers spell it differently, so
- * paste-matrix.test.ts compares through a normaliser. That normaliser collapses a row's padding,
- * the editor's `<br />` for an empty cell, its `&#x20;` against the engine's `&#32;`, its `*`
- * bullet against the engine's `-`, a directive attribute left bare against the engine's
- * `title=""`, and the blank line the engine writes after a table in a list item. It keeps each
- * column's alignment, which the test compares column by column against the delimiter row of
- * this `stored` string.
- */
-
 export type PasteTarget =
-  /** The caret collapsed after the first occurrence of this text (`openWithCaret(..., "end")`). */
   | { readonly caretAfter: string }
   | { readonly selectText: string }
-  /** Every cell of the rectangle between the cells reading these two texts; one cell when both
-   *  name it, which the e2e row selects by dragging out of the cell and back into it. */
   | { readonly cells: readonly [string, string] }
-  /** Nothing selected and nothing pasted: the case asserts what the seeded markdown alone
-   *  stores and draws. */
   | { readonly noPaste: true };
 
 export interface PasteCase {
-  /** The e2e row's own name, so a reviewer finds the row this case replaces. */
   readonly name: string;
-  /** The markdown the editor is seeded with: the e2e row's issue spec. */
   readonly spec: string;
-  /** Where the caret or the cell selection sits when the clipboard arrives. */
   readonly target: PasteTarget;
-  /** The clipboard pasted, or, with `copyCells`, the cells copied out of the editor itself. */
   readonly clipboard?: Clipboard;
-  /** Copy the cells of this rectangle out of the editor first and paste that copy: the e2e row's
-   *  `copy(page)`, ProseMirror's own clipboard HTML with its `data-pm-slice`. */
   readonly copyCells?: readonly [string, string];
-  /** The markdown the e2e row asserted the server stored, verbatim; the editor's own writer
-   *  spells that same document differently, so paste-matrix.test.ts compares through its
-   *  normaliser. */
   readonly stored: string;
-  /** How many hard breaks the document must then hold: the editor-side reading of the row's own
-   *  count of `[data-type="hardbreak"]` elements. */
   readonly hardBreaks?: number;
-  /** The cells the editor must draw, row by row: the editor-side reading of a row that read them
-   *  out of the DOM. */
   readonly rows?: readonly (readonly string[])[];
 }
 
-/** The same wording the e2e file's own `targetName` gives a row. */
 function targetName(target: PasteTarget): string {
   if ("caretAfter" in target) return `at the caret after "${target.caretAfter}"`;
   if ("selectText" in target) return `over the selected "${target.selectText}"`;
@@ -71,10 +33,6 @@ const cases: PasteCase[] = [];
 
 const loneAsk = ':::ask{#d2 urgency="med" multiple="false"}\nWhich one?\n\n- A\n- B\n:::\n';
 
-// Plain text pasted into a table cell lands in that one cell, with its blocks and line breaks
-// flattened to inline text joined by spaces, since a GFM cell holds one line. Overwriting the
-// caret's cell and spreading the other lines into new cells of the row would put them past the
-// header's column count, where a GFM reader drops them.
 const table = "| alpha one | beta two |\n| --- | --- |\n| gamma three | delta four |\n";
 for (const [cell, quote, pasted, stored] of [
   [
@@ -114,9 +72,6 @@ for (const [cell, quote, pasted, stored] of [
     "| alpha one | beta two |\n| --- | --- |\n| gamma three | deltaMore words. four |\n",
   ],
 ] as const) {
-  // The e2e row also read the issue's open asks back as empty. That claim is the server's
-  // indexer's, not the editor's, and the stored markdown here is what it rests on: the pasted
-  // ask is the cell's text, not an ask.
   cases.push({
     clipboard: { html: "", text: pasted },
     name: `${JSON.stringify(pasted)} pasted as plain text into ${cell} stays in that cell`,
@@ -126,9 +81,6 @@ for (const [cell, quote, pasted, stored] of [
   });
 }
 
-// HTML pasted into a table cell, the usual clipboard, lands in that one cell the same way, with its
-// marks and links kept; it never spreads into new cells of the row, replaces the caret cell's text,
-// or replaces the header row.
 const html =
   '<p><strong>Bold</strong> <a href="https://example.com">Link</a> <code>Code</code></p><p><em>Second</em></p>';
 for (const [cell, quote, stored] of [
@@ -152,10 +104,6 @@ for (const [cell, quote, stored] of [
   });
 }
 
-// Text flattened into a cell takes the marks at the caret, or of the text it replaces, when it is one
-// line, as a one-line paste does anywhere else, and more than one line pasted into bold text isn't
-// bold, as anywhere else. A line that kept only its own marks would store an "x" pasted after bold
-// "delta" outside the bold, and lose the bold pasted over bold "delta".
 const boldTable = "| alpha one | beta two |\n| --- | --- |\n| gamma three | **delta** four |\n";
 for (const [name, clipboard, target, stored] of [
   ["plain text", { html: "", text: "x" }, "after bold text", "**deltax** four"],
@@ -179,18 +127,13 @@ for (const [name, clipboard, target, stored] of [
   });
 }
 
-// Cells copied from a table and pasted with the caret in a cell are a grid paste, as on a selection
-// of cells: prosemirror-tables writes them over the cells from the caret's on, growing the table as
-// needed. Each pasted cell is retyped for the row it lands in: copied header cells pasted onto the
-// body as they are would be header cells in a body row, where prosemirror-tables throws and stores
-// nothing.
 const copiedCells = "<table><tr><th>one</th><th>two</th></tr><tr><td>1</td><td>2</td></tr></table>";
 for (const [cell, quote, stored] of [
-  ["a header cell", "alpha", "| one | two |\n| :--- | :--- |\n| 1 | 2 |\n"],
+  ["a header cell", "alpha", "| one | two |\n| --- | --- |\n| 1 | 2 |\n"],
   [
     "a body cell",
     "delta",
-    "| alpha one | beta two |  |\n| --- | --- | :--- |\n| gamma three | one | two |\n|  | 1 | 2 |\n",
+    "| alpha one | beta two |  |\n| --- | --- | --- |\n| gamma three | one | two |\n|  | 1 | 2 |\n",
   ],
 ] as const) {
   cases.push({
@@ -202,9 +145,6 @@ for (const [cell, quote, stored] of [
   });
 }
 
-// A spreadsheet's copy is a table too, although Google Sheets and Excel put a style block beside it:
-// pasted with the caret in the header cell, it fills the table from there. If its CSS counted as
-// text outside the table, the copy would be joined into the one cell.
 for (const [source, sheetHtml] of [
   [
     "Google Sheets",
@@ -219,13 +159,11 @@ for (const [source, sheetHtml] of [
     clipboard: { html: sheetHtml, text: "S1\tS2\nT1\tT2" },
     name: `a copy from ${source} pasted into a header cell fills the table from there`,
     spec: table,
-    stored: "| S1 | S2 |\n| :--- | :--- |\n| T1 | T2 |\n",
+    stored: "| S1 | S2 |\n| --- | --- |\n| T1 | T2 |\n",
     target: { caretAfter: "alpha" },
   });
 }
 
-// Only a clipboard whose content all sits in table cells is a grid paste. HTML holding a paragraph
-// beside a table joins the caret's cell as text, like any other HTML, so the paragraph isn't lost.
 cases.push({
   clipboard: {
     html: "<p>Intro</p><table><tr><td>c1</td><td>c2</td></tr></table>",
@@ -237,25 +175,16 @@ cases.push({
   target: { caretAfter: "delta" },
 });
 
-// Tab-separated text pasted onto a selection of cells fills them as a grid, one value per cell, the
-// way a spreadsheet's copy pastes, header row included, whose cells must be header cells. A grid
-// paste that throws inside prosemirror-tables there leaves the browser pasting the text into the
-// last cell by itself.
-// The gesture is the browser's: both rows select the same four cells, so both read the same here.
 for (const how of ["drag", "shift-click"] as const) {
   cases.push({
     clipboard: { html: "", text: "H1\tH2\nB1\tB2" },
     name: `tab-separated text pasted onto four cells selected by ${how} fills them as a grid`,
     spec: table,
-    stored: "| H1 | H2 |\n| :--- | :--- |\n| B1 | B2 |\n",
+    stored: "| H1 | H2 |\n| --- | --- |\n| B1 | B2 |\n",
     target: { cells: ["alpha one", "delta four"] },
   });
 }
 
-// A line break pasted into a table as cells, from HTML or a code block, is a space in its cell, as in
-// text pasted at a caret, since a GFM cell holds one line and a hard break stored in a table ends the
-// row. A break kept in the cell would store a table that reads back broken, or the paste would
-// throw and store nothing.
 const lineBreakHtml = { html: "<p>one<br>two</p>", text: "one\ntwo" };
 const lineBreakCells = {
   html: "<table><tr><td>b1<br>b2</td><td>c</td></tr></table>",
@@ -266,31 +195,31 @@ for (const [name, clipboard, target, stored] of [
     "HTML with a line break",
     lineBreakHtml,
     ["alpha one", "gamma three"],
-    "| one two | beta two |\n| :--- | --- |\n| one two | delta four |\n",
+    "| one two | beta two |\n| --- | --- |\n| one two | delta four |\n",
   ],
   [
     "HTML with a line break",
     lineBreakHtml,
     ["alpha one", "delta four"],
-    "| one two | one two |\n| :--- | :--- |\n| one two | one two |\n",
+    "| one two | one two |\n| --- | --- |\n| one two | one two |\n",
   ],
   [
     "a code block's HTML",
     { html: "<pre><code>line1\nline2</code></pre>", text: "line1\nline2" },
     ["alpha one", "delta four"],
-    "| line1 line2 | line1 line2 |\n| :--- | :--- |\n| line1 line2 | line1 line2 |\n",
+    "| line1 line2 | line1 line2 |\n| --- | --- |\n| line1 line2 | line1 line2 |\n",
   ],
   [
     "cells holding a line break",
     lineBreakCells,
     "delta",
-    "| alpha one | beta two |  |\n| --- | --- | :--- |\n| gamma three | b1 b2 | c |\n",
+    "| alpha one | beta two |  |\n| --- | --- | --- |\n| gamma three | b1 b2 | c |\n",
   ],
   [
     "cells holding a line break",
     lineBreakCells,
     "alpha",
-    "| b1 b2 | c |\n| :--- | :--- |\n| gamma three | delta four |\n",
+    "| b1 b2 | c |\n| --- | --- |\n| gamma three | delta four |\n",
   ],
   [
     "cells holding a line break",
@@ -302,7 +231,7 @@ for (const [name, clipboard, target, stored] of [
     "cells holding a line break",
     lineBreakCells,
     ["alpha one", "delta four"],
-    "| b1 b2 | c |\n| :--- | :--- |\n| b1 b2 | c |\n",
+    "| b1 b2 | c |\n| --- | --- |\n| b1 b2 | c |\n",
   ],
 ] as const) {
   const where = targetAt(target);
@@ -316,11 +245,6 @@ for (const [name, clipboard, target, stored] of [
   });
 }
 
-// A copied cell holding more than one block, as a Docs cell of two paragraphs or a list does, keeps
-// all of it, joined into its one line the way the caret path joins pasted text: text beside a block,
-// and a table nested in the cell, as email HTML nests them, included. Fitting the parsed cell into a
-// Milkdown cell, which holds one paragraph, must not keep only the first block, run text before a
-// block into that block's first line, or turn a nested table's rows into rows of the grid.
 const cellBlocks = [
   ["two paragraphs", "<p>x</p><p>y</p>", "x y"],
   ["a list", "<ul><li>a</li><li>b</li></ul>", "a b"],
@@ -339,15 +263,15 @@ for (const [blocks, cellHtml, joined] of cellBlocks) {
   for (const [target, stored] of [
     [
       "delta",
-      `| alpha one | beta two |  |\n| --- | --- | :--- |\n| gamma three | ${joined} | z |\n`,
+      `| alpha one | beta two |  |\n| --- | --- | --- |\n| gamma three | ${joined} | z |\n`,
     ],
-    ["alpha", `| ${joined} | z |\n| :--- | :--- |\n| gamma three | delta four |\n`],
+    ["alpha", `| ${joined} | z |\n| --- | --- |\n| gamma three | delta four |\n`],
     [
       ["delta four", "delta four"],
       `| alpha one | beta two |\n| --- | --- |\n| gamma three | ${joined} |\n`,
     ],
     [["gamma three", "delta four"], `| alpha one | beta two |\n| --- | --- |\n| ${joined} | z |\n`],
-    [["alpha one", "delta four"], `| ${joined} | z |\n| :--- | :--- |\n| ${joined} | z |\n`],
+    [["alpha one", "delta four"], `| ${joined} | z |\n| --- | --- |\n| ${joined} | z |\n`],
   ] as const) {
     const where = targetAt(target);
     cases.push({
@@ -360,10 +284,6 @@ for (const [blocks, cellHtml, joined] of cellBlocks) {
   }
 }
 
-// HTML pasted onto selected cells that isn't a copy of cells fills them one line each, a line being
-// a paragraph, a list item, or text beside a block, and like a copy of cells it repeats from its
-// first line across a selection wider than it. A list's items each fill a cell, and text or an image
-// beside a block is never dropped.
 const threeColumns = "| c1 | c2 | c3 |\n| --- | --- | --- |\n| d1 | d2 | d3 |\n";
 const image = "![](https://example.com/i.png)";
 for (const [shape, shapeHtml, cells] of [
@@ -401,9 +321,6 @@ for (const [shape, shapeHtml, cells] of [
   }
 }
 
-// A copied table's row with no cells (an empty <tr>) carries nothing to paste, so the grid paste
-// leaves it out: prosemirror-tables' insert throws on a row of no cells, and the paste would store
-// nothing.
 const emptyFirstRow = {
   html: "<table><tr></tr><tr><td>a</td><td>b</td></tr></table>",
   text: "a\tb",
@@ -416,15 +333,15 @@ for (const [clipboard, target, stored] of [
   [
     emptyFirstRow,
     "delta",
-    "| alpha one | beta two |  |\n| --- | --- | :--- |\n| gamma three | a | b |\n",
+    "| alpha one | beta two |  |\n| --- | --- | --- |\n| gamma three | a | b |\n",
   ],
-  [emptyFirstRow, "alpha", "| a | b |\n| :--- | :--- |\n| gamma three | delta four |\n"],
+  [emptyFirstRow, "alpha", "| a | b |\n| --- | --- |\n| gamma three | delta four |\n"],
   [
     emptyFirstRow,
     ["gamma three", "delta four"],
     "| alpha one | beta two |\n| --- | --- |\n| a | b |\n",
   ],
-  [emptyLastRow, ["alpha one", "delta four"], "| a | b |\n| :--- | :--- |\n| a | b |\n"],
+  [emptyLastRow, ["alpha one", "delta four"], "| a | b |\n| --- | --- |\n| a | b |\n"],
 ] as const) {
   const row = clipboard === emptyFirstRow ? "first" : "last";
   const where = targetAt(target);
@@ -434,27 +351,17 @@ for (const [clipboard, target, stored] of [
     spec: table,
     stored,
     target: where,
-    // Without the prosemirror-tables patch an empty row sends fixTables round forever. That loop
-    // is synchronous, so Bun interrupts nothing and names nothing, and neither its `--timeout`
-    // nor the row-deadline preload can end it: the step hangs until the job's own timeout.
   });
 }
 
-// A copied table whose rows hold no cells pastes as nothing, so onto selected cells it empties them,
-// as pasting nothing over selected text deletes it. Its cell-less row, handed to prosemirror-tables,
-// is a grid of no columns, which throws, and the paste would store nothing.
 cases.push({
   clipboard: { html: "<table><tr></tr></table>", text: "" },
   name: "a table with no cells, pasted onto the whole table, empties its cells",
   spec: table,
-  stored: "|  |  |\n| :--- | :--- |\n|  |  |\n",
+  stored: "|  |  |\n| --- | --- |\n|  |  |\n",
   target: { cells: ["alpha one", "delta four"] },
 });
 
-// Cells copied inside the editor paste back as the same cells, at a caret in another row's cell
-// and onto a selection of that row's cells. The copy is ProseMirror's own clipboard HTML, a table
-// marked with data-pm-slice. Parsed at the caret, that gained an empty leading row, and the paste
-// blanked the target row, or appended the copied one below it.
 const threeRows =
   "| alpha one | beta two |\n| --- | --- |\n| gamma three | delta four |\n| eps five | zeta six |\n";
 for (const target of [
@@ -474,9 +381,6 @@ for (const target of [
   });
 }
 
-// A paste onto a selection of whole cells stays prosemirror-tables' own grid paste: each pasted line
-// fills one selected cell. The flattening is for a caret in a cell's text, and applied to a cell
-// selection it would put all the pasted text into every selected cell.
 cases.push({
   clipboard: { html: "", text: "First\n\nSecond\n" },
   name: "plain text pasted onto a selection of cells fills them line by line",
@@ -485,12 +389,6 @@ cases.push({
   target: { cells: ["gamma three", "delta four"] },
 });
 
-// A soft line break in pasted plain text is pasted as a hard break, since a pasted "alpha\nbeta"
-// keeps its line break (packages/proof-editor/src/lib.ts, where markdown import alone turns soft
-// breaks into spaces). The editor shows the break, and the stored backslash and newline read back as
-// that break. Pasted as a soft break, it would show as a space in the editor while its stored copy
-// reads back as a line break. A markdown hard break, an HTML <br>, and a soft break in markdown
-// written through the API are the controls.
 for (const [shape, spec, quote, clipboard, stored] of [
   [
     "a soft line break into a paragraph",
@@ -525,7 +423,7 @@ for (const [shape, spec, quote, clipboard, stored] of [
     ':::ask{#q1 urgency="med" multiple="false"}\nWhich here?\n\n- X\n- Y\n:::\n',
     "Which here?",
     { html: "", text: "First\nSecond" },
-    ':::ask{#q1 urgency="med" multiple="false" state="open"}\nWhich here?First\\\nSecond\n\n- X\n- Y\n:::\n',
+    ':::ask{#q1 urgency="med" multiple="false"}\nWhich here?First\\\nSecond\n\n- X\n- Y\n:::\n',
   ],
   [
     "a markdown hard break into a paragraph",
@@ -560,13 +458,8 @@ cases.push({
   target: { noPaste: true },
 });
 
-// A pasted table whose first or last row is empty keeps its table and its cells. With an empty first
-// row, prosemirror-tables' fixTables would fill the cell-less header row with body cells, which
-// Milkdown's header row can't hold, so ProseMirror would fit them as a new row and fixTables would
-// run again, forever, hanging the page. With an empty last row, preset-gfm's paste rule would count
-// the table's columns in that row, find none, and replace the table with an empty paragraph.
 const tableRows = (header: readonly string[], body: readonly string[], indent = "") =>
-  [header, header.map(() => ":---"), body]
+  [header, header.map(() => "---"), body]
     .map((cells) => `${indent}| ${cells.join(" | ")} |\n`)
     .join("");
 for (const [row, clipboard, header, body] of [
@@ -574,8 +467,6 @@ for (const [row, clipboard, header, body] of [
   ["last", emptyLastRow, ["a", "b"], ["", ""]],
 ] as const) {
   const rows = tableRows(header, body);
-  // The e2e row keeps the half only Go answers for - that Go reads the stored markdown back as
-  // the same table - and this is its editor-side half: what the editor stored.
   for (const [context, spec, stored] of [
     ["a paragraph", "Intro end.\n", `Intro\n\n${rows}\n&#32;end.\n`],
     [
@@ -596,30 +487,13 @@ for (const [row, clipboard, header, body] of [
       spec,
       stored,
       target: { caretAfter: "Intro" },
-      // The hang this row exists for: without the prosemirror-tables patch fixTables runs forever
-      // on a cell-less header row, inside appendTransaction and synchronously, so the case never
-      // returns. Bun cannot interrupt it, so `bun test` reports nothing, neither its `--timeout`
-      // nor the row-deadline preload ends it, and the whole `proof-editor` step hangs until the
-      // job's own timeout.
     });
   }
 }
 
-// A `|` after an even run of backslashes ends a table cell, and one after an odd run is the cell's
-// text, to Go as to the browser editor: `| a \\| b |` is the cells `a \` and `b`, and `| a \| b |`
-// the one cell `a | b`, which Go pads to the header's width with an empty cell, as the editor
-// shows it. Go stores a document written through the API as it reads it, so a Go that read the
-// even run as the cell's text would store, and the editor show, the one cell `a \| b` in its place.
-// The e2e row keeps Go's half; this is the editor's: the cells it draws, and the markdown it
-// writes for them. That row asserted its cells rather than the stored bytes, so `stored` here is
-// the table those same cells make, the only case whose `stored` the e2e file did not spell out.
 cases.push({
   name: "a pipe after two backslashes ends a table cell in the editor",
-  rows: [
-    ["one", "two"],
-    ["a \\", "b"],
-    ["a | b", ""],
-  ],
+  rows: [["one", "two"], ["a \\", "b"], ["a | b"]],
   spec: "| one | two |\n| --- | --- |\n| a \\\\| b |\n| a \\| b |\n",
   stored: "| one | two |\n| --- | --- |\n| a \\\\ | b |\n| a \\| b |  |\n",
   target: { noPaste: true },

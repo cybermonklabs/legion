@@ -2,35 +2,30 @@ import { type ReactNode, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueAskRow, IssueCheckResults, IssueCoverage, IssueDetails } from "../../api/types";
+import { MOVING_STATUSES } from "../../components/status-glyph";
+import { pageHairBorder, pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import {
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  pageSegmentBg,
   pageSegmentDoneBg,
-  pageSegmentProgressBg,
-} from "../../theme/classes";
-import { MOVING_STATUSES } from "../issue-page/issue-status";
+} from "../../theme/shell-classes";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
+import { citesPost } from "../refs/post-citation";
 import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
 import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
 
-/** One of the four tiles, by its name in `DASHBOARD_WORDS.tiles`. */
 type TileKey = keyof typeof DASHBOARD_WORDS.tiles;
 
-/** One entry of a tile's list: the node its number counts, by its reference, which the entry
- *  links and is named by, and the words it is drawn by until the batched name read answers. */
 interface TileEntry {
   readonly before?: string;
   readonly fallback: string;
   readonly ref: string;
 }
 
-/** A part of a tile's bar, a share of its whole in one colour. */
 interface BarPart {
   readonly className: string;
   readonly count: number;
@@ -44,7 +39,6 @@ interface TileView {
   readonly whole: number;
 }
 
-/** The four tiles' numbers, wholes, bars and entries, from the reads Dashboard holds. */
 export function tileViews({
   asks,
   coverage,
@@ -82,8 +76,6 @@ export function tileViews({
       whole: passed.whole,
     },
     {
-      // Done is drawn in the passed colour, a child whose work moves in the progress colour
-      // (`MOVING_STATUSES`), and every other status in the bar's own grey.
       bar: children.statuses.map(({ count, status }) => ({
         className:
           status === "done"
@@ -115,11 +107,8 @@ export function tileViews({
   ];
 }
 
-/** A tile's bar: its number against its whole, as a meter, each part in its own colour. The
- *  number beside it says the same in words, so the colours repeat it. */
 function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
   return (
-    // A bar split into parts, one per status of the children, which a `<meter>` cannot draw.
     // biome-ignore lint/a11y/useSemanticElements: a native meter draws one fill, not the parts
     <span
       aria-label={name}
@@ -143,17 +132,9 @@ function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
   );
 }
 
-/** The list under a tile: each entry a link to the node, named as every link to it is named,
- *  20 at a time with a control that says how many are left. A name is the node's own, and the
- *  page's word for the node's type stands in until the batched name read answers. A name wraps
- *  inside its entry, a long unbroken one included, and is never cut: Dashboard draws no tooltip
- *  to hold a cut name whole (the layout rule's point 2, `web/src/AGENTS.md`), and below the wide
- *  layout a link is `inline-flex` (styles.css's touch floor), where a cut would draw no ellipsis.
- *  So the link is held to its column, and a child's key keeps its gap from the title there,
- *  where the key is a flex item of its own whose trailing space is dropped. */
 function TileList({ id, name, tile }: { id: string; name: string; tile: TileView }): ReactNode {
   const [pages, setPages] = useState(1);
-  const { names } = useKnownReferences();
+  const { names, pointers } = useKnownReferences();
   const { left, shown } = tileList(tile.entries, pages);
   return (
     <div className="mt-2 space-y-2">
@@ -161,7 +142,7 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
         {shown.map((entry) => {
           const route = parseNodeReference(entry.ref);
           const href = route === undefined ? undefined : referenceHref(route);
-          const named = names.get(entry.ref);
+          const named = citesPost(route) ? pointers.get(entry.ref) : names.get(entry.ref);
           const words = named ?? entry.fallback;
           const mark = named === undefined ? pageChrome : authorText;
           return (
@@ -233,12 +214,6 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
   );
 }
 
-/**
- * Dashboard's third part (dispatch://INFRA-5702/spec#b-r-tiles): four tiles, each a number with a
- * bar of that number against its whole - the statements met, the checks passed, the children
- * done and the open questions whose turn is not the reader's - and a press opens under a tile the
- * list of what its number counts.
- */
 export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
   const { asks, coverage, issue, results, viewer } = reads;
   const tiles = useMemo(

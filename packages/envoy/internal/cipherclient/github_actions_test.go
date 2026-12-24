@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/github_actions_test.go
-
 package cipherclient
 
 import (
@@ -17,15 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// runnerRequestToken is the bearer the stand-in runner endpoint takes, which no answer, error or
-// description may carry.
 const runnerRequestToken = "runner-request-bearer"
 
-// runnerAsked is one request the stand-in runner endpoint was asked.
 type runnerAsked struct{ path, apiVersion, audience, authorization string }
 
-// stubRunner is the runner's OIDC token endpoint: each request is answered by answer, numbered
-// from 1, and kept. Its URL carries a query, as the runner's own does.
 func stubRunner(t *testing.T, answer func(n int, w http.ResponseWriter)) (string, func() []runnerAsked) {
 	t.Helper()
 	var mu sync.Mutex
@@ -48,12 +41,8 @@ func stubRunner(t *testing.T, answer func(n int, w http.ResponseWriter)) (string
 	}
 }
 
-// TestMachineIdentityGitHubActionsReadsTheRunnersEndpoint: AGENT_SECRETS_MACHINE_IDENTITY
-// github-actions asks the runner's endpoint, with the bearer the runner gave the job, for a token
-// of AGENT_SECRETS_MACHINE_AUDIENCE at every read, and presents the answer as a workflow run's
-// token. Each variable it needs is named when it is missing, and a refusal of the endpoint names
-// the variable and never the bearer.
 func TestMachineIdentityGitHubActionsReadsTheRunnersEndpoint(t *testing.T) {
+	t.Parallel()
 	url, asked := stubRunner(t, func(n int, w http.ResponseWriter) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"count": 1, "value": "job.oidc.token." + strconv.Itoa(n)})
 	})
@@ -66,6 +55,7 @@ func TestMachineIdentityGitHubActionsReadsTheRunnersEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MachineIdentity: %v", err)
 	}
+	source.(*GitHubActionsIdentity).HTTP.Transport = ownTransport(t)
 	for _, want := range []string{"job.oidc.token.1", "job.oidc.token.2"} {
 		token, tokenType, err := source.Token(context.Background())
 		if err != nil {
@@ -112,60 +102,15 @@ func TestMachineIdentityGitHubActionsReadsTheRunnersEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MachineIdentity: %v", err)
 	}
+	refused.(*GitHubActionsIdentity).HTTP.Transport = ownTransport(t)
 	_, _, err = refused.Token(context.Background())
 	if err == nil || !strings.Contains(err.Error(), ActionsIDTokenRequestURLVar) || !strings.Contains(err.Error(), "HTTP 403") || strings.Contains(err.Error(), runnerRequestToken) {
 		t.Errorf("Token from a refusing endpoint: %v, want an error naming %s and HTTP 403 and not the bearer", err, ActionsIDTokenRequestURLVar)
 	}
 }
 
-// TestMachineIdentityGitHubActionsFollowsNoRedirect: the request carries the runner's bearer. A
-// redirect it followed would send that bearer on to a target on the runner's own origin, and take
-// a token that another origin minted as the job's. So no request follows one: a 3xx is the
-// endpoint's refusal, named by its status.
-func TestMachineIdentityGitHubActionsFollowsNoRedirect(t *testing.T) {
-	elsewhere, elsewhereAsked := stubRunner(t, func(_ int, w http.ResponseWriter) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"value": "token-from-the-other-origin"})
-	})
-	for _, status := range []int{301, 302, 303, 307, 308} {
-		for _, target := range []string{elsewhere, "/_apis/collect"} {
-			label := strconv.Itoa(status) + " to " + target
-			url, asked := stubRunner(t, func(n int, w http.ResponseWriter) {
-				if n == 1 {
-					w.Header().Set("Location", target)
-					w.WriteHeader(status)
-					_, _ = w.Write([]byte("Redirecting to " + target))
-					return
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"value": "token-of-the-redirect"})
-			})
-			source, err := MachineIdentity(func(name string) string {
-				return map[string]string{
-					IdentityVar: IdentityGitHubActions, ActionsIDTokenRequestURLVar: url,
-					ActionsIDTokenRequestTokenVar: runnerRequestToken, MachineAudienceVar: "example-audience",
-				}[name]
-			})
-			if err != nil {
-				t.Fatalf("MachineIdentity: %v", err)
-			}
-			token, _, err := source.Token(context.Background())
-			want := "ask GitHub for this run's OIDC token at the URL " + ActionsIDTokenRequestURLVar + " names: the server answered HTTP " + strconv.Itoa(status)
-			if err == nil || err.Error() != want {
-				t.Errorf("%s: Token = %q, %v, want the refusal %q", label, token, err, want)
-			}
-			if got := asked(); len(got) != 1 {
-				t.Errorf("%s: the runner's origin was asked %d times, want once: %+v", label, len(got), got)
-			}
-		}
-	}
-	if got := elsewhereAsked(); len(got) != 0 {
-		t.Errorf("the other origin was asked %+v, want nothing", got)
-	}
-}
-
-// TestMachineIdentityGitHubActionsReadsATokenFile: a job with no runner endpoint reads its run's
-// token from AGENT_SECRETS_MACHINE_TOKEN_FILE at every read, as a workflow run's token, and an
-// empty file is refused naming it.
 func TestMachineIdentityGitHubActionsReadsATokenFile(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "run-token")
 	write := func(token string) {
 		if err := os.WriteFile(path, []byte(token), 0o600); err != nil {

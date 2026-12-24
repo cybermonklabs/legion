@@ -2,22 +2,19 @@ package store
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The record keeps one row for each read, which every attempt overwrites with its own values: a
-// failed attempt's cause, then a succeeded attempt's none, at a later time.
 func TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	attempts := NewGitHubReadAttempts(migratedEmptyStore(t).Pool)
+	attempts := NewGitHubReadAttempts(openMigratedTestStore(t, latestVersion).Pool)
 	if rows, err := attempts.All(ctx); err != nil || len(rows) != 0 {
 		t.Fatalf("an empty record reads %v, %v; want no row", rows, err)
 	}
@@ -50,7 +47,6 @@ func TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues(t *testing.T) {
 	}
 }
 
-// readAttempts reads the record keyed by read, failing on a read that holds two rows.
 func readAttempts(t *testing.T, attempts *GitHubReadAttempts) map[githubreads.Read]githubreads.Recorded {
 	t.Helper()
 	rows, err := attempts.All(context.Background())
@@ -67,12 +63,10 @@ func readAttempts(t *testing.T, attempts *GitHubReadAttempts) map[githubreads.Re
 	return keyed
 }
 
-// The table holds a row to what GET /healthz may answer: one of the four reads, a cause of at most
-// 1,024 bytes, a cause exactly when the attempt failed.
 func TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := migratedEmptyStore(t)
+	database := openMigratedTestStore(t, latestVersion)
 	cases := []struct {
 		name       string
 		read       string
@@ -85,7 +79,6 @@ func TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer(t *testing.T) {
 		cause:      new(strings.Repeat("a", githubreads.CauseLimit+1)),
 		constraint: "github_read_attempts_cause_fits",
 	}, {
-		// U+FFFD is three bytes, so 342 of them are 1,026 bytes in 342 characters.
 		name:       "a cause over 1,024 bytes in fewer characters",
 		read:       string(githubreads.DeliveryReconcile),
 		cause:      new(strings.Repeat("\uFFFD", 342)),
@@ -110,25 +103,21 @@ func TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := database.Pool.Exec(ctx, `insert into github_read_attempts (read, at, succeeded, cause) values ($1, now(), $2, $3)`,
 				tc.read, tc.succeeded, tc.cause)
-			var refusal *pgconn.PgError
-			if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != tc.constraint {
-				t.Fatalf("insert error = %v, want SQLSTATE 23514 naming %s", err, tc.constraint)
+			state := ReadSQLState(err)
+			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != tc.constraint {
+				t.Fatalf("insert error = %v, want SQLSTATE %s naming %s", err, pgerrcode.CheckViolation, tc.constraint)
 			}
 		})
 	}
-	// The cause at the limit is kept.
 	if err := NewGitHubReadAttempts(database.Pool).Record(ctx, githubreads.DeliveryReconcile, false, strings.Repeat("a", githubreads.CauseLimit)); err != nil {
 		t.Fatalf("record a cause of exactly %d bytes: %v", githubreads.CauseLimit, err)
 	}
 }
 
-// Each write of a row notifies githubreads.Channel with the read's name, the insert and the
-// update alike, so every process refreshes its copy whichever process recorded the attempt.
 func TestRecordingAGitHubReadAttemptNotifiesItsChannel(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	database := migratedEmptyStore(t)
+	ctx := testwait.Context(t)
+	database := openMigratedTestStore(t, latestVersion)
 	listener := connectForTest(t, ctx, database)
 	if _, err := listener.Exec(ctx, "listen "+githubreads.Channel); err != nil {
 		t.Fatalf("listen on %s: %v", githubreads.Channel, err)

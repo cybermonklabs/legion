@@ -8,23 +8,18 @@ import (
 	"time"
 )
 
-// beforeRefsGrammar is the last migration before the re-index queue: 20261103205037_refs_grammar_owed
-// through 20261103205042_refs_grammar_seed apply after it. lastRefsGrammarTrigger is the last of
-// the triggers (20261103205038-20261103205041) that the seed runs after.
 const (
 	beforeRefsGrammar      = 20261101183525
 	lastRefsGrammarTrigger = 20261103205041
 )
 
-// owedSource is one row of refs_grammar_owed: a source owed an index with the whole grammar, or,
-// for the kind `scope`, a document whose sources are.
 type owedSource struct{ kind, id string }
 
-func readOwedSources(t *testing.T, store *Store) map[owedSource]time.Time {
+func readOwedIn(t *testing.T, store *Store, queue string) map[owedSource]time.Time {
 	t.Helper()
-	rows, err := store.Pool.Query(context.Background(), `select kind, id::text, enqueued_at from refs_grammar_owed`)
+	rows, err := store.Pool.Query(context.Background(), `select kind, id::text, enqueued_at from `+queue)
 	if err != nil {
-		t.Fatalf("read refs_grammar_owed: %v", err)
+		t.Fatalf("read %s: %v", queue, err)
 	}
 	defer rows.Close()
 	owed := map[owedSource]time.Time{}
@@ -32,19 +27,19 @@ func readOwedSources(t *testing.T, store *Store) map[owedSource]time.Time {
 		var source owedSource
 		var at time.Time
 		if err := rows.Scan(&source.kind, &source.id, &at); err != nil {
-			t.Fatalf("scan refs_grammar_owed: %v", err)
+			t.Fatalf("scan %s: %v", queue, err)
 		}
 		owed[source] = at
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate refs_grammar_owed: %v", err)
+		t.Fatalf("iterate %s: %v", queue, err)
 	}
 	return owed
 }
 
-func assertOwedSources(t *testing.T, store *Store, want ...owedSource) map[owedSource]time.Time {
+func assertOwedIn(t *testing.T, store *Store, queue string, want ...owedSource) map[owedSource]time.Time {
 	t.Helper()
-	owed := readOwedSources(t, store)
+	owed := readOwedIn(t, store, queue)
 	got := map[owedSource]bool{}
 	for source := range owed {
 		got[source] = true
@@ -54,15 +49,11 @@ func assertOwedSources(t *testing.T, store *Store, want ...owedSource) map[owedS
 		wanted[source] = true
 	}
 	if !reflect.DeepEqual(got, wanted) {
-		t.Fatalf("owed sources = %v, want %v", got, wanted)
+		t.Fatalf("%s holds %v, want %v", queue, got, wanted)
 	}
 	return owed
 }
 
-// refsGrammarFixture is one of every reference source, written by raw SQL as a server of the
-// release before the queue writes them - which is what such a write is at the database, a row and
-// nothing indexed from it: a document with a markdown version, an image whose version has none, an
-// ask, a comment, an issue message and a direct message.
 type refsGrammarFixture struct {
 	document, image, ask, comment, message, direct string
 }
@@ -104,11 +95,6 @@ func writeRefsGrammarFixture(t *testing.T, store *Store) refsGrammarFixture {
 	return fixture
 }
 
-// Text stored before this release was indexed without the whole grammar - the bare issue keys, the
-// `#id`s and the short ids it resolves - so the seed owes a re-index to every comment, every ask,
-// every issue message and every document with a markdown version, and to each such document's
-// scope, with no edit and no command run. An image's version and a direct message, which no
-// mention is indexed from, are owed nothing.
 func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -120,7 +106,7 @@ func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	assertOwedSources(t, store,
+	assertOwedIn(t, store, "refs_grammar_owed",
 		owedSource{"artifact", fixture.document},
 		owedSource{"scope", fixture.document},
 		owedSource{"ask", fixture.ask},
@@ -128,15 +114,12 @@ func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
 		owedSource{"message", fixture.message})
 }
 
-// The triggers are live before the seed runs, so a write that lands between them is owed by its
-// trigger and keeps the enqueued_at that write gave it: the seed adds the rows it finds missing
-// and rewrites none.
 func TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, lastRefsGrammarTrigger)
 	fixture := writeRefsGrammarFixture(t, store)
-	owed := readOwedSources(t, store)
+	owed := readOwedIn(t, store, "refs_grammar_owed")
 	enqueued, ok := owed[owedSource{"comment", fixture.comment}]
 	if !ok {
 		t.Fatalf("the triggers owed %v, want the comment among them", owed)
@@ -147,7 +130,7 @@ func TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	after := assertOwedSources(t, store,
+	after := assertOwedIn(t, store, "refs_grammar_owed",
 		owedSource{"artifact", fixture.document},
 		owedSource{"scope", fixture.document},
 		owedSource{"ask", fixture.ask},
@@ -158,13 +141,6 @@ func TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 	}
 }
 
-// What a build that predates the whole grammar writes during the roll is owed a re-index by the
-// triggers, whatever its text says: no SQL predicate finds a bare issue key, a `#id` or a short
-// id. A comment, an ask and an issue message are owed on insert and on an edit of the text or of
-// the columns that say which document a `#id` in it resolves against; a document version owes its
-// document and its scope; an ask that gains a question block owes that document's scope; and an
-// image's version, a direct message, an update of a column the index does not read and a write
-// that leaves every column it does read as it found it - an anchor refresh - owe nothing.
 func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -172,14 +148,14 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 
+	const queue = "refs_grammar_owed"
 	document := owedSource{"artifact", fixture.document}
 	scope := owedSource{"scope", fixture.document}
 	comment := owedSource{"comment", fixture.comment}
 	ask := owedSource{"ask", fixture.ask}
 	message := owedSource{"message", fixture.message}
-	owed := assertOwedSources(t, store, document, scope, comment, ask, message)
+	owed := assertOwedIn(t, store, queue, document, scope, comment, ask, message)
 
-	// A drain settles what it indexed; an edit of the text owes it again.
 	if _, err := store.Pool.Exec(ctx, `delete from refs_grammar_owed`); err != nil {
 		t.Fatalf("drain the queue: %v", err)
 	}
@@ -189,7 +165,7 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `update asks set urgency = 'high' where id = $1`, fixture.ask); err != nil {
 		t.Fatalf("raise the ask's urgency: %v", err)
 	}
-	assertOwedSources(t, store)
+	assertOwedIn(t, store, queue)
 	if _, err := store.Pool.Exec(ctx, `update comments set body = body || ' And CORE-1.' where id = $1`, fixture.comment); err != nil {
 		t.Fatalf("edit the comment: %v", err)
 	}
@@ -199,10 +175,8 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `update messages set body = body || ' And #q1.' where id = $1`, fixture.direct); err != nil {
 		t.Fatalf("edit the direct message: %v", err)
 	}
-	assertOwedSources(t, store, comment, message)
+	assertOwedIn(t, store, queue, comment, message)
 
-	// A later write of a row already owed moves its enqueued_at, so a drain that listed the
-	// earlier time leaves it owed.
 	past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if _, err := store.Pool.Exec(ctx, `update refs_grammar_owed set enqueued_at = $2 where kind = 'comment' and id = $1`, fixture.comment, past); err != nil {
 		t.Fatalf("age the owed comment: %v", err)
@@ -210,16 +184,10 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `update comments set body = body || ' Again.' where id = $1`, fixture.comment); err != nil {
 		t.Fatalf("edit the comment again: %v", err)
 	}
-	if at := readOwedSources(t, store)[comment]; !at.After(past) {
+	if at := readOwedIn(t, store, queue)[comment]; !at.After(past) {
 		t.Fatalf("an edited owed comment kept enqueued_at %v, want it moved past %v", at, past)
 	}
 
-	// A write of a column the index reads owes the row only where it changes that column: the
-	// anchor refreshes a settlement makes move no edge, since a `#id` resolves against the
-	// document the anchor's artifact_id names and nothing else of the anchor
-	// (refs.ScopeOf) - docs/marks.go rewrites anchor.quote and anchor.orphaned as a quote moves,
-	// and docs/anchor_blocks.go writes anchor.block_id - and neither settles the row it would
-	// otherwise owe, so the drain would re-index a text that had not changed on every one.
 	write := func(what, query string, args ...any) {
 		t.Helper()
 		if _, err := store.Pool.Exec(ctx, query, args...); err != nil {
@@ -239,7 +207,7 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 		write("anchor the "+item.owed.kind, `update `+item.table+`
 			set anchor = jsonb_build_object('artifact_id', $2::text, 'quote', 'Blocked')
 			where id = $1`, item.id, fixture.document)
-		assertOwedSources(t, store, item.owed)
+		assertOwedIn(t, store, queue, item.owed)
 
 		write("drain the queue", `delete from refs_grammar_owed`)
 		write("move the "+item.owed.kind+"'s quote", `update `+item.table+`
@@ -248,33 +216,27 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 		write("record the "+item.owed.kind+"'s anchor block", `update `+item.table+`
 			set anchor = jsonb_set(anchor, '{block_id}', to_jsonb('b2'::text), true)
 			where id = $1`, item.id)
-		assertOwedSources(t, store)
+		assertOwedIn(t, store, queue)
 
-		// The document the anchor names is the one a `#id` in the text resolves against, so
-		// moving it owes the row.
 		write("anchor the "+item.owed.kind+" to another document", `update `+item.table+`
 			set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text))
 			where id = $1`, item.id, notes)
-		assertOwedSources(t, store, item.owed)
+		assertOwedIn(t, store, queue, item.owed)
 	}
-	// The ask's text is its question, as the comment's and the message's is their body.
 	write("drain the queue", `delete from refs_grammar_owed`)
 	write("edit the ask's question", `update asks set question = question || ' And CORE-1.' where id = $1`, fixture.ask)
-	assertOwedSources(t, store, ask)
+	assertOwedIn(t, store, queue, ask)
 
-	// A body written back as it stands cites what it cited; the comment a comment replies to
-	// says which document its `#id` resolves against where it names none of its own.
 	write("drain the queue", `delete from refs_grammar_owed`)
 	write("rewrite the comment's body as it stands", `update comments set body = body where id = $1`, fixture.comment)
-	assertOwedSources(t, store)
+	assertOwedIn(t, store, queue)
 	reply := insertReturningID(t, store, `
 		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'A reply.')
 		returning id::text`)
 	write("drain the queue", `delete from refs_grammar_owed`)
 	write("make the comment a reply", `update comments set reply_to = $2 where id = $1`, fixture.comment, reply)
-	assertOwedSources(t, store, comment)
+	assertOwedIn(t, store, queue, comment)
 
-	// A version of a document owes the document and its scope; an image's version owes neither.
 	if _, err := store.Pool.Exec(ctx, `delete from refs_grammar_owed`); err != nil {
 		t.Fatalf("drain the queue: %v", err)
 	}
@@ -288,10 +250,8 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	`, fixture.image); err != nil {
 		t.Fatalf("write the image's second version: %v", err)
 	}
-	assertOwedSources(t, store, document, scope)
+	assertOwedIn(t, store, queue, document, scope)
 
-	// The settlement of a question block is an ask that gains it, and every `#id` naming that
-	// block in the document's scope resolves from then on: the document's scope is owed.
 	if _, err := store.Pool.Exec(ctx, `delete from refs_grammar_owed`); err != nil {
 		t.Fatalf("drain the queue: %v", err)
 	}
@@ -300,11 +260,8 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	`, fixture.ask, fixture.document); err != nil {
 		t.Fatalf("settle the question block: %v", err)
 	}
-	assertOwedSources(t, store, ask, scope)
+	assertOwedIn(t, store, queue, ask, scope)
 
-	// The drain's read, exactly as refs.OwedSources runs it, goes through the queue's own index
-	// and in the order the index holds: no sort, so the limit cuts the backlog before it is read
-	// rather than after, which matters where the seed gives every row one enqueued_at.
 	const read = `select o.kind, o.id::text, o.enqueued_at from refs_grammar_owed o order by o.enqueued_at, o.kind, o.id limit 200`
 	plan := explainWithoutSeqScan(t, store, read)
 	if !strings.Contains(plan, "refs_grammar_owed_enqueued") || strings.Contains(plan, "Sort") {

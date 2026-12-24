@@ -4,18 +4,13 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// attachAskStates sets Ask, in place, on every ask hit of a search page: the ask's state, its
-// answer and its resolution, read from its row through docs.ScanAsk, and Author, the ask's asker,
-// from the same row. A resolved ask's answer is the last one its ask.answered events recorded
-// (loadAskAnswersByAsk), since a row that document settlement retracted while it was answered
-// keeps its answer nowhere else; those events are read only when the page holds a resolved ask.
-// One query reads every ask hit's row, and a page with no ask hit reads nothing. An ask removed
-// after the search ran has no row left and keeps Ask and Author nil.
-func (s *server) attachAskStates(ctx context.Context, q queryer, results []model.SearchResult, reader *displayTreeReader) error {
+func (s *server) attachAskStates(ctx context.Context, q queryer, results []displaymodel.SearchResult, reader *displayTreeReader) error {
 	indexByID := map[string]int{}
 	var askIDs []string
 	for index := range results {
@@ -28,25 +23,31 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []model
 		return nil
 	}
 
-	rows, err := q.Query(ctx, `select `+docs.AskColumns+` from asks a where a.id = any($1::uuid[])`, askIDs)
+	rows, err := q.Query(ctx, `select `+docs.AskColumns+`, `+asks.NodeAnswerColumn("a")+` from asks a where a.id = any($1::uuid[])`, askIDs)
 	if err != nil {
 		return fmt.Errorf("load search ask states: %w", err)
 	}
 	defer rows.Close()
 	var resolvedIDs []string
 	for rows.Next() {
-		ask, err := docs.ScanAsk(rows)
+		var nodeAnswer []byte
+		ask, err := docs.ScanAsk(rows, &nodeAnswer)
 		if err != nil {
 			return fmt.Errorf("scan search ask state: %w", err)
 		}
+		node, err := asks.ReadNodeAnswer(nodeAnswer)
+		if err != nil {
+			return fmt.Errorf("read search ask %s: %w", ask.ID, err)
+		}
+		node.ApplyTo(&ask)
 		if ask.State == "resolved" {
 			resolvedIDs = append(resolvedIDs, ask.ID)
 		}
 		result := &results[indexByID[ask.ID]]
-		result.Ask = &model.SearchAsk{
+		result.Ask = &displaymodel.SearchAsk{
 			State:      ask.State,
 			Answer:     newAskAnswerWithTree(ask.Answer, reader),
-			Resolution: ask.Resolution,
+			Resolution: newAskResolutionWithTree(ask.Resolution, reader),
 		}
 		result.Author = &ask.Author
 	}
@@ -68,12 +69,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []model
 	return nil
 }
 
-// attachItemAuthors sets Author, in place, on every comment hit and message hit of a search page:
-// who wrote the item, read from its row, so a reader of the hit alone can say who said it. One
-// query reads every such hit's row, and a page with neither kind reads nothing. An item removed
-// after the search ran has no row left and keeps Author nil. An ask hit's author is read with its
-// state (attachAskStates).
-func attachItemAuthors(ctx context.Context, q queryer, results []model.SearchResult) error {
+func attachItemAuthors(ctx context.Context, q queryer, results []displaymodel.SearchResult) error {
 	indexByItem := map[[2]string]int{}
 	var commentIDs, messageIDs []string
 	for index, result := range results {

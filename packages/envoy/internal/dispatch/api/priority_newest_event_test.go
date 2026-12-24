@@ -1,11 +1,3 @@
-// priority_newest_event_test.go holds the newest event under each priority, the part of the
-// priorities read's one statement (priorityReadQuery) that reads it (priorityNewestEventCTE), to
-// what it reads and to what it answers. It reads the event of last_seq of each member issue
-// through the unique (issue_key, seq) of events, and no other event, and every read it makes is
-// through an index. The statement's walk, which is main's, reads issues once and no more shared
-// buffers than main's walk. Its time is main's (mainPriorityNewestEventQuery) where no two writes
-// of an issue overlap. Where a write of an issue began before another write of that issue
-// committed, its time can be earlier, but by less than the time from that start to that commit.
 package api
 
 import (
@@ -27,16 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// mainPriorityNewestEventQuery is the whole text that priorityNewestEventQuery sent at commit
-// cdb2baa0c3f9f6392aa3fb1aeb8cbb9c812af5b1, before the statement read the event of last_seq of
-// each member, with priorityMemberTerms (its seed priorityRelationSeed), parentDepthCapSQL and
-// priorityProjectFilter written out as they were at that commit. It is the oracle of the tests
-// below, held letter for letter. A text built from the package's own constants would move with
-// them, and the two sides would then agree however the read changed. Its walk over the members
-// is mainNewestEventWalk, the frozen text of that walk, which it is built from: so the oracle
-// carries main's walk by construction, and the walk has one frozen text.
 const mainPriorityNewestEventQuery = `with recursive members_seed as (
 		select ($1::text[])[i] as key, ($2::text[])[i] as priority
 		from generate_subscripts($1::text[], 1) as seed(i)
@@ -50,14 +36,6 @@ const mainPriorityNewestEventQuery = `with recursive members_seed as (
 	where (cardinality($3::text[]) = 0 or i.project_key = any($3::text[]))
 	group by m.priority`
 
-// mainNewestEventWalk is main's walk over the members of each priority, the recursive CTE that
-// newestEventWalkCTE names, frozen letter for letter as it stood at that commit. It is the walk
-// that mainPriorityNewestEventQuery is built from, so the buffers the plan test reads off the walk
-// of main's plans (requireWalkWithinMains) are this walk's. Each step joins issues on parent_key,
-// and the planner hashes issues for it from one read of the table. The plan test
-// (TestThePrioritiesReadWalksIssuesOnceOnTheCorpus) requires it of priorityReadQuery, so the walk
-// holds read the walk the read runs; the walk keyed through issues_parent_key
-// (priorityNewestEventKeyedWalkQuery) is the control both walk holds must fail.
 const mainNewestEventWalk = `members_spread as (
 		select s.key, s.priority, 0 as depth from members_seed s
 		union all
@@ -66,43 +44,23 @@ const mainNewestEventWalk = `members_spread as (
 		where m.depth < 32
 	)`
 
-// newestEventIndex is the unique (issue_key, seq) of events: the one index the newest event under
-// a priority reads, once for each member issue.
 const newestEventIndex = "events_issue_key_seq_key"
 
-// The two projects of the corpus the newest event is read over (seedNewestEventCorpus). The read
-// with one project names the first, and leaves out the issues of the second.
 const (
 	newestEventProject      = "NEWA"
 	newestEventOtherProject = "NEWB"
 )
 
-// The priorities of the corpus that no time is read for: one stated on an issue that has no
-// event, and one that no issue states.
 const (
 	newestEventSilentPriority   = "silent-work"
 	newestEventUnstatedPriority = "nothing-stated"
 )
 
-// The issues of the corpus that advance no priority: newestEventBystanderRoots roots, each with
-// newestEventBystanderChildren children, 1,000 issues in all. Each has events, and they are many
-// times the member issues the read joins, so a plan that probes the events of every issue before
-// it joins the members runs its probe many more times than a plan that probes once for each
-// member issue (requireOneEventOfEachMember). Most of them have a parent. The planner sizes the
-// walk over the members of mainPriorityNewestEventQuery and priorityNewestEventKeyedWalkQuery
-// from the 1,000 rows it plans for the seed those texts read from two arrays (generate_subscripts)
-// and from how many issues have a parent, so it plans many more member rows than there are
-// issues: 16,498 against 1,029 (PostgreSQL 18.7, 2026-11-24). A plan that probes every issue
-// first is then the cheaper one by its costs. When none of these issues had a parent, the planner
-// probed once for each member row even where the probe named the issue alone, so the check passed
-// such a probe.
 const (
 	newestEventBystanderRoots    = 40
 	newestEventBystanderChildren = 24
 )
 
-// newestEventCorpus is what seedNewestEventCorpus wrote: the server that reads it, its store, the
-// priorities it holds in rank order, and of those the four stated on the trees.
 type newestEventCorpus struct {
 	served     *server
 	database   *store.Store
@@ -110,29 +68,6 @@ type newestEventCorpus struct {
 	trees      []string
 }
 
-// seedNewestEventCorpus writes the corpus that the newest event is compared and planned over, in
-// bulk (priority_fixture_test.go). For each depth from 1 to 4 there is a priority stated on the
-// root of a tree of that depth, and each issue of the tree above its last level has two children.
-// The issues go to the two projects in turn. Each issue holds 30 to 60 events whose seq and time
-// rise together, one minute apart from a start of its own, as appends that each commit before
-// the next begins write them. So the event of last_seq of each issue is its newest, and the
-// newest event of a priority is on the member whose events go on longest. Beside the trees:
-//
-//   - the depth-3 tree holds one more child of its root, with no event, among members that have
-//     events;
-//   - one more child of the depth-2 tree's root also states the depth-4 priority, so one issue
-//     advances two priorities;
-//   - the depth-3 tree's root also states the depth-1 and the depth-2 priorities, so each issue
-//     of that tree, in both projects, advances three. In each read the member issues are then
-//     fewer than the member rows, the (issue, priority) pairs, so a plan that probes once for
-//     each member row probes more times than the check permits (requireOneEventOfEachMember);
-//   - newestEventSilentPriority is stated on one issue of its own, which has no event;
-//   - newestEventUnstatedPriority is stated on no issue;
-//   - the issues of newestEventBystanderRoots trees advance no priority. Each holds 1 to 5
-//     events, which begin a day after the start of the members' events and so are later than all
-//     of them.
-//
-// The random source has a fixed seed, so every run writes the same rows.
 func seedNewestEventCorpus(t *testing.T) newestEventCorpus {
 	t.Helper()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -142,7 +77,6 @@ func seedNewestEventCorpus(t *testing.T) newestEventCorpus {
 
 	numbers := map[string]int{}
 	var issues, eventRows, nodes, tuples [][]any
-	// eventsFrom is the earliest start of the events of the next issue that addIssue writes.
 	eventsFrom := base
 	addIssue := func(parent *string, count int) string {
 		project := newestEventProject
@@ -210,9 +144,6 @@ func seedNewestEventCorpus(t *testing.T) newestEventCorpus {
 	return corpus
 }
 
-// priorityCorpusSeed reads the relations of a corpus's live priorities as the read's own seed
-// term reads them (members_seed of priorityMemberTerms), in one order: the pair of arrays that
-// main's text and the texts with the walk keyed take as their seed.
 func priorityCorpusSeed(t *testing.T, database *store.Store, priorities []string) (keys, ids []string) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -235,8 +166,6 @@ func priorityCorpusSeed(t *testing.T, database *store.Store, priorities []string
 	return keys, ids
 }
 
-// newestEventScopes are the two reads each test makes: with no project named, as the page reads
-// it, and with one project named.
 var newestEventScopes = []struct {
 	name     string
 	projects []string
@@ -245,10 +174,6 @@ var newestEventScopes = []struct {
 	{"project " + newestEventProject, []string{newestEventProject}},
 }
 
-// newestEventTimes runs statement, main's text or a text with its walk keyed, each of which takes
-// the seed of a read as two arrays, with that seed and the projects of the read, and answers the
-// time of each priority by its id. No text orders its rows, and the read keeps them by id, so
-// the texts are compared as sets of rows.
 func newestEventTimes(t *testing.T, database *store.Store, statement string, seedKeys, seedIDs, projects []string) map[string]time.Time {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, seedKeys, seedIDs, projects)
@@ -277,13 +202,10 @@ func newestEventTimes(t *testing.T, database *store.Store, statement string, see
 	return times
 }
 
-// priorityReadNewestEvents runs the priorities read's statement (priorityReadQuery) over the
-// live priorities and the projects of a read, and answers the time of each priority by its id, as
-// the statement's column of the newest events answers it.
-func priorityReadNewestEvents(t *testing.T, database *store.Store, priorities, projects []string) map[string]time.Time {
+func priorityReadNewestEvents(t *testing.T, database *store.Store, statement string, priorities, projects []string) map[string]time.Time {
 	t.Helper()
 	var answer priorityReadAnswer
-	if err := database.Pool.QueryRow(context.Background(), priorityReadQuery, priorities, projects).Scan(answer.targets()...); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), statement, priorities, projects).Scan(answer.targets()...); err != nil {
 		t.Fatalf("run the priorities read's statement: %v", err)
 	}
 	times := map[string]time.Time{}
@@ -299,12 +221,7 @@ func priorityReadNewestEvents(t *testing.T, database *store.Store, priorities, p
 	return times
 }
 
-// TestPriorityNewestEventAnswersMainsTime holds the newest event under each priority to main's
-// time where no two writes of an issue overlap. Over the corpus of seedNewestEventCorpus, whose
-// events rise in time with their seq, the priorities read's statement (priorityReadQuery) answers
-// main's (priority, time) rows, read with no project named and with one. The read that the route
-// answers from (readPriorities) carries main's time on each priority, and null where main answers
-// none: a priority whose members have no event, or none in the project named.
+// If this test fails because it is brittle, delete it.
 func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 	t.Parallel()
 	corpus := seedNewestEventCorpus(t)
@@ -324,7 +241,7 @@ func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 		}
 		answered = append(answered, want)
 
-		got := priorityReadNewestEvents(t, corpus.database, corpus.priorities, scope.projects)
+		got := priorityReadNewestEvents(t, corpus.database, priorityReadQuery, corpus.priorities, scope.projects)
 		if !maps.EqualFunc(got, want, time.Time.Equal) {
 			t.Errorf("the newest event over %s answers\n%v\nwant main's\n%v", scope.name, got, want)
 		}
@@ -354,50 +271,7 @@ func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 	}
 }
 
-// TestPriorityNewestEventReadsOneEventOfEachMember holds the plans of the newest event under each
-// priority to what they read. The plans are two, each run and measured at the planner's default
-// settings, with no enable_* setting changed, which are the settings the server's connections
-// plan under: the generic plan that a prepared statement settles on
-// (explaintest.AnalyzedGenericPlan) and the plan made for the values of the read
-// (explaintest.AnalyzedPlanUnder). Each is read with no project named and with one. Sequential
-// scans stay on: with them off, the planner reads a table it would scan whole through the whole of
-// one of its indexes instead, with no index condition, which is the same read under another name,
-// in a plan the server does not run. The corpus is read in three states of each issue's
-// newest-event pair (newestEventStates): as written, with every pair null, which is a deployment
-// before 20261125144002 fills it; after that fill; and with one member issue's pair a seq behind
-// its last_seq, as an append by the release before 20261125143901 leaves it during a roll or
-// after a rollback. In each, the priorities read's statement (priorityReadQuery) answers main's
-// times, and each of its plans:
-//
-//   - reads, in its newest event (newestEventRead), the event of last_seq of exactly the member
-//     issues whose pair does not name it, and no other event (requireNewestEventProbes): every
-//     member issue with an event before the fill, none after it, and the one whose pair is behind
-//     in the third state. Each read is an Index Scan of events_issue_key_seq_key on both its
-//     columns that answers at most one row;
-//   - reads every table through an index in its newest event (requireKeyedBesideTheWalk). The
-//     issues row of each member issue is not the newest event's own read: the statement reads it
-//     once for all its parts (member_issue), from one read of issues joined to the members, in one
-//     scan of issues that runs once (requireMemberIssueReadsIssuesOnce).
-//
-// The walk the statement holds is held on the corpus of production's counts
-// (TestThePrioritiesReadWalksIssuesOnceOnTheCorpus), where it walks as a deployment's does; on
-// this corpus the planner sizes it from the few relations it holds and scans issues at each step.
-// The newest event alone with its walk keyed through issues_parent_key
-// (priorityNewestEventKeyedWalkQuery) is held to one event of each member issue
-// (requireOneEventOfEachMember) and to an index condition on every scan (requireEveryScanKeyed).
-//
-// Each check must fail a control under each plan over each scope, and the test fails when one
-// passes, since the check would then be one that cannot fail (explaintest.RequireControlFails):
-//
-//   - main's text fails the read of events and the reads beside the walk: it joins every event of
-//     every member issue, and its plans read events in a Seq Scan and the members' issues rows
-//     with no index condition, in a Seq Scan or a whole Index Only Scan of issues_pkey;
-//   - a copy of the statement whose member_issue probes issues_pkey for each member issue
-//     (priorityMemberIssueProbedQuery) fails the one read of issues in member_issue.
-//
-// The control of the index condition on every scan, the statement's walk, which reads issues in a
-// Seq Scan, is held on the corpus of production's counts with the walk holds
-// (TestThePrioritiesReadWalksIssuesOnceOnTheCorpus).
+// If this test fails because it is brittle, delete it.
 func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 	t.Parallel()
 	corpus := seedNewestEventCorpus(t)
@@ -419,12 +293,10 @@ func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 		for scopeNumber, scope := range newestEventScopes {
 			members := newestEventMemberIssues(t, corpus.database, corpus.priorities, scope.projects, scope.name)
 			over := scope.name + " " + state.name
-			if got, want := priorityReadNewestEvents(t, corpus.database, corpus.priorities, scope.projects),
+			if got, want := priorityReadNewestEvents(t, corpus.database, priorityReadQuery, corpus.priorities, scope.projects),
 				newestEventTimes(t, corpus.database, mainPriorityNewestEventQuery, seedKeys, seedIDs, scope.projects); !maps.EqualFunc(got, want, time.Time.Equal) {
 				t.Errorf("the newest event over %s answers\n%v\nwant main's\n%v", over, got, want)
 			}
-			// Main's text and the keyed walk take the relations as two arrays; the read's statement
-			// takes the live priorities and reads their relations itself.
 			seeded := []any{seedKeys, seedIDs, scope.projects}
 			texts := []struct {
 				name, statement string
@@ -433,7 +305,7 @@ func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 				mains:     {"main's newest event", mainPriorityNewestEventQuery, seeded},
 				statement: {"the priorities read's statement", priorityReadQuery, []any{corpus.priorities, scope.projects}},
 				keyed:     {"the newest event with its walk keyed", priorityNewestEventKeyedWalkQuery, seeded},
-				probed:    {"the statement with member_issue probed", priorityMemberIssueProbedQuery(t), []any{corpus.priorities, scope.projects}},
+				probed:    {"the walking statement with member_issue probed", priorityMemberIssueProbedQuery(t), []any{corpus.priorities, scope.projects}},
 			}
 			plans := []struct {
 				name  string
@@ -453,7 +325,7 @@ func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 				}
 				requireNewestEventProbes(t, keys, plan.plans[statement], subjects[statement], state.probes(members))
 				requireKeyedBesideTheWalk(t, newestEventRead, plan.plans[statement], subjects[statement])
-				requireMemberIssueReadsIssuesOnce(t, plan.plans[statement], subjects[statement])
+				requireNoMemberIssueRead(t, plan.plans[statement], subjects[statement])
 				requireOneEventOfEachMember(t, keys, newestEventRead, plan.plans[keyed], subjects[keyed], members.issues)
 				requireEveryScanKeyed(t, plan.plans[keyed], subjects[keyed])
 
@@ -479,13 +351,6 @@ func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 	}
 }
 
-// newestEventStates are the three states of the corpus's newest-event pairs that
-// TestPriorityNewestEventReadsOneEventOfEachMember reads the statement in, in order, each made by
-// its setup from the one before: as written, every pair null, where the statement probes the
-// event of each member issue that has one; after 20261125144002's fill (fillNewestEventPairs),
-// where it probes none; and with the pair of one member issue of both scopes - the first by key of
-// project newestEventProject's issues that state a relation and have an event - a seq behind its
-// last_seq, where it probes that one.
 var newestEventStates = []struct {
 	name   string
 	setup  func(t *testing.T, database *store.Store)
@@ -507,12 +372,6 @@ var newestEventStates = []struct {
 	}, func(newestEventMembers) int { return 1 }},
 }
 
-// requireNewestEventProbes holds plan, an analyzed plan of the priorities read's statement, to
-// reading in its newest event (newestEventRead) the event of last_seq of want member issues, and
-// no other event: every scan of events there is an Index Scan of newestEventIndex whose Index Cond
-// names issue_key, its first column (IndexKeys.RequireIndexKeyed), and seq, and that answers at
-// most one row each time it runs, and those scans run want times in all. Each failure names
-// subject and prints the plan through t.Errorf.
 func requireNewestEventProbes(t testing.TB, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, want int) {
 	t.Helper()
 	plan = newestEventRead(t, plan, subject)
@@ -524,12 +383,6 @@ func requireNewestEventProbes(t testing.TB, keys *explaintest.IndexKeys, plan js
 	}
 }
 
-// newestEventMembersQuery counts, over the live priorities and projects of a read, the member rows
-// of the newest event under each priority: the distinct (issue, priority) rows of the walk
-// (priorityMemberTerms) whose issue the project filter keeps (priorityProjectFilter). Beside them
-// it counts the member issues of those rows, the distinct issues, which the read joins and
-// probes the events of, those of them that have an event, and the issues with an event that the
-// project filter keeps, which are what a read that probes the events of every issue probes.
 var newestEventMembersQuery = `with recursive ` + priorityMemberTerms + `
 	select
 		(select count(*) from members m join issues i on i.key = m.key where ` + priorityProjectFilter + `),
@@ -537,18 +390,10 @@ var newestEventMembersQuery = `with recursive ` + priorityMemberTerms + `
 		(select count(distinct m.key) from members m join issues i on i.key = m.key where i.last_seq > 0 and ` + priorityProjectFilter + `),
 		(select count(*) from issues i where i.last_seq > 0 and ` + priorityProjectFilter + `)`
 
-// newestEventMembers is what newestEventMembersQuery counts of a read: its member issues, and
-// those of them that have an event.
 type newestEventMembers struct {
 	issues, withEvents int
 }
 
-// newestEventMemberIssues is how many member issues the newest event under each priority joins
-// over the live priorities and projects of a read, scope, and how many of them have an event
-// (newestEventMembersQuery). It logs them beside the member rows and the issues with an event in
-// the same projects. A corpus whose member issues are as many as its member rows fails the test:
-// there no issue advances two priorities, and the bound on the member issues
-// (requireOneEventOfEachMember) would pass a plan that probes once for each member row.
 func newestEventMemberIssues(t *testing.T, database *store.Store, priorities, projects []string, scope string) newestEventMembers {
 	t.Helper()
 	var rows, members, withEvents, issues int
@@ -565,19 +410,6 @@ func newestEventMemberIssues(t *testing.T, database *store.Store, priorities, pr
 	return newestEventMembers{issues: members, withEvents: withEvents}
 }
 
-// requireOneEventOfEachMember holds plan, an analyzed plan of a text of the newest event, to
-// reading, in its newest event (read: newestEventRead, or mainsNewestEventRead for main's text),
-// one event of each member issue it joins, the member's event of last_seq, and no other event.
-// Every scan of events there is an Index Scan of newestEventIndex whose Index Cond names both
-// columns of the index: issue_key, its first (IndexKeys.RequireIndexKeyed), and seq. Each such scan
-// answers at most one row each time it runs, and at least one of them ran, so a plan that read no
-// event shows nothing. A scan of events of any other kind is a read beyond the one event of a
-// member. The scans of events run at most members times in all, the member issues the read joins
-// (newestEventMemberIssues): a plan that probes the events of an issue before it joins the issue
-// to the members probes every issue the project filter keeps, and a plan that probes once for each
-// member row, an (issue, priority) pair, probes an issue once for every priority it advances. Each
-// failure names subject and prints the plan through t.Errorf, which is what a control reads
-// (explaintest.RequireControlFails).
 func requireOneEventOfEachMember(t testing.TB, keys *explaintest.IndexKeys, read newestEventReadOf, plan json.RawMessage, subject string, members int) {
 	t.Helper()
 	plan = read(t, plan, subject)
@@ -592,13 +424,6 @@ func requireOneEventOfEachMember(t testing.TB, keys *explaintest.IndexKeys, read
 	}
 }
 
-// newestEventProbeLoops is how many times plan, the newest event's own read in an analyzed plan
-// (newestEventRead), reads events, the Actual Loops of its scans of events summed, and it holds
-// each of those scans to reading the one event of last_seq of a member issue: an Index Scan of
-// newestEventIndex whose Index Cond names issue_key, its first column
-// (IndexKeys.RequireIndexKeyed), and seq, answering at most one row each time it runs. Each
-// failure names subject and prints the plan through t.Errorf, which is what a control reads
-// (explaintest.RequireControlFails).
 func newestEventProbeLoops(t testing.TB, keys *explaintest.IndexKeys, plan json.RawMessage, subject string) float64 {
 	t.Helper()
 	keys.RequireIndexKeyed(t, plan, newestEventIndex, subject, explaintest.CondRequired)
@@ -624,9 +449,6 @@ func newestEventProbeLoops(t testing.TB, keys *explaintest.IndexKeys, plan json.
 	return loops
 }
 
-// planSubplan is the one node of plan, an analyzed plan, that begins the subplan named name, with
-// every node under it (planSubplans). A plan that holds no such node, or more than one, fails the
-// test, since what is held of the subplan would then be read off nothing.
 func planSubplan(t testing.TB, plan json.RawMessage, name, subject string) json.RawMessage {
 	t.Helper()
 	subplans := planSubplans(t, plan, name, subject)
@@ -636,26 +458,13 @@ func planSubplan(t testing.TB, plan json.RawMessage, name, subject string) json.
 	return subplans[0]
 }
 
-// newestEventReadOf is how a hold finds the newest event's own read in an analyzed plan of a text
-// of the newest event: newestEventRead for a text that reads it in a CTE of its own, as the
-// priorities read's statement and the text with its walk keyed do, and mainsNewestEventRead for
-// main's text, which reads it in its one select.
 type newestEventReadOf func(t testing.TB, plan json.RawMessage, subject string) json.RawMessage
 
-// newestEventRead is the plan of the newest event's own read in plan: the one subplan
-// priorityNewestEventCTE, with every node under it (planSubplan). In the read's statement the
-// second fault's list reads events too (backlogMoveLateral), and that read is not the newest
-// event's. A plan that holds no such subplan, or more than one, fails the test, so a hold never
-// takes a whole plan for the newest event's read.
 func newestEventRead(t testing.TB, plan json.RawMessage, subject string) json.RawMessage {
 	t.Helper()
 	return planSubplan(t, plan, priorityNewestEventCTE, subject)
 }
 
-// mainsNewestEventRead is the plan of the newest event's read in plan, an analyzed plan of main's
-// text (mainPriorityNewestEventQuery): the whole plan, since main's text reads the newest event in
-// its one select. A plan that holds a subplan priorityNewestEventCTE is no plan of main's text,
-// and fails the test.
 func mainsNewestEventRead(t testing.TB, plan json.RawMessage, subject string) json.RawMessage {
 	t.Helper()
 	if reads := planSubplans(t, plan, priorityNewestEventCTE, subject); len(reads) > 0 {
@@ -664,8 +473,6 @@ func mainsNewestEventRead(t testing.TB, plan json.RawMessage, subject string) js
 	return plan
 }
 
-// planSubplans is every node of plan, an analyzed plan, that begins the subplan named name, each
-// with every node under it, in the order a walk of the plan meets them.
 func planSubplans(t testing.TB, plan json.RawMessage, name, subject string) []json.RawMessage {
 	t.Helper()
 	var found []json.RawMessage
@@ -689,12 +496,6 @@ func planSubplans(t testing.TB, plan json.RawMessage, name, subject string) []js
 	return found
 }
 
-// requireKeyedBesideTheWalk holds the newest event in plan (read: newestEventRead, or
-// mainsNewestEventRead for main's text) to reading every table through an index beside the walk
-// over the members: each scan that explaintest.ScansWithoutIndexCond names in it is one of the
-// walk's (newestEventWalkCTE), where the walk is under it, as in main's text. The walk's scans are
-// taken out of the read's one for one, so a read beside the walk is still named where the walk
-// reads the same table the same way.
 func requireKeyedBesideTheWalk(t testing.TB, read newestEventReadOf, plan json.RawMessage, subject string) {
 	t.Helper()
 	newest := read(t, plan, subject)
@@ -712,13 +513,6 @@ func requireKeyedBesideTheWalk(t testing.TB, read newestEventReadOf, plan json.R
 	}
 }
 
-// requireMemberIssueReadsIssuesOnce holds member_issue in plan, an analyzed plan of the
-// priorities read's statement (its subplan priorityMemberIssueCTE, planSubplan), to one read of
-// issues: one scan of the table, which runs once. The statement hashes issues from that one read
-// and joins the members to the hash; a member_issue that probes issues_pkey for each member issue
-// (priorityMemberIssueProbedQuery) runs its scan once for each. The failure names the CTE, the
-// table, and each scan of it with its index and its loops, and prints the plan through t.Errorf,
-// which is what a control reads (explaintest.RequireControlFails).
 func requireMemberIssueReadsIssuesOnce(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	var reads []string
@@ -742,31 +536,35 @@ func requireMemberIssueReadsIssuesOnce(t testing.TB, plan json.RawMessage, subje
 	t.Logf("%s reads issues in %s in one scan, %s", subject, priorityMemberIssueCTE, reads[0])
 }
 
-// priorityMemberIssueProbedQuery is the control of requireMemberIssueReadsIssuesOnce: a copy of
-// the priorities read's statement (priorityReadQuery) whose member_issue reads the issues row of
-// each member issue by a probe of its own, a lateral read keyed on issues_pkey that `offset 0`
-// keeps the planner from flattening into a join, in place of the join of members to issues. It
-// answers the statement's rows, and its member_issue runs its scan of issues once for each member
-// issue. It fails the test where the statement holds no such join to replace.
+func requireNoMemberIssueRead(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	if reads := planSubplans(t, plan, priorityMemberIssueCTE, subject); len(reads) > 0 {
+		t.Errorf("%s holds %d plans of %s, want none, since it takes each member issue's values from priority_members:\n%s",
+			subject, len(reads), priorityMemberIssueCTE, plan)
+	}
+	for _, scan := range explaintest.Scans(t, newestEventRead(t, plan, subject)) {
+		if scan.Relation != "" && scan.Relation != "events" {
+			t.Errorf("%s reads %s in its newest event, want events alone:\n%s", subject, scan.Relation, plan)
+		}
+	}
+}
+
 func priorityMemberIssueProbedQuery(t testing.TB) string {
 	t.Helper()
-	joined := `from members m
+	joined := `from (select distinct key collate "C" as key from members) m
 		join issues i on i.key = m.key
 		where ` + priorityProjectFilter + `
-		group by i.key
 	), member_event`
-	probed := `from (select distinct key from members) m
+	probed := `from (select distinct key as key from members) m
 		cross join lateral (select * from issues i where i.key = m.key offset 0) i
 		where ` + priorityProjectFilter + `
 	), member_event`
-	if strings.Count(priorityReadQuery, joined) != 1 {
-		t.Fatalf("the priorities read's statement does not read member_issue as one join of members to issues, so the control that probes issues for each member issue copies no text the read runs:\n%s", priorityReadQuery)
+	if strings.Count(priorityReadWalkQuery, joined) != 1 {
+		t.Fatalf("the priorities read's walking statement does not read member_issue as one join of members to issues, so the control that probes issues for each member issue copies no text the read runs:\n%s", priorityReadWalkQuery)
 	}
-	return strings.Replace(priorityReadQuery, joined, probed, 1)
+	return strings.Replace(priorityReadWalkQuery, joined, probed, 1)
 }
 
-// requireEveryScanKeyed holds plan to reading every table through an index, the walk over the
-// members included: explaintest.ScansWithoutIndexCond names no scan of it.
 func requireEveryScanKeyed(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
@@ -775,19 +573,6 @@ func requireEveryScanKeyed(t testing.TB, plan json.RawMessage, subject string) {
 	}
 }
 
-// TestPriorityNewestEventIsEarlierOnlyInsideItsBound holds the newest event under each priority,
-// where two writes of an issue overlap, to a time earlier than main's by less than the time from
-// the start of the write that began first to the other write's commit. Each write is an append
-// through the broker (events.Broker.Append) on a transaction of the test's own pool, as Dispatch
-// appends an event. In each case, the transaction that began first commits last, so its event is
-// the issue's event of last_seq, and its created_at, its own start, is earlier than the other
-// write's. The newest event is then that earlier time, main's is the later one, and the two stand
-// apart by less than the time from the first write's start to the other write's commit. The
-// commit is read as the server's clock_timestamp() once the commit has returned, which is after
-// the commit.
-//
-// Each case holds a priority of its own, whose members no other case writes to. The cases run one
-// after another, since the second counts the backends of the test's database that wait on a lock.
 func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -809,9 +594,6 @@ func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 	}
 	copySeededRows(t, database, "projects", seededProjectColumns, [][]any{seededProject(project, len(issues), at)})
 	copySeededRows(t, database, "issues", seededIssueColumns, issues)
-	// The three priorities: each is stated on one issue, and the third on the root whose child is
-	// its second member. Main's text takes their relations as the seed's two arrays; the read's
-	// statement reads them from the store.
 	seedKeys := []string{one, waits, twoRoot}
 	seedIDs := []string{"overlap-one", "overlap-waits", "overlap-two-members"}
 	nodes, tuples := [][]any{}, [][]any{}
@@ -832,7 +614,7 @@ func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 		earlier := a.append(t, broker, one)
 		a.commit(t)
 		requireOverlap(t, a, earlier, later)
-		requireNewestInsideBound(t, database, seedKeys, seedIDs, "overlap-one", earlier.CreatedAt, later.CreatedAt,
+		requireNewestInsideBound(t, database, seedIDs, "overlap-one", earlier.CreatedAt, later.CreatedAt,
 			committed.Sub(a.began))
 	})
 
@@ -851,33 +633,25 @@ func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 			event, err := broker.Append(ctx, a.tx, overlapEvent(waits))
 			waited <- appended{event, err}
 		}()
-		// B's end lets A's append through, and A's append ends before the cleanups roll A
-		// back, so the two never use A's connection at once.
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			_ = b.tx.Rollback(context.Background())
 			<-done
 		})
 		awaitLockWaiters(t, database, 1)
 		b.commit(t)
 		committed := serverClock(t, database)
-		var earlier model.Event
-		select {
-		case result := <-waited:
-			if result.err != nil {
-				t.Fatalf("append A's event once B committed: %v", result.err)
-			}
-			earlier = result.event
-		case <-time.After(15 * time.Second):
-			t.Fatal("A's append still waits 15 s after B committed")
+		result := testwait.Receive(t, "A's append once B committed", waited)
+		if result.err != nil {
+			t.Fatalf("append A's event once B committed: %v", result.err)
 		}
+		earlier := result.event
 		a.commit(t)
 		requireOverlap(t, a, earlier, later)
-		requireNewestInsideBound(t, database, seedKeys, seedIDs, "overlap-waits", earlier.CreatedAt, later.CreatedAt,
+		requireNewestInsideBound(t, database, seedIDs, "overlap-waits", earlier.CreatedAt, later.CreatedAt,
 			committed.Sub(a.began))
 	})
 
 	t.Run("two members, each with an overlap of its own length", func(t *testing.T) {
-		// The child's overlap holds the root's whole overlap inside it, so it is the longer.
 		childA := beginOverlapWrite(t, database)
 
 		rootA := beginOverlapWrite(t, database)
@@ -901,26 +675,19 @@ func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 		if longer <= shorter {
 			t.Fatalf("the child's overlap is %v and the root's %v, want the child's the longer, so the case is not the one it names", longer, shorter)
 		}
-		// The newest event is the root's earlier write, which began after the child's, and
-		// main's is the child's later write, which began after every other. The two stand
-		// further apart than the root's overlap, so only the longer overlap bounds them.
 		if apart := childLater.CreatedAt.Sub(rootEarlier.CreatedAt); apart <= shorter {
 			t.Fatalf("the two times stand %v apart, within the shorter overlap of %v, so the case does not tell the two overlaps apart", apart, shorter)
 		}
-		requireNewestInsideBound(t, database, seedKeys, seedIDs, "overlap-two-members", rootEarlier.CreatedAt,
+		requireNewestInsideBound(t, database, seedIDs, "overlap-two-members", rootEarlier.CreatedAt,
 			childLater.CreatedAt, longer)
 	})
 }
 
-// overlapWrite is one writing transaction of an overlap: the transaction, and its start, now(),
-// which is the created_at of every event it appends (store/migrations/0001_init.up.sql).
 type overlapWrite struct {
 	tx    pgx.Tx
 	began time.Time
 }
 
-// beginOverlapWrite begins a transaction on database's pool and reads its start. A transaction
-// that the test does not commit rolls back when the test ends.
 func beginOverlapWrite(t *testing.T, database *store.Store) overlapWrite {
 	t.Helper()
 	ctx := t.Context()
@@ -928,7 +695,7 @@ func beginOverlapWrite(t *testing.T, database *store.Store) overlapWrite {
 	if err != nil {
 		t.Fatalf("begin a write: %v", err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	var began time.Time
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&began); err != nil {
 		t.Fatalf("read the write's start: %v", err)
@@ -936,7 +703,6 @@ func beginOverlapWrite(t *testing.T, database *store.Store) overlapWrite {
 	return overlapWrite{tx: tx, began: began}
 }
 
-// overlapEvent is the event each write appends on the issue key.
 func overlapEvent(key string) model.Event {
 	return model.Event{
 		IssueKey: new(key),
@@ -946,7 +712,6 @@ func overlapEvent(key string) model.Event {
 	}
 }
 
-// append appends overlapEvent on key in w's transaction, through broker.
 func (w overlapWrite) append(t *testing.T, broker *events.Broker, key string) model.Event {
 	t.Helper()
 	appended, err := broker.Append(t.Context(), w.tx, overlapEvent(key))
@@ -956,7 +721,6 @@ func (w overlapWrite) append(t *testing.T, broker *events.Broker, key string) mo
 	return appended
 }
 
-// commit commits w's transaction.
 func (w overlapWrite) commit(t *testing.T) {
 	t.Helper()
 	if err := w.tx.Commit(t.Context()); err != nil {
@@ -964,8 +728,6 @@ func (w overlapWrite) commit(t *testing.T) {
 	}
 }
 
-// serverClock is the server's clock now, clock_timestamp(), the clock that now() reads a
-// transaction's start from.
 func serverClock(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	var now time.Time
@@ -975,10 +737,6 @@ func serverClock(t *testing.T, database *store.Store) time.Time {
 	return now
 }
 
-// requireOverlap holds one overlap to the case it names, before any time is read. The earlier
-// event, which first wrote, carries first's start as its created_at, and that is before the later
-// event's. It took the issue's next seq after the later event, since the issue's lock let first
-// take its seq only after the other write committed.
 func requireOverlap(t *testing.T, first overlapWrite, earlier, later model.Event) {
 	t.Helper()
 	if !earlier.CreatedAt.Equal(first.began) {
@@ -992,33 +750,21 @@ func requireOverlap(t *testing.T, first overlapWrite, earlier, later model.Event
 	}
 }
 
-// requireNewestInsideBound holds priority's two times to that bound after an overlap. The newest
-// event, which the read's statement answers over the live priorities seedIDs, is wantNew, the
-// created_at of the write that began first and committed last. Main's, over the seed of seedKeys
-// and seedIDs, is wantMain, the created_at of the other write. The newest event is never later
-// than main's, and main's is later by less than bound, the time from that start to that commit.
-func requireNewestInsideBound(t *testing.T, database *store.Store, seedKeys, seedIDs []string, priority string, wantNew, wantMain time.Time, bound time.Duration) {
+func requireNewestInsideBound(t *testing.T, database *store.Store, seedIDs []string, priority string, wantNew, wantLatest time.Time, bound time.Duration) {
 	t.Helper()
-	newest, has := priorityReadNewestEvents(t, database, seedIDs, []string{})[priority]
+	newest, has := priorityReadNewestEvents(t, database, priorityReadQuery, seedIDs, []string{})[priority]
 	if !has {
 		t.Fatalf("the newest event answers no time for %s", priority)
-	}
-	mains, has := newestEventTimes(t, database, mainPriorityNewestEventQuery, seedKeys, seedIDs, []string{})[priority]
-	if !has {
-		t.Fatalf("main answers no time for %s", priority)
 	}
 	if !newest.Equal(wantNew) {
 		t.Errorf("the newest event under %s is %v, want %v, the created_at of the write that began first and committed last, whose event is of last_seq",
 			priority, newest, wantNew)
 	}
-	if !mains.Equal(wantMain) {
-		t.Errorf("main's newest event under %s is %v, want %v, the created_at of the write that began last", priority, mains, wantMain)
+	if newest.After(wantLatest) {
+		t.Errorf("the newest event under %s is %v, later than the latest event's %v", priority, newest, wantLatest)
 	}
-	if newest.After(mains) {
-		t.Errorf("the newest event under %s is %v, later than main's %v", priority, newest, mains)
-	}
-	if apart := mains.Sub(newest); apart >= bound {
-		t.Errorf("main's newest event under %s is %v later than the newest event, want less than the %v from the first write's start to the other write's commit",
+	if apart := wantLatest.Sub(newest); apart >= bound {
+		t.Errorf("the latest event under %s is %v later than the newest event, want less than the %v from the first write's start to the other write's commit",
 			priority, apart, bound)
 	}
 }

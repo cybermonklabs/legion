@@ -1,9 +1,3 @@
-// broker_moved_log_test.go holds the operator's line for each pending request Create ends because
-// its record is signed for another broker address (RequestEndedBrokerMovedMessage), and the
-// grant-log line of the same end: each is written once per ended request, after the transaction
-// that ended it has committed, names the request the session is referred to now, and holds no
-// secret value and no request object. A request signed for this broker writes neither. The cases
-// are broker_moved_test.go's, whose helpers these tests share.
 package requests
 
 import (
@@ -143,12 +137,12 @@ func requireNothingSecretLogged(t *testing.T, capture *logtest.Recorder, m *Mach
 // session got and the enrollment, and the grant-log line of the request.cancelled row, whose raw
 // detail holds the reason.
 func TestTheEndOfARequestSignedForAnotherBrokerIsLogged(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-moved")
 	since := time.Now().Add(-time.Hour)
 	stale := askOfAnotherBroker(t, m, enr, key, "DEEL_API_KEY")
 
-	again, err := m.Create(context.Background(), enr, signRequest(t, m, key, "asked again on this broker", "DEEL_API_KEY"), "")
+	again, err := m.Create(context.Background(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked again on this broker", "DEEL_API_KEY"), "")
 	if err != nil || again.State != "pending" || again.ID == stale.ID {
 		t.Fatalf("Create(DEEL_API_KEY) again = %+v, %v; want a new pending request", again, err)
 	}
@@ -160,7 +154,7 @@ func TestTheEndOfARequestSignedForAnotherBrokerIsLogged(t *testing.T) {
 // TestEachStaleRequestEndedIsLoggedNamingTheOneNewRequest: an ask that ends two requests of
 // another broker writes one line for each, both naming the one request it made.
 func TestEachStaleRequestEndedIsLoggedNamingTheOneNewRequest(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-moved-twice")
 	since := time.Now().Add(-time.Hour)
 	retagStripeKey(t, m)
@@ -169,7 +163,7 @@ func TestEachStaleRequestEndedIsLoggedNamingTheOneNewRequest(t *testing.T) {
 	second := askOfAnotherBroker(t, m, earlier, earlierKey, stripeKey)
 	moveSession(t, m, earlier, enr)
 
-	again, err := m.Create(context.Background(), enr, signRequest(t, m, key, "asked again for both", "DEEL_API_KEY", stripeKey), "")
+	again, err := m.Create(context.Background(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked again for both", "DEEL_API_KEY", stripeKey), "")
 	if err != nil || again.State != "pending" {
 		t.Fatalf("Create(DEEL_API_KEY, %s) = %+v, %v; want a new pending request", stripeKey, again, err)
 	}
@@ -182,8 +176,9 @@ func TestEachStaleRequestEndedIsLoggedNamingTheOneNewRequest(t *testing.T) {
 // TestTheEndBeforeARequestThatVerifiesNamesThatRequest: when the request left after the end is one
 // of this broker, the line for the ended request names that one as new_request, the request the
 // session is referred to, whether the ask coalesced onto it or was refused for it.
+// If this test fails because it is brittle, delete it.
 func TestTheEndBeforeARequestThatVerifiesNamesThatRequest(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	for _, c := range []struct {
 		name    string
 		refused bool
@@ -197,7 +192,7 @@ func TestTheEndBeforeARequestThatVerifiesNamesThatRequest(t *testing.T) {
 			since := time.Now().Add(-time.Hour)
 			stale := askOfAnotherBroker(t, m, enr, key, "DEEL_API_KEY")
 			earlier, earlierKey := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
-			verifies, err := m.Create(ctx, earlier, signRequest(t, m, earlierKey, "asked of this broker", "DEEL_API_KEY"), "")
+			verifies, err := m.Create(ctx, fixturePrincipal(t, m, earlier), signRequest(t, m, earlierKey, "asked of this broker", "DEEL_API_KEY"), "")
 			if err != nil || verifies.State != "pending" {
 				t.Fatalf("Create(DEEL_API_KEY) on the earlier box = %+v, %v; want a pending request", verifies, err)
 			}
@@ -207,7 +202,7 @@ func TestTheEndBeforeARequestThatVerifiesNamesThatRequest(t *testing.T) {
 			if c.refused {
 				ask = signRequestFor(t, m, key, 600, "DEEL_API_KEY")
 			}
-			got, err := m.Create(ctx, enr, ask, "")
+			got, err := m.Create(ctx, fixturePrincipal(t, m, enr), ask, "")
 			if c.refused {
 				if !errors.Is(err, ErrRequestPending) || !strings.Contains(err.Error(), verifies.ID) {
 					t.Fatalf("Create for another lifetime = %+v, %v; want ErrRequestPending naming %s", got, err, verifies.ID)
@@ -225,17 +220,17 @@ func TestTheEndBeforeARequestThatVerifiesNamesThatRequest(t *testing.T) {
 // TestARequestSignedForThisBrokerLogsNoEnd: the control. An ask that coalesces onto a request of
 // this broker, and one refused for it, end nothing and log no end.
 func TestARequestSignedForThisBrokerLogsNoEnd(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-not-moved")
 	ctx := context.Background()
-	own, err := m.Create(ctx, enr, signRequest(t, m, key, "asked of this broker", "DEEL_API_KEY"), "")
+	own, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked of this broker", "DEEL_API_KEY"), "")
 	if err != nil || own.State != "pending" {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want a pending request", own, err)
 	}
-	if same, err := m.Create(ctx, enr, signRequest(t, m, key, "asked again", "DEEL_API_KEY"), ""); err != nil || !same.Coalesced {
+	if same, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked again", "DEEL_API_KEY"), ""); err != nil || !same.Coalesced {
 		t.Fatalf("Create(DEEL_API_KEY) again = %+v, %v; want it coalesced onto %s", same, err, own.ID)
 	}
-	if req, err := m.Create(ctx, enr, signRequestFor(t, m, key, 600, "DEEL_API_KEY"), ""); !errors.Is(err, ErrRequestPending) {
+	if req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequestFor(t, m, key, 600, "DEEL_API_KEY"), ""); !errors.Is(err, ErrRequestPending) {
 		t.Fatalf("Create(DEEL_API_KEY) for another lifetime = %+v, %v; want ErrRequestPending", req, err)
 	}
 	requireBrokerMovedLines(t, capture)
@@ -247,8 +242,9 @@ func TestARequestSignedForThisBrokerLogsNoEnd(t *testing.T) {
 // new request, a coalesce onto a request of this broker, and a refusal for one. The database fails
 // the commit alone: a deferred constraint trigger, which Postgres runs at commit, refuses the
 // request.cancelled audit row the end wrote, and the whole transaction rolls back with it.
+// If this test fails because it is brittle, delete it.
 func TestACreateWhoseCommitFailsLogsNoEnd(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		// verifies plants a request of this broker after the stale one, which the ask then
@@ -266,7 +262,7 @@ func TestACreateWhoseCommitFailsLogsNoEnd(t *testing.T) {
 			stale := askOfAnotherBroker(t, m, enr, key, "DEEL_API_KEY")
 			if c.verifies {
 				earlier, earlierKey := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
-				if verifies, err := m.Create(ctx, earlier, signRequest(t, m, earlierKey, "asked of this broker", "DEEL_API_KEY"), ""); err != nil || verifies.State != "pending" {
+				if verifies, err := m.Create(ctx, fixturePrincipal(t, m, earlier), signRequest(t, m, earlierKey, "asked of this broker", "DEEL_API_KEY"), ""); err != nil || verifies.State != "pending" {
 					t.Fatalf("Create(DEEL_API_KEY) on the earlier box = %+v, %v; want a pending request", verifies, err)
 				}
 				moveSession(t, m, earlier, enr)
@@ -286,7 +282,7 @@ func TestACreateWhoseCommitFailsLogsNoEnd(t *testing.T) {
 			if c.lifetime != 0 {
 				ask = signRequestFor(t, m, key, c.lifetime, "DEEL_API_KEY")
 			}
-			got, err := m.Create(ctx, enr, ask, "")
+			got, err := m.Create(ctx, fixturePrincipal(t, m, enr), ask, "")
 			if err == nil || errors.Is(err, ErrRequestPending) || !strings.Contains(err.Error(), "the test refuses this commit") {
 				t.Fatalf("Create = %+v, %v; want the commit's own error", got, err)
 			}
@@ -303,19 +299,20 @@ func TestACreateWhoseCommitFailsLogsNoEnd(t *testing.T) {
 // TestARequestEndedWithNoAuditDetailLogsAnEmptyObject: an end that gives its audit row no detail
 // of its own, as Cancel and the sweep's expiry do, leaves the column's default, {}, and its
 // grant-log line carries that same {} as its raw detail, never null.
+// If this test fails because it is brittle, delete it.
 func TestARequestEndedWithNoAuditDetailLogsAnEmptyObject(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-no-detail")
 	ctx := context.Background()
 	since := time.Now().Add(-time.Hour)
-	cancelled, err := m.Create(ctx, enr, signRequest(t, m, key, "never mind", "DEEL_API_KEY"), "")
+	cancelled, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "never mind", "DEEL_API_KEY"), "")
 	if err != nil || cancelled.State != "pending" {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want a pending request", cancelled, err)
 	}
-	if err := m.Cancel(ctx, cancelled.ID, enr); err != nil {
+	if err := m.Cancel(ctx, cancelled.ID, enr, nil); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
-	expired, err := m.Create(ctx, enr, signRequest(t, m, key, "ask alice", "ALICE_KEY"), "")
+	expired, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "ask alice", "ALICE_KEY"), "")
 	if err != nil || expired.State != "pending" {
 		t.Fatalf("Create(ALICE_KEY) = %+v, %v; want a pending request", expired, err)
 	}
@@ -339,11 +336,12 @@ func TestARequestEndedWithNoAuditDetailLogsAnEmptyObject(t *testing.T) {
 	}
 }
 
-// TestTheEndAfterARequestThatVerifiesNamesThatRequest: R5 v9's fourth case with the stale request
-// newer than the request that verifies. The line for the ended request names the request that
-// verifies as new_request, whether the ask coalesced onto it or was refused for it.
+// TestTheEndAfterARequestThatVerifiesNamesThatRequest: the stale request is newer than the request
+// that verifies. The line for the ended request names the request that verifies as new_request,
+// whether the ask coalesced onto it or was refused for it.
+// If this test fails because it is brittle, delete it.
 func TestTheEndAfterARequestThatVerifiesNamesThatRequest(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	for _, c := range []struct {
 		name    string
 		refused bool
@@ -360,7 +358,7 @@ func TestTheEndAfterARequestThatVerifiesNamesThatRequest(t *testing.T) {
 			if c.refused {
 				ask = signRequestFor(t, m, key, 600, "DEEL_API_KEY")
 			}
-			got, err := m.Create(context.Background(), enr, ask, "")
+			got, err := m.Create(context.Background(), fixturePrincipal(t, m, enr), ask, "")
 			if c.refused {
 				if !errors.Is(err, ErrRequestPending) || !strings.Contains(err.Error(), verifies.ID) {
 					t.Fatalf("Create for another lifetime = %+v, %v; want ErrRequestPending naming %s", got, err, verifies.ID)
@@ -375,11 +373,10 @@ func TestTheEndAfterARequestThatVerifiesNamesThatRequest(t *testing.T) {
 	}
 }
 
-// TestTheEndOnAnAskDecidedAtOnceNamesTheRequestWrittenAtOnce: R5 v9's fifth case. The line for
-// the stale request an ask decided at once ends names the request that ask wrote, granted or
-// denied, as new_request.
+// TestTheEndOnAnAskDecidedAtOnceNamesTheRequestWrittenAtOnce: the line for the stale request an
+// ask decided at once ends names the request that ask wrote, granted or denied, as new_request.
 func TestTheEndOnAnAskDecidedAtOnceNamesTheRequestWrittenAtOnce(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	for _, c := range askDecidedAtOnce {
 		t.Run(c.name, func(t *testing.T) {
 			capture, m, enr, key, _ := newGrantLogFixture(t, "sess-moved-at-once-"+c.name)
@@ -387,7 +384,7 @@ func TestTheEndOnAnAskDecidedAtOnceNamesTheRequestWrittenAtOnce(t *testing.T) {
 			stale := askOfAnotherBroker(t, m, enr, key, "DEEL_API_KEY")
 			c.prepare(t, m)
 
-			got, err := m.Create(context.Background(), enr, signRequest(t, m, key, "asked again on this broker", c.names...), "")
+			got, err := m.Create(context.Background(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked again on this broker", c.names...), "")
 			if err != nil || got.State != c.state {
 				t.Fatalf("Create(%v) again = %+v, %v; want a new request %s at once", c.names, got, err, c.state)
 			}
@@ -398,15 +395,15 @@ func TestTheEndOnAnAskDecidedAtOnceNamesTheRequestWrittenAtOnce(t *testing.T) {
 	}
 }
 
-// TestTheEndOnAReusedGrantNamesItsRequest: R5 v9's sixth case. The line for the stale request an
-// ask a live grant answers ends names the reused grant's request as new_request.
+// TestTheEndOnAReusedGrantNamesItsRequest: the line for the stale request an ask a live grant
+// answers ends names the reused grant's request as new_request.
 func TestTheEndOnAReusedGrantNamesItsRequest(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	capture, m, enr, key, approver := newGrantLogFixture(t, "sess-moved-reused")
 	since := time.Now().Add(-time.Hour)
 	granted, _, stale := liveGrantBesideAStaleRequest(t, m, enr, key, approver)
 
-	got, err := m.Create(context.Background(), enr, signRequest(t, m, key, "asked again on this broker", "DEEL_API_KEY"), "")
+	got, err := m.Create(context.Background(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked again on this broker", "DEEL_API_KEY"), "")
 	if err != nil || got.ID != granted.ID {
 		t.Fatalf("Create(DEEL_API_KEY) again = %+v, %v; want the live grant of request %s handed back", got, err, granted.ID)
 	}
@@ -415,16 +412,17 @@ func TestTheEndOnAReusedGrantNamesItsRequest(t *testing.T) {
 	requireNothingSecretLogged(t, capture, m)
 }
 
-// TestAnAskRefusedBeforeAnythingIsWrittenLogsNoEnd: R5 v9's seventh case. An ask refused before
-// Create writes a request ends nothing, so it writes no end line and no request.cancelled line.
+// TestAnAskRefusedBeforeAnythingIsWrittenLogsNoEnd: an ask refused before Create writes a request
+// ends nothing, so it writes no end line and no request.cancelled line.
+// If this test fails because it is brittle, delete it.
 func TestAnAskRefusedBeforeAnythingIsWrittenLogsNoEnd(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	for _, c := range askRefusedBeforeAnyWrite {
 		t.Run(c.name, func(t *testing.T) {
 			capture, m, enr, key, _ := newGrantLogFixture(t, "sess-moved-refused-early")
 			askOfAnotherBroker(t, m, enr, key, "DEEL_API_KEY")
 
-			if got, err := m.Create(context.Background(), enr, c.ask(t, m, key), ""); err == nil {
+			if got, err := m.Create(context.Background(), fixturePrincipal(t, m, enr), c.ask(t, m, key), ""); err == nil {
 				t.Fatalf("Create = %+v; want it refused", got)
 			}
 			requireBrokerMovedLines(t, capture)

@@ -1,23 +1,7 @@
 package asof
 
-// artifactsShadow is decision 2's artifacts: each row made at or before the cut (created_at, its
-// insert's now()). A document removed since has no row and is in no shadow: it answers 404 by id
-// and is left out of every list at the cut, as it is now.
-//   - name: the previous_name of the first artifact.renamed after the cut, which records the
-//     name the correction replaced (renameArtifact, api/artifact_rename.go); else the row's. The
-//     rename names the document in its payload (artifact.id), by which events_artifact_renamed
-//     keys it.
-//   - last_seq: the newest seq of the document's own events at the cut, as the append sets it; 0
-//     for a document whose events are its issue's.
-//   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
-//     project_key, ref_key or session_id; role is set from the slug, at the insert or at the
-//     first version a release with the column writes (api/artifacts.go).
-//
-// The versions of a document are artifact_versions' rows made at or before the cut
-// (createdByTheCut). A version's summary and renamed_by_delete are the present ones: a comment's
-// delete renames the version its accepted suggestion named (renameAcceptedVersion,
-// api/comment_delete.go), and a post deleted after the cut reads at the cut as deleted, with no
-// part of its body (decision 14).
+import "slices"
+
 func artifactsShadow(cut string) string {
 	return `select a.id as id,
 		a.issue_key as issue_key,
@@ -36,7 +20,58 @@ func artifactsShadow(cut string) string {
 		coalesce((select e.seq from public.events e where e.artifact_id = a.id and e.created_at <= ` + cut + `
 			order by e.seq desc limit 1), 0) as last_seq,
 		a.session_id as session_id,
-		a.role as role
+		case
+			when retirement.artifact_id is null then a.role
+			when retirement.retired_at <= ` + cut + ` then null
+			else (select nullif(e.payload->>'role', '') from ` + documentRetiredOnOwner("", "seq") + `
+				order by e.seq limit 1) end as role
 	from public.artifacts a
+	left join public.artifact_retirements retirement on retirement.artifact_id = a.id
 	where a.created_at <= ` + cut
+}
+
+var artifactDeletedTypes = []string{"artifact.removed", "artifact.restored"}
+
+func ArtifactDeletedTypes() []string { return slices.Clone(artifactDeletedTypes) }
+
+var artifactDeletedList = sqlList(artifactDeletedTypes)
+
+func artifactDeletionsShadow(cut string) string {
+	return `select d.artifact_id as artifact_id,
+		case when mark.type = 'artifact.removed' then mark.created_at end as deleted_at,
+		case when mark.type = 'artifact.removed' then mark.actor end as deleted_by,
+		(select count(*) from public.events e where e.type = 'artifact.removed'
+			and e.payload->'artifact'->>'id' = d.artifact_id::text and e.created_at <= ` + cut + `) as delete_count
+	from public.artifact_deletions d
+	cross join lateral (
+		select e.type, e.created_at, e.actor from public.events e
+		where e.payload->'artifact'->>'id' = d.artifact_id::text and e.type in ` + artifactDeletedList + `
+			and e.created_at <= ` + cut + `
+		order by e.id desc limit 1) mark`
+}
+
+func documentRetiredOnOwner(where, order string) string {
+	arm := func(owner string) string {
+		return `(select * from public.events
+				where ` + owner + ` and type = 'document.retired' and payload->>'artifact_id' = a.id::text` + where + `
+				order by ` + order + ` limit 1)`
+	}
+	return `(` + arm(`issue_key = a.issue_key`) + `
+			union all
+			` + arm(`a.issue_key is null and artifact_id = a.id`) + `) e`
+}
+
+func artifactRetirementsShadow(cut string) string {
+	return `select r.artifact_id, r.retired_at,
+		case when r.last_retired_at <= ` + cut + ` then r.last_retired_at else coalesce(latest.created_at, r.retired_at) end as last_retired_at,
+		case when r.last_retired_at <= ` + cut + ` then r.updates_through end as updates_through,
+		case when r.last_retired_at <= ` + cut + ` then r.versions_through
+			else (latest.payload->>'versions_through')::bigint end as versions_through
+	from public.artifact_retirements r
+	join public.artifacts a on a.id = r.artifact_id
+	left join lateral (
+		select e.created_at, e.payload
+		from ` + documentRetiredOnOwner(` and r.last_retired_at > `+cut+` and created_at <= `+cut, "created_at desc") + `
+		order by e.created_at desc limit 1) latest on true
+	where r.retired_at <= ` + cut
 }

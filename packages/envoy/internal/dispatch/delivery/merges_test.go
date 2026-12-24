@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The commits these tests name: a merge commit of each pull request and its final head, 40 hex
-// each, so every one is a commit a row can hold.
 const (
 	mergeOfFive  = "5555555555555555555555555555555555555555"
 	mergeOfSix   = "6666666666666666666666666666666666666666"
@@ -25,9 +24,10 @@ const (
 	headOfFive   = "f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5"
 	headOfSix    = "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
 	headOfSeven  = "f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7"
+	headOfNine   = "f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9"
+	headOfTen    = "fafafafafafafafafafafafafafafafafafafafa"
 )
 
-// mergeTestTime reads an RFC 3339 time a test writes as a literal.
 func mergeTestTime(t *testing.T, value string) time.Time {
 	t.Helper()
 	at, err := time.Parse(time.RFC3339, value)
@@ -37,8 +37,6 @@ func mergeTestTime(t *testing.T, value string) time.Time {
 	return at
 }
 
-// storedMerge is what a row holds of its merge, as a test reads it: the title too, so a test can
-// tell that a later write applied at all.
 type storedMerge struct {
 	title          string
 	mergeCommitSHA string
@@ -56,7 +54,6 @@ func readMerge(t *testing.T, ctx context.Context, pool *store.Pool, repo string,
 	return merge
 }
 
-// numbersOf is the pull request numbers of merged, in its order, which is what a failure names.
 func numbersOf(merged []MergedPullRequest) []int {
 	numbers := make([]int, len(merged))
 	for i, pull := range merged {
@@ -65,10 +62,6 @@ func numbersOf(merged []MergedPullRequest) []int {
 	return numbers
 }
 
-// A merged head keeps the commit GitHub merged it as and the time it merged, and a later write
-// of the same pull request that carries neither, such as an edit delivered by a listener of the
-// release before this one, keeps both. An open pull request's answer names a test merge commit,
-// which is no merge, so its row stores none.
 func TestAMergedHeadRowKeepsItsMergeCommitAndItsTime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -111,8 +104,6 @@ func TestAMergedHeadRowKeepsItsMergeCommitAndItsTime(t *testing.T) {
 	}
 }
 
-// pullRequestWebhook is the body GitHub posts for one `pull_request` event of acme/widgets: a
-// merged pull request of issue's branch, carrying its merge commit and the time it merged.
 func pullRequestWebhook(issue, action string, number int, head, base, mergeCommit, mergedAt, updatedAt string) map[string]any {
 	return map[string]any{
 		"action":     action,
@@ -131,8 +122,6 @@ func pullRequestWebhook(issue, action string, number int, head, base, mergeCommi
 	}
 }
 
-// envelopePayload is the payload the listener's normalizer makes of a GitHub webhook body, as
-// the intake decodes it from the envelope it publishes.
 func envelopePayload(t *testing.T, body map[string]any) map[string]string {
 	t.Helper()
 	envelope := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{
@@ -145,17 +134,12 @@ func envelopePayload(t *testing.T, body map[string]any) map[string]string {
 	return payload
 }
 
-// The newest merge of an issue is the pull request that merged last, not the one whose newest
-// event came last: an edit of a pull request merged earlier moves its event_at past a later
-// merge. #6 merges first, #5 after it, and #6 is then edited, so the order by event_at and the
-// order by number both answer #6, and only the time of each merge answers #5. Both writers carry
-// that time: a head GitHub answered, and the envelope the listener makes of a webhook.
 func TestTheNewestMergeIsTheLastToMergeNotTheLastEdited(t *testing.T) {
 	t.Parallel()
 	first, second, edited := "2026-03-01T10:00:00Z", "2026-03-02T10:00:00Z", "2026-03-03T10:00:00Z"
 	check := func(t *testing.T, ctx context.Context, pool *store.Pool, issue string) {
 		t.Helper()
-		merged, err := unrenamed().MergeOfIssue(ctx, pool, issue, HeadAnswers{})
+		merged, err := NewAttributor().MergeOfIssue(ctx, pool, issue, HeadAnswers{})
 		if err != nil {
 			t.Fatalf("MergeOfIssue(%s): %v", issue, err)
 		}
@@ -193,7 +177,7 @@ func TestTheNewestMergeIsTheLastToMergeNotTheLastEdited(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		issue := seedHeadIssue(t, ctx, pool, 51)
-		intake := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), nil, nil, unrenamed())
+		intake := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), nil, nil, NewAttributor())
 		deliver := func(number int, body map[string]any) {
 			t.Helper()
 			payload := envelopePayload(t, body)
@@ -211,10 +195,6 @@ func TestTheNewestMergeIsTheLastToMergeNotTheLastEdited(t *testing.T) {
 	})
 }
 
-// The rule this build judges by is above the rule every merged row stored before it was judged
-// by, so the reconcile's rule arm offers each such row once, and its refresh stores the merge
-// commit and the time GitHub answers for it. A row whose pull request GitHub no longer answers
-// is stamped at the current rule and keeps no time, and neither row is offered again.
 func TestTheReconcileOffersEachMergedRowOnceForItsTime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -228,7 +208,6 @@ func TestTheReconcileOffersEachMergedRowOnceForItsTime(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("store #%d: %v", number, err)
 		}
-		// The rule the release before this one stamped every row it read with.
 		if _, err := pool.Exec(ctx, `
 			update pull_request_heads set attribution_rule = 2 where repo = 'acme/widgets' and number = $1
 		`, number); err != nil {
@@ -273,7 +252,7 @@ func TestTheReconcileOffersEachMergedRowOnceForItsTime(t *testing.T) {
 	client := fake.newTestClient()
 	now := time.Now()
 	for _, number := range []int{31, 32} {
-		if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, nil, "acme/widgets", number, now); err != nil {
+		if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", number, now); err != nil {
 			t.Fatalf("refresh #%d: %v", number, err)
 		}
 	}
@@ -294,11 +273,6 @@ func TestTheReconcileOffersEachMergedRowOnceForItsTime(t *testing.T) {
 	}
 }
 
-// Whether a commit holds a merge is read from GitHub once and kept for good, a no as a yes,
-// since two commits never change. GitHub's compare of the commit with the merge commit answers
-// it: `behind` is a yes, `diverged` a no. A read that fails tells nothing and is kept nowhere,
-// so the next asks again. The answer is kept under the lowercased repository, as branch_commits
-// keeps its own, so a caller that spells the repository with capitals reads it too.
 func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -379,10 +353,6 @@ func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 	}
 }
 
-// The landing of a branch on the base it merged into is a merged pull request whose head is
-// that branch: LandingOf lists each, newest merge first, with its merge commit and final head,
-// whatever spelling of the repository its row carries. A pull request still open from that
-// branch, one merged from another branch and one of another repository are none of it.
 func TestTheLandingOfABranchIsItsNewestMergedPullRequestWhoseFinalHeadHoldsTheMerge(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -423,9 +393,6 @@ func TestTheLandingOfABranchIsItsNewestMergedPullRequestWhoseFinalHeadHoldsTheMe
 	}
 }
 
-// An issue's merge in a repository it links a pull request of is the newest of the merged pull
-// requests it links there: MergeIn lists them, newest merge first, with each one's base. Asked of
-// the issue's own repository, which no link of it can name, it answers nothing.
 func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -447,12 +414,10 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 			t.Fatalf("store acme/tools#%d: %v", number, err)
 		}
 	}
-	// #10 merged first and was edited last, so the order by event_at and the order by number
-	// both answer #10.
 	write(10, headOfSix, "release", mergeOfSix, "2026-03-01T10:00:00Z", "2026-03-03T10:00:00Z")
 	write(9, headOfFive, "main", mergeOfFive, "2026-03-02T10:00:00Z", "2026-03-02T10:00:00Z")
 
-	linked, err := unrenamed().MergeIn(ctx, pool, issue, "acme/tools", HeadAnswers{})
+	linked, err := NewAttributor().MergeIn(ctx, pool, issue, "acme/tools", HeadAnswers{})
 	if err != nil {
 		t.Fatalf("MergeIn(%s, acme/tools): %v", issue, err)
 	}
@@ -462,16 +427,102 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 	if linked[0].MergeCommitSHA != mergeOfFive || linked[0].BaseRef != "main" || linked[0].HeadSHA != headOfFive {
 		t.Fatalf("MergeIn(%s, acme/tools)[0] = %+v, want #9's merge commit, base and final head", issue, linked[0])
 	}
-	own, err := unrenamed().MergeIn(ctx, pool, issue, "acme/widgets", HeadAnswers{})
+	own, err := NewAttributor().MergeIn(ctx, pool, issue, "acme/widgets", HeadAnswers{})
 	if err != nil || len(own) != 0 {
 		t.Fatalf("MergeIn(%s, acme/widgets) = %v, %v; want none: it is the issue's own repository", issue, numbersOf(own), err)
 	}
 }
 
-// One merged pull request is read by its repository, compared without case, and its number, with
-// what MergeOfIssue reads of each: the read a results read makes of a row it has just refreshed,
-// to learn the merge commit and the time the refresh stored. An open pull request, a number with
-// no row and a pull request of another repository are none.
+func TestTheMergeRankNamesTheNewestMergeInTheIssueAndInEachRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 54)
+	write := func(repo string, number int, head, state, mergedAt string) {
+		t.Helper()
+		row := PullRequestHead{
+			Repo: repo, Number: number, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main",
+			State: state, IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true,
+		}
+		if mergedAt != "" {
+			merged := mergeTestTime(t, mergedAt)
+			row.EventAt, row.MergedAt = &merged, &merged
+		}
+		if err := UpsertPullRequestHead(ctx, pool, nil, row); err != nil {
+			t.Fatalf("store %s#%d: %v", repo, number, err)
+		}
+	}
+	write("acme/widgets", 6, headOfSix, "merged", "2026-03-01T10:00:00Z")
+	write("Acme/Widgets", 7, headOfSeven, "merged", "2026-03-02T10:00:00Z")
+	write("acme/widgets", 5, headOfFive, "merged", "2026-03-03T10:00:00Z")
+	write("acme/tools", 9, headOfNine, "merged", "2026-03-04T10:00:00Z")
+	write("acme/tools", 10, headOfTen, "open", "")
+
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	if err != nil {
+		t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
+	}
+	if len(heads) != 5 {
+		t.Fatalf("HeadsAttributedTo(%s) = %+v, want the five pull requests stored for it", issue, heads)
+	}
+	newest, rank := map[string]string{}, map[string]int{}
+	for _, head := range heads {
+		if head.Open {
+			continue
+		}
+		name := head.Repo + "#" + strconv.Itoa(head.Number)
+		for _, group := range []string{"", strings.ToLower(head.Repo)} {
+			if held, ranked := rank[group]; !ranked || head.MergeRank < held {
+				rank[group], newest[group] = head.MergeRank, name
+			}
+		}
+	}
+	if newest[""] != "acme/tools#9" {
+		t.Errorf("the lowest MergeRank of the issue's merged heads names %s, want acme/tools#9: it merged last of the issue's pull requests", newest[""])
+	}
+	if len(newest) != 3 || newest["acme/widgets"] != "acme/widgets#5" || newest["acme/tools"] != "acme/tools#9" {
+		t.Errorf("the lowest MergeRank in each repository names %v, want acme/widgets#5 and acme/tools#9: each merged last in its repository", newest)
+	}
+}
+
+func TestTheNewestMergeReadsBreakATieByRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 318)
+	merged := mergeTestTime(t, "2026-03-01T10:00:00Z")
+	for _, row := range []PullRequestHead{
+		{Repo: "acme/z", Number: 70, HeadSHA: headOfFive},
+		{Repo: "acme/a", Number: 70, HeadSHA: headOfTen},
+	} {
+		row.HeadRef, row.BaseRef, row.State = "part", "main", "merged"
+		row.IssueKey, row.AttributionSource, row.AttributionComplete = &issue, "branch", true
+		row.EventAt, row.MergedAt = &merged, &merged
+		if err := UpsertPullRequestHead(ctx, pool, nil, row); err != nil {
+			t.Fatalf("store %s#%d: %v", row.Repo, row.Number, err)
+		}
+	}
+	read := func(plan string, q store.Queryer) {
+		t.Helper()
+		newest, found, err := NewestPullRequestHead(ctx, q, issue, HeadAnswers{})
+		if err != nil || !found || newest != (NewestHead{Repo: "acme/a", Number: 70, HeadSHA: headOfTen}) {
+			t.Errorf("%s: NewestPullRequestHead(%s) = %+v, %t, %v; want acme/a#70 at %s", plan, issue, newest, found, err, headOfTen)
+		}
+		pulls, err := NewAttributor().MergeOfIssue(ctx, q, issue, HeadAnswers{})
+		if err != nil || len(pulls) != 2 || pulls[0].Repo != "acme/a" || pulls[1].Repo != "acme/z" {
+			t.Errorf("%s: MergeOfIssue(%s) = %+v, %v; want acme/a#70 then acme/z#70", plan, issue, pulls, err)
+		}
+	}
+	read("as planned", pool)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `set local enable_indexscan = off; set local enable_bitmapscan = off; set local enable_indexonlyscan = off`); err != nil {
+		t.Fatalf("turn index scans off: %v", err)
+	}
+	read("sequential scan", tx)
+}
+
 func TestAMergedPullRequestIsReadByItsRepositoryAndNumber(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

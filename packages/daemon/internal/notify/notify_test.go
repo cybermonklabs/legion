@@ -1,7 +1,5 @@
 package notify
 
-//ci:reads packages/contracts/fixtures/subject-project.json holds notify.StateTopic to its legionStateSubject row
-
 import (
 	"context"
 	"encoding/json"
@@ -10,17 +8,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The state topic is the subject the contract builds for a project token (legionStateSubject,
-// packages/contracts/src/subject.ts), byte for byte: every row of the shared fixture that the
-// contract's own test and Envoy's Go test run for that builder is held here too, so the daemon
-// publishes on the subject Dispatch's durable filters on.
-func TestStateTopicIsTheContractsStateSubject(t *testing.T) {
+func TestLegionTopicsMatchTheirContractSubjects(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "subject-project.json"))
 	if err != nil {
 		t.Fatalf("read the subject fixture: %v", err)
@@ -35,30 +30,29 @@ func TestStateTopicIsTheContractsStateSubject(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("decode the subject fixture: %v", err)
 	}
-	rows := 0
+	builders := map[string]func(string) string{
+		"legionStateSubject":  StateTopic,
+		"legionWorkerSubject": WorkerTopic,
+	}
+	seen := make(map[string]bool, len(builders))
 	for _, row := range fixture.Builders {
-		if row.Fn != "legionStateSubject" {
+		build, ok := builders[row.Fn]
+		if !ok {
 			continue
 		}
-		rows++
+		seen[row.Fn] = true
 		if len(row.Args) != 1 {
-			t.Fatalf("the fixture's legionStateSubject row takes %d arguments %q, want the one project token", len(row.Args), row.Args)
+			t.Fatalf("the fixture's %s row takes %d arguments, want one", row.Fn, len(row.Args))
 		}
-		if got := StateTopic(row.Args[0]); got != row.Want {
-			t.Errorf("StateTopic(%q) = %q, want the contract's %q", row.Args[0], got, row.Want)
+		if got := build(row.Args[0]); got != row.Want {
+			t.Errorf("%s(%q) = %q, want %q", row.Fn, row.Args[0], got, row.Want)
 		}
 	}
-	if rows == 0 {
-		t.Fatal("the subject fixture has no legionStateSubject row to hold StateTopic to")
+	if len(seen) != len(builders) {
+		t.Fatalf("the subject fixture has rows for %d of the %d builders this test holds", len(seen), len(builders))
 	}
 }
 
-// A publish the listener refuses for the message itself, 400 for a field or a topic it does not
-// take and 413 for a message larger than NATS takes whole, each with its own JSON error
-// (writeJSONError, writeNATSError, packages/envoy/cmd/listener/api.go), is told apart from every
-// other failure: the listener answers the same message the same way however often it is sent. A
-// 400 or a 413 with no such error, as a proxy in front of the listener could write, stays an
-// ordinary failure, and so does every other status.
 func TestHTTPPublisherTellsARefusalOfTheMessageItselfApart(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -103,7 +97,6 @@ func TestHTTPPublisherTellsARefusalOfTheMessageItselfApart(t *testing.T) {
 
 func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The Envoy listener answers an unauthenticated publish with 401 (packages/envoy/cmd/listener/apiauth.go).
 		if r.Header.Get("Authorization") != "Bearer envoy-bearer" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -111,13 +104,9 @@ func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
 			t.Fatalf("request = %s %s, want POST /v1/messages/publish", r.Method, r.URL.Path)
 		}
-		// The body is read as the listener's publish route reads it. The daemon keeps its own
-		// queue of notices, so it asks the listener to keep nothing and to answer a role nobody
-		// holds with its 404 (ErrNoHolder). A missing keep would read as the listener's default,
-		// which is to keep.
 		var body listenerwire.PublishRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			w.WriteHeader(http.StatusBadRequest) // the listener answers "invalid json"
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		if body.Topic != "notifications.legion.LEGION.LEGION-208" || body.Message != "worker-died on LEGION-208" || body.DedupeKey != "legion-outbox:42" {
@@ -145,11 +134,6 @@ func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 	}
 }
 
-// A role publish the listener took answers the session it stored the message for: the holder its
-// 200 names (listenerwire.PublishResponse.Holder), which is the one evidence a sender has of who
-// was told at the write (the listener's roleSend.delivered). An answer that names no holder, a
-// 200 with no body, and one whose body is not the listener's JSON are a publish taken for a
-// recipient nobody named: no error, and no holder.
 func TestHTTPPublisherAnswersTheHolderTheListenerStoredTheMessageFor(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -157,6 +141,8 @@ func TestHTTPPublisherAnswersTheHolderTheListenerStoredTheMessageFor(t *testing.
 		holder string
 	}{
 		{"the listener names the holder", `{"event_id":"evt-1","topic":"notifications.role.legion-demo-tester","holder":"ses_fresh","holder_state":"live"}`, "ses_fresh"},
+		{"a hand-off's recipient is no holder", `{"event_id":"evt-1","topic":"notifications.role.legion-demo-tester","recipient":"ses_handed"}`, ""},
+		{"a repeated hand-off's recipient is no holder", `{"event_id":"evt-1","topic":"notifications.role.legion-demo-tester","recipient":"ses_handed","duplicate":true}`, ""},
 		{"the listener names no holder", `{"event_id":"evt-1","topic":"notifications.legion.LEGION.LEGION-208"}`, ""},
 		{"a 200 with no body", ``, ""},
 		{"a 200 whose body is not the listener's JSON", `stored`, ""},
@@ -179,25 +165,18 @@ func TestHTTPPublisherAnswersTheHolderTheListenerStoredTheMessageFor(t *testing.
 
 func TestHTTPPublisherRefusalNamesTheListenerError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The listener writes the JetStream publish error as {"error": ...} with 500
-		// (packages/envoy/cmd/listener/api.go publishHandler); the log line is the only place it surfaces.
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"error":"nats: no response from stream"}`))
 	}))
 	defer server.Close()
 
-	_, err := New(server.URL, "").Publish(context.Background(), "notifications.legion.LEGION.LEGION-208", "pr-blocked on LEGION-208", map[string]string{"kind": "pr-blocked"}, "legion-outbox:7")
+	_, err := New(server.URL, "").Publish(context.Background(), "notifications.legion.LEGION.LEGION-208", "pull-request-missing on LEGION-208", map[string]string{"kind": "pull-request-missing"}, "legion-outbox:7")
 	if err == nil || !strings.Contains(err.Error(), "nats: no response from stream") {
 		t.Fatalf("publish error = %v, want the listener's error body", err)
 	}
 }
 
-// A role publish no session can take is refused 404 with the listener's reason
-// (packages/envoy/cmd/listener/api.go writeRoleHolderError): nobody claimed the role, or its
-// holder's registration lapsed. That is the one refusal a caller holds a notice for, so it is told
-// apart from every other failure; a 404 with no such reason (a route an older listener lacks) is
-// not a missing holder, and stays an ordinary failure.
 func TestHTTPPublisherTellsANoHolderRefusalFromAnyOther(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -229,14 +208,6 @@ func TestHTTPPublisherTellsANoHolderRefusalFromAnyOther(t *testing.T) {
 	}
 }
 
-// A kept publish asks the listener to keep a role message no live session holds the role for
-// (keep: true), and the listener's answers are told apart by status alone: 200, a live holder
-// took it; 202 kept, for a claim whose holder is not live (holder_lapsed) or a role nobody claims
-// (unclaimed), the listener of cybermonklabs/legion#4079 keeping the copy on the role's kept lane
-// for an hour; and the 404 holder_lapsed a listener before #4079 answers a claim whose holder is
-// not live, keeping nothing, which is ErrNoHolder for a holder that is gone and
-// ErrHolderUnresponsive for one that is unresponsive. A 202's body is not read, so the envelope a
-// kept answer carries, however long, changes nothing.
 func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T) {
 	long := strings.Repeat("x", refusalBodyLimit+1)
 	for _, tc := range []struct {
@@ -285,10 +256,17 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 			}))
 			defer server.Close()
 
-			kept, err := New(server.URL, "").PublishKept(context.Background(), "notifications.role.legion-demo-implementer",
+			kept, holder, err := New(server.URL, "").PublishKept(context.Background(), "notifications.role.legion-demo-implementer",
 				"the end of DEMO-1's testing phase", "the end of DEMO-1's testing phase", "legion-outbox:11")
 			if kept != tc.kept {
 				t.Fatalf("kept publish kept = %t with %v, want %t", kept, err, tc.kept)
+			}
+			wantHolder := ""
+			if tc.status == http.StatusOK {
+				wantHolder = "ses_a"
+			}
+			if holder != wantHolder {
+				t.Fatalf("kept publish named holder %q, want %q", holder, wantHolder)
 			}
 			if (err != nil) != tc.refused {
 				t.Fatalf("kept publish error = %v, want an error %t", err, tc.refused)
@@ -306,12 +284,6 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 	}
 }
 
-// A listener that carries the session's state in its refusal tells an unresponsive holder from a
-// dead one (dispatch://INFRA-392): `holder_lapsed` with `holder_state` `unresponsive` is a session
-// past its live window but inside its gone horizon, which still holds the role, so the publish is
-// held and sent again (ErrHolderUnresponsive) rather than read as a role nobody holds. A holder
-// already `gone`, a role nobody claimed, and a `holder_lapsed` from a listener that names no state
-// at all are each no holder.
 func TestHTTPPublisherTellsAnUnresponsiveHolderFromNoHolder(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -342,14 +314,6 @@ func TestHTTPPublisherTellsAnUnresponsiveHolderFromNoHolder(t *testing.T) {
 	}
 }
 
-// A listener that confirms a role message before it answers says why it did not deliver one:
-// 504 with receipt_timeout or delivery_failed, naming the holder and the envelope it forwarded
-// (listenerwire.RoleSendFailure), 403 with capability when the holder cannot take the payload's
-// delivery mode (listenerwire.CapabilityRefusal), or 403 with no reason when
-// the NATS server denied the forward under the listener's own grant (writeBusUnavailable,
-// packages/envoy/cmd/listener/api.go). Each is told apart from every other failure, and a 504 or
-// 403 whose body is not that JSON — a proxy's gateway timeout, a reason this daemon does not
-// know — stays an ordinary failure.
 func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -407,13 +371,100 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 	}
 }
 
-// Every publish of the daemon opts out of the listener's hand-off: its body carries "handoff":
-// false, so the listener hands no notice to a stopped agent's daemon (optedOutOfHandoff,
-// packages/envoy/cmd/listener). A handed-off notice answers 200, and the outbox records an
-// owner-step that a 200 answers as told (ownerStepTold), although no turn of the owner heard it.
-// The daemon's publishers are Publish, which answers the holder the listener stored the message
-// for, and PublishKept. A stand-in listener records each request body as it came, so a body with
-// no handoff field fails as a body with handoff: true does.
+func TestSendPostsADirectMessageInTheAgentsName(t *testing.T) {
+	refuse := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer envoy-bearer" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+			t.Fatalf("request = %s %s, want POST /v1/messages/send", r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{
+			"target_session": "ses_asker", "source": "agent", "source_session": "ses_tester", "message": "Plum.",
+			"in_reply_to": "evt-1", "idempotency_key": "0123456789abcdef0123456789abcdef",
+		}
+		for key, value := range want {
+			if body[key] != value {
+				t.Fatalf("send body %s = %v, want %v (body %v)", key, body[key], value, body)
+			}
+		}
+		if len(body) != len(want) {
+			t.Fatalf("send body = %v, want exactly %v", body, want)
+		}
+		if refuse {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"no live session ses_asker"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	message := Message{Target: "ses_asker", SourceSession: "ses_tester", Text: "Plum.", InReplyTo: "evt-1", IdempotencyKey: "0123456789abcdef0123456789abcdef"}
+	if err := New(server.URL, "envoy-bearer").Send(context.Background(), message); err != nil {
+		t.Fatal(err)
+	}
+	refuse = true
+	if err := New(server.URL, "envoy-bearer").Send(context.Background(), message); err == nil || !strings.Contains(err.Error(), "no live session ses_asker") || !errors.Is(err, ErrRefused) {
+		t.Fatalf("refused send = %v, want the listener's refusal, ErrRefused", err)
+	}
+}
+
+func TestSendRefusesForGoodOnlyA4xxThatIsNoOutage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status  int
+		refused bool
+	}{
+		{http.StatusBadRequest, true},
+		{http.StatusNotFound, true},
+		{http.StatusConflict, true},
+		{http.StatusRequestTimeout, false},
+		{http.StatusTooManyRequests, false},
+		{http.StatusInternalServerError, false},
+		{http.StatusServiceUnavailable, false},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+			}))
+			defer server.Close()
+			err := New(server.URL, "").Send(context.Background(), Message{Target: "ses_asker", SourceSession: "ses_tester", Text: "Plum.", IdempotencyKey: "k1"})
+			if err == nil || !strings.Contains(err.Error(), strconv.Itoa(tc.status)) {
+				t.Fatalf("a send answered %d = %v, want an error naming the status", tc.status, err)
+			}
+			if refused := errors.Is(err, ErrRefused); refused != tc.refused {
+				t.Errorf("a send answered %d is ErrRefused %t, want %t: %v", tc.status, refused, tc.refused, err)
+			}
+		})
+	}
+}
+
+func TestSendForALiveSessionOnlyCarriesHandoffFalse(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"no live session ses_asker"}`))
+	}))
+	defer server.Close()
+	message := Message{Target: "ses_asker", SourceSession: "ses_tester", Text: "Plum.", IdempotencyKey: "agent.ses_asker.k9", LiveOnly: true}
+	if err := New(server.URL, "").Send(context.Background(), message); !errors.Is(err, ErrRefused) {
+		t.Fatalf("send = %v, want ErrRefused", err)
+	}
+	if body["handoff"] != false {
+		t.Fatalf("send body = %v, want handoff false", body)
+	}
+}
+
 func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
 	const topic = "notifications.role.legion-demo-architect"
 	for _, tc := range []struct {
@@ -425,7 +476,7 @@ func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
 			return err
 		}},
 		{"PublishKept", func(p *HTTPPublisher) error {
-			_, err := p.PublishKept(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12")
+			_, _, err := p.PublishKept(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12")
 			return err
 		}},
 	} {

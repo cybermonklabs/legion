@@ -1,13 +1,16 @@
-// A newer server can send event types this tab's build does not understand. The shell mounts
-// before the event feed; notify it directly rather than waiting for its build check, which runs
-// when the window gains focus, at most once a minute.
-const listeners = new Set<() => void>();
+export type ReloadReason = "unknown-event" | "build-retired";
+
+const listeners = new Set<(reason: ReloadReason) => void>();
 
 export function requireEventReload(): void {
-  for (const listener of listeners) listener();
+  for (const listener of listeners) listener("unknown-event");
 }
 
-export function subscribeEventReload(listener: () => void): () => void {
+export function requireBuildReload(): void {
+  for (const listener of listeners) listener("build-retired");
+}
+
+export function subscribeReload(listener: (reason: ReloadReason) => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);

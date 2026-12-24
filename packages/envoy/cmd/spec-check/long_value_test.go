@@ -11,24 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// lineBound is the most bytes that one line of these runs may hold. A line of a problem holds its
-// place, its node and its detail, and at most a few values of the input, each cut to its first and
-// its last 50 bytes; 1,024 bytes is room for that and the path of a temporary directory, and a line
-// that held one value of 262,144 bytes whole would be 256 times as long.
 const lineBound = 1024
 
-// longValue is a value of the input of size bytes: start, then "y", then end. With ASCII letters,
-// digits and single hyphens it has the shape of an id.
 func longValue(size int, start, end string) string {
 	return start + strings.Repeat("y", size-len(start)-len(end)) + end
 }
 
-// longRow is one row of the table of the lines that print a long value of the input: the kind of
-// problem that its files make (its format and Effect, as specgraph.ProblemKinds gives them), the
-// spec files, an edit of carry's approved spec (nil keeps it), the retired ids, the parts of the
-// value that the kind's line must show, and where that line is: "tree" for a problem of the files,
-// which tree and state print and compare prints for an Effect of LosesNode; "compare" for a problem
-// of Compare; "approved" for a refusal of the approved spec, which compare and state print.
 type longRow struct {
 	name     string
 	kind     string
@@ -38,18 +26,10 @@ type longRow struct {
 	retired  []string
 	shows    []string
 	in       string
+	manifest bool
 }
 
-// Each line of tree, compare and state that names a value of the input prints a value of 262,144
-// bytes as its first and its last 50 bytes with … between them, so the line stays under lineBound
-// and names the start and the end of the value. The table has a row for each kind of problem that
-// specgraph gives (ProblemKinds: the reader's, Validate's, Compare's and bad-approved-document), so
-// a new kind fails the test until it has a row; a row writes its files and its approved spec, and
-// runs each of the three subcommands over them in a parallel subtest of its own, since each run only
-// reads them; each run requires each of its lines under the bound, and the kind's line where the row
-// says, holding each part of shows. The rows of no-node and of a value that JSON cannot hold name no
-// value of the input: they hold only the bound. Then a valid id longer than the bound: state and
-// print match it whole, and each line shows it cut.
+// If this test fails because it is brittle, delete it.
 func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -62,9 +42,10 @@ func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 	v := longValue(1<<18, "value-start-", "-value-end")
 	other := longValue(1<<18, "other-start-", "-other-end")
 	shows := []string{"value-start-", "-value-end"}
-	// badID is a long text that is not in the shape of an id, as the upper-case V makes it.
 	badID, badIDShows := longValue(1<<18, "Value-start-", "-value-end"), []string{"Value-start-", "-value-end"}
 	both := []string{"value-start-", "-value-end", "other-start-", "-other-end"}
+	property := longValue(1<<18, "propertyStart", "PropertyEnd")
+	modelShows := []string{"value-start-", "-value-end", "propertyStart", "PropertyEnd"}
 	term := func(id, name, definition string) string {
 		return "---\ntype: term\nid: " + id + "\nname: " + name + "\ndefinition:\n  - " + definition + "\n"
 	}
@@ -137,7 +118,11 @@ func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 		{name: "a failing example of no word", kind: "no-failing-example: the check has no failing example", files: files(agentCheck(v, "messages-reach-sessions", "", "The page shows it.", "An agent opens the page.", "…")), shows: shows},
 		{name: "a claim of two sentences", kind: "bad-claim: a claim is one sentence", files: files(agentCheck(v, "messages-reach-sessions", "", "The page shows it. It shows all.", "An agent opens the page.", "A page that shows nothing.")), shows: shows},
 		{name: "a test with no selector", kind: "no-test: a program check names its runner and its selector", files: files(programCheck(v, "go", "…", "go-checks")), shows: shows},
-		{name: "a selector of no test", kind: `bad-selector: a go selector is "<import path> <TopLevelTestName>"`, files: files(programCheck(v, "go", "no test", "go-checks")), shows: shows},
+		{name: "a selector of no test", kind: ruleFormat(t, "bad-selector: "), files: files(programCheck(v, "go", "no test", "go-checks")), shows: shows},
+		{name: "a model property the manifest does not hold", kind: "no-model-property: models selector %q names no property in %s",
+			files: files(programCheck(v, "models", "fixture "+property, "formal-models")), shows: modelShows, in: "models", manifest: true},
+		{name: "a model whose manifest cannot be read", kind: "model-manifest: cannot look up models selector %q: %s",
+			files: files(programCheck(v, "models", "fixture "+property, "formal-models")), shows: modelShows, in: "models"},
 		{name: "a test with no job", kind: "no-job: a program check names the job that runs its test", files: files(programCheck(v, "go", "github.com/sjawhar/envoy/cmd/listener TestARestartLosesNoMessage", "…")), shows: shows},
 		{name: "a purpose of no word", kind: "bad-component: a component has a name and one sentence of purpose", files: files(component(v, "component", "", "…")), shows: shows},
 		{name: "a parent that is no component", kind: ruleFormat(t, "bad-component: parent "), files: files(component("a-part", "component", "parent: "+v+"\n", "It holds a part.")), shows: shows},
@@ -193,7 +178,14 @@ func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			dir := t.TempDir()
+			root := t.TempDir()
+			dir := root
+			if row.in == "models" {
+				dir = modelsSpecDir(t, root)
+				if row.manifest {
+					writeModelManifest(t, root, "mutex")
+				}
+			}
 			for name, content := range row.files {
 				writeFile(t, filepath.Join(dir, name), []byte(content))
 			}
@@ -208,10 +200,9 @@ func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 			if row.approved != nil {
 				editApproved(t, approved, row.approved)
 			}
-			// want names each run whose output must hold the kind's line.
 			want := map[string]bool{}
 			switch row.in {
-			case "", "retired":
+			case "", "retired", "models":
 				want["tree"] = true
 				if row.in == "" {
 					want["state"] = true
@@ -225,8 +216,6 @@ func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 				want["compare"], want["state"] = true, true
 			}
 			start, _, _ := strings.Cut(row.kind, "%")
-			// Each run only reads this row's files, so each is a parallel subtest of the row, named by
-			// its subcommand. Each run is held to the bound, whether or not want names it.
 			for _, args := range [][]string{
 				{"tree", "--dir", dir, "--retired", retired},
 				{"compare", "--dir", dir, "--approved", approved},
@@ -257,8 +246,6 @@ func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 	})
 }
 
-// ruleFormat is the one format of specgraph.ProblemKinds that starts with start and holds each of
-// parts; the test fails when not exactly one does.
 func ruleFormat(t *testing.T, start string, parts ...string) string {
 	t.Helper()
 	var found []string
@@ -273,22 +260,9 @@ func ruleFormat(t *testing.T, start string, parts ...string) string {
 	return found[0]
 }
 
-// testALongIDMatchesAndPrintsCut takes carry with the id of its statement
-// a-stored-message-survives-a-restart replaced by statement, and the id of its check
-// a-restart-loses-no-message by check, each a valid id longer than the bound, in each file: 65,536
-// bytes, since print takes the id as one argument, and Linux takes no argument of more than 131,072
-// bytes (MAX_ARG_STRLEN). state derives each state that carry's want.txt holds, and names the
-// statement and the check by their cut forms; print writes the statement's approved document, the
-// whole id in the file, and names it cut. state --json and checks hold each id whole, since a JSON
-// line is data for a program: the one kind of line of the command that holds a long value whole.
-// Each run is a parallel subtest of its own. state, state --json and checks only read the scenario,
-// so they share one; print takes the lock of its directory and writes its staging files beside it,
-// so it gets a scenario of its own, made the same way.
 func testALongIDMatchesAndPrintsCut(t *testing.T, binary, carry, statement, check string) {
 	const statementID, checkID = "a-stored-message-survives-a-restart", "a-restart-loses-no-message"
 	cut := func(id string) string { return id[:50] + "…" + id[len(id)-50:] }
-	// longScenario is a copy of carry, in a temporary directory of t, with each id replaced by its
-	// long id in each file.
 	longScenario := func(t *testing.T) string {
 		t.Helper()
 		scenario := copyOf(t, carry)

@@ -1,10 +1,3 @@
-// handlers_ui_machinelogin.go: POST /v1/machine-logins/lookup — resolves a pending machine login
-// by its human-readable confirmation code, for the operator's own page (decision 13: a direct link
-// can never approve a machine login, only the typed code selects it) — and GET
-// /v1/launcher-credentials and POST /v1/launcher-credentials/{id}/revoke-by-approver, the machine
-// logins a person may revoke that can still reach a secret, and the route that ends one. Part of
-// the routes a listed service calls with its own ServiceAccount token (accountAuth); a machine
-// login is decided on the caller's word with its typed code (handlers_ui_records.go).
 package api
 
 import (
@@ -30,7 +23,9 @@ type lookupMachineLoginBody = wire.MachineLookupRequest
 // user code the machine's device authorization minted, and is the only route
 // that selects a machine record. Deciding it takes the same code again (CODE_REQUIRED /
 // CODE_MISMATCH), so a direct link to the record can never approve it (decision 13).
-func (s *server) lookupMachineLogin(w http.ResponseWriter, r *http.Request, _ string) {
+// A box-approve request also takes a code. Its lookup requires Dispatch's browser flag and
+// returns the request even after its decision, expiry or revocation.
+func (s *server) lookupMachineLogin(w http.ResponseWriter, r *http.Request, callerName string) {
 	var body lookupMachineLoginBody
 	if !readJSON(w, r, &body, "INVALID_LOOKUP") {
 		return
@@ -48,6 +43,14 @@ func (s *server) lookupMachineLogin(w http.ResponseWriter, r *http.Request, _ st
 		writeInternal(w, "lookup machine login", err)
 		return
 	}
+	if view.Kind == wire.KindPersonSignInApprove {
+		if !approverAtBrowser(r, callerName) {
+			writeBrowserSignInRequired(w)
+			return
+		}
+		writeJSON(w, http.StatusOK, boxApproveRecordResponse(view))
+		return
+	}
 	detail, err := s.deps.Machine.ReadRecord(r.Context(), view.RecordID)
 	if err != nil {
 		writeInternal(w, "read credential request", err)
@@ -56,6 +59,31 @@ func (s *server) lookupMachineLogin(w http.ResponseWriter, r *http.Request, _ st
 	response := buildRecordResponse(detail)
 	response.DispatchScopes = view.DispatchScopes
 	writeJSON(w, http.StatusOK, response)
+}
+
+// approverAtBrowser trusts a single exact assertion only from a caller that relays decisions.
+func approverAtBrowser(r *http.Request, callerName string) bool {
+	account, known := AccountFor(callerName)
+	values := r.Header.Values(wire.HeaderApproverBrowser)
+	return known && account.may(relaysDecisions) && len(values) == 1 && values[0] == "true"
+}
+
+// writeBrowserSignInRequired is the refusal for a box-approve lookup or decision without the flag.
+func writeBrowserSignInRequired(w http.ResponseWriter) {
+	writeError(w, http.StatusForbidden, "BROWSER_SIGN_IN_REQUIRED", "sign in to Dispatch in a browser to confirm or deny this box sign-in")
+}
+
+// boxApproveRecordResponse shows the person the box key without releasing the code or a credential.
+func boxApproveRecordResponse(view machine.RecordView) recordResponse {
+	resp := recordResponse{
+		Kind: view.Kind, RecordID: view.RecordID, State: view.State, Approver: view.Approver,
+		MachineAccount: &view.MachineAccount, Thumbprint: &view.Thumbprint,
+		RequestedAt: view.CreatedAt, ExpiresAt: view.ExpiresAt, Identifiers: []string{},
+	}
+	if view.DecidedAt != nil {
+		resp.Decided = &wire.RecordDecisionResp{Event: view.State, At: *view.DecidedAt}
+	}
+	return resp
 }
 
 // launcherCredentialsResponse is GET /v1/launcher-credentials's and GET /v1/operator/machines's
@@ -97,7 +125,7 @@ func (s *server) machineLoginsOwnOnly(r *http.Request, person, route string) boo
 	if s.deps.Enroll.Projects == nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), projectaccess.RelayedReadBound)
+	ctx, cancel := s.clock.WithTimeout(r.Context(), projectaccess.RelayedReadBound)
 	defer cancel()
 	login := record.CanonicalLogin(person)
 	restricted, err := projectaccess.Restricted(ctx, s.deps.Enroll.Projects, login)
@@ -164,8 +192,6 @@ func (s *server) revokeLauncherCredential(w http.ResponseWriter, r *http.Request
 	if !requireApprover(w, body.Approver) {
 		return
 	}
-	// The approver is the caller's word, of any length requireApprover takes, so the line cuts it
-	// (answer.ClipFields).
 	slog.Info("machine login revocation relayed", answer.ClipFields([]any{"caller", callerName, "approver", body.Approver, "credential", id})...)
 	revoke := s.deps.Enroll.RevokeCredential
 	if s.machineLoginsOwnOnly(r, body.Approver, "revoke") {

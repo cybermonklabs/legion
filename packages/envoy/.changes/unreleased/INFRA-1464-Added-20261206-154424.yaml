@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    From this release on, each `legion-envoy-v*` release carries `dispatch-grant.json`: the NATS grant of Dispatch's user at the release's commit (`natsgrant.Dispatch` for the machine id `dispatch`), as JSON with the keys `publish` and `subscribe`, each holding sorted `allow` and `deny` lists. The release lists it in `SHA256SUMS`. `go run ./cmd/dispatch-grant [<path>]`, run in `packages/envoy`, writes the same document at this commit or any later one.
+    The workflow "Backfill the Dispatch grant" (`.github/workflows/dispatch-grant-backfill.yaml`), run by hand on main with the oldest release to fill, puts the document on each published release from that one on that lacks it, rendered at that release's own commit. It never replaces a document a release carries: it uploads without `--clobber`, so a second asset of that name is refused, and a document whose bytes differ is left as it is and fails the run. It leaves those releases' `SHA256SUMS` as they are.
+time: 2026-12-06T15:44:24Z
+custom:
+    Issue: INFRA-1464

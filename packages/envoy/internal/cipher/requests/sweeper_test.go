@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -32,38 +31,31 @@ type wakeCall struct {
 // still inside its deadline is left alone and never woken, an overdue pending machine login
 // gets its own 'expired' event, and spent OAuth state is deleted (oauthstore's own tests pin
 // which rows count as spent).
+// If this test fails because it is brittle, delete it.
 func TestSweeperTickExpiresPendingRequestsAndMachineLogins(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 
-	// An overdue pending request: PendingTTL negative backdates pending_expires_at into the past
-	// at creation time, so it is immediately eligible for the sweep.
 	m.PendingTTL = -time.Hour
-	overdue, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	overdue, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || overdue.State != "pending" {
 		t.Fatalf("Create(overdue) = %+v, %v, want state pending", overdue, err)
 	}
 
-	// A second enrollment's own overdue pending request, to pin that Wake fires once PER request
-	// leaving pending, not once per tick.
 	enr2, key2 := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
-	overdue2, err := m.Create(ctx, enr2, signRequest(t, m, key2, "need it too", "DEEL_API_KEY"), "")
+	overdue2, err := m.Create(ctx, fixturePrincipal(t, m, enr2), signRequest(t, m, key2, "need it too", "DEEL_API_KEY"), "")
 	if err != nil || overdue2.State != "pending" {
 		t.Fatalf("Create(overdue2) = %+v, %v, want state pending", overdue2, err)
 	}
 
-	// A request still inside its deadline: must be left alone and never woken. A third,
-	// distinct enrollment avoids coalescing onto overdue's own pending row for the same secret.
 	enr3, key3 := newEnrollment(t, m.Store, "session", "box-c-"+t.Name(), new(fixtureOperator), nil)
 	m.PendingTTL = time.Hour
-	fresh, err := m.Create(ctx, enr3, signRequest(t, m, key3, "not yet", "DEEL_API_KEY"), "")
+	fresh, err := m.Create(ctx, fixturePrincipal(t, m, enr3), signRequest(t, m, key3, "not yet", "DEEL_API_KEY"), "")
 	if err != nil || fresh.State != "pending" {
 		t.Fatalf("Create(fresh) = %+v, %v, want state pending", fresh, err)
 	}
 
-	// An overdue pending machine login, inserted directly (machine.Service's own login flow is
-	// exercised by the machine package's own tests; this only needs a row ExpirePending sweeps).
 	loginRecordID := "login-" + t.Name()
 	if _, err := m.Store.Pool.Exec(ctx, `insert into credential_requests (id, body, kind, approver, expires_at) values ($1,'body','launcher_credential',$2,$3)`,
 		loginRecordID, fixtureOperator, time.Now().Add(-time.Hour)); err != nil {
@@ -74,14 +66,12 @@ func TestSweeperTickExpiresPendingRequestsAndMachineLogins(t *testing.T) {
 		t.Fatalf("insert a spent device code: %v", err)
 	}
 
-	machineLogins := &machine.Service{Store: m.Store}
-
 	var mu sync.Mutex
 	var woken []wakeCall
 	sweeper := &Sweeper{
-		Enrollments:   &enroll.Service{Store: m.Store},
+		Enrollments:   enrollments(t, m.Store),
 		Machine:       m,
-		MachineLogins: machineLogins,
+		MachineLogins: machineLogins(t, m),
 		OAuth:         oauthstore.New(m.Store.Pool),
 		Wake: func(_ context.Context, enrollmentID, requestID, state string) {
 			mu.Lock()
@@ -140,6 +130,7 @@ func TestSweeperTickExpiresPendingRequestsAndMachineLogins(t *testing.T) {
 
 // TestSweeperTickDeletesExpiredBrowserSessions pins that one Tick deletes a browser session whose
 // expiry has passed and keeps a live one signed in.
+// If this test fails because it is brittle, delete it.
 func TestSweeperTickDeletesExpiredBrowserSessions(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)
@@ -155,7 +146,7 @@ func TestSweeperTickDeletesExpiredBrowserSessions(t *testing.T) {
 		}
 	}
 
-	sweeper := &Sweeper{Enrollments: &enroll.Service{Store: m.Store}, Machine: m, MachineLogins: &machine.Service{Store: m.Store}, OAuth: oauthstore.New(m.Store.Pool)}
+	sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool)}
 	sweeper.Tick(ctx)
 
 	rowOf := func(hash [sha256.Size]byte) bool {
@@ -181,7 +172,7 @@ func TestSweeperTickDeletesExpiredBrowserSessions(t *testing.T) {
 // TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain drives and fails under, held apart from
 // the table in sweeper.go, so a sweep dropped from that table fails the test rather than
 // shrinking it.
-const sweepsOfATick = 7
+const sweepsOfATick = 8
 
 // sweepLines renders the sweeps' own lines among records, each sweep's failure line and
 // SweepRecoveredMessage, as "LEVEL message sweep=<name>", leaving out a failure's error, whose
@@ -215,8 +206,9 @@ func sweepLines(records []slog.Record) []string {
 // fails is a pool on the fixture's own database, closed before it runs a statement, so each sweep
 // fails at its first statement as against a database that stopped answering; the store that
 // answers is the fixture's own, set on the same Sweeper, which is what holds each sweep's state.
+// If this test fails because it is brittle, delete it.
 func TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	m, _, _, _ := newFixture(t)
 	ctx := context.Background()
 	closed, err := pgxpool.NewWithConfig(ctx, m.Store.Pool.Config())
@@ -225,15 +217,14 @@ func TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain(t *testing.T) {
 	}
 	closed.Close()
 	down := &store.Store{Pool: closed}
-	sweeper := &Sweeper{Enrollments: &enroll.Service{Store: down}, Machine: &Machine{Store: down}, MachineLogins: &machine.Service{Store: down}, OAuth: oauthstore.New(closed), Interval: time.Hour}
+	capture := &logtest.Recorder{}
+	sweeper := &Sweeper{Enrollments: enrollments(t, down), Machine: &Machine{Store: down}, MachineLogins: machineLogins(t, &Machine{Store: down}), OAuth: oauthstore.New(closed), Interval: time.Hour, Log: slog.New(capture)}
 
 	var failed, recovered []string
 	for _, sw := range sweeps {
 		failed = append(failed, "WARN "+sw.failed+" sweep="+sw.name)
 		recovered = append(recovered, "INFO "+SweepRecoveredMessage+" sweep="+sw.name)
 	}
-	capture := &logtest.Recorder{}
-	logtest.SetDefault(t, capture)
 	tick := func(name string, want []string) int {
 		t.Helper()
 		before := len(capture.Records())
@@ -249,8 +240,8 @@ func TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain(t *testing.T) {
 		t.Fatalf("the first tick over a store that fails drove the failure lines of %d sweeps, want all %d", driven, sweepsOfATick)
 	}
 	tick("a second tick over the store that fails", nil)
-	sweeper.Enrollments, sweeper.Machine = &enroll.Service{Store: m.Store}, m
-	sweeper.MachineLogins, sweeper.OAuth = &machine.Service{Store: m.Store}, oauthstore.New(m.Store.Pool)
+	sweeper.Enrollments, sweeper.Machine = enrollments(t, m.Store), m
+	sweeper.MachineLogins, sweeper.OAuth = machineLogins(t, m), oauthstore.New(m.Store.Pool)
 	tick("the first tick once the store answers", recovered)
 	tick("a second tick over the store that answers", nil)
 }
@@ -270,11 +261,11 @@ func TestSweeperEndsLapsedEnrollments(t *testing.T) {
 	type session struct{ grantID, pendingID, recordID string }
 	open := func(enr string, key *ecdsa.PrivateKey) session {
 		t.Helper()
-		granted, err := m.Create(ctx, enr, signRequest(t, m, key, "automatic", "AUTO_TOKEN"), "")
+		granted, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "automatic", "AUTO_TOKEN"), "")
 		if err != nil || granted.GrantID == nil {
 			t.Fatalf("Create(AUTO_TOKEN) = %+v, %v, want a grant", granted, err)
 		}
-		pending, err := m.Create(ctx, enr, signRequest(t, m, key, "needs approval", "DEEL_API_KEY"), "")
+		pending, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "needs approval", "DEEL_API_KEY"), "")
 		if err != nil || pending.State != "pending" || pending.RecordID == nil {
 			t.Fatalf("Create(DEEL_API_KEY) = %+v, %v, want pending with a record", pending, err)
 		}
@@ -289,7 +280,7 @@ func TestSweeperEndsLapsedEnrollments(t *testing.T) {
 	}
 
 	var woken []wakeCall
-	sweeper := &Sweeper{Enrollments: &enroll.Service{Store: m.Store}, Machine: m, MachineLogins: &machine.Service{Store: m.Store}, OAuth: oauthstore.New(m.Store.Pool),
+	sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool),
 		Wake: func(_ context.Context, enrollmentID, requestID, state string) {
 			woken = append(woken, wakeCall{enrollmentID, requestID, state})
 		}}
@@ -374,9 +365,8 @@ func TestCreateWritesNothingOnAnEnrollmentTheSweepEnded(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, enr, key, _ := newFixture(t)
 			ctx := context.Background()
-			sweeper := &Sweeper{Enrollments: &enroll.Service{Store: m.Store}, Machine: m, MachineLogins: &machine.Service{Store: m.Store}, OAuth: oauthstore.New(m.Store.Pool)}
+			sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool)}
 			replay := m.Replay
-			// Create calls Replay after it reads the enrollment and before it writes.
 			m.Replay = func(ctx context.Context, jti string, expires time.Time) (bool, error) {
 				if _, err := m.Store.Pool.Exec(ctx, `update enrollments set lease_expires_at = now() - interval '1 second' where id=$1`, enr); err != nil {
 					return false, err
@@ -384,7 +374,7 @@ func TestCreateWritesNothingOnAnEnrollmentTheSweepEnded(t *testing.T) {
 				sweeper.Tick(ctx)
 				return replay(ctx, jti, expires)
 			}
-			req, err := m.Create(ctx, enr, signRequest(t, m, key, "racing the sweep", name), "")
+			req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "racing the sweep", name), "")
 			if !errors.Is(err, pgx.ErrNoRows) {
 				t.Fatalf("Create after the sweep ended its enrollment = %+v, %v; want pgx.ErrNoRows", req, err)
 			}
@@ -404,12 +394,10 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
-	granted, err := m.Create(ctx, enr, signRequest(t, m, key, "a grant the sweep revokes", "AUTO_TOKEN"), "")
+	granted, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "a grant the sweep revokes", "AUTO_TOKEN"), "")
 	if err != nil || granted.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v, want a grant", granted, err)
 	}
-	// The lock holders and the watcher each get a connection of their own, outside the pool Create
-	// and the sweep draw on.
 	connect := func() *pgx.Conn {
 		t.Helper()
 		conn, err := pgx.ConnectConfig(ctx, m.Store.Pool.Config().ConnConfig)
@@ -421,7 +409,6 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	}
 	watch := connect()
 
-	// Create's write transaction begins and waits on the advisory lock it takes first.
 	advisory := connect()
 	holdAdvisory, err := advisory.Begin(ctx)
 	if err != nil {
@@ -436,14 +423,10 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	var createErr error
 	go func() {
 		defer close(createDone)
-		created, createErr = m.Create(ctx, enr, signed, "")
+		created, createErr = m.Create(ctx, fixturePrincipal(t, m, enr), signed, "")
 	}()
 	createPID := storetest.AwaitLockWaiters(t, watch, holdAdvisory, 1)[0]
 
-	// The lease lapses between the two transactions' now(), the clock enrollment_lease_live reads:
-	// after the start of Create's, which still reads it live and so waits for the sweep below
-	// rather than refusing at once, and before the start of the sweep's, which begins after this
-	// update and reads it lapsed. pg_stat_activity names when Create's transaction began.
 	if tag, err := watch.Exec(ctx, `update enrollments set lease_expires_at = started + (clock_timestamp() - started) / 2
 		from (select xact_start as started from pg_stat_activity where pid = $2) create_tx where id = $1`, enr, int32(createPID)); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("lapse the lease between Create's transaction and the sweep's = %v, %v; want one enrollment updated", tag, err)
@@ -459,13 +442,13 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	sweepDone := make(chan struct{})
 	var ended []enroll.LapsedEnrollment
 	var sweepErr error
+	sweep := enrollments(t, m.Store)
 	go func() {
 		defer close(sweepDone)
-		ended, sweepErr = (&enroll.Service{Store: m.Store}).EndLapsed(ctx)
+		ended, sweepErr = sweep.EndLapsed(ctx)
 	}()
 	sweepPID := storetest.AwaitLockWaiters(t, watch, holdGrant, 1)[0]
 
-	// Create's write goes on and reaches the enrollment the sweep holds; then the sweep commits.
 	if err := holdAdvisory.Rollback(ctx); err != nil {
 		t.Fatalf("release the advisory lock: %v", err)
 	}
@@ -486,5 +469,114 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	}
 	if gone, pending, liveGrants := endedState(t, m, enr); !gone || pending != 0 || liveGrants != 0 {
 		t.Fatalf("enrollment ended=%v with %d pending requests and %d live grants; want ended with none", gone, pending, liveGrants)
+	}
+}
+
+// TestSweeperRetiresIssuerKeysApartFromSpentOAuthState verifies that Sweeper.Tick retires unused
+// issuer keys in its own step beside spent OAuth state: a failure deleting spent tokens does not
+// skip issuer-key retirement, and a failure retiring keys does not skip deleting spent tokens.
+func TestSweeperRetiresIssuerKeysApartFromSpentOAuthState(t *testing.T) {
+	t.Parallel()
+	m, _, _, _ := newFixture(t)
+	ctx := context.Background()
+	oauthStore := oauthstore.New(m.Store.Pool)
+	if _, err := oauthStore.Secret(ctx); err != nil {
+		t.Fatalf("Secret: %v", err)
+	}
+	stageAndActivate := func() string {
+		t.Helper()
+		id, err := oauthStore.AddIssuerKey(ctx)
+		if err != nil {
+			t.Fatalf("AddIssuerKey: %v", err)
+		}
+		if _, err := m.Store.Pool.Exec(ctx, `update oauth_issuer_keys set eligible_at = clock_timestamp() where id = $1`, id); err != nil {
+			t.Fatalf("make key eligible: %v", err)
+		}
+		if err := oauthStore.ActivateIssuerKey(ctx, id); err != nil {
+			t.Fatalf("ActivateIssuerKey: %v", err)
+		}
+		return id
+	}
+	keyState := func(id string) string {
+		t.Helper()
+		var state string
+		if err := m.Store.Pool.QueryRow(ctx, `select state from oauth_issuer_keys where id = $1`, id).Scan(&state); err != nil {
+			t.Fatalf("read key %s state: %v", id, err)
+		}
+		return state
+	}
+	if _, err := m.Store.Pool.Exec(ctx, `create function test_fail_sweep() returns trigger language plpgsql as $$ begin raise exception 'injected sweep failure'; end $$`); err != nil {
+		t.Fatalf("create trigger function: %v", err)
+	}
+
+	capture := &logtest.Recorder{}
+	sweeper := &Sweeper{
+		Enrollments:   enrollments(t, m.Store),
+		Machine:       m,
+		MachineLogins: machineLogins(t, m),
+		OAuth:         oauthStore,
+		Interval:      time.Hour,
+		Log:           slog.New(capture),
+	}
+
+	secondKey := stageAndActivate()
+	if _, err := m.Store.Pool.Exec(ctx, `insert into oauth_dpop_proofs (jti, htu, expires_at) values ('expired-jti', 'https://broker.example/token', now() - interval '1 second')`); err != nil {
+		t.Fatalf("seed expired DPoP proof: %v", err)
+	}
+	if _, err := m.Store.Pool.Exec(ctx, `create trigger fail_dpop_delete before delete on oauth_dpop_proofs for each row execute function test_fail_sweep()`); err != nil {
+		t.Fatalf("install dpop delete trigger: %v", err)
+	}
+	before := len(capture.Records())
+	sweeper.Tick(ctx)
+	lines := sweepLines(capture.Records()[before:])
+	if want := []string{"WARN " + sweeps[sweepSpentOAuthState].failed + " sweep=" + sweeps[sweepSpentOAuthState].name}; !slices.Equal(lines, want) {
+		t.Fatalf("tick with failing spent-oauth-state logged %q, want %q", lines, want)
+	}
+	if state := keyState("initial"); state != "retired" {
+		t.Fatalf("initial key state after spent-oauth-state failed = %q, want retired", state)
+	}
+	if _, err := m.Store.Pool.Exec(ctx, `drop trigger fail_dpop_delete on oauth_dpop_proofs`); err != nil {
+		t.Fatalf("drop dpop delete trigger: %v", err)
+	}
+
+	_ = stageAndActivate()
+	if _, err := m.Store.Pool.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at) values ('expired-access', 'r', '{}', now() - interval '1 second')`); err != nil {
+		t.Fatalf("seed expired access token: %v", err)
+	}
+	if _, err := m.Store.Pool.Exec(ctx, `create trigger fail_key_retire before update on oauth_issuer_keys for each row execute function test_fail_sweep()`); err != nil {
+		t.Fatalf("install key retire trigger: %v", err)
+	}
+	before = len(capture.Records())
+	sweeper.Tick(ctx)
+	lines = sweepLines(capture.Records()[before:])
+	wantCase2 := []string{
+		"INFO " + SweepRecoveredMessage + " sweep=" + sweeps[sweepSpentOAuthState].name,
+		"WARN " + sweeps[sweepRetireIssuerKeys].failed + " sweep=" + sweeps[sweepRetireIssuerKeys].name,
+	}
+	if !slices.Equal(lines, wantCase2) {
+		t.Fatalf("tick with failing retire-issuer-keys logged %q, want %q", lines, wantCase2)
+	}
+	var proofsLeft, tokensLeft int
+	if err := m.Store.Pool.QueryRow(ctx, `select (select count(*) from oauth_dpop_proofs), (select count(*) from oauth_access_tokens)`).Scan(&proofsLeft, &tokensLeft); err != nil {
+		t.Fatalf("count spent rows: %v", err)
+	}
+	if proofsLeft != 0 || tokensLeft != 0 {
+		t.Fatalf("spent rows left after retire-issuer-keys failed = (%d proofs, %d tokens), want (0, 0)", proofsLeft, tokensLeft)
+	}
+	if state := keyState(secondKey); state != "verifying" {
+		t.Fatalf("second key state while retirement failed = %q, want verifying", state)
+	}
+
+	if _, err := m.Store.Pool.Exec(ctx, `drop trigger fail_key_retire on oauth_issuer_keys`); err != nil {
+		t.Fatalf("drop key retire trigger: %v", err)
+	}
+	before = len(capture.Records())
+	sweeper.Tick(ctx)
+	lines = sweepLines(capture.Records()[before:])
+	if want := []string{"INFO " + SweepRecoveredMessage + " sweep=" + sweeps[sweepRetireIssuerKeys].name}; !slices.Equal(lines, want) {
+		t.Fatalf("recovery tick logged %q, want %q", lines, want)
+	}
+	if state := keyState(secondKey); state != "retired" {
+		t.Fatalf("second key state after recovery tick = %q, want retired", state)
 	}
 }

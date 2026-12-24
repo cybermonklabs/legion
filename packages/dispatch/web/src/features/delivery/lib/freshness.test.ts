@@ -35,6 +35,23 @@ test("the six sources of the prototype, in its order and words", () => {
   expect(rows.some((row) => row.red)).toBe(false);
 });
 
+test.each([
+  [0, "PRs 0 s ago"],
+  [59, "PRs 59 s ago"],
+  [90 * 60, "PRs 1 h ago"],
+  [47 * 3600, "PRs 47 h ago"],
+  [49 * 3600, "PRs 2 d ago"],
+  [400 * 24 * 3600, "PRs 400 d ago"],
+])("a reconcile %d seconds old reads %s", (seconds, text) => {
+  const last_reconcile_at = new Date(NOW - seconds * 1000).toISOString();
+  expect(byName({ ...healthy, last_reconcile_at }).prs?.text).toBe(text);
+});
+
+test("a last event in the future reads zero seconds ago", () => {
+  const last_event_at = new Date(NOW + 3 * 24 * 3600 * 1000).toISOString();
+  expect(byName({ ...healthy, last_event_at }).events?.text).toBe("Events 0 s ago");
+});
+
 test("stale: the three reconciled sources go red past three missed passes (15 min)", () => {
   const rows = byName({ ...healthy, last_reconcile_at: "2024-06-01T11:40:00Z" });
   for (const name of ["prs", "runs", "ci"]) {
@@ -84,8 +101,6 @@ test("unfetchable: a positive count adds a red row naming it, zero adds none", (
   );
 });
 
-/** The socket open, with the verdict Dispatch last sent it: the sources it named stale and, where
- *  a test gives one, the freshness object the same frame carried. */
 const open = (
   changedAt: string | null,
   stale: readonly string[] = [],
@@ -109,7 +124,6 @@ test("live: while the socket is open the reconciled and event rows say Live with
     "Events Live · last change 4 min ago",
   ]);
   expect(rows.some((row) => row.red)).toBe(false);
-  // Before any change is recorded, Live alone.
   expect(byName(healthy, NOW, open(null)).prs?.text).toBe("PRs Live");
 });
 
@@ -133,13 +147,12 @@ test("live: a source the verdict names stale, or a reconcile error, shows its re
   expect(stale.prs).toMatchObject({ red: true, text: "PRs 20 min ago" });
   expect(stale.events?.red).toBe(false);
 
-  // The verdict names a source the page's own clock does not yet find stale: it is red all the same.
   const named = byName(healthy, NOW, open("2024-06-01T11:56:00Z", ["ci"]));
   expect(named.ci).toMatchObject({ red: true, text: "PR CI 1 min ago" });
   expect(named.prs?.text).toBe("PRs Live · last change 4 min ago");
 });
 
-test("live: while reconnecting each Live row reads Reconnecting and its seconds, in red", () => {
+test("live: while reconnecting each Live row reads Reconnecting and how long ago the socket was lost, in red", () => {
   const rows = byName(healthy, NOW - 600_000, {
     state: "reconnecting",
     since: NOW - 12_000,
@@ -149,18 +162,12 @@ test("live: while reconnecting each Live row reads Reconnecting and its seconds,
   });
   for (const name of ["prs", "runs", "ci", "events"]) {
     expect(rows[name]?.red).toBe(true);
-    expect(rows[name]?.text).toEndWith(" Reconnecting, 12 s");
+    expect(rows[name]?.text).toEndWith(" Reconnecting · lost 12 s ago");
   }
-  expect(rows.prs?.text).toBe("PRs Reconnecting, 12 s");
-  // The read rows were current until the socket was lost.
+  expect(rows.prs?.text).toBe("PRs Reconnecting · lost 12 s ago");
   expect(rows.dispatch).toMatchObject({ red: false, text: "Dispatch 12 s ago" });
 });
 
-// W17. A `freshness` frame carries the whole verdict, and Dispatch sends one right after each
-// subscription's first answer, so everything it says is applied - the reconcile's last error, the
-// last event, the unfetchable count - and not only its list of stale sources. Otherwise a page
-// that was away while the reconcile started failing would show the answer's own figures as
-// healthy until its next snapshot.
 test("live: the verdict's own freshness replaces the body's, error and count included", () => {
   const rows = byName(
     healthy,

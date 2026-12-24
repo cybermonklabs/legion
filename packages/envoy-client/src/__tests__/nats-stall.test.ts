@@ -1,9 +1,14 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from "bun:test";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { settled } from "@legion/test-fixtures/wait";
 import { connect, Events, StringCodec } from "nats";
 import {
   type EnvoyStack,
   envoyStackEnabled,
-  startEnvoyStack,
+  releaseAll,
+  startStoppableEnvoyStack,
+  throwIfExited,
+  throwIfRowEnded,
   useEnvoyStackDirectory,
 } from "../../test/envoy-stack";
 import { startStallProxy } from "../../test/stall-proxy";
@@ -12,19 +17,37 @@ import { natsConnectionOptions } from "../nats-connection";
 
 const codec = StringCodec();
 
-// Reserved here, at the file's module scope. Once the `describe` below has stopped the stack, the
-// file's `afterAll` hands the directory to a removal it does not wait for (`useEnvoyStackDirectory`).
 const stackDirectory = useEnvoyStackDirectory();
 
 describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () => {
   let stack: EnvoyStack | undefined;
+  let stopStack: (() => Promise<void>) | undefined;
 
   beforeAll(async () => {
-    stack = await startEnvoyStack({ work: stackDirectory });
-  }, 120_000);
+    const start = startStoppableEnvoyStack({ work: stackDirectory });
+    stopStack = start.stop;
+    stack = await settled("the Envoy stack's start", start.started);
+  });
   afterAll(async () => {
-    await stack?.stop();
-  }, 60_000);
+    if (stopStack !== undefined) await settled("the Envoy stack's stop", stopStack());
+  });
+
+  let rowEnd = new AbortController();
+  const closes: (() => Promise<void>)[] = [];
+  const closedWithRow = <T extends { close(): Promise<void> }>(opening: Promise<T>): Promise<T> => {
+    closes.push(async () => {
+      await (await opening.catch(() => undefined))?.close();
+    });
+    return opening;
+  };
+  beforeEach(() => {
+    rowEnd = new AbortController();
+  });
+  afterEach(async () => {
+    rowEnd.abort(new Error("the row ended"));
+    jest.useRealTimers();
+    await settled("the row's closes", releaseAll(closes, "the row's closes"));
+  });
 
   for (const { row, slug, stalledRedials, unackedBytes } of [
     {
@@ -43,107 +66,98 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
       row: "C: with natsConnectionOptions it reconnects and receives again within 60 s of the freeze when it wrote data the frozen path never acknowledged",
       slug: "c",
       stalledRedials: 0,
-      // Without patches/nats@2.29.3.patch's protocol.js hunk this row must fail: on Bun 1.4.4 a
-      // 4 MiB backlog still drains into the kernel and the stale close's flush completes, 8 MiB
-      // already hangs it, and 32 MiB leaves a margin.
       unackedBytes: 32 * 1024 * 1024,
     },
   ]) {
+    // If this test fails because it is brittle, delete it.
     test(row, async () => {
-      if (stack === undefined) throw new Error("the Envoy stack did not start");
-      const proxy = await startStallProxy(stack.natsHostPort);
-      const publisher = await connect({ servers: [stack.natsUrl], name: `nats-stall-pub-${slug}` });
-      const client = await connect(
-        natsConnectionOptions({
-          servers: [proxy.url],
-          name: `nats-stall-${slug}`,
-          credential: { kind: "none" },
-        })
+      const envoy = stack;
+      if (envoy === undefined) throw new Error("the Envoy stack did not start");
+      const { signal: ended } = rowEnd;
+      const proxy = await closedWithRow(startStallProxy(envoy.natsHostPort));
+      const publisher = await closedWithRow(
+        connect({ servers: [envoy.natsUrl], name: `nats-stall-pub-${slug}` })
       );
-      try {
-        const subject = `nats-stall.${slug}.${crypto.randomUUID()}`;
-        const before = Promise.withResolvers<void>();
-        let arrivedAt: number | undefined;
-        client.subscribe(subject, {
-          callback: (error, message) => {
-            if (error !== null) return;
-            const body = codec.decode(message.data);
-            if (body === "before") before.resolve();
-            else arrivedAt ??= Date.now();
-          },
-        });
-        await client.flush();
-        publisher.publish(subject, codec.encode("before"));
-        await publisher.flush();
-        await before.promise;
+      jest.useFakeTimers();
+      const client = await closedWithRow(
+        connect(
+          natsConnectionOptions({
+            servers: [proxy.url],
+            name: `nats-stall-${slug}`,
+            credential: { kind: "none" },
+          })
+        )
+      );
+      const subject = `nats-stall.${slug}.${crypto.randomUUID()}`;
+      let arrivedBefore = false;
+      let arrivedAt: number | undefined;
+      client.subscribe(subject, {
+        callback: (error, message) => {
+          if (error !== null) return;
+          const body = codec.decode(message.data);
+          if (body === "before") arrivedBefore = true;
+          if (body === "after") arrivedAt = Date.now();
+        },
+      });
+      await client.flush();
+      publisher.publish(subject, codec.encode("before"));
+      await publisher.flush();
+      await turnsUntil("the message published before the freeze", () => arrivedBefore);
 
-        let reconnectedAt: number | undefined;
-        void (async () => {
-          for await (const status of client.status()) {
-            if (status.type === Events.Reconnect) reconnectedAt ??= Date.now();
-          }
-        })();
-        proxy.stallNext(stalledRedials);
-        // The redials are the connections the proxy appended after this point. Taking them by an
-        // ordinal rather than by acceptedAt >= frozenAt keeps a redial the proxy accepted inside
-        // the freeze's own millisecond, which that comparison bins with the connections before it.
-        const beforeFreeze = proxy.connections.length;
-        const frozenAt = proxy.freeze();
-        // The client's own writes after the freeze, in chunks below natsd's max_payload: more than
-        // the frozen path's kernel buffers take, so they stay queued in its socket. Nothing awaits
-        // a flush of them, which cannot complete.
-        const chunk = new Uint8Array(64 * 1024);
-        for (let sent = 0; sent < unackedBytes; sent += chunk.length) {
-          client.publish(`${subject}.unacked`, chunk);
+      let reconnectedAt: number | undefined;
+      void (async () => {
+        for await (const status of client.status()) {
+          if (status.type === Events.Reconnect) reconnectedAt ??= Date.now();
         }
-        // What is measured is nats.js's own wall-clock ping and dial timers, so the wait is real
-        // time. A publish reaches the client only once it has subscribed again on a path that
-        // answers, and each one before that goes to the frozen connection and is lost, so one
-        // goes out every quarter second until one arrives or the bound passes.
-        for (
-          let attempt = 0;
-          arrivedAt === undefined && Date.now() - frozenAt < RECOVERY_BOUND_MS;
-          attempt += 1
-        ) {
-          publisher.publish(subject, codec.encode(`after-${attempt}`));
-          await publisher.flush();
-          await Bun.sleep(250);
-        }
-
-        const reconnectMs = reconnectedAt === undefined ? undefined : reconnectedAt - frozenAt;
-        const receiveMs = arrivedAt === undefined ? undefined : arrivedAt - frozenAt;
-        console.log(
-          `nats-stall row ${slug.toUpperCase()}: reconnect ${reconnectMs === undefined ? "none" : `${(reconnectMs / 1000).toFixed(1)} s`}, first publish received ${receiveMs === undefined ? "never" : `${(receiveMs / 1000).toFixed(1)} s`} after the freeze`
-        );
-        expect(reconnectMs).toBeDefined();
-        expect(reconnectMs ?? Number.POSITIVE_INFINITY).toBeLessThan(RECOVERY_BOUND_MS);
-        expect(receiveMs).toBeDefined();
-        expect(receiveMs ?? Number.POSITIVE_INFINITY).toBeLessThan(RECOVERY_BOUND_MS);
-        const redials = proxy.connections.slice(beforeFreeze);
-        // The stalled redials never subscribed; the one after them did.
-        expect(redials.length).toBeGreaterThan(stalledRedials);
-        expect(
-          redials.slice(0, stalledRedials).every((opened) => opened.subscribedAt === undefined)
-        ).toBe(true);
-        expect(redials[stalledRedials]?.subscribedAt).toBeDefined();
-        // nats.js abandons a dial after its dial timeout; the socket it opened must go with it, so
-        // the client holds no socket to a redial it gave up on. The proxy never closes a stalled
-        // connection, so its close is the client's. Real nats.js dial timers: the wait polls the
-        // real clock.
-        for (const hung of redials.slice(0, stalledRedials)) {
-          while (hung.closedAt === undefined && Date.now() - hung.acceptedAt < 30_000) {
-            await Bun.sleep(250);
-          }
-          console.log(
-            `nats-stall row ${slug.toUpperCase()} hung redial: accepted ${((hung.acceptedAt - frozenAt) / 1000).toFixed(1)} s after the freeze, ${hung.closedAt === undefined ? "still open" : `closed ${((hung.closedAt - hung.acceptedAt) / 1000).toFixed(1)} s after it was accepted`}`
-          );
-          expect(hung.closedAt).toBeDefined();
-        }
-      } finally {
-        await client.close();
-        await publisher.close();
-        await proxy.close();
+      })();
+      proxy.stallNext(stalledRedials);
+      const beforeFreeze = proxy.connections.length;
+      const frozenAt = proxy.freeze();
+      const chunk = new Uint8Array(64 * 1024);
+      for (let sent = 0; sent < unackedBytes; sent += chunk.length) {
+        client.publish(`${subject}.unacked`, chunk);
       }
-    }, 120_000);
+      const waitFor = (what: string, observed: () => boolean) =>
+        turnsUntil(what, () => {
+          throwIfRowEnded(ended, `waiting for ${what}`);
+          throwIfExited(envoy, `waiting for ${what}`);
+          return observed();
+        });
+
+      for (let ping = 0; ping < 3; ping++) {
+        jest.advanceTimersByTime(10_000);
+        await turn();
+      }
+      await waitFor(
+        "the first redial to be accepted",
+        () => proxy.connections.length > beforeFreeze
+      );
+
+      if (stalledRedials > 0) {
+        const hung = proxy.connections[beforeFreeze];
+        if (hung === undefined) throw new Error("the proxy observed no hung redial");
+        expect(hung.subscribedAt).toBeUndefined();
+        jest.advanceTimersByTime(9_999);
+        await turn();
+        expect(hung.closedAt).toBeUndefined();
+        jest.advanceTimersByTime(1);
+        await waitFor("the abandoned redial's socket to close", () => hung.closedAt !== undefined);
+        await turn();
+        jest.advanceTimersByTime(3_000);
+      }
+
+      await waitFor("the session's reconnect notification", () => reconnectedAt !== undefined);
+      await client.flush();
+      publisher.publish(subject, codec.encode("after"));
+      await publisher.flush();
+      await waitFor("the message after reconnection", () => arrivedAt !== undefined);
+      expect((reconnectedAt ?? Number.POSITIVE_INFINITY) - frozenAt).toBeLessThan(
+        RECOVERY_BOUND_MS
+      );
+      expect((arrivedAt ?? Number.POSITIVE_INFINITY) - frozenAt).toBeLessThan(RECOVERY_BOUND_MS);
+      const redials = proxy.connections.slice(beforeFreeze);
+      expect(redials.length).toBeGreaterThan(stalledRedials);
+      expect(redials[stalledRedials]?.subscribedAt).toBeDefined();
+    });
   }
 });

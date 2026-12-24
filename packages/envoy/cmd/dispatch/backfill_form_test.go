@@ -3,12 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,17 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// backfillDecision is the decision block of the spec the backfill tests settle, which alice answers.
 const backfillDecision = ":::ask{#region urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 
-// A backfill command settles a document that a server left owing a settlement, and that
-// settlement carries a person's approval as the server's own would: through the form gate of The
-// Spec that DISPATCH_SPEC_ROOTS names. ACME-2's spec is under the root ACME-1. alice approved its
-// version 1, then answered its decision block, and the server stopped before it settled her
-// answer. backfill-block-ids stores her answer as version 2: where the spec's statement keeps the
-// form, her approval is carried to version 2; where it breaks the form, nothing is carried, as
-// her own Approve of version 2 would be refused. Each row also reads that the backfill wrote the
-// version, so a run that settled nothing carries nothing and fails the first row.
+//nolint:paralleltest // each subtest runs backfill-block-ids, which installs pmdoc's process-wide block schema.
 func TestABackfillCarriesAnApprovalThroughTheFormGate(t *testing.T) {
 	for _, row := range []struct {
 		name      string
@@ -66,16 +58,9 @@ func TestABackfillCarriesAnApprovalThroughTheFormGate(t *testing.T) {
 	}
 }
 
-// leaveAnswerUnsettled makes markdown the spec of ACME-2, a child of ACME-1, at version 1, which
-// alice approves. A document service with a settle window of an hour, a server's, indexes the
-// decision block region and then writes alice's answer to it, and stops before the window ends
-// (Quiesce: its rooms are written to the store and the settlement is called off). The document
-// then owes a settlement that no version holds yet. It returns the spec's id.
 func leaveAnswerUnsettled(t *testing.T, database *store.Store, written string) string {
 	t.Helper()
 	ctx := context.Background()
-	// Version 1 holds the markdown as the renderer writes it, so the room seeded from it renders
-	// the same text and its settlement writes no version of its own.
 	tree, err := pmdoc.Parse(written)
 	if err != nil {
 		t.Fatalf("parse the spec: %v", err)
@@ -129,17 +114,21 @@ func leaveAnswerUnsettled(t *testing.T, database *store.Store, written string) s
 	}
 
 	at := time.Now().UTC()
-	answer, err := json.Marshal(model.AskAnswer{User: "alice", Selected: []string{"East"}, At: at})
-	if err != nil {
-		t.Fatal(err)
-	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
 	backfillJoinedWrite(t, database, server, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `update asks set state = 'answered', answer = $2 where block_artifact_id = $1 and block_id = 'region'`, artifactID, answer); err != nil {
+		var askID string
+		if err := tx.QueryRow(ctx, `select id::text from asks where block_artifact_id = $1 and block_id = 'region'`, artifactID).Scan(&askID); err != nil {
 			return err
 		}
-		return server.SetBlockAttributes(ctx, artifactID, "region", map[string]any{
-			"state": "answered", "answered_by": "alice", "answered_at": at.Format(time.RFC3339Nano), "selected": []string{"East"}, "answer": nil,
-		}, model.Actor{Kind: "user", ID: "alice"})
+		change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{"East"}, At: at})
+		change.Who, change.At = alice, at
+		ask, err := asks.Settle(ctx, tx, askID, change)
+		if err != nil {
+			return err
+		}
+		blockID := "region"
+		ask.BlockID, ask.BlockArtifactID = &blockID, &artifactID
+		return server.KeepAskBlockInStep(ctx, ask, alice)
 	})
 	if err := server.Quiesce(ctx); err != nil {
 		t.Fatalf("stop the server's document service: %v", err)
@@ -154,8 +143,6 @@ func leaveAnswerUnsettled(t *testing.T, database *store.Store, written string) s
 	return artifactID
 }
 
-// backfillJoinedWrite runs write in a transaction of database joined to service, as a route runs
-// its writes, and commits it through the service's ledger.
 func backfillJoinedWrite(t *testing.T, database *store.Store, service *docs.Service, write func(context.Context, pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
@@ -174,7 +161,6 @@ func backfillJoinedWrite(t *testing.T, database *store.Store, service *docs.Serv
 	}
 }
 
-// backfillVersions is how many versions the document has.
 func backfillVersions(t *testing.T, database *store.Store, artifactID string) int {
 	t.Helper()
 	var versions int
@@ -184,8 +170,6 @@ func backfillVersions(t *testing.T, database *store.Store, artifactID string) in
 	return versions
 }
 
-// backfillReviews is how many reviews the document has, and how many artifact.approved events
-// name it.
 func backfillReviews(t *testing.T, database *store.Store, artifactID string) (reviews, approvals int) {
 	t.Helper()
 	ctx := context.Background()

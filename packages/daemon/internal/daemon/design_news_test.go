@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,11 +18,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -32,24 +37,21 @@ const (
 	reconcileDoc        = "artifact-600"
 )
 
-// reconcilePair is the pair of versions most cases here are owed: the spec from version 4, which
-// the holders took, to version 5, which the gate stands approved at.
 var reconcilePair = record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}
 
-// changeSetDispatch is a Dispatch that answers the two reads the reconcile of a tree's news makes,
-// and records each: what changed between two versions (answer, which defaults to one section and
-// one requirement changed) and the version approved before one (before, which refuses by default,
-// so a case that does not expect the review history read fails if it is made). It shows every
-// document's approval standing, as the read before a merger's start asks it
-// (designGateStandsInDispatch), so the record's gate alone holds the merger here. Every other call
-// reaches the nil Client it embeds.
 type changeSetDispatch struct {
 	dispatch.Client
 	mu      sync.Mutex
 	answer  func(pair record.VersionPair) (dispatch.ArtifactChanges, error)
 	before  func(artifact string, version int) (int, error)
+	passed  []dispatch.Review
 	changes []record.VersionPair
 	history []int
+	t       testing.TB
+}
+
+func (d *changeSetDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "changeSetDispatch", key, id)
 }
 
 func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, from, to int) (dispatch.ArtifactChanges, error) {
@@ -65,24 +67,21 @@ func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, 
 		Blocks:   []dispatch.BlockChange{{ID: "r2", Type: "requirement", Change: dispatch.ChangeChanged}}}, nil
 }
 
-func (d *changeSetDispatch) ApprovedVersionBefore(_ context.Context, artifact string, version int) (int, error) {
+func (d *changeSetDispatch) ApprovedVersionBefore(_ context.Context, artifact string, version int) (int, []dispatch.Review, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.history = append(d.history, version)
 	if d.before == nil {
-		return 0, errors.New("this case reads no review history")
+		return 0, nil, errors.New("this case reads no review history")
 	}
-	return d.before(artifact, version)
+	approved, err := d.before(artifact, version)
+	return approved, d.passed, err
 }
 
 func (d *changeSetDispatch) Approval(ctx context.Context, artifact string) (dispatch.Approval, error) {
 	return standingDispatch{}.Approval(ctx, artifact)
 }
 
-// newsReconcileRig is one tree on a database of its own, gated on its spec, which stands approved at
-// version 5, with the outbox that runs its design_changes rows and its starts over a fake Dispatch
-// and a fake runtime. The root architect took version 5 unless a case says otherwise, so it is owed
-// nothing of its own.
 type newsReconcileRig struct {
 	t       *testing.T
 	ctx     context.Context
@@ -103,14 +102,14 @@ func newNewsReconcileRig(t *testing.T) *newsReconcileRig {
 	r := &newsReconcileRig{t: t, ctx: context.Background(), pool: pool, records: records, client: client, sup: sup, rt: rt}
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, dispatch: client,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), gatedSteps: config.DesignGateRootIssues.Steps(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + reconcileRoot}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + reconcileRoot}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	openTree(t, pool, "LEGION", reconcileRoot)
-	// The root stands in reviewing until a case records it where it needs it: its gate row needs
-	// its record first.
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.inTx(func(tx pgx.Tx) error {
 		return records.PutGate(r.ctx, tx, record.DesignGate{Issue: reconcileRoot, Step: record.DesignStepSpec, ArtifactID: reconcileDoc,
@@ -127,8 +126,6 @@ func (r *newsReconcileRig) inTx(write func(pgx.Tx) error) {
 	}
 }
 
-// member records key in the tree in phase at, the tree's root when it is reconcileRoot, the child
-// of parent otherwise.
 func (r *newsReconcileRig) member(key, parent string, at phase.Phase) record.Issue {
 	r.t.Helper()
 	issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
@@ -140,10 +137,12 @@ func (r *newsReconcileRig) member(key, parent string, at phase.Phase) record.Iss
 	return issue
 }
 
-// told records that issue's audience took version of the spec, replacing whatever the row held
-// (the rig's default for the architect among it), where a raise would keep the greater; a negative
-// version is a row that knows no version of it.
 func (r *newsReconcileRig) told(issue string, audience record.DesignAudience, version int) {
+	r.t.Helper()
+	r.toldAgent(issue, audience, "", version)
+}
+
+func (r *newsReconcileRig) toldAgent(issue string, audience record.DesignAudience, agent claim.Agent, version int) {
 	r.t.Helper()
 	versions := map[record.DesignStep]int{}
 	if version >= 0 {
@@ -154,28 +153,24 @@ func (r *newsReconcileRig) told(issue string, audience record.DesignAudience, ve
 		r.t.Fatal(err)
 	}
 	r.inTx(func(tx pgx.Tx) error {
-		_, err := tx.Exec(r.ctx, `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
-			values ($1, $2, $3, false, now()) on conflict (issue, audience) do update set versions = excluded.versions`,
-			issue, string(audience), encoded)
+		_, err := tx.Exec(r.ctx, `insert into design_news_told (issue, audience, agent, versions, opening_owed, told_at)
+			values ($1, $2, $3, $4, false, now()) on conflict (issue, audience, agent) do update set versions = excluded.versions`,
+			issue, string(audience), string(agent), encoded)
 		return err
 	})
 }
 
-// owesOpening records that the opening is owed to issue's audience.
 func (r *newsReconcileRig) owesOpening(issue string, audience record.DesignAudience) {
 	r.t.Helper()
-	r.inTx(func(tx pgx.Tx) error { return r.records.SettleOpening(r.ctx, tx, issue, audience, true) })
+	r.inTx(func(tx pgx.Tx) error { return r.records.SettleOpening(r.ctx, tx, issue, audience, "", true) })
 }
 
-// holder records role as the holder of issue's phase at entry 1, and its claim as the record holds
-// it: in state, suspended by by when it is suspended, and given entry given.
 func (r *newsReconcileRig) holder(issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource, given int64) claim.Token {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, role)
 	r.inTx(func(tx pgx.Tx) error {
 		if role != claim.RoleArchitect {
-			if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: issue, Role: role, Claim: token, Entry: 1,
-				EntryTask: "Work the phase.", EntryRaisedAt: time.Now().UTC()}); err != nil {
+			if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: issue, Role: role, Claim: token}); err != nil {
 				return err
 			}
 		}
@@ -183,16 +178,20 @@ func (r *newsReconcileRig) holder(issue string, role claim.Role, state supervise
 			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
 			values ($1, 'legion', $2, $3, $4, 1, 'ses', '/sessions/ses.jsonl', $5, 1, 0, 0, 0, 0, $6, $7)`,
 			string(token), reconcileRoot, issue, string(role), string(state), given, string(by))
+		if err != nil {
+			return err
+		}
+		if role != claim.RoleArchitect {
+			_, err = recordtest.SeedEntry(r.ctx, tx, r.records, issue, role, record.RunEntry{Entry: 1, Task: "Work the phase."}, time.Time{})
+		}
 		return err
 	})
 	return token
 }
 
-// machine is the claim of issue's role as its machine holds it: in state, suspended by by, and
-// given entry given, with a session to resume.
 func (r *newsReconcileRig) machine(issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource, given int64) *supervise.Machine {
 	r.t.Helper()
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: mustClaimToken(r.t, issue, role), Project: "legion", Tree: reconcileRoot,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: mustClaimToken(r.t, issue, role), Project: "legion", Tree: reconcileRoot,
 		Issue: issue, Role: role, State: state, Generation: 1, Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl",
 		SuspendedBy: by, GivenEntry: given}, "")
 	if err != nil {
@@ -201,7 +200,6 @@ func (r *newsReconcileRig) machine(issue string, role claim.Role, state supervis
 	return machine
 }
 
-// record writes the change set of pair as Dispatch read it, or as unavailable with reason.
 func (r *newsReconcileRig) record(pair record.VersionPair, reason string) {
 	r.t.Helper()
 	changes := record.DesignChanges{VersionPair: pair, State: record.DesignChangesRead, ReadAt: time.Now().UTC(),
@@ -212,13 +210,11 @@ func (r *newsReconcileRig) record(pair record.VersionPair, reason string) {
 	r.inTx(func(tx pgx.Tx) error { return r.records.PutDesignChanges(r.ctx, tx, changes) })
 }
 
-// reconcile runs the tree's design_changes row as the attempt after attempts failed ones.
 func (r *newsReconcileRig) reconcile(attempts int) error {
 	r.t.Helper()
 	return r.runner.designChanges(r.ctx, record.OutboxRow{ID: 1, Kind: record.OutboxKindDesignChanges, Issue: reconcileRoot, Attempts: attempts})
 }
 
-// recorded is the change set the record holds of pair, and whether it holds one.
 func (r *newsReconcileRig) recorded(pair record.VersionPair) (record.DesignChanges, bool) {
 	r.t.Helper()
 	var changes record.DesignChanges
@@ -231,8 +227,6 @@ func (r *newsReconcileRig) recorded(pair record.VersionPair) (record.DesignChang
 	return changes, held
 }
 
-// historyUnread is what the record holds of question's unread review history, and whether it holds
-// any.
 func (r *newsReconcileRig) historyUnread(question record.DesignHistoryQuestion) (record.DesignHistoryUnread, bool) {
 	r.t.Helper()
 	var unread record.DesignHistoryUnread
@@ -245,24 +239,22 @@ func (r *newsReconcileRig) historyUnread(question record.DesignHistoryQuestion) 
 	return unread, held
 }
 
-// toldOf is issue's audience row as the record holds it, the zero row where there is none.
 func (r *newsReconcileRig) toldOf(issue string, audience record.DesignAudience) record.DesignTold {
 	r.t.Helper()
-	var found record.DesignTold
-	r.inTx(func(tx pgx.Tx) error {
-		rows, err := r.records.TreeTold(r.ctx, tx, reconcileRoot)
-		for _, row := range rows {
-			if row.Issue == issue && row.Audience == audience {
-				found = row
-			}
-		}
-		return err
-	})
-	return found
+	return r.recordOf(issue, audience, "")
 }
 
-// newsStarts is every news-only start the outbox holds (record.SuperviseRequest.News), oldest first,
-// each with its request.
+func (r *newsReconcileRig) recordOf(issue string, audience record.DesignAudience, agent claim.Agent) record.DesignTold {
+	r.t.Helper()
+	var rows []record.DesignTold
+	r.inTx(func(tx pgx.Tx) error {
+		var err error
+		rows, err = r.records.TreeTold(r.ctx, tx, reconcileRoot)
+		return err
+	})
+	return record.ToldRow(rows, issue, audience, agent)
+}
+
 func (r *newsReconcileRig) newsStarts() []entryStartRow {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, issue, payload from outbox where kind = 'supervise'
@@ -292,7 +284,6 @@ func (r *newsReconcileRig) newsStarts() []entryStartRow {
 	return starts
 }
 
-// startsTo is who each news-only start goes to, `<issue>/<role>@<phase>`, oldest first.
 func startsTo(starts []entryStartRow) []string {
 	to := make([]string, len(starts))
 	for i, start := range starts {
@@ -301,11 +292,9 @@ func startsTo(starts []entryStartRow) []string {
 	return to
 }
 
-// pendingNews is the task machine holds pending, and the news that task carries, decoded; it fails
-// the test where the machine holds no task.
 func pendingNews(t *testing.T, machine *supervise.Machine) (string, record.DeliveryNews) {
 	t.Helper()
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	pending := machine.Claim().Pending
 	if pending == nil {
 		t.Fatalf("the claim %s holds no task, want the one the start delivered", machine.Claim().Token)
@@ -319,14 +308,10 @@ func pendingNews(t *testing.T, machine *supervise.Machine) (string, record.Deliv
 	return pending.Task, news
 }
 
-// heldItem is the news of the spec from version from to version 5 to issue's holder.
 func heldItem(issue string, from int) record.DeliveryNewsItem {
 	return newsItem(issue, record.AudienceHolder, record.DesignStepSpec, reconcileDoc, from, 5)
 }
 
-// The reconcile reads each pair of versions it needs once, whoever is owed it: two members that
-// took the same version are owed the same change set, which is read from Dispatch once, recorded,
-// and told to each by a news-only start of its own.
 func TestAChangeSetIsReadOnceAndReusedByTwoMembers(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -352,14 +337,6 @@ func TestAChangeSetIsReadOnceAndReusedByTwoMembers(t *testing.T) {
 	}
 }
 
-// A Dispatch build without the changes route answers its router's 404 `no route for …`
-// (dispatch.ErrNoChangesRoute). While Dispatch rolls out, two builds serve, and the next attempt
-// can reach the build that has the route, so that answer is ridden out on the row's backoff as any
-// failed read is: the attempt returns it for the outbox to retry and records nothing. A later
-// attempt that reaches the newer build records the pair read and sends the news; a pair every
-// attempt was refused that way is recorded unavailable on the row's last attempt, with Dispatch's
-// refusal in its reason, and the news goes, naming the versions and why the change list could not
-// be read.
 func TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttempts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -375,8 +352,6 @@ func TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttemp
 			r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, 4)
 			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
-			// The build with the route answers from the attempt after the refused ones; each call
-			// is counted in changes before it is answered.
 			r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 				if len(r.client.changes) > tc.refused {
 					return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
@@ -418,10 +393,6 @@ func TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttemp
 	}
 }
 
-// A document Dispatch no longer holds answers the changes route 404 ARTIFACT_NOT_FOUND
-// (dispatch.ErrDocumentNotFound): a deleted document does not come back with a wait, so its pair is
-// recorded unavailable at once, with a reason that says the document is gone and not that the route
-// is missing. The row finishes without a retry, and the news goes.
 func TestAPairOfADocumentDispatchNoLongerHoldsIsRecordedUnavailableWithNoRetry(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -449,11 +420,6 @@ func TestAPairOfADocumentDispatchNoLongerHoldsIsRecordedUnavailableWithNoRetry(t
 	}
 }
 
-// A document Dispatch no longer holds answers its review history 404 ARTIFACT_NOT_FOUND
-// (dispatch.ErrDocumentNotFound) as it answers the changes route: a deleted document does not
-// come back with a wait, so the question is recorded unread at once, with a reason that says the
-// document is gone, and the told row still knows no version. The row finishes on its first attempt
-// with no retry, and the news goes, saying that the version the holder last took could not be read.
 func TestAReviewHistoryOfADocumentDispatchNoLongerHoldsIsRecordedUnreadWithNoRetry(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -483,9 +449,6 @@ func TestAReviewHistoryOfADocumentDispatchNoLongerHoldsIsRecordedUnreadWithNoRet
 	}
 }
 
-// Any other failed read is ridden out on the row's backoff: the attempt returns the error, so the
-// outbox retries it, and records nothing; the row's third attempt records the pair unavailable with
-// the last error instead, so the news goes and a merger held for it is released.
 func TestARunOfFailedReadsIsRetriedThenRecordedUnavailable(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -523,12 +486,6 @@ func TestARunOfFailedReadsIsRetriedThenRecordedUnavailable(t *testing.T) {
 	}
 }
 
-// A change of decision blocks alone tells nobody anything of the work: each holder's told version,
-// and the root architect's, rises straight to the approved one, and nothing is sent. The one
-// exception is a holder owed the opening (the gate closed on that version, the holder was told so,
-// and a person approved it later): it is owed a task with the opening and the words that nothing its
-// issue holds changed, so its news-only start is queued, and its told version waits for that task's
-// confirmation.
 func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -551,7 +508,7 @@ func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T
 
 	for _, audience := range []record.DesignAudience{record.AudienceHolder, record.AudienceArchitect} {
 		if took, _ := r.toldOf(reconcileRoot, audience).Took(record.DesignStepSpec); took != 5 {
-			t.Fatalf("%s's %s took %d after a decision-only change, want it raised to 5", reconcileRoot, audience, took)
+			t.Fatalf("%s's %s took %d after an ask-only change, want it raised to 5", reconcileRoot, audience, took)
 		}
 	}
 	if took, _ := r.toldOf(reconcileChild, record.AudienceHolder).Took(record.DesignStepSpec); took != 4 {
@@ -577,12 +534,6 @@ func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T
 	}
 }
 
-// A version that holds the same text as the version each holder took tells nobody anything of the
-// work, as a decision-only one does: the record keeps the pair as unchanged, each holder's told
-// version and the root architect's rise straight to the approved one, and no task is sent, though
-// both holders are in a turn and the claim of each would take one. The control is the same tree
-// answered with a changed section: the pair is not unchanged, nothing rises, and each holder and
-// the root architect gets a news-only start.
 func TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -635,12 +586,6 @@ func TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews(t *test
 	}
 }
 
-// A told row that knows no version of a step is resolved into the record, once: the reconcile reads
-// the version approved before the new one from Dispatch's review history and writes it into that
-// row, so every later reader names the same pair. With an earlier approval the pair runs from it
-// and its change set is read; with none, the pair runs from version 0, which Dispatch's route
-// refuses and nothing needs to compare, so it is recorded read with no change listed and Dispatch
-// is not asked.
 func TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -681,19 +626,55 @@ func TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow(t *testing.T)
 				t.Fatalf("the news-only starts = %v, want the reviewer's", got)
 			}
 
-			// A second reconcile reads the history no more: the row knows the version now.
 			if err := r.reconcile(0); err != nil || len(r.client.history) != 1 {
 				t.Fatalf("a second reconcile = %v reading the history %d times, want no error and no second read", err, len(r.client.history))
 			}
 		})
 	}
+
+	t.Run("a member's row, past approvals that are no person's", func(t *testing.T) {
+		r := newNewsReconcileRig(t)
+		logs := &syncBuffer{}
+		r.runner.log = slog.New(slog.NewJSONHandler(logs, nil))
+		r.member(reconcileRoot, "", phase.Reviewing)
+		r.member(reconcileChild, reconcileRoot, phase.Implementing)
+		r.told(reconcileRoot, record.AudienceHolder, 4)
+		r.told(reconcileChild, record.AudienceHolder, -1)
+		r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+		r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
+		r.client.before = func(artifact string, version int) (int, error) {
+			if artifact != reconcileDoc || version != 5 {
+				return 0, fmt.Errorf("asked the history of %s before %d, want %s before 5", artifact, version, reconcileDoc)
+			}
+			return 3, nil
+		}
+		r.client.passed = []dispatch.Review{
+			{Version: 4, State: "approved", Actor: dispatch.Actor{Kind: "session", ID: "session-architect"}, Kind: new("person"), CarryKnown: true},
+			{Version: 2, State: "approved", Actor: dispatch.Actor{Kind: "github_app", ID: "legion-implement"}, Kind: new("person"), CarryKnown: true},
+		}
+
+		if err := r.reconcile(0); err != nil {
+			t.Fatalf("reconcile the tree's news: %v", err)
+		}
+
+		if took, known := r.toldOf(reconcileChild, record.AudienceHolder).Took(record.DesignStepSpec); !known || took != 3 {
+			t.Fatalf("the member's told version = %d (known %t), want 3 written from the review history", took, known)
+		}
+		lines := loggedMessages(t, logs.String(), intake.NotAPersonsApprovalLine)
+		var named []string
+		for _, line := range lines {
+			if _, issue := line["issue"]; issue || line["read"] != "design_news" || line["tree"] != reconcileRoot || line["artifact"] != reconcileDoc {
+				t.Fatalf("line %q = %v, want read design_news, tree %s, artifact %s and no issue", intake.NotAPersonsApprovalLine, line, reconcileRoot, reconcileDoc)
+			}
+			named = append(named, fmt.Sprintf("v%v %v", line["version"], line["actor"]))
+		}
+		slices.Sort(named)
+		if want := []string{"v2 github_app:legion-implement", "v4 session:session-architect"}; !slices.Equal(named, want) {
+			t.Fatalf("lines %q name %v, want one for each review passed over, %v", intake.NotAPersonsApprovalLine, named, want)
+		}
+	})
 }
 
-// A phase start carries the news its role is owed, read from the record when the start runs: the
-// reviewer's start carries what the tester was owed and never took — its delivery was dropped when
-// the tester completed — since the told row is the issue's, not a session's. The control is the
-// same start while the pair's change set is not recorded yet: it carries its own text alone and
-// the news stays owed.
 func TestAPhaseStartIntoReviewingCarriesTheNewsTheTesterNeverTook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -740,8 +721,6 @@ func TestAPhaseStartIntoReviewingCarriesTheNewsTheTesterNeverTook(t *testing.T) 
 	}
 }
 
-// The held phase's retry hands the role the work of the entry it is still on (ResendEntry), and
-// its task carries the news the role is owed as any phase start's does (R5).
 func TestAHeldRestartsTaskCarriesTheNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -749,8 +728,6 @@ func TestAHeldRestartsTaskCarriesTheNews(t *testing.T) {
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.holder(reconcileRoot, claim.RoleImplementer, supervise.StateIdle, "", 1)
 	r.record(reconcilePair, "")
-	// The worker confirmed the entry's last task and its turn ended: it holds that entry as given
-	// and no task, which is what the retry's mark is for.
 	machine := r.machine(reconcileRoot, claim.RoleImplementer, supervise.StateIdle, "", 1)
 	const retry = "Retry the phase. Reason: the operator retried it."
 	row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer,
@@ -768,10 +745,6 @@ func TestAHeldRestartsTaskCarriesTheNews(t *testing.T) {
 	}
 }
 
-// A news-only start names the phase of the member it tells, and a member that has left that phase
-// has a new holder whose own start carries the news: the start finishes without acting, handing
-// the old phase's claim nothing. The same start once the member stands in that phase again is the
-// control: it hands the claim its news.
 func TestANewsOnlyStartForAMemberWhosePhaseMovedFinishesWithoutActing(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -786,7 +759,7 @@ func TestANewsOnlyStartForAMemberWhosePhaseMovedFinishesWithoutActing(t *testing
 	if err := r.runner.execute(r.ctx, row); err != nil {
 		t.Fatalf("run the news-only start of a phase the member left: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if pending := machine.Claim().Pending; pending != nil || len(r.rt.Calls()) != 0 {
 		t.Fatalf("the reviewer's claim holds %+v and the runtime saw %d calls, want nothing: the start finishes without acting",
 			pending, len(r.rt.Calls()))
@@ -794,6 +767,7 @@ func TestANewsOnlyStartForAMemberWhosePhaseMovedFinishesWithoutActing(t *testing
 
 	root.Phase = phase.Reviewing
 	putOutboxIssue(t, r.pool, r.records, root)
+	seedEntryRun(t, r.pool, reconcileRoot, claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "Work the phase."}, time.Time{})
 	if err := r.runner.execute(r.ctx, row); err != nil {
 		t.Fatalf("run the news-only start once the member stands in reviewing: %v", err)
 	}
@@ -802,10 +776,6 @@ func TestANewsOnlyStartForAMemberWhosePhaseMovedFinishesWithoutActing(t *testing
 	}
 }
 
-// A member in accepting is held by the architect that owns it, here the tree's root architect: the
-// reconcile queues the news-only start on that architect's claim, and the start hands it the holder
-// form of the member's news — the change list and the accepting answer, sign-off or a move back —
-// and no summary of the tree, since the root architect took the approved version itself.
 func TestANewsOnlyStartForAnAcceptingMemberReachesItsOwningArchitectInTheHolderForm(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -841,9 +811,6 @@ func TestANewsOnlyStartForAnAcceptingMemberReachesItsOwningArchitectInTheHolderF
 	}
 }
 
-// The entry sweep's tick is the backstop for news no fact queued a reconcile for: a tree owed news
-// with no design_changes row queued gets one, a tree owed nothing gets none, and the next tick
-// queues no second beside the one still to run.
 func TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -857,10 +824,10 @@ func TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther(t *testing.T) {
 			LatestVersion: 5, ApprovedVersion: new(5), EverOpened: true}); err != nil {
 			return err
 		}
-		if err := r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceHolder, raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now()); err != nil {
+		if err := r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceHolder, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now()); err != nil {
 			return err
 		}
-		return r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceArchitect, raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now())
+		return r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceArchitect, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now())
 	})
 	sweeper := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(), dispatchProject: "LEGION",
 		log: quietLogger()}
@@ -894,11 +861,6 @@ func TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther(t *testing.T) {
 	}
 }
 
-// While the project is paused, the sweep's backstop queues no reconcile (queueOwedDesignNews), as
-// the entry sweep's gate answers no then (admit's OwesEntryWork): the pause holds every news-only
-// start a reconcile queues, so the tree stays owed for the whole pause, and a reconcile queued at
-// every tick would ask Dispatch again to send nothing. The first tick after the resume queues the
-// reconcile of the tree still owed.
 func TestTheSweepQueuesNoReconcileWhileTheProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)

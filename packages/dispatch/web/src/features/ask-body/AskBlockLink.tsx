@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { isDecisionAsk } from "../inbox/ask-decision";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { blockFragment } from "../refs/block-reference";
-import { buildIssuePath, buildProjectPath } from "../refs/routes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { ASK_LINK_WORDS } from "./ask-body-words";
 
 export function AskBlockLink({ ask }: { ask: OwnedAsk }): ReactNode {

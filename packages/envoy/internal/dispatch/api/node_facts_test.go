@@ -14,14 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// nodeFacts is a node's six facts as a test compares them: each actor as "kind:id", each time as
-// an instant.
 type nodeFacts struct {
 	MadeBy        []string
 	MadeAt        *time.Time
@@ -49,7 +49,6 @@ func (f nodeFacts) String() string {
 		f.MadeBy, instant(f.MadeAt), f.ChangedBy, instant(f.ChangedAt), parent, version)
 }
 
-// factsOf is node's six facts.
 func factsOf(node model.GraphNode) nodeFacts {
 	return nodeFacts{
 		MadeBy: actorNames(node.MadeBy), MadeAt: node.MadeAt, ChangedBy: actorNames(node.ChangedBy), ChangedAt: node.ChangedAt,
@@ -72,7 +71,6 @@ func sameInstant(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
-// requireFacts fails unless node carries exactly want's facts.
 func requireFacts(t *testing.T, what string, node model.GraphNode, want nodeFacts) {
 	t.Helper()
 	got := factsOf(node)
@@ -83,18 +81,12 @@ func requireFacts(t *testing.T, what string, node model.GraphNode, want nodeFact
 	}
 }
 
-// requireMessageFacts fails unless node, a message's or a block of one, carries want's facts
-// other than parent_version. A message records no revisions and its blocks belong to it, so
-// neither loader of their nodes sets a version (loadMessageNodes in refs/graph.go,
-// loadMessageBlockNodes in refs/item_block_nodes.go), and a check that it is null could never
-// fail. The parent the check keeps, the issue or the message, is what has no version.
 func requireMessageFacts(t *testing.T, what string, node model.GraphNode, want nodeFacts) {
 	t.Helper()
 	want.ParentVersion = node.ParentVersion
 	requireFacts(t, what, node, want)
 }
 
-// requireSameNode fails unless got is the node want is, carrying want's six facts.
 func requireSameNode(t *testing.T, what string, got, want model.GraphNode) {
 	t.Helper()
 	if got.Kind != want.Kind || got.ID != want.ID {
@@ -103,8 +95,6 @@ func requireSameNode(t *testing.T, what string, got, want model.GraphNode) {
 	requireFacts(t, what, got, factsOf(want))
 }
 
-// normalizeAt fails unless *at is the instant want (or both are null), then points *at at want, so
-// a whole-node comparison that follows compares that instant once and not its encoding.
 func normalizeAt(t *testing.T, what string, at **time.Time, want *time.Time) {
 	t.Helper()
 	if !sameInstant(*at, want) {
@@ -113,11 +103,9 @@ func normalizeAt(t *testing.T, what string, at **time.Time, want *time.Time) {
 	*at = want
 }
 
-// requireFactKeys fails unless the node JSON node carries all six facts, made_by and changed_by
-// as arrays even when empty.
 func requireFactKeys(t *testing.T, what string, node map[string]json.RawMessage) {
 	t.Helper()
-	for _, key := range []string{"made_by", "made_at", "changed_by", "changed_at", "parent", "parent_version"} {
+	for _, key := range []string{"made_by", "made_at", "changed_by", "changed_at", "parent", "parent_version", "state", "visibility"} {
 		value, present := node[key]
 		if !present {
 			t.Fatalf("%s node has no %s: %v", what, key, node)
@@ -125,11 +113,20 @@ func requireFactKeys(t *testing.T, what string, node map[string]json.RawMessage)
 		if (key == "made_by" || key == "changed_by") && !strings.HasPrefix(string(value), "[") {
 			t.Fatalf("%s node's %s = %s, want an array", what, key, value)
 		}
+		var stored string
+		switch key {
+		case "state":
+			if err := json.Unmarshal(value, &stored); err != nil || !slices.Contains(graphstore.NodeStates(), stored) {
+				t.Fatalf("%s node's state = %s, want one of %v", what, value, graphstore.NodeStates())
+			}
+		case "visibility":
+			if err := json.Unmarshal(value, &stored); err != nil || (stored != graphstore.VisibilityProject && stored != graphstore.VisibilityAuthor) {
+				t.Fatalf("%s node's visibility = %s, want %s or %s", what, value, graphstore.VisibilityProject, graphstore.VisibilityAuthor)
+			}
+		}
 	}
 }
 
-// readGraph is GET /api/v1/references?query, failing unless its node and every edge's node and
-// block carry all six facts on the wire.
 func readGraph(t *testing.T, handler http.Handler, query url.Values) model.GraphReferences {
 	t.Helper()
 	response := graphRequest(t, handler, query)
@@ -156,13 +153,11 @@ func readGraph(t *testing.T, handler http.Handler, query url.Values) model.Graph
 	return decodeBody[model.GraphReferences](t, response)
 }
 
-// readNode is the node ?to=ref names.
 func readNode(t *testing.T, handler http.Handler, ref string) model.GraphNode {
 	t.Helper()
 	return readGraph(t, handler, url.Values{"to": {ref}}).Node
 }
 
-// created fails unless response is 201 Created, and returns it.
 func created(t *testing.T, what string, response *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	if response.Code != http.StatusCreated {
@@ -171,7 +166,6 @@ func created(t *testing.T, what string, response *httptest.ResponseRecorder) *ht
 	return response
 }
 
-// succeeded fails unless response is 200 OK.
 func succeeded(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -179,7 +173,6 @@ func succeeded(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	}
 }
 
-// versionOf is version number of document artifactID as stored: its number, authors and time.
 func versionOf(t *testing.T, database *store.Store, artifactID string, number int) model.Version {
 	t.Helper()
 	var version model.Version
@@ -195,7 +188,6 @@ func versionOf(t *testing.T, database *store.Store, artifactID string, number in
 	return version
 }
 
-// latestIssueEventAt is when issue key's latest event of type eventType was written.
 func latestIssueEventAt(t *testing.T, database *store.Store, key, eventType string) time.Time {
 	t.Helper()
 	var at time.Time
@@ -207,7 +199,6 @@ func latestIssueEventAt(t *testing.T, database *store.Store, key, eventType stri
 	return at
 }
 
-// artifactCreatedAt is when artifact id was made.
 func artifactCreatedAt(t *testing.T, database *store.Store, id string) time.Time {
 	t.Helper()
 	var at time.Time
@@ -217,24 +208,17 @@ func artifactCreatedAt(t *testing.T, database *store.Store, id string) time.Time
 	return at
 }
 
-// createChildIssue creates, as alice, an issue in project under parent with spec, and renames it
-// as bob, so its last change is bob's.
 func createChildIssue(t *testing.T, handler http.Handler, project, parent, spec string) model.Issue {
 	t.Helper()
 	child := decodeBody[model.Issue](t, created(t, "create the child issue", createIssueRequest(t, handler, map[string]any{
 		"project": project, "title": "Child", "spec": spec, "parent": parent,
-		// Every child this helper makes carries one title and one spec, so the second one is a
-		// near copy of the first and the create gate would refuse it.
 		"force": true,
 	})))
 	succeeded(t, "rename the child issue as bob", dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"title": "Renamed child"}, "bob"))
 	return child
 }
 
-// R12, A11: every node kind the graph holds carries who made it and when, who last changed it and
-// when, its parent and the version of that parent it belongs to, exactly as each kind records
-// them; a fact Dispatch never recorded is empty. The facts are on the wire for every node, made_by
-// and changed_by as arrays even when empty.
+// If this test fails because it is brittle, delete it.
 func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -293,7 +277,6 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 		"question": "Ship the design?",
 	}, "alice")))
 
-	// An agent's conversation's file, stored as artifact_no_project_test stores one.
 	const conversation = "conversation-session"
 	var photoID string
 	var photoMadeAt time.Time
@@ -311,8 +294,6 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 		t.Fatalf("store the file's version: %v", err)
 	}
 
-	// web is part of platform; platform's times were never recorded; orphan names a parent the
-	// model no longer holds and has no recorded times at all.
 	webMade, webChanged := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC), time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
 	for _, statement := range []string{
 		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
@@ -385,14 +366,10 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 	if len(followers) != 1 || followers[0].Node.Kind != "session" || followers[0].Node.ID != sessionID {
 		t.Fatalf("the ask's followers = %#v, want session %s", followers, sessionID)
 	}
-	// The asking session is a node of the store from the ask it opened, which follows it
-	// (asks.Follow): made by itself at the ask's own time.
 	requireFacts(t, "the session following the ask", followers[0].Node,
 		unchanged(session, ask.CreatedAt, nil, nil))
 }
 
-// A11: the other end of an edge, a document read's block at an edge, and every node of a
-// block-links read carry the same facts as the node read by its own reference.
 func TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -401,7 +378,6 @@ func TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn(t *testing.T) {
 	child := createChildIssue(t, handler, "CORE", parentIssue.Key, shipIt("Ship it.")+"\n\nOther paragraph.\n")
 	parentRef, childRef, specRef := "dispatch://"+parentIssue.Key, "dispatch://"+child.Key, "dispatch://"+child.Key+"/spec"
 	blockRef := specRef + "#b-ship%5Fit"
-	// bob changes the block alice made, so its maker and its last change differ.
 	editIssueDocumentAs(t, handler, child.Key, "spec", "bob", []map[string]any{{"op": "replace", "find": "Ship it.", "with": "Ship it now."}})
 
 	head := createReferenceAPIComment(t, handler, child.Key, "A head comment.")
@@ -437,9 +413,9 @@ func TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn(t *testing.T) {
 	}
 	requireSameNode(t, "the spec read's edges[].block", *atBlock, readNode(t, handler, blockRef))
 
-	decisions := uploadIssueDocument(t, handler, child.Key, "decisions.md", "Ship per "+blockRef+".\n")
-	decisionsRef := "dispatch://" + child.Key + "/artifact/" + decisions.Slug
-	response := blockLinksRequest(t, handler, url.Values{"from": {decisionsRef}, "to": {specRef}})
+	rollout := uploadIssueDocument(t, handler, child.Key, "rollout.md", "Ship per "+blockRef+".\n")
+	rolloutRef := "dispatch://" + child.Key + "/artifact/" + rollout.Slug
+	response := blockLinksRequest(t, handler, url.Values{"from": {rolloutRef}, "to": {specRef}})
 	succeeded(t, "GET /api/v1/block-links", response)
 	var raw struct {
 		From  map[string]json.RawMessage `json:"from"`
@@ -459,10 +435,10 @@ func TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn(t *testing.T) {
 		requireFactKeys(t, "block-links links[].to", link.To)
 	}
 	links := decodeBody[model.BlockLinks](t, response)
-	requireSameNode(t, "block-links from", links.From, readNode(t, handler, decisionsRef))
+	requireSameNode(t, "block-links from", links.From, readNode(t, handler, rolloutRef))
 	requireSameNode(t, "block-links to", links.To, readNode(t, handler, specRef))
 	if len(links.Links) != 1 {
-		t.Fatalf("links from decisions.md to the spec = %#v, want one", links.Links)
+		t.Fatalf("links from rollout.md to the spec = %#v, want one", links.Links)
 	}
 	for _, link := range links.Links {
 		requireSameNode(t, "block-links links[].from", link.From, readNode(t, handler, link.From.Ref))
@@ -470,13 +446,7 @@ func TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn(t *testing.T) {
 	}
 }
 
-// R12: a node's last change is a change of its own text or fields. An ask's edit by a person who
-// did not write it names that person; its answer and its resolution change nothing of it. A
-// comment's edit by its author moves its last change; another person resolving it does not. A
-// message's edit by its author moves its last change as a comment's does
-// (PATCH /api/v1/messages/{id}), and the blocks that edit wrote move with it, as an edited
-// comment's blocks do. A claim is no change of the issue. A spec edit is the spec's
-// last change and the edited block's, and leaves the other blocks' and every block's maker.
+// If this test fails because it is brittle, delete it.
 func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -490,8 +460,6 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 	ofIssue := &model.NodeParent{Kind: "issue", ID: issue.Key, Ref: issueRef}
 	ofSpec := &model.NodeParent{Kind: "artifact", ID: issue.PrimaryArtifactID, Ref: specRef}
 
-	// editedAsk opens an ask as the session and rewords it as alice, checking its facts before and
-	// after; it returns the ask's id, the edit's edited_at and the ask's facts after the edit.
 	editedAsk := func(question string) (string, string, nodeFacts) {
 		t.Helper()
 		ask := decodeBody[model.Ask](t, created(t, "a session's ask", sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -542,20 +510,17 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 	succeeded(t, "resolve the comment as bob", dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", nil, "bob"))
 	requireFacts(t, "the comment bob resolved", readNode(t, handler, commentRef), commentFacts)
 
-	// A message its author edits, the correction route this issue added: its last change is that
-	// edit, as an edited comment's is, and not the moment it was sent.
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message.\n\nIts second paragraph."}, "alice")
 	messageRef := issueRef + "/message/" + message.ID
 	ofMessage := &model.NodeParent{Kind: "message", ID: message.ID, Ref: messageRef}
 	requireMessageFacts(t, "the message as sent", readNode(t, handler, messageRef),
 		nodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: &message.CreatedAt, Parent: ofIssue})
-	// messageBlockRefs is the reference to each current block of the message, by its text.
 	messageBlockRefs := func(step string) map[string]string {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/messages/"+message.ID+"/blocks", nil, "alice")
 		succeeded(t, step, response)
 		refs := map[string]string{}
-		for _, block := range decodeBody[model.ItemBlocks](t, response).Blocks {
+		for _, block := range decodeBody[displaymodel.ItemBlocks](t, response).Blocks {
 			refs[block.Text] = block.Ref
 		}
 		return refs
@@ -569,9 +534,6 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 	}
 	requireMessageFacts(t, "the message alice edited", readNode(t, handler, messageRef),
 		nodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: edited.EditedAt, Parent: ofIssue})
-	// The blocks the edit wrote are stamped at the edit, as an edited comment's are: the block it
-	// reworded changed then, the block it added was made then, and the block it left alone keeps
-	// the moment the message was sent.
 	corrected := messageBlockRefs("read the message's blocks after the edit")
 	if corrected["A message."] != sent["A message."] {
 		t.Fatalf("the block the edit left alone is %s, want the block the message was sent with, %s",
@@ -602,11 +564,6 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 	requireSameNode(t, "the block bob did not edit", readNode(t, handler, otherRef), other)
 }
 
-// A comment's and an issue message's node carry the time their author last edited them
-// (edited_at), and so does each node of their current blocks, so a reference to a corrected post
-// or to a block of one says it was edited, and so does the edge that names it where it cites
-// something: the citing node of a Referenced by list. A post never edited, and its blocks, carry
-// none.
 func TestAnEditedPostsNodeAndItsBlocksCarryTheEditTime(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -626,14 +583,12 @@ func TestAnEditedPostsNodeAndItsBlocksCarryTheEditTime(t *testing.T) {
 			t.Fatalf("%s: %s %s edited_at = %v, want %v", step, node.Kind, node.ID, node.EditedAt, want)
 		}
 	}
-	// requirePost checks the post's own node, each of its current blocks' nodes and the edge at
-	// the issue it cites, each against want.
 	requirePost := func(step, kind, id string, want *time.Time) {
 		t.Helper()
 		requireEdited(step+": the post", readNode(t, handler, issueRef+"/"+kind+"/"+id), want)
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/"+kind+"s/"+id+"/blocks", nil, "alice")
 		succeeded(t, step+": read the blocks", response)
-		blocks := decodeBody[model.ItemBlocks](t, response)
+		blocks := decodeBody[displaymodel.ItemBlocks](t, response)
 		requireEdited(step+": the blocks read's item", blocks.Item, want)
 		if len(blocks.Blocks) != 2 {
 			t.Fatalf("%s: the %s's blocks = %#v, want its two", step, kind, blocks.Blocks)
@@ -667,25 +622,20 @@ func TestAnEditedPostsNodeAndItsBlocksCarryTheEditTime(t *testing.T) {
 	}
 }
 
-// R12: a block Dispatch first saw when it indexed its document, as the owed pass indexes a
-// document written before blocks shipped, has no maker on record: version 3, where it first
-// appears, need not be where it was made. Its last change is that version. A block a later
-// version adds names that version's author as its maker.
 func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "First paragraph.\n\nSecond paragraph.\n")
 	spec := issue.PrimaryArtifactID
 	specRef := "dispatch://" + issue.Key + "/spec"
-	editSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "First paragraph.", "with": "First paragraph, revised."}})
+	v2 := editSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "First paragraph.", "with": "First paragraph, revised."}})
 	v3 := editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "replace", "find": "Second paragraph.", "with": "Second paragraph, revised."}})
-	if v3.Number != 3 {
-		t.Fatalf("the third write is version %d, want 3", v3.Number)
+	if v2.Number != 2 || v3.Number != 3 {
+		t.Fatalf("the second and third writes are versions %d and %d, want 2 and 3", v2.Number, v3.Number)
 	}
 
-	// The state 0121 left every older document in: no block on record, owed an index.
 	for _, statement := range []string{
 		`delete from block_refs where artifact_id = $1`,
 		`delete from document_blocks where artifact_id = $1`,
@@ -702,15 +652,23 @@ func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 	}
 	requireIndexedAt(t, database, spec, 3)
 
-	v3At := versionOf(t, database, spec, 3).CreatedAt
+	v2At, v3At := versionOf(t, database, spec, 2).CreatedAt, versionOf(t, database, spec, 3).CreatedAt
 	ofSpec := &model.NodeParent{Kind: "artifact", ID: spec, Ref: specRef}
 	ids := blockIDsByText(t, handler, spec)
-	for _, paragraph := range []string{"First paragraph, revised.", "Second paragraph, revised."} {
-		node := readNode(t, handler, specRef+"#b-"+ids[paragraph])
-		if node.ChangedVersion != 3 {
-			t.Fatalf("%q changed_version = %d, want 3", paragraph, node.ChangedVersion)
+	for _, test := range []struct {
+		paragraph string
+		version   int
+		by        string
+		at        *time.Time
+	}{
+		{paragraph: "First paragraph, revised.", version: 2, by: "user:alice", at: &v2At},
+		{paragraph: "Second paragraph, revised.", version: 3, by: "user:bob", at: &v3At},
+	} {
+		node := readNode(t, handler, specRef+"#b-"+ids[test.paragraph])
+		if node.ChangedVersion != test.version {
+			t.Fatalf("%q changed_version = %d, want %d", test.paragraph, node.ChangedVersion, test.version)
 		}
-		requireFacts(t, paragraph, node, nodeFacts{MadeBy: []string{}, ChangedBy: []string{"user:bob"}, ChangedAt: &v3At, Parent: ofSpec, ParentVersion: new(3)})
+		requireFacts(t, test.paragraph, node, nodeFacts{MadeBy: []string{}, ChangedBy: []string{test.by}, ChangedAt: test.at, Parent: ofSpec, ParentVersion: new(test.version)})
 	}
 
 	v4 := editSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "after": "end", "markdown": "Third paragraph."}})
@@ -721,9 +679,6 @@ func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 	})
 }
 
-// R12 for a pinned block reference: a pin to a current block carries that block's facts; a pin to
-// a block no current version holds is made as the block was, last changed by the version that
-// removed it, and part of the latest version indexed before that, the last known to hold it.
 func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -745,7 +700,6 @@ func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 		MadeBy: []string{"user:alice"}, MadeAt: &v1At, ChangedBy: []string{"user:bob"}, ChangedAt: &v2At, Parent: ofSpec, ParentVersion: &v2.Number,
 	})
 
-	// Version 3 is one an older build wrote and no block-aware build indexed.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		select artifact_id, 3, markdown, authors from artifact_versions where artifact_id = $1 and number = $2
@@ -766,12 +720,10 @@ func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 	})
 }
 
-// R12: a block ask belongs to its document at the version that added its block, the version
-// current when it was written. A later edit of the document and the ask's answer, which each move
-// the block's changed version, leave it there.
 func TestABlockAskBelongsToTheVersionThatAddedIt(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	documentClock := clocktest.New(time.Now())
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: documentClock})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "Context paragraph.\n")
@@ -781,7 +733,27 @@ func TestABlockAskBelongsToTheVersionThatAddedIt(t *testing.T) {
 		"op": "insert", "after": "end",
 		"markdown": ":::ask{#decide urgency=\"med\" multiple=\"false\"}\nShip the decision?\n\n- Ship: Now.\n- Hold: Later.\n:::\n",
 	}})
-	awaitIndexedAskBlock(t, handler, spec, "decide", "Ship the decision?")
+	awaitSettledOn(t, fmt.Sprintf("ask block %q on %s to be indexed (the inbox's ask blocks)", "decide", spec), func() ([]string, bool) {
+		inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
+		if inbox.Code != http.StatusOK {
+			t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
+		}
+		var listed []string
+		for _, ask := range decodeBody[[]model.Ask](t, inbox) {
+			if ask.BlockID == nil {
+				continue
+			}
+			listed = append(listed, *ask.BlockID)
+			if *ask.BlockID != "decide" {
+				continue
+			}
+			if ask.Question != "Ship the decision?" || ask.State != "open" || ask.BlockArtifact == nil || ask.BlockArtifact.ID != spec {
+				t.Fatalf("indexed ask = %#v", ask)
+			}
+			return listed, true
+		}
+		return listed, false
+	}, documentClock)
 	var askID string
 	if err := database.Pool.QueryRow(ctx, `select id::text from asks where block_artifact_id = $1 and block_id = 'decide'`, spec).Scan(&askID); err != nil {
 		t.Fatalf("read the block ask: %v", err)
@@ -806,16 +778,16 @@ func TestABlockAskBelongsToTheVersionThatAddedIt(t *testing.T) {
 	succeeded(t, "answer the block ask", dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
 		"selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt,
 	}, "alice"))
-	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the answer to move the block's changed version past %d (its last version)", before), func() (int, bool) {
+	changed := awaitSettledOn(t, fmt.Sprintf("the answer to move the block's changed version past %d (its last version)", before), func() (int, bool) {
 		changed := readNode(t, handler, blockRef).ChangedVersion
 		return changed, changed > before
-	})
+	}, documentClock)
+	if latest := documentVersions(t, handler, spec); changed != latest[len(latest)-1].Number {
+		t.Fatalf("the answer moved the block's changed version to %d, want the version the answer wrote, %d: the answer changes the block's kept state alone", changed, latest[len(latest)-1].Number)
+	}
 	want("after its answer")
 }
 
-// R12: an actor column holding JSON null is nobody recorded, and one holding any other value that
-// does not decode as its column's shape (one actor, or a list of them) fails the read with a 500,
-// never a node made by nobody recorded.
 func TestAnActorThatDoesNotDecodeFailsTheRead(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

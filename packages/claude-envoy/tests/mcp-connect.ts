@@ -1,14 +1,8 @@
+import { LONGEST_TIMER_MS, settled, timeLeft } from "@legion/test-fixtures/wait"
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import type { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { untilTheGuard } from "./row-deadline"
 
-/**
- * Connects `client` to the channel server `transport` starts, waiting for its answer to
- * `initialize` until the row's named deadline (`untilTheGuard`, 5 s inside the row's guard,
- * `guardMs`, `ROW_GUARD_MS`'s 120 s unless the row states another) rather than the MCP SDK's own
- * 60 s, and failing by name, with what the server wrote to stderr, when it never answers. A row
- * that uses it calls `rowStarted` from a `beforeEach` of its own.
- */
 export async function connectedToServer(
   client: Client,
   transport: StdioClientTransport,
@@ -20,4 +14,33 @@ export async function connectedToServer(
       `the channel server did not answer initialize: ${String(error)}; its stderr: ${stderr()}`,
     )
   })
+}
+
+const PAST_THE_DEADLINE_MS = 1_000
+
+export function pastTheDeadline(): number {
+  return Math.min(LONGEST_TIMER_MS, timeLeft() + PAST_THE_DEADLINE_MS)
+}
+
+export async function connectedBeforeTheDeadline(
+  client: Client,
+  transport: StdioClientTransport,
+  stderr: () => string,
+): Promise<void> {
+  await settled(
+    "the channel server's answer to initialize",
+    client.connect(transport, { timeout: pastTheDeadline() }),
+  ).catch((error: unknown) => {
+    throw new Error(
+      `the channel server did not answer initialize: ${String(error)}; its stderr: ${stderr()}`,
+    )
+  })
+}
+
+export function toolAnswer(
+  client: Client,
+  what: string,
+  params: Parameters<Client["callTool"]>[0],
+) {
+  return settled(what, client.callTool(params, undefined, { timeout: pastTheDeadline() }))
 }

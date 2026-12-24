@@ -1,31 +1,77 @@
-/**
- * A typed block's `block[]` attribute: the blocks it points at, as canonical block references.
- * Which values it may hold, and why one is refused, is decided by `@legion/contracts`
- * (`parseBlockPointerValue`, `blockPointerValueProblem`, `parseCanonicalBlockReference`), the
- * parsers the document service's twins are tested against with the same table, so the editor and
- * the service never disagree on a value. A pointer to a block of the editor's own document is
- * also refused when the block's type is not one the attribute's `targets` allow; a block of
- * another document is the service's to check, since only it knows that document's blocks. The
- * refusals follow the service's wording (pmdoc `ParseBlockPointerValue` and `CheckBlockPointers`)
- * but are not byte for byte the same: a value is quoted with `JSON.stringify` where Go uses `%q`,
- * which escapes a control or non-printing character differently, and a type refusal carries no
- * `block pointer refused:` prefix.
- */
-
 import {
   blockPointerValueProblem,
   parentProblem,
   parseBlockPointerValue,
   parseCanonicalBlockReference,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-block-ref";
+import { hasControlCharacter } from "@legion/contracts/dispatch-href";
+import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { BlockTypeSchema } from "./block-schema";
 import { blockIdOf } from "./editor/schema/block-ids";
 
-/**
- * The first block of `doc` whose id is `id`, and its position, or null when no block has it. The
- * first holder of a repeated id is the block, as the document service reads it.
- */
+const PROJECT_KEY = PROJECT_KEY_PATTERN.source.slice(1, -1);
+const ISSUE_KEY = `${PROJECT_KEY}-[1-9][0-9]*`;
+const ISSUE_KEY_ONLY = new RegExp(`^${ISSUE_KEY}$`);
+const ISSUE_REFERENCE = new RegExp(`^dispatch://${ISSUE_KEY}$`);
+const ASK_REFERENCE = new RegExp(`^dispatch://(${ISSUE_KEY})/ask/([^/?#\\s'"<>\`\\[\\]|]+)$`);
+const ASK_PART_REFERENCE = new RegExp(`^dispatch://${ISSUE_KEY}/ask/[^/?#\\s]+#b-`);
+const TRIMMED_END = /[.,;:!?*_~]$/;
+const DOCUMENT_OWNER = new RegExp(`^dispatch://(${PROJECT_KEY}(?:-[1-9][0-9]*)?)/`);
+
+export function askReferenceIssue(value: string): string | undefined {
+  const match = ASK_REFERENCE.exec(value);
+  const id = match?.[2] ?? "";
+  const unopened =
+    id.endsWith(")") && (id.match(/\(/g)?.length ?? 0) < (id.match(/\)/g)?.length ?? 0);
+  if (match === null || hasControlCharacter(value) || TRIMMED_END.test(id) || unopened) {
+    return undefined;
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(id);
+  } catch {
+    return undefined;
+  }
+  return decoded === id ? match[1] : undefined;
+}
+
+function askReferenceProblem(value: string): string | undefined {
+  if (ASK_PART_REFERENCE.test(value)) {
+    return `${JSON.stringify(value)} is a part of an ask: an ask attribute names the ask itself, dispatch://<ISSUE>/ask/<id>`;
+  }
+  if (askReferenceIssue(value) === undefined) {
+    return `${JSON.stringify(value)} is not an ask of an issue as Dispatch writes one: dispatch://<ISSUE>/ask/<id>`;
+  }
+  return undefined;
+}
+
+function issueReferenceProblem(value: string): string | undefined {
+  if (!ISSUE_REFERENCE.test(value)) {
+    return `${JSON.stringify(value)} is not an issue as Dispatch writes one: dispatch://<KEY>`;
+  }
+  return undefined;
+}
+
+function scalarReferenceProblem(kind: "ask" | "issue", value: unknown): string | undefined {
+  if (typeof value !== "string") return `must be an ${kind} reference`;
+  return kind === "issue" ? issueReferenceProblem(value) : askReferenceProblem(value);
+}
+
+export function assertScalarReference(
+  typeName: string,
+  name: string,
+  kind: "ask" | "issue",
+  value: unknown
+): void {
+  const problem = scalarReferenceProblem(kind, value);
+  if (problem !== undefined) {
+    throw new Error(
+      `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
+    );
+  }
+}
+
 export function findBlock(
   doc: ProseMirrorNode,
   id: string
@@ -44,12 +90,6 @@ export function findBlock(
   return found;
 }
 
-/**
- * The pointers the typed block `typeName`'s `block[]` attribute `name` holds when markdown or a
- * pasted block writes it as `value`: none for the empty string, else canonical block references
- * joined by exactly one space. Any other value is refused, never normalised, and so is a parent
- * holding more than one (`@legion/contracts`' `parentProblem`).
- */
 export function parseBlockPointers(typeName: string, name: string, value: string): string[] {
   const pointers = parseBlockPointerValue(value);
   const problem =
@@ -62,17 +102,6 @@ export function parseBlockPointers(typeName: string, name: string, value: string
   return pointers;
 }
 
-/**
- * Why a command may not leave `doc` with a typed block of `type` holding the attribute values
- * `attrs`, or undefined when it may. `prior` is the block the command replaces or changes (null
- * for a new one); its id names the block in the refusal, and its attributes are the pointers
- * already held when it is of `type` too, since a retype from another type that declares the same
- * name may narrow its `targets`. A `block[]` value the command introduces - one the prior block
- * does not already hold in that attribute - is refused when it names a block of `doc` whose type
- * the attribute's `targets` do not allow. A pointer names a block of `doc` when its document is
- * `documentRef`, the document's unversioned reference; without one nothing is refused here. A
- * pointer to a block `doc` lacks is accepted, as the service accepts one to an absent block.
- */
 export function blockPointerRefusal(
   doc: ProseMirrorNode,
   type: BlockTypeSchema,
@@ -110,6 +139,43 @@ export function blockPointerRefusal(
       if (target !== undefined && !targets.includes(target)) {
         const at = block === null ? "" : ` #${block}`;
         return `typed block ${JSON.stringify(type.name)}${at} attribute ${JSON.stringify(name)} points at ${value}, a ${JSON.stringify(target)} block; it points only at ${targets.join(", ")}`;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function otherIssueRefusal(
+  type: BlockTypeSchema,
+  attrs: Readonly<Record<string, unknown>>,
+  documentRef: string | undefined
+): string | undefined {
+  const owner = documentRef === undefined ? undefined : DOCUMENT_OWNER.exec(documentRef)?.[1];
+  if (owner === undefined || !ISSUE_KEY_ONLY.test(owner)) {
+    return undefined;
+  }
+  for (const name of Object.keys(attrs).sort()) {
+    const attribute = type.attributes[name];
+    const value = attrs[name];
+    if (attribute?.kind === "ask" && typeof value === "string") {
+      const issue = askReferenceIssue(value);
+      if (issue !== undefined && issue !== owner) {
+        return `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} names ${value}, an ask of ${issue}; it names only an ask of this document's issue, ${owner}`;
+      }
+      continue;
+    }
+    if (
+      attribute?.kind !== "block[]" ||
+      (attribute.targets?.length ?? 0) > 0 ||
+      !Array.isArray(value)
+    ) {
+      continue;
+    }
+    for (const pointer of value as readonly string[]) {
+      const reference = parseCanonicalBlockReference(pointer);
+      const issue = reference?.issue ?? reference?.project;
+      if (reference !== undefined && issue !== owner) {
+        return `typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} points at ${pointer}, a block of ${issue}; it points only at a block of this document's issue, ${owner}`;
       }
     }
   }

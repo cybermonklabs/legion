@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// unreadableGitHubBases are DISPATCH_GITHUB_API_BASE values credentialURLRefusal cannot read,
-// each holding a made-up token: an unencoded "%" or a space in the password (net/url parses
-// neither), the scheme dropped (`ghuser:<token>@…`, read as the scheme `ghuser` and an opaque
-// rest), and a host read as the scheme (`ghe.invalid:<token>@…`).
 func unreadableGitHubBases(host string) map[string]string {
 	const token = "madeUpGitHubToken0123"
 	at := "@"
@@ -29,11 +25,8 @@ func unreadableGitHubBases(host string) map[string]string {
 	}
 }
 
-// A DISPATCH_GITHUB_API_BASE that is no absolute http(s) URL with a host is refused by the setting,
-// its value printed through redact.URL, at boot and in redeliver-webhooks, before either opens the
-// database: the GitHub App client builds every request on it and names the request's URL, password
-// and all, on a failed call.
 func TestGitHubAPIBaseRefusesAValueThatIsNoHTTPURL(t *testing.T) {
+	t.Parallel()
 	const shape = "(expected an absolute http(s) URL with a host)"
 	for name, base := range unreadableGitHubBases("ghe.invalid") {
 		t.Run(name, func(t *testing.T) {
@@ -57,13 +50,8 @@ func TestGitHubAPIBaseRefusesAValueThatIsNoHTTPURL(t *testing.T) {
 	}
 }
 
-// No base that boots puts a credential in the error the App installation route's 502 carries
-// (`read the GitHub App's installation on <owner>/<repo>: <the client's error>`): of bases holding
-// a made-up token in every shape round 10 and round 11 refuse, and clean ones, each that
-// gitHubAPIBaseRefusal admits is given to the GitHub App client, whose Installation call to a
-// refused port must name none of the token. The clean bases must boot, so the row reads a client
-// error for at least them.
 func TestNoGitHubAPIBaseThatBootsPutsACredentialInTheAppClientsError(t *testing.T) {
+	t.Parallel()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)

@@ -1,23 +1,10 @@
 {
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "strict": true,
-    "noEmit": true,
-    "skipLibCheck": true,
-    "jsx": "react-jsx",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": ["bun", "vite/client"],
-    "paths": {
-      "proof-sdk-upstream/src/*": ["../proof-editor/upstream/*"]
-    }
-  },
-  "include": [
-    "web/src/**/*.ts",
-    "web/src/**/*.tsx",
-    "web/vite.config.ts",
-    "web/scripts/**/*.ts",
-    "e2e/**/*.ts"
+  "extends": "./tsconfig.base.json",
+  "files": [],
+  "references": [
+    { "path": "web/tsconfig.app.json" },
+    { "path": "web/tsconfig.test.json" },
+    { "path": "web/tsconfig.scripts.json" },
+    { "path": "e2e/tsconfig.json" }
   ]
 }

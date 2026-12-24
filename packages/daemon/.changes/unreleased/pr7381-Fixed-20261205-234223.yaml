@@ -1,0 +1,58 @@
+kind: Fixed
+body: |-
+    Every slot holder that `legion state`, `legion state --json` and the controller's tick notice
+    read as `working` carries its time. It is the start of the holder's oldest open turn, else the
+    oldest moment at which a start or a task of its roles still on its way was queued or began. A
+    claim whose start has not reached its agent's ready is dated by the moment that start began
+    (`claims.starting_since`) and by the task it holds, whatever else of its role is on its way. A
+    claim's handshake no longer dates a task, which gave an older task's time; a task beside a
+    start of another role is no longer passed over for the newer start; and a claim stored
+    `working` while its session is compacted is in no turn, so it reads by the task it owes and
+    the starts of its role, and `idle` with neither. A task a turn has confirmed no longer dates
+    its holder's `working`, so an idle claim holding one while that turn's result is still to come
+    reads `idle` since the turn's end.
+
+    A claim's open turn now counts only while its process runs. Once the runtime reports that
+    process gone, the claim reads `working` from its owed launch's queue time or an unconfirmed
+    task's original queue time, whichever is older. With neither, it is not `working`. This holds for a death,
+    for the daemon's replacement of the pod and for an end from outside the pod, in a turn or idle,
+    and for a process that dies while a replacement queued over it waits in the wake pacing, which
+    is dated by that replacement's queue. A claim whose process the daemon replaced in a turn read
+    `working` since the start of the turn the replacement cut off, and a claim whose process died
+    idle read `idle` while its relaunch was queued. The moment a launch was queued stands while the
+    launch waits in the wake pacing and through each step of its start until the agent is ready.
+    A daemon restart keeps that time only for a start under way or a relaunch of an end the claim
+    records. A parked replacement over a process with no recorded end is forgotten at restart,
+    with its queue time: a later death or launch is dated by its own raise. A replacement queued
+    over a process that still runs reads by that process: its turn, or `idle`. A launch that the
+    tree's lifecycle refuses, or that ends with nothing started, is no longer on its way, and its
+    cancellation survives a restart. A store that did not answer the lifecycle check ends no
+    start. A death the daemon then finds was false opens the turn it closed again, from that
+    turn's start, whether a sweep's report or a recovery read finds the process running; a
+    recovery read that finds the process running also clears an end recorded with no death
+    charged.
+    A task successfully taken back from the ended process still dates work from its original queue
+    time, even if the relaunch cannot queue. A failed take-back leaves the task confirmed, so it dates
+    nothing. When no work is owed, an open turn terminated by the recorded process end dates idle
+    from that end. A process already idle ends no turn when it dies and keeps its idle time.
+    The daemon again logs the first gone observation under a waiting launch without replacing its
+    wake or spending its refresh-gate credit.
+
+    The daemon API entry 20261206033633 (`working-holder-times`) adds that time to the state's
+    contract: at the entry and above, `admission.slots` of `legion state --json` carries
+    `working.oldest` wherever a `working` holder has a time. A plugin below the entry is served the
+    state without `admission.slots.working.oldest`, the shape its own contract describes, and the
+    slots line, `admission.slots.line`, which every plugin prints, gives that oldest time at every
+    contract.
+
+    Migration `20261207224058_claim_process_lifetime` adds eight private columns to `claims`. They
+    record when a report first found the process gone, bind that fact to its launch generation and
+    incarnation, record the turn-end undo, and bind the queued-start time to the current launch.
+    The reading also uses `claims.starting_since`, added by migration
+    `20261205154717_claim_starting_since`. The upgrade invents no historic times: a claim whose
+    process ended before the upgrade reads by its other facts until the restarted daemon's first
+    report of that process. A launch the restart queues again is dated by that queue. A rollback
+    runs the way back in the migration's header, which drops the eight columns.
+time: 2026-12-05T23:42:23Z
+custom:
+    Issue: pr7381

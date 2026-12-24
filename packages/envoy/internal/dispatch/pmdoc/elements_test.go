@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// A heading weighs four elements, its block and its text, so a document of 16,384 headings weighs
-// the limit exactly and is read, and one heading more is refused, naming the line that passes it.
 func TestAWriteAtTheElementLimitIsReadAndOneElementMoreIsRefused(t *testing.T) {
 	t.Parallel()
 	headings := MaxDocumentElements / 4
@@ -22,10 +20,6 @@ func TestAWriteAtTheElementLimitIsReadAndOneElementMoreIsRefused(t *testing.T) {
 	}
 }
 
-// A line ending in a hard break weighs four elements, its text and the break, written as two
-// spaces or a backslash, and the paragraph's last line, which ends in no break, weighs one with the
-// paragraph's three: 16,384 lines weigh the limit exactly and are read, and one line more is
-// refused, naming the line that passes it.
 func TestHardBreaksWeighAsTheirTextAndABlock(t *testing.T) {
 	t.Parallel()
 	lines := MaxDocumentElements / 4
@@ -40,11 +34,6 @@ func TestHardBreaksWeighAsTheirTextAndABlock(t *testing.T) {
 	}
 }
 
-// A caller's mebibyte of any shape that makes elements by the byte is refused before goldmark has
-// built the rest of it: every reader of caller markdown refuses it, a list included, which closes at
-// the guard (elementListGuard), and the refusal allocates a fraction of what reading it whole took
-// (2.6 GB for `)_`, which held a gigabyte at once, LEGION-481). Hard breaks allocate the most,
-// about 130 MiB; a list that stayed open past the guard made an item a line, and took 240 MiB.
 func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 	const mebibyte = 1 << 20
 	fill := func(unit string) string { return strings.Repeat(unit, mebibyte/len(unit)+1)[:mebibyte] }
@@ -64,14 +53,11 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 		{"hard breaks", fill("a  \n"), ErrTooManyElements},
 		{"headings", fill("# a\n"), ErrTooManyElements},
 		{"a two-column table", table, ErrTooManyElements},
-		// Escaped syntax, which weighed four elements before an escape weighed one, while the
-		// parse that read it whole allocated 330 to 720 MiB (escapeWeight).
 		{`\~a`, fill(`\~a`), ErrTooManyElements},
 		{`)\_`, fill(`)\_`), ErrTooManyElements},
 		{`\)\_`, fill(`\)\_`), ErrTooManyElements},
 		{`\[a`, fill(`\[a`), ErrTooManyElements},
 		{"&#95;a", fill("&#95;a"), ErrTooManyElements},
-		// Nested past the inline bound too, which refuses it first (nestingRefusal).
 		{"262,140 nested marks", run + "x" + run, ErrSchema},
 	} {
 		for _, reader := range []struct {
@@ -79,7 +65,7 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 			parse func(string, *WriteBudget) error
 		}{
 			{"document", func(markdown string, budget *WriteBudget) error {
-				_, err := parseForWrite(markdown, nil, true, budget)
+				_, err := parseForWrite(markdown, nil, budget)
 				return err
 			}},
 			{"fragment", func(markdown string, budget *WriteBudget) error {
@@ -97,27 +83,11 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 					t.Fatalf("a mebibyte of %s: %v, want %v", shape.name, err, shape.want)
 				}
 				if shape.want != ErrTooManyElements {
-					// ErrSchema (the nesting guard) stops before the element guard ever counts a
-					// node (nestingRefusal), so there is no node count to check here; its own
-					// allocation stays far under budget regardless of -race or load.
 					if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 160<<20 {
 						t.Errorf("refusing a mebibyte of %s allocated %d MiB, want at most 160 MiB", shape.name, allocated>>20)
 					}
 					return
 				}
-				// The element guard stops goldmark at nodeGuard*MaxDocumentElements nodes however
-				// much markdown is left (elementCount.charge) - a structural cap the parse's own
-				// budget carries, so checking it directly holds under -race's allocator overhead
-				// and under load, where the allocated-bytes check this replaced did not
-				// (LEGION-569): -race alone made refusing a mebibyte of some shapes here allocate
-				// 8-10x what it allocates without it. nodes == 0 would mean the guard never
-				// counted anything - the regression this test exists to catch, a reader that
-				// skips the guard and builds the whole document instead. The upper bound is a
-				// fixed 4*MaxDocumentElements, not derived from nodeGuard, so it still catches a
-				// regression in nodeGuard itself (a looser guard lets through far more nodes than
-				// this ceiling, not fewer) - double the guard's own current cap
-				// (nodeGuard*MaxDocumentElements), slack for however many nodes one charge call may
-				// add past it.
 				if nodes := budget.elements.nodes; nodes == 0 || nodes > 4*MaxDocumentElements {
 					t.Errorf("refusing a mebibyte of %s counted %d nodes, want >0 and at most %d (2x nodeGuard's cap of %d, for slack)", shape.name, nodes, 4*MaxDocumentElements, nodeGuard*MaxDocumentElements)
 				}
@@ -129,8 +99,6 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 	}
 }
 
-// One write's markdown spends one budget, however many operations carry it: two fragments and an
-// inline replacement that each fit the limit alone are refused together once they pass it.
 func TestAWritesFragmentsShareOneElementBudget(t *testing.T) {
 	t.Parallel()
 	half := strings.Repeat("# a\n", MaxDocumentElements/4/2)
@@ -146,8 +114,6 @@ func TestAWritesFragmentsShareOneElementBudget(t *testing.T) {
 	}
 }
 
-// A read-back parses a rendering the server wrote of a document it already holds, so it counts no
-// elements: a mebibyte of `a_`, which a caller's write may not make, reads back whole.
 func TestAReadBackCountsNoElements(t *testing.T) {
 	t.Parallel()
 	if _, err := ParseRendering(strings.Repeat("a_", 1<<19)); err != nil {
@@ -155,9 +121,6 @@ func TestAReadBackCountsNoElements(t *testing.T) {
 	}
 }
 
-// MeasureDocument counts a document as an upload's parse does: for each shape, the most units an
-// upload takes measure within the element limit, and one unit more measures past it. Front matter
-// is counted by neither, so it and 16,384 headings fit, as the headings alone do.
 func TestMeasureDocumentCountsWhatAnUploadCounts(t *testing.T) {
 	t.Parallel()
 	repeated := func(unit string) func(int) string {
@@ -182,13 +145,43 @@ func TestMeasureDocumentCountsWhatAnUploadCounts(t *testing.T) {
 		{"tables with no body row", repeated("| a |\n| - |\n\n")},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
 			uploads := func(units int) bool {
 				_, err := ParseForWrite(shape.build(units), nil)
 				return !errors.Is(err, ErrTooManyElements)
 			}
-			low, high := 1, 1
-			for uploads(high) {
-				low, high = high, high*2
+			const sample = 4
+			a, b := MeasureDocument(shape.build(sample)), MeasureDocument(shape.build(2*sample))
+			if !a.Counted || !b.Counted || b.Elements <= a.Elements {
+				t.Fatalf("cannot estimate a repeat's weight from %d and %d units: %+v, %+v", sample, 2*sample, a, b)
+			}
+			const last = MaxDocumentElements + 1
+			guess := max(1, min(last-1, sample+(MaxDocumentElements-a.Elements)*sample/(b.Elements-a.Elements)))
+			var low, high int
+			if uploads(guess) {
+				low = guess
+				for step := 1; ; step *= 2 {
+					high = min(last, guess+step)
+					if !uploads(high) {
+						break
+					}
+					if high == last {
+						t.Fatalf("an upload of %d units still fits the element limit", high)
+					}
+					low = high
+				}
+			} else {
+				high = guess
+				for step := 1; ; step *= 2 {
+					low = max(1, guess-step)
+					if uploads(low) {
+						break
+					}
+					if low == 1 {
+						t.Fatal("an upload of one unit exceeds the element limit")
+					}
+					high = low
+				}
 			}
 			for high-low > 1 {
 				if middle := (low + high) / 2; uploads(middle) {
@@ -210,11 +203,6 @@ func TestMeasureDocumentCountsWhatAnUploadCounts(t *testing.T) {
 	}
 }
 
-// A refusal at the guard names the line goldmark stopped reading at as that, never as where the
-// weight passed the limit, which a tree the guard left unbuilt cannot tell. A mebibyte of lines of
-// one character each passes the limit on its 65,534th line, a paragraph weighing three and each line
-// one, and the guard stops reading its blocks on line 131,073; 70,000 such lines it stops reading in
-// their inline syntax, on line 61,074, ahead of the 65,534th, where their weight passes the limit.
 func TestARefusalAtTheGuardSaysWhereReadingStopped(t *testing.T) {
 	t.Parallel()
 	for lines, stopped := range map[int]int{1 << 19: 131_073, 70_000: 61_074} {
@@ -225,9 +213,6 @@ func TestARefusalAtTheGuardSaysWhereReadingStopped(t *testing.T) {
 	}
 }
 
-// A bare-row insert is parsed under a header the server writes at the table's width, which is not
-// the caller's markdown: it charges the write nothing, so a row costs its own weight - the row, its
-// cells and their text - and a refusal names a line of the caller's markdown, never the header's.
 func TestATableRowInsertIsChargedItsRowsAlone(t *testing.T) {
 	t.Parallel()
 	width := 100
@@ -255,11 +240,6 @@ func TestATableRowInsertIsChargedItsRowsAlone(t *testing.T) {
 	}
 }
 
-// An escape weighs an element as the syntax it spells does: the document and its paragraph weigh
-// four, so 32,766 units of `\)\_`, two escapes each, weigh the limit exactly and are read, one unit
-// more is refused, and MeasureDocument counts the same. A backslash inside a code span is no
-// escape, and the text a plain-text write sends is weighed before it is made into markdown: an
-// element for each character its markdown escapes or reads as syntax, two for each line feed.
 func TestAnEscapeWeighsAnElement(t *testing.T) {
 	t.Parallel()
 	units := (MaxDocumentElements - 4) / 2
@@ -286,9 +266,6 @@ func TestAnEscapeWeighsAnElement(t *testing.T) {
 	}
 }
 
-// A piece of inline HTML weighs two elements: the paragraph weighs three, and each `<b>a</b>` five,
-// its two tags and its text, so 13,106 spans weigh 65,533 and are read, 13,107 weigh 65,538 and are
-// refused, and MeasureDocument counts the same.
 func TestInlineHTMLWeighsTwoElements(t *testing.T) {
 	t.Parallel()
 	spans := (MaxDocumentElements - 3) / 5
@@ -303,9 +280,6 @@ func TestInlineHTMLWeighsTwoElements(t *testing.T) {
 	}
 }
 
-// Markdown an upload's parse refuses for its tables' padding measures past the limit rather than as
-// the paragraph the refused table is left as: a 101-column header over 200 one-cell rows, which
-// would pad 20,000 cells, measured 407 elements, where it weighs 82,111 written whole.
 func TestATableThePaddingRefusesMeasuresPastTheLimit(t *testing.T) {
 	t.Parallel()
 	table := strings.Repeat("| h ", 101) + "|\n" + strings.Repeat("| - ", 101) + "|\n" + strings.Repeat("| x |\n", 200)
@@ -317,15 +291,24 @@ func TestATableThePaddingRefusesMeasuresPastTheLimit(t *testing.T) {
 	}
 }
 
-// Every node the Proof tree makes is an element of the live document or a text in one, and costs
-// the server memory in each stage of a write and in every load of the document it stores. An
-// element costs about what two inline nodes do: a hard line break, a piece of inline HTML, an
-// image and a footnote reference each once weighed one, and the heaviest document of each the
-// limit admitted held 257 to 383 MiB above idle to store, past the 256 MiB one request may hold.
-// So the markdown that makes each node type of the schema weighs at least two elements for each
-// element it makes and one for each text, in the cheapest spellings of it below, an empty
-// container's included, and a node type the schema gains fails this test until it is given a
-// spelling and a weight. The document and its front matter, one a document, are not spelled.
+func TestMeasureDocumentDropsOneLeadingByteOrderMark(t *testing.T) {
+	t.Parallel()
+	const frontMatter = "---\ntitle: x\n---\n\n# a\n"
+	for _, text := range []string{frontMatter, "# a\n\n- [x] b\n\n| h |\n| - |\n| c |\n"} {
+		plain := MeasureDocument(text)
+		markdown := "\ufeff" + text
+		want := DocumentSize{Bytes: len(text) + 3, Elements: plain.Elements, Counted: true}
+		if size := MeasureDocument(markdown); !plain.Counted || size != want {
+			t.Errorf("MeasureDocument(%q) = %+v, want %+v, the elements of %q (%+v) and the mark's bytes", markdown, size, want, text, plain)
+		}
+	}
+	plain := MeasureDocument(frontMatter)
+	twice := "\ufeff\ufeff" + frontMatter
+	if size := MeasureDocument(twice); !size.Counted || size.Elements <= plain.Elements || size.Bytes != len(twice) {
+		t.Errorf("MeasureDocument(%q) = %+v, want more elements than the %d of %q, the second mark's line no front matter", twice, size, plain.Elements, frontMatter)
+	}
+}
+
 func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 	t.Parallel()
 	repeated := func(unit string) func(int) string {
@@ -368,7 +351,10 @@ func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 		"ask":                 {numbered(":::ask{#ask-%d}\n:::\n\n"), numbered(":::ask{#ask-%d}\nq\n:::\n\n")},
 		"requirement":         {repeated(":::requirement{}\n:::\n\n"), repeated(":::requirement{}\nr\n:::\n\n")},
 		"plan_task":           {repeated(":::plan_task{}\n:::\n\n"), repeated(":::plan_task{}\nt\n:::\n\n")},
+		"plan_role":           {repeated(":::plan_role{}\n:::\n\n"), repeated(":::plan_role{}\np\n:::\n\n")},
 		"check":               {repeated(":::check{}\n:::\n\n"), repeated(":::check{}\nc\n:::\n\n")},
+		"decision":            {repeated(":::decision{}\n:::\n\n"), repeated(":::decision{}\nd\n:::\n\n")},
+		"reading":             {repeated("::::decision{}\nd\n\n:::reading{}\nr\n:::\n::::\n\n")},
 		"component":           {repeated(":::component{}\n:::\n\n"), repeated(":::component{}\nc\n:::\n\n")},
 		"conclusion":          {repeated(":::conclusion{}\n:::\n\n"), repeated(":::conclusion{}\nc\n:::\n\n")},
 	}
@@ -390,8 +376,6 @@ func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 			t.Errorf("the schema's node type %s has no spelling here: give it its cheapest markdown, and weigh the elements it makes", typeName)
 		}
 		for index, spelling := range spellings[typeName] {
-			// measure is what units of the spelling weigh, the elements and texts their tree
-			// holds, and how many of its nodes are of the type spelled.
 			measure := func(units int) (weight, elements, texts, spelled int) {
 				markdown := spelling(units)
 				size := MeasureDocument(markdown)

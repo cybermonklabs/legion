@@ -2,38 +2,115 @@ package config
 
 import (
 	"fmt"
-	"regexp"
+	"maps"
+	"slices"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// roleWord is the grammar of a role's name: a word of lowercase letters, digits and hyphens, as a
-// plan's step writes it.
-var roleWord = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+const roleTypesKey = "role_types"
 
-// maxRoleWord is the longest name a reader of a role's name takes as written: no name of a role
-// is longer.
-const maxRoleWord = 32
-
-// roleGrammarWords is the role grammar as a refusal states it: what roleWordShape takes.
 const roleGrammarWords = "a word of a-z, 0-9 and -, from a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits"
 
-// roleWordShape reports whether a reader of a role's name may name word as written: a word of the
-// role grammar (roleWord, at most maxRoleWord characters) that holds no token's run (tokenShaped).
-// The grammar is the guard against a credential pasted where a name goes: a token holding an
-// upper-case letter, a "_", a "/", a "+" or a "=", as a `ghp_…`, an `sk-ant-…` or a base64 token
-// does, or longer than 32 characters, falls outside it, whatever runs it holds; tokenShaped then
-// refuses the lower-case token that fits it, such as a 32-hex API key that starts with a letter.
-// The readers of a project's `default_steps`, a hook's `roles` and an experiment's `roles` refuse
-// any other word by its place in its list (roleEntryAt), never as written, and state
-// roleGrammarWords; a word of this shape that is no role or a name given twice is named. The three
-// role-keyed settings name a word only when it has a key's shape (keyShape).
 func roleWordShape(word string) bool {
-	return len(word) <= maxRoleWord && roleWord.MatchString(word) && !tokenShaped(word)
+	return claim.IsRoleName(word) && !tokenShaped(word)
 }
 
-// roleEntryAt is the refusal of the entry at index (from 0) of the list key whose word no
-// roleWordShape takes: its place, never its text, then what the entry must be (what: `a role's
-// name is`), as the role grammar. It is the one refusal of such an entry in every list of roles'
-// names: a project's `default_steps`, a hook's `roles` and an experiment's `roles`.
 func roleEntryAt(key string, index int, what string) error {
 	return fmt.Errorf("%s entry %d is outside the role grammar: %s %s", key, index+1, what, roleGrammarWords)
+}
+
+var builtinTypes = plan.BuiltinTypes()
+
+func readRoleTypes(value *yaml.Node, key string) ([]plan.Type, error) {
+	words, err := readStrings(value, key)
+	if err != nil || len(words) == 0 {
+		return nil, err
+	}
+	types := make([]plan.Type, 0, len(words))
+	for index, word := range words {
+		if !roleWordShape(word) {
+			return nil, roleEntryAt(key, index, "a type is")
+		}
+		roleType := plan.Type(word)
+		switch {
+		case slices.Contains(builtinTypes, roleType):
+			return nil, fmt.Errorf("%s names %s, which is one of Legion's five types", key, word)
+		case slices.Contains(types, roleType):
+			return nil, fmt.Errorf("%s names %s twice", key, word)
+		}
+		types = append(types, roleType)
+	}
+	return types, nil
+}
+
+func checkDeploymentRoleKeys(cfg Config) error {
+	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "an issue role", claim.Roles); err != nil {
+		return err
+	}
+	if err := namedRoles(cfg.RoleConfigFiles, "role_config_files", "a Legion role", RoleConfigRoles); err != nil {
+		return err
+	}
+	if err := namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", RoleConfigRoles); err != nil {
+		return err
+	}
+	hookRoles := slices.DeleteFunc(slices.Clone(claim.Roles), func(role claim.Role) bool { return role == claim.RoleArchitect })
+	for index, hook := range cfg.Hooks {
+		for _, role := range hook.Roles {
+			if !slices.Contains(hookRoles, role) {
+				return fmt.Errorf("%s[%d].roles names %q, which is not a role a hook takes (%s)", hooksKey, index, role, runtime.JoinRoles(hookRoles))
+			}
+		}
+	}
+	return checkDefaultSteps(cfg)
+}
+
+func checkDefaultSteps(cfg Config) error {
+	deployment := cfg.Deployment()
+	deployment.DefaultSteps = true
+	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
+		steps := cfg.Projects[key].DefaultSteps
+		if steps == nil {
+			continue
+		}
+		task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
+		if refusals := plan.Refusals(task, deployment); len(refusals) > 0 {
+			reasons := make([]string, len(refusals))
+			for i, refusal := range refusals {
+				reasons[i] = refusal.Reason
+			}
+			return fmt.Errorf("%s.default_steps: %s", projectField(key, cfg.Projects[key]), strings.Join(reasons, " "))
+		}
+	}
+	return nil
+}
+
+func namedRoles[V any](named map[claim.Role]V, key, what string, roles []claim.Role) error {
+	for _, role := range slices.Sorted(maps.Keys(named)) {
+		if !slices.Contains(roles, role) {
+			return fmt.Errorf("%s names %q, which is not %s (%s)", key, role, what, runtime.JoinRoles(roles))
+		}
+	}
+	return nil
+}
+
+func (c Config) Deployment() plan.Deployment {
+	roles := plan.BuiltinRoles()
+	for name, role := range roles {
+		role.Backend = string(c.BackendFor(claim.Role(name)))
+		roles[name] = role
+	}
+	d := plan.Deployment{Roles: roles, Models: c.ListedModels(), ModelsShown: c.ModelsShown(), GHDirBesideFiles: c.Runtime.Kubernetes == nil}
+	if c.Runtime.Kubernetes != nil {
+		d.PodSlots = true
+		for _, volume := range c.Runtime.Kubernetes.Pod.Volumes {
+			d.PodVolumes = append(d.PodVolumes, volume.Name)
+		}
+	}
+	return d
 }

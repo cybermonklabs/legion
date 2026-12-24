@@ -11,13 +11,13 @@ package legion
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // callRead is the read a message that project's cursor finishes unapplied as a message of a store
@@ -36,24 +36,27 @@ import (
 // at most once a minute, so an old daemon that still publishes adds no read the project does not
 // owe. The message does not wait for it, never holds it, and is acknowledged unapplied at once;
 // the read rule starts the project's whole reads ReadRetryAfter apart. At most one such call waits
-// per project (calling), until it has run, so the messages of such a store that the runner judges
-// meanwhile join it and queue none: a read the daemon never answers lasts RequestTimeout, which is
-// ReadRetryAfter, so each call queued behind it would find the read due again and make one more,
-// back to back on the project's runner.
+// per project (waitingCounts.calling), until it has run, so the messages of such a store that the
+// runner judges meanwhile join it and queue none: a read the daemon never answers lasts
+// RequestTimeout, which is ReadRetryAfter, so each call queued behind it would find the read due
+// again and make one more, back to back on the project's runner. callRead marks the call in the
+// counts of the subscription it reads (Intake.waiting), and the call takes its mark out of those
+// counts as it ends, so the marks of a later subscription are left as they are.
 func (in *Intake) callRead(project string, current cursor) {
-	if !current.readFor("", in.now(), 0, false, nil).read {
+	if !current.readFor("", in.clock.Now(), 0, false, nil).read {
 		return
 	}
 	in.mu.Lock()
-	if in.calling[project] {
+	calling := in.waiting.calling
+	if calling[project] {
 		in.mu.Unlock()
 		return
 	}
-	in.calling[project] = true
+	calling[project] = true
 	in.mu.Unlock()
 	called := func() {
 		in.mu.Lock()
-		delete(in.calling, project)
+		delete(calling, project)
 		in.mu.Unlock()
 	}
 	if !in.durable.Queue(project, func(ctx context.Context) {
@@ -61,6 +64,10 @@ func (in *Intake) callRead(project string, current cursor) {
 		in.startingPoint(ctx, project, false)
 	}) {
 		called()
+		return
+	}
+	if in.callQueued != nil {
+		in.callQueued(project)
 	}
 }
 
@@ -71,7 +78,7 @@ type messageAttempt struct {
 	msg     *natsgo.Msg
 	// seq is the message's sequence in the stream, which names it as the message that holds its
 	// project's owed read (cursor.readHolder), and delivered how many times this durable has
-	// delivered it, which the log lines name: a take-over creates the durable again and starts it
+	// delivered it, which the log lines name: a take-over that creates the durable again starts it
 	// again at 1, so the hold's own count is the cursor's (stateMaxHolds). Both are read off the
 	// message's JetStream metadata (deliveryOf).
 	seq       int64
@@ -203,9 +210,9 @@ func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (out
 // integrity constraint violation. nil for every other error, a lost connection, a lock timeout
 // or a statement a trigger raised among them, which a retry may write.
 func refusedForGood(err error) *pgconn.PgError {
-	var refusal *pgconn.PgError
-	if errors.As(err, &refusal) && (strings.HasPrefix(refusal.Code, "22") || strings.HasPrefix(refusal.Code, "23")) {
-		return refusal
+	s := store.ReadSQLState(err)
+	if s.DataException() || s.IntegrityConstraintViolation() {
+		return s.PgError()
 	}
 	return nil
 }
@@ -217,7 +224,7 @@ func refusedForGood(err error) *pgconn.PgError {
 // (applyBatch), or the pool (readRefused). The caller sets the message's answer from it afterwards
 // (messageAttempt.answered).
 func (in *Intake) answerRead(ctx context.Context, db Execer, attempt *messageAttempt, current cursor, reason string) (readAnswer, error) {
-	answer := current.readFor(reason, in.now(), attempt.seq, attempt.readMade, nil)
+	answer := current.readFor(reason, in.clock.Now(), attempt.seq, attempt.readMade, nil)
 	if answer.read {
 		if reason == ReadReasonStore {
 			answer.store = attempt.message.StateID
@@ -323,11 +330,12 @@ func ownRead(reason string, readMade bool) string {
 // read to the rule, and queues on the project's runner behind it the call for the owed read that
 // callRead decides. A holder of a store the cursor drops goes on to the rule with no reason of its
 // own (judge) and is never applied (cursor.drops).
-// Where the rule makes a read now, the batch writes nothing and answers that read: the caller makes
-// it outside the transaction (makeRead) and tries again. Otherwise the transaction records what the
-// rule owes (answerRead, owe), and the message comes to judge's outcome: it is acknowledged once
-// its batch commits, or goes back to the stream where it holds the owed read, which is set once the
-// commit succeeds (messageAttempt.answered). A message judge leaves unapplied writes nothing else
+// A new boot can change which generations the daemon reports without changing its schema. Its
+// old generation observations cannot authorize a dependent while the whole read is outstanding.
+// Where the rule makes a read now, it runs outside the transaction (makeRead), then the batch is
+// tried again. Otherwise the transaction records any owed read (answerRead, owe). Once it
+// commits, the message is acknowledged or goes back to the stream if it holds that read
+// (messageAttempt.answered). A message judge leaves unapplied writes nothing else
 // (outcomeNoStore, outcomeOtherStore, outcomeUnfollowed, outcomeBeyond), and neither does one whose
 // project has no setting (outcomeDropped), one at or below the position, or one with more of its
 // transaction to come, which is held (holdPart).
@@ -368,11 +376,28 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		in.callRead(project, current)
 		return result, nil, nil
 	}
+	var refreshGenerations bool
+	if !attempt.readMade && (result == outcomeDone || result == outcomeUnfollowed) &&
+		(current.run == nil || *current.run != message.Run) && message.boots() {
+		refreshGenerations, err = clearBootGenerations(ctx, tx, project, message.At)
+		if err != nil {
+			return outcomeDone, nil, err
+		}
+		if refreshGenerations && reason == "" {
+			reason = ReadReasonBoot
+			attempt.reason = reason
+		}
+	}
 	answer, err := in.answerRead(ctx, tx, attempt, current, reason)
 	if err != nil {
 		return outcomeDone, nil, err
 	}
 	if answer.read {
+		if refreshGenerations {
+			if err := tx.Commit(ctx); err != nil {
+				return outcomeDone, nil, fmt.Errorf("commit the generation reset of %s: %w", project, err)
+			}
+		}
 		read := answer.of(Settings{Project: project, StateURL: stateURL})
 		return outcomeDone, &read, nil
 	}

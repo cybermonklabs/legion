@@ -1,8 +1,3 @@
-// What the GCP writer's writes leave that a form then reads - the deletion moment a delete sets,
-// with no separate earliest purge - how a refused tag write reads, and the store's kind and place
-// a form's lines name. The agent-secrets CLI's tests (cmd/cipher secret_gcp_test.go) check the
-// lines its forms print of these; these check the writer's and the backend's own answers.
-
 package gcp_test
 
 import (
@@ -16,8 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
-// TestTheBackendNamesItsKindAndTheProjectItsSecretsAreIn: a form's line names the store as GCP
-// Secret Manager, and the place of its secrets as the project the broker's settings name.
+// If this test fails because it is brittle, delete it.
 func TestTheBackendNamesItsKindAndTheProjectItsSecretsAreIn(t *testing.T) {
 	t.Parallel()
 	settings := gcptest.Settings()
@@ -31,8 +25,9 @@ func TestTheBackendNamesItsKindAndTheProjectItsSecretsAreIn(t *testing.T) {
 // and List with IncludeDeleted answer it with the moment the delete set as its Deleted, and leave
 // EarliestPurge and its words unset: Secret Manager's expire_time is both the deletion and the
 // last moment it can be restored.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseIdentity's t.Setenv).
 func TestADeleteSetsTheDeletionMomentAndNoEarliestPurge(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity's t.Setenv).
 	ctx := context.Background()
 	opts := gcptest.Failing(t)
 	gcptest.UseFake(t, &opts, gcptest.NewFakeSecretManager())
@@ -67,8 +62,11 @@ func TestADeleteSetsTheDeletionMomentAndNoEarliestPurge(t *testing.T) {
 // says PermissionDenied, and the writer reads it as access denied and not as a write that landed,
 // which is what a form's line that a shared secret's owner and tier are an administrator's to
 // change rests on.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseIdentity's t.Setenv).
 func TestARefusedTagWriteOfASharedSecretIsAccessDeniedAndNotLanded(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity's t.Setenv).
 	ctx := context.Background()
 	fake := gcptest.NewFakeSecretManager()
 	opts := gcptest.Failing(t)

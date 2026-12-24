@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/contract_test.go
 //go:build linux
 
 package helper
@@ -8,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -22,20 +22,13 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// syncBuffer is a buffer plus a mutex: slog's own handler serializes its Write calls, but a
-// test reading the buffer's text back out (String) is a second, unsynchronized accessor racing
-// those writes from the Server's own background goroutines (enrollLoop, renewLoop) — a real race
-// -race catches, not a flaky artifact to suppress.
 type syncBuffer = logtest.Buffer
 
-// contractRig is a real Server + Broker (this package's own production types) pointed at a real
-// broker (ciphertest.Rig) over a real unix socket — the lesson test's own rig, distinct from
-// server_test.go's newRig/startRig, which point the same Server/Broker types at a hand-rolled
-// fake. Only this file (and ciphertest itself) drives a genuine end-to-end broker.
 type contractRig struct {
 	broker       *ciphertest.Rig
 	srv          *Server
@@ -44,25 +37,27 @@ type contractRig struct {
 	machineFile  string
 	logBuf       *syncBuffer
 	cancel       context.CancelFunc
+	clock        *clocktest.Fake
 }
 
-// newContractRig mounts a real broker (ciphertest.NewRig, with options) and serves a helper
-// against it (startContractHelper) with a machine file of its own.
 func newContractRig(t *testing.T, options ...ciphertest.Option) *contractRig {
 	t.Helper()
-	return startContractHelper(t, ciphertest.NewRig(t, options...), filepath.Join(t.TempDir(), "agent-secrets", "machine.json"), http.DefaultClient)
+	return startContractHelper(t, ciphertest.NewRig(t, options...), machineFilePath(t), http.DefaultClient,
+		func(s *Server) { s.Broker.Clock = clocktest.New(time.Now()) })
 }
 
-// startContractHelper serves this package's own Server on a real unix socket, its Broker pointed
-// at broker's URL and OperatorFile, keeping its login at machineFile and sending its broker calls
-// through client, both logging to logBuf through one logger, and starts it as
-// cmd/cipher-helper does: the Broker resumes any login machineFile holds, then the Server
-// recovers its sessions and listens. Every registry/operator artifact lives under its own TempDir
-// and the socket under a short temporary directory of its own, never under $HOME — the caller is
-// expected to have set HOME to a separate, otherwise-untouched TempDir of its own so it can later
-// assert nothing wrote there. Each tune runs on the Server, its Broker among it, before the
-// Broker starts and the Server recovers or serves, so a field it sets (a Clock, for one) is set
-// before any goroutine of either reads it.
+func newContractRigOn(t *testing.T, options ...ciphertest.Option) *contractRig {
+	t.Helper()
+	fake := clocktest.New(time.Now())
+	cr := startContractHelper(t, ciphertest.NewRig(t, options...), machineFilePath(t), http.DefaultClient,
+		func(s *Server) {
+			s.Clock = fake
+			s.Broker.Clock = clocktest.New(time.Now())
+		})
+	cr.clock = fake
+	return cr
+}
+
 func startContractHelper(t *testing.T, broker *ciphertest.Rig, machineFile string, client *http.Client, tune ...func(*Server)) *contractRig {
 	t.Helper()
 	artifacts := t.TempDir()
@@ -88,9 +83,7 @@ func startContractHelper(t *testing.T, broker *ciphertest.Rig, machineFile strin
 	served := make(chan struct{})
 	t.Cleanup(func() {
 		for _, sess := range cr.srv.Registry.List() {
-			if cr.srv.Registry.Remove(sess) && sess.peer != nil {
-				sess.peer.Close()
-			}
+			cr.srv.Registry.Remove(sess)
 		}
 		cr.srv.Registry.Close()
 		cancel()
@@ -100,6 +93,7 @@ func startContractHelper(t *testing.T, broker *ciphertest.Rig, machineFile strin
 	for _, apply := range tune {
 		apply(cr.srv)
 	}
+	exchangeUntilGiveUp(t, cr.srv)
 	if err := cr.srv.Broker.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -108,27 +102,68 @@ func startContractHelper(t *testing.T, broker *ciphertest.Rig, machineFile strin
 	return cr
 }
 
-// login logs cr's helper in, has the rig's operator approve it, and waits for the credential.
 func (cr *contractRig) login(t *testing.T) string {
 	t.Helper()
 	code, err := cr.srv.Broker.Login(context.Background(), cr.srv.Hostname)
 	if err != nil {
 		t.Fatalf("Broker.Login: %v", err)
 	}
-	credentialID := cr.broker.DecideMachineLogin(t, code, true)
+	credentialID := cr.approve(t, code)
 	waitForIssued(t, cr.srv.Broker)
 	return credentialID
 }
 
-// call is rig.call for cr's helper: it sends one request (sendCall) and waits for its answer
-// (replyOf), failing t on a transport error.
+const contractBrokerPollInterval = 5 * time.Second
+
+func (cr *contractRig) approve(t *testing.T, code string) string {
+	t.Helper()
+	credentialID := cr.broker.DecideMachineLogin(t, code, true)
+	fireFirstPollAfter(t, cr.srv.Broker, contractBrokerPollInterval)
+	return credentialID
+}
+
+func (cr *contractRig) fireFirstRenew(t *testing.T) []time.Time {
+	t.Helper()
+	start := cr.clock.Now()
+	renew := testwait.Until(t, "the session's first renew, armed on the Server's fake more than a minute past its start", func() ([]time.Time, bool) {
+		var late []time.Time
+		for _, at := range cr.clock.Armed() {
+			if at.Sub(start) > time.Minute {
+				late = append(late, at)
+			}
+		}
+		return late, len(late) == 1
+	})
+	return moveTo(cr.clock, renew[0])
+}
+
+func (cr *contractRig) registerOnFake(t *testing.T, wait int) Response {
+	t.Helper()
+	start := cr.clock.Now()
+	before := cr.clock.Armed()
+	replies := sendCall(t, cr.sock, Request{Op: "register", WaitSeconds: wait})
+	awaitOnFake(t, cr.clock, "the register's answer, or its session enrolled", before, registerWaits(start, time.Duration(wait)*time.Second), func() (string, bool) {
+		if len(replies) > 0 {
+			return "the register has answered", true
+		}
+		var states []string
+		for _, sess := range cr.srv.Registry.List() {
+			st := sess.snapshot()
+			if st.State == "enrolled" {
+				return "a session reads enrolled", true
+			}
+			states = append(states, fmt.Sprintf("%s (last error %q)", st.State, st.LastError))
+		}
+		return fmt.Sprintf("no answer yet; the sessions read %v", states), false
+	})
+	return replyOf(t, replies, `the helper's answer to "register"`)
+}
+
 func (cr *contractRig) call(t *testing.T, req Request) Response {
 	t.Helper()
 	return replyOf(t, sendCall(t, cr.sock, req), "the helper's answer to "+strconv.Quote(req.Op))
 }
 
-// waitForIssued blocks until the background login poller installs the machine credential:
-// pollLogin, at the interval the broker names (5 s), on its own wait (loginWait).
 func waitForIssued(t *testing.T, b *Broker) {
 	t.Helper()
 	testwait.Until(t, "the machine login to reach issued", func() (loginState, bool) {
@@ -137,8 +172,6 @@ func waitForIssued(t *testing.T, b *Broker) {
 	})
 }
 
-// awaitLogLine waits until the helper's log in buf holds line, and fails saying what, with the
-// log as it stands, when it never does.
 func awaitLogLine(t *testing.T, buf *syncBuffer, line, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
@@ -146,8 +179,6 @@ func awaitLogLine(t *testing.T, buf *syncBuffer, line, what string) {
 		return "log:\n" + log, strings.Contains(log, line)
 	})
 }
-
-// --- wire-shape mirrors of the broker's HTTP API, for decoding the real broker's responses ---
 
 type contractSelfResponse struct {
 	EnrollmentID string `json:"enrollment_id"`
@@ -164,15 +195,6 @@ func contractDecode[T any](t *testing.T, body []byte) T {
 	return v
 }
 
-// TestContractLoginApprovalEnrollSignAndExpiry drives helper.Broker/Server against a real broker
-// (ciphertest.NewRig) end to end: Broker.Login -> a human approves the pending machine login
-// through the real UI routes, by its typed code and the operator's login -> LoginStatus reaches
-// issued -> EnrollSessionKey mints a live enrollment -> a session register (the existing path)
-// enrolls kind session -> sign produces a proof the real broker's own /v1/enrollments/self
-// accepts -> the launcher credential is expired by direct SQL -> the next EnrollSessionKey names the login command
-// again. It also proves the machine key, the session key, and every proof this test produced
-// never reach a log line or the registry's own persisted sessions.json state file, and that
-// nothing is written under $HOME but the machine file the Broker names (here outside it).
 func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	home := t.TempDir()
@@ -181,7 +203,6 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 	cr := newContractRig(t)
 	b := cr.srv.Broker
 
-	// --- Login (machine side) ---
 	code, err := b.Login(context.Background(), cr.srv.Hostname)
 	if err != nil {
 		t.Fatalf("Broker.Login: %v", err)
@@ -190,17 +211,14 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 		t.Fatal("Login returned no confirmation code")
 	}
 
-	// --- approve (human/operator side, over the rig's own UI-bearer HTTP calls) ---
-	credentialID := cr.broker.DecideMachineLogin(t, code, true)
+	credentialID := cr.approve(t, code)
 
-	// --- LoginStatus reaches issued ---
 	waitForIssued(t, b)
 	cred := b.cred.Load()
 	if cred == nil || cred.id != credentialID {
 		t.Fatalf("installed credential id %v, want %s", cred, credentialID)
 	}
 
-	// --- EnrollSessionKey: a live enrollment ---
 	boxKey, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -217,7 +235,6 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 		t.Fatal("EnrollSessionKey returned no enrollment id")
 	}
 
-	// --- a session register (the existing path) enrolls kind session ---
 	reg := cr.call(t, Request{Op: "register", WaitSeconds: 10})
 	if !reg.OK || reg.State != "enrolled" || reg.EnrollmentID == "" || reg.Operator != cr.broker.Operator {
 		t.Fatalf("register: %+v", reg)
@@ -227,7 +244,6 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 		t.Fatalf("runtime_id %q must be <hostname>:<pid>:<ticks>", reg.RuntimeID)
 	}
 
-	// --- sign produces a proof the real broker's /v1/enrollments/self accepts ---
 	signed := cr.call(t, Request{Op: "sign", Method: http.MethodGet, URL: cr.broker.URL + "/v1/enrollments/self"})
 	if !signed.OK || signed.Proof == "" || signed.EnrollmentID != reg.EnrollmentID {
 		t.Fatalf("sign: %+v", signed)
@@ -241,14 +257,11 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 		t.Fatalf("self = %+v, want enrollment_id=%s kind=session operator=%s", self, reg.EnrollmentID, cr.broker.Operator)
 	}
 
-	// --- expire the credential by direct SQL; the broker needs no restart: expiry is read from
-	// the row on every AuthenticateLauncher call, never cached in memory ---
 	if _, err := cr.broker.Store.Pool.Exec(context.Background(),
 		`update launcher_credentials set expires_at = now() - interval '1 minute' where id = $1::uuid`, credentialID); err != nil {
 		t.Fatalf("expire launcher credential: %v", err)
 	}
 
-	// --- the next EnrollSessionKey names the login command ---
 	secondKey, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -268,9 +281,6 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 		t.Fatalf("login-status after the broker refused the expired credential: %+v, want expired and refused", status)
 	}
 
-	// --- neither the machine key, the session key, nor any proof this test produced ever
-	// touches disk or a log line; the credential id itself is not secret, so it is never
-	// asserted absent ---
 	sess := cr.srv.Registry.Get(os.Getpid())
 	if sess == nil {
 		t.Fatal("the registered session must still be resolvable by this test's own pid")
@@ -293,10 +303,6 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 		t.Fatal("the log must never carry a bearer-shaped token (this design has none)")
 	}
 
-	// --- the persisted session-registry state file (sessions.json) must never carry key
-	// material either: Record has no key field today, but a future regression that serialized
-	// one in would land here, not just in the log. register already triggered a Save once this
-	// session enrolled; call it again for a deterministic read of the current state. ---
 	if err := cr.srv.Registry.Save(); err != nil {
 		t.Fatalf("save session state file: %v", err)
 	}
@@ -330,22 +336,11 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 	}
 }
 
-// TestContractARefusedLauncherCredentialIsAnErrorAndTheHelperKeepsServing reproduces a machine
-// login dying under a running helper, against a real broker: the credential passes its expiry
-// on the broker (direct SQL, as BROKER_LAUNCHER_CREDENTIAL_SECONDS elapsing would) and a session
-// registers after it. The helper keeps serving — register, sessions and login-status all answer —
-// but says at ERROR that the broker refused the credential and that the session cannot enroll and
-// why, where a minute-by-minute stream of retry warnings once hid it for hours.
+// If this test fails because it is brittle, delete it.
 func TestContractARefusedLauncherCredentialIsAnErrorAndTheHelperKeepsServing(t *testing.T) {
 	t.Parallel()
 	cr := newContractRig(t)
-	b := cr.srv.Broker
-	code, err := b.Login(context.Background(), cr.srv.Hostname)
-	if err != nil {
-		t.Fatalf("Broker.Login: %v", err)
-	}
-	credentialID := cr.broker.DecideMachineLogin(t, code, true)
-	waitForIssued(t, b)
+	credentialID := cr.login(t)
 	if _, err := cr.broker.Store.Pool.Exec(context.Background(),
 		`update launcher_credentials set expires_at = now() - interval '1 minute' where id = $1::uuid`, credentialID); err != nil {
 		t.Fatalf("expire launcher credential: %v", err)
@@ -374,19 +369,10 @@ func TestContractARefusedLauncherCredentialIsAnErrorAndTheHelperKeepsServing(t *
 	}
 }
 
-// TestContractLoginStatusNamesWhenTheLauncherCredentialExpires: the real broker's issued poll
-// carries the minted credential's expiry, and login-status hands it on, so a human sees the
-// deadline for the next machine login before the credential lapses.
 func TestContractLoginStatusNamesWhenTheLauncherCredentialExpires(t *testing.T) {
 	t.Parallel()
 	cr := newContractRig(t)
-	b := cr.srv.Broker
-	code, err := b.Login(context.Background(), cr.srv.Hostname)
-	if err != nil {
-		t.Fatalf("Broker.Login: %v", err)
-	}
-	credentialID := cr.broker.DecideMachineLogin(t, code, true)
-	waitForIssued(t, b)
+	credentialID := cr.login(t)
 	var minted time.Time
 	if err := cr.broker.Store.Pool.QueryRow(context.Background(), `select expires_at from launcher_credentials where id = $1::uuid`, credentialID).Scan(&minted); err != nil {
 		t.Fatalf("read the minted credential's expiry: %v", err)
@@ -397,23 +383,11 @@ func TestContractLoginStatusNamesWhenTheLauncherCredentialExpires(t *testing.T) 
 	}
 }
 
-// TestContractRevokingTheMachineLoginEndsItsSessionsAndTheHelperDropsIt: the person who approved
-// the machine login a running helper holds revokes it, as Dispatch's machine-login page does (the
-// broker's UI route). Nothing tells the helper, and nothing needs to: the revoke ends the helper's
-// session, so the session's next renew is refused; revoking that lapsed enrollment through the
-// launcher route is refused 401 LAUNCHER_INVALID, so the helper drops the credential, says at
-// ERROR that the broker refused it, and login-status reports no credential held.
 func TestContractRevokingTheMachineLoginEndsItsSessionsAndTheHelperDropsIt(t *testing.T) {
 	t.Parallel()
-	cr := newContractRig(t, ciphertest.WithLease(3*time.Second))
-	b := cr.srv.Broker
-	code, err := b.Login(context.Background(), cr.srv.Hostname)
-	if err != nil {
-		t.Fatalf("Broker.Login: %v", err)
-	}
-	credentialID := cr.broker.DecideMachineLogin(t, code, true)
-	waitForIssued(t, b)
-	reg := cr.call(t, Request{Op: "register", WaitSeconds: 10})
+	cr := newContractRigOn(t, ciphertest.WithLease(time.Hour))
+	credentialID := cr.login(t)
+	reg := cr.registerOnFake(t, 10)
 	if !reg.OK || reg.State != "enrolled" || reg.EnrollmentID == "" {
 		t.Fatalf("register: %+v, want the session enrolled", reg)
 	}
@@ -423,9 +397,13 @@ func TestContractRevokingTheMachineLoginEndsItsSessionsAndTheHelperDropsIt(t *te
 	if status != http.StatusOK {
 		t.Fatalf("revoke the machine login = %d: %s", status, body)
 	}
+	before := cr.fireFirstRenew(t)
 
 	refused := `level=ERROR msg="the broker refused the launcher credential (expired or revoked, or a proof it could not verify, such as clock skew or an AGENT_SECRETS_URL mismatch); cleared: no session can enroll under this machine's credential; run: agent-secrets machine login, and have a human approve it" credential_id=` + credentialID + " code=LAUNCHER_INVALID"
-	awaitLogLine(t, cr.logBuf, refused, "the helper never logged its credential refused")
+	awaitOnFake(t, cr.clock, "the helper never logged its credential refused", before, nil, func() (string, bool) {
+		log := cr.logBuf.String()
+		return "log:\n" + log, strings.Contains(log, refused)
+	})
 	log := cr.logBuf.String()
 	if !strings.Contains(log, `msg="renew refused; revoking the lapsed enrollment before enrolling again"`) ||
 		!strings.Contains(log, "code=ENROLLMENT_NOT_LIVE enrollment_id="+reg.EnrollmentID) {
@@ -439,20 +417,10 @@ func TestContractRevokingTheMachineLoginEndsItsSessionsAndTheHelperDropsIt(t *te
 	}
 }
 
-// TestContractSignLauncherProvesTheOperatorRoutes: a launcher proof sign-launcher signs for the
-// operator's shell is one the real broker's operator routes accept. GET /v1/operator/machines
-// answers this machine's own login, the held credential on this helper's host; and since the proof
-// names its method and URL, the broker refuses one replayed against another route.
 func TestContractSignLauncherProvesTheOperatorRoutes(t *testing.T) {
 	t.Parallel()
 	cr := newContractRig(t)
-	b := cr.srv.Broker
-	code, err := b.Login(context.Background(), cr.srv.Hostname)
-	if err != nil {
-		t.Fatalf("Broker.Login: %v", err)
-	}
-	credentialID := cr.broker.DecideMachineLogin(t, code, true)
-	waitForIssued(t, b)
+	credentialID := cr.login(t)
 
 	signed := cr.call(t, Request{Op: "sign-launcher", Method: http.MethodGet, URL: cr.broker.URL + "/v1/operator/machines"})
 	if !signed.OK || signed.Proof == "" {

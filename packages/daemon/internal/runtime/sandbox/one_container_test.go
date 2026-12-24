@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -21,22 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// rolesLocator is a recorded role process locator in its issue pod's one container, `roles`.
 func rolesLocator(token claim.Token, uid string) runtime.Locator {
 	loc := sandboxLocator(token, uid)
 	loc.Sandbox.Container = "roles"
 	return loc
 }
 
-// An issue pod runs every role of the issue in one container, `roles`, whose PID 1 is one
-// `legion launcher` serving all six (multi-role mode: --roles-dir and one --role per role, each
-// role's token and private directory under the roles directory). Each role's per-role volumes are
-// mounted under /var/run/legion/roles/<role>/ — its launcher token and gh files read-only, its
-// private, state and agent-secrets key directories its own — and none at the fixed paths a role
-// reads them at, which role-init binds inside the role's namespaces; the role homes volume is a
-// disk emptyDir at /var/run/legion/roles/.homes; the shared mounts, the issue volume among them,
-// are mounted once each. The container and workspace-init carry the one issue-pod reservation, by
-// default 2 CPU and 8Gi, each requested in full, and an 80Gi disk limit over a 6Gi request.
 func TestAnIssuePodRunsEveryRoleInOneContainer(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -89,9 +80,6 @@ func TestAnIssuePodRunsEveryRoleInOneContainer(t *testing.T) {
 			}
 		}
 	}
-	// The volumes that belong under the home are mounted under HomeMountsDir at the same relative
-	// path, so the home carries no mount: each role's namespace overlays it, which Linux refuses
-	// over a lower layer with mounts under it, and binds each back at its own path (role-init).
 	for path, volume := range map[string]string{
 		"/var/run/legion/roles/.homes": "role-homes", TreeRoot: issueVolume,
 		"/var/run/legion/home/.config": configVolume, AgentSecretsTokenDir: agentSecretsTokenVolume,
@@ -135,12 +123,6 @@ func TestAnIssuePodRunsEveryRoleInOneContainer(t *testing.T) {
 	}
 }
 
-// A deployment that sets runtime.kubernetes.test_postgres gives every issue pod its own
-// PostgreSQL for tests: the roles container's launcher is told to serve it (--test-postgres), the
-// cluster lives on a disk emptyDir mounted at TestPGDir — under the roles directory, which every
-// role's namespace covers, so no role reaches the cluster's files — and every role of the pod is
-// told its DSN. A deployment that sets nothing renders none of the three, and the controller's
-// pod never serves one: it runs no tests, and its container holds its own credentials.
 func TestAnIssuePodServesItsOwnTestPostgres(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -168,26 +150,16 @@ func TestAnIssuePodServesItsOwnTestPostgres(t *testing.T) {
 	if cluster == nil || cluster.EmptyDir == nil || cluster.EmptyDir.Medium != corev1.StorageMediumDefault {
 		t.Errorf("the test database's volume is %+v, want an emptyDir on the node's disk", cluster)
 	}
-	// The start command names `postgres`, the one database the server of every worker image
-	// serves, rather than the database this daemon's own build creates: the deployment pins the
-	// daemon and the worker image apart, so a pod whose image predates a change of the served
-	// database would otherwise be told of a database nothing in that pod creates. A pod whose
-	// launcher serves another database replaces this value in every generation it starts (the
-	// launcher package's testPGEnv), so each daemon and image pairing tells a role a DSN its own
-	// pod's server holds. The DSN is written out here rather than read from testPGStartDSN, so
-	// that a change of that constant to the launcher's own `legion_test` DSN fails this test.
 	const served = "postgres://legion_test@127.0.0.1:5433/postgres?sslmode=disable"
 	if value := envValue(r.mainEnvironment(l), launcher.TestPGVariable); value != served {
 		t.Errorf("an issue pod's role is told %s=%q, want %q, the database an older image's server serves",
 			launcher.TestPGVariable, value, served)
 	}
-	// The controller's pod runs no tests and is told nothing: its launcher serves no server.
 	controller := r.mainEnvironment(launchOf(t, r, controllerSpec(t)))
 	if value := envValue(controller, launcher.TestPGVariable); value != "" {
 		t.Errorf("the controller is told %s=%q, want nothing", launcher.TestPGVariable, value)
 	}
-	// An operator may not point that name anywhere, whether or not this deployment serves one.
-	refused := CheckPod(Pod{Env: map[string]string{launcher.TestPGVariable: "postgres://x@127.0.0.1:5433/postgres"}}, nil,
+	refused := CheckPod(Pod{Env: map[string]string{launcher.TestPGVariable: "postgres://x@127.0.0.1:5433/postgres"}}, claim.Roles, nil,
 		testOptions().Tools, []string{"ENVOY_TOKEN"}, nil, postgresStore, NoExchange)
 	if refused == nil || !strings.Contains(refused.Error(), launcher.TestPGVariable) {
 		t.Errorf("CheckPod with %s in the pod env = %v, want it refused", launcher.TestPGVariable, refused)
@@ -205,10 +177,6 @@ func TestAnIssuePodServesItsOwnTestPostgres(t *testing.T) {
 	}
 }
 
-// The image probe proves the server where a pod runs it: the probe pod's `legion probe-image`
-// carries --test-postgres over its own volume for a deployment that serves one, so a runtime the
-// server cannot start under refuses the daemon's boot probe rather than every pod's first
-// Postgres test. A deployment that serves none passes the flag to nothing.
 func TestTheImageProbeProvesTheTestPostgres(t *testing.T) {
 	t.Parallel()
 	for serves, want := range map[bool]bool{true: true, false: false} {
@@ -230,7 +198,6 @@ func TestTheImageProbeProvesTheTestPostgres(t *testing.T) {
 	}
 }
 
-// envValue is name's value among env, "" when it holds none.
 func envValue(env []corev1.EnvVar, name string) string {
 	for _, entry := range env {
 		if entry.Name == name {
@@ -240,7 +207,6 @@ func envValue(env []corev1.EnvVar, name string) string {
 	return ""
 }
 
-// sameRequirements is whether two requirements hold the same quantities, however each is spelled.
 func sameRequirements(a, b corev1.ResourceRequirements) bool {
 	same := func(x, y corev1.ResourceList) bool {
 		if len(x) != len(y) {
@@ -257,11 +223,6 @@ func sameRequirements(a, b corev1.ResourceRequirements) bool {
 	return same(a.Requests, b.Requests) && same(a.Limits, b.Limits)
 }
 
-// The roles container's own environment is the pod's alone, whichever role's launch created it:
-// only what the kubelet resolves (the downward API's POD_UID), never a plain value, so no role's
-// value (its XDG_STATE_HOME, LEGION_ROLE, generation), no operator value and nothing secret lands in
-// a container every role's launcher shares. Each such value travels in that role's generation's
-// start command alone.
 func TestTheRolesContainerEnvironmentNamesNoRole(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -295,9 +256,74 @@ func TestTheRolesContainerEnvironmentNamesNoRole(t *testing.T) {
 	}
 }
 
-// toEarlierLayout edits a stored issue pod into the layout before one container: one container per
-// workflow role, each named for its role and running a single-role launcher on the stream a pod
-// created now is handed, all running.
+func TestMicroVMLauncherReceivesOnlyOperatorMetadataInputs(t *testing.T) {
+	t.Parallel()
+	opts := goldenOptions()
+	opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
+	opts.Pod.Env = map[string]string{
+		"LEGION_METADATA_PROJECT_NUMBER": "123456789",
+		"LEGION_METADATA_INSTANCE_ID":    "987654321",
+		"LEGION_METADATA_INSTANCE_ZONE":  "projects/123456789/zones/us-central1-b",
+		"OPERATOR_SETTING":               "role-only",
+	}
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := containerNamed(t, r.podTemplate(launchOf(t, r, rootSpec(t))).Spec, runtime.IssuePodContainer)
+	got := map[string]string{}
+	for _, entry := range c.Env {
+		if entry.ValueFrom == nil {
+			got[entry.Name] = entry.Value
+		}
+	}
+	delete(opts.Pod.Env, "OPERATOR_SETTING")
+	if !maps.Equal(got, opts.Pod.Env) {
+		t.Errorf("launcher plain environment = %v, want only %v", got, opts.Pod.Env)
+	}
+}
+
+func TestMicroVMLauncherDoesNotGiveASeparateControllerTheWorkerGoogleAccount(t *testing.T) {
+	const account = "guest-worker@example-project.iam.gserviceaccount.com"
+	for _, separate := range []bool{true, false} {
+		opts := goldenOptions()
+		vm := testMicroVM()
+		vm.Metadata = &MetadataEndpoint{
+			WorkloadPool: "example-project.svc.id.goog", IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/region/clusters/example",
+			ServiceAccount: account,
+		}
+		opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
+		if separate {
+			opts.Pod.ControllerServiceAccount = "separate-controller"
+		}
+		r, err := configure(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			spec      runtime.SpawnSpec
+			container string
+			mints     bool
+		}{
+			{rootSpec(t), runtime.IssuePodContainer, true},
+			{controllerSpec(t), string(claim.RoleController), !separate},
+		} {
+			c := containerNamed(t, r.podTemplate(launchOf(t, r, tc.spec)).Spec, tc.container)
+			command := slices.Concat(c.Command, c.Args)
+			if !slices.Contains(command, "--metadata-workload-pool") {
+				t.Errorf("%s: legacy metadata route is missing", tc.container)
+			}
+			at := slices.Index(command, "--metadata-service-account")
+			if tc.mints && (at < 0 || at == len(command)-1 || command[at+1] != account) {
+				t.Errorf("%s: no configured Google account in launcher arguments %v", tc.container, command)
+			}
+			if !tc.mints && at >= 0 {
+				t.Errorf("%s: separate controller can mint the worker's Google account", tc.container)
+			}
+		}
+	}
+}
+
 func toEarlierLayout(p *corev1.Pod) {
 	var containers []corev1.Container
 	for _, role := range claim.Roles {
@@ -311,11 +337,6 @@ func toEarlierLayout(p *corev1.Pod) {
 	p.Status = runningStatusOf(p.Spec)
 }
 
-// A running pod of the earlier layout is read by its own containers: a sidecar another controller
-// injected into it (a mesh's proxy), which is in the pod and never in the Sandbox's template,
-// leaves it the earlier layout, so it is still reported moved and replaced rather than read
-// Uncertain at every observation. A pod missing a role's container, one already running `roles`,
-// or one running `roles` beside them is not that layout.
 func TestAnInjectedSidecarLeavesAPodOfTheEarlierLayout(t *testing.T) {
 	t.Parallel()
 	roles := make([]string, len(claim.Roles))
@@ -347,17 +368,6 @@ func TestAnInjectedSidecarLeavesAPodOfTheEarlierLayout(t *testing.T) {
 	}
 }
 
-// A running issue pod of the layout before one container — exactly one container per workflow
-// role — is a pod a pod created now is not: every role recorded there is StaleAddress, before its
-// launcher's state is read, so the supervisor repoints each uncharged. Such a pod's launchers
-// predate the update round's contract and cannot be asked to push first, so the first relaunch
-// replaces it where it stands, an installing launch included, where a launch into a pod that has
-// merely drifted keeps it; the replacement is a fresh pod on the configured image, so that launch
-// installs nothing; the pod it makes runs one container, the siblings' old processes read as the
-// daemon's replacement (Displaced), and a sibling resumes into the same new pod. Each launch here
-// must succeed, so its waits end on the rig's controller ending and making a pod, under a boot
-// timeout as long as the test binary's deadline allows (withWaitsToTheDeadline), not one a loaded
-// machine outruns.
 func TestAnIssuePodOfTheEarlierLayoutIsStaleForEveryRoleAndReplacedByTheNextLaunch(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -412,12 +422,6 @@ func TestAnIssuePodOfTheEarlierLayoutIsStaleForEveryRoleAndReplacedByTheNextLaun
 	}
 }
 
-// A pod of the earlier layout that ended before this daemon replaced it has no `roles` container:
-// each role's Gone names its own container's end and quotes that container's log, as the release
-// that built the pod did, rather than a status and a log of a container the pod never ran. The
-// tester's own container ended OOMKilled here, and its Gone carries no out-of-memory mark: the
-// note that mark sends is written for a role of an issue pod's one container, which this pod
-// never had (outOfMemory).
 func TestAnEndedPodOfTheEarlierLayoutReportsTheRolesOwnContainer(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
@@ -460,10 +464,6 @@ func TestAnEndedPodOfTheEarlierLayoutReportsTheRolesOwnContainer(t *testing.T) {
 	}
 }
 
-// A role's locator in an issue pod names the pod's one container, `roles`, so the role whose
-// enrollment, address record and launcher are read is the claim's: an enrolled pod holding the
-// role's own key directory is alive, and a generation the role's record says was told a moved
-// daemon URL is stale.
 func TestAnIssuePodsRoleIsReadFromItsClaimNotItsContainer(t *testing.T) {
 	t.Parallel()
 	broker := func(o *Options) {
@@ -490,7 +490,7 @@ func TestAnIssuePodsRoleIsReadFromItsClaimNotItsContainer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		record, err := r.recordFor(claim.RoleTester, 1, r.enrollsIn(nil, claim.RoleTester), r.dispatch.Bearer != "")
+		record, err := r.recordFor(claim.RoleTester, 1, r.enrollsIn(nil, claim.RoleTester), false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -525,10 +525,6 @@ func TestAnIssuePodsRoleIsReadFromItsClaimNotItsContainer(t *testing.T) {
 	}
 }
 
-// The issue pod's one container ending ends every role of it: each role recorded there is Gone,
-// its detail naming the container's reason and exit code, OOMKilled included, and quoting its own
-// lines of the container's log alone (roleLines), never a sibling's or the launcher's unprefixed
-// ones: the rig's log reads "fake logs", which no role's prefix begins.
 func TestTheRolesContainerEndingEndsEveryRole(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
@@ -542,7 +538,7 @@ func TestTheRolesContainerEndingEndsEveryRole(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Probe %s: %v", token, err)
 		}
-		role, _ := token.Role()
+		role, _ := token.Slot()
 		if obs.Kind != runtime.Gone || !strings.Contains(obs.Detail, "container roles terminated (OOMKilled, exit code 137)") ||
 			!strings.Contains(obs.Detail, "last lines of "+string(role)) || strings.Contains(obs.Detail, "fake logs") {
 			t.Fatalf("%s: %s %q, want Gone naming the container's end and quoting only %s's lines", token, obs.Kind, obs.Detail, role)
@@ -550,11 +546,6 @@ func TestTheRolesContainerEndingEndsEveryRole(t *testing.T) {
 	}
 }
 
-// A Gone's quote of the shared log is the role's newest lines, read through the pod's log as the
-// kubelet serves it: a log of interleaved tester, reviewer and launcher lines larger than the byte
-// bound quotes the tester's last lines, the ones nearest the container's end, and none of the
-// reviewer's or the tester's oldest; the launcher's own unprefixed lines follow under their own
-// header, its newest, and none of the reviewer's.
 func TestARolesQuoteIsItsNewestLinesOfALogPastTheBound(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
@@ -604,7 +595,6 @@ func TestARolesQuoteIsItsNewestLinesOfALogPastTheBound(t *testing.T) {
 	}
 }
 
-// servedTail answers a pod log read as the kubelet does: the last TailLines lines of log.
 func servedTail(t *testing.T, action k8stesting.Action, log []string) []byte {
 	t.Helper()
 	options, ok := action.(k8stesting.GenericAction).GetValue().(*corev1.PodLogOptions)
@@ -615,11 +605,6 @@ func servedTail(t *testing.T, action k8stesting.Action, log []string) []byte {
 	return []byte(strings.Join(tail, "\n") + "\n")
 }
 
-// A line is bounded only where the launcher writes it (64 KiB), so the shared log's 2000-line tail
-// can be hundreds of megabytes, read once per role of a terminal pod. The read is bounded in bytes
-// too: a log past sharedLogReadBytes is read to that bound and no further, and since a stream is
-// read from its start, that read holds the tail's oldest lines; it is read once more for half the
-// lines it held, which here fit the bound, so the quote is the newest lines and carries no note.
 func TestTheSharedLogsReadIsBoundedInBytes(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
@@ -628,7 +613,6 @@ func TestTheSharedLogsReadIsBoundedInBytes(t *testing.T) {
 		Name: "roles", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}},
 	}}}
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), podObject(name, recorded, sandboxUID, labels, status)}, withoutController())
-	// 2000 lines of 64 KiB, the most the launcher's line bound lets a role write into the tail.
 	padding := strings.Repeat("x", 64<<10)
 	log := make([]string, 0, sharedLogLines)
 	for i := range sharedLogLines {
@@ -646,8 +630,6 @@ func TestTheSharedLogsReadIsBoundedInBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Probe: %v", err)
 	}
-	// The first read reaches the bound inside the tail's 128th line, so it held 127 whole ones and
-	// the second asks for half of them.
 	if len(tails) != 2 || tails[0] != sharedLogLines || tails[1] != 63 {
 		t.Fatalf("the log was read with TailLines %v, want [%d 63]", tails, sharedLogLines)
 	}
@@ -659,8 +641,6 @@ func TestTheSharedLogsReadIsBoundedInBytes(t *testing.T) {
 	}
 }
 
-// A second read whose newest lines are longer still is cut too: the quote carries what that read
-// reached, says the container's newest lines are not in it, and the log is read no third time.
 func TestASharedLogStillPastTheBoundOnItsSecondReadSaysSo(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
@@ -669,8 +649,6 @@ func TestASharedLogStillPastTheBoundOnItsSecondReadSaysSo(t *testing.T) {
 		Name: "roles", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}},
 	}}}
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), podObject(name, recorded, sandboxUID, labels, status)}, withoutController())
-	// 1000 short lines, then 1000 of 64 KiB: the first read holds the short ones and about 127
-	// long ones, and half that many lines, all long, are past the bound again.
 	padding := strings.Repeat("x", 64<<10)
 	log := make([]string, 0, sharedLogLines)
 	for i := range sharedLogLines {
@@ -706,9 +684,6 @@ func TestASharedLogStillPastTheBoundOnItsSecondReadSaysSo(t *testing.T) {
 	}
 }
 
-// A second read that fails (the shared bound expiring, or the API refusing the stream) keeps the
-// first read's lines: the quote is what the cut read held, with the note that it is not the
-// container's newest, never a bare "could not be read" that throws those lines away.
 func TestASharedLogsFailedSecondReadKeepsTheFirstRead(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
@@ -751,12 +726,6 @@ func TestASharedLogsFailedSecondReadKeepsTheFirstRead(t *testing.T) {
 	}
 }
 
-// A read the read bound stops inside a line drops that unfinished line, the bytes after the last
-// newline it took, as a read the byte bound cut drops its unfinished first line: here the bound
-// falls inside the user name of a URL, whose start the URL rule the claim keeps a death cause
-// under (storetext.FarSideText) would read as the URL's host. The quote ends on the last whole
-// line before it, then the note. The kubelet here serves the whole log whatever TailLines asks,
-// so both of readLog's reads stop at the same byte.
 func TestABoundedReadOfTheSharedLogDropsTheLineItStoppedInside(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
@@ -765,8 +734,6 @@ func TestABoundedReadOfTheSharedLogDropsTheLineItStoppedInside(t *testing.T) {
 		Name: "roles", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}},
 	}}}
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), podObject(name, recorded, sandboxUID, labels, status)}, withoutController())
-	// Whole lines of 32 KiB up to the read bound, then one the bound falls inside, just after the
-	// start of a URL's user name, then the lines the container wrote after it.
 	padding := strings.Repeat("x", 32<<10)
 	var log strings.Builder
 	last := -1
@@ -778,8 +745,6 @@ func TestABoundedReadOfTheSharedLogDropsTheLineItStoppedInside(t *testing.T) {
 		log.WriteString(line)
 		last = i
 	}
-	// The read takes sharedLogReadBytes+1 bytes off the API, so the unfinished line is filled for
-	// those to end with the start of the URL.
 	head, url := "tester: unfinished ", " https://planted-user"
 	log.WriteString(head + strings.Repeat("y", sharedLogReadBytes+1-log.Len()-len(head)-len(url)) + url)
 	log.WriteString("-1@example.com/path?token=planted-query-token-1\ntester: newest\n")
@@ -808,9 +773,6 @@ func TestABoundedReadOfTheSharedLogDropsTheLineItStoppedInside(t *testing.T) {
 	}
 }
 
-// The one container's log interleaves every role's lines, each prefixed `<role>: ` by the
-// launcher: a role's quote is its own last lines alone, the prefix dropped, and a sibling's, the
-// launcher's own unprefixed ones and a role whose name another's begins with are none of it.
 func TestARolesQuoteIsItsOwnLinesOfTheSharedLog(t *testing.T) {
 	t.Parallel()
 	log := strings.Join([]string{
@@ -828,16 +790,11 @@ func TestARolesQuoteIsItsOwnLinesOfTheSharedLog(t *testing.T) {
 	if got := roleLines(log, claim.RoleMerger, 3); got != "" {
 		t.Errorf("roleLines of a role with no lines = %q, want none", got)
 	}
-	if got, want := containerLines(log, 3), "launcher: connected\ntesters: not mine either"; got != want {
+	if got, want := containerLines(log, 3, claim.Roles), "launcher: connected\ntesters: not mine either"; got != want {
 		t.Errorf("containerLines = %q, want %q", got, want)
 	}
 }
 
-// When the launcher, PID 1 of the one container, panics, every role of the pod ends, and the
-// cause is in its own unprefixed lines: each role's Gone quotes them after its own lines, and
-// never a sibling's. The read's first line is attributed to no one, since the kubelet's tail may
-// start it inside a line: a fragment there that reads as the tester's is not quoted as the
-// tester's.
 func TestEachRolesQuoteCarriesTheLaunchersCrash(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
@@ -874,9 +831,6 @@ func TestEachRolesQuoteCarriesTheLaunchersCrash(t *testing.T) {
 	}
 }
 
-// A read the byte bound cut starts on the first whole line it kept, its partial first line already
-// dropped, so that whole line is quoted: a tester whose only line is the first after the cut, in a
-// log of 33 role lines each below the launcher's 64 KiB line cap, keeps it in its quote.
 func TestARolesFirstWholeLineAfterTheByteCutIsQuoted(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
@@ -906,29 +860,6 @@ func TestARolesFirstWholeLineAfterTheByteCutIsQuoted(t *testing.T) {
 	}
 }
 
-// The stream an issue pod's launcher dials is read from its one container: a pod whose roles
-// container dials a stream the daemon moved from is StaleAddress for its role.
-func TestTheStreamIsReadFromTheRolesContainer(t *testing.T) {
-	t.Parallel()
-	labels := claimLabels(claim.RoleTester)
-	name := SandboxName(workerToken)
-	pod := podObject(name, recorded, sandboxUID, labels, corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
-		Name: "roles", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
-	}}})
-	pod.Spec.Containers = []corev1.Container{{Name: "roles", Image: testImage, Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, movedStreamURL}}}
-	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), pod}, withoutController())
-	obs, err := g.r.Probe(g.ctx, rolesLocator(workerToken, recorded))
-	if err != nil {
-		t.Fatalf("Probe: %v", err)
-	}
-	if want := (movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}).String(); obs.Kind != runtime.StaleAddress || !strings.Contains(obs.Detail, want) {
-		t.Fatalf("%s %q, want StaleAddress naming %q", obs.Kind, obs.Detail, want)
-	}
-}
-
-// The boot census passes an issue Sandbox whose pod runs the one container `roles`, and one of the
-// layout before it, exactly one container per workflow role, which the next launch replaces; every
-// other shape it refused it still refuses.
 func TestTheBootCensusPassesBothIssuePodLayouts(t *testing.T) {
 	t.Parallel()
 	issue := claimLabels(claim.RoleArchitect)
@@ -949,14 +880,6 @@ func TestTheBootCensusPassesBothIssuePodLayouts(t *testing.T) {
 	}
 }
 
-// A role's namespace puts its own filesystems at /tmp, /var/tmp, /run/lock (also /var/lock) and
-// /dev/shm, and covers /var/run/legion/roles whole, carrying back only mounts under the first five:
-// an operator's mount at or above one of the five, or at, under or above the roles directory,
-// would vanish from every role, so it is refused; one under the five reaches them. role-init
-// resolves each path before it covers it, so a mount spelled through one of the worker image's
-// links to them (/var/run to /run, /var/lock and /var/run/lock to /run/lock, /run/shm and
-// /var/run/shm to /dev/shm, read from the image) lands on what role-init covers and is refused as
-// well.
 func TestCheckPodRefusesAMountARolesNamespaceHides(t *testing.T) {
 	t.Parallel()
 	mountAt := func(path string) Pod {
@@ -968,14 +891,11 @@ func TestCheckPodRefusesAMountARolesNamespaceHides(t *testing.T) {
 	for _, path := range []string{
 		"/tmp", "/var/tmp", "/run/lock", "/var/lock", "/dev/shm", "/run", "/dev", "/var/run/legion/roles", "/var/run/legion/roles/tester", "/var/run/legion/roles/.homes",
 		"/var/run/lock", "/run/shm", "/var/run/shm", "/var/run", "/run/legion/roles", "/run/legion/roles/tester/gh", "/run/legion/home",
-		// The rest of what role-init mounts, binds or covers: its home overlay and config home,
-		// its binds of each role's own directories, and its covers of the roles and home mounts
-		// directories, each at, under and above.
 		"/home", "/home/legion", "/home/legion/.config", "/home/legion/.config/jj", "/var/run/legion",
 		"/var/run/legion/gh", "/var/run/legion/gh/x", "/var/run/legion/private", "/var/run/legion/state", "/var/run/legion/agent-secrets",
 		"/var/run/legion/home", "/var/run/legion/home/.config",
 	} {
-		if err := CheckPod(mountAt(path), nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err == nil {
+		if err := CheckPod(mountAt(path), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err == nil {
 			t.Errorf("a mount at %s passed, want it refused", path)
 		}
 	}
@@ -983,18 +903,12 @@ func TestCheckPodRefusesAMountARolesNamespaceHides(t *testing.T) {
 		"/tmp/cache", "/var/tmp/cache", "/run/lock/operator", "/var/lock/operator", "/dev/shm/operator", "/run/shm/operator", "/home/legion/.cache/operator",
 		"/run/operator", "/var/run/operator",
 	} {
-		if err := CheckPod(mountAt(path), nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err != nil {
+		if err := CheckPod(mountAt(path), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err != nil {
 			t.Errorf("a mount at %s was refused: %v; role-init carries it back", path, err)
 		}
 	}
 }
 
-// A role's namespace mounts a new devpts instance at /dev/pts, binds its ptmx over /dev/ptmx,
-// mounts its own IPC namespace's mqueue at /dev/mqueue and its own /proc, and carries no mount
-// back onto any of them: an operator's mount at or under one would vanish from every role without
-// a word, so it is refused like a mount at /dev/shm, and refused under it too, naming the
-// filesystem it overlaps. A mount beside them in /dev's other directories is not one role-init
-// replaces.
 func TestCheckPodRefusesAMountAtOrUnderARolesOwnDevices(t *testing.T) {
 	t.Parallel()
 	mountAt := func(path string) Pod {
@@ -1007,12 +921,12 @@ func TestCheckPodRefusesAMountAtOrUnderARolesOwnDevices(t *testing.T) {
 		"/dev/pts": "/dev/pts", "/dev/pts/operator": "/dev/pts", "/dev/mqueue": "/dev/mqueue", "/dev/mqueue/x": "/dev/mqueue",
 		"/dev/ptmx": "/dev/ptmx", "/proc": "/proc", "/proc/sys": "/proc", "/proc/self/fd": "/proc",
 	} {
-		err := CheckPod(mountAt(path), nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
+		err := CheckPod(mountAt(path), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
 		if err == nil || !strings.Contains(err.Error(), "overlaps "+device+", which every role's namespace in an issue pod replaces with a filesystem of its own") {
 			t.Errorf("a mount at %s = %v, want it refused naming %s", path, err, device)
 		}
 	}
-	if err := CheckPod(mountAt("/dev/operator"), nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err != nil {
+	if err := CheckPod(mountAt("/dev/operator"), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err != nil {
 		t.Errorf("a mount at /dev/operator was refused: %v; role-init replaces nothing there", err)
 	}
 }

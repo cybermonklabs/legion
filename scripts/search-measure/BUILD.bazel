@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+tool_harness_test(
+    name = "unittest_test",
+    size = "medium",
+    src = "unittest.test.sh",
+    data = glob(
+        ["**"],
+        exclude = ["unittest.test.sh"],
+    ) + [
+        "//packages/envoy/scripts:reads_scripts_search_measure",
+        "//scripts/e2e/lib:reads_scripts_search_measure",
+    ],
+    parts = "--list",
+    services = ["postgres"],
+    shard_count = 3,
+    tools = ["postgresql"],
+)
+
+all_files()

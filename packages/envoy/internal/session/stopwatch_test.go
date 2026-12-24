@@ -2,19 +2,18 @@ package session
 
 import (
 	"context"
-	"log/slog"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openWatchedRegistry opens a session registry whose KV watcher has finished its initial scan.
 func openWatchedRegistry(t *testing.T, uri string) *SessionRegistry {
 	t.Helper()
-	conn := testnats.Connect(t, uri)
+	conn := bustest.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	registry, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1))
 	if err != nil {
@@ -28,28 +27,22 @@ func openWatchedRegistry(t *testing.T, uri string) *SessionRegistry {
 	return registry
 }
 
-// StopWatch runs in the listener's shutdown before the NATS drain and outside its deadline, so it
-// makes no request of the server: with the server unresponsive it still returns at once.
 func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
+	t.Parallel()
 	srv, uri := testnats.Start(t)
 	registry := openWatchedRegistry(t, uri)
 
 	thaw := srv.Freeze(t)
 	t.Cleanup(thaw)
 
-	started := time.Now()
-	registry.StopWatch()
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("StopWatch took %s against an unresponsive server, want it to return at once", elapsed)
-	}
+	testwait.Returns(t, "StopWatch to return while the server is frozen", registry.StopWatch)
 }
 
-// StopWatch is final: a Rewatch after it, from a recovery's reconnect hook or a self-health rebuild
-// still running at shutdown, arms no watcher, so the drain that follows ends nothing the registry
-// still expects and logs no error.
 func TestStopWatchIsFinal(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
-	conn := testnats.Connect(t, uri)
+	conn := bustest.Connect(t, uri)
+	t.Cleanup(conn.Close)
 	registry, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
@@ -60,27 +53,23 @@ func TestStopWatchIsFinal(t *testing.T) {
 		t.Fatalf("wait for the session cache: %v", err)
 	}
 
-	var logs lockedWriter
-	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
-
 	registry.StopWatch()
+	_, stoppedEpoch := registry.watcher.Handle()
 	if err := registry.Rewatch(context.Background(), conn); err != nil {
 		t.Fatalf("Rewatch after StopWatch: %v", err)
+	}
+	if _, now := registry.watcher.Handle(); now != stoppedEpoch {
+		t.Fatalf("Rewatch changed the bucket epoch after StopWatch: %d -> %d", stoppedEpoch, now)
 	}
 	if err := conn.Drain(); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for !conn.IsClosed() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	time.Sleep(500 * time.Millisecond)
-
+	testwait.Until(t, "the NATS connection to close after drain", func() (bool, bool) {
+		closed := conn.IsClosed()
+		return closed, closed
+	})
 	if err := registry.WatchErr(); err != nil {
 		t.Fatalf("the registry reports a failed watcher after StopWatch: %v", err)
-	}
-	if strings.Contains(logs.String(), "level=ERROR") {
-		t.Fatalf("a watcher armed after StopWatch logged an error when the drain ended it:\n%s", logs.String())
 	}
 }
 

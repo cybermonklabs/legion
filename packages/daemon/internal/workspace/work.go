@@ -1,73 +1,454 @@
 package workspace
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The workspace read: whether the workspace every role of an issue shares holds work that no
-// branch or tag on origin holds. A role's shim makes it in the workspace it works in, and the
-// issue pod's launcher makes it where no role process runs (R6 of #5285). A pod
-// update round that replaces the pod without waiting for every role reads it to name what goes
-// with the pod, and the idle release, the release of a pod no claim owns and the close of a left
-// pod read it to take the pod only when it holds no work. Both readers run ReadWork, so they count
-// the same work.
+const WorkRevset = workRevsetPrefix + workRevsetRoots + workRevsetFilter
 
-// WorkRevset is the work the read counts: every commit under a workspace's working copy or a
-// local bookmark, less three kinds of commit that are not work.
-//
-// A commit origin holds is not work: one under a remote bookmark or a tag is already pushed, and
-// the replacement pod's fetch gets it back. Tags are subtracted beside remote bookmarks because a
-// clone of this repository holds thousands of them, jj makes each tagged commit a visible head,
-// and the release commits they point at are reachable from no remote bookmark: with remote
-// bookmarks alone subtracted, every such commit under a working copy or a bookmark would count as
-// work that origin already holds.
-//
-// A commit with no change and no description is not work: it carries nothing a replacement can
-// lose, whether it is a working copy or the parent a bare `jj new` leaves. Every issue pod's clone
-// keeps such a working copy, and jj 0.45.1 keeps the old empty working copy as the new one's
-// parent after a bare `jj new` (measured). A described empty commit is work: a role wrote its
-// description.
-//
-// A commit a fetch left visible, and a side head that no working copy and no bookmark reaches,
-// are not counted, because Legion's clones keep unreachable commits
-// (git.abandon-unreachable-commits = false, ensureFetchConfiguration): after any role's
-// `jj git fetch`, the commits of every branch origin deleted or rewrote stay visible with no
-// bookmark, hundreds of them other issues' work. Counting every visible head would name those as
-// this issue's. The cost is a side head of this issue's own (a role ran `jj new` over a rewritten
-// parent, bookmark.go), which goes uncounted: a round does not name it, and a release does not
-// keep the pod for it.
-//
-// This read is the one the pod update round and every release make, so the work a round names as
-// going with a pod is the work that keeps a release from taking it.
-const WorkRevset = `(::(working_copies() | bookmarks()) ~ ::(remote_bookmarks() | tags())) ~ (empty() & description(exact:""))`
+const (
+	workRevsetPrefix = `(::(`
+	workRevsetRoots  = `working_copies() | bookmarks() | tags()`
+	originRevset     = `remote_bookmarks(remote=exact:"origin") | remote_tags(remote=exact:"origin")`
+	workRevsetFilter = `) ~ ::(` + originRevset + `)) ~ (empty() & description(exact:""))`
+)
 
-// ReadWork runs the read's two jj commands in the workspace dir with jj, through run, which runs
-// one command and answers its trimmed standard output (RunCommand under the caller's budget and
-// environment, which for the pod's launcher holds no configuration of anyone's). global are jj
-// options the caller puts before each command's own. The first command
-// reads the working copy's commit and whether it is empty, and it is the one jj snapshot the read
-// makes; the second is --ignore-working-copy, so both describe one state of the workspace. It
-// answers the working copy's commit, whether that commit holds a change, and every work commit
-// (WorkRevset), newest first. The snapshot is what the read writes, as every jj command that reads
-// the working copy does: jj records an operation and, where files of the working copy changed, a
-// new working-copy commit and the git ref jj keeps for it (refs/jj/keep). The read changes no file
-// of the working copy, moves no bookmark and pushes nothing, and it needs no git.
-func ReadWork(run func(args ...string) (string, error), jj, dir string, global ...string) (head string, changed bool, work []string, err error) {
-	command := func(args ...string) []string {
-		return append(append([]string{jj}, global...), args...)
+const sideHeadCandidates = `heads((visible() ~ ::(working_copies() | bookmarks() | remote_bookmarks() | tags())) ~ (empty() & description(exact:"")))`
+
+func workRevsetWith(sideHeads []string) string {
+	if len(sideHeads) == 0 {
+		return WorkRevset
 	}
-	at, err := run(command("log", "-R", dir, "-r", "@", "--no-graph", "-T", `commit_id ++ " " ++ empty`)...)
+	return workRevsetPrefix + workRevsetRoots + ` | ` + commitIDs(sideHeads) + workRevsetFilter
+}
+
+func commitIDs(ids []string) string {
+	named := make([]string, len(ids))
+	for i, id := range ids {
+		named[i] = "commit_id(" + id + ")"
+	}
+	return strings.Join(named, " | ")
+}
+
+type jjRead struct {
+	run     func(args ...string) (string, error)
+	jj      string
+	dir     string
+	tempDir string
+	global  []string
+}
+
+func (r jjRead) command(args ...string) []string {
+	return slices.Concat([]string{r.jj}, r.global, args)
+}
+
+func (r jjRead) withRevset(verb, revset, template string) (string, error) {
+	const alias = "legion_internal_workspace_work()"
+	file, err := os.CreateTemp(r.tempDir, "legion-revset-*.toml")
+	if err != nil {
+		return "", fmt.Errorf("make the file of a jj read's revision set: %w", err)
+	}
+	defer os.Remove(file.Name())
+	_, err = fmt.Fprintf(file, "[revset-aliases]\n%s = %s\n", TOMLString(alias), TOMLString(revset))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return "", fmt.Errorf("write the file of a jj read's revision set: %w", err)
+	}
+	return r.run(slices.Concat([]string{r.jj, "--config-file", file.Name()}, r.global, []string{verb, "-R", r.dir, "--ignore-working-copy", "-r", alias, "--no-graph", "-T", template})...)
+}
+
+func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
+	listed, err := r.run(r.command("log", "-R", r.dir, "--ignore-working-copy", "-r", lessMerged(sideHeadCandidates, mergedHeads), "--no-graph", "-T", `commit_id ++ "\n"`)...)
+	if err != nil {
+		return nil, fmt.Errorf("read the side heads: %w", err)
+	}
+	candidates := OutputLines(listed)
+	for _, id := range candidates {
+		if !commitID.MatchString(id) {
+			return nil, fmt.Errorf("jj answered %q for a side head, not a commit id", id)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	entries, err := r.withRevset("evolog", commitIDs(candidates), `commit.commit_id() ++ " " ++ operation.id() ++ "\n"`)
+	if err != nil {
+		return nil, fmt.Errorf("read the operations that made the side heads: %w", err)
+	}
+	madeBy := map[string]string{}
+	for _, line := range OutputLines(entries) {
+		id, op, _ := strings.Cut(line, " ")
+		if !commitID.MatchString(id) {
+			return nil, fmt.Errorf("jj answered %q for a side head's evolution, not a commit id and its operation", line)
+		}
+		if _, seen := madeBy[id]; !seen {
+			if !operationID.MatchString(op) {
+				op = ""
+			}
+			madeBy[id] = op
+		}
+	}
+	var initialImport string
+	if slices.ContainsFunc(candidates, func(id string) bool { return madeBy[id] == "" }) {
+		imports, err := r.run(r.command("op", "log", "-R", r.dir, "--ignore-working-copy", "--no-graph", "-T", `if(description == "import git refs" && attributes.contains(" git init --colocate ") && stringify(parents.map(|p| p.description()).join(",")) == "add workspace 'default'" && stringify(parents.map(|p| p.parents().map(|g| g.root()).join(",")).join(",")) == "true", id ++ "\n")`)...)
+		if err != nil {
+			return nil, fmt.Errorf("read the initial Git import: %w", err)
+		}
+		for _, id := range OutputLines(imports) {
+			if !operationID.MatchString(id) {
+				return nil, fmt.Errorf("jj answered %q for a Git import, not an operation id", id)
+			}
+			initialImport = id
+		}
+	}
+	var ops []string
+	byOp := map[string][]string{}
+	for _, id := range candidates {
+		op := madeBy[id]
+		if op == "" {
+			op = initialImport
+			if op == "" {
+				continue
+			}
+		}
+		if _, seen := byOp[op]; !seen {
+			ops = append(ops, op)
+		}
+		byOp[op] = append(byOp[op], id)
+	}
+	fetched := map[string]bool{}
+	if len(ops) > 0 {
+		terms := make([]string, len(ops))
+		for i, op := range ops {
+			terms[i] = "((" + commitIDs(byOp[op]) + ") & ::at_operation(" + op + ", " + originRevset + "))"
+		}
+		held, err := r.withRevset("log", strings.Join(terms, " | "), `commit_id ++ "\n"`)
+		if err != nil {
+			return nil, fmt.Errorf("read which side heads origin held at their creating operations: %w", err)
+		}
+		for _, id := range OutputLines(held) {
+			fetched[id] = true
+		}
+	}
+	var own []string
+	for _, id := range candidates {
+		if !fetched[id] {
+			own = append(own, id)
+		}
+	}
+	return own, nil
+}
+
+func lessMerged(revset string, mergedHeads []string) string {
+	if len(mergedHeads) == 0 {
+		return revset
+	}
+	return "(" + revset + ") ~ " + mergedAncestry(mergedHeads)
+}
+
+func mergedAncestry(mergedHeads []string) string {
+	named := make([]string, len(mergedHeads))
+	for i, head := range mergedHeads {
+		named[i] = "present(commit_id(" + head + "))"
+	}
+	return "::(" + strings.Join(named, " | ") + ")"
+}
+
+func CheckMergedHeads(mergedHeads []string) error {
+	for _, head := range mergedHeads {
+		if !commitID.MatchString(head) {
+			return fmt.Errorf("the merged head %q is not a commit id: the read takes the final head of each merged pull request as a whole commit id, 40 lowercase hexadecimal digits", head)
+		}
+	}
+	return nil
+}
+
+func leftBehindRevset(mergedHead string) string {
+	return fmt.Sprintf(`(::@ ~ (::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @)) | %s)) ~ (empty() & description(exact:""))`, mergedAncestry([]string{mergedHead}))
+}
+
+func ReadWork(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
+	r := jjRead{run: run, jj: jj, dir: dir, tempDir: tempDir, global: global}
+	head, changed, listed, work, err := readOrdinaryWork(r, "", mergedHeads)
+	if err != nil || len(work) == 0 {
+		return head, changed, work, err
+	}
+	located, err := layoutWorkspace(dir)
 	if err != nil {
 		return "", false, nil, err
+	}
+	git := readGit(run, located.Clone)
+	tags, err := originTagHeads(r)
+	if err != nil {
+		return "", false, nil, err
+	}
+	held, err := heldHeads(git, mergedHeads)
+	if err != nil {
+		return "", false, nil, err
+	}
+	origin := slices.Concat([]string{"--remotes=origin"}, tags, held)
+	if work, err = lessGitReaches(r, git, listed, work, origin); err != nil {
+		return "", false, nil, err
+	}
+	if err := historyWhole(git, located.Clone, work, origin); err != nil {
+		return "", false, nil, err
+	}
+	return head, changed, work, nil
+}
+
+func ReadReleaseWork(run func(args ...string) (string, error), jj, dir, attribution string, mergedHeads []string) (changed bool, count int, err error) {
+	_, changed, _, work, err := readOrdinaryWork(jjRead{run: run, jj: jj, dir: dir}, attribution, mergedHeads)
+	return changed, len(work), err
+}
+
+func readOrdinaryWork(r jjRead, attribution string, mergedHeads []string) (string, bool, string, []string, error) {
+	return readWork(r, func() (string, error) {
+		sideHeads, err := ownSideHeads(r, mergedHeads)
+		if err != nil {
+			return "", err
+		}
+		ordinary := workRevsetWith(sideHeads)
+		if attribution == "" {
+			return ordinary, nil
+		}
+		return "(" + ordinary + ") | ((" + attribution + `) ~ ::(` + originRevset + `) ~ root() ~ (empty() & description(exact:"")))`, nil
+	}, mergedHeads)
+}
+
+const allWorkRevset = `(all() ~ ::(remote_bookmarks(remote=exact:"origin") | remote_tags(remote=exact:"origin"))) & (~empty() | ~description(exact:""))`
+
+func ReadAllWork(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
+	r := jjRead{run: run, jj: jj, dir: dir, tempDir: tempDir, global: global}
+	head, changed, listed, work, err := readWork(r, func() (string, error) {
+		return allWorkRevset, nil
+	}, mergedHeads)
+	if err != nil {
+		return "", false, nil, err
+	}
+	located, err := layoutWorkspace(dir)
+	if err != nil {
+		return "", false, nil, err
+	}
+	git := readGit(run, located.Clone)
+	tags, err := originTagHeads(r)
+	if err != nil {
+		return "", false, nil, err
+	}
+	stashes, err := stashReflog(git)
+	if err != nil {
+		return "", false, nil, err
+	}
+	held, err := heldHeads(git, mergedHeads)
+	if err != nil {
+		return "", false, nil, err
+	}
+	origin := slices.Concat([]string{"--remotes=origin"}, tags, held)
+	if len(work) > 0 {
+		if work, err = lessGitReaches(r, git, listed, work, origin); err != nil {
+			return "", false, nil, err
+		}
+	}
+	args := slices.Concat([]string{"rev-list", "--exclude=refs/jj/*", "--all"}, stashes, []string{"--not"}, origin)
+	refs, err := git(args...)
+	if err != nil {
+		return "", false, nil, fmt.Errorf("read Git refs: %w", err)
+	}
+	for _, id := range OutputLines(refs) {
+		if slices.Contains(work, id) {
+			continue
+		}
+		holds, err := gitCommitIsWork(git, id)
+		if err != nil {
+			return "", false, nil, err
+		}
+		if holds {
+			work = append(work, id)
+		}
+	}
+	if err := historyWhole(git, located.Clone, work, origin); err != nil {
+		return "", false, nil, err
+	}
+	return head, changed, work, nil
+}
+
+func gitReadOptions(clone string) []string {
+	return []string{"--no-pager", "--no-lazy-fetch", "--no-replace-objects", "--shallow-file", "",
+		"--git-dir=" + filepath.Join(clone, ".git"),
+		"-c", "log.showSignature=false", "-c", "core.fsmonitor=false", "-c", "core.commitGraph=false"}
+}
+
+func readGit(run func(args ...string) (string, error), clone string) func(args ...string) (string, error) {
+	return func(args ...string) (string, error) {
+		return run(slices.Concat([]string{"git"}, gitReadOptions(clone), args)...)
+	}
+}
+
+func originTagHeads(r jjRead) ([]string, error) {
+	tags, err := r.run(r.command("log", "-R", r.dir, "--ignore-working-copy", "-r", `remote_tags(remote=exact:"origin")`, "--no-graph", "-T", `commit_id ++ "\n"`)...)
+	if err != nil {
+		return nil, fmt.Errorf("read origin's tags: %w", err)
+	}
+	return OutputLines(tags), nil
+}
+
+func lessGitReaches(r jjRead, git func(args ...string) (string, error), revset string, listed, origin []string) ([]string, error) {
+	answered, err := r.withRevset("log", "heads("+revset+")", `commit_id ++ "\n"`)
+	if err != nil {
+		return nil, fmt.Errorf("read the heads of the work: %w", err)
+	}
+	heads := OutputLines(answered)
+	if len(heads) == 0 || slices.ContainsFunc(heads, func(id string) bool { return !slices.Contains(listed, id) }) {
+		return nil, fmt.Errorf("jj answered %q as the heads of the %d commits of work it listed, which are not commits of that work", heads, len(listed))
+	}
+	unreached, err := git(slices.Concat([]string{"rev-list"}, heads, []string{"--not"}, origin)...)
+	if err != nil {
+		return nil, fmt.Errorf("read which of the work origin's refs reach in Git: %w", err)
+	}
+	kept := make(map[string]bool)
+	for _, id := range OutputLines(unreached) {
+		kept[id] = true
+	}
+	return slices.DeleteFunc(listed, func(id string) bool { return !kept[id] }), nil
+}
+
+func historyWhole(git func(args ...string) (string, error), clone string, work, origin []string) error {
+	if len(work) == 0 {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(clone, ".git", "shallow")); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if _, err := git(slices.Concat([]string{"rev-list", "--quiet"}, origin)...); err != nil {
+		return fmt.Errorf("the clone %s is shallow and its Git lacks part of the history origin's refs reach, so whether origin holds the %d commits of work the read lists cannot be read; `git fetch --unshallow origin` in the clone fetches that history: %w", clone, len(work), err)
+	}
+	return nil
+}
+
+func stashReflog(git func(args ...string) (string, error)) ([]string, error) {
+	refs, err := git("for-each-ref", "--format=%(refname)", "refs/stash")
+	if err != nil {
+		return nil, fmt.Errorf("read whether refs/stash exists: %w", err)
+	}
+	if !slices.Contains(OutputLines(refs), "refs/stash") {
+		return nil, nil
+	}
+	entries, err := git("rev-list", "--walk-reflogs", "refs/stash")
+	if err != nil {
+		return nil, fmt.Errorf("read refs/stash's reflog: %w", err)
+	}
+	return OutputLines(entries), nil
+}
+
+func heldHeads(git func(args ...string) (string, error), mergedHeads []string) ([]string, error) {
+	if len(mergedHeads) == 0 {
+		return nil, nil
+	}
+	held, err := git(append([]string{"rev-list", "--no-walk", "--ignore-missing"}, mergedHeads...)...)
+	if err != nil {
+		return nil, fmt.Errorf("read which merged heads Git holds: %w", err)
+	}
+	return OutputLines(held), nil
+}
+
+func gitCommitIsWork(git func(args ...string) (string, error), id string) (bool, error) {
+	object, err := git("cat-file", "commit", id)
+	if err != nil {
+		return false, fmt.Errorf("read Git commit %s: %w", id, err)
+	}
+	if _, description, _ := strings.Cut(object, "\n\n"); strings.TrimSpace(description) != "" {
+		return true, nil
+	}
+	changes, err := git("diff-tree", "--no-commit-id", "--root", "-m", "-r", "--raw", "--no-renames", id)
+	if err != nil {
+		return false, fmt.Errorf("read Git commit %s's change: %w", id, err)
+	}
+	return changes != "", nil
+}
+
+func readWork(r jjRead, revset func() (string, error), mergedHeads []string) (head string, changed bool, listed string, work []string, err error) {
+	if err := CheckMergedHeads(mergedHeads); err != nil {
+		return "", false, "", nil, err
+	}
+	at, err := r.run(r.command("log", "-R", r.dir, "-r", "@", "--no-graph", "-T", `commit_id ++ " " ++ empty`)...)
+	if err != nil {
+		return "", false, "", nil, err
 	}
 	head, empty, _ := strings.Cut(at, " ")
 	if head == "" || (empty != "true" && empty != "false") {
-		return "", false, nil, fmt.Errorf("jj answered %q for the working copy, not its commit and whether it is empty", at)
+		return "", false, "", nil, fmt.Errorf("jj answered %q for the working copy, not its commit and whether it is empty", at)
 	}
-	listed, err := run(command("log", "-R", dir, "--ignore-working-copy", "-r", WorkRevset, "--no-graph", "-T", `commit_id ++ "\n"`)...)
+	changed = empty == "false"
+	if changed {
+		held := "::(" + originRevset + ")"
+		if len(mergedHeads) > 0 {
+			held += " | " + mergedAncestry(mergedHeads)
+		}
+		published, err := r.run(r.command("log", "-R", r.dir, "--ignore-working-copy", "-r", "@ & ("+held+")", "--no-graph", "-T", "commit_id")...)
+		if err != nil {
+			return "", false, "", nil, fmt.Errorf("read whether origin or a supplied head holds the working copy: %w", err)
+		}
+		changed = published != head
+	}
+	counted, err := revset()
 	if err != nil {
-		return "", false, nil, err
+		return "", false, "", nil, err
 	}
-	return head, empty == "false", OutputLines(listed), nil
+	listed = lessMerged(counted, mergedHeads)
+	out, err := r.withRevset("log", listed, `commit_id ++ "\n"`)
+	if err != nil {
+		return "", false, "", nil, err
+	}
+	return head, changed, listed, OutputLines(out), nil
+}
+
+func SnapshotTaskWorkingCopies(run func(dir string, args ...string) (string, error), jj, dir, issue string, guard func(dir string) error, global ...string) error {
+	command := func(args ...string) []string {
+		return append(append([]string{jj}, global...), args...)
+	}
+	listed, err := run(dir, command("workspace", "list", "-R", dir, "--ignore-working-copy", "-T", `name ++ "\n"`)...)
+	if err != nil {
+		return err
+	}
+	prefix := strings.ToLower(issue) + "."
+	for _, name := range OutputLines(listed) {
+		part, ok := strings.CutPrefix(name, prefix)
+		if !ok {
+			continue
+		}
+		branch := claim.TaskBranch(issue, part)
+		taskDir, err := TaskDir(dir, branch)
+		if err != nil || filepath.Base(taskDir) != name {
+			continue
+		}
+		if _, err := os.Lstat(taskDir); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("the working copy of %s: %w", branch, err)
+		}
+		if guard != nil {
+			if err := guard(taskDir); err != nil {
+				return err
+			}
+		}
+		unlock, err := tryLockTaskCopy(taskDir)
+		if err != nil {
+			return err
+		}
+		_, err = run(taskDir, command("log", "-R", taskDir, "-r", "@", "--no-graph", "-T", "commit_id")...)
+		unlock()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

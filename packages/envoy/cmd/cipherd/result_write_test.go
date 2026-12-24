@@ -1,11 +1,3 @@
-// result_write_test.go drives the REAL compiled broker's airlock with a CI run's result write: the
-// run trades its token for a placeholder (result_grant_test.go), and a write carrying the
-// placeholder through the broker's proxy port reaches a TLS stand-in for Dispatch with the run's
-// results token, which the broker pod minted for itself, and a DPoP proof of that pod's own key.
-// The stand-in is the broker's private destination (resultsUpstream, whose URL names the bound host
-// itself): BROKER_AIRLOCK_TEST_RESOLVE names where that host is, BROKER_AIRLOCK_TEST_DIAL_ALLOW lets
-// the proxy dial that loopback address, and BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE trusts its
-// certificate.
 package main
 
 import (
@@ -34,13 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// resultWritePath is the results route a run's write is sent to.
 const resultWritePath = "/api/v1/projects/" + project + "/results"
 
-// resultsDispatch is the TLS stand-in for Dispatch's public host, which records every request
-// the proxy sends it and answers each 201.
 type resultsDispatch struct {
 	service *proxyrulestest.Service
 	caFile  string
@@ -65,8 +55,6 @@ func startResultsDispatch(t *testing.T) *resultsDispatch {
 	return &resultsDispatch{service: service, caFile: caFile}
 }
 
-// env is what sends the private destination's requests to this stand-in: its loopback address and
-// port, the one dial the proxy may make there, and the authority its certificate is signed by.
 func (d *resultsDispatch) env() []string {
 	return []string{
 		"BROKER_AIRLOCK_TEST_RESOLVE=" + resultsBoundHost + "=" + d.service.Addr(),
@@ -75,7 +63,6 @@ func (d *resultsDispatch) env() []string {
 	}
 }
 
-// tokens is the token each request the stand-in received carried in Authorization, in order.
 func (d *resultsDispatch) tokens(t *testing.T) []string {
 	t.Helper()
 	var tokens []string
@@ -90,9 +77,6 @@ func (d *resultsDispatch) tokens(t *testing.T) []string {
 	return tokens
 }
 
-// resultsEnvironment is a broker whose result entry's writes go through its airlock to the
-// stand-in: its database, the two issuers and the GitHub key a run's token is signed with, and
-// the API account's token an introspection presents.
 type resultsEnvironment struct {
 	databaseURL string
 	env         []string
@@ -115,8 +99,6 @@ func newResultsEnvironment(t *testing.T, extra ...string) *resultsEnvironment {
 	}
 }
 
-// resultsBroker is one broker process of a resultsEnvironment: its proxy port and the thumbprint
-// of the pod key it logged at start.
 type resultsBroker struct {
 	*brokerProcess
 	proxyAddr, thumbprint string
@@ -133,13 +115,10 @@ func (e *resultsEnvironment) start(t *testing.T) *resultsBroker {
 	return &resultsBroker{brokerProcess: broker, proxyAddr: airlockProxyAddr(t, broker), thumbprint: thumbprint}
 }
 
-// resultGrant is what a run holds after its exchange: the placeholder, its grant's id, and the
-// airlock authority's certificate its client trusts the proxy by.
 type resultGrant struct {
 	placeholder, grantID, caPEM string
 }
 
-// grant is run's exchange of its token for a placeholder at b.
 func (e *resultsEnvironment) grant(t *testing.T, b *resultsBroker, run string) resultGrant {
 	t.Helper()
 	status, body := postTokenAt(t, b.Addr, "http://"+b.Addr, askedForThePlaceholder(runForm(mintResultRunToken(t, e.github, e.githubKey, resultsBranch, run), "")))
@@ -153,8 +132,6 @@ func (e *resultsEnvironment) grant(t *testing.T, b *resultsBroker, run string) r
 	return resultGrant{placeholder: held, grantID: grantID, caPEM: caPEM}
 }
 
-// client is a command's own client of g through b's proxy: the proxy as its HTTPS_PROXY with the
-// placeholder as the password, and the airlock's authority as the one thing it trusts.
 func (g resultGrant) client(t *testing.T, b *resultsBroker) *http.Client {
 	t.Helper()
 	anchor := x509.NewCertPool()
@@ -171,8 +148,6 @@ func (g resultGrant) client(t *testing.T, b *resultsBroker) *http.Client {
 	}}
 }
 
-// write is one result write of g through client, with the placeholder as its one Authorization
-// header, answering the answer and its body.
 func (g resultGrant) write(t *testing.T, client *http.Client) (*http.Response, string) {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, "https://"+resultsBoundHost+resultWritePath, strings.NewReader(`{"verdict":"pass"}`))
@@ -192,7 +167,6 @@ func (g resultGrant) write(t *testing.T, client *http.Client) (*http.Response, s
 	return answer, string(body)
 }
 
-// assertResultStored fails t unless the write reached the stand-in and its answer came back as Dispatch's.
 func assertResultStored(t *testing.T, what string, answer *http.Response, body string) {
 	t.Helper()
 	if answer.StatusCode != http.StatusCreated || answer.Header.Get("Cipher-Proxy-Forwarded") != "true" {
@@ -200,18 +174,15 @@ func assertResultStored(t *testing.T, what string, answer *http.Response, body s
 	}
 }
 
-// introspect is the API account's reading of token at b.
 func (e *resultsEnvironment) introspect(t *testing.T, b *resultsBroker, token string) oauthwire.Introspection {
 	t.Helper()
-	return introspected(t, newPlainBroker(b.Addr), token, e.apiToken)
+	return newPlainBroker(b.Addr).introspected(t, token, e.apiToken)
 }
 
-// staticAccount is the API account's token, presented as a Verifier's bearer.
 type staticAccount string
 
 func (a staticAccount) Read() (string, error) { return string(a), nil }
 
-// spentProofs is a Verifier's replay store in memory.
 type spentProofs struct {
 	mu   sync.Mutex
 	seen map[string]bool
@@ -229,11 +200,6 @@ func (s *spentProofs) CheckAndSetDPoPProofUsed(_ context.Context, jti, _, _, _, 
 	return used, nil
 }
 
-// TestAResultWriteLeavesTheProxyWithTheRunsTokenAndAProofOfThePodsKey: a run's write carrying
-// its placeholder reaches Dispatch with a token that is not the placeholder, which the broker
-// reads back as a live results token of the run, bound to the key whose thumbprint the broker
-// logged at start; and Dispatch's own verifier, with Dispatch's public origin, accepts the write
-// as it arrived.
 func TestAResultWriteLeavesTheProxyWithTheRunsTokenAndAProofOfThePodsKey(t *testing.T) {
 	t.Parallel()
 	e := newResultsEnvironment(t)
@@ -268,9 +234,6 @@ func TestAResultWriteLeavesTheProxyWithTheRunsTokenAndAProofOfThePodsKey(t *test
 	}
 }
 
-// TestTwoBrokersMintTheirOwnTokensForOneGrant: a grant made at broker A serves writes through
-// broker B and then through A, the two processes on one database: each pod mints its own token,
-// bound to its own key, and neither token's text is kept in any table.
 func TestTwoBrokersMintTheirOwnTokensForOneGrant(t *testing.T) {
 	t.Parallel()
 	e := newResultsEnvironment(t)
@@ -297,10 +260,11 @@ func TestTwoBrokersMintTheirOwnTokensForOneGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(context.Background())
+	ctx := testwait.Context(t)
 	for _, token := range tokens {
 		for _, table := range []string{"result_grants", "oauth_access_tokens"} {
 			var held int
-			if err := conn.QueryRow(t.Context(), `select count(*) from `+table+` t where strpos(row_to_json(t)::text, $1) > 0`, token).Scan(&held); err != nil {
+			if err := conn.QueryRow(ctx, `select count(*) from `+table+` t where strpos(row_to_json(t)::text, $1) > 0`, token).Scan(&held); err != nil {
 				t.Fatal(err)
 			}
 			if held != 0 {
@@ -310,8 +274,6 @@ func TestTwoBrokersMintTheirOwnTokensForOneGrant(t *testing.T) {
 	}
 }
 
-// TestAResultGrantOutlivesTheBrokerThatMadeIt: broker A makes the grant and stops; broker B,
-// started afterwards on the same database, serves the grant's write.
 func TestAResultGrantOutlivesTheBrokerThatMadeIt(t *testing.T) {
 	t.Parallel()
 	e := newResultsEnvironment(t)
@@ -324,8 +286,6 @@ func TestAResultGrantOutlivesTheBrokerThatMadeIt(t *testing.T) {
 	assertResultStored(t, "the write through B after A stopped", answer, body)
 }
 
-// TestTwoRunsNeverShareACapability: two runs' grants through one broker: the token each write
-// reaches Dispatch with is its own run's.
 func TestTwoRunsNeverShareACapability(t *testing.T) {
 	t.Parallel()
 	e := newResultsEnvironment(t)
@@ -343,8 +303,6 @@ func TestTwoRunsNeverShareACapability(t *testing.T) {
 	}
 }
 
-// rawConnect is one CONNECT to the bound host through b's proxy, with password as the proxy
-// password, answering the proxy's answer.
 func rawConnect(t *testing.T, b *resultsBroker, password string) *http.Response {
 	t.Helper()
 	conn, err := net.Dial("tcp", b.proxyAddr)
@@ -367,20 +325,51 @@ func rawConnect(t *testing.T, b *resultsBroker, password string) *http.Response 
 	return answer
 }
 
-// TestAnExpiredResultGrantEndsTheProxysUse: with a grant of two seconds, a write passes; once the
-// grant has ended, a CONNECT on a new connection and a write on the connection already open are
-// each answered 407 GRANT_NOT_LIVE by the proxy itself, and the token the pod minted for the
-// grant introspects inactive.
 func TestAnExpiredResultGrantEndsTheProxysUse(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (its first write must land inside a 2 s grant, `BROKER_RESULT_GRANT_TEST_SECONDS=2`).
-	e := newResultsEnvironment(t, "BROKER_RESULT_GRANT_TEST_SECONDS=2")
+	t.Parallel()
+	e := newResultsEnvironment(t, "BROKER_RESULT_GRANT_TEST_SECONDS=60")
 	b := e.start(t)
 	g := e.grant(t, b, "7")
 	client := g.client(t, b)
 	answer, body := g.write(t, client)
 	assertResultStored(t, "the write inside the grant", answer, body)
 	token := e.dispatch.tokens(t)[0]
-	time.Sleep(3 * time.Second)
+	conn := connectToBroker(t, e.databaseURL)
+	ctx := testwait.Context(t)
+	hash := placeholder.Hash(g.placeholder)
+	var session string
+	var createdAt, expiresAt time.Time
+	if err := conn.QueryRow(ctx, `select session, created_at, expires_at from result_grants
+		where placeholder_sha256 = $1`, hash).Scan(&session, &createdAt, &expiresAt); err != nil {
+		t.Fatalf("read the result grant: %v", err)
+	}
+	if lifetime := expiresAt.Sub(createdAt); (lifetime - time.Minute).Abs() > 10*time.Second {
+		t.Fatalf("result grant lifetime = %v, want 60s within 10s (BROKER_RESULT_GRANT_TEST_SECONDS)", lifetime)
+	}
+
+	var tokens, mismatches int
+	if err := conn.QueryRow(ctx, `select count(*), count(*) filter (
+		where expires_at is distinct from $2
+		   or (request #>> '{session,expires_at,access_token}')::timestamptz is distinct from $2)
+		from oauth_access_tokens where request #>> '{session,extra,session}' = $1`,
+		session, expiresAt).Scan(&tokens, &mismatches); err != nil {
+		t.Fatalf("read the session's stored access token ends: %v", err)
+	}
+	if tokens == 0 {
+		t.Fatal("no access token row for the result grant's session")
+	}
+	if mismatches != 0 {
+		t.Fatalf("%d of %d access token rows do not end with the result grant at %s in both the row and its request", mismatches, tokens, expiresAt)
+	}
+
+	grantUpdate, err := conn.Exec(ctx, `update result_grants set expires_at = now() - interval '1 second'
+		where placeholder_sha256 = $1`, hash)
+	if err != nil || grantUpdate.RowsAffected() != 1 {
+		t.Fatalf("expire the result grant = %v, %v; want one row updated", grantUpdate, err)
+	}
+	if rows := endAccessTokens(t, conn, "request #>> '{session,extra,session}' = $1", session, time.Now()); rows < 1 {
+		t.Fatalf("ending the session's access tokens updated %d rows, want at least one", rows)
+	}
 	connect := rawConnect(t, b, g.placeholder)
 	if connect.StatusCode != http.StatusProxyAuthRequired || connect.Header.Get("Cipher-Proxy-Forwarded") != "false" || connect.Header.Get("Cipher-Proxy-Code") != "GRANT_NOT_LIVE" {
 		t.Errorf("a CONNECT after the grant ended = %d, Cipher-Proxy-Forwarded %q, Cipher-Proxy-Code %q; want 407, false, GRANT_NOT_LIVE", connect.StatusCode, connect.Header.Get("Cipher-Proxy-Forwarded"), connect.Header.Get("Cipher-Proxy-Code"))
@@ -392,16 +381,9 @@ func TestAnExpiredResultGrantEndsTheProxysUse(t *testing.T) {
 	if received := len(e.dispatch.service.Requests()); received != 1 {
 		t.Errorf("the stand-in for Dispatch received %d writes, want the one inside the grant", received)
 	}
-	if got := e.introspect(t, b, token); got.Active {
-		t.Errorf("the token minted for the ended grant introspects as %+v, want inactive", got)
-	}
+	newPlainBroker(b.Addr).requireActive(t, token, e.apiToken, false, "the grant the token was minted for has ended")
 }
 
-// TestTheResultsTokenIntrospectsAsResultsAlone: the token a pod minted for a run's grant, which
-// Dispatch receives, reads back as the results token of the run and nothing more: the scope
-// results and the project scope results, the entry's person and project, the workflow's session,
-// the run whole, its workflow the one its job is written in, at the default branch and the commit
-// of that file the job ran, and the pod's key.
 func TestTheResultsTokenIntrospectsAsResultsAlone(t *testing.T) {
 	t.Parallel()
 	e := newResultsEnvironment(t)
@@ -418,7 +400,7 @@ func TestTheResultsTokenIntrospectsAsResultsAlone(t *testing.T) {
 		t.Fatalf("introspection answered the run %+v, want %+v", got.CI, run)
 	}
 	got.CI = nil
-	want := oauthwire.Introspection{Active: true, Scope: "results", ClientID: oauthwire.ExchangeClientID, Thumbprint: b.thumbprint, Session: resultsSession, Person: person, ProjectScope: "results", Projects: []string{project}, ExpiresAt: got.ExpiresAt}
+	want := oauthwire.Introspection{Active: true, Scope: "results", ClientID: oauthwire.ExchangeClientID, Thumbprint: b.thumbprint, Session: resultsSession, Person: person, ProjectScope: "results", Projects: []string{project}, ExpiresAt: got.ExpiresAt, ValidFor: got.ValidFor}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("introspection answered %+v, want %+v: a minted results token holds the scope results and the project scope results, names the entry's person, its project and the workflow's session, and is bound to the pod's key", got, want)
 	}

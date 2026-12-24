@@ -9,23 +9,21 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testDecisionBlockCheck is one entry of an edit's advice.decision_block_checks.
 type testDecisionBlockCheck struct {
-	BlockID     string             `json:"block_id"`
-	Question    string             `json:"question"`
-	Suggestions *model.Suggestions `json:"suggestions"`
+	BlockID     string                    `json:"block_id"`
+	Question    string                    `json:"question"`
+	Suggestions *displaymodel.Suggestions `json:"suggestions"`
 }
 
-// decisionBlockChecksOf reads an edit response's advice.decision_block_checks, and whether the
-// advice holds the field at all.
 func decisionBlockChecksOf(t *testing.T, response *httptest.ResponseRecorder) ([]testDecisionBlockCheck, bool) {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -48,7 +46,6 @@ func decisionBlockChecksOf(t *testing.T, response *httptest.ResponseRecorder) ([
 	return checks, true
 }
 
-// decisionBlockRow is one related_checks row of a decision block source.
 type decisionBlockRow struct {
 	IssueKey   *string
 	ArtifactID *string
@@ -64,25 +61,24 @@ func readDecisionBlockRows(t *testing.T, database *store.Store) []decisionBlockR
 		select source_issue_key, source_artifact_id::text, source_block_id, outcome, reason, actor_id
 		  from related_checks where source_kind = 'decision_block' order by created_at, source_block_id`)
 	if err != nil {
-		t.Fatalf("read decision block checks: %v", err)
+		t.Fatalf("read ask block checks: %v", err)
 	}
 	defer rows.Close()
 	var found []decisionBlockRow
 	for rows.Next() {
 		var row decisionBlockRow
 		if err := rows.Scan(&row.IssueKey, &row.ArtifactID, &row.BlockID, &row.Outcome, &row.Reason, &row.ActorID); err != nil {
-			t.Fatalf("scan decision block check: %v", err)
+			t.Fatalf("scan ask block check: %v", err)
 		}
 		found = append(found, row)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read decision block checks: %v", err)
+		t.Fatalf("read ask block checks: %v", err)
 	}
 	return found
 }
 
-// suggestedOwnerKeys is the issue each related item of suggestions stands for.
-func suggestedOwnerKeys(suggestions *model.Suggestions) []string {
+func suggestedOwnerKeys(suggestions *displaymodel.Suggestions) []string {
 	if suggestions == nil {
 		return nil
 	}
@@ -98,12 +94,9 @@ func insertAtEnd(markdown string) map[string]any {
 	return map[string]any{"ops": []map[string]any{{"op": "insert", "markdown": markdown, "after": "end"}}}
 }
 
-// A decision block an edit adds is checked like an ask: its question finds the issue that holds
-// its rare words, the answer names the block, and the check is recorded against the document's
-// issue. An edit after it that adds no block - plain text, a reworded block - answers no check.
 func TestDecisionBlockCheckAnswersTheEditsNewBlock(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "DBLK")
 	target := createSearchIssue(t, handler, "DBLK", "Dashboard ledger for zymurgy batches", "")
 	spec := "# Spec\n\nPlanning notes.\n"
@@ -129,7 +122,7 @@ func TestDecisionBlockCheckAnswersTheEditsNewBlock(t *testing.T) {
 	rows := readDecisionBlockRows(t, database)
 	if len(rows) != 1 || rows[0].BlockID != "rounding" || rows[0].IssueKey == nil || *rows[0].IssueKey != issue.Key ||
 		rows[0].ArtifactID != nil || rows[0].Outcome != "found" || rows[0].ActorID != "alice" {
-		t.Fatalf("decision block rows = %+v, want one found check of rounding on %s", rows, issue.Key)
+		t.Fatalf("ask block rows = %+v, want one found check of rounding on %s", rows, issue.Key)
 	}
 
 	for name, body := range map[string]map[string]any{
@@ -144,15 +137,13 @@ func TestDecisionBlockCheckAnswersTheEditsNewBlock(t *testing.T) {
 		}
 	}
 	if rows := readDecisionBlockRows(t, database); len(rows) != 1 {
-		t.Fatalf("decision block rows = %+v, want only the first edit's check", rows)
+		t.Fatalf("ask block rows = %+v, want only the first edit's check", rows)
 	}
 }
 
-// An edit adding six decision blocks checks the first five, in document order, and answers the
-// sixth that its check was not made, recording that too.
 func TestDecisionBlockChecksPastFiveAreNotMade(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "SIX")
 	createSearchIssue(t, handler, "SIX", "Dashboard ledger for zymurgy batches", "")
 	spec := "# Spec\n\nPlanning notes.\n"
@@ -179,13 +170,13 @@ func TestDecisionBlockChecksPastFiveAreNotMade(t *testing.T) {
 		}
 	}
 	sixth := checks[5].Suggestions
-	if sixth.Outcome != "not_made" || sixth.Missing != "more than five new decision blocks in one edit" ||
+	if sixth.Outcome != "not_made" || sixth.Missing != "more than five new ask blocks in one edit" ||
 		sixth.Related == nil || len(sixth.Related) != 0 {
 		t.Fatalf("sixth check = %+v, want not made for too many blocks", sixth)
 	}
 	rows := readDecisionBlockRows(t, database)
 	if len(rows) != 6 {
-		t.Fatalf("decision block rows = %+v, want six", rows)
+		t.Fatalf("ask block rows = %+v, want six", rows)
 	}
 	var tooMany []string
 	for _, row := range rows {
@@ -201,21 +192,20 @@ func TestDecisionBlockChecksPastFiveAreNotMade(t *testing.T) {
 	}
 }
 
-// A conditional edit's gate is released at its commit: a second conditional edit of the same
-// document completes while the first is still waiting on its decision block's check, here held
-// behind a lock on the term statistics every check reads.
 func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})
 	createSuggestionProject(t, handler, "GATE")
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := createAdviceIssue(t, handler, "GATE", "Gated edits", &spec)
+	awaitTermStatsRefresh(t, served, "GATE")
+	refreshTermStats(t, database, "GATE")
 
 	lockTx, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
@@ -223,34 +213,21 @@ func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	const question = "Which zymurgy deployment window?"
 	first := insertAtEnd(":::ask{#window}\n" + question + "\n:::")
 	first["precondition"] = map[string]string{"document": readDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Token}
-	firstDone := make(chan *httptest.ResponseRecorder, 1)
-	go func() { firstDone <- editDocument(t, handler, issue.PrimaryArtifactID, first) }()
+	ctx := testwait.Context(t)
+	target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits"
+	firstDone := startJSONRequest(t, ctx, handler, http.MethodPost, target, first)
+	waitForDatabaseLocks(t, lockTx, 1)
+	if got := readDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Markdown; !strings.Contains(got, question) {
+		t.Fatalf("document while the first check is blocked = %q, want the committed question %q", got, question)
+	}
+	paragraph := readDocumentPreconditionBlocks(t, handler, issue.PrimaryArtifactID)[1]
+	second := map[string]any{
+		"ops":          []map[string]string{{"op": "replace", "find": "Planning notes.", "with": "Planning notes, revised."}},
+		"precondition": map[string]any{"blocks": []map[string]string{{"id": paragraph.ID, "token": paragraph.Token}}},
+	}
 
-	// The first edit has committed once the document holds its block, and its check is running
-	// once something waits on the lock. (Another waiter, the term statistics refresh the issue's
-	// own check started, may be the one seen: the commit is what the second edit needs.) The second
-	// edit is guarded by the paragraph it rewrites, which the first block's settlement leaves alone.
-	var second map[string]any
-	testwait.UntilPolling(t, 10*time.Millisecond, "the first edit to commit with a check waiting on the term statistics (the lock's waiters)", func() (int, bool) {
-		var waiting int
-		if err := database.Pool.QueryRow(context.Background(), `
-			select count(*) from pg_locks where relation = 'search_term_stats'::regclass and not granted
-			  and database = (select oid from pg_database where datname = current_database())
-		`).Scan(&waiting); err != nil {
-			t.Fatalf("read lock waits: %v", err)
-		}
-		if waiting > 0 && strings.Contains(readDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Markdown, question) {
-			paragraph := readDocumentPreconditionBlocks(t, handler, issue.PrimaryArtifactID)[1]
-			second = map[string]any{
-				"ops":          []map[string]string{{"op": "replace", "find": "Planning notes.", "with": "Planning notes, revised."}},
-				"precondition": map[string]any{"blocks": []map[string]string{{"id": paragraph.ID, "token": paragraph.Token}}},
-			}
-			return waiting, true
-		}
-		return waiting, false
-	})
-
-	secondResponse := editDocument(t, handler, issue.PrimaryArtifactID, second)
+	secondResponse := testwait.Receive(t, "the second edit to answer while the first check is locked",
+		startJSONRequest(t, ctx, handler, http.MethodPost, target, second))
 	select {
 	case response := <-firstDone:
 		t.Fatalf("the first edit answered (status %d) before the second, which waited on its gate", response.Code)
@@ -263,18 +240,27 @@ func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	if err := lockTx.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the lock: %v", err)
 	}
-	checks, present := decisionBlockChecksOf(t, <-firstDone)
+	checks, present := decisionBlockChecksOf(t, testwait.Receive(t, "the first edit to answer after the lock was released", firstDone))
 	if !present || len(checks) != 1 || checks[0].BlockID != "window" {
 		t.Fatalf("first edit's decision_block_checks = %+v, want the block window", checks)
 	}
 }
 
-// A decision block on a project document, which has no issue, is checked in the document's
-// project with the document itself left out, though it holds the block's words, and is recorded
-// against that document.
+func startJSONRequest(t *testing.T, ctx context.Context, handler http.Handler, method, target string, body map[string]any) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	request := newDispatchRequest(t, method, target, body, "alice").WithContext(ctx)
+	response := httptest.NewRecorder()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		handler.ServeHTTP(response, request)
+		done <- response
+	}()
+	return done
+}
+
 func TestDecisionBlockCheckOnAProjectDocumentLeavesTheDocumentOut(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "PDBL")
 	target := createSearchIssue(t, handler, "PDBL", "Dashboard ledger for zymurgy batches", "")
 	upload := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/PDBL/artifacts", map[string]string{
@@ -307,20 +293,13 @@ func TestDecisionBlockCheckOnAProjectDocumentLeavesTheDocumentOut(t *testing.T) 
 	rows := readDecisionBlockRows(t, database)
 	if len(rows) != 1 || rows[0].IssueKey != nil || rows[0].ArtifactID == nil || *rows[0].ArtifactID != document ||
 		rows[0].BlockID != "rounding" || rows[0].Outcome != "found" {
-		t.Fatalf("decision block rows = %+v, want one found check of rounding on the document %s", rows, document)
+		t.Fatalf("ask block rows = %+v, want one found check of rounding on the document %s", rows, document)
 	}
 }
 
-// The checks of one edit's blocks run at once, and each reads its items' ask states and writes
-// its record on a connection of its own: every block whose question restates an ask is offered
-// that ask with its state on the item, and every block's check is recorded.
-// On the request's one connection mark, one check's open cursor had the pool refuse another's
-// ask-state read and record (store.ErrNestedAcquire), which dropped the state and the row. Every
-// ask shares a word with every block and carries a long answer, so each check reads every ask's
-// state and its cursor stays open over several network reads, which is when the others collided.
 func TestDecisionBlockChecksEachReadTheirAskStatesAndRecord(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "RACE")
 	const shared = " For the aerostat programme."
 	blocks := []struct{ id, title, asked, restated string }{
@@ -330,17 +309,16 @@ func TestDecisionBlockChecksEachReadTheirAskStatesAndRecord(t *testing.T) {
 		{"fjord", "Route planning", "Should the balloon cross the fjord at dawn?", "Does the balloon cross the fjord at dawn?"},
 		{"harbour", "Dock planning", "Which harbour moors the hovercraft?", "Which harbour should moor the hovercraft?"},
 	}
+	titles := make([]string, len(blocks))
+	questions := make([]string, len(blocks))
+	for i, block := range blocks {
+		titles[i], questions[i] = block.title, block.asked+shared
+	}
+	owners := seedRelatedTitles(t, database, "RACE", titles)
+	ids := openRelatedFixtureAsks(t, handler, owners, questions)
 	asks := map[string]string{}
-	for _, block := range blocks {
-		owner := createSearchIssue(t, handler, "RACE", block.title, "")
-		opened := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+owner+"/asks", map[string]any{
-			"question": block.asked + shared,
-			"options":  []map[string]string{{"label": "Brass"}, {"label": "Steel"}},
-		}, "alice")
-		if opened.Code != http.StatusCreated {
-			t.Fatalf("open the %s ask: status=%d body=%s", block.id, opened.Code, opened.Body.String())
-		}
-		asks[block.id] = decodeBody[testAskWithSuggestions](t, opened).ID
+	for i, block := range blocks {
+		asks[block.id] = ids[i]
 		answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+asks[block.id]+"/answer",
 			map[string]any{"selected": []string{"Brass"}, "text": strings.Repeat("ballast ", contracts.DispatchEventBodyMax/len("ballast "))}, "alice")
 		if answered.Code != http.StatusOK {
@@ -380,6 +358,6 @@ func TestDecisionBlockChecksEachReadTheirAskStatesAndRecord(t *testing.T) {
 	}
 	slices.Sort(recorded)
 	if want := []string{"fjord", "hangar", "harbour", "lacquer", "pilot"}; !slices.Equal(recorded, want) {
-		t.Fatalf("recorded decision blocks = %v, want %v", recorded, want)
+		t.Fatalf("recorded ask blocks = %v, want %v", recorded, want)
 	}
 }

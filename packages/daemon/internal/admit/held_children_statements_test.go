@@ -13,20 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// Every pass looks at every child a blocker holds: admission's promotion hands the workflow the
-// project's records and the mirror rows, and the workflow judges the tree of each child nothing
-// holds any longer (StartUnblockedChildren). That judgement reads what every one of those trees
-// is: a project whose trees each hold such a child paid a root, a slot list, a record list and a
-// design gate per tree, on every pass (the pass rule, Admission.Apply) of every consumer, the API
-// and the boot's replay, under the one fact lock. It now reads the slots once and the gates of
-// those trees once, whatever their number.
-//
-// Each tree here is a root of the waiting line that waits on an unfinished issue, so promotion
-// starts nothing and writes nothing, and no tree holds an open gate, so no child starts: the
-// statements counted are the judgement itself.
 func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne(t *testing.T) {
+	t.Parallel()
 	run := func(t *testing.T, trees int) int64 {
 		t.Helper()
 		pool := migratedPool(t)
@@ -38,7 +29,6 @@ func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne
 			putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: testProject, Title: child, Tree: root, Parent: &root, Phase: phase.Admitted, Generation: 1,
 				Status: "todo", Rank: fmt.Sprintf("B%04d", i), LastDispatchSeq: 1})
-			// The child waits on nothing any longer, so each fact judges whether its tree starts it.
 			seedMirror(t, pool, child, "todo")
 		}
 		counter := &statementCounter{}
@@ -46,16 +36,15 @@ func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne
 		admission := newAdmission(t, 2*trees+2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		handlers := []intake.Handler{blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission}
 		fact := intake.DispatchArtifact{Key: fmt.Sprintf("LEGION-%d", 200), ArtifactID: "spec", Kind: intake.DispatchArtifactVersion, Version: 2}
-		if _, err := intake.ApplyFact(context.Background(), counted, "dispatch", "a document version", fact, handlers...); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(counted), "dispatch", "a document version", fact, handlers...); err != nil {
 			t.Fatalf("apply a fact with %d trees holding a child: %v", trees, err)
 		}
+		settleOwedPasses(t, counted, admission)
 		sent := counter.sent.Load()
 		if sent == 0 {
 			t.Fatalf("apply a fact with %d trees holding a child: the counting pool saw no statement", trees)
 		}
 		t.Logf("a fact with %d trees holding a child sent %d statements", trees, sent)
-		// Nothing starts: no tree's design gate is open, so each child stays where it was, and
-		// each root waits on its unfinished issue rather than taking a slot.
 		if child := issue(t, pool, "LEGION-201"); child.Phase != phase.Admitted {
 			t.Fatalf("the held child = %s, want it still admitted: its tree has no open gate", child.Phase)
 		}
@@ -70,17 +59,14 @@ func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne
 	}
 }
 
-// One judgement covers several trees, and each tree's own state decides its own children: the
-// child of a live tree whose design gate is open starts, and the child of a live tree whose gate
-// is closed waits for that gate, in the very same fact. The closed tree sorts first and holds the
-// first slot, so a judgement that stops at the first tree or child it does not start leaves the
-// open tree's child behind and fails here.
 func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	closed, open := "LEGION-300", "LEGION-400"
-	for _, root := range []string{closed, open} {
+	closedChild, openChild := "LEGION-307", "LEGION-407"
+	for _, tree := range []struct{ root, child string }{{closed, closedChild}, {open, openChild}} {
+		root, child := tree.root, tree.child
 		seedSlotted(t, pool, root, root)
-		child := root + "-child"
 		putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: testProject, Title: child, Tree: root, Parent: &root, Phase: phase.Admitted, Generation: 1,
 			Status: "todo", Rank: root + "-B", LastDispatchSeq: 1})
@@ -99,15 +85,15 @@ func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *t
 
 	admission := newAdmission(t, 4, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	fact := intake.DispatchArtifact{Key: open, ArtifactID: "spec-open", Kind: intake.DispatchArtifactVersion, Version: 2}
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "a document version", fact,
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "a document version", fact,
 		blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission); err != nil {
 		t.Fatalf("apply a fact with one open and one closed tree: %v", err)
 	}
 
-	if started := issue(t, pool, open+"-child"); started.Phase != phase.Planning {
+	if started := issue(t, pool, openChild); started.Phase != phase.Planning {
 		t.Errorf("the child of the tree whose gate is open = %s, want it planning", started.Phase)
 	}
-	if held := issue(t, pool, closed+"-child"); held.Phase != phase.Admitted {
+	if held := issue(t, pool, closedChild); held.Phase != phase.Admitted {
 		t.Errorf("the child of the tree whose gate is closed = %s, want it still admitted", held.Phase)
 	}
 }

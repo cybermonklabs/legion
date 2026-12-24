@@ -302,8 +302,9 @@ type coverageScalePoint struct {
 // fill and its recounts, every group statement's time among them, and the last line it prints
 // starts `coverage-scale:` and names every number the verdict rests on, so a reader of the Job's
 // log judges it from its end.
+//
+//nolint:paralleltest // it times statements, and its verdict rests on those times.
 func TestCoverageStatementScale(t *testing.T) {
-	// Not parallel: it times statements, and its verdict rests on those times.
 	server := os.Getenv(coverageScaleURLEnv)
 	if server == "" {
 		t.Skip(coverageScaleURLEnv + " is unset: it must name a Postgres server this test may create and drop " +
@@ -624,48 +625,88 @@ func loadCoverageCorpus(t *testing.T, databaseURL string, scale coverageScale, p
 }
 
 // smallCoverageCorpusKey is the key of the template openSmallCoverageCorpus clones
-// (storetest.OpenFrom).
+// (storetest.OpenBuilt).
 const smallCoverageCorpusKey = "the small coverage corpus (openSmallCoverageCorpus)"
 
 // openSmallCoverageCorpus returns a store on a new database, dropped after t ends, that holds the
 // corpus at 0.005 x production's size (loadCoverageCorpus), about 4,900 window rows and 56 issues,
 // with the tables it fills analyzed (coverageScaleTables): the table each test of the coverage
 // statement in a state of embeddings builds that state from, on a test server, once it has set
-// what else the state needs. The database is a clone of a template the first test of this
-// process to ask loads once (storetest.OpenFrom): this tree's migrations, autovacuum turned off on
-// embeddings before the load, so no autovacuum or autoanalyze of embeddings sets its visibility
-// map or its statistics while a test makes its state, then the corpus and the analyze. A clone
-// keeps the template's tables, their storage parameters (autovacuum_enabled among them) and their
-// statistics; it keeps none of the template's database settings, and its counters of scans start
-// at none.
+// what else the state needs. The first test to ask loads the corpus into a copy of the package's
+// migrated template (storetest.OpenBuilt). The template has autovacuum off on embeddings, so no
+// autovacuum or autoanalyze changes its visibility map or statistics while a test sets its state.
+// The loader freezes embeddings until every row is frozen, then analyzes the tables. Each clone
+// keeps the tables, storage parameters and statistics, but not the template's database settings.
+// Its scan counters start at zero.
+//
+// The template freezes embeddings (VACUUM (FREEZE)) once the corpus is loaded, so that a vacuum
+// of a clone marks every page of embeddings all-visible, whatever the server's synchronous_commit
+// and whatever else commits on the server. The load writes every row of embeddings in one
+// transaction, and a row carries that transaction's committed hint bit (HEAP_XMIN_COMMITTED) only
+// once a later read of the row has set the bit. A vacuum marks a page all-visible only where
+// every row carries the bit (heap_prune_record_unchanged_lp_normal in pruneheap.c), and Postgres
+// refuses to set it while the commit log's LSN for the row's transaction is not yet flushed
+// (SetHintBits in heapam_visibility.c). The commit log keeps one such LSN for each group of 32
+// transaction ids, the latest asynchronous commit among them (CLOG_XACTS_PER_LSN_GROUP in
+// clog.c), so a later asynchronous commit of any transaction in the load's group, on any database
+// of the server, makes the load's commit read as unflushed again until the WAL writer flushes
+// that later commit. The checkpoint Postgres forces before it copies a database does not prevent
+// it, since a commit after the copy raises the group's LSN past what that checkpoint flushed. CI's
+// test servers and a pod's (legion-testpg) run synchronous_commit=off, and other tests, of this
+// package and of others, commit on them at the same time. Freezing needs no hint bit: it reads the
+// load's commit from the commit log itself (heap_prepare_freeze_tuple and heap_pre_freeze_checks
+// in heapam.c), and a frozen row's inserting transaction reads as FrozenTransactionId, which every
+// later vacuum counts as committed and as old enough that no transaction can still see it running,
+// so a clone's vacuum marks every page of the loaded table all-visible.
+//
+// One freeze can leave the loaded rows unfrozen while a session on the template holds a snapshot
+// from before the load committed. heap_prepare_freeze_tuple freezes an xmin only if it precedes
+// OldestXmin, which ComputeXidHorizons holds back for sessions on the same database. The fill
+// waits through testwait.Until, repeating the freeze until no row's xmin is as new as or newer
+// than embeddings.relfrozenxid: VACUUM advances that cutoff past the load's transaction only
+// after every loaded row is frozen. The wait's failure reports the last count. Every Postgres
+// name here is from PostgreSQL 18's source (src/backend/access/heap/,
+// src/backend/access/transam/clog.c and src/backend/storage/ipc/procarray.c).
+//
+// So each clone starts with every row of embeddings frozen, but not necessarily with every page
+// all-visible in its visibility map: the template's freeze marks only the pages on which it could
+// set every row's hint bit as it read them, since the same refusal applies to it, and the
+// template's statistics record that share, since its analyze runs after the freeze. A test that
+// needs every page all-visible vacuums its clone first, as
+// TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap does, and a test that
+// needs pages that are not all-visible writes them, as each of the three tests named below does.
 //
 // The three tests that clone it are parallel:
 // TestCoverageReadsNoWindowsTextWhileFewPagesOfEmbeddingsAreAllVisible,
 // TestCoverageReadsNoWindowsTextAfterAnEmbedderChangeDropsEveryVector and
 // TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap. The first of the three
 // to ask builds the template while the package's other parallel tests run, and the other two wait
-// in its build (storetest.OpenFrom's once), so their leaf times include that wait.
+// in its build, so their leaf times include that wait.
 func openSmallCoverageCorpus(t *testing.T) *store.Store {
 	t.Helper()
-	return storetest.OpenFrom(t, smallCoverageCorpusKey, func(databaseURL string) error {
+	return storetest.OpenBuilt(t, storetest.Built{Key: smallCoverageCorpusKey, Build: func(ctx context.Context, databaseURL string) error {
 		script, err := os.ReadFile(filepath.Join("testdata", "coverage_corpus.sql"))
 		if err != nil {
 			return fmt.Errorf("read the corpus script: %w", err)
 		}
-		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
 			return fmt.Errorf("open the corpus's template: %w", err)
 		}
 		defer database.Pool.Close()
-		if err := database.Migrate(ctx); err != nil {
-			return fmt.Errorf("migrate the corpus's template: %w", err)
-		}
-		mustExec(t, database.Pool, `alter table embeddings set (autovacuum_enabled = false)`)
 		loadCoverageCorpus(t, databaseURL, coverageScale{value: 0.005, text: "0.005"}, repositoryProse(t), string(script))
+		testwait.Until(t, "every row of embeddings frozen in the corpus's template (the rows counted unfrozen last)", func() (int64, bool) {
+			mustExec(t, database.Pool, `vacuum (freeze) embeddings`)
+			var unfrozen int64
+			if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings e, pg_class c
+				where c.oid = 'embeddings'::regclass and age(e.xmin) <= age(c.relfrozenxid)`).Scan(&unfrozen); err != nil {
+				t.Fatalf("count the rows of embeddings the template's freeze left unfrozen: %v", err)
+			}
+			return unfrozen, unfrozen == 0
+		})
 		mustExec(t, database.Pool, `analyze `+coverageScaleTables)
 		return nil
-	})
+	}})
 }
 
 // checkCoverageCorpus fails t unless the database holds the corpus the scale makes: production's

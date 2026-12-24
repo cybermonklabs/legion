@@ -1,12 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/pod_redact_test.go
-//
-// What `enroll --pod` and `renew --pod-token-file` print when a file that holds a credential, or
-// a broker answer, cannot be read: the flag that names the file, never its path, since a flag
-// meant for a credential's path is where a person who pasted the credential itself puts it; the
-// system's reason, never the parser's words about the file's content; and a broker answer's
-// decoder error as cipheraddr.Address.Words lets it print. Every secret here is made up.
 package main
 
 import (
@@ -31,13 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
-// TestAPodTokenFileIsNamedByItsFlagNeverItsPath: a token pasted where --pod-token-file wants the
-// token's file, and a file that is there but blank, are refused by enroll --pod and by renew
-// naming --pod-token-file, and neither the pasted token nor the file's path is printed - nor, for
-// enroll, recorded in enrollment.error. A file that holds a token enrols, and the renewal command
-// the enrolment prints names that file.
 func TestAPodTokenFileIsNamedByItsFlagNeverItsPath(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:56); it signals the test process or changes its signal handling (main.cmdRenew, signal.NotifyContext at main.go:908).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.cmdRenew's signal.NotifyContext).
 	const pasted = "hunter2pw-podtoken-7f3c91"
 	blankDir := filepath.Join(t.TempDir(), "hunter2pw-tokendir-0d4e55")
 	if err := os.MkdirAll(blankDir, 0o700); err != nil {
@@ -55,7 +43,6 @@ func TestAPodTokenFileIsNamedByItsFlagNeverItsPath(t *testing.T) {
 			broker, calls := servePodBroker(t, "never-reached")
 			t.Setenv("AGENT_SECRETS_URL", broker.URL)
 			out := t.TempDir()
-			// A key from an earlier run, so that a refusal is recorded in enrollment.error too.
 			if _, err := enrollSessionKey(out); err != nil {
 				t.Fatal(err)
 			}
@@ -103,11 +90,6 @@ func TestAPodTokenFileIsNamedByItsFlagNeverItsPath(t *testing.T) {
 	})
 }
 
-// TestKeyPemInTheOutDirectoryIsNamedByItsFlagNeverItsPath: a key.pem that enroll --pod cannot
-// read, or whose content is no session key, is refused naming key.pem in the directory --out
-// names, with the system's reason or fixed text and never the parser's words, and neither the
-// directory's path nor the key's bytes are printed or recorded in enrollment.error. A key.pem
-// that holds a key is still the key the enrolment keeps.
 func TestKeyPemInTheOutDirectoryIsNamedByItsFlagNeverItsPath(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:153).
 	const secret = "hunter2pw-outdir-3a9e42"
@@ -189,9 +171,6 @@ func TestKeyPemInTheOutDirectoryIsNamedByItsFlagNeverItsPath(t *testing.T) {
 	})
 }
 
-// TestPodTokenClaimsThatCannotBeReadSayFixedText: a token whose claims are not base64url, or not
-// JSON, is refused in fixed text naming --pod-token-file, never in the decoder's words about the
-// token, and the token is not printed. A token whose claims name a pod still enrols.
 func TestPodTokenClaimsThatCannotBeReadSayFixedText(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:208).
 	enc := base64.RawURLEncoding
@@ -227,11 +206,6 @@ func TestPodTokenClaimsThatCannotBeReadSayFixedText(t *testing.T) {
 	})
 }
 
-// TestAPodBrokerAnswerItCannotReadPrintsThroughWords: a token login or an enrolment the broker
-// answers 2xx with a body the client cannot decode is refused with the decoder's error as
-// cipheraddr.Address.Words lets it print: whole beside a clean AGENT_SECRETS_URL, and
-// WordsNotPrinted beside one that carries a credential, where whoever answers can repeat that
-// credential in any text of its answer. The credential itself is never printed or recorded.
 func TestAPodBrokerAnswerItCannotReadPrintsThroughWords(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:265).
 	const credential = "tokuser9f3:hunter2pw-broker-2c6d"
@@ -252,7 +226,6 @@ func TestAPodBrokerAnswerItCannotReadPrintsThroughWords(t *testing.T) {
 						answer = map[string]any{"enrollment_id": "enrollment-of-the-pod"}
 					}
 					if r.URL.Path == route {
-						// A number where the answer's id is a string: a body this client cannot read.
 						answer = map[string]any{"credential_id": 7, "enrollment_id": 7}
 					}
 					_ = json.NewEncoder(w).Encode(answer)
@@ -277,11 +250,6 @@ func TestAPodBrokerAnswerItCannotReadPrintsThroughWords(t *testing.T) {
 					texts[enrollmentErrorFile] = string(recorded)
 				}
 				for what, text := range texts {
-					// No decoder error of these answers can quote the address: both answers are
-					// decoded into string fields alone, and encoding/json's error for them names
-					// the JSON kind and the struct field (UnmarshalTypeError) or one character
-					// (SyntaxError). So this check guards how the rest of the line names the broker
-					// (podRefusal, refusalText), and the Words checks below guard the decoder's words.
 					if strings.Contains(text, "hunter2pw-broker-2c6d") || strings.Contains(text, "tokuser9f3") {
 						t.Errorf("%s %q holds the address's credential", what, text)
 					}
@@ -299,11 +267,6 @@ func TestAPodBrokerAnswerItCannotReadPrintsThroughWords(t *testing.T) {
 	}
 }
 
-// TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag: beside an earlier run's key.pem,
-// enroll --pod records each refusal in enrollment.error too, and when that record cannot be
-// written the line saying so names the directory by --out and the system's reason, never the
-// directory's path. A directory that takes the record holds the refusal, with no such line: the
-// control.
 func TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:327).
 	const secret = "hunter2pw-recorddir-5c2a71"
@@ -314,7 +277,6 @@ func TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), secret)
-			// A key from an earlier run, so that a refusal is recorded in enrollment.error too.
 			if _, err := enrollSessionKey(out); err != nil {
 				t.Fatal(err)
 			}
@@ -334,7 +296,6 @@ func TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag(t *testing.T) {
 				t.Fatalf("the broker was asked %d times, want none", n)
 			}
 			if blocked {
-				// os.Rename refuses a directory where the file goes as EEXIST.
 				wantNamedNotPrinted(t, "stderr", stderr.String(), []string{"record that refusal in " + enrollmentErrorFile + " in " + outDir, "rename: file exists"}, secret)
 				return
 			}
@@ -346,11 +307,6 @@ func TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag(t *testing.T) {
 	}
 }
 
-// TestAnEarlierRefusalThatCannotBeRemovedNamesTheDirectoryByItsFlag: once enroll --pod has
-// written the enrollment id it removes an earlier run's enrollment.error, and when that removal
-// fails the line saying so names the directory by --out and the system's reason, never the
-// directory's path. An earlier refusal that can be removed is removed, with no such line: the
-// control.
 func TestAnEarlierRefusalThatCannotBeRemovedNamesTheDirectoryByItsFlag(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:380).
 	const secret = "hunter2pw-removedir-8e6b14"
@@ -363,7 +319,6 @@ func TestAnEarlierRefusalThatCannotBeRemovedNamesTheDirectoryByItsFlag(t *testin
 			out := filepath.Join(t.TempDir(), secret)
 			earlier := filepath.Join(out, enrollmentErrorFile)
 			if blocked {
-				// os.Remove refuses a directory that is not empty.
 				if err := os.MkdirAll(filepath.Join(earlier, "inside"), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -382,8 +337,6 @@ func TestAnEarlierRefusalThatCannotBeRemovedNamesTheDirectoryByItsFlag(t *testin
 			if code := cmdEnroll([]string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--out", out}, &stdout, &stderr); code != 0 {
 				t.Fatalf("exit %d, want 0 (stderr %q)", code, stderr.String())
 			}
-			// The renewal command a successful enrolment prints names the directory by its path on
-			// purpose (enrolPod), so only the removal's own line is read.
 			removal := ""
 			for _, line := range strings.Split(stderr.String(), "\n") {
 				if strings.Contains(line, "remove the earlier refusal") {

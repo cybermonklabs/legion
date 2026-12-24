@@ -35,24 +35,16 @@ import handoffsBody from "../dashboard/fixtures/handoffs.json";
 import issueBody from "../dashboard/fixtures/issue.json";
 import myRepliesBody from "../dashboard/fixtures/my-replies.json";
 import { type WaitingItem, waitingItems } from "../dashboard/useWaitingItems";
+import { decisionBlockId } from "../decision-card/change-anchor";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { parseIssuePath } from "../refs/routes";
+import { parseIssuePath } from "../refs/page-routes";
 import { presetPath } from "./issue-address";
 import { DASHBOARD_WORDS } from "./page-words";
 import { HeaderSlot } from "./slots/header";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
 import { AppProviders, stubReads } from "./slots/stage-fixtures";
-
-/**
- * The count of what waits on the reader (part N's R5, the plan's ST-3), one case per row: the
- * header's own count, pressed by the pointer or by Enter, over the page's own stage, whose
- * Dashboard draws the list the count is the length of. The reads are the captured answers of the
- * Dashboard seed (`dashboard/fixtures/README.md`), each case holding the six items of the browser
- * row's seed: a question, a decision to review, an approval request of the spec, a stale approval
- * of the Verification document and two unread threads.
- */
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -81,7 +73,6 @@ function fixtures(): Store {
   });
 }
 
-/** The items R4's rule makes of what `store` holds, newest first: the list Dashboard draws. */
 function itemsOf(store: Store): readonly WaitingItem[] {
   return waitingItems({
     asks: store.asks,
@@ -94,27 +85,21 @@ function itemsOf(store: Store): readonly WaitingItem[] {
   });
 }
 
-/** Each item's key, as the list draws it under its test id. */
 function keysOf(store: Store): string[] {
   return itemsOf(store).map((item) => `${item.kind}-${item.id}`);
 }
 
-/** The captured reads with one question, one decision to review, the approval request of the
- *  spec, the stale approval of the Verification document and the two threads of the people the
- *  reader waits on: six items. */
 function six(): Store {
   const store = fixtures();
   const mine = (ask: IssueAskRow) =>
     ask.kind === "question" && ask.waiting_on === "human" && ask.waiting_on_person === READER;
   const kept = store.asks.find(mine);
   store.asks = store.asks.filter((ask) => !mine(ask) || ask.id === kept?.id);
-  const reviewed = itemsOf(store).flatMap((item) =>
-    item.kind === "decision" ? [item.decision.block_id] : []
-  );
+  const reviewed = itemsOf(store).flatMap((item) => (item.kind === "decision" ? [item.id] : []));
   store.decisions = {
     ...store.decisions,
-    decisions: (store.decisions.decisions ?? []).filter(
-      (decision) => !reviewed.slice(1).includes(decision.block_id)
+    entries: (store.decisions.entries ?? []).filter(
+      (decision) => !reviewed.slice(1).includes(decisionBlockId(decision) ?? decision.node.id)
     ),
   };
   const kinds = itemsOf(store).map((item) => item.kind);
@@ -129,11 +114,10 @@ function six(): Store {
   return store;
 }
 
-/** The captured reads with nothing that waits on the reader. */
 function nothing(): Store {
   const store = fixtures();
   store.asks = [];
-  store.decisions = { ...store.decisions, decisions: [] };
+  store.decisions = { ...store.decisions, entries: [] };
   store.replies = { ...store.replies, rows: [] };
   store.issue = {
     ...store.issue,
@@ -163,7 +147,6 @@ afterEach(() => {
   sockets?.restore();
 });
 
-/** The fake client: each read answers what `store` holds when it is made. */
 function serve(store: Store): void {
   restoreReads.push(
     ...stubReads(),
@@ -213,18 +196,14 @@ function serve(store: Store): void {
   );
 }
 
-/** The router's navigation, which a case moves the address with where no reader's act would. */
 let navigateTo: NavigateFunction | undefined;
 
-/** Where the router is, and the history entry it is in. */
 function Where(): ReactNode {
   const { key, pathname, search } = useLocation();
   navigateTo = useNavigate();
   return <output data-entry={key} data-testid="where">{`${pathname}${search}`}</output>;
 }
 
-/** The header over the stage at the address the router holds, under the page's own providers, as
- *  the page's root draws them, for the issue its own read answers. */
 function Page(): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
@@ -240,8 +219,6 @@ function Page(): ReactNode {
   );
 }
 
-/** The page at `address` over `store`, with its query client. `configure` changes a read after
- *  the store is served and before the page asks it. */
 function drawPage(
   address: string,
   store: Store,
@@ -268,23 +245,18 @@ const DASHBOARD = presetPath(KEY, "dashboard");
 const CONVERSATION = presetPath(KEY, "conversation");
 const DECISIONS = presetPath(KEY, "decisions");
 
-/** The address the router is at. */
 function address(): string {
   return screen.getByTestId("where").textContent ?? "";
 }
 
-/** The history entry the router is in: a press that pushes an address changes it, and one that
- *  only moves the focus leaves it. */
 function entry(): string | undefined {
   return screen.getByTestId("where").dataset.entry;
 }
 
-/** The header's count of what waits on the reader, once it is drawn. */
 function count(): Promise<HTMLElement> {
   return screen.findByRole("button", { name: /^Waiting on you \(/ });
 }
 
-/** Presses the count as the reader does: by the pointer, or by Enter with the focus on it. */
 async function pressCount(user: UserEvent, by: "pointer" | "Enter"): Promise<void> {
   const control = await count();
   if (by === "pointer") {
@@ -295,7 +267,6 @@ async function pressCount(user: UserEvent, by: "pointer" | "Enter"): Promise<voi
   await user.keyboard("{Enter}");
 }
 
-/** The test ids of the items Dashboard draws, in the order it draws them. */
 function drawnItems(): string[] {
   return [...document.querySelectorAll('[data-testid^="dashboard-item-"]')].map(
     (item) => item.getAttribute("data-testid") ?? ""
@@ -306,17 +277,14 @@ function itemId(key: string): string {
   return `dashboard-item-${key}`;
 }
 
-/** The test id of the element that holds the focus, if it has one. */
 function focusedTestId(): string {
   return document.activeElement?.getAttribute("data-testid") ?? "";
 }
 
-/** Waits for the focus to rest on the item `key`. */
 async function focusOn(key: string, what: string): Promise<void> {
   await waitFor(() => expect(focusedTestId(), what).toBe(itemId(key)));
 }
 
-/** The header's count and, once Dashboard draws it, the list's own are `length`. */
 async function expectCounts(length: number, { list = true }: { list?: boolean } = {}) {
   await waitFor(() => {
     expect(screen.getByTestId("issue-whose-turn").textContent).toBe(`Waiting on you (${length})`);
@@ -326,8 +294,6 @@ async function expectCounts(length: number, { list = true }: { list?: boolean } 
   });
 }
 
-/** Presses the count `times` times, each press by `by`, and waits for the focus on each item of
- *  `keys` in turn, round to the first again. */
 async function walk(
   user: UserEvent,
   keys: readonly string[],
@@ -340,7 +306,6 @@ async function walk(
   }
 }
 
-/** The control that draws the next five, which holds how many are left. */
 function nextFive(): HTMLElement | null {
   return screen.queryByRole("button", {
     name: (name) => name.startsWith(DASHBOARD_WORDS.next_five),
@@ -351,7 +316,6 @@ async function refresh(client: QueryClient, queryKey: readonly unknown[]): Promi
   await act(() => client.invalidateQueries({ queryKey }));
 }
 
-/** The server's answer to `item` being answered, which the event refreshes its read by. */
 async function answered(client: QueryClient, store: Store, item: WaitingItem): Promise<void> {
   switch (item.kind) {
     case "question":
@@ -361,8 +325,8 @@ async function answered(client: QueryClient, store: Store, item: WaitingItem): P
     case "decision":
       store.decisions = {
         ...store.decisions,
-        decisions: (store.decisions.decisions ?? []).filter(
-          (decision) => decision.block_id !== item.id
+        entries: (store.decisions.entries ?? []).filter(
+          (decision) => (decisionBlockId(decision) ?? decision.node.id) !== item.id
         ),
       };
       return refresh(client, ["decisions", KEY]);
@@ -408,7 +372,6 @@ test("any control of the row other than Dashboard drawn: the first press by the 
       keys.slice(0, 5).map(itemId)
     );
     await expectCounts(keys.length);
-    // The push is a link's: the browser's Back returns to the view the press left.
     act(() => {
       navigateTo?.(-1);
     });
@@ -482,7 +445,6 @@ test("the focus on the last item: the next press puts it on the first item and t
       keys.slice(0, 5).map(itemId)
     );
     expect(nextFive(), "the control for the next five did not come back").not.toBeNull();
-    // And on round again: the second round walks as the first did.
     await walk(user, [...keys.slice(1), keys[0] ?? ""], 6);
   } finally {
     view.unmount();
@@ -498,12 +460,10 @@ test("an item answered between presses: the next press goes to the next item sti
   try {
     await expectCounts(keys.length, { list: false });
     await walk(user, keys, 2);
-    // The item after the one the focus is on is answered: the next press skips it.
     await answered(view.client, store, items[2] as WaitingItem);
     await expectCounts(keys.length - 1);
     await pressCount(user, "pointer");
     await focusOn(keys[3] ?? "", "the press after an answered item did not go to the next one");
-    // The item the focus is on is answered: the next press goes on after it, in the order it had.
     await answered(view.client, store, items[3] as WaitingItem);
     await expectCounts(keys.length - 2);
     await pressCount(user, "pointer");
@@ -532,7 +492,6 @@ test("Dashboard's list still loading: a press opens Dashboard, and the focus lan
     await act(async () => asks.resolve([...store.asks]));
     await focusOn(keys[0] ?? "", "the press did not land on the first item once the list held it");
     await expectCounts(keys.length);
-    // It landed once: a read that comes again, the focus where the reader put it, moves nothing.
     await act(async () => control.focus());
     await refresh(view.client, ["asks", KEY]);
     await expectCounts(keys.length);
@@ -553,7 +512,6 @@ test("a press whose list is still loading does not land after the address has le
   try {
     await pressCount(user, "pointer");
     await waitFor(() => expect(address()).toBe(DASHBOARD));
-    // Back and Forward are no act of the page the reader's own events could end the press at.
     act(() => {
       navigateTo?.(-1);
     });

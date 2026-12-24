@@ -1,16 +1,44 @@
 import type { PlannedStep, StepRecord } from "@legion/contracts";
 import { answeredText, setModelText } from "@legion/contracts";
+import { jsonEscape } from "../runner-log";
 import type { CommandContext, DispatchToolResult } from "./context";
+import { oneLineJson } from "./one-line-json";
 
-/** A field the record holds empty or null prints `-`, so every line keeps its columns. */
-function orDash(value: string | null): string {
-  return value === null || value === "" ? "-" : value;
+export function orDash(value: string | null | undefined): string {
+  return value === null || value === undefined || value === "" ? "-" : value;
 }
 
-/** One run of a step: where it stands in its task, who ran it on which model, and how it ended.
- *  A run that has not ended holds no end and no result, and prints `running` for both. The model
- *  is the one that answered last. Then `set` names the model the run's role was set to, and
- *  `answered` the models that answered its agent (`setModelText`, `answeredText`). */
+const BLANK = /[\p{Mn}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+
+function quotedCheck(check: string): string {
+  return oneLineJson(check).replace(BLANK, jsonEscape);
+}
+
+function commitsAndFix(record: StepRecord): string[] {
+  const words: string[] = [];
+  if (record.start_commit || record.end_commit) {
+    const start = record.start_commit?.slice(0, 10) || "-";
+    words.push("at", `${start}..${record.end_commit?.slice(0, 10) || "-"}`);
+  }
+  const check = record.fix_check;
+  if (check) {
+    const quoted = quotedCheck(check);
+    words.push("fix of", /\s/u.test(check) || quoted !== `"${check}"` ? quoted : check);
+  }
+  return words;
+}
+
+function profileWords(record: StepRecord): string[] {
+  const profile = record.profile ?? "";
+  return profile === "" ? [] : ["profile", profile];
+}
+
+function pullRequestWords(record: StepRecord): string[] {
+  const repo = record.repo ?? "";
+  const number = record.pull_request ?? null;
+  return repo === "" || number === null ? [] : ["pr", `${repo}#${number}`];
+}
+
 function stepLine(record: StepRecord): string {
   return [
     orDash(record.task),
@@ -30,14 +58,12 @@ function stepLine(record: StepRecord): string {
     orDash(setModelText(record)),
     "answered",
     answeredText(record),
+    ...profileWords(record),
+    ...pullRequestWords(record),
+    ...commitsAndFix(record),
   ].join(" ");
 }
 
-/** A task of the plan: the tasks it needs, as a list in brackets joined by commas, `[]` for none,
- *  and `-` where its plan node recorded none, as `orDash` prints a field a record does not hold;
- *  then each step the plan gives it, at the state Dispatch answers for it from the runs of the
- *  plan's own run of the issue. A task id is lowercase letters, digits and hyphens, so neither `[]`
- *  nor `-` is one, and the list holds no space, so it stays one field of the line. */
 function taskLine(
   task: string,
   needs: readonly string[] | null,
@@ -48,10 +74,6 @@ function taskLine(
   return `task ${task} needs ${needed}: ${states.join(", ")}`;
 }
 
-/** The experiment a draw put the issue in and the variant it drew there, as the records of its
- *  newest run, its highest generation, name them: `Experiment <experiment>: variant <variant>.`,
- *  or nothing where none of those records names one. A Dispatch older than the two fields answers
- *  a record without them, which names none either. */
 function variantLines(records: readonly StepRecord[]): string[] {
   const newest = Math.max(...records.map((record) => record.generation));
   const named = records.find(
@@ -60,15 +82,9 @@ function variantLines(records: readonly StepRecord[]): string[] {
   return named === undefined ? [] : [`Experiment ${named.experiment}: variant ${named.variant}.`];
 }
 
-/** `dispatch steps`: each task of an issue as Dispatch lists them, the tasks of its plan first,
- *  and each run of each step, task by task, with the variant of the issue above them where its
- *  records name one. A task of the plan prints the line of its needs and its planned steps
- *  (taskLine) before its runs; any other task prints its runs alone. */
 export async function stepsCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { client, issue } = context;
   const read = await client.listSteps(issue());
-  // The generated shape lets either list be null; Dispatch writes `[]`, and null reads the same.
-  // A Dispatch older than the plan's tasks sends no `needs` or `planned`: no task line prints.
   const tasks = (read.tasks ?? []).map((task) => ({ ...task, steps: task.steps ?? [] }));
   const records = tasks.flatMap((task) => task.steps);
   const lines = tasks.flatMap((task) => {

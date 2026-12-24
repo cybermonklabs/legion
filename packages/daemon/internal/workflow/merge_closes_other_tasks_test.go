@@ -1,0 +1,108 @@
+package workflow
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func pullRequestCloses(t *testing.T, pool *pgxpool.Pool) []record.TaskPullRequestsClose {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select payload from outbox where kind = $1 order by id`, string(record.OutboxKindTaskPullRequestsClose))
+	var payloads [][]byte
+	if err == nil {
+		payloads, err = pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	}
+	if err != nil {
+		t.Fatalf("read the rows that close pull requests: %v", err)
+	}
+	closes := make([]record.TaskPullRequestsClose, len(payloads))
+	for i, payload := range payloads {
+		if err := json.Unmarshal(payload, &closes[i]); err != nil {
+			t.Fatalf("decode a row that closes pull requests: %v", err)
+		}
+	}
+	return closes
+}
+
+func mergesAfterTwo(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) intake.Result) {
+	t.Helper()
+	pool := migratedPool(t)
+	root := stepRoot(t, pool, phase.Merging)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b", "c"},
+			state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskDone},
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskDone})
+	seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+	for task, number := range map[string]int{"b": 45, "c": 46} {
+		branch := claim.IssueBranch(root.Key) + "." + task
+		seedTaskBranch(t, pool, root.Key, task, branch)
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: number,
+			Branch: branch, HeadSHA: "head-" + task, Failing: []string{}})
+	}
+	return pool, applyFacts(t, pool, noCheckEngine())
+}
+
+func closeOf(number, minutes int) intake.PullRequestClosed {
+	return intake.PullRequestClosed{Repo: "sjawhar/legion", Number: number, HeadSHA: "head-" + map[int]string{45: "b", 46: "c"}[number],
+		UpdatedAt: linkedAt.Add(time.Duration(minutes) * time.Minute)}
+}
+
+func toldNoClose(t *testing.T, pool *pgxpool.Pool, key, after string) {
+	t.Helper()
+	for _, kind := range []record.NoticeKind{"pr-closed-others-open", "pr-closed-unmerged"} {
+		if told := noticesOf(t, pool, key, kind); len(told) != 0 {
+			t.Fatalf("after %s %s's architect holds %s %+v, want none: Legion closed the pull request itself after the work it holds merged", after, key, kind, told)
+		}
+	}
+	if reads := branchReadsOf(t, pool, key); len(reads) != 0 {
+		t.Fatalf("after %s the outbox holds the branch reads %+v, want none: nothing of a close without a merge is left to decide", after, reads)
+	}
+}
+
+func TestLegionsCloseOfTheOtherTasksPullRequestsAfterTheMergeTellsNobody(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Legion's own close after the merge", func(t *testing.T) {
+		t.Parallel()
+		pool, apply := mergesAfterTwo(t)
+		mustTake(t, "the merge of #42", apply("merged-42", ownMergedFact()))
+		want := []record.TaskPullRequestsClose{{Generation: 1, Numbers: []int{45, 46}, Comment: "Merged in #42."}}
+		if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, want) {
+			t.Fatalf("premise: the rows that close pull requests after the merge of #42 = %+v, want %+v", closes, want)
+		}
+		mustTake(t, "Legion's close of #45", apply("closed-45", closeOf(45, 2)))
+		toldNoClose(t, pool, "LEGION-208", "Legion's close of #45")
+		mustTake(t, "Legion's close of #46", apply("closed-46", closeOf(46, 3)))
+		toldNoClose(t, pool, "LEGION-208", "Legion's close of #46")
+		if pr := storedPullRequest(t, pool, "sjawhar/legion", 46); pr == nil || pr.State != record.PullRequestClosed {
+			t.Fatalf("after Legion's close of #46 the record holds %+v, want it closed", pr)
+		}
+	})
+
+	t.Run("a person's close before the merge", func(t *testing.T) {
+		t.Parallel()
+		pool, apply := mergesAfterTwo(t)
+		mustTake(t, "a person's close of #45", apply("closed-45", closeOf(45, 2)))
+		told := noticesOf(t, pool, "LEGION-208", "pr-closed-others-open")
+		if len(told) != 1 {
+			t.Fatalf("a person's close of #45 sent pr-closed-others-open %+v, want one: #42 and #46 are still open", told)
+		}
+		for _, name := range []string{"sjawhar/legion#45", "sjawhar/legion#42", "sjawhar/legion#46"} {
+			if !strings.Contains(told[0].Reason, name) {
+				t.Fatalf("the notice of a person's close of #45 = %q, want it to name %s", told[0].Reason, name)
+			}
+		}
+	})
+}

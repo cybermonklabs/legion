@@ -1,0 +1,11 @@
+{
+  "source": { "kind": "seeded", "scale": 0.01, "plan_check": true },
+  "record_issue": "${env.COPY_RUN_RECORD_ISSUE}",
+  "builds": [
+    {
+      "name": "main",
+      "commit": "main",
+      "rows": { "DISPATCH_DEV_EMBEDDER": "1", "DISPATCH_DEV_SIGNIN": "1" }
+    }
+  ]
+}

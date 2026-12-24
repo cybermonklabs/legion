@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/secret_gcp_printed_test.go
-//
-// What the GCP store forms print about Google's servers and the credentials file
-// GOOGLE_APPLICATION_CREDENTIALS names: the userinfo endpoint's and a token endpoint's status and
-// registered code, never their body or a library's text; the variable, never the file's path or
-// content, except in a command printed for running again, which carries the path of the file the
-// sign-in read. Each test puts a made-up secret where a person or a server could put one, runs the
-// form, and reads its standard error; a control row in each shows the clean case still works and
-// still prints what it did.
 package main
 
 import (
@@ -40,15 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
-// roundTripFunc is an http.RoundTripper made of one function.
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// useGoogleAPIsStandIn makes answer the reply to every request this process sends to
-// www.googleapis.com for the rest of t, through http.DefaultTransport, which the userinfo call's
-// client reaches (oauth2.NewClient over http.DefaultClient); every other request goes on as it
-// would. It answers how many requests it took.
 func useGoogleAPIsStandIn(t *testing.T, answer func(*http.Request) (*http.Response, error)) *atomic.Int32 {
 	t.Helper()
 	base := http.DefaultTransport
@@ -64,7 +50,6 @@ func useGoogleAPIsStandIn(t *testing.T, answer func(*http.Request) (*http.Respon
 	return calls
 }
 
-// googleAnswer is an HTTP answer of status carrying body as JSON.
 func googleAnswer(r *http.Request, status int, body string) *http.Response {
 	return &http.Response{
 		StatusCode: status, Status: fmt.Sprintf("%d %s", status, http.StatusText(status)),
@@ -73,16 +58,10 @@ func googleAnswer(r *http.Request, status int, body string) *http.Response {
 	}
 }
 
-// TestGCPUserinfoPrintsItsStatusAndCodeNeverItsBody: --owner me asks Google's userinfo endpoint
-// whose account the sign-in is, through Google's own userinfo read, and a failure of that call prints
-// the endpoint, its status and registered code, or the failure's class, and nothing else: not a
-// refusal's body that echoes the token, not the body of a token endpoint's refusal that x/oauth2
-// keeps, not a transport error's own words. A userinfo answer that names a person still makes
-// that person the owner (the control: the stand-in is the endpoint the form reached).
 func TestGCPUserinfoPrintsItsStatusAndCodeNeverItsBody(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:93); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it replaces a value of the whole process (main.useGoogleAPIsStandIn, http.DefaultTransport set at secret_gcp_printed_test.go:56); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:93).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it replaces a value of the whole process (main.useGoogleAPIsStandIn, which sets http.DefaultTransport); it sets a package variable the package's other tests read (main.refuseValueReads, which sets secretStdin).
 	const secret = "hunter2pw-userinfo-4b7e19"
-	real := gcp.Options{}.WithDefaults().Userinfo // Google's own userinfo read, armed by name
+	real := gcp.Options{}.WithDefaults().Userinfo
 	for _, row := range []struct {
 		name   string
 		signIn func(t *testing.T, o *gcp.Options)
@@ -164,15 +143,8 @@ func TestGCPUserinfoPrintsItsStatusAndCodeNeverItsBody(t *testing.T) {
 	})
 }
 
-// TestGCPCredentialsFilePrintsItsVariableNeverItsPathOrContent: the file
-// GOOGLE_APPLICATION_CREDENTIALS names holds a credential, and the variable is where a person who
-// pasted the credential itself puts it, so no line the command prints spells the variable's value
-// or quotes the file: a file that is not there prints the system's reason, one that does not load
-// fixed text, never x/oauth2's words, which quote the file's type. The well-known credentials file
-// is refused the same way, by its own name. A file that holds a key still signs every call in,
-// and the line naming the sign-in names the variable, not the path.
 func TestGCPCredentialsFilePrintsItsVariableNeverItsPathOrContent(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:194); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, which sets runningChildren).
 	const secret = "hunter2pw-credfile-91c3d7"
 	writeIn := func(t *testing.T, data string) string {
 		t.Helper()
@@ -260,15 +232,13 @@ func TestGCPCredentialsFilePrintsItsVariableNeverItsPathOrContent(t *testing.T) 
 // command carries the access token the file's key was given. Where no variable chose the source
 // (the metadata server) the commands carry no prefix, and under a gcloud login they carry the
 // login (the controls).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv); it changes the whole process's working directory (t.Chdir); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.useStdin, which sets secretStdin).
 func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:284); it changes the whole process's working directory (t.Chdir at secret_gcp_printed_test.go:283); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	const secret = "hunter2pw-cmdtoken-27d0ae"
 	for _, mode := range []struct {
-		name string
-		// signIn makes the mode's source present and answers the prefix of the agent-secrets
-		// lines and of the gcloud line, built by hand.
+		name   string
 		signIn func(t *testing.T, o *gcp.Options) (agent, gcloud string)
-		// absent are what no line of the mode carries.
 		absent []string
 	}{
 		{"a key file named by a relative path", func(t *testing.T, o *gcp.Options) (string, string) {
@@ -278,11 +248,11 @@ func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
 				_, _ = w.Write([]byte(`{"access_token":"` + secret + `","expires_in":3600,"token_type":"Bearer"}`))
 			}))
 			t.Cleanup(tokens.Close)
-			dir := filepath.Join(t.TempDir(), "keys dir")
+			dir := filepath.Join(t.TempDir(), "the key's dir")
 			gcptest.WriteServiceAccountFile(t, filepath.Join(dir, "credentials.json"), "gac@example.iam.gserviceaccount.com", tokens.URL)
 			t.Chdir(dir)
 			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "credentials.json")
-			quoted := "'" + filepath.Join(dir, "credentials.json") + "'"
+			quoted := shellword.Word(filepath.Join(dir, "credentials.json"))
 			return "GOOGLE_APPLICATION_CREDENTIALS=" + quoted + " ", "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=" + quoted + " "
 		}, []string{secret, "$GOOGLE_APPLICATION_CREDENTIALS"}},
 		{"control: the metadata server, no variable set", func(t *testing.T, o *gcp.Options) (string, string) {
@@ -337,10 +307,6 @@ func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
 	}
 }
 
-// useProductionShapedDial serves fake over TLS on loopback (HTTP/2, as gRPC needs) for the rest of
-// t, and points o's dial at it (gcp.Options.ClientDial) as the writer's own dial does it: through
-// option.WithCredentials, so the credential's token source is spent by Google's own transport
-// (cloud.google.com/go/auth and its oauth2adapt), not by the test's bearerOf.
 func useProductionShapedDial(t *testing.T, o *gcp.Options, fake *gcptest.FakeSecretManager) {
 	t.Helper()
 	server := grpc.NewServer(grpc.UnaryInterceptor(fake.Intercept))
@@ -359,15 +325,8 @@ func useProductionShapedDial(t *testing.T, o *gcp.Options, fake *gcptest.FakeSec
 	}
 }
 
-// TestGCPStoreCallUnderARefusedTokenRefreshPrintsItsClass: a store call whose credential's token
-// the token endpoint refuses fails with the gRPC status the transport gives it, Unauthenticated,
-// and the refusal's class - its status and registered code - never the body of the token
-// endpoint's answer, which x/oauth2 and cloud.google.com/go/auth keep in their error and gRPC
-// prints into the status message. It holds for a key file GOOGLE_APPLICATION_CREDENTIALS names and
-// for the well-known credentials file, through the test's dial and through one shaped as the real
-// one. A token endpoint that answers still signs the call in (the control).
 func TestGCPStoreCallUnderARefusedTokenRefreshPrintsItsClass(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:407); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, which sets runningChildren).
 	const secret = "hunter2pw-refresh-5d82c1"
 	refusing := func(t *testing.T) string {
 		t.Helper()
@@ -437,13 +396,8 @@ func TestGCPStoreCallUnderARefusedTokenRefreshPrintsItsClass(t *testing.T) {
 	})
 }
 
-// TestARefusedGcloudSelectorIsNotPrinted: CLOUDSDK_CORE_ACCOUNT naming a login gcloud does not hold,
-// and CLOUDSDK_ACTIVE_CONFIG_NAME naming a configuration this machine does not hold, are refused
-// naming the variable and what gcloud does hold, never the value: the variable is where a person
-// who pasted a credential in the wrong place puts it. A login and a configuration gcloud holds
-// still sign in (the controls).
 func TestARefusedGcloudSelectorIsNotPrinted(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:454); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, which sets runningChildren).
 	const secret = "hunter2pw-selector-5f21a8"
 	t.Run("CLOUDSDK_CORE_ACCOUNT", func(t *testing.T) {
 		fake := gcptest.NewFakeSecretManager()
@@ -508,13 +462,8 @@ func TestARefusedGcloudSelectorIsNotPrinted(t *testing.T) {
 	})
 }
 
-// TestGcloudsStandardErrorIsNotPrinted: a gcloud call that fails is named by the call and its exit
-// status, with the advice to run the same gcloud command to see its message, and never by what
-// gcloud wrote on its standard error: a refused refresh writes the token endpoint's
-// error_description there, which the server writes what it likes in. It holds for the login list
-// and for the token. A gcloud that answers still signs the form in (the control).
 func TestGcloudsStandardErrorIsNotPrinted(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:550); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, which sets runningChildren).
 	const secret = "hunter2pw-gcloudstderr-7c40b2"
 	refused := `echo "ERROR: (gcloud.auth.print-access-token) There was a problem refreshing your current auth tokens: ('invalid_grant: echo of ` + secret + `', {'error': 'invalid_grant', 'error_description': 'echo of ` + secret + `'})" >&2; exit 1`
 	for _, row := range []struct {
@@ -562,14 +511,8 @@ func TestGcloudsStandardErrorIsNotPrinted(t *testing.T) {
 	}
 }
 
-// TestTheWellKnownCredentialsFileIsNamedByItsSettingNeverItsPath: CLOUDSDK_CONFIG names the
-// directory of the well-known credentials file, and is where a person who pasted a credential in
-// the wrong place puts it. A value that is no directory is not absent - a name too long for the
-// file system (ENAMETOOLONG), or a file (ENOTDIR) - so the file is read and refused, naming the
-// setting and the system's reason, never the path. A directory that holds a key file still signs
-// in, and the line naming the sign-in names the setting, not the path (the control).
 func TestTheWellKnownCredentialsFileIsNamedByItsSettingNeverItsPath(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:604); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, which sets runningChildren).
 	secret := "hunter2pw-" + "wellknown-" + strings.Repeat("a1b2c3d4", 40)
 	const named = "the well-known credentials file (application_default_credentials.json in the directory CLOUDSDK_CONFIG names)"
 	for _, row := range []struct {
@@ -612,14 +555,8 @@ func TestTheWellKnownCredentialsFileIsNamedByItsSettingNeverItsPath(t *testing.T
 	}
 }
 
-// TestAnAccountGooglesAnswerNamesPrintsOnlyWhereItIsAServiceAccounts: the metadata server's
-// email, which the using line names, and Google userinfo's email for an account that is no
-// person's, which --owner me's refusal names, are text whoever answers writes, line breaks
-// included. Each prints only where it has a service account's shape; any other answer prints as
-// fixed words. Control: a service account's email still prints in both places, so the check sees
-// the answer.
 func TestAnAccountGooglesAnswerNamesPrintsOnlyWhereItIsAServiceAccounts(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:642); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:93).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.refuseValueReads, which sets secretStdin).
 	planted := "hunter2pw-" + "accountanswer-" + "c71d"
 	for _, row := range []struct {
 		name, email, want string

@@ -5,67 +5,79 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
 const (
-	// webhookSecret signs every delivery these tests send.
-	webhookSecret = "frozen-bus-secret"
-	// githubRecordWithin is how long a CI delivery may take to answer a bus that stopped answering:
-	// the CI store's recordWait (4 s) and a margin, inside GitHub's 10 s.
+	webhookSecret      = "frozen-bus-secret"
 	githubRecordWithin = 5 * time.Second
-	// slackWithin is the Slack route's slackAnswerBudget (2.5 s) and a margin: Slack takes an event
-	// it has no answer to within 3 s as failed.
-	slackWithin = 3 * time.Second
-	// callerGivesUpAfter is when the caller of a GitHub publish drops its request,
-	// and callerGoneWithin how soon after its start the route must then have answered: before the
-	// bus's own 5 s bound.
-	callerGivesUpAfter = time.Second
-	callerGoneWithin   = 2 * time.Second
+	slackWithin        = 3 * time.Second
 )
 
-// frozenWebhookBus is a NATS server of its own, which the test can freeze, and the listener's bus
-// client on it.
 type frozenWebhookBus struct {
 	server *testnats.Server
 	client *bus.Client
 }
 
-func newFrozenWebhookBus(t *testing.T) *frozenWebhookBus {
+func newFrozenWebhookBus(t *testing.T, opts ...bus.ConnectOption) *frozenWebhookBus {
 	t.Helper()
 	server, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	return &frozenWebhookBus{server: server, client: connectWebhookBus(t, uri, opts...)}
+}
+
+func connectWebhookBus(t *testing.T, uri string, opts ...bus.ConnectOption) *bus.Client {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, opts...)...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
-	return &frozenWebhookBus{server: server, client: client}
+	return client
 }
 
-// freeze stops the server's traffic in both directions while every connection stays up, until the
-// test ends.
 func (b *frozenWebhookBus) freeze(t *testing.T) {
 	t.Helper()
 	t.Cleanup(b.server.Freeze(t))
 }
 
-// serveDelivery serves req and reports how long the handler took to answer.
-func serveDelivery(handler http.Handler, req *http.Request) (*httptest.ResponseRecorder, time.Duration) {
-	recorder := httptest.NewRecorder()
-	started := time.Now()
-	handler.ServeHTTP(recorder, req)
-	return recorder, time.Since(started)
+func sentOnFrozenConnection(t *testing.T, waiting string, client *bus.Client) uint64 {
+	t.Helper()
+	if !client.Connected() {
+		t.Fatalf("%s: the client left the frozen connection before the send: nats.go found the frozen server stale and reconnects, and a send made while it reconnects waits for the connection and sends nothing", waiting)
+	}
+	return client.Conn.Stats().OutMsgs
+}
+
+func startWebhookDelivery(handler http.Handler, req *http.Request) <-chan *httptest.ResponseRecorder {
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, req)
+		answered <- recorder
+	}()
+	return answered
 }
 
 func githubDelivery(event, delivery, body string) *http.Request {
@@ -78,17 +90,19 @@ func githubDelivery(event, delivery, body string) *http.Request {
 	return req
 }
 
-func slackDelivery(body string) *http.Request {
-	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
-	mac := hmac.New(sha256.New, []byte(webhookSecret))
-	mac.Write([]byte("v0:" + timestamp + ":" + body))
+func slackDelivery(now time.Time, body string) *http.Request {
+	timestamp := strconv.FormatInt(now.Unix(), 10)
 	req := httptest.NewRequest(http.MethodPost, "/webhook/slack", strings.NewReader(body))
 	req.Header.Set("X-Slack-Request-Timestamp", timestamp)
-	req.Header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
+	req.Header.Set("X-Slack-Signature", "v0="+hmacHex(webhookSecret, "v0:", timestamp, ":", body))
 	return req
 }
 
-// wantDeliveryServed asserts the route's 200 "ok".
+func slackEvent(eventID, text string) string {
+	return `{"type":"event_callback","event_id":"` + eventID + `","team_id":"T01234567",` +
+		`"event":{"type":"message","channel":"C01234567","user":"U01234567","text":"` + text + `","ts":"1700000000.000100"}}`
+}
+
 func wantDeliveryServed(t *testing.T, route string, recorder *httptest.ResponseRecorder) {
 	t.Helper()
 	if recorder.Code != http.StatusOK || recorder.Body.String() != "ok" {
@@ -96,76 +110,239 @@ func wantDeliveryServed(t *testing.T, route string, recorder *httptest.ResponseR
 	}
 }
 
-// wantDeliveryFailed asserts the answer a delivery the listener could not record or publish has
-// always had (webhook's deliveryFailed): 503 "service unavailable", inside within.
-func wantDeliveryFailed(t *testing.T, route string, recorder *httptest.ResponseRecorder, elapsed, within time.Duration) {
+func wantDeliveryFailed(t *testing.T, route string, recorder *httptest.ResponseRecorder) {
 	t.Helper()
-	if elapsed >= within {
-		t.Fatalf("%s answered after %s (status %d, body %q), want inside %s - a bus that stopped answering must be answered inside the caller's wait",
-			route, elapsed, recorder.Code, recorder.Body.String(), within)
-	}
 	if recorder.Code != http.StatusServiceUnavailable || recorder.Body.String() != "service unavailable\n" {
 		t.Fatalf("%s with the bus silent: status %d, body %q; want 503 service unavailable", route, recorder.Code, recorder.Body.String())
 	}
-	t.Logf("%s with the bus silent: 503 in %s", route, elapsed)
+	t.Logf("%s with the bus silent: 503 service unavailable", route)
 }
 
-// A check_suite or check_run delivery writes its commit's CI record, and nats.go's KV reads and
-// writes take no context and wait out the JetStream MaxWait (10 s), as long as GitHub's own wait for
-// an answer. On a bus that went silent without closing the connection the delivery must still get
-// the answer a record that failed always got, 503, inside the CI store's 4 s record wait. The
-// negative control is a delivery recorded on the same store before the freeze.
+type observedCIRecord struct {
+	webhook.CIRecorder
+	run, suite chan error
+}
+
+func (r observedCIRecord) Record(ctx context.Context, observation contracts.CIObservation) error {
+	err := r.CIRecorder.Record(ctx, observation)
+	r.run <- err
+	return err
+}
+
+func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
+	err := r.CIRecorder.RecordSuite(ctx, observation)
+	r.suite <- err
+	return err
+}
+
+func (r observedCIRecord) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
+	heads, err := r.CIRecorder.RecordHeld(ctx, observation)
+	r.run <- err
+	return heads, err
+}
+
+func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	const consumer = "ci-cache-roll"
+	oldClient, holder := durableHeldElsewhere(t, uri, consumer)
+	logger := logging.New("test")
+	gate := newStartingGate("v1", logger)
+	gate.open(http.NewServeMux())
+	open := func(client *bus.Client) (*listenerDeps, http.Handler, http.Handler) {
+		store, err := cistore.Open(testwait.Context(t), client.Conn, logger)
+		if err != nil {
+			t.Fatalf("open the CI store: %v", err)
+		}
+		t.Cleanup(store.StopWatch)
+		deps := &listenerDeps{client: client, consumer: consumer, ciStore: store}
+		served := new(atomic.Pointer[listenerDeps])
+		served.Store(deps)
+		route := webhook.GitHubHandler(webhookSecret, "@legion", "", client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+		return deps, readyzHandler(gate, served), route
+	}
+	probe := func(ready http.Handler) readyzAnswer {
+		rec := httptest.NewRecorder()
+		ready.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
+		return readReadyz(t, rec.Result())
+	}
+	bustest.Fixture(oldClient.Conn)
+	old, oldReady, oldRoute := open(oldClient)
+	if err := old.ciStore.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	serving := readyzAnswer{code: http.StatusOK, status: "serving"}
+	if got := probe(oldReady); got != serving {
+		t.Fatalf("old listener readiness = %+v, want %+v", got, serving)
+	}
+
+	proxy := testnats.StartProxy(t, uri)
+	client := connectWebhookBus(t, proxy.URL())
+	scan := proxy.Withhold("", `"deliver_policy":"last_per_subject"`)
+	t.Cleanup(scan.Release)
+	replacement, newReady, newRoute := open(client)
+	testwait.Receive(t, "the new listener's initial CI scan request", scan.Held())
+	refilling := readyzAnswer{code: http.StatusServiceUnavailable, status: "starting", err: "ci cache refilling"}
+	if got := probe(newReady); got != refilling {
+		t.Fatalf("new listener readiness with its scan held = %+v, want %+v", got, refilling)
+	}
+
+	clk := clocktest.New(time.Unix(0, 0))
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	bound := make(chan bindOutcome, 1)
+	go func() {
+		bind, err := bindStartupListenerDurable(ctx, clk, replacement, func(msg *nats.Msg) { _ = msg.Ack() }, logger)
+		bound <- bindOutcome{bind: bind, err: err}
+	}()
+	awaitBindRetry(t, clk, bound, clk.Now().Add(listenerDurableBindInterval), "the first retry while the cache is cold")
+	clk.Advance(durableBindDeadline + listenerDurableBindInterval)
+	awaitBindRetry(t, clk, bound, clk.Now().Add(listenerDurableBindInterval), "a retry after the old bind deadline while the CI scan is still held")
+
+	const repo = `,"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
+	const commit = `"head_sha":"abcdef1234567890abcdef1234567890abcdef12","pull_requests":[]`
+	delivery := map[string]string{
+		"check_run": `{"action":"completed","check_run":{"id":123,"name":"unit-tests","status":"completed","conclusion":"success",` +
+			`"completed_at":"2026-10-26T03:00:00Z","app":{"id":15368},"check_suite":{"id":900},` + commit + `}` + repo,
+		"check_suite": `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
+			`"updated_at":"2026-10-26T03:01:00Z","app":{"id":15368},` + commit + `}` + repo,
+	}
+	send := func(route http.Handler, phase string) {
+		for _, event := range []string{"check_run", "check_suite"} {
+			rec := httptest.NewRecorder()
+			route.ServeHTTP(rec, githubDelivery(event, phase+"-"+event, delivery[event]).WithContext(t.Context()))
+			if rec.Code != http.StatusOK {
+				t.Errorf("%s %s answered %d %q, want 200", phase, event, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	send(oldRoute, "while the CI scan is held")
+	if got := probe(newReady); got != refilling {
+		t.Fatalf("new listener readiness after a bind window with its scan held = %+v, want %+v", got, refilling)
+	}
+	scan.Release()
+	testwait.Eventually(t, "the new listener to become ready", func() bool { return probe(newReady) == serving })
+	clk.Advance(listenerDurableBindInterval)
+	deadline := clk.Now().Add(durableBindDeadline)
+	awaitBindRetry(t, clk, bound, clk.Now().Add(listenerDurableBindInterval), "the first retry after the CI scan")
+	if !holder.IsValid() || !oldClient.SubOK() || client.SubOK() {
+		t.Fatal("the old listener must still own the durable when the replacement becomes ready")
+	}
+	send(newRoute, "after the CI scan")
+	clk.Set(deadline.Add(-time.Millisecond))
+	awaitBindRetry(t, clk, bound, deadline, "the final retry at the new bind deadline")
+	bustest.Close(t, oldClient)
+	awaitPushBound(t, client, consumer, false, "the old listener to release the durable")
+	clk.Set(deadline)
+	if outcome := testwait.Receive(t, "the replacement to bind the released durable", bound); outcome.err != nil || !client.SubOK() {
+		t.Fatalf("handoff did not bind the replacement: %+v, SubOK = %t", outcome, client.SubOK())
+	}
+}
+
 func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
-	// Not parallel: it requires each 503 within githubRecordWithin (5 s), 1 s past the CI store's
-	// 4 s record wait (wantDeliveryFailed).
+	t.Parallel()
+	if wait := cistore.RecordWait; wait <= 0 || wait >= githubRecordWithin {
+		t.Fatalf("CI store RecordWait = %s, want positive and below %s for a GitHub CI delivery", wait, githubRecordWithin)
+	}
+	clk := clocktest.New(time.Unix(0, 0))
 	frozen := newFrozenWebhookBus(t)
-	store, err := cistore.Open(t.Context(), frozen.client.Conn, logging.New("test"), cistore.WithReplicas(1))
+	store, err := cistore.Open(testwait.Context(t), frozen.client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithClock(clk))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
 	}
 	t.Cleanup(store.StopWatch)
-	ready, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := store.WaitForCacheReady(ready); err != nil {
+	if err := store.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the CI cache: %v", err)
 	}
-	handler := webhook.GitHubHandler(webhookSecret, "@legion", "", "", frozen.client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(webhookSecret, "@legion", "", frozen.client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	checkSuite := func(number string) string {
 		return `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
-			`"updated_at":"2026-10-26T03:01:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","app":{"id":77},` +
+			`"updated_at":"2026-10-26T03:01:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","app":{"id":15368},` +
 			`"pull_requests":[{"number":` + number + `}]},"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
 	}
 	checkRun := `{"action":"completed","check_run":{"id":987654321,"name":"unit-tests","status":"completed","conclusion":"failure",` +
 		`"completed_at":"2026-10-26T03:00:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","check_suite":{"id":900},` +
 		`"pull_requests":[{"number":43}]},"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
 
-	recorder, _ := serveDelivery(handler, githubDelivery("check_suite", "delivery-control", checkSuite("41")))
+	control := startWebhookDelivery(handler, githubDelivery("check_suite", "delivery-control", checkSuite("41")).WithContext(t.Context()))
+	recorder := testwait.Receive(t, "the check_suite control delivery to be served", control)
 	wantDeliveryServed(t, "a check_suite delivery", recorder)
 
 	frozen.freeze(t)
-	for _, delivery := range []struct{ event, body string }{
-		{"check_suite", checkSuite("42")},
-		{"check_run", checkRun},
-	} {
-		recorder, elapsed := serveDelivery(handler, githubDelivery(delivery.event, "delivery-frozen-"+delivery.event, delivery.body))
-		wantDeliveryFailed(t, "a "+delivery.event+" delivery", recorder, elapsed, githubRecordWithin)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	records := observedCIRecord{CIRecorder: store, run: make(chan error, 1), suite: make(chan error, 1)}
+	handler = webhook.GitHubHandler(webhookSecret, "@legion", "", frozen.client, records, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	sentBefore := frozen.client.Conn.Stats().OutMsgs
+	due := clk.Now().Add(cistore.RecordWait)
+	deliveries := []struct {
+		event    string
+		answered <-chan *roleBudgetResponse
+		result   <-chan error
+	}{
+		{"check_suite", startBudgetAnswer(clk, handler, githubDelivery("check_suite", "delivery-frozen-check_suite", checkSuite("42")).WithContext(ctx)), records.suite},
+		{"check_run", startBudgetAnswer(clk, handler, githubDelivery("check_run", "delivery-frozen-check_run", checkRun).WithContext(ctx)), records.run},
+	}
+	testwait.Until(t, "check_suite and check_run to arm RecordWait at "+due.String()+" and send their KV requests", func() (string, bool) {
+		for _, delivery := range deliveries {
+			select {
+			case answer := <-delivery.answered:
+				t.Fatalf("%s answered %d %q before its CI record wait expired", delivery.event, answer.Code, answer.Body.String())
+			default:
+			}
+		}
+		armed := clk.Armed()
+		var recordWaits int
+		for _, at := range armed {
+			if at.Equal(due) {
+				recordWaits++
+			}
+		}
+		sent := sentOnFrozenConnection(t, "check_suite and check_run to send their KV requests", frozen.client) - sentBefore
+		return fmt.Sprintf("deadlines %v, NATS requests sent %d", armed, sent), recordWaits == len(deliveries) && sent >= uint64(len(deliveries))
+	})
+	markBeforeBudget(t, clk, "RecordWait", due)
+	clk.Set(due)
+	cancel()
+	for _, delivery := range deliveries {
+		answer := testwait.Receive(t, delivery.event+" to answer after RecordWait", delivery.answered)
+		wantAnswerAtBudget(t, delivery.event, due, answer)
+		wantDeliveryFailed(t, "a "+delivery.event+" delivery", answer.ResponseRecorder)
+		err := testwait.Receive(t, delivery.event+" record error", delivery.result)
+		const gaveUp = "cistore: the KV call did not answer: "
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), gaveUp) {
+			t.Fatalf("%s record error = %v, want RecordWait to end the frozen CI store call with %s%v", delivery.event, err, gaveUp, context.DeadlineExceeded)
+		}
 	}
 }
 
-// A webhook's publish waits for the bus within the request: Slack's within the 3 s Slack waits for
-// an answer, a GitHub event's until its caller drops the request. On a bus that went silent each
-// answers 503 inside its caller's wait, before the bus's own 5 s bound. The negative control is
-// each route served on the same bus before the freeze.
+type observedWebhookPublish struct {
+	client  *bus.Client
+	started chan context.Context
+	result  chan error
+}
+
+func (p observedWebhookPublish) PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(string, bool, bool)) error {
+	p.started <- ctx
+	err := p.client.PublishEachWithin(ctx, item, published)
+	p.result <- err
+	return err
+}
+
+func (p observedWebhookPublish) MaxPayload(ctx context.Context) (int64, bool) {
+	return p.client.MaxPayload(ctx)
+}
+
 func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T) {
-	// Not parallel: it requires each 503 within slackWithin (3 s) of a 2.5 s Slack budget, and
-	// within callerGoneWithin (2 s) of a caller that gives up at 1 s (wantDeliveryFailed).
-	frozen := newFrozenWebhookBus(t)
-	slack := webhook.SlackHandler(webhookSecret, frozen.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
-	github := webhook.GitHubHandler(webhookSecret, "@legion", "", "", frozen.client, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
-	slackEvent := func(eventID string) string {
-		return `{"type":"event_callback","event_id":"` + eventID + `","team_id":"T01234567",` +
-			`"event":{"type":"message","channel":"C01234567","user":"U01234567","text":"hello world","ts":"1700000000.000100"}}`
+	t.Parallel()
+	if slackRoom, slackAnswer := webhook.SlackRoomWait, webhook.SlackAnswerBudget; slackRoom <= 0 || slackRoom >= slackAnswer || slackAnswer >= slackWithin {
+		t.Fatalf("Slack defaults: room wait %s, answer budget %s; want 0 < room wait < answer budget < Slack's %s window",
+			slackRoom, slackAnswer, slackWithin)
 	}
+
+	ackClock := bus.WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0)))
+	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
+	frozen := newFrozenWebhookBus(t, ackClock)
 	comment := func(id string) string {
 		return `{"action":"created","repository":{"name":"widgets","owner":{"login":"acme"},"full_name":"acme/widgets"},` +
 			`"issue":{"number":7,"title":"t","html_url":"https://github.com/acme/widgets/issues/7"},` +
@@ -173,20 +350,118 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 			`"sender":{"login":"someone","type":"User"}}`
 	}
 
-	recorder, _ := serveDelivery(slack, slackDelivery(slackEvent("Ev_control")))
-	wantDeliveryServed(t, "a Slack event", recorder)
-	recorder, _ = serveDelivery(github, githubDelivery("issue_comment", "delivery-comment-control", comment("101")))
-	wantDeliveryServed(t, "a GitHub issue_comment", recorder)
+	type route struct {
+		name, delivery  string
+		client          *bus.Client
+		handler         func(webhook.Publisher, ...webhook.HandlerOption) http.Handler
+		control, frozen *http.Request
+		frozenOpts      []webhook.HandlerOption
+		cancelRequest   bool
+	}
+	routes := []route{
+		{
+			name: "slack", delivery: "a Slack event", client: frozen.client,
+			handler: func(pub webhook.Publisher, opts ...webhook.HandlerOption) http.Handler {
+				return webhook.SlackHandler(webhookSecret, pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+					append(opts, webhook.WithSlackClock(slackClock))...)
+			},
+			control:    slackDelivery(slackClock.Now(), slackEvent("Ev_control", "hello world")),
+			frozen:     slackDelivery(slackClock.Now(), slackEvent("Ev_frozen", "hello world")),
+			frozenOpts: []webhook.HandlerOption{webhook.WithSlackAnswerBudget(25 * time.Millisecond)},
+		},
+		{
+			name: "a GitHub issue_comment", delivery: "a GitHub issue_comment", client: connectWebhookBus(t, frozen.server.URL(), ackClock),
+			handler: func(pub webhook.Publisher, _ ...webhook.HandlerOption) http.Handler {
+				return webhook.GitHubHandler(webhookSecret, "@legion", "", pub, noCI{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+			},
+			control:       githubDelivery("issue_comment", "delivery-comment-control", comment("101")),
+			frozen:        githubDelivery("issue_comment", "delivery-comment-frozen", comment("102")),
+			cancelRequest: true,
+		},
+	}
+	for _, route := range routes {
+		control := startWebhookDelivery(route.handler(route.client), route.control.WithContext(t.Context()))
+		wantDeliveryServed(t, route.delivery, testwait.Receive(t, route.delivery+" control to be served", control))
+	}
 
 	frozen.freeze(t)
-	t.Run("slack", func(t *testing.T) {
-		recorder, elapsed := serveDelivery(slack, slackDelivery(slackEvent("Ev_frozen")))
-		wantDeliveryFailed(t, "a Slack event", recorder, elapsed, slackWithin)
+	for _, route := range routes {
+		t.Run(route.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			pub := observedWebhookPublish{route.client, make(chan context.Context, 1), make(chan error, 1)}
+			sentBefore := route.client.Conn.Stats().OutMsgs
+			answered := startWebhookDelivery(route.handler(pub, route.frozenOpts...), route.frozen.WithContext(ctx))
+
+			publishCtx := testwait.Receive(t, route.delivery+" to reach the frozen publisher", pub.started)
+			wantErr := context.DeadlineExceeded
+			if !route.cancelRequest {
+				if _, ok := publishCtx.Deadline(); !ok {
+					t.Fatal("Slack publish context has no answer-budget deadline")
+				}
+			} else {
+				testwait.Until(t, route.delivery+" to send its publish on the frozen connection", func() (uint64, bool) {
+					sent := sentOnFrozenConnection(t, route.delivery+" to send its publish on the frozen connection", route.client)
+					if sent > sentBefore {
+						return sent, true
+					}
+					select {
+					case answer := <-answered:
+						t.Fatalf("%s answered %d %q before the row cancelled it, with %d messages sent on the frozen connection", route.delivery, answer.Code, answer.Body.String(), sent)
+					case err := <-pub.result:
+						t.Fatalf("%s publish ended before the row cancelled it, with %d messages sent on the frozen connection: %v", route.delivery, sent, err)
+					default:
+					}
+					return sent, false
+				})
+				cancel()
+				wantErr = context.Canceled
+				if err := publishCtx.Err(); err != wantErr {
+					t.Fatalf("%s publish context after caller cancellation = %v, want %v", route.delivery, err, wantErr)
+				}
+			}
+			err := testwait.Receive(t, route.delivery+" publish to end", pub.result)
+			if !errors.Is(err, wantErr) || (errors.Is(err, bus.ErrReconnecting) && !route.client.Conn.IsConnected()) {
+				t.Fatalf("%s publish error = %v, want %v on the frozen connection", route.delivery, err, wantErr)
+			}
+			wantDeliveryFailed(t, route.delivery, testwait.Receive(t, route.delivery+" to answer 503", answered))
+		})
+	}
+}
+
+func TestSlackAnswerClockExpiresWithoutMovingItsSignatureClock(t *testing.T) {
+	t.Parallel()
+	signatureClock := clocktest.New(time.Unix(1_700_000_000, 0))
+	answerTime := time.Unix(1_800_000_000, 0)
+	answerClock := clocktest.New(answerTime)
+	ackClock := clocktest.New(time.Unix(0, 0))
+	frozen := newFrozenWebhookBus(t, bus.WithPublishAcknowledgementClock(ackClock))
+	pub := observedWebhookPublish{frozen.client, make(chan context.Context, 1), make(chan error, 1)}
+	handler := webhook.SlackHandler(webhookSecret, pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+		webhook.WithSlackClock(signatureClock), webhook.WithSlackAnswerClock(answerClock))
+
+	frozen.freeze(t)
+	sentBefore := frozen.client.Conn.Stats().OutMsgs
+	answered := startWebhookDelivery(handler, slackDelivery(signatureClock.Now(),
+		slackEvent("Ev_answer_clock", "hello world")).WithContext(t.Context()))
+	publishCtx := testwait.Receive(t, "the signed Slack delivery to reach the frozen publisher", pub.started)
+	deadline := answerTime.Add(webhook.SlackAnswerBudget)
+	answerClock.AwaitArmedAt(t, "the Slack answer budget", deadline)
+	testwait.Until(t, "the Slack delivery to send its publish on the frozen connection", func() (uint64, bool) {
+		sent := sentOnFrozenConnection(t, "the Slack delivery to send its publish on the frozen connection", frozen.client)
+		return sent, sent > sentBefore
 	})
-	t.Run("a GitHub issue_comment", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), callerGivesUpAfter)
-		defer cancel()
-		recorder, elapsed := serveDelivery(github, githubDelivery("issue_comment", "delivery-comment-frozen", comment("102")).WithContext(ctx))
-		wantDeliveryFailed(t, "a GitHub issue_comment", recorder, elapsed, callerGoneWithin)
-	})
+
+	answerClock.Advance(webhook.SlackAnswerBudget - time.Nanosecond)
+	if err := publishCtx.Err(); err != nil {
+		t.Fatalf("Slack publish context immediately before the answer deadline = %v, want nil", err)
+	}
+	answerClock.Advance(time.Nanosecond)
+	if err := publishCtx.Err(); err != context.DeadlineExceeded {
+		t.Fatalf("Slack publish context at the answer deadline = %v, want context.DeadlineExceeded", err)
+	}
+	if err := testwait.Receive(t, "the Slack publish to end at the answer deadline", pub.result); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Slack publish error = %v, want context.DeadlineExceeded", err)
+	}
+	wantDeliveryFailed(t, "the Slack delivery", testwait.Receive(t, "the Slack delivery to answer 503", answered))
 }

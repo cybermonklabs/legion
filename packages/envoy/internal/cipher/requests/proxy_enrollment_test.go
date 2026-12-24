@@ -8,11 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment: the proxy reads the live grants
@@ -23,6 +27,7 @@ import (
 // that holds none of the names asked about, and a grant whose every name the session's operator
 // withheld are not answered, and an enrollment with no grant, or a read naming no name, answers
 // none.
+// If this test fails because it is brittle, delete it.
 func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example"), rule("SECOND_TOKEN", "example")))
@@ -65,7 +70,7 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 		t.Fatalf("a read naming no name answered %v, %v; want none", grantIDs(none), err)
 	}
 
-	if err := m.RevokeGrant(t.Context(), second, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), second, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	live, err = m.ProxyGrantsOfEnrollment(t.Context(), enr, "", both)
@@ -76,8 +81,6 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 		t.Fatalf("the enrollment's live grants after %s was revoked = %v; want %s alone", second, got, first)
 	}
 
-	// Written directly, as TestAirlockConnectionDropsAWithheldName writes it: what is read is
-	// withheld_secrets, and the grant is one the session got without asking.
 	if _, err := m.Store.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id, name) values ($1,$2)`, enr, "AUTO_TOKEN"); err != nil {
 		t.Fatal(err)
 	}
@@ -100,14 +103,8 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 		t.Fatalf("an enrollment with no grant answered %v, %v; want none", grantIDs(none), err)
 	}
 
-	// An enrollment with no operator — a pod's own session — reads the same empty Operator from
-	// both functions. main populated AirlockConnection's Operator and not ProxyGrantsOfEnrollment's,
-	// so the two disagreed on a field until the fix; the empty case is the one mintedConnection has
-	// no operator to set, and the one the direct-read tests cover but this parity check did not.
 	pod, podKey := newEnrollment(t, m.Store, "session", "box-pod-"+t.Name(), nil, nil)
-	// A pod session's own request is not granted at once - a person approves it - but the grant
-	// is still the pod enrollment's, which names no operator.
-	podReq, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "a pod session asks for AUTO_TOKEN", "AUTO_TOKEN"), "")
+	podReq, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "a pod session asks for AUTO_TOKEN", "AUTO_TOKEN"), "")
 	if err != nil || podReq.RecordID == nil {
 		t.Fatalf("Create on a no-operator enrollment = %+v, %v; want a pending record", podReq, err)
 	}
@@ -133,6 +130,97 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 	}
 	if !reflect.DeepEqual(podLive[0], podOpened) {
 		t.Errorf("a no-operator grant = %+v; want what a connection opened with its placeholder answers, %+v", podLive[0], podOpened)
+	}
+}
+
+// TestProxyGrantsOfEnrollmentReadsAGrantsPlaceholdersInNameAndSlotOrder: the statement under
+// ProxyGrantsOfEnrollment answers one row per placeholder, and a grant's rows come in name and
+// then slot order whatever plan reads them, so every read of one state answers one order, which
+// the comparison with main's statement (TestGrantReadersAnswerAsMainDoes) needs. The grant's
+// placeholders are written one row at a time in an order that is neither that order nor its
+// reverse, the order a hash join hands a bucket's rows back in, and read in a transaction where
+// index and bitmap scans are off, so no index hands them back in its key's order: a statement
+// ordered by grant id alone answers them as the table holds them, and fails here.
+// ProxyGrantsOfEnrollment answers the grant once, with each of its placeholders.
+// If this test fails because it is brittle, delete it.
+func TestProxyGrantsOfEnrollmentReadsAGrantsPlaceholdersInNameAndSlotOrder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("GAMMA_TOKEN", "example"), rule("ALPHA_TOKEN", "example"), rule("BETA_KEY", "aws")))
+	retag(t, m,
+		policytest.Secret("GAMMA_TOKEN", fixtureOperator, policy.TierAgent, "gamma-v1"),
+		policytest.Secret("ALPHA_TOKEN", fixtureOperator, policy.TierAgent, "alpha-v1"),
+		policytest.Secret("BETA_KEY", fixtureOperator, policy.TierAgent, `{"acc`+`ess_key_id":"AKI`+`AONE","sec`+`ret_acc`+`ess_key":"real-secret","session_token":"real-session-token"}`),
+	)
+	names := []string{"GAMMA_TOKEN", "ALPHA_TOKEN", "BETA_KEY"}
+	_, grantID := grantOf(t, m, enr, key, "read all three", names...)
+
+	written := []struct{ name, slot string }{
+		{"GAMMA_TOKEN", SlotValue},
+		{"BETA_KEY", SlotAWSSessionToken},
+		{"ALPHA_TOKEN", SlotValue},
+		{"BETA_KEY", SlotAWSSecretAccessKey},
+		{"BETA_KEY", SlotAWSAccessKeyID},
+	}
+	held := map[string]map[string]string{}
+	var want []string
+	for _, p := range written {
+		text, err := placeholder.Mint(placeholder.Prefix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Store.Pool.Exec(ctx, `insert into airlock_placeholders (placeholder_sha256, placeholder, grant_id, name, slot, expires_at)
+			select $1, $2, id, $3, $4, expires_at from grants where id = $5`, placeholder.Hash(text), text, p.name, p.slot, grantID); err != nil {
+			t.Fatalf("write %s's %s placeholder: %v", p.name, p.slot, err)
+		}
+		if held[p.name] == nil {
+			held[p.name] = map[string]string{}
+		}
+		held[p.name][p.slot] = text
+		want = append(want, p.name+"/"+p.slot)
+	}
+	slices.Sort(want)
+
+	tx, err := m.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "set local enable_indexscan = off"); err != nil {
+		t.Fatalf("disable index scans: %v", err)
+	}
+	if _, err := tx.Exec(ctx, "set local enable_bitmapscan = off"); err != nil {
+		t.Fatalf("disable bitmap scans: %v", err)
+	}
+	rows, err := tx.Query(ctx, proxyGrantsOfEnrollmentQuery, enr, "", names)
+	if err != nil {
+		t.Fatalf("run the statement: %v", err)
+	}
+	read, err := pgx.CollectRows(rows, pgx.RowToMap)
+	if err != nil {
+		t.Fatalf("read the statement's rows: %v", err)
+	}
+	var got []string
+	for _, row := range read {
+		if id := formatGrantReaderValue(row["id"], false); id != grantID {
+			t.Fatalf("the statement answered a row of grant %s; want rows of %s alone", id, grantID)
+		}
+		got = append(got, formatGrantReaderValue(row["name"], false)+"/"+formatGrantReaderValue(row["slot"], false))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the statement answered grant %s's placeholders in the order %v; want %v, in name and then slot order", grantID, got, want)
+	}
+
+	live, err := m.ProxyGrantsOfEnrollment(ctx, enr, "", names)
+	if err != nil || len(live) != 1 || live[0].GrantID != grantID {
+		t.Fatalf("ProxyGrantsOfEnrollment = %v, %v; want %s once", grantIDs(live), err, grantID)
+	}
+	answered := map[string]map[string]string{}
+	for name, granted := range live[0].Names {
+		answered[name] = granted.Slots
+	}
+	if !reflect.DeepEqual(answered, held) {
+		t.Errorf("ProxyGrantsOfEnrollment answered grant %s's placeholders as %v; want each one written, %v", grantID, answered, held)
 	}
 }
 
@@ -189,8 +277,6 @@ func TestARestrictedMembersEnrollmentGrantsAreEndedNotAnswered(t *testing.T) {
 	}
 	both := []string{"AUTO_TOKEN", "SECOND_TOKEN"}
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{fixtureOperator: projectaccess.MemberFull})
-	// A client of its own for each read, as a broker reads Dispatch again once its cached answer
-	// has aged past projectaccess.CacheTTL.
 	asking := func() { m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil) }
 
 	asking()
@@ -260,8 +346,8 @@ func TestAGrantTheProjectRuleEndsIsLeftOutBesideAHealthyGrant(t *testing.T) {
 // TestProxyPlaceholderGrantNamesTheGrantOfAPlaceholderLiveOrEnded: the proxy names, in the refusal
 // of a request that still carries a placeholder after the swap, the grant that placeholder was
 // minted for. A live grant's placeholder names its grant, and so does an ended grant's until the
-// sweep deletes its rows; a placeholder the broker never minted names none, and so does an ended
-// grant's once its rows are gone.
+// sweep deletes its rows, endedPlaceholdersKept after the grant ended; a placeholder the broker
+// never minted names none, and so does an ended grant's once its rows are gone.
 func TestProxyPlaceholderGrantNamesTheGrantOfAPlaceholderLiveOrEnded(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -279,10 +365,15 @@ func TestProxyPlaceholderGrantNamesTheGrantOfAPlaceholderLiveOrEnded(t *testing.
 	}
 	named("a live grant's placeholder", held, grantID)
 	named("a placeholder the broker never minted", placeholder.Prefix+"neverMintedByThisBrokerAtAll0000", "")
-	if err := m.RevokeGrant(t.Context(), grantID, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	named("an ended grant's placeholder before the sweep", held, grantID)
+	if _, err := m.deleteSpentPlaceholders(t.Context()); err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	named("an ended grant's placeholder the sweep keeps", held, grantID)
+	endedLongAgo(t, m, grantID)
 	if _, err := m.deleteSpentPlaceholders(t.Context()); err != nil {
 		t.Fatalf("the sweep: %v", err)
 	}
@@ -295,6 +386,7 @@ func TestProxyPlaceholderGrantNamesTheGrantOfAPlaceholderLiveOrEnded(t *testing.
 // connection of it would be opened. Its grant past its end names none, nor does a grant made
 // under another entry digest than this broker's, nor a minted placeholder of a kind this broker
 // does not serve.
+// If this test fails because it is brittle, delete it.
 func TestProxyPlaceholderGrantNamesAMintedGrantWhileItLives(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -312,6 +404,68 @@ func TestProxyPlaceholderGrantNamesAMintedGrantWhileItLives(t *testing.T) {
 		if got, err := m.ProxyPlaceholderGrant(t.Context(), c.text); err != nil || got != c.want {
 			t.Fatalf("ProxyPlaceholderGrant(%s) = %q, %v; want %q", c.what, got, err, c.want)
 		}
+	}
+}
+
+// TestAPodsOtherGrantIsJudgedUnderTheIssuerItEnrolledUnder: the read of a session's other grants
+// judges each grant's project rule under the issuer the pod's enrollment recorded, as
+// AirlockConnection judges a connection's own grant (credentialProjects). The broker trusts two
+// issuers, and the pod account's BROKER_EXCHANGE_ACCOUNTS entry maps it to PRIV, private, under one
+// of them alone. A pod enrolled under that issuer holds two grants of PRIV-tagged names, PRIV_KEY
+// and PRIV_SECOND: a connection opened with PRIV_KEY's grant reads PRIV_SECOND's grant to swap its
+// placeholder on the same connection, and the read answers it as a connection opened with its own
+// placeholder answers it, and leaves it live. Read as an enrollment that records no issuer, which
+// is the first issuer's, the second issuer's pod would name no project, and its PRIV grant would
+// be ended for good. The first issuer's pod is the control.
+// If this test fails because it is brittle, delete it.
+func TestAPodsOtherGrantIsJudgedUnderTheIssuerItEnrolledUnder(t *testing.T) {
+	t.Parallel()
+	both := []string{"PRIV_KEY", "PRIV_SECOND"}
+	for _, c := range []struct {
+		name   string
+		issuer oidc.NamedIssuer
+	}{
+		{"the first issuer's pod", firstIssuer},
+		{"the second issuer's pod", secondIssuer},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m, _, _, _ := newProjectFixture(t, bound(rule("PRIV_KEY", "example"), rule("PRIV_SECOND", "example")), publicTeam)
+			retag(t, m, taggedSecret("PRIV_SECOND", policy.OwnerShared, policy.TierAgent, privProject, "priv-second-v1"))
+			m.Issuers = []oidc.NamedIssuer{firstIssuer, secondIssuer}
+			set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: fixtureSubject, Project: privProject, Person: insider, Issuers: []string{c.issuer.Name}}})
+			if err != nil {
+				t.Fatalf("the exchange's listed identities: %v", err)
+			}
+			m.Exchange = set
+			pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-issuer-"+c.issuer.Name)
+			recordIssuer(t, m, pod, &c.issuer.URL)
+			_, own := grantOf(t, m, pod, podKey, "deploy", "PRIV_KEY")
+			_, other := grantOf(t, m, pod, podKey, "deploy the second", "PRIV_SECOND")
+			passwords := map[string]string{}
+			for _, grantID := range []string{own, other} {
+				release, err := m.Values(t.Context(), grantID, pod, ReleaseCall{})
+				if err != nil {
+					t.Fatalf("Values(%s): %v", grantID, err)
+				}
+				passwords[grantID] = release.Airlock.ProxyPassword
+			}
+
+			if _, err := m.AirlockConnection(t.Context(), passwords[own]); err != nil {
+				t.Fatalf("AirlockConnection(%s's placeholder): %v", own, err)
+			}
+			got, err := m.ProxyGrantsOfEnrollment(t.Context(), pod, own, both)
+			if err != nil || !reflect.DeepEqual(grantIDs(got), []string{other}) {
+				t.Fatalf("the pod's grants but %s = %v, %v; want %s, its PRIV grant judged under %s, the issuer it enrolled under", own, grantIDs(got), err, other, c.issuer.Name)
+			}
+			requireGrantLive(t, m, other)
+			opened, err := m.AirlockConnection(t.Context(), passwords[other])
+			if err != nil {
+				t.Fatalf("AirlockConnection(%s's placeholder): %v", other, err)
+			}
+			if !reflect.DeepEqual(got[0], opened) {
+				t.Errorf("grant %s = %+v; want what a connection opened with its placeholder answers, %+v", other, got[0], opened)
+			}
+		})
 	}
 }
 

@@ -11,15 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// copied is one value of a row of the copy and the sequence of the reading that wrote it.
 type copied struct {
 	value any
 	seq   int64
 }
 
-// copiedValue is value's column of key's row and the sequence of the reading that wrote it
-// (<value>_seq), read by SQL: a list as a []string, empty when it holds none, and a text as a
-// string, a parent of none (null) as "".
 func copiedValue(t *testing.T, tx pgx.Tx, key, value string) copied {
 	t.Helper()
 	query := fmt.Sprintf(`select %[1]s, %[1]s_seq from dispatch_issues where key = $1`, value)
@@ -43,7 +39,6 @@ func copiedValue(t *testing.T, tx pgx.Tx, key, value string) copied {
 	}
 }
 
-// holdsValues fails t unless key's row holds each value of want, by column, at its sequence.
 func holdsValues(t *testing.T, tx pgx.Tx, key, after string, want map[string]copied) {
 	t.Helper()
 	for _, value := range slices.Sorted(maps.Keys(want)) {
@@ -56,15 +51,12 @@ func holdsValues(t *testing.T, tx pgx.Tx, key, after string, want map[string]cop
 	}
 }
 
-// Each of the five values of a row keeps the sequence of the reading that wrote it, and a reading
-// changes it only at a higher sequence: a reading at the value's own sequence changes nothing,
-// whether it carries another value or none, and an older one changes nothing either.
 func TestTheCopyChangesOnlyOnANewerReading(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	for i, tc := range []struct {
-		value string
-		// carry makes reading carry v as the row's value, v being the value as the copy reads it.
+		value        string
 		carry        func(reading *DispatchReading, v any)
 		v1, v2, none any
 	}{
@@ -103,7 +95,7 @@ func TestTheCopyChangesOnlyOnANewerReading(t *testing.T) {
 				put(tx, 100, tc.none, false)
 				holds(tx, "a reading at 100 carrying none", tc.v1, 100)
 				if tc.value == "parent" {
-					children, err := records.DispatchChildren(t.Context(), tx, "LEGION", []string{"LEGION-801"})
+					children, err := records.DispatchChildren(t.Context(), tx, []string{"LEGION-801"})
 					must(t, err)
 					if got := children["LEGION-801"]; len(got) != 1 || got[0].Key != key {
 						t.Fatalf("the children of LEGION-801 after the readings at 100 = %#v, want %s alone", got, key)
@@ -118,11 +110,8 @@ func TestTheCopyChangesOnlyOnANewerReading(t *testing.T) {
 	}
 }
 
-// A value no reading wrote is at sequence 0, and a reading at any sequence fills it, the one
-// sequence a value already holds included; every value a reading did write stays as it wrote it.
-// So the release's read, which carries no labels and no rank, leaves both for a later reading at
-// its own sequence to fill.
 func TestAnEqualReadingFillsOnlyAValueNoReadingWrote(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -149,13 +138,10 @@ func TestAnEqualReadingFillsOnlyAValueNoReadingWrote(t *testing.T) {
 	})
 }
 
-// A reading at a value's own sequence replaces no value a reading wrote, and removes none: no
-// parent is a value a reading writes, so an equal reading that carries a parent leaves the issue
-// under none, and the parent it names has no child.
 func TestAnEqualReadingChangesNoValueItWrote(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
-	// parent is LEGION-900's parent as the copy holds it, "null" for none, and its sequence.
 	parent := func(tx pgx.Tx) (string, int64) {
 		t.Helper()
 		var parent string
@@ -174,7 +160,7 @@ func TestAnEqualReadingChangesNoValueItWrote(t *testing.T) {
 		if got, seq := parent(tx); got != "null" || seq != 100 {
 			t.Fatalf("after a reading at 100 carrying LEGION-800 the parent = %s at %d, want null at 100", got, seq)
 		}
-		children, err := records.DispatchChildren(t.Context(), tx, "LEGION", []string{"LEGION-800"})
+		children, err := records.DispatchChildren(t.Context(), tx, []string{"LEGION-800"})
 		must(t, err)
 		if len(children["LEGION-800"]) != 0 {
 			t.Fatalf("the children of LEGION-800 = %#v, want none", children)
@@ -182,10 +168,31 @@ func TestAnEqualReadingChangesNoValueItWrote(t *testing.T) {
 	})
 }
 
-// Each value keeps the sequence of the reading that wrote it, not the row's: a reading that does
-// not carry the parent leaves it at its own older sequence, so a reading between the two replaces
-// the parent alone, and the row's sequence stays the highest it took.
+func TestDispatchChildrenReadsEveryProject(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	records := NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-1", Project: "LEGION", Seq: 1,
+			Status: Carry("in_progress"), Parent: Carry(""), Blockers: Carry[[]string](nil)}))
+		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "OTHR-5", Project: "OTHR", Seq: 3,
+			Status: Carry("in_progress"), Parent: Carry("LEGION-1"), Blockers: Carry[[]string](nil)}))
+
+		children, err := records.DispatchChildren(t.Context(), tx, []string{"LEGION-1"})
+		must(t, err)
+		if got := children["LEGION-1"]; len(got) != 1 || got[0].Key != "OTHR-5" || got[0].Project != "OTHR" {
+			t.Fatalf("the children of LEGION-1 = %#v, want OTHR-5 of project OTHR alone", got)
+		}
+		has, err := records.HasDispatchChildren(t.Context(), tx, "LEGION-1")
+		must(t, err)
+		if !has {
+			t.Fatal("HasDispatchChildren(LEGION-1) = false, want true: OTHR-5 is its child")
+		}
+	})
+}
+
 func TestEachValueKeepsItsOwnSequence(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -209,10 +216,8 @@ func TestEachValueKeepsItsOwnSequence(t *testing.T) {
 	})
 }
 
-// A reading that carries no value is a fault of the caller, which would otherwise write a row of
-// defaults no reading showed: it is refused, naming the key, and writes nothing, its claim
-// included.
 func TestAReadingThatCarriesNoValueIsRefused(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -231,13 +236,8 @@ func TestAReadingThatCarriesNoValueIsRefused(t *testing.T) {
 	})
 }
 
-// The applied sequence of a row is the highest sequence of an issue fact the daemon applied: a
-// reading marked Applied raises it, and only where it stands lower, and no other reading moves it.
-// So a turn's re-read or a listing at 6 leaves it at 0; an issue fact at 5, older than every value
-// those wrote, still raises it to 5, though it replaces no value; an older one at 4 leaves it at 5;
-// a newer one at 7 raises it to 7; and a reading at 9 that is no issue fact leaves it at 7. A key
-// the copy holds no row of reads 0.
 func TestOnlyAnAppliedReadingRaisesTheAppliedSequence(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -268,10 +268,8 @@ func TestOnlyAnAppliedReadingRaisesTheAppliedSequence(t *testing.T) {
 	})
 }
 
-// The mirror is written from events that can arrive out of order — a boot listing beside a live
-// event, a redelivery after a newer one — so each write is fenced on Dispatch's own sequence: a
-// fresher observation lands, an older one leaves the row exactly as it stands.
 func TestPutDispatchIssueTakesOnlyAFresherObservation(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -301,11 +299,8 @@ func TestPutDispatchIssueTakesOnlyAFresherObservation(t *testing.T) {
 	})
 }
 
-// A fact the daemon mints from its own record carries no Dispatch sequence. It is no reading of
-// Dispatch's, so it writes nothing at all: no row for a key the copy has no row of, no value of a
-// row that exists, and no value of that row no reading has written, which is at sequence 0 and
-// which any reading fills.
 func TestPutDispatchIssueWritesNothingWithoutASequence(t *testing.T) {
+	t.Parallel()
 	records := NewStore()
 	t.Run("a key with no row gets none", func(t *testing.T) {
 		inTx(t, migratedStore(t), func(tx pgx.Tx) {
@@ -348,9 +343,8 @@ func TestPutDispatchIssueWritesNothingWithoutASequence(t *testing.T) {
 	})
 }
 
-// The database is shared by every project's daemon, and each judges what its own issues wait on:
-// the listing is one project's rows, by key.
 func TestDispatchIssuesListsOneProject(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -375,12 +369,8 @@ func TestDispatchIssuesListsOneProject(t *testing.T) {
 	})
 }
 
-// The claim on a mirror row carries a fence of its own. An observation that shows the claim
-// writes it only over an older claim, one that does not show it leaves it, and the status fence
-// and the claim fence each move only their own columns: a claim event newer than the row's status
-// moves the claim alone, and an issue event older than that claim but newer than the status moves
-// the status alone.
 func TestTheMirrorsClaimHasAFenceOfItsOwn(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	read := func(tx pgx.Tx) DispatchIssueRow {
@@ -398,16 +388,13 @@ func TestTheMirrorsClaimHasAFenceOfItsOwn(t *testing.T) {
 			t.Fatalf("first observation = %#v, want %#v", got, want)
 		}
 
-		// A claim event at 9: the claim moves, the status stays.
 		must(t, records.PutDispatchClaim(t.Context(), tx, "LEGION-900", "session:architect", 9))
-		// An issue event at 7 showing an older claim: the status moves, the claim stays.
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 7,
 			Status: Carry("in_progress"), Parent: Carry(""), Blockers: Carry[[]string](nil), ClaimedBy: "user:alice", ClaimSeq: 7}))
 		if got, want := read(tx), (DispatchIssueRow{Key: "LEGION-900", Project: "LEGION", Status: "in_progress", Blockers: []string{}, Seq: 7, ClaimedBy: "session:architect", ClaimSeq: 9, Labels: []string{}}); !reflect.DeepEqual(got, want) {
 			t.Fatalf("after a newer claim and an older issue event = %#v, want %#v", got, want)
 		}
 
-		// A release older than the claim held, and an issue event that does not show the claim.
 		must(t, records.PutDispatchClaim(t.Context(), tx, "LEGION-900", "", 8))
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 10,
 			Status: Carry("testing"), Parent: Carry(""), Blockers: Carry[[]string](nil)}))
@@ -415,7 +402,6 @@ func TestTheMirrorsClaimHasAFenceOfItsOwn(t *testing.T) {
 			t.Fatalf("after an older release and a view without the claim = %#v, want the claim kept and the status moved", got)
 		}
 
-		// A newer release clears it, and a newer view showing nobody keeps it cleared.
 		must(t, records.PutDispatchClaim(t.Context(), tx, "LEGION-900", "", 11))
 		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: 12,
 			Status: Carry("testing"), Parent: Carry(""), Blockers: Carry[[]string](nil), ClaimSeq: 12}))
@@ -425,12 +411,8 @@ func TestTheMirrorsClaimHasAFenceOfItsOwn(t *testing.T) {
 	})
 }
 
-// A claim event for a key the mirror has no row of yet is kept, but makes no row: the row needs a
-// status and the blockers, which only an issue's own observation carries, so the mirror lists
-// nothing for the key until then. The issue's first observation, an older event delivered after the
-// claim (one nak'd and redelivered), then shows the claim the newer event set, not its own. A claim
-// with no sequence writes nothing.
 func TestAClaimDeliveredBeforeItsIssuesFirstEventIsKept(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -452,10 +434,8 @@ func TestAClaimDeliveredBeforeItsIssuesFirstEventIsKept(t *testing.T) {
 	})
 }
 
-// A project's refill mark empties that project's rows of the copy once, for the listing of the
-// same boot to fill: with no mark nothing changes, the mark taken is that project's alone, and a
-// mark already taken empties nothing again.
 func TestTakingARefillMarkEmptiesOnlyThatProjectsRowsOnce(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	put := func(tx pgx.Tx, key string) {
@@ -514,15 +494,10 @@ func TestTakingARefillMarkEmptiesOnlyThatProjectsRowsOnce(t *testing.T) {
 	})
 }
 
-// The copy has an index on its parent column. A parent's children are read by it
-// (DispatchChildren, `where project = $1 and parent = any($2)`), and a parent link never crosses a
-// project, so the column alone serves that read; a walk up a chain reads by key, which the primary
-// key serves.
 func TestTheCopyIndexesItsParentColumn(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
-		// Each index of the table, with whether its first key column is parent (pg_index.indkey[0];
-		// an expression has no column there).
 		type index struct {
 			Definition string
 			OnParent   bool

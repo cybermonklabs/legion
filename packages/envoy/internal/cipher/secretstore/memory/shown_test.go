@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestTheWriterNamesItsFileOnlyAsTheSettingsLetIt: the writer's file is a field of the broker's
-// settings, so its identity and every error of its reads and writes - a file gone, one that is no
-// memory secrets file, a lock it cannot open, a directory it cannot write - name the file as the
-// settings' Words print it, never as its path. Control: with Words that print the path, each names
-// it, so the check sees the path in each.
 func TestTheWriterNamesItsFileOnlyAsTheSettingsLetIt(t *testing.T) {
 	const planted = "hunter2pw-memorypath-91d4"
 	const prefix = "example/agent-secrets/"

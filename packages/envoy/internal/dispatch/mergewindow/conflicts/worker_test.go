@@ -1,9 +1,12 @@
 package conflicts_test
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -16,14 +19,20 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
+	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/shellword"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
-// Each field reaches a path or a git argument only after its check, so a request with a field
-// outside its rule is refused 400 before the worker runs git or makes a directory.
 func TestWorkerRefusesMalformedRequestsBeforeGit(t *testing.T) {
 	t.Parallel()
 	gitDir := t.TempDir()
@@ -45,6 +54,8 @@ func TestWorkerRefusesMalformedRequestsBeforeGit(t *testing.T) {
 		request("-o/r", sha),
 		request("o/-r", sha),
 		request("o/.r", sha),
+		request("acme/.github", sha),
+		request("acme/-widgets", sha),
 		request("o/r", "--upload-pack=bad"),
 		request("o/r", sha[:12]),
 		request("o/r", strings.ToUpper(sha)),
@@ -90,7 +101,6 @@ func TestWorkerRefusesMalformedRequestsBeforeGit(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "at most 64 questions") {
 		t.Fatalf("65 questions: %v", err)
 	}
-	// The client sends pairs 64 at a time, so 65 pairs in one request come straight to the server.
 	tooManyPairs := conflicts.ForwardMergeRequest{Repo: "o/r", Base: sha, Pairs: make([]conflicts.ForwardMergePair, 65)}
 	for i := range tooManyPairs.Pairs {
 		tooManyPairs.Pairs[i] = conflicts.ForwardMergePair{From: sha, To: sha}
@@ -118,6 +128,107 @@ func TestWorkerRefusesMalformedRequestsBeforeGit(t *testing.T) {
 	}
 }
 
+func TestWorkerAcceptsManagedUserRepository(t *testing.T) {
+	t.Parallel()
+	const repo = "mona-cat_octo/widgets"
+	sha := strings.Repeat("a", 40)
+	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), "file:///unreadable", 1))
+	defer server.Close()
+	response, err := server.Client().Post(server.URL+"/v1/conflicts", "application/json",
+		strings.NewReader(fmt.Sprintf(`{"repo":%q,"base":%q,"questions":[]}`, repo, sha)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("worker refused repository %q: %s", repo, response.Status)
+	}
+}
+
+func TestWorkerAnswersARepositoryOfEitherObjectFormat(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			o := mergewindowtest.NewOriginFormat(t, format)
+			for _, deleteFirst := range []bool{false, true} {
+				server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 1))
+				client := conflicts.NewClient(server.URL, server.Client())
+				if deleteFirst {
+					if err := client.DeleteStagingRefs(t.Context(), conflicts.DeleteRefsRequest{
+						Repo: "o/r", Refs: []string{"automation/merge-bot/0192f3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b/1"}}); err != nil {
+						server.Close()
+						t.Fatalf("the staging-ref delete that comes first: %v", err)
+					}
+				}
+				r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+					{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}, {Head: o.SHA("m_new"), Protected: o.SHA("p11")}}})
+				server.Close()
+				if err != nil {
+					t.Fatalf("delete first %v: %v", deleteFirst, err)
+				}
+				if len(r.Answers) != 2 || r.Answers[0].Verdict != "conflict" || r.Answers[1].Verdict != "clean" {
+					t.Fatalf("delete first %v: answers %+v, want a conflict and a clean head", deleteFirst, r.Answers)
+				}
+			}
+		})
+	}
+}
+
+func TestAFilledCloneIsNotReplacedForCommitsOfTheOtherFormat(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOriginFormat(t, "sha256")
+	h := conflicts.NewHandler(t.TempDir(), o.URL(), 1)
+	server := httptest.NewServer(h)
+	defer server.Close()
+	client := conflicts.NewClient(server.URL, server.Client())
+	r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+		{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "conflict" {
+		t.Fatalf("the first question: %+v, %v; want a conflict", r, err)
+	}
+	before, _ := conflicts.Stats(h, "o/r")
+	sha1 := func(digit string) string { return strings.Repeat(digit, 40) }
+	r, err = client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: sha1("a"), Questions: []conflicts.Question{
+		{Head: sha1("b"), Protected: sha1("c")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "error" {
+		t.Fatalf("the 40-digit question: %+v, %v; want an error answer", r, err)
+	}
+	r, err = client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+		{Head: o.SHA("m_new"), Protected: o.SHA("p11")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "clean" {
+		t.Fatalf("the question after it: %+v, %v; want a clean head", r, err)
+	}
+	after, _ := conflicts.Stats(h, "o/r")
+	if after.Git["init"].Calls != before.Git["init"].Calls {
+		t.Errorf("git init ran %d times after the first question, want 0: the clone was replaced", after.Git["init"].Calls-before.Git["init"].Calls)
+	}
+}
+
+func TestARestartedWorkerReadsItsKeptCloneFormat(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOriginFormat(t, "sha256")
+	gitDir := t.TempDir()
+	ask := func(head string, verdict conflicts.Verdict) conflicts.RepositoryStats {
+		h := conflicts.NewHandler(gitDir, o.URL(), 1)
+		server := httptest.NewServer(h)
+		defer server.Close()
+		client := conflicts.NewClient(server.URL, server.Client())
+		r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+			{Head: o.SHA(head), Protected: o.SHA("p11")}}})
+		if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != verdict {
+			t.Fatalf("%s: %+v, %v; want %s", head, r, err, verdict)
+		}
+		stats, _ := conflicts.Stats(h, "o/r")
+		return stats
+	}
+	ask("m_conflict", "conflict")
+	restarted := ask("m_new", "clean")
+	if calls := restarted.Git["init"].Calls; calls != 1 {
+		t.Errorf("the restarted worker ran git init %d times, want 1 (its one comparison repository)", calls)
+	}
+}
+
 func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
@@ -140,7 +251,6 @@ func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	// With the origin gone and the clone deleted, only the cache can answer.
 	o.MoveAway(t)
 	if err := os.RemoveAll(filepath.Join(gitDir, "o", "r")); err != nil {
 		t.Fatal(err)
@@ -164,26 +274,27 @@ func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 	}
 }
 
-// TestWorkerMaintenanceKeepsWhatItFetched runs the worker with maintenance off, then on, then with
-// the origin gone: the pass deletes every loose object the comparisons wrote and leaves one pack,
-// and a worker with an empty cache still answers every question from what the pass kept.
-//
-// Not parallel: it sets the package variable maintainEvery (conflicts.SetMaintainEvery).
+//nolint:paralleltest // it sets the package variable maintainEvery (conflicts.SetMaintainEvery).
 func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	gitDir := t.TempDir()
-	objects := filepath.Join(gitDir, "o", "r", "objects")
-	// A plain conflict, a stale Protected (step 3) and a rename (step 3's second try).
+	clone := filepath.Join(gitDir, "o", "r")
+	objects := filepath.Join(clone, "objects")
+	store := filepath.Join(clone, "comparison-objects")
 	req := conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
 		{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")},
 		{Head: o.SHA("m_moved"), Protected: o.SHA("p12")},
 		{Head: o.SHA("m_samename"), Protected: o.SHA("p17")},
 	}}
-	ask := func() []conflicts.Answer {
+	var kept []string
+	ask := func(lastPass bool) []conflicts.Answer {
 		t.Helper()
-		server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 1))
+		h := conflicts.NewHandler(gitDir, o.URL(), 1)
+		server := httptest.NewServer(h)
 		defer server.Close()
-		r, err := conflicts.NewClient(server.URL, server.Client()).Conflicts(t.Context(), req)
+		defer conflicts.WaitMaintenance(h)
+		client := conflicts.NewClient(server.URL, server.Client())
+		r, err := client.Conflicts(t.Context(), req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -192,35 +303,266 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 				t.Fatalf("a question has no answer: %+v", a)
 			}
 		}
+		if st, _ := conflicts.Stats(h, "o/r"); len(st.BaseMoves) != 1 || st.BaseMoves[0].Error != "" {
+			t.Fatalf("base moves %+v, want the first request's one with no error", st.BaseMoves)
+		}
+		if lastPass {
+			conflicts.WaitMaintenance(h)
+			kept = looseObjects(t, store)
+			f, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: req.Base, Pairs: []conflicts.ForwardMergePair{{From: req.Base, To: req.Base}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.Answers[0].Error != "" {
+				t.Fatalf("the forward-merge answer that starts the last pass: %+v", f.Answers[0])
+			}
+			conflicts.WaitMaintenance(h)
+			if st, _ := conflicts.Stats(h, "o/r"); len(st.Maintenance) == 0 {
+				t.Fatal("no maintenance pass ran")
+			}
+		}
 		return r.Answers
 	}
 	conflicts.SetMaintainEvery(t, 1<<62)
-	want := ask()
-	if n := count(t, objects, "[0-9a-f][0-9a-f]/*"); n == 0 {
-		t.Fatal("the comparisons wrote no loose object, so this test cannot see a pass delete them")
+	want := ask(false)
+	if n := count(t, store, "[0-9a-f][0-9a-f]/*"); n == 0 {
+		t.Fatal("the comparisons wrote no loose object into the comparison store, so this test cannot see a base move take them")
 	}
-	if n := count(t, objects, "pack/*.pack"); n < 2 {
-		t.Fatalf("the fetches left %d pack(s), so this test cannot see a pass join them", n)
+	trashes := filepath.Join(gitDir, "o", "r", "maintenance-trash")
+	leftover := filepath.Join(trashes, "loose-objects-left", "ab")
+	if err := os.MkdirAll(leftover, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leftover, strings.Repeat("c", 38)), []byte("left"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	conflicts.SetMaintainEvery(t, 1)
-	if got := ask(); !answersEqual(got, want) {
+	if got := ask(true); !answersEqual(got, want) {
 		t.Fatalf("answers with maintenance on: %+v, want %+v", got, want)
 	}
-	if n := count(t, objects, "[0-9a-f][0-9a-f]/*"); n != 0 {
-		t.Fatalf("%d loose objects after a maintenance pass, want 0", n)
+	if len(kept) == 0 {
+		t.Fatal("the comparisons with maintenance on left no loose object, so this test cannot see the last pass keep them")
 	}
-	if packs, promisors := count(t, objects, "pack/*.pack"), count(t, objects, "pack/*.promisor"); packs != 1 || promisors != 1 {
-		t.Fatalf("%d packs and %d promisor marks after a maintenance pass, want one promisor pack", packs, promisors)
+	if got := looseObjects(t, store); !slices.Equal(got, kept) {
+		t.Fatalf("%d loose objects in the comparison store after the last pass, want the %d before it: a pass within the budget deletes none", len(got), len(kept))
+	}
+	if packs, promisors := count(t, objects, "pack/*.pack"), count(t, objects, "pack/*.promisor"); packs == 0 || promisors != packs {
+		t.Fatalf("%d packs and %d promisor marks after a maintenance pass, want only promisor packs", packs, promisors)
+	}
+	if _, err := os.Stat(filepath.Dir(leftover)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the trash an earlier pass left after the next pass: %v, want it gone", err)
+	}
+	if n := count(t, trashes, "*"); n != 0 {
+		t.Fatalf("%d trash directories after the passes ended, want 0: they delete the base move's", n)
 	}
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o.MoveAway(t)
-	if got := ask(); !answersEqual(got, want) {
+	if got := ask(false); !answersEqual(got, want) {
 		t.Fatalf("answers from the maintained clone alone: %+v, want %+v", got, want)
 	}
 }
 
-// TestWorkerKeepsTheFetchTokenOutOfItsFiles fetches with a token and finds it in no file the
-// worker wrote, a failed fetch's answer included.
+func TestAConflictWorkerHTTPErrorDoesNotExposeAClippedCredential(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_boundary_fixture_credential_must_not_be_returned"
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, strings.Repeat("x", 512-len(token)/2)+token)
+	}))
+	t.Cleanup(worker.Close)
+	client := conflicts.NewClient(worker.URL, worker.Client())
+	_, err := client.Conflicts(t.Context(), conflicts.Request{
+		Repo: "acme/widgets", FetchToken: token, Base: strings.Repeat("a", 40),
+		Questions: []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatal("worker HTTP error did not preserve its failure status")
+	}
+	if strings.Contains(err.Error(), token[:len(token)/2]) {
+		t.Fatal("conflict client exposed a credential fragment clipped from the worker HTTP error")
+	}
+}
+
+func TestAConflictWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBoundary(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_repeated_fixture_credential_must_not_be_returned"
+	const diagnostic = "worker refused fetch"
+	for _, tc := range []struct {
+		echoes       int
+		clippedBytes int
+	}{
+		{echoes: 2, clippedBytes: len(token) / 2},
+		{echoes: 4, clippedBytes: len(token) - 1},
+		{echoes: 8, clippedBytes: 3},
+	} {
+		t.Run(fmt.Sprintf("%d echoes and %d boundary bytes", tc.echoes, tc.clippedBytes), func(t *testing.T) {
+			t.Parallel()
+			prefix := diagnostic + ": " + strings.Repeat(token+" ", tc.echoes)
+			lastStart := 512 + len(token) - tc.clippedBytes
+			body := prefix + strings.Repeat("x", lastStart-len(prefix)) + token
+			worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req conflicts.Request
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Errorf("decode worker request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/conflicts" || req.FetchToken != token {
+					t.Error("worker did not receive the conflict request's credential")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.WriteHeader(http.StatusBadGateway)
+				fmt.Fprint(w, body)
+			}))
+			t.Cleanup(worker.Close)
+			client := conflicts.NewClient(worker.URL, worker.Client())
+			_, err := client.Conflicts(t.Context(), conflicts.Request{
+				Repo: "acme/widgets", FetchToken: token, Base: strings.Repeat("a", 40),
+				Questions: []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+			})
+			if err == nil {
+				t.Fatal("worker HTTP error did not fail the conflict read")
+			}
+			_, tail, hasDiagnostic := strings.Cut(err.Error(), diagnostic)
+			if !strings.Contains(err.Error(), "502") || !hasDiagnostic {
+				t.Fatalf("worker error lost its failure status or safe diagnostic: %v", err)
+			}
+			if strings.Contains(err.Error(), token[:tc.clippedBytes]) {
+				t.Fatal("conflict client exposed a credential fragment after repeated echoes shortened the worker error")
+			}
+			if len(diagnostic)+len(tail) > 512 {
+				t.Fatalf("worker diagnostic has %d bytes, want at most 512", len(diagnostic)+len(tail))
+			}
+		})
+	}
+}
+
+func TestAConflictWorkerHTTPErrorKeepsValidUTF8AtTheReadBoundary(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_utf8_boundary_fixture_credential_not_in_body"
+	const diagnostic = "worker refused fetch: "
+	body := diagnostic + strings.Repeat("x", 511-len(diagnostic)) + "€" + "tail"
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(worker.Close)
+	client := conflicts.NewClient(worker.URL, worker.Client())
+	_, err := client.Conflicts(t.Context(), conflicts.Request{
+		Repo: "acme/widgets", FetchToken: token, Base: strings.Repeat("a", 40),
+		Questions: []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "502") || !strings.Contains(err.Error(), diagnostic) {
+		t.Fatalf("worker error = %v, want status 502 and safe leading diagnostic", err)
+	}
+	if !utf8.ValidString(err.Error()) {
+		t.Fatalf("worker error contains invalid UTF-8: %q", err.Error())
+	}
+}
+
+func TestAConflictWorkerClientScrubsConcurrentRequestsWithTheirOwnCredentials(t *testing.T) {
+	t.Parallel()
+	const conflictToken = "ghs_concurrent_conflict_fixture_credential"
+	const forwardToken = "ghs_concurrent_forward_fixture_credential"
+	const diagnostic = "fetch refused using"
+	arrived := make(chan struct{})
+	var calls atomic.Int32
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req conflicts.Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode worker request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if calls.Add(1) == 2 {
+			close(arrived)
+		}
+		select {
+		case <-arrived:
+		case <-r.Context().Done():
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprintf(w, "%s %s", diagnostic, req.FetchToken)
+	}))
+	t.Cleanup(worker.Close)
+	client := conflicts.NewClient(worker.URL, worker.Client())
+	results := make(chan error, 2)
+	go func() {
+		_, err := client.Conflicts(t.Context(), conflicts.Request{
+			Repo: "acme/widgets", FetchToken: conflictToken, Base: strings.Repeat("a", 40),
+			Questions: []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+		})
+		results <- err
+	}()
+	go func() {
+		_, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
+			Repo: "acme/widgets", FetchToken: forwardToken, Base: strings.Repeat("a", 40),
+			Pairs: []conflicts.ForwardMergePair{{From: strings.Repeat("1", 40), To: strings.Repeat("2", 40)}},
+		})
+		results <- err
+	}()
+	for range 2 {
+		err := testwait.Receive(t, "both concurrent worker calls to return", results)
+		if err == nil || !strings.Contains(err.Error(), "502") || !strings.Contains(err.Error(), diagnostic) {
+			t.Errorf("concurrent worker error = %v, want status 502 and safe diagnostic", err)
+		}
+		if err != nil && (strings.Contains(err.Error(), conflictToken) || strings.Contains(err.Error(), forwardToken)) {
+			t.Error("a shared client exposed a concurrent request's credential")
+		}
+	}
+}
+
+func TestAConflictWorkerAnswerReadErrorDoesNotExposeACredential(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_answer_read_boundary_fixture_credential_must_not_leak"
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		req, err := http.ReadRequest(bufio.NewReader(conn))
+		if err == nil {
+			_, _ = io.Copy(io.Discard, req.Body)
+			_ = req.Body.Close()
+		}
+		_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n%s\r\n\r\n", token)
+	}()
+
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := conflicts.NewClient("http://"+listener.Addr().String(), &http.Client{Transport: transport})
+	_, err = client.Conflicts(t.Context(), conflicts.Request{
+		Repo:       "acme/widgets",
+		FetchToken: token,
+		Base:       strings.Repeat("a", 40),
+		Questions:  []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+	})
+	testwait.Receive(t, "the peer to finish its malformed chunked trailer", served)
+	if err == nil || !strings.Contains(err.Error(), "read the conflict worker's answer") {
+		t.Fatalf("worker answer-read error = %v, want answer-read error", err)
+	}
+	if strings.Contains(err.Error(), token) {
+		t.Fatal("conflict client answer-read error exposed the request fetch credential")
+	}
+	if !strings.Contains(err.Error(), "[redacted]") {
+		t.Fatalf("worker answer-read error = %q, want [redacted] marker", err.Error())
+	}
+	if unwrapped := errors.Unwrap(err); unwrapped != nil {
+		t.Fatalf("worker answer-read error unexpectedly unwrapped to %T", unwrapped)
+	}
+}
+
 func TestWorkerKeepsTheFetchTokenOutOfItsFiles(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
@@ -228,7 +570,6 @@ func TestWorkerKeepsTheFetchTokenOutOfItsFiles(t *testing.T) {
 	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 1))
 	defer server.Close()
 	const token = "fetch-token-1f0c6a2b"
-	// The token as git would write it: the value of the Authorization header the worker hands git.
 	header := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 	client := conflicts.NewClient(server.URL, server.Client())
 	question := []conflicts.Question{{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}}
@@ -269,18 +610,16 @@ func TestWorkerKeepsTheFetchTokenOutOfItsFiles(t *testing.T) {
 	}
 }
 
-// TestWorkerFetchesOnlyWhatItLacks: a request's missing commits arrive in one fetch, and a fetch
-// of commits just newer than one the clone holds transfers those commits alone, not their history.
 func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
-	// A chain of 200 commits on main, one tree, each pushed under a fixture ref.
-	tree := o.Git(t, work, "rev-parse", o.SHA("main")+"^{tree}")
-	chain := []string{o.SHA("main")}
-	for i := range 200 {
-		chain = append(chain, o.Git(t, work, "commit-tree", "-p", chain[len(chain)-1], "-m", fmt.Sprintf("chain %d", i), tree))
+	links, parent := make([]mergewindowtest.ImportedCommit, 200), o.SHA("main")
+	for i := range links {
+		links[i] = mergewindowtest.ImportedCommit{Parent: parent, Message: fmt.Sprintf("chain %d", i)}
+		parent = fmt.Sprintf("#%d", i)
 	}
+	chain := append([]string{o.SHA("main")}, o.Import(t, work, links...)...)
 	o.Push(t, work, chain[1:]...)
 	gitDir := t.TempDir()
 	clone := filepath.Join(gitDir, "o", "r")
@@ -320,7 +659,6 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 		t.Fatalf("the first fetch brought %d objects, want the chain's 200 commits and more: this test cannot see a fetch bring them again", held)
 	}
 	packs := count(t, clone, "objects/pack/*.pack")
-	// Three pairs whose three newer commits the clone lacks: one fetch.
 	forward(chain[last-3], conflicts.ForwardMergePair{From: chain[last-3], To: chain[last-2]}, conflicts.ForwardMergePair{From: chain[last-3], To: chain[last-1]}, conflicts.ForwardMergePair{From: chain[last-3], To: chain[last]})
 	if got := count(t, clone, "objects/pack/*.pack"); got != packs+1 {
 		t.Errorf("one request's three missing commits made %d packs, want 1", got-packs)
@@ -336,8 +674,6 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 	}
 }
 
-// A clone whose setup stopped part of the way is answered from all the same: one whose git init
-// ran and nothing after it, and a directory with no repository in it.
 func TestWorkerRecoversAClonePartlyMade(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
@@ -372,30 +708,26 @@ func TestWorkerRecoversAClonePartlyMade(t *testing.T) {
 	}
 }
 
-// TestAnswersStayWithinTheirBounds: a Head that conflicts with Base in 5,000 files with
-// 190-byte names answers with the first of them within 8 KiB of names (43 of them) and their
-// count, and 64 such questions are read as one response; a Head that conflicts in 10 files with
-// 2 KiB paths answers with the first of them within 8 KiB of names, and their count; and a Head
-// that conflicts in 150 files with 8-byte names, 1,200 bytes in all, answers with exactly the
-// first 100 and their count.
 func TestAnswersStayWithinTheirBounds(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
-	// conflicting commits the files names on a root of main, then on that root a base and a head
-	// that each change every one of them, and answers the base and the head.
 	conflicting := func(names []string) (base, head string) {
 		t.Helper()
-		commit := func(parent, text string) string {
-			t.Helper()
+		files := func(text string) map[string]string {
 			files := make(map[string]string, len(names))
 			for _, name := range names {
 				files[name] = text + "\n"
 			}
-			return o.Commit(t, work, parent, text, files)
+			return files
 		}
-		root := commit(o.SHA("main"), "root")
-		return commit(root, "main"), commit(root, "head")
+		shas := o.Import(t, work,
+			mergewindowtest.ImportedCommit{Parent: o.SHA("main"), Message: "root", Files: files("root")},
+			mergewindowtest.ImportedCommit{Parent: "#0", Message: "main", Files: files("main")},
+			mergewindowtest.ImportedCommit{Parent: "#0", Message: "head", Files: files("head")})
+		root, base, head := shas[0], shas[1], shas[2]
+		o.Push(t, work, root, base, head)
+		return base, head
 	}
 	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 8))
 	defer server.Close()
@@ -421,7 +753,6 @@ func TestAnswersStayWithinTheirBounds(t *testing.T) {
 		}
 	}
 
-	// Ten paths of about 2 KiB each: nine directories of 200 bytes, then the file.
 	deep := strings.Repeat(strings.Repeat("d", 200)+"/", 9)
 	wide := make([]string, 10)
 	for i := range wide {
@@ -441,7 +772,6 @@ func TestAnswersStayWithinTheirBounds(t *testing.T) {
 		t.Fatalf("answer: %s with %d of %d files in %d bytes, want the first of them within 8 KiB", a.Verdict, len(a.Files), a.FileCount, size)
 	}
 
-	// 150 names of 8 bytes, far within 8 KiB: only the 100-file cap keeps 100 of them.
 	short := make([]string, 150)
 	for i := range short {
 		short[i] = fmt.Sprintf("s%03d.txt", i)
@@ -457,8 +787,6 @@ func TestAnswersStayWithinTheirBounds(t *testing.T) {
 	}
 }
 
-// TestClientSendsForwardMergePairs64AtATime: 130 pairs reach the worker as three requests of at most
-// 64, and their answers come back in the pairs' order.
 func TestClientSendsForwardMergePairs64AtATime(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
@@ -491,11 +819,420 @@ func TestClientSendsForwardMergePairs64AtATime(t *testing.T) {
 	}
 }
 
-// TestMaintenanceKeepsTheRefsOfTheLatestFetches: with room for two fetched refs, a pass keeps the
-// refs of the two commits fetched last, whatever their commit dates say: a commit dated 2099 and
-// fetched first loses its ref.
-//
-// Not parallel: it sets the package variables maintainEvery and keepFetchedRefs.
+func TestForwardMergesKeepsTheAnswersOfEveryRequestThatCompleted(t *testing.T) {
+	t.Parallel()
+	pairs := make([]conflicts.ForwardMergePair, 150)
+	for i := range pairs {
+		pairs[i] = conflicts.ForwardMergePair{From: fmt.Sprintf("%040x", i), To: fmt.Sprintf("%040x", len(pairs)+i)}
+	}
+	answered := func(p conflicts.ForwardMergePair) conflicts.ForwardMergeAnswer {
+		return conflicts.ForwardMergeAnswer{Pair: p, ForwardMergeOnly: true, ConflictMerges: []string{}}
+	}
+	for _, row := range []struct {
+		name                      string
+		cancelsSecond, holdsThird bool
+		requests                  int
+		third                     string
+	}{
+		{name: "the worker answers the third", requests: 3},
+		{name: "the context ends while the worker holds the third", holdsThird: true, requests: 3, third: context.Canceled.Error()},
+		{name: "the context ends during the second", cancelsSecond: true, requests: 2, third: "sent no request"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			deadline := time.Now().Add(time.Hour)
+			ctx, cancel := context.WithDeadline(t.Context(), deadline)
+			defer cancel()
+			var mu sync.Mutex
+			var asked []conflicts.ForwardMergeRequest
+			held := make(chan struct{}, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req conflicts.ForwardMergeRequest
+				err := json.NewDecoder(r.Body).Decode(&req)
+				_, _ = io.Copy(io.Discard, r.Body)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				asked = append(asked, req)
+				n := len(asked)
+				mu.Unlock()
+				switch {
+				case n == 2:
+					if row.cancelsSecond {
+						cancel()
+					}
+					http.Error(w, "the worker is busy", http.StatusServiceUnavailable)
+					return
+				case n == 3 && row.holdsThird:
+					held <- struct{}{}
+					<-r.Context().Done()
+					return
+				}
+				res := conflicts.ForwardMergeResponse{Answers: make([]conflicts.ForwardMergeAnswer, 0, len(req.Pairs))}
+				for _, p := range req.Pairs {
+					res.Answers = append(res.Answers, answered(p))
+				}
+				_ = json.NewEncoder(w).Encode(res)
+			}))
+			t.Cleanup(server.Close)
+			done := make(chan forwardCall, 1)
+			go func() {
+				res, err := conflicts.NewClient(server.URL, server.Client()).ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: "o/r", Base: strings.Repeat("a", 40), Pairs: pairs})
+				done <- forwardCall{res, err}
+			}()
+			if row.holdsThird {
+				testwait.Receive(t, "the third request to reach the worker", held)
+				cancel()
+			}
+			got := testwait.Receive(t, "the call to return", done)
+			if got.err == nil {
+				t.Fatal("a call whose second request the worker refused returned no error")
+			}
+			if !row.cancelsSecond && !strings.Contains(got.err.Error(), "503") {
+				t.Errorf("the call's error %q does not name the second request's 503", got.err)
+			}
+			if row.third != "" && !errors.Is(got.err, context.Canceled) {
+				t.Errorf("the call's error %q is not its context's end", got.err)
+			}
+			if len(got.res.Answers) != len(pairs) {
+				t.Fatalf("the call answered %d of %d pairs", len(got.res.Answers), len(pairs))
+			}
+			for i, a := range got.res.Answers {
+				if i < 64 || i >= 128 && row.third == "" {
+					if want := answered(pairs[i]); !answersEqual([]conflicts.ForwardMergeAnswer{a}, []conflicts.ForwardMergeAnswer{want}) {
+						t.Fatalf("answer %d: %+v, want the worker's %+v", i, a, want)
+					}
+					continue
+				}
+				whys := []string{row.third}
+				if i < 128 {
+					whys = []string{"503"}
+					if row.cancelsSecond {
+						whys = append(whys, context.Canceled.Error())
+					}
+				}
+				says := slices.ContainsFunc(whys, func(why string) bool { return strings.Contains(a.Error, why) })
+				if a.Pair != pairs[i] || a.Error == "" || !says || a.ForwardMergeOnly || a.ConflictMerges != nil {
+					t.Fatalf("answer %d: %+v, want pair %+v with an error saying one of %q, not forward-merge-only, with no conflict merges", i, a, pairs[i], whys)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(asked) != row.requests {
+				t.Fatalf("the call sent %d requests, want %d", len(asked), row.requests)
+			}
+			for i, req := range asked {
+				if !req.Deadline.Equal(deadline) {
+					t.Errorf("request %d carries the deadline %s, want the call's %s", i, req.Deadline, deadline)
+				}
+				if want := min(64, len(pairs)-64*i); len(req.Pairs) != want {
+					t.Errorf("request %d carries %d pairs, want %d", i, len(req.Pairs), want)
+				}
+			}
+		})
+	}
+}
+
+var workerArrival = time.Date(2030, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+const deadlineAhead = time.Minute
+
+//nolint:paralleltest // it sets the package variable remergePause (conflicts.PauseRemerge).
+func TestADeadlineAnswersARemergeStillRunningWithAnError(t *testing.T) {
+	start := time.Now()
+	o := mergewindowtest.NewOrigin(t)
+	fixture := time.Since(start)
+	base := o.SHA("main")
+	pairs := deadlinePairs(t, o)
+	want := forwardWithNoDeadline(t, o, base, pairs)
+	fake := clocktest.New(workerArrival)
+	puts := make(chan pairPut, len(pairs))
+	h := conflicts.NewHandlerOn(t.TempDir(), o.URL(), len(pairs), fake, observePuts(puts))
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	client := conflicts.NewClient(server.URL, server.Client())
+	forwardAnswered(t, client, base, []conflicts.ForwardMergePair{pairs[0], {From: pairs[1].To, To: pairs[1].To}, pairs[2]})
+	reached, release := conflicts.PauseRemerge(t, pairs[1].To)
+	t.Cleanup(func() {
+		release()
+		server.Close()
+		conflicts.WaitDeadlineWork(h)
+	})
+	deadline := workerArrival.Add(deadlineAhead)
+	called := forwardWithDeadline(t, client, base, pairs, deadline)
+	testwait.Receive(t, "the re-merge of "+pairs[1].To+" to reach its hold", reached)
+	counted := make(map[int]bool)
+	for range 2 {
+		put := testwait.Receive(t, "the answers of the pairs the test holds nothing of to count", puts)
+		counted[put.k] = put.kept
+	}
+	if !counted[0] || !counted[2] {
+		t.Fatalf("the answers put, by pair, and whether each counted, before the worker's clock reached the moment to answer by: %v, want those of pairs 0 and 2, each counted", counted)
+	}
+	respondBy := deadline.Add(-conflicts.DeadlineMargin)
+	fake.AwaitArmedAt(t, "the pair work's deadline, the request's less the margin", respondBy)
+	fake.Set(respondBy)
+	got := testwait.Receive(t, "the response, once the worker's clock reached the moment to answer by", called)
+	if got.err != nil {
+		t.Fatalf("the request with a deadline: %v", got.err)
+	}
+	if len(got.res.Answers) != len(pairs) {
+		t.Fatalf("%d answers for %d pairs", len(got.res.Answers), len(pairs))
+	}
+	requireLateAnswer(t, got.res.Answers[1], pairs[1], deadline)
+	if kept := []conflicts.ForwardMergeAnswer{got.res.Answers[0], got.res.Answers[2]}; !answersEqual(kept, []conflicts.ForwardMergeAnswer{want[0], want[2]}) {
+		t.Fatalf("the answers of the pairs held nothing of:\n  got:  %+v\n  want: %+v", kept, []conflicts.ForwardMergeAnswer{want[0], want[2]})
+	}
+	release()
+	if put := testwait.Receive(t, "the held pair's answer, once its re-merge was let go", puts); put.k != 1 || put.kept {
+		t.Fatalf("pair %d's answer, put once the held re-merge was let go, counted: %t; want pair 1's, not counted, since the pair work's context had ended", put.k, put.kept)
+	}
+	again := forwardAnswered(t, client, base, pairs[1:2])
+	select {
+	case <-reached:
+	default:
+		t.Fatal("the next request for the held pair re-merged nothing: the stopped re-merge kept a verdict")
+	}
+	if !answersEqual(again, want[1:2]) {
+		t.Fatalf("the held pair's answer once let go: %+v, want %+v", again, want[1:2])
+	}
+	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
+}
+
+func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	o := mergewindowtest.NewOrigin(t)
+	fixture := time.Since(start)
+	base := o.SHA("main")
+	fake := clocktest.New(workerArrival)
+	h := conflicts.NewHandlerOn(t.TempDir(), o.URL(), 1, fake, nil)
+	t.Cleanup(func() { conflicts.WaitDeadlineWork(h) })
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	client := conflicts.NewClient(server.URL, server.Client())
+	forwardAnswered(t, client, base, []conflicts.ForwardMergePair{{From: base, To: base}})
+	fetches := func() int64 {
+		st, _ := conflicts.Stats(h, "o/r")
+		return st.Git["fetch"].Calls
+	}
+	fetched := fetches()
+	release := conflicts.HoldFetch(t, h, "o/r")
+	pair := conflicts.ForwardMergePair{From: base, To: o.SHA("m_far")}
+	deadline := workerArrival.Add(deadlineAhead)
+	called := forwardWithDeadline(t, client, base, []conflicts.ForwardMergePair{pair}, deadline)
+	respondBy := deadline.Add(-conflicts.DeadlineMargin)
+	fake.AwaitArmedAt(t, "the pair work's deadline, the request's less the margin", respondBy)
+	fake.Set(respondBy)
+	got := testwait.Receive(t, "the response, once the worker's clock reached the moment to answer by", called)
+	if got.err != nil {
+		t.Fatalf("the request with a deadline: %v", got.err)
+	}
+	if len(got.res.Answers) != 1 {
+		t.Fatalf("%d answers for 1 pair", len(got.res.Answers))
+	}
+	requireLateAnswer(t, got.res.Answers[0], pair, deadline)
+	release()
+	testwait.Returns(t, "the pair's work, let go of the fetch lock, to end", func() { conflicts.WaitDeadlineWork(h) })
+	if n := fetches() - fetched; n != 0 {
+		t.Fatalf("the pair's work ran %d fetches once the lock was let go, want none: its context had ended", n)
+	}
+	forwardAnswered(t, client, base, []conflicts.ForwardMergePair{pair})
+	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
+}
+
+//nolint:paralleltest // it sets the package variable gitWaitDelay, and it bounds on the wall clock the span from the move to git merge-tree's return, against that wait.
+func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
+	start := time.Now()
+	const gitWaitDelay = 100 * time.Millisecond
+	conflicts.SetGitWaitDelay(t, gitWaitDelay)
+	o := mergewindowtest.NewOrigin(t)
+	fixture := time.Since(start)
+	work := o.Clone(t)
+	main := o.SHA("main")
+	from := o.Commit(t, work, main, "edit s1", map[string]string{"s.txt": bodyLines("s", map[int]string{1: "s1 from"})})
+	base := o.Commit(t, work, main, "edit s9", map[string]string{"s.txt": bodyLines("s", map[int]string{9: "s9 base"})})
+	o.Git(t, work, "checkout", "--quiet", "--detach", from)
+	o.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)
+	to := o.Git(t, work, "rev-parse", "HEAD")
+	o.Push(t, work, to)
+	pair := conflicts.ForwardMergePair{From: from, To: to}
+
+	fake := clocktest.New(workerArrival)
+	puts := make(chan pairPut, 1)
+	gitDir := t.TempDir()
+	h := conflicts.NewHandlerOn(gitDir, o.URL(), 1, fake, observePuts(puts))
+	server := httptest.NewServer(h)
+	t.Cleanup(func() {
+		server.Close()
+		conflicts.WaitDeadlineWork(h)
+		conflicts.WaitMaintenance(h)
+	})
+	client := conflicts.NewClient(server.URL, server.Client())
+	forwardAnswered(t, client, base, []conflicts.ForwardMergePair{{From: to, To: to}})
+
+	dir := t.TempDir()
+	started, ended, fifo := filepath.Join(dir, "started"), filepath.Join(dir, "ended"), filepath.Join(dir, "go-ahead")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hold, err := os.OpenFile(fifo, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	letGo := sync.OnceFunc(func() { _ = hold.Close() })
+	t.Cleanup(letGo)
+	stub := filepath.Join(dir, "upload-pack")
+	script := fmt.Sprintf("#!/bin/sh\n: > %s\nread -r line < %s\n: > %s\nexit 1\n", shellword.Word(started), shellword.Word(fifo), shellword.Word(ended))
+	if err := testexec.WriteFile(stub, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	clone := filepath.Join(gitDir, "o", "r")
+	o.Git(t, clone, "config", "remote.origin.uploadpack", shellword.Word(stub))
+	mergeTrees := func() int64 {
+		st, _ := conflicts.Stats(h, "o/r")
+		return st.Git["merge-tree"].Calls
+	}
+	before := mergeTrees()
+
+	deadline := workerArrival.Add(deadlineAhead)
+	called := forwardWithDeadline(t, client, base, []conflicts.ForwardMergePair{pair}, deadline)
+	testwait.Until(t, "the re-merge's lazy fetch to start its upload-pack, which holds git merge-tree's output", func() (string, bool) {
+		_, err := os.Stat(started)
+		return fmt.Sprint(err), err == nil
+	})
+	respondBy := deadline.Add(-conflicts.DeadlineMargin)
+	fake.AwaitArmedAt(t, "the pair work's deadline, the request's less the margin", respondBy)
+	meter := testwait.StartStallMeter(t)
+	moved := time.Now()
+	fake.Set(respondBy)
+	if put := testwait.Receive(t, "the held pair's answer, once git merge-tree returned", puts); put.k != 0 || put.kept {
+		t.Fatalf("pair %d's answer, put once git merge-tree returned, counted: %t; want pair 0's, not counted, since the move had ended the pair work's context", put.k, put.kept)
+	}
+	took := testwait.OnTimeWithin(t, meter, "git merge-tree, once the move ended its context", moved, gitWaitDelay, 20*time.Millisecond)
+	if took < gitWaitDelay {
+		t.Fatalf("git merge-tree returned %s after the move ended its context, before its %s wait for its output ran out: its wait is shorter than its bound, or nothing held that output", took, gitWaitDelay)
+	}
+	if _, err := os.Stat(ended); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the stub had ended before git merge-tree returned (%v): this test held no output", err)
+	}
+	got := testwait.Receive(t, "the response, once the worker's clock reached the moment to answer by", called)
+	if got.err != nil {
+		t.Fatalf("the request with a deadline: %v", got.err)
+	}
+	if len(got.res.Answers) != 1 {
+		t.Fatalf("%d answers for 1 pair", len(got.res.Answers))
+	}
+	requireLateAnswer(t, got.res.Answers[0], pair, deadline)
+	letGo()
+	testwait.Until(t, "the stub, let go, to end", func() (string, bool) {
+		_, err := os.Stat(ended)
+		return fmt.Sprint(err), err == nil
+	})
+	o.Git(t, clone, "config", "--unset", "remote.origin.uploadpack")
+	again := forwardAnswered(t, client, base, []conflicts.ForwardMergePair{pair})
+	if a := again[0]; !a.ForwardMergeOnly || len(a.ConflictMerges) != 0 {
+		t.Fatalf("the pair once the stub is gone: %+v, want one that only merges the base, with no conflict merges", a)
+	}
+	if n := mergeTrees() - before; n != 2 {
+		t.Fatalf("git merge-tree ran %d times, want 2: the stopped re-merge and the next request's, since the stopped one kept no verdict", n)
+	}
+	t.Logf("the shared fixture took %v, and the rest of this test %v", fixture, time.Since(start)-fixture)
+}
+
+//nolint:paralleltest // it sets the package variable remergePause (conflicts.PauseRemerge).
+func TestAForwardMergeRequestWithNoDeadlineWaitsForEveryPair(t *testing.T) {
+	o := mergewindowtest.NewOrigin(t)
+	base := o.SHA("main")
+	pairs := deadlinePairs(t, o)
+	want := forwardWithNoDeadline(t, o, base, pairs)
+	for _, row := range []struct {
+		name     string
+		deadline time.Time
+	}{
+		{name: "with no deadline"},
+		{name: "with a deadline already past", deadline: time.Now().Add(-time.Hour)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reached, release := conflicts.PauseRemerge(t, pairs[1].To)
+			server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), len(pairs)))
+			t.Cleanup(func() {
+				release()
+				server.Close()
+			})
+			body, err := json.Marshal(conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: pairs, Deadline: row.deadline})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if carries := bytes.Contains(body, []byte(`"deadline"`)); carries == row.deadline.IsZero() {
+				t.Fatalf("the request %s carries a deadline: %v, want %v", body, carries, !row.deadline.IsZero())
+			}
+			type response struct {
+				answers []conflicts.ForwardMergeAnswer
+				err     error
+			}
+			responded := make(chan response, 1)
+			go func() {
+				res, err := server.Client().Post(server.URL+"/v1/forward-merges", "application/json", bytes.NewReader(body))
+				if err != nil {
+					responded <- response{err: err}
+					return
+				}
+				defer res.Body.Close()
+				if res.StatusCode != http.StatusOK {
+					responded <- response{err: fmt.Errorf("the worker answered %s", res.Status)}
+					return
+				}
+				var got conflicts.ForwardMergeResponse
+				err = json.NewDecoder(res.Body).Decode(&got)
+				responded <- response{answers: got.Answers, err: err}
+			}()
+			testwait.Receive(t, "the re-merge of "+pairs[1].To+" to reach its hold", reached)
+			release()
+			got := testwait.Receive(t, "the response", responded)
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+			if !answersEqual(got.answers, want) {
+				t.Fatalf("answers:\n  got:  %+v\n  want: %+v", got.answers, want)
+			}
+		})
+	}
+}
+
+func TestAnAnswerPutOnceThePairWorkEndedCountsAsNone(t *testing.T) {
+	t.Parallel()
+	pairs := make([]conflicts.ForwardMergePair, 4)
+	for i := range pairs {
+		pairs[i] = conflicts.ForwardMergePair{From: fmt.Sprintf("%040x", i), To: fmt.Sprintf("%040x", len(pairs)+i)}
+	}
+	work, end := context.WithCancel(t.Context())
+	defer end()
+	put, take := conflicts.ForwardAnswers(work, len(pairs))
+	timely := []conflicts.ForwardMergeAnswer{
+		{Pair: pairs[0], ForwardMergeOnly: true, ConflictMerges: []string{}},
+		{Pair: pairs[1], Error: "the fetch of the pair's commits failed"},
+	}
+	put(0, timely[0])
+	put(1, timely[1])
+	end()
+	put(2, conflicts.ForwardMergeAnswer{Pair: pairs[2], Error: work.Err().Error()})
+	deadline := time.Now().Add(time.Hour)
+	got := take(pairs, deadline)
+	if len(got) != len(pairs) {
+		t.Fatalf("%d answers for %d pairs", len(got), len(pairs))
+	}
+	if !answersEqual(got[:2], timely) {
+		t.Fatalf("the answers put while the pair work's context was live:\n  got:  %+v\n  want: %+v", got[:2], timely)
+	}
+	for k := 2; k < len(pairs); k++ {
+		requireLateAnswer(t, got[k], pairs[k], deadline)
+	}
+}
+
+//nolint:paralleltest // it sets the package variables maintainEvery and keepFetchedRefs.
 func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1)
 	conflicts.SetKeepFetchedRefs(t, 2)
@@ -513,7 +1250,9 @@ func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 	second := dated("2001-01-01T00:00:00Z", "fetched second")
 	third := dated("2002-01-01T00:00:00Z", "fetched third")
 	gitDir := t.TempDir()
-	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 1))
+	h := conflicts.NewHandler(gitDir, o.URL(), 1)
+	t.Cleanup(func() { conflicts.WaitMaintenance(h) })
+	server := httptest.NewServer(h)
 	defer server.Close()
 	client := conflicts.NewClient(server.URL, server.Client())
 	for _, sha := range []string{future, second, third} {
@@ -524,6 +1263,7 @@ func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 		if r.Answers[0].Error != "" {
 			t.Fatalf("pair %s: %s", sha, r.Answers[0].Error)
 		}
+		conflicts.WaitMaintenance(h)
 	}
 	got := strings.Fields(o.Git(t, filepath.Join(gitDir, "o", "r"), "for-each-ref", "--format=%(objectname)", "refs/fetched/"))
 	want := []string{second, third}
@@ -534,9 +1274,284 @@ func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 	}
 }
 
-// TestWorkerKeepsNoErrorOfTheMergeStep: a question whose commits the clone holds, but whose merge
-// needs file contents the origin cannot serve, answers error; once the origin serves them, the same
-// question is judged. Of the merge step's errors, only a stack that is not up to date is kept.
+//nolint:paralleltest // it sets the package variable maintainEvery and the repack pause.
+func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
+	conflicts.SetMaintainEvery(t, 1<<62)
+	o := mergewindowtest.NewOrigin(t)
+	base := o.SHA("main")
+	changed := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
+	t.Cleanup(func() { conflicts.WaitMaintenance(changed) })
+	changedServer := httptest.NewServer(changed)
+	t.Cleanup(changedServer.Close)
+	unchangedServer := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2))
+	t.Cleanup(unchangedServer.Close)
+	changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
+	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
+	reached, release := conflicts.PauseRepack(t)
+	askBoth := func(qs ...conflicts.Question) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		req := conflicts.Request{Repo: "o/r", Base: base, Questions: qs}
+		got, err := changedClient.Conflicts(ctx, req)
+		if err != nil {
+			t.Fatalf("the changed handler: %v", err)
+		}
+		want, err := unchangedClient.Conflicts(ctx, req)
+		if err != nil {
+			t.Fatalf("the unchanged handler: %v", err)
+		}
+		if !answersEqual(got.Answers, want.Answers) {
+			t.Fatalf("answers:\n  changed:   %+v\n  unchanged: %+v", got.Answers, want.Answers)
+		}
+	}
+
+	askBoth(conflicts.Question{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}, conflicts.Question{Head: o.SHA("m_moved"), Protected: o.SHA("p12")})
+	fetchSmallPacks(t, o, changedClient, base, 2)
+	if err := conflicts.MaintainAfter(changed, "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+	f, err := changedClient.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{{From: base, To: base}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Answers[0].Error != "" {
+		t.Fatalf("the forward-merge answer that starts the pass: %+v", f.Answers[0])
+	}
+	testwait.Receive(t, "a maintenance pass to reach its repack", reached)
+	stopped := time.Now()
+
+	askBoth(conflicts.Question{Head: o.SHA("m_samename"), Protected: o.SHA("p17")}, conflicts.Question{Head: o.SHA("m_apart"), Protected: o.SHA("p12")})
+	if st, _ := conflicts.Stats(changed, "o/r"); len(st.Maintenance) != 0 {
+		t.Fatalf("Stats lists %+v before the stopped pass ends", st.Maintenance)
+	}
+	time.Sleep(time.Second - time.Since(stopped))
+	blocked := time.Since(stopped)
+	release()
+	conflicts.WaitMaintenance(changed)
+
+	st, ok := conflicts.Stats(changed, "o/r")
+	if !ok {
+		t.Fatal("Stats has no o/r")
+	}
+	if len(st.Maintenance) != 1 {
+		t.Fatalf("Stats lists %d passes, want 1: %+v", len(st.Maintenance), st.Maintenance)
+	}
+	p := st.Maintenance[0]
+	if p.Error != "" || p.Started.After(stopped) {
+		t.Fatalf("pass %+v, want one without error that started before it stopped at %s", p, stopped)
+	}
+	if p.HeldSeconds > p.TotalSeconds {
+		t.Fatalf("pass held the questions off %gs of the %gs it ran", p.HeldSeconds, p.TotalSeconds)
+	}
+	if p.TotalSeconds < p.HeldSeconds+blocked.Seconds() || p.HeldSeconds >= blocked.Seconds() {
+		t.Fatalf("pass held %gs and ran %gs, want the %gs stop in the time it ran and not in the time it held", p.HeldSeconds, p.TotalSeconds, blocked.Seconds())
+	}
+	if c := st.Git["pack-objects"]; c.Calls != 1 || c.Seconds <= 0 {
+		t.Fatalf("git pack-objects stats %+v, want the pass's one roll-up", c)
+	}
+	if c := st.Git["fetch"]; c.Calls < 2 || c.Seconds <= 0 {
+		t.Fatalf("git fetch stats %+v, want the two requests' fetches", c)
+	}
+}
+
+//nolint:paralleltest // it sets the package variable maintainEvery.
+func TestMaintainAfterPlacesOnePass(t *testing.T) {
+	conflicts.SetMaintainEvery(t, 1<<62)
+	o := mergewindowtest.NewOrigin(t)
+	base := o.SHA("main")
+	h := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
+	t.Cleanup(func() { conflicts.WaitMaintenance(h) })
+	server := httptest.NewServer(h)
+	defer server.Close()
+	client := conflicts.NewClient(server.URL, server.Client())
+	ask := func(qs ...conflicts.Question) {
+		t.Helper()
+		r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base, Questions: qs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range r.Answers {
+			if a.Verdict == conflicts.VerdictError {
+				t.Fatalf("a question has no answer: %+v", a)
+			}
+		}
+	}
+	passes := func() int {
+		t.Helper()
+		conflicts.WaitMaintenance(h)
+		st, ok := conflicts.Stats(h, "o/r")
+		if !ok {
+			t.Fatal("Stats has no o/r")
+		}
+		return len(st.Maintenance)
+	}
+
+	if err := conflicts.MaintainAfter(h, "o/r", 1); err == nil {
+		t.Fatal("MaintainAfter placed a pass in a repository the handler does not hold yet")
+	}
+	if _, ok := conflicts.Stats(h, "o/r"); ok {
+		t.Fatal("Stats answered a repository the handler does not hold yet")
+	}
+	ask(conflicts.Question{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")})
+	if n := passes(); n != 0 {
+		t.Fatalf("%d passes before MaintainAfter, want 0", n)
+	}
+	for _, units := range []int64{0, -1} {
+		if err := conflicts.MaintainAfter(h, "o/r", units); err == nil {
+			t.Fatalf("MaintainAfter accepted %d units", units)
+		}
+	}
+	if err := conflicts.MaintainAfter(h, "o/x", 1); err == nil {
+		t.Fatal("MaintainAfter accepted a repository the handler does not hold")
+	}
+	if err := conflicts.MaintainAfter(http.NotFoundHandler(), "o/r", 1); err == nil {
+		t.Fatal("MaintainAfter accepted a handler of another kind")
+	}
+	if _, ok := conflicts.Stats(http.NotFoundHandler(), "o/r"); ok {
+		t.Fatal("Stats answered a handler of another kind")
+	}
+	if n := passes(); n != 0 {
+		t.Fatalf("%d passes after refused MaintainAfter calls, want 0", n)
+	}
+
+	if err := conflicts.MaintainAfter(h, "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+	ask(conflicts.Question{Head: o.SHA("m_moved"), Protected: o.SHA("p12")}, conflicts.Question{Head: o.SHA("m_samename"), Protected: o.SHA("p17")})
+	if n := passes(); n != 1 {
+		t.Fatalf("%d passes after MaintainAfter(1) and one request, want 1", n)
+	}
+	ask(conflicts.Question{Head: o.SHA("m_new"), Protected: o.SHA("p11")})
+	if n := passes(); n != 1 {
+		t.Fatalf("%d passes after a further request, want still 1", n)
+	}
+}
+
+//nolint:paralleltest // it sets the package variables maintainEvery and repackPause.
+func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
+	conflicts.SetMaintainEvery(t, 1<<62)
+	o := mergewindowtest.NewOrigin(t)
+	base := o.SHA("main")
+	gitDir := t.TempDir()
+	changed := conflicts.NewHandler(gitDir, o.URL(), 2)
+	t.Cleanup(func() { conflicts.WaitMaintenance(changed) })
+	changedServer := httptest.NewServer(changed)
+	t.Cleanup(changedServer.Close)
+	unchangedServer := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2))
+	t.Cleanup(unchangedServer.Close)
+	changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
+	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
+	reached, releaseRepack := conflicts.PauseRepack(t)
+
+	objectsDir := filepath.Join(gitDir, "o", "r", "objects")
+	packDir := filepath.Join(objectsDir, "pack")
+	store := filepath.Join(gitDir, "o", "r", "comparison-objects")
+
+	ask := func(client *conflicts.Client, qs ...conflicts.Question) []conflicts.Answer {
+		t.Helper()
+		r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base, Questions: qs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range r.Answers {
+			if a.Verdict == conflicts.VerdictError {
+				t.Fatalf("question failed: %+v", a)
+			}
+		}
+		return r.Answers
+	}
+
+	q1 := conflicts.Question{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}
+	q2 := conflicts.Question{Head: o.SHA("m_moved"), Protected: o.SHA("p12")}
+	q3 := conflicts.Question{Head: o.SHA("m_samename"), Protected: o.SHA("p17")}
+	q4 := conflicts.Question{Head: o.SHA("m_apart"), Protected: o.SHA("p12")}
+	allQuestions := []conflicts.Question{q1, q2, q3, q4}
+
+	ask(changedClient, q1)
+	ask(changedClient, q2)
+	fetchSmallPacks(t, o, changedClient, base, 2)
+	oldPacks := clonePacks(t, packDir)
+	checkPromisors(t, packDir, oldPacks)
+	rolled := rolledPacks(oldPacks)
+	if len(rolled) < 2 {
+		t.Fatalf("the %d packs the fetches before maintenance left roll %d, so this test cannot see a pass roll them", len(oldPacks), len(rolled))
+	}
+
+	if err := conflicts.MaintainAfter(changed, "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+	f, err := changedClient.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
+		Repo:  "o/r",
+		Base:  base,
+		Pairs: []conflicts.ForwardMergePair{{From: base, To: base}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Answers[0].Error != "" {
+		t.Fatalf("forward-merge answer that starts the pass: %+v", f.Answers[0])
+	}
+	testwait.Receive(t, "maintenance pass reaching its repack", reached)
+
+	ask(changedClient, q3, q4)
+	added := addedPacks(clonePacks(t, packDir), oldPacks)
+	if len(added) == 0 {
+		t.Fatal("fetch while paused before the roll-up added no new pack")
+	}
+	loose := looseObjects(t, store)
+	if len(loose) == 0 {
+		t.Fatal("the comparisons left no loose object in the comparison store, so this test cannot see the pass keep them")
+	}
+
+	releaseRepack()
+	conflicts.WaitMaintenance(changed)
+
+	st, ok := conflicts.Stats(changed, "o/r")
+	if !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error != "" {
+		t.Fatalf("maintenance stats = %+v (ok=%v), want 1 pass with no error", st.Maintenance, ok)
+	}
+	if got := looseObjects(t, store); !slices.Equal(got, loose) {
+		t.Fatalf("%d loose objects in the comparison store after the maintenance pass, want the %d before it: a pass within the budget deletes none", len(got), len(loose))
+	}
+
+	afterPacks := clonePacks(t, packDir)
+	checkPromisors(t, packDir, afterPacks)
+	checkRemoved(t, packDir, rolled)
+	for stem, old := range oldPacks {
+		if p, ok := afterPacks[stem]; !rolled[stem] && (!ok || !os.SameFile(p.info, old.info)) {
+			t.Fatalf("old pack %s the pass did not roll after the pass: present %v, want the same file", stem, ok)
+		}
+	}
+	for _, stem := range added {
+		if _, ok := afterPacks[stem]; !ok {
+			t.Fatalf("pack %s added by fetch during the pass was removed", stem)
+		}
+	}
+	var newPacks []string
+	for _, stem := range addedPacks(afterPacks, oldPacks) {
+		if !slices.Contains(added, stem) {
+			newPacks = append(newPacks, stem)
+		}
+	}
+	if len(newPacks) != 1 {
+		t.Fatalf("the pass wrote packs %v, want one; fetched during the pass: %v", newPacks, added)
+	}
+	checkRollUp(t, afterPacks[newPacks[0]], oldPacks, rolled)
+
+	want := ask(unchangedClient, allQuestions...)
+	o.MoveAway(t)
+	fresh := conflicts.NewHandler(gitDir, o.URL(), 2)
+	t.Cleanup(func() { conflicts.WaitMaintenance(fresh) })
+	freshServer := httptest.NewServer(fresh)
+	t.Cleanup(freshServer.Close)
+	freshClient := conflicts.NewClient(freshServer.URL, freshServer.Client())
+	got := ask(freshClient, allQuestions...)
+	if !answersEqual(got, want) {
+		t.Fatalf("answers from maintained clone alone:\n  got:  %+v\n  want: %+v", got, want)
+	}
+}
+
 func TestWorkerKeepsNoErrorOfTheMergeStep(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
@@ -544,8 +1559,6 @@ func TestWorkerKeepsNoErrorOfTheMergeStep(t *testing.T) {
 	defer server.Close()
 	client := conflicts.NewClient(server.URL, server.Client())
 	base, head, protected := o.SHA("main"), o.SHA("m_conflict"), o.SHA("p11")
-	// A forward-merge question fetches the commits, their history and their trees, and reads no
-	// file contents.
 	fetched, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{{From: head, To: head}, {From: protected, To: protected}}})
 	if err != nil {
 		t.Fatal(err)
@@ -574,9 +1587,6 @@ func TestWorkerKeepsNoErrorOfTheMergeStep(t *testing.T) {
 	}
 }
 
-// TestOneUnservedCommitFailsOnlyItsQuestion: one request asks a question whose commits the origin
-// serves and one whose head it does not. The request's one fetch fails, each question then fetches
-// its own commits, and the first is judged while the second answers its fetch error.
 func TestOneUnservedCommitFailsOnlyItsQuestion(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
@@ -600,15 +1610,110 @@ func TestOneUnservedCommitFailsOnlyItsQuestion(t *testing.T) {
 
 func count(t *testing.T, dir, pattern string) int {
 	t.Helper()
-	matches, err := filepath.Glob(filepath.Join(dir, pattern))
+	matches, err := fs.Glob(os.DirFS(dir), filepath.ToSlash(pattern))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return len(matches)
 }
 
-func answersEqual(a, b []conflicts.Answer) bool {
+func fetchSmallPacks(t *testing.T, o *mergewindowtest.Origin, client *conflicts.Client, base string, n int) {
+	t.Helper()
+	work := o.Clone(t)
+	for i := range n {
+		sha := o.Commit(t, work, base, fmt.Sprintf("small pack %d", i), map[string]string{fmt.Sprintf("small/%d.txt", i): fmt.Sprintf("small %d\n", i)})
+		f, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{{From: sha, To: sha}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Answers[0].Error != "" {
+			t.Fatalf("the forward-merge answer that fetches small pack %d: %+v", i, f.Answers[0])
+		}
+	}
+}
+func looseObjects(t *testing.T, objects string) []string {
+	t.Helper()
+	paths, err := fs.Glob(os.DirFS(objects), "[0-9a-f][0-9a-f]/*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, len(paths))
+	for i, path := range paths {
+		names[i] = filepath.Base(filepath.Dir(path)) + filepath.Base(path)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func answersEqual[T any](a, b []T) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
 	return bytes.Equal(x, y)
+}
+
+func deadlinePairs(t *testing.T, o *mergewindowtest.Origin) []conflicts.ForwardMergePair {
+	t.Helper()
+	work := o.Clone(t)
+	return []conflicts.ForwardMergePair{
+		{From: o.Git(t, work, "rev-parse", o.SHA("m_new")+"^2"), To: o.SHA("m_new")},
+		{From: o.SHA("main"), To: o.SHA("m_conflict")},
+		{From: o.SHA("main"), To: o.SHA("m_far")},
+	}
+}
+
+func forwardWithNoDeadline(t *testing.T, o *mergewindowtest.Origin, base string, pairs []conflicts.ForwardMergePair) []conflicts.ForwardMergeAnswer {
+	t.Helper()
+	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), len(pairs)))
+	defer server.Close()
+	return forwardAnswered(t, conflicts.NewClient(server.URL, server.Client()), base, pairs)
+}
+
+func forwardAnswered(t *testing.T, client *conflicts.Client, base string, pairs []conflicts.ForwardMergePair) []conflicts.ForwardMergeAnswer {
+	t.Helper()
+	r, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: pairs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range r.Answers {
+		if a.Error != "" || a.ConflictMerges == nil {
+			t.Fatalf("answer %+v, want one with no error", a)
+		}
+	}
+	return r.Answers
+}
+
+type forwardCall struct {
+	res conflicts.ForwardMergeResponse
+	err error
+}
+
+func forwardWithDeadline(t *testing.T, client *conflicts.Client, base string, pairs []conflicts.ForwardMergePair, deadline time.Time) <-chan forwardCall {
+	ctx := t.Context()
+	called := make(chan forwardCall, 1)
+	go func() {
+		res, err := client.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: pairs, Deadline: deadline})
+		called <- forwardCall{res, err}
+	}()
+	return called
+}
+
+type pairPut struct {
+	k    int
+	kept bool
+}
+
+func observePuts(puts chan<- pairPut) func(k int, kept bool) {
+	return func(k int, kept bool) {
+		select {
+		case puts <- pairPut{k, kept}:
+		default:
+		}
+	}
+}
+
+func requireLateAnswer(t *testing.T, a conflicts.ForwardMergeAnswer, pair conflicts.ForwardMergePair, deadline time.Time) {
+	t.Helper()
+	if a.Pair != pair || !strings.Contains(a.Error, deadline.Format(time.RFC3339Nano)) || a.ForwardMergeOnly || a.ConflictMerges != nil {
+		t.Fatalf("the answer of a pair not finished by the deadline: %+v, want pair %+v with an error naming the deadline %s, not forward-merge-only, with no conflict merges", a, pair, deadline.Format(time.RFC3339Nano))
+	}
 }

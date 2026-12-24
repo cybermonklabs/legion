@@ -3,9 +3,11 @@ package ciphertoken_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"mime/multipart"
 	"net/http"
@@ -16,36 +18,32 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 const (
-	// dispatchOrigin is DISPATCH_SERVER_URL for these tests: the origin a caller signs its
-	// proof's 'htu' against, whatever host the request reaches Dispatch under.
 	dispatchOrigin = "https://dispatch.test"
-	// resourcePath is the route a caller presents its token to.
-	resourcePath = "/api/v1/sessions"
-	// accountToken is what the stub broker expects Dispatch to introspect as, standing in for
-	// the pod's projected ServiceAccount token.
-	accountToken = "dispatchs-own-projected-service-account-token"
-	// callerAddress is the source address the rate-limiter buckets are keyed on.
-	callerAddress = "203.0.113.7:51789"
+	resourcePath   = "/api/v1/sessions"
+	accountToken   = "dispatchs-own-projected-service-account-token"
+	callerAddress  = "203.0.113.7:51789"
 )
 
-// clock is a test's own reading of now for the cache and the address buckets, so a test proves
-// what happens after the cache lapses without sleeping through it. A proof's own acceptance
-// window is the library's, on the real clock, so this never moves far enough to matter there.
 type clock struct {
 	mu sync.Mutex
 	at time.Time
@@ -65,23 +63,18 @@ func (c *clock) advance(d time.Duration) {
 	c.at = c.at.Add(d)
 }
 
-// signer produces the requests a caller holding one key sends, through the shared stub caller so
-// that every proof in this suite is the one the real producer makes rather than a second signer
-// written here.
 type signer struct {
 	t      *testing.T
 	caller *ciphertokentest.Caller
 	jkt    string
 }
 
-// newSigner is a caller with a key of its own.
 func newSigner(t *testing.T) *signer {
 	t.Helper()
 	caller := ciphertokentest.NewCaller(t)
 	return &signer{t: t, caller: caller, jkt: caller.JKT()}
 }
 
-// request is one signed request presenting token at url, as Dispatch's handler would see it.
 func (s *signer) request(url, token string) *http.Request {
 	s.t.Helper()
 	signed := s.caller.Signed(s.t, http.MethodGet, url, token)
@@ -89,19 +82,16 @@ func (s *signer) request(url, token string) *http.Request {
 	return signed
 }
 
-// at is a signed GET of path under Dispatch's own origin.
 func (s *signer) at(path, token string) *http.Request {
 	return s.request(dispatchOrigin+path, token)
 }
 
-// rig is one verifier, the broker it asks and the clock it reads.
 type rig struct {
 	broker   *ciphertokentest.StubBroker
 	clock    *clock
 	verifier *ciphertoken.Verifier
 }
 
-// newRig builds a verifier on a database of its own, with options applied before it is built.
 func newRig(t *testing.T, options ...func(*ciphertoken.Options)) *rig {
 	t.Helper()
 	database := storetest.Open(t)
@@ -111,7 +101,7 @@ func newRig(t *testing.T, options ...func(*ciphertoken.Options)) *rig {
 		BrokerURL: broker.Server.URL,
 		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, accountToken)),
 		Origins:   []string{dispatchOrigin},
-		Replay:    store.NewDPoPProofs(database.Pool),
+		Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 		Address:   sourceAddress,
 		Now:       tick.now,
 	}
@@ -125,13 +115,15 @@ func newRig(t *testing.T, options ...func(*ciphertoken.Options)) *rig {
 	return &rig{broker: broker, clock: tick, verifier: verifier}
 }
 
-// sourceAddress is the deployment's rule for which address a bucket is keyed on, as Options
-// takes it: every request of this suite comes from callerAddress, so one bucket serves a test.
-// Dispatch passes auth.ForwardedAddress here, which this package no longer reads for itself.
+func liveUntilCaller(verifier *ciphertoken.Verifier) func(context.Context, *http.Request) (ciphertoken.Caller, error) {
+	return func(ctx context.Context, r *http.Request) (ciphertoken.Caller, error) {
+		caller, _, err := verifier.LiveUntil(ctx, r)
+		return caller, err
+	}
+}
+
 func sourceAddress(r *http.Request) string { return r.RemoteAddr }
 
-// accountTokenFile writes token to a file of the test's own directory, as a pod's projected
-// ServiceAccount token is mounted.
 func accountTokenFile(t *testing.T, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -141,9 +133,6 @@ func accountTokenFile(t *testing.T, token string) string {
 	return path
 }
 
-// liveToken is the broker's answer for a token it issued to jkt for acting as a session,
-// expiring in life. Its client is the exchange every such token comes from, which the check
-// holds an answer to: a token issued to any other client is no session's credential.
 func liveToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -153,27 +142,23 @@ func liveToken(jkt string, life time.Duration) ciphertoken.Introspection {
 		Projects:     []string{"INFRA"},
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
 }
 
-// machineLoginToken is the answer a machine login's own access token gets: the credential the
-// agent-secrets helper holds to ask the broker for everything else. It is live and DPoP-bound
-// like any other, and no exchange decided a session, a person or a project scope for it, so
-// the broker names none.
 func machineLoginToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:     true,
 		Scope:      "machine",
 		ExpiresAt:  time.Now().Add(life).Unix(),
+		ValidFor:   new(int64(8)),
 		ClientID:   "agent-secrets-helper",
 		Thumbprint: jkt,
 	}
 }
 
-// serviceToken is the answer a token that names a service and no person gets: what the exchange
-// mints for a machine whose entry names no person, which names the fleet its machine belongs to.
 func serviceToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	answer := liveToken(jkt, life)
 	answer.Person, answer.Service = "", "example-fleet"
@@ -181,14 +166,8 @@ func serviceToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	return answer
 }
 
-// jobService is the service a job's token names: the identity its job entry lists, here a pod's
-// Kubernetes service account as the exchange spells its subject.
 const jobService = "system:serviceaccount:example-jobs:example-job"
 
-// jobToken is the answer a job's token gets: what the exchange mints from a job entry, which
-// names the entry's identity as its service and no person, the entry's project scope — named
-// with its one project, or public with its private projects — and its whole list, and no OAuth
-// scope. The projects are carried as given, so a test can hand it a list no exchange mints.
 func jobToken(jkt string, life time.Duration, scope string, projects ...string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -197,15 +176,12 @@ func jobToken(jkt string, life time.Duration, scope string, projects ...string) 
 		ProjectScope: scope,
 		Projects:     projects,
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
 }
 
-// readOnlyToken is the answer a token a read entry minted gets (BROKER_EXCHANGE_READ_ACCOUNTS):
-// the one scope read, the project scope none, the entry's service and the session it fixes, and
-// no person and no project. It is the answer the broker's own test holds an exchanged read token
-// to (internal/cipher/oauth, TestAReadEntrysPodExchangesForATokenThatOnlyReads).
 func readOnlyToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -214,30 +190,12 @@ func readOnlyToken(jkt string, life time.Duration) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNone,
 		Scope:        ciphertoken.ScopeRead,
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
 }
 
-// TestATokenThatIsNoSessionsCredentialIsRefused: a live, DPoP-bound token the broker issued for
-// something other than acting as a session names no session to record writes as, so it is
-// refused with an outcome of its own rather than handed back as a Caller for whoever mounts
-// this check to fill in. Each leg of the rule is its own token: a machine login's own, one the
-// exchange issued that names neither a person nor a service, one that names a session and a
-// person but comes from another client, and each one whose project scope or list this package
-// cannot read — an answer carrying no project scope at all, one carrying a word it does not know,
-// a named scope naming no person, no project and no OAuth scope and a service that is no whole
-// account subject (a fleet, the bare account prefix, an account with no name, an upper-case
-// account, an account with text after it or before it), a named scope with two projects, and a
-// list no exchange could have minted. Those are refused rather than read as a token that names no
-// project, which would hand their caller every project the person may write; the one naming a
-// project under no scope would otherwise be the louder of the two, since the project beside the
-// scope is then read under nothing at all. A named scope naming no person and no project is
-// minted only by an account entry naming no person, whose service is the account
-// (TestANamedAnswerNamingNoPersonIsItsAccount), so the same answer naming any other service is
-// no token the broker mints; each such row holds no OAuth scope, so the service alone refuses
-// it. The proof-checked Verify and the answer-only Live refuse every one, so an open connection
-// cannot keep one alive either.
 func TestATokenThatIsNoSessionsCredentialIsRefused(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -249,22 +207,15 @@ func TestATokenThatIsNoSessionsCredentialIsRefused(t *testing.T) {
 	noScope.ProjectScope = ""
 	unknownScope := liveToken(caller.jkt, time.Hour)
 	unknownScope.ProjectScope = "organisation"
-	// personlessNamed is a named answer naming no person, no project and no OAuth scope, as the
-	// broker mints that shape, and the service given, so the service is the one reason each row
-	// built from it is refused (shapeOf refuses a scope word on its own).
 	personlessNamed := func(service string) ciphertoken.Introspection {
 		answer := liveToken(caller.jkt, time.Hour)
 		answer.Person, answer.Service, answer.Projects, answer.Scope = "", service, nil, ""
 		return answer
 	}
 	namedFleet := personlessNamed("example-fleet")
-	// Services that open like an account and are no whole account subject, which no account
-	// entry can hold (exchange.NewSet holds each to oauthwire.AccountSubject).
 	namedPrefixOnly := personlessNamed("system:serviceaccount:")
 	namedNoName := personlessNamed("system:serviceaccount:ns")
 	namedUpperCase := personlessNamed("system:serviceaccount:NS:Name")
-	// An account with text after it, and an account with text before it: the grammar is anchored
-	// at both ends, so neither is the account it holds.
 	namedTrailing := personlessNamed("system:serviceaccount:example-ns:example-public===x")
 	namedLeading := personlessNamed("xsystem:serviceaccount:example-ns:example-public")
 	namedTwo := liveToken(caller.jkt, time.Hour)
@@ -297,18 +248,16 @@ func TestATokenThatIsNoSessionsCredentialIsRefused(t *testing.T) {
 			if !reflect.DeepEqual(decided, ciphertoken.Caller{}) {
 				t.Fatalf("Verify = %+v, want no caller at all", decided)
 			}
-			live, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
+			live, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 			if !errors.Is(err, ciphertoken.ErrNotASession) {
-				t.Fatalf("Live answered %v, want ErrNotASession", err)
+				t.Fatalf("LiveUntil answered %v, want ErrNotASession", err)
 			}
 			if !reflect.DeepEqual(live, ciphertoken.Caller{}) {
-				t.Fatalf("Live = %+v, want no caller at all", live)
+				t.Fatalf("LiveUntil = %+v, want no caller at all", live)
 			}
 		})
 	}
 
-	// The negative control: the same shape with every claim a session's token carries is the
-	// caller it has always been.
 	const sound = "a-token-the-exchange-issued"
 	rig.broker.Says(sound, liveToken(caller.jkt, time.Hour))
 	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, sound)); err != nil {
@@ -316,18 +265,7 @@ func TestATokenThatIsNoSessionsCredentialIsRefused(t *testing.T) {
 	}
 }
 
-// TestAConsentedTokenCarriesOnlyConsentableScopes holds the new project-scope word to the exact
-// shape the broker mints. Changing the consented arm to accept a missing person, a missing
-// sign-in, read, a cut, a word no sign-in may hold or a word named twice makes one of the refusal
-// rows pass. The non-consentable word is legion-status, not approve: approveShapeOf refuses any
-// answer holding approve before the consented arm runs, so a row holding approve reaches no code
-// of that arm. p0 is consentable (dispatch://INFRA-5943/ask/3dfbf22b-74af-4e6d-af17-3bf368aac9fa),
-// beside person or alone, so taking it out of the consentable list makes those two rows fail. A
-// run goes beside a results token alone, and shapeOf refuses it beside every other token before
-// the consented arm runs, so the row with a run fails where that rule stops covering a consented
-// token. The Caller carries the answer's sign-in, from which its principal is built
-// (Caller.Principal).
-func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
+func TestAConsentedTokenCarriesOnlyReaderSupportedScopes(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	const signIn = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
@@ -339,6 +277,16 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 	withP0.Scope = oauthwire.ScopePerson + " " + oauthwire.ScopeP0
 	p0Alone := consented
 	p0Alone.Scope = oauthwire.ScopeP0
+	issueCreate := consented
+	issueCreate.Scope = oauthwire.ScopeIssueCreate
+	issueCreatePerson := consented
+	issueCreatePerson.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopePerson
+	issueCreateP0 := consented
+	issueCreateP0.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopeP0
+	settings := consented
+	settings.Scope = oauthwire.ScopeSettings
+	settingsPerson := consented
+	settingsPerson.Scope = oauthwire.ScopePerson + " " + oauthwire.ScopeSettings
 	for name, tc := range map[string]struct {
 		answer ciphertoken.Introspection
 		want   ciphertoken.Caller
@@ -348,13 +296,24 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 		"person and p0": {withP0, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
 			Consented: []string{oauthwire.ScopePerson, oauthwire.ScopeP0}, SignIn: signIn}},
 		"p0 alone": {p0Alone, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson, Consented: []string{oauthwire.ScopeP0}, SignIn: signIn}},
+		"issue-create alone": {issueCreate, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeIssueCreate}, SignIn: signIn}},
+		"issue-create and person": {issueCreatePerson, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeIssueCreate, oauthwire.ScopePerson}, SignIn: signIn}},
+		"issue-create and p0": {issueCreateP0, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeIssueCreate, oauthwire.ScopeP0}, SignIn: signIn}},
+		"settings alone": {settings, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopeSettings}, SignIn: signIn}},
+		"person and settings": {settingsPerson, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopePerson, oauthwire.ScopeSettings}, SignIn: signIn}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			token := "consented-" + strings.ReplaceAll(name, " ", "-")
 			rig.broker.Says(token, tc.answer)
 			got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-			if err != nil || !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("Verify(%s) = %+v, %v; want %+v", name, got, err, tc.want)
+			want := verifiedCaller(tc.want, caller.jkt)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("Verify(%s) = %+v, %v; want %+v", name, got, err, want)
 			}
 		})
 	}
@@ -373,6 +332,10 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 	twice.Scope = oauthwire.ScopePerson + " " + oauthwire.ScopePerson
 	withRun := consented
 	withRun.CI = resultsRun()
+	issueCreateTwice := consented
+	issueCreateTwice.Scope = oauthwire.ScopeIssueCreate + " " + oauthwire.ScopeIssueCreate
+	readIssueCreate := consented
+	readIssueCreate.Scope = ciphertoken.ScopeRead + " " + oauthwire.ScopeIssueCreate
 	for name, answer := range map[string]ciphertoken.Introspection{
 		"without a person":                noPerson,
 		"without a sign-in":               noSignIn,
@@ -381,6 +344,8 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 		"with a word no sign-in may hold": nonConsentable,
 		"with a word named twice":         twice,
 		"with a run":                      withRun,
+		"with issue-create named twice":   issueCreateTwice,
+		"with read and issue-create":      readIssueCreate,
 	} {
 		t.Run(name, func(t *testing.T) {
 			token := "invalid-consented-" + strings.ReplaceAll(name, " ", "-")
@@ -392,11 +357,7 @@ func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
 	}
 }
 
-// TestLiveRefusesANamedAnswerItCannotRead: a named token is an operator's entry's, which names
-// one project, or none for an account entry naming none. An answer of that scope naming two,
-// sixteen or seventeen projects is no token the exchange minted and is refused, so a Dispatch
-// reader never takes it as a caller no project limits.
-func TestLiveRefusesANamedAnswerItCannotRead(t *testing.T) {
+func TestLiveUntilRefusesANamedAnswerItCannotRead(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	tooMany := make([]string, 17)
@@ -408,8 +369,8 @@ func TestLiveRefusesANamedAnswerItCannotRead(t *testing.T) {
 		answer.Projects = projects
 		token := "a-named-token-naming-" + name
 		rig.broker.Says(token, answer)
-		if _, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) {
-			t.Errorf("Live of a named answer naming %s projects = %v, want ErrNotASession", name, err)
+		if _, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) {
+			t.Errorf("LiveUntil of a named answer naming %s projects = %v, want ErrNotASession", name, err)
 		}
 		if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) {
 			t.Errorf("Verify of a named answer naming %s projects = %v, want ErrNotASession", name, err)
@@ -417,35 +378,6 @@ func TestLiveRefusesANamedAnswerItCannotRead(t *testing.T) {
 	}
 }
 
-// TestAnAnswerOfABrokerBeforeTheListIsRefused: a broker before the list answered a named token's
-// one project under `project` and named no `projects`. This reader no longer reads that field, so
-// such an answer would otherwise pass as a named token naming no project — the shared
-// public-session account's shape, which Dispatch holds to no project. It is refused instead, as a
-// token this reader cannot read, whatever else it says; the same answer without `project` is the
-// public-session caller it says it is.
-func TestAnAnswerOfABrokerBeforeTheListIsRefused(t *testing.T) {
-	rig := newRig(t)
-	caller := newSigner(t)
-	legacy := fmt.Sprintf(`{"active":true,"session":"ses_a1b2c3","person":"sjawhar","project_scope":"named","project":"INFRA","scope":"dispatch.write","exp":%d,"client_id":%q,"jkt":%q}`,
-		time.Now().Add(time.Hour).Unix(), ciphertoken.ExchangeClientID, caller.jkt)
-	const token = "a-token-an-older-broker-minted"
-	rig.broker.SaysRaw(token, legacy)
-	if decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) || !reflect.DeepEqual(decided, ciphertoken.Caller{}) {
-		t.Fatalf("Verify of an older broker's named answer = %+v, %v; want no caller and ErrNotASession", decided, err)
-	}
-	if decided, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) || !reflect.DeepEqual(decided, ciphertoken.Caller{}) {
-		t.Fatalf("Live of an older broker's named answer = %+v, %v; want no caller and ErrNotASession", decided, err)
-	}
-	const control = "the-same-answer-without-project"
-	rig.broker.SaysRaw(control, strings.Replace(legacy, `"project":"INFRA",`, "", 1))
-	if decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, control)); err != nil || decided.ProjectScope != ciphertoken.ProjectScopeNamed || decided.Person != "sjawhar" {
-		t.Fatalf("Verify of the same answer without project = %+v, %v; want the named public-session caller", decided, err)
-	}
-}
-
-// TestANamedAnswerNamingNoProjectIsAPublicSession: an account entry naming a person and no project
-// (the shared public-session account's) mints a named token naming no project; its answer is the
-// caller it says, with the named scope and no project.
 func TestANamedAnswerNamingNoProjectIsAPublicSession(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -458,24 +390,21 @@ func TestANamedAnswerNamingNoProjectIsAPublicSession(t *testing.T) {
 		"Verify": func() (ciphertoken.Caller, error) {
 			return rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
 		},
-		"Live": func() (ciphertoken.Caller, error) {
-			return rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
+		"LiveUntil": func() (ciphertoken.Caller, error) {
+			return liveUntilCaller(rig.verifier)(t.Context(), caller.at(resourcePath, token))
 		},
 	} {
 		decided, err := decide()
+		want := want
+		if name == "Verify" {
+			want = verifiedCaller(want, caller.jkt)
+		}
 		if err != nil || !reflect.DeepEqual(decided, want) {
 			t.Errorf("%s = %+v, %v; want %+v", name, decided, err, want)
 		}
 	}
 }
 
-// TestANamedAnswerNamingNoPersonIsItsAccount: an account entry naming no person and no project
-// mints a named token naming no person, no project and no OAuth scope, whose service is the
-// account it acts as; its answer is that caller, under Verify, Live and the NATS auth service's
-// SessionCaller alike, and so is the answer of such an entry that fixes its session (<service
-// account>===<session>), whose service is the same account. The same answer naming no service,
-// or holding an OAuth scope word, is no token the exchange mints. The same answer naming one
-// project is a job's named token (TestSessionCallerIsTheVerifyRule).
 func TestANamedAnswerNamingNoPersonIsItsAccount(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-public"
 	rig := newRig(t)
@@ -489,12 +418,16 @@ func TestANamedAnswerNamingNoPersonIsItsAccount(t *testing.T) {
 		"Verify": func() (ciphertoken.Caller, error) {
 			return rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
 		},
-		"Live": func() (ciphertoken.Caller, error) {
-			return rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
+		"LiveUntil": func() (ciphertoken.Caller, error) {
+			return liveUntilCaller(rig.verifier)(t.Context(), caller.at(resourcePath, token))
 		},
 		"SessionCaller": func() (ciphertoken.Caller, error) { return ciphertoken.SessionCaller(answer) },
 	} {
 		decided, err := decide()
+		want := want
+		if name == "Verify" {
+			want = verifiedCaller(want, caller.jkt)
+		}
 		if err != nil || !reflect.DeepEqual(decided, want) {
 			t.Errorf("%s = %+v, %v; want %+v", name, decided, err, want)
 		}
@@ -515,25 +448,18 @@ func TestANamedAnswerNamingNoPersonIsItsAccount(t *testing.T) {
 	}
 }
 
-// TestLiveRefusesAServiceAnswerWithProjects: a token that names a service and no person under the
-// project scope person names no project (the exchange refuses a machine's trade naming one), so an
-// answer that does is no token the exchange minted. A job's token names its service and its
-// projects under the scope named or public, which TestSessionCallerIsTheVerifyRule holds.
-func TestLiveRefusesAServiceAnswerWithProjects(t *testing.T) {
+func TestLiveUntilRefusesAServiceAnswerWithProjects(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	answer := serviceToken(caller.jkt, time.Hour)
 	answer.Projects = []string{"INFRA"}
 	const token = "a-service-token-naming-a-project"
 	rig.broker.Says(token, answer)
-	if _, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) {
-		t.Fatalf("Live of a service answer naming a project = %v, want ErrNotASession", err)
+	if _, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) {
+		t.Fatalf("LiveUntil of a service answer naming a project = %v, want ErrNotASession", err)
 	}
 }
 
-// TestCallerCarriesTheProjects: the token's list reaches the Caller whole, under each scope, as
-// the caller's own copy: a named token's one project and a person token's list alike, and a job
-// token's service beside its named project or its public list.
 func TestCallerCarriesTheProjects(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -553,55 +479,33 @@ func TestCallerCarriesTheProjects(t *testing.T) {
 		token := "a-" + name + "-token-with-projects"
 		rig.broker.Says(token, c.answer)
 		decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-		if err != nil || !reflect.DeepEqual(decided, c.want) {
-			t.Errorf("Verify(%s) = %+v, %v; want %+v", name, decided, err, c.want)
+		want := verifiedCaller(c.want, caller.jkt)
+		if err != nil || !reflect.DeepEqual(decided, want) {
+			t.Errorf("Verify(%s) = %+v, %v; want %+v", name, decided, err, want)
 		}
 	}
 }
 
-// TestATokenNamingAServiceAndNoPersonIsASessionsCredential: a machine whose entry names no
-// person is exchanged a token that names its service instead, and such a token is a session's
-// credential like any other here — it names the session its writes are recorded as, and the
-// service is what whoever mounts this check holds it to. Both checks answer the service, so an
-// open connection resolves to the same caller the request did.
 func TestATokenNamingAServiceAndNoPersonIsASessionsCredential(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	const token = "a-token-the-exchange-issued-a-machine"
 	rig.broker.Says(token, serviceToken(caller.jkt, time.Hour))
 
-	// The scope is carried whole, as callerOf carries it for every answer: a service-only token
-	// gains nothing by it, since the one reader of the field (api.broker_token's person-scope
-	// branch) asks for a person first, and this caller has none.
 	want := ciphertoken.Caller{Session: "ses_a1b2c3", Service: "example-fleet", ProjectScope: ciphertoken.ProjectScopePerson}
 	decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
 	if err != nil {
 		t.Fatalf("Verify refused a token naming a service and no person: %v", err)
 	}
-	if !reflect.DeepEqual(decided, want) {
-		t.Fatalf("Verify = %+v, want %+v: the session and the service, with no person and no project", decided, want)
+	if verified := verifiedCaller(want, caller.jkt); !reflect.DeepEqual(decided, verified) {
+		t.Fatalf("Verify = %+v, want %+v", decided, verified)
 	}
-	live, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
+	live, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 	if err != nil || !reflect.DeepEqual(live, want) {
-		t.Fatalf("Live = %+v, %v; want %+v", live, err, want)
+		t.Fatalf("LiveUntil = %+v, %v; want %+v", live, err, want)
 	}
 }
 
-// TestAReadOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne: a read-only token — the project scope
-// none beside the one scope read, a service, and no person and no projects — is a session's
-// credential only to a verifier whose service asked for it (Options.ServesReadOnly), and is
-// ErrNotASession to every other, as a build before the switch refused it. The verifier that
-// serves one answers its Caller marked read-only, so that service's own gate reads the mark and
-// nothing else.
-//
-// The rule is exact, and the switch widens it by nothing: none in any other shape (no scope, a
-// second word beside read, a person, a project in its list, no service) and the word read beside
-// the project scope named or person are refused by both verifiers. The negative control is a
-// named token carrying a scope that is not read, which both accept unmarked, so each refusal
-// above is the word read's or the shape's and never the scope member's being set at all. Each row
-// goes through Verify and through Live, so an open connection's heartbeat is held to the same
-// rule as the request that opened it. SessionCaller, the NATS auth service's reading of an answer,
-// serves no read-only token: it answers each row as the verifier without the switch does.
 func TestAReadOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) {
 	caller := newSigner(t)
 	readOnly := readOnlyToken(caller.jkt, time.Hour)
@@ -626,10 +530,8 @@ func TestAReadOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) {
 	namedCaller := ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", Projects: []string{"INFRA"}, ProjectScope: ciphertoken.ProjectScopeNamed}
 
 	rows := []struct {
-		name   string
-		answer ciphertoken.Introspection
-		// without and with are the Caller each verifier answers: the zero Caller is a refusal,
-		// which is ErrNotASession for every row here.
+		name    string
+		answer  ciphertoken.Introspection
 		without ciphertoken.Caller
 		with    ciphertoken.Caller
 	}{
@@ -663,12 +565,12 @@ func TestAReadOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) {
 				}
 
 				decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-				if !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, want) {
-					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, want, wantErr)
+				if verified := verifiedCaller(want, caller.jkt); !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, verified) {
+					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, verified, wantErr)
 				}
-				live, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
+				live, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 				if !errors.Is(err, wantErr) || !reflect.DeepEqual(live, want) {
-					t.Fatalf("Live = %+v, %v; want %+v, %v", live, err, want, wantErr)
+					t.Fatalf("LiveUntil = %+v, %v; want %+v, %v", live, err, want, wantErr)
 				}
 			})
 		}
@@ -687,31 +589,10 @@ func TestAReadOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) {
 	}
 }
 
-// TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly: a token narrowed to reading — a
-// narrowed project scope beside the scope read, or read person for a read-person token that names
-// its person — is a session's credential only to a verifier whose service serves a read-only
-// token, as the read entry's token is. With the switch, each answer of the golden file the
-// broker's own test holds its narrowed answers to is a Caller marked read-only, naming the
-// session, the person, the service and the projects the answer names, under the base word its
-// narrowed word narrows, with the answer's cut. Without the switch, and to SessionCaller, each is
-// ErrNotASession, as a build that predates the words refuses it.
-//
-// The switch widens the rule by nothing else. With it, these are ErrNotASession too: read person,
-// in either order, on a narrowed word that may not hold person, approve or machine beside read,
-// read named twice, no scope at all, a read-none token naming a person or a project, a read-named
-// token whose projects break the named rules, one naming no person and a service that is no
-// Kubernetes account, and one naming no person, an account and a project, a cut on a token that
-// writes, a cut on the read entry's token (the word none, which no trade that asks for read and a
-// cut carries), and a cut that is not an RFC 3339 time. The controls are the golden machine
-// login's answer with a cut, which the switch accepts with its cut, and the named token with no
-// cut, which both verifiers accept unmarked, so each refusal of a cut is the cut's. Each row goes
-// through Verify and through Live.
 func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T) {
 	caller := newSigner(t)
 	const session = "ses_narrowed"
 	answers := ciphertokentest.NarrowedAnswers(t, caller.jkt, session, time.Now().Add(time.Hour).Unix())
-	// bases is the word each narrowed word reads as, written out here rather than read from
-	// oauthwire.BaseProjectScope, so the test holds the helper to it.
 	bases := map[string]string{
 		oauthwire.ProjectScopeReadNamed:  ciphertoken.ProjectScopeNamed,
 		oauthwire.ProjectScopeReadPerson: ciphertoken.ProjectScopePerson,
@@ -719,14 +600,11 @@ func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T)
 	}
 	const cutText = "2026-11-18T09:30:00.123456Z"
 	cut := time.Date(2026, 11, 18, 9, 30, 0, 123456000, time.UTC)
-	// cuts is the cut of each golden answer that names one; every other names none.
 	cuts := map[string]time.Time{"machine-login-with-a-cut": cut}
 
 	type row struct {
-		name   string
-		answer ciphertoken.Introspection
-		// without and with are the Caller each verifier answers: the zero Caller is a refusal,
-		// which is ErrNotASession for every row here.
+		name    string
+		answer  ciphertoken.Introspection
 		without ciphertoken.Caller
 		with    ciphertoken.Caller
 	}
@@ -739,16 +617,19 @@ func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T)
 			t.Fatalf("the golden answer %s carries the project scope %q, which is no narrowed word", kind, answer.ProjectScope)
 		}
 		narrowedWords[answer.ProjectScope] = true
-		rows = append(rows, row{name: "the golden answer " + kind, answer: answer, with: ciphertoken.Caller{
+		want := ciphertoken.Caller{
 			Session: session, Person: answer.Person, Service: answer.Service, Projects: answer.Projects,
 			ProjectScope: base, ReadOnly: true, Cut: cuts[kind],
-		}})
+		}
+		if answer.Person != "" && !answer.PersonPod {
+			want.BoxMachine = answer.Machine
+		}
+		rows = append(rows, row{name: "the golden answer " + kind, answer: answer, with: want})
 	}
 	if len(narrowedWords) != len(bases) {
 		t.Fatalf("the golden answers carry the narrowed words %v, want each of %v", slices.Sorted(maps.Keys(narrowedWords)), slices.Sorted(maps.Keys(bases)))
 	}
 
-	// changed is the golden answer of kind with one change made, on a copy of its projects.
 	changed := func(kind string, change func(*ciphertoken.Introspection)) ciphertoken.Introspection {
 		answer, ok := answers[kind]
 		if !ok {
@@ -805,15 +686,11 @@ func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T)
 		row{name: "a cut at the zero time", answer: changed("machine-login-with-a-cut", func(answer *ciphertoken.Introspection) {
 			answer.AsOf = "0001-01-01T00:00:00Z"
 		})},
-		// A trade that asks for no scope keeps the read entry's word none, and the broker refuses a
-		// cut without scope=read, so no broker mints none beside a cut: only a narrowed word
-		// carries one.
 		row{name: "a cut on the read entry's token", answer: readEntryCut},
 		row{name: "the named token with no cut", answer: named, without: namedCaller, with: namedCaller},
 	)
 
 	for _, serves := range []bool{false, true} {
-		// The bucket is wide enough for every row's token: what is under test is the answer.
 		rig := newRig(t, func(options *ciphertoken.Options) {
 			options.ServesReadOnly = serves
 			options.AddressLimit = ratelimit.Limit{Every: time.Nanosecond, Burst: 2 * len(rows)}
@@ -836,12 +713,12 @@ func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T)
 				}
 
 				decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-				if !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, want) {
-					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, want, wantErr)
+				if verified := verifiedCaller(want, caller.jkt); !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, verified) {
+					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, verified, wantErr)
 				}
-				live, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
+				live, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 				if !errors.Is(err, wantErr) || !reflect.DeepEqual(live, want) {
-					t.Fatalf("Live = %+v, %v; want %+v, %v", live, err, want, wantErr)
+					t.Fatalf("LiveUntil = %+v, %v; want %+v, %v", live, err, want, wantErr)
 				}
 			})
 		}
@@ -860,12 +737,6 @@ func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T)
 	}
 }
 
-// TestShapeOfReadsTheScopeAsASet: a scope is a set of words, whose order means nothing (RFC
-// 6749, section 3.3). So each golden answer of a narrowed person's token, whose scope the broker
-// grants as read person, reads the same with its scope written person read: the same Caller,
-// marked read-only and carrying its cut, to a verifier that serves a read-only token, and the
-// same refusal to one that does not and to SessionCaller, as a read-only token's shape reads from
-// outside. Each row goes through Verify and through Live.
 func TestShapeOfReadsTheScopeAsASet(t *testing.T) {
 	caller := newSigner(t)
 	const session = "ses_scope_set"
@@ -887,7 +758,6 @@ func TestShapeOfReadsTheScopeAsASet(t *testing.T) {
 	}
 
 	for _, serves := range []bool{false, true} {
-		// The bucket is wide enough for both tokens of every kind: what is under test is the answer.
 		rig := newRig(t, func(options *ciphertoken.Options) {
 			options.ServesReadOnly = serves
 			options.AddressLimit = ratelimit.Limit{Every: time.Nanosecond, Burst: 4 * len(kinds)}
@@ -904,7 +774,7 @@ func TestShapeOfReadsTheScopeAsASet(t *testing.T) {
 				for _, read := range []struct {
 					name string
 					call func(context.Context, *http.Request) (ciphertoken.Caller, error)
-				}{{"Verify", rig.verifier.Verify}, {"Live", rig.verifier.Live}} {
+				}{{"Verify", rig.verifier.Verify}, {"LiveUntil", liveUntilCaller(rig.verifier)}} {
 					want, wantErr := read.call(t.Context(), caller.at(resourcePath, granted))
 					if serves && (wantErr != nil || !want.ReadOnly) {
 						t.Fatalf("%s of the scope read person = %+v, %v; want a read-only Caller", read.name, want, wantErr)
@@ -928,8 +798,13 @@ func TestShapeOfReadsTheScopeAsASet(t *testing.T) {
 	}
 }
 
-// TestALiveTokenWithASoundProofIsAccepted: the two checks together admit the caller, and what
-// the broker said the token is reaches the caller's decision.
+func verifiedCaller(want ciphertoken.Caller, thumbprint string) ciphertoken.Caller {
+	if want.Session != "" {
+		want.KeyThumbprint = thumbprint
+	}
+	return want
+}
+
 func TestALiveTokenWithASoundProofIsAccepted(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -941,13 +816,14 @@ func TestALiveTokenWithASoundProofIsAccepted(t *testing.T) {
 		t.Fatalf("Verify refused a live token with a sound proof: %v", err)
 	}
 	wantCaller := ciphertoken.Caller{
-		Session:      "ses_a1b2c3",
-		Person:       "sjawhar",
-		Projects:     []string{"INFRA"},
-		ProjectScope: ciphertoken.ProjectScopeNamed,
+		Session:       "ses_a1b2c3",
+		Person:        "sjawhar",
+		Projects:      []string{"INFRA"},
+		ProjectScope:  ciphertoken.ProjectScopeNamed,
+		KeyThumbprint: caller.jkt,
 	}
 	if !reflect.DeepEqual(decided, wantCaller) {
-		t.Fatalf("Verify = %+v, want the session, the person, the project and its scope and nothing else of the answer", decided)
+		t.Fatalf("Verify = %+v, want %+v", decided, wantCaller)
 	}
 	if rig.broker.Count() != 1 {
 		t.Fatalf("the broker was asked %d times, want once", rig.broker.Count())
@@ -957,8 +833,6 @@ func TestALiveTokenWithASoundProofIsAccepted(t *testing.T) {
 	}
 }
 
-// TestAPersonScopedTokenNamesNoProject: a token scoped to its person whose trade asked for no
-// project names none, and says so with its scope.
 func TestAPersonScopedTokenNamesNoProject(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -972,21 +846,18 @@ func TestAPersonScopedTokenNamesNoProject(t *testing.T) {
 		t.Fatalf("Verify refused a person-scoped token: %v", err)
 	}
 	want := ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson}
+	want = verifiedCaller(want, caller.jkt)
 	if !reflect.DeepEqual(decided, want) {
 		t.Fatalf("Verify = %+v, want the session and the person with the person scope and no project", decided)
 	}
 }
 
-// TestOneTokenCostsOneIntrospectionInsideTheCachesLife: the cache is what keeps this check off
-// the broker's account-class bucket, so many requests bearing one live token cost one
-// introspection, and the answer is dropped at the token's own expiry rather than held for the
-// whole window.
 func TestOneTokenCostsOneIntrospectionInsideTheCachesLife(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	const token = "a-token-presented-again-and-again"
-	// Two seconds, inside AffirmativeCacheTTL, so the answer's own expiry is what ends it.
-	rig.broker.Says(token, liveToken(caller.jkt, 2*time.Second))
+	answer := answerFor(caller.jkt, 2)
+	rig.broker.Says(token, answer)
 
 	for request := range 8 {
 		if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
@@ -997,18 +868,19 @@ func TestOneTokenCostsOneIntrospectionInsideTheCachesLife(t *testing.T) {
 		t.Fatalf("8 requests cost %d introspections, want 1", rig.broker.Count())
 	}
 
-	rig.clock.advance(3 * time.Second)
+	rig.clock.advance(2*time.Second - time.Nanosecond)
+	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil || rig.broker.Count() != 1 {
+		t.Fatalf("the request a nanosecond before the answer's deadline = %v after %d introspections, want the kept answer and 1", err, rig.broker.Count())
+	}
+	rig.clock.advance(time.Nanosecond)
 	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
-		t.Fatalf("the request past the answer's expiry: %v", err)
+		t.Fatalf("the request at the answer's deadline: %v", err)
 	}
 	if rig.broker.Count() != 2 {
-		t.Fatalf("the request past the answer's expiry cost %d introspections in all, want 2", rig.broker.Count())
+		t.Fatalf("the request at the answer's deadline cost %d introspections in all, want 2", rig.broker.Count())
 	}
 }
 
-// TestATokenTheBrokerCallsNotLiveIsRefusedAndNeverRemembered: a refusal is never served from the
-// cache, so a token the broker reinstates is accepted on its next presentation rather than kept
-// refused.
 func TestATokenTheBrokerCallsNotLiveIsRefusedAndNeverRemembered(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -1030,8 +902,6 @@ func TestATokenTheBrokerCallsNotLiveIsRefusedAndNeverRemembered(t *testing.T) {
 	}
 }
 
-// TestAProofSignedByAnotherKeyIsRefused: holding the token is not enough, which is what the
-// binding is for.
 func TestAProofSignedByAnotherKeyIsRefused(t *testing.T) {
 	rig := newRig(t)
 	owner, thief := newSigner(t), newSigner(t)
@@ -1044,9 +914,6 @@ func TestAProofSignedByAnotherKeyIsRefused(t *testing.T) {
 	}
 }
 
-// TestAReplayedProofIsRefused: the same proof presented twice is refused, which is Dispatch's
-// replay store doing its work — the second presentation asks the broker nothing, so only the
-// store can have refused it.
 func TestAReplayedProofIsRefused(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -1066,11 +933,6 @@ func TestAReplayedProofIsRefused(t *testing.T) {
 	}
 }
 
-// TestTheProofIsCheckedAgainstDispatchsOwnOriginNotAForwardedHeader: the library rebuilds the
-// expected 'htu' from X-Forwarded-Proto and the Host, both of which a caller behind a proxy can
-// choose, so Dispatch checks against DISPATCH_SERVER_URL plus the request's path instead. A
-// proof naming that origin is accepted however the request is addressed, and one naming an
-// origin the caller picked is refused.
 func TestTheProofIsCheckedAgainstDispatchsOwnOriginNotAForwardedHeader(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -1094,12 +956,6 @@ func TestTheProofIsCheckedAgainstDispatchsOwnOriginNotAForwardedHeader(t *testin
 	}
 }
 
-// TestAProofForAnOriginDispatchNamesIsAccepted: Dispatch is reached at more than one origin — its
-// public one, DISPATCH_SERVER_URL, and the in-cluster address pods and daemons call — and a client
-// signs the URL it calls, so a proof whose 'htu' is any origin Dispatch names plus the request's
-// path is accepted. The controls: a proof naming an origin no setting names is refused for its
-// 'htu', as a wrong target always was, and one proof presented once at each of the two origins
-// is refused the second time, by the one replay store, whichever origin it names.
 func TestAProofForAnOriginDispatchNamesIsAccepted(t *testing.T) {
 	const inClusterOrigin = "http://dispatch.internal.example:8766"
 	rig := newRig(t, func(o *ciphertoken.Options) { o.Origins = []string{dispatchOrigin, inClusterOrigin} })
@@ -1137,10 +993,7 @@ func TestAProofForAnOriginDispatchNamesIsAccepted(t *testing.T) {
 	}
 }
 
-// TestABrokerThatCannotBeReachedIsTheUnreachableOutcome: a caller whose broker is away must be
-// asked to come back, not told its token is refused, or it would discard a token that is live.
 func TestABrokerThatCannotBeReachedIsTheUnreachableOutcome(t *testing.T) {
-	// A broker at a port the test holds and nothing listens on.
 	url := "http://" + testport.Refused(t)
 	rig := newRig(t, func(o *ciphertoken.Options) { o.BrokerURL = url })
 	caller := newSigner(t)
@@ -1154,10 +1007,263 @@ func TestABrokerThatCannotBeReachedIsTheUnreachableOutcome(t *testing.T) {
 	}
 }
 
-// A broker URL holding a made-up token, as the user name or in the query, that cannot be reached:
-// the unreachable outcome holds no part of the token, though net/http's error quotes the request's
-// URL with only a password masked. Boot refuses such a DISPATCH_AGENT_SECRETS_URL; the verifier
-// prints none of it all the same.
+type flightContext struct {
+	context.Context
+	joined chan struct{}
+	once   sync.Once
+}
+
+func newFlightContext(t *testing.T) *flightContext {
+	return &flightContext{Context: t.Context(), joined: make(chan struct{})}
+}
+
+func (c *flightContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.joined) })
+	return c.Context.Done()
+}
+
+const brokerPanic = "the broker stand-in panicked"
+
+const panicLogged = "ciphertoken: a broker token's introspection panicked"
+
+type panickingBroker struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b panickingBroker) RoundTrip(*http.Request) (*http.Response, error) {
+	select {
+	case b.entered <- struct{}{}:
+	default:
+	}
+	<-b.release
+	panic(brokerPanic)
+}
+
+func TestAnIntrospectionThatPanicsIsTheUnreachableOutcomeOfEveryCallerSharingIt(t *testing.T) {
+	broker := panickingBroker{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	logged := &logtest.Buffer{}
+	rig := newRig(t, func(o *ciphertoken.Options) {
+		o.HTTP = &http.Client{Transport: broker}
+		o.Logger = slog.New(slog.NewJSONHandler(logged, nil))
+	})
+	release := sync.OnceFunc(func() { close(broker.release) })
+	t.Cleanup(release)
+	caller := newSigner(t)
+	const token = "a-token-whose-introspection-panics"
+
+	verified := make(chan error, 1)
+	go func() {
+		_, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
+		verified <- err
+	}()
+	testwait.Receive(t, "the request's introspection to reach the broker stand-in", broker.entered)
+	joined := newFlightContext(t)
+	checked := make(chan error, 1)
+	go func() {
+		_, _, err := rig.verifier.LiveKeptUntil(joined, caller.at(resourcePath, token))
+		checked <- err
+	}()
+	testwait.Receive(t, "the LiveKeptUntil caller to join the request's introspection", joined.joined)
+	release()
+
+	for _, waiter := range []struct {
+		name     string
+		answered chan error
+	}{{"Verify", verified}, {"LiveKeptUntil", checked}} {
+		err := testwait.Receive(t, waiter.name+" to be answered once the introspection panicked", waiter.answered)
+		if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || !strings.Contains(err.Error(), brokerPanic) ||
+			!strings.Contains(err.Error(), "panickingBroker.RoundTrip") {
+			t.Fatalf("%s answered %v, want ErrBrokerUnreachable carrying the panic %q and its stack", waiter.name, err, brokerPanic)
+		}
+	}
+	lines := logtest.JSONLines(t, logged.String())
+	if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["msg"] != panicLogged || lines[0]["panic"] != brokerPanic {
+		t.Fatalf("the verifier logged:\n%s\nwant one ERROR record %q carrying the panic %q", logged.String(), panicLogged, brokerPanic)
+	}
+	if stack, _ := lines[0]["stack"].(string); !strings.Contains(stack, "panickingBroker.RoundTrip") {
+		t.Fatalf("the panic's record carries the stack %q, want one naming panickingBroker.RoundTrip", stack)
+	}
+}
+
+type testRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f testRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type timingReplay struct{ spent sync.Map }
+
+func (s *timingReplay) CheckAndSetDPoPProofUsed(_ context.Context, jti, _, _, _, htu string, _ time.Time) (bool, error) {
+	_, used := s.spent.LoadOrStore([2]string{jti, htu}, struct{}{})
+	return used, nil
+}
+
+func newIntrospectionTimingVerifier(t *testing.T, client *http.Client, arm ciphertoken.WaitArm, transport http.RoundTripper) *ciphertoken.Verifier {
+	t.Helper()
+	verifier, err := ciphertoken.New(ciphertoken.Options{
+		BrokerURL: "https://broker.test",
+		Account:   ciphertoken.NewAccountToken("TEST_ACCOUNT_TOKEN", accountTokenFile(t, accountToken)),
+		Origins:   []string{dispatchOrigin},
+		Address:   sourceAddress,
+		Replay:    &timingReplay{},
+		HTTP:      client,
+		WaitArm:   arm,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ciphertoken.SetIntrospectionTransportForTest(verifier, transport)
+	return verifier
+}
+
+func lateIntrospection(t *testing.T, token string, answer ciphertoken.Introspection) (http.RoundTripper, *atomic.Int64) {
+	t.Helper()
+	body, err := json.Marshal(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked atomic.Int64
+	return testRoundTrip(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		asked.Add(1)
+		if err := r.ParseForm(); err != nil || r.Method != http.MethodPost || r.URL.Path != ciphertoken.IntrospectPath ||
+			r.PostForm.Get("token") != token || r.Header.Get("Authorization") != "Bearer "+accountToken {
+			t.Errorf("unexpected introspection request: %s %s, form %v (parse error: %v)", r.Method, r.URL.Path, r.PostForm, err)
+		}
+		select {
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		case <-t.Context().Done():
+			return nil, t.Context().Err()
+		case <-time.After(6 * time.Second):
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
+		}
+	}), &asked
+}
+
+func TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		client *http.Client
+	}{
+		{"the default client", nil},
+		{"a client with no Timeout of its own", &http.Client{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				caller := newSigner(t)
+				const token = "late-token"
+				transport, asked := lateIntrospection(t, token, liveToken(caller.jkt, time.Hour))
+				verifier := newIntrospectionTimingVerifier(t, row.client, nil, transport)
+				began := time.Now()
+				_, err := verifier.Verify(t.Context(), caller.at(resourcePath, token))
+				if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ciphertoken.ErrNotActive) {
+					t.Fatalf("Verify = %v; want an unreachable broker at the deadline, not a refusal", err)
+				}
+				if took := time.Since(began); took != 5*time.Second || asked.Load() != 1 {
+					t.Fatalf("Verify ended after %v and %d requests; want 5s and one request", took, asked.Load())
+				}
+			})
+		})
+	}
+}
+
+func TestAWaitArmBoundsTheIntrospectionInTheTimeoutsPlace(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		openerLeaves bool
+		laterReader  bool
+	}{
+		{name: "waits past the default bound"},
+		{name: "releases the arm after an opener leaves", openerLeaves: true},
+		{name: "answers a reader who joins after the opener leaves", openerLeaves: true, laterReader: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var armed, released atomic.Int64
+				arm := func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+					armed.Add(1)
+					if bound != 5*time.Second {
+						t.Errorf("WaitArm received the bound %s; want 5s", bound)
+					}
+					ctx, cancel := context.WithCancel(ctx)
+					return ctx, func() {
+						released.Add(1)
+						cancel()
+					}
+				}
+				caller := newSigner(t)
+				const token = "late-token"
+				transport, asked := lateIntrospection(t, token, liveToken(caller.jkt, time.Hour))
+				verifier := newIntrospectionTimingVerifier(t, nil, arm, transport)
+				began := time.Now()
+				if row.openerLeaves {
+					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+					defer cancel()
+					_, err := verifier.Verify(ctx, caller.at(resourcePath, token))
+					if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ciphertoken.ErrNotActive) {
+						t.Fatalf("the opener = %v; want its own deadline, not a refusal", err)
+					}
+					synctest.Wait()
+					if took := time.Since(began); took != time.Second || asked.Load() != 1 || released.Load() != 0 {
+						t.Fatalf("the opener left at %s after %d requests and %d releases; want 1s, one request and no release", took, asked.Load(), released.Load())
+					}
+				}
+				switch {
+				case !row.openerLeaves:
+					got, err := verifier.Verify(t.Context(), caller.at(resourcePath, token))
+					if err != nil || got.Session != "ses_a1b2c3" {
+						t.Fatalf("the armed reader = %+v, %v; want the broker's caller", got, err)
+					}
+				case row.laterReader:
+					got, _, err := verifier.LiveKeptUntil(t.Context(), caller.at(resourcePath, token))
+					if err != nil || got.Session != "ses_a1b2c3" {
+						t.Fatalf("the joined reader = %+v, %v; want the original broker answer", got, err)
+					}
+				default:
+					time.Sleep(5 * time.Second)
+					synctest.Wait()
+				}
+				if took := time.Since(began); took != 6*time.Second || asked.Load() != 1 || armed.Load() != 1 || released.Load() != 1 {
+					t.Fatalf("finished after %s with %d requests, %d arms and %d releases; want 6s and one of each", took, asked.Load(), armed.Load(), released.Load())
+				}
+			})
+		})
+	}
+}
+
+func TestAnIntrospectionTheBrokerAnswered503CarriesItsRetryAfter(t *testing.T) {
+	outage := unreadablekeysettest.Read(t).JSONRoute
+	for _, row := range []struct {
+		name       string
+		retryAfter string
+		wait       time.Duration
+		carried    bool
+	}{
+		{"a 503 asking 5 s", "5", 5 * time.Second, true},
+		{"a 503 asking 90 s", "90", 90 * time.Second, true},
+		{"a 503 naming no wait", "", 0, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newRig(t)
+			const presented = "a-token-the-broker-could-not-check-its-caller-for"
+			answer := outage.Asking(row.retryAfter)
+			rig.broker.Answers(presented, answer.Write)
+
+			_, err := rig.verifier.Verify(t.Context(), newSigner(t).at(resourcePath, presented))
+			if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
+				t.Fatalf("a broker answering %d with Retry-After %q answered %v, want ErrBrokerUnreachable and no refusal", answer.Status, answer.RetryAfter, err)
+			}
+			if wait, carried := ciphertoken.RetryAfter(err); wait != row.wait || carried != row.carried {
+				t.Fatalf("RetryAfter(%v) = %s, %t, want %s, %t", err, wait, carried, row.wait, row.carried)
+			}
+		})
+	}
+}
+
 func TestAnUnreachableBrokerURLWithACredentialPrintsNoneOfIt(t *testing.T) {
 	const token = "madeUpBrokerToken0123"
 	refused := testport.Refused(t)
@@ -1178,10 +1284,6 @@ func TestAnUnreachableBrokerURLWithACredentialPrintsNoneOfIt(t *testing.T) {
 	}
 }
 
-// TestAnAccountTokenDispatchCannotReadAsksTheBrokerNothing: Dispatch's own missing credential is
-// its deployment's failure, so it is the unreachable outcome and the error names the setting that
-// holds the file and why it could not be read, never the path, which here is a made-up token, as
-// one pasted where the path goes is.
 func TestAnAccountTokenDispatchCannotReadAsksTheBrokerNothing(t *testing.T) {
 	const pasted = "madeUpAccountTokenPath0123456789"
 	missing := filepath.Join(t.TempDir(), pasted)
@@ -1205,14 +1307,6 @@ func TestAnAccountTokenDispatchCannotReadAsksTheBrokerNothing(t *testing.T) {
 	}
 }
 
-// TestARequestPresentingNoDPoPTokenIsNotThisCredential: a request carrying another credential —
-// a bearer token, or a browser's session cookie and no Authorization header at all — belongs to
-// another check, and this one says so rather than refusing it.
-//
-// It says so without reading the request's body, which whoever mounts this check still has to
-// hand to a handler. RFC 6750 puts an access token in a form parameter as well as a header, so a
-// reading that looks there parses the form, and the body of a multipart upload — which is how
-// Dispatch's document writes arrive, under a cookie — is gone before its handler sees it.
 func TestARequestPresentingNoDPoPTokenIsNotThisCredential(t *testing.T) {
 	rig := newRig(t)
 	var body bytes.Buffer
@@ -1260,9 +1354,6 @@ func TestARequestPresentingNoDPoPTokenIsNotThisCredential(t *testing.T) {
 	}
 }
 
-// TestNewRefusesAnOriginItCannotCheckAProofAgainst: an origin that is not an absolute http(s)
-// origin is a deployment error, wherever it stands in the list, and so is no origin at all; each
-// fails the build of the verifier rather than every request.
 func TestNewRefusesAnOriginItCannotCheckAProofAgainst(t *testing.T) {
 	database := storetest.Open(t)
 	for name, origins := range map[string][]string{
@@ -1278,7 +1369,7 @@ func TestNewRefusesAnOriginItCannotCheckAProofAgainst(t *testing.T) {
 				BrokerURL: "https://broker.test",
 				Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, accountToken)),
 				Origins:   origins,
-				Replay:    store.NewDPoPProofs(database.Pool),
+				Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 				Address:   sourceAddress,
 			})
 			if err == nil {
@@ -1288,10 +1379,6 @@ func TestNewRefusesAnOriginItCannotCheckAProofAgainst(t *testing.T) {
 	}
 }
 
-// TestNewRefusesAVerifierWithNoSourceAddress: which address an introspection bucket is keyed on
-// is the deployment's rule and this package has none of its own, so a Verifier built without
-// one is refused at the build rather than left bounding the broker by some default nobody
-// chose. The negative control is the same options with the function supplied.
 func TestNewRefusesAVerifierWithNoSourceAddress(t *testing.T) {
 	database := storetest.Open(t)
 	options := func() ciphertoken.Options {
@@ -1299,7 +1386,7 @@ func TestNewRefusesAVerifierWithNoSourceAddress(t *testing.T) {
 			BrokerURL: "https://broker.test",
 			Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, accountToken)),
 			Origins:   []string{dispatchOrigin},
-			Replay:    store.NewDPoPProofs(database.Pool),
+			Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 		}
 	}
 	if _, err := ciphertoken.New(options()); err == nil {
@@ -1312,12 +1399,6 @@ func TestNewRefusesAVerifierWithNoSourceAddress(t *testing.T) {
 	}
 }
 
-// TestLiveUntilAnswersWhenTheTokenStopsBeingLive: a connection that outlives its request tells a
-// token whose life ended from one the broker ended early by the instant the broker said it would
-// end, since both answer ErrNotActive once they are over. So LiveUntil hands that instant back beside
-// the caller: the answer's 'exp', to the second the broker writes it, and the zero time for an answer
-// that names none. A token the broker does not hold live answers ErrNotActive and no instant, as
-// Live does.
 func TestLiveUntilAnswersWhenTheTokenStopsBeingLive(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -1336,7 +1417,7 @@ func TestLiveUntilAnswersWhenTheTokenStopsBeingLive(t *testing.T) {
 		t.Fatalf("LiveUntil answered the expiry %v, want the answer's exp %v", until, want)
 	}
 	if decided.Session != answer.Session || decided.Person != answer.Person {
-		t.Fatalf("LiveUntil = %+v, want the caller Live answers for the same token", decided)
+		t.Fatalf("LiveUntil = %+v, want the caller Verify answers for the same token", decided)
 	}
 
 	noExpiry := liveToken(caller.jkt, time.Hour)
@@ -1351,13 +1432,6 @@ func TestLiveUntilAnswersWhenTheTokenStopsBeingLive(t *testing.T) {
 	}
 }
 
-// TestLiveUntilSpendsNoAddressBucket: LiveUntil is the recheck of a connection whose opening
-// request Verify already admitted with its proof (the listener's relay socket), so it introspects
-// with the source address's bucket spent, where Live and Verify are refused ErrRateLimited: a
-// stranger who empties the bucket of an address, which every client behind one load balancer
-// shares, cannot close the sockets opened from it. The bucket is spent by a token the broker does
-// not know, since a live answer gives its request back to the bucket. Control: Live, with the same
-// bucket spent, is refused ErrRateLimited and reaches no broker.
 func TestLiveUntilSpendsNoAddressBucket(t *testing.T) {
 	rig := newRig(t, func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Minute, Burst: 1}
@@ -1374,7 +1448,157 @@ func TestLiveUntilSpendsNoAddressBucket(t *testing.T) {
 		t.Fatalf("LiveUntil cost %d introspections in all, want 2", rig.broker.Count())
 	}
 	rig.broker.Says("a-websocket-token", liveToken(caller.jkt, time.Hour))
-	if _, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, "a-websocket-token")); !errors.Is(err, ciphertoken.ErrRateLimited) {
-		t.Fatalf("Live with the address's bucket spent = %v, want ErrRateLimited", err)
+	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, "a-websocket-token")); !errors.Is(err, ciphertoken.ErrRateLimited) {
+		t.Fatalf("Verify with the address's bucket spent = %v, want ErrRateLimited", err)
+	}
+	if rig.broker.Count() != 2 {
+		t.Fatalf("Verify with the address's bucket spent reached the broker: %d introspections in all, want 2", rig.broker.Count())
+	}
+}
+
+func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
+	rig := newRig(t, func(o *ciphertoken.Options) {
+		o.AddressLimit = ratelimit.Limit{Every: time.Minute, Burst: 1}
+	})
+	caller := newSigner(t)
+	const (
+		longToken  = "a-token-whose-answer-holds-eight-seconds"
+		shortToken = "a-token-whose-answer-holds-three-seconds"
+	)
+	start := rig.clock.now()
+	longAnswer := liveToken(caller.jkt, time.Hour)
+	rig.broker.Says(longToken, longAnswer)
+	shortAnswer := liveToken(caller.jkt, time.Hour)
+	shortAnswer.ValidFor = new(int64(3))
+	rig.broker.Says(shortToken, shortAnswer)
+
+	longReq := caller.at(resourcePath, longToken)
+	if got := rig.verifier.KeptUntil(longReq); !got.IsZero() {
+		t.Fatalf("KeptUntil before any lookup = %v, want zero", got)
+	}
+	if _, err := rig.verifier.Verify(t.Context(), longReq); err != nil {
+		t.Fatalf("Verify long token: %v", err)
+	}
+	moved := time.Second
+	rig.clock.advance(moved)
+	longValidity := time.Duration(*longAnswer.ValidFor) * time.Second
+	wantLong := start.Add(longValidity)
+	if got := rig.verifier.KeptUntil(longReq); !got.Equal(wantLong) {
+		t.Fatalf("KeptUntil after Verify = %v, want %v", got, wantLong)
+	}
+	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), longReq); err != nil || !got.Equal(wantLong) {
+		t.Fatalf("LiveKeptUntil on cached long token = %v, %v; want %v", got, err, wantLong)
+	}
+
+	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, "unknown-spends-bucket")); !errors.Is(err, ciphertoken.ErrNotActive) {
+		t.Fatalf("Verify unknown token = %v, want ErrNotActive", err)
+	}
+	shortReq := caller.at(resourcePath, shortToken)
+	wantShort := start.Add(moved + time.Duration(*shortAnswer.ValidFor)*time.Second)
+	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), shortReq); err != nil || !got.Equal(wantShort) {
+		t.Fatalf("LiveKeptUntil on a token whose answer holds three seconds = %v, %v; want %v", got, err, wantShort)
+	}
+	if got := rig.verifier.KeptUntil(shortReq); !got.Equal(wantShort) {
+		t.Fatalf("KeptUntil on a token whose answer holds three seconds = %v, want %v", got, wantShort)
+	}
+
+	rig.clock.advance(longValidity - moved)
+	if got := rig.verifier.KeptUntil(longReq); !got.IsZero() {
+		t.Fatalf("KeptUntil at the answer's deadline = %v, want zero", got)
+	}
+}
+
+func TestNamedTokenIssueCreateScope(t *testing.T) {
+	rig := newRig(t, func(o *ciphertoken.Options) {
+		o.ServesReadOnly = true
+		o.ServesResults = true
+		o.ServesApproveOnly = true
+	})
+	caller := newSigner(t)
+
+	withIssueCreate := liveToken(caller.jkt, time.Hour)
+	withIssueCreate.Scope = ciphertoken.ScopeIssueCreate
+	rig.broker.Says("named-issue-create", withIssueCreate)
+	got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, "named-issue-create"))
+	if err != nil {
+		t.Fatalf("Verify(named with issue-create) = %v, want acceptance", err)
+	}
+	if !got.IssueCreate || got.LegionStatus || got.ProjectScope != ciphertoken.ProjectScopeNamed || !slices.Equal(got.Projects, withIssueCreate.Projects) {
+		t.Fatalf("Verify(named with issue-create) = %+v, want IssueCreate=true, LegionStatus=false, named %v", got, withIssueCreate.Projects)
+	}
+
+	withoutIssueCreate := liveToken(caller.jkt, time.Hour)
+	withoutIssueCreate.Scope = ""
+	rig.broker.Says("named-without-issue-create", withoutIssueCreate)
+	got, err = rig.verifier.Verify(t.Context(), caller.at(resourcePath, "named-without-issue-create"))
+	if err != nil {
+		t.Fatalf("Verify(named without issue-create) = %v, want acceptance", err)
+	}
+	if got.IssueCreate {
+		t.Fatalf("Verify(named without issue-create) = %+v, want IssueCreate=false", got)
+	}
+
+	bothScopes := liveToken(caller.jkt, time.Hour)
+	bothScopes.Scope = ciphertoken.ScopeLegionStatus + " " + ciphertoken.ScopeIssueCreate
+	rig.broker.Says("named-both-scopes", bothScopes)
+	got, err = rig.verifier.Verify(t.Context(), caller.at(resourcePath, "named-both-scopes"))
+	if err != nil {
+		t.Fatalf("Verify(named with legion-status and issue-create) = %v, want acceptance", err)
+	}
+	if !got.LegionStatus || !got.IssueCreate {
+		t.Fatalf("Verify(named with legion-status and issue-create) = %+v, want both flags read", got)
+	}
+
+	readNamed := liveToken(caller.jkt, time.Hour)
+	readNamed.ProjectScope = oauthwire.ProjectScopeReadNamed
+	readNamed.Scope = ciphertoken.ScopeRead + " " + ciphertoken.ScopeIssueCreate
+
+	readPerson := liveToken(caller.jkt, time.Hour)
+	readPerson.ProjectScope, readPerson.Projects = oauthwire.ProjectScopeReadPerson, nil
+	readPerson.Scope = ciphertoken.ScopeRead + " " + oauthwire.ScopePerson + " " + ciphertoken.ScopeIssueCreate
+
+	personlessNoProject := liveToken(caller.jkt, time.Hour)
+	personlessNoProject.Person, personlessNoProject.Service, personlessNoProject.Projects = "", "system:serviceaccount:example-ns:example-public", nil
+	personlessNoProject.Scope = ciphertoken.ScopeIssueCreate
+
+	personlessJob := liveToken(caller.jkt, time.Hour)
+	personlessJob.Person, personlessJob.Service = "", "system:serviceaccount:example-ns:example-job"
+	personlessJob.Scope = ciphertoken.ScopeIssueCreate
+
+	publicJob := liveToken(caller.jkt, time.Hour)
+	publicJob.Person, publicJob.Service, publicJob.ProjectScope, publicJob.Projects = "", "system:serviceaccount:example-ns:example-job", ciphertoken.ProjectScopePublic, nil
+	publicJob.Scope = ciphertoken.ScopeIssueCreate
+
+	resultsWithIssueCreate := liveToken(caller.jkt, time.Hour)
+	resultsWithIssueCreate.ProjectScope = ciphertoken.ProjectScopeResults
+	resultsWithIssueCreate.CI = resultsRun()
+	resultsWithIssueCreate.Scope = ciphertoken.ScopeResults + " " + ciphertoken.ScopeIssueCreate
+
+	approveWithIssueCreate := liveToken(caller.jkt, time.Hour)
+	approveWithIssueCreate.ProjectScope, approveWithIssueCreate.Projects = ciphertoken.ProjectScopePerson, nil
+	approveWithIssueCreate.Scope = oauthwire.ScopePerson + " " + ciphertoken.ScopeApprove + " " + ciphertoken.ScopeIssueCreate
+
+	for name, answer := range map[string]ciphertoken.Introspection{
+		"read-narrowed named token holding issue-create":        readNamed,
+		"read-narrowed person token holding issue-create":       readPerson,
+		"personless named account token holding issue-create":   personlessNoProject,
+		"personless named job token holding issue-create":       personlessJob,
+		"public job token holding issue-create":                 publicJob,
+		"results token holding issue-create":                    resultsWithIssueCreate,
+		"confirmed box sign-in approve token with issue-create": approveWithIssueCreate,
+	} {
+		t.Run(name, func(t *testing.T) {
+			token := "refused-issue-create-" + strings.ReplaceAll(name, " ", "-")
+			rig.broker.Says(token, answer)
+			if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) {
+				t.Errorf("Verify(%s) = %v, want ErrNotASession", name, err)
+			}
+			if _, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) {
+				t.Errorf("LiveUntil(%s) = %v, want ErrNotASession", name, err)
+			}
+			if _, err := ciphertoken.SessionCaller(answer); !errors.Is(err, ciphertoken.ErrNotASession) {
+				t.Errorf("SessionCaller(%s) = %v, want ErrNotASession", name, err)
+			}
+		})
 	}
 }

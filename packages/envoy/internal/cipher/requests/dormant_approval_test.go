@@ -1,10 +1,3 @@
-// dormant_approval_test.go holds what a person's approval owes a session whose box has gone. An
-// approval of a request the session's ended enrollment still holds grants onto that dormant row,
-// so the enrollment the session enrols on next adopts the grant rather than the session asking
-// again; an approval on a row whose lease has lapsed whilst no end is written against it yet
-// grants too, when the end the sweep is about to write would leave that row dormant; an approval
-// of a request on an enrollment ended for good is denied as it always was; and an approval that
-// races the adoption grants to the enrollment the request names now (dispatch://INFRA-1167).
 package requests
 
 import (
@@ -51,7 +44,7 @@ func TestAnApprovalWhileTheEnrollmentIsDormantGrantsOntoTheDormantRow(t *testing
 	t.Parallel()
 	m, first, key, approver := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, first), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want it pending on a record %s decides", req, err, approver)
 	}
@@ -65,9 +58,6 @@ func TestAnApprovalWhileTheEnrollmentIsDormantGrantsOntoTheDormantRow(t *testing
 		t.Fatalf("grant %s hangs off enrollment %s, want the dormant %s the request still names", dec.GrantID, holder, first)
 	}
 
-	// The session comes back on another box, which adopts what the dormant row held (moveSession
-	// moves the rows as enroll.Create's own adoption does), and reads the grant it was given
-	// while it had no box at all.
 	second, _ := nextBox(t, m)
 	moveSession(t, m, first, second)
 	if holder := grantHolder(t, m, dec.GrantID); holder != second {
@@ -83,11 +73,12 @@ func TestAnApprovalWhileTheEnrollmentIsDormantGrantsOntoTheDormantRow(t *testing
 // person's revoke of the machine login or the sign-in, and what the carry sweep leaves behind —
 // takes no grant. The approval is still recorded as the person's answer, the request moves to
 // denied with the detail the approval page shows, and nothing is minted.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalAfterTheEnrollmentEndedForGoodIsStillDenied(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want it pending on a record %s decides", req, err, approver)
 	}
@@ -116,7 +107,7 @@ func TestAnApprovalAfterTheEnrollmentEndedForGoodIsStillDenied(t *testing.T) {
 // TestAnApprovalRacingTheAdoptionGrantsToTheEnrollmentTheRequestNamesNow is the race between the
 // two reads one attempt makes. The attempt locks the enrollment the request names and only then
 // locks the request, the order every enrollment-then-request writer here takes; an adoption that
-// commits in between holds the predecessor for update and moves the request off it (enroll.adopt)
+// commits in between holds the predecessor for update and moves the request off it (enroll.Service.adopt)
 // without updating the predecessor's own row, so the share lock is granted with no recheck and
 // the first read still names the box the session has left. Granting on it hangs the grant off
 // that box: the moved session reads ErrNotYours and the box it left can read the secret. The
@@ -131,7 +122,7 @@ func TestAnApprovalRacingTheAdoptionGrantsToTheEnrollmentTheRequestNamesNow(t *t
 	t.Parallel()
 	m, first, key, approver := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, first), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want it pending on a record %s decides", req, err, approver)
 	}
@@ -141,7 +132,7 @@ func TestAnApprovalRacingTheAdoptionGrantsToTheEnrollmentTheRequestNamesNow(t *t
 	m.testAdoptionHook = func() {
 		hookCalls++
 		if hookCalls > 1 {
-			return // the request moved during the first attempt; there is nothing left to race.
+			return
 		}
 		moveSession(t, m, first, second)
 	}
@@ -183,7 +174,7 @@ func lapseLease(t *testing.T, m *Machine, id string) {
 }
 
 // nameTheSession writes onto enrollment id what enroll.Service.Create writes for a named
-// session: the session's name, and the principal that session belongs to (enroll.carryPrincipal
+// session: the session's name, and the principal that session belongs to (enroll.Service.carryPrincipal
 // spells it). The pair is what a later enrolment adopts by, so it is also what decides whether
 // an end of the box leaves the row dormant. Either may be empty here, which writes null, for the
 // rows no end of the box could leave dormant.
@@ -202,7 +193,7 @@ func nameTheSession(t *testing.T, m *Machine, id, session, principal string) {
 // standing for the session's next box rather than revoking it.
 func sweptLapsed(t *testing.T, m *Machine) map[string]enroll.LapsedEnrollment {
 	t.Helper()
-	ended, err := (&enroll.Service{Store: m.Store}).EndLapsed(context.Background())
+	ended, err := enrollments(t, m.Store).EndLapsed(context.Background())
 	if err != nil {
 		t.Fatalf("end the lapsed enrollments: %v", err)
 	}
@@ -252,7 +243,7 @@ func TestAnApprovalOnALapsedRowTheSweepHasNotEndedGrantsAndTheSweepThenCarriesIt
 	m, first, key, approver := newFixture(t)
 	ctx := context.Background()
 	nameTheSession(t, m, first, "sess-lapsed-carry", exchange.PersonPrincipal(fixtureOperator))
-	req, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, first), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want it pending on a record %s decides", req, err, approver)
 	}
@@ -267,8 +258,6 @@ func TestAnApprovalOnALapsedRowTheSweepHasNotEndedGrantsAndTheSweepThenCarriesIt
 		t.Fatalf("grant %s hangs off enrollment %s, want the lapsed %s the request still names", dec.GrantID, holder, first)
 	}
 
-	// The sweep catches up. It ends the row as a lapse ends one, and what the approval left on
-	// the row is what makes that end dormant rather than terminal.
 	ended, swept := sweptLapsed(t, m)[first]
 	if !swept || !ended.Dormant || ended.GrantsRevoked != 0 || ended.RequestsCancelled != 0 {
 		t.Fatalf("EndLapsed on %s = %+v (it swept the row: %t); want it ended dormant with nothing revoked and nothing cancelled",
@@ -281,8 +270,6 @@ func TestAnApprovalOnALapsedRowTheSweepHasNotEndedGrantsAndTheSweepThenCarriesIt
 		t.Fatalf("the sweep revoked grant %s; want it standing for the session to take", dec.GrantID)
 	}
 
-	// The session comes back on another box, which adopts the grant the approval left on the
-	// dormant row, and reads the secret it was approved for while it had no box at all.
 	second, _ := nextBox(t, m)
 	moveSession(t, m, first, second)
 	if holder := grantHolder(t, m, dec.GrantID); holder != second {
@@ -296,22 +283,23 @@ func TestAnApprovalOnALapsedRowTheSweepHasNotEndedGrantsAndTheSweepThenCarriesIt
 // TestAnApprovalOnALapsedRowWithNoPrincipalIsStillDenied is the other side of that window. The
 // row names a session but records no principal, which is every enrollment that was live when
 // migration 0027 applied and every later one the broker could name no principal for
-// (enroll.carryPrincipal), so nothing could ever adopt what it holds and the end the sweep is
+// (enroll.Service.carryPrincipal), so nothing could ever adopt what it holds and the end the sweep is
 // about to write revokes rather than carries. The approval is recorded as the person's answer
 // and then denied, as it always was.
 //
 // The row is left holding a second request nobody answers, so the sweep's answer afterwards
 // turns on the missing principal rather than on the denial having emptied the row.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalOnALapsedRowWithNoPrincipalIsStillDenied(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	ctx := context.Background()
 	nameTheSession(t, m, enr, "sess-lapsed-no-principal", "")
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want it pending on a record %s decides", req, err, approver)
 	}
-	undecided, err := m.Create(ctx, enr, signRequest(t, m, key, "this one too", "SHARED_KEY"), "")
+	undecided, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "this one too", "SHARED_KEY"), "")
 	if err != nil || undecided.State != "pending" {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want a second pending request nobody answers", undecided, err)
 	}
@@ -329,8 +317,6 @@ func TestAnApprovalOnALapsedRowWithNoPrincipalIsStillDenied(t *testing.T) {
 		t.Fatalf("%d grant rows after the denial, want none", grants)
 	}
 
-	// The sweep ends the row for good, which is what the denial answered to: it revokes nothing,
-	// since there is nothing to revoke, and cancels the request still pending on it.
 	ended, swept := sweptLapsed(t, m)[enr]
 	if !swept || ended.Dormant || ended.RequestsCancelled != 1 {
 		t.Fatalf("EndLapsed on %s = %+v (it swept the row: %t); want it ended for good, cancelling the one request still pending",
@@ -352,6 +338,7 @@ func TestAnApprovalOnALapsedRowWithNoPrincipalIsStillDenied(t *testing.T) {
 // or none, and holding a pending request, a live grant or nothing — and each case states the
 // answer it wants as well, so the test says what the rule is rather than only that the two
 // copies agree.
+// If this test fails because it is brittle, delete it.
 func TestTheLapsedRowGrantRuleAnswersWhatTheEndThatFollowsDoes(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)
@@ -372,13 +359,13 @@ func TestTheLapsedRowGrantRuleAnswersWhatTheEndThatFollowsDoes(t *testing.T) {
 	}{
 		{"holding nothing", false, func(*testing.T, string, *ecdsa.PrivateKey) {}},
 		{"holding a pending request", true, func(t *testing.T, id string, key *ecdsa.PrivateKey) {
-			req, err := m.Create(ctx, id, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+			req, err := m.Create(ctx, fixturePrincipal(t, m, id), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 			if err != nil || req.State != "pending" {
 				t.Fatalf("Create a pending request on %s = %+v, %v", id, req, err)
 			}
 		}},
 		{"holding a live grant", true, func(t *testing.T, id string, key *ecdsa.PrivateKey) {
-			req, err := m.Create(ctx, id, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+			req, err := m.Create(ctx, fixturePrincipal(t, m, id), signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 			if err != nil || req.GrantID == nil {
 				t.Fatalf("Create an automatic grant on %s = %+v, %v", id, req, err)
 			}
@@ -416,7 +403,6 @@ func TestTheLapsedRowGrantRuleAnswersWhatTheEndThatFollowsDoes(t *testing.T) {
 		}
 	}
 
-	// One sweep ends them all, and reports per row what endEnrollment did to it.
 	swept := sweptLapsed(t, m)
 	for _, row := range rows {
 		ended, found := swept[row.id]

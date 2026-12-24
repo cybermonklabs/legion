@@ -4,32 +4,20 @@ import { handoffFields } from "../conversation/conversation-model";
 import capturedBodies from "./fixtures/handoff-bodies.json";
 import { type HandoffRow, handoffRows, jsonText } from "./handoff-rows";
 
-// The rows the history draws of a handoff's body (`handoff-rows.ts`): the rows today's
-// Conversation card reads of it (`handoffFields`), each list or object as the value parsed once
-// rather than as indented text, and the JSON text of a value past the bound the history draws
-// as lists and keys, written with no recursion.
-
-/** A handoff's body whose one field `f` is `depth` lists, the innermost holding 1. */
 function nestedBody(depth: number): string {
   return `{"f":${"[".repeat(depth)}1${"]".repeat(depth)}}`;
 }
 
-/** `handoffFields`' rows of `body` as `handoffRows` gives them, each but its `entry`: a list's or
- *  an object's indented text parsed back to the value it was written from. */
 function conversationRows(body: string): unknown[] | undefined {
   return handoffFields(body)?.map(({ shape, text, ...row }) =>
     shape === "json" ? { ...row, shape, value: JSON.parse(text) } : { ...row, shape, text }
   );
 }
 
-/** `rows` each without its `entry`, which `handoffFields` does not give. */
 function withoutEntries(rows: readonly HandoffRow[] | undefined): unknown[] | undefined {
   return rows?.map(({ entry: _entry, ...row }) => row);
 }
 
-/** Values `JSON.parse` gives, each with what it shows: every kind of string escape, numbers
- *  `JSON.stringify` writes in another form than they were read in, lists and objects empty and
- *  nested, and the order of an object's keys. */
 const VALUES: readonly (readonly [string, unknown])[] = [
   ["quotes and backslashes", 'say "now" \\ and \\" again'],
   ["control characters", "a\u0000b\u0001c\u001fd\n\t\r\b\f"],
@@ -61,9 +49,6 @@ test("jsonText writes what JSON.stringify writes, with no indent", () => {
   }
 });
 
-// `JSON.stringify` recurses once a level, so it is called on a string, a number, a boolean or
-// null alone; a list or an object is written by the loop, its keys through `JSON.stringify` so
-// their escapes are its own.
 test("jsonText gives JSON.stringify no list and no object", () => {
   const stringify = spyOn(JSON, "stringify");
   try {
@@ -76,10 +61,6 @@ test("jsonText gives JSON.stringify no list and no object", () => {
   }
 });
 
-// A walk that recursed once a level would overflow V8's call stack from about 4,500 levels; the
-// loop's own stack is a list on the heap. The server stores no body nested past 10,000 levels
-// (its JSON check refuses one), so 65,000 is far past any value the page reads, and this value's
-// text, 260,001 characters, stays under the server's 262,144-byte cap on a body.
 test("jsonText writes a value nested 65,000 deep", () => {
   const depth = 65_000;
   let value: unknown = 1;
@@ -99,10 +80,6 @@ test("handoffRows gives the rows handoffFields gives for each captured body", ()
   }
 });
 
-// A `proof` list, one row for each entry of whatever kind, or none for an empty one; a `proof`
-// that is no list; a key with `/` and `~`, whose pointer takes the escapes `~1` and `~0`; a
-// field named `proof.0` beside the first entry of `proof`; a key `__proto__`; integer keys; and
-// bodies that are no JSON object, which have no rows.
 const EDGE_BODIES: readonly string[] = [
   '{"summary": "s", "proof": ["a", {"command": "bun test", "exit": 0}, [2], 3, null, true]}',
   '{"proof": "see CI"}',
@@ -127,8 +104,6 @@ test("handoffRows gives the rows handoffFields gives for each edge of a body", (
   }
 });
 
-// Each entry of a `proof` list is numbered from 1, and no other row is: not a field, and not a
-// `proof` that is no list.
 test("handoffRows numbers each entry of a proof list", () => {
   expect(
     handoffRows('{"summary": "s", "proof": ["a", {"b": 1}], "after": 1}')?.map(
@@ -143,8 +118,6 @@ test("handoffRows numbers each entry of a proof list", () => {
   expect(handoffRows('{"proof": "see CI"}')?.map(({ entry }) => entry)).toEqual([undefined]);
 });
 
-// A list or an object is the value parsed once, and carries no text: the history draws it, and
-// its levels past the bound, from that value.
 test("handoffRows gives a list or an object as its value, with no text", () => {
   const rows = handoffRows('{"files": ["a.ts"], "ci": {"status": "green"}}');
   expect(rows).toEqual([
@@ -168,9 +141,6 @@ test("handoffRows gives a list or an object as its value, with no text", () => {
   expect(rows?.some((row) => Object.hasOwn(row, "text"))).toBe(false);
 });
 
-// The most the server takes, 10,000 levels counting the body's own object: the body is parsed
-// once, and no list or object of it is written as text, where `JSON.stringify` of the field would
-// throw the call stack's size in Chrome's engine.
 test("handoffRows reads a body nested as deep as the server takes, and writes none of it as text", () => {
   const stringify = spyOn(JSON, "stringify");
   try {

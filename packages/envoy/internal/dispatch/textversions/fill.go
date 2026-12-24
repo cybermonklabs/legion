@@ -13,7 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The fill writes the keyword table from the event log in batches, each one transaction of its
@@ -50,12 +53,22 @@ const (
 	batchStatementBase  = 10 * time.Second
 	batchStatementPerMB = time.Second
 	// rereadFirst and rereadMax pace the reads of the horizon a fill makes while the horizon
-	// stands below an id an observation saw: 1 s, doubling to 8 s.
+	// stands below an id an observation saw: 1 s, doubling to 8 s (rereadBackoff). rereadFirst,
+	// the base, is how soon the fill reads again a horizon whose writer ends at once, so such a
+	// hold costs it about a second. rereadMax, the cap, bounds how long after the horizon passes
+	// an event the fill can take to write its rows, and what a horizon held for long costs, one
+	// pass every 8 s for as long as the writer stays open.
 	rereadFirst = time.Second
 	rereadMax   = 8 * time.Second
-	// progressEvery bounds the fill's progress line while it catches up to one each 30 s.
+	// progressEvery bounds the fill's progress line while it catches up, and the spec vector
+	// pass's while its first sweep works (runner.sweptBatch), to one each 30 s.
 	progressEvery = 30 * time.Second
 )
+
+// rereadBackoff is the schedule of a fill's reads of the horizon while it stands below an id an
+// observation saw, read by the wait it last used (Next): rereadFirst doubling to rereadMax. Both
+// toHorizon and a serving fill's passes under its hold (runner.fillUnder) read it.
+var rereadBackoff = retry.Backoff{Base: rereadFirst, Cap: rereadMax}
 
 // fillHoldName is the name of the duty hold the fill runs under in a serving process, one process
 // at a time (duty.TryHold): each batch of a holder checks that duty_holds still names it.
@@ -78,8 +91,28 @@ const (
 //
 // An event whose payload the rules cannot read stops it, with the rows of the events before that
 // one written and an error that names it.
-func FillToHorizon(ctx context.Context, db *store.Store, horizon *events.Horizon) error {
-	return newFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin).toHorizon(ctx)
+//
+// form selects the database schema for every document-version read (versionReadsOf).
+// A database that predates the version-form migrations takes the form versions.ReadForm reads
+// from its catalogue.
+func FillToHorizon(ctx context.Context, db *store.Store, horizon *events.Horizon, form versions.Form) error {
+	return newFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin, form).toHorizon(ctx)
+}
+
+// FillToHorizonUnpaced is FillToHorizon with no rest between batches: it runs the same batches,
+// with the same bounds and rules, to the same horizon, and writes the same rows, but starts each
+// batch once the one before it commits rather than after waiting as long as that one ran. The
+// rest keeps a fill to at most half of one backend's time on a database a server serves; this is
+// for a database no server serves, where the rest protects nothing and about doubles the fill's
+// time. Its callers are the seed's keyword fill step (cmd/dispatch-seed's settleKeywordFill) and
+// tests.
+//
+// form selects the database schema for every document-version read (versionReadsOf), as in
+// FillToHorizon.
+func FillToHorizonUnpaced(ctx context.Context, db *store.Store, horizon *events.Horizon, form versions.Form) error {
+	fill := newFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin, form)
+	fill.rest = func(context.Context, time.Duration) error { return nil }
+	return fill.toHorizon(ctx)
 }
 
 // txBeginner is what the fill needs of a pool: transactions. *store.Pool, the shared pool
@@ -106,7 +139,9 @@ type filler struct {
 	// the pass with it.
 	pause func(ctx context.Context) error
 	// rest waits after each batch that read events for as long as the batch ran, so the fill
-	// takes at most half of one backend's time: clock.Sleep, which a test replaces.
+	// takes at most half of one backend's time: clock.Sleep, which FillToHorizonUnpaced replaces
+	// with no wait and a test may replace with its own, such as testFiller's, which waits for
+	// nothing, or a fake clock's Sleep.
 	rest func(ctx context.Context, d time.Duration) error
 	// maxEvents and maxBytes are the bounds of one batch (batchEvents, batchBytes).
 	maxEvents int
@@ -117,6 +152,9 @@ type filler struct {
 	// rules is the rules the fill decides by: this build's (currentRules), or in a test a lower
 	// version's, standing for a fill of an earlier build.
 	rules *ruleSet
+	// reads is the statements of the fill that read a document version's text or size, written
+	// for the form of the database the fill writes (versionReadsOf).
+	reads *versionReads
 	// reread is where the re-read under way stands (rereadBatch): the cursor it reads up to and
 	// the last event its committed batches read. It is the zero value while none is under way.
 	reread rereadProgress
@@ -124,6 +162,20 @@ type filler struct {
 	// this fill wrote at or before a reach it had stored.
 	progress progress
 	breaches int
+	// kept is the keys of the issues whose versions the fill's batches wrote since the pass last
+	// read them (takeKept), which a batch adds once it has committed: the pass narrows the
+	// version each new one replaced from them (specVectors). Only a fill that runs the pass keeps
+	// them (newRunner); nil keeps none. A reset of the log forgets them with the rows.
+	kept map[string]struct{}
+	// maxSweepRows and maxSweepBytes bound one batch of the pass and of the restore (sweepRows,
+	// sweepBytes; filler.batchFull), maxStaleMarks the marks of a table a reset emptied that one
+	// batch of a first sweep deletes (sweepStaleMarks), and sweepWritten, when set, is called in
+	// each batch of the pass once it has written, before it commits, with its transaction and what
+	// it did: a test reads the batch's locks and writes there.
+	maxSweepRows  int
+	maxSweepBytes int64
+	maxStaleMarks int
+	sweepWritten  func(ctx context.Context, tx pgx.Tx, result sweepResult)
 }
 
 // progress counts the batches' work since the last progress line, which since names.
@@ -134,18 +186,22 @@ type progress struct {
 
 // newFiller is a fill on pool, up to horizon, with this build's rules, no hold, no pause and the
 // production bounds, whose waits run on c and whose batches compute the reach with reachMargin
-// (zero is the store's 1 s).
-func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMargin time.Duration) *filler {
+// (zero is the store's 1 s) and read document versions in form, the database's (versionReadsOf).
+func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMargin time.Duration, form versions.Form) *filler {
 	return &filler{
-		pool:        pool,
-		horizon:     horizon,
-		logger:      slog.Default(),
-		clock:       c,
-		rest:        c.Sleep,
-		maxEvents:   batchEvents,
-		maxBytes:    batchBytes,
-		reachMargin: reachMargin,
-		rules:       &currentRules,
+		pool:          pool,
+		horizon:       horizon,
+		logger:        slog.Default(),
+		clock:         c,
+		rest:          c.Sleep,
+		maxEvents:     batchEvents,
+		maxBytes:      batchBytes,
+		reachMargin:   reachMargin,
+		rules:         &currentRules,
+		reads:         versionReadsOf(form),
+		maxSweepRows:  sweepRows,
+		maxSweepBytes: sweepBytes,
+		maxStaleMarks: sweepStaleMarks,
 	}
 }
 
@@ -155,7 +211,7 @@ func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMar
 // clock, doubling to 8 s. The horizon waits on every event write of this database, and one that
 // rolls back ends with no notification, so nothing else says when to read it again.
 func (f *filler) toHorizon(ctx context.Context) error {
-	wait := rereadFirst
+	wait := rereadBackoff.Next(0)
 	for {
 		safe, err := f.pass(ctx)
 		if err != nil {
@@ -167,7 +223,7 @@ func (f *filler) toHorizon(ctx context.Context) error {
 		if err := f.clock.Sleep(ctx, wait); err != nil {
 			return err
 		}
-		wait = min(2*wait, rereadMax)
+		wait = rereadBackoff.Next(wait)
 	}
 }
 
@@ -283,10 +339,12 @@ const (
 	batchStatementQuery = `select set_config('statement_timeout', $1, true)`
 	// lockCursorQuery locks the fill's cursor row for the batch's transaction, so two fills write
 	// one after the other: the second reads the cursor the first moved. It reads the rules
-	// version stored too, which a batch of a later rules version reads again from (rereadBatch).
-	lockCursorQuery = `select event_id, event_at, reach, rules from public.search_text_versions_fill where id = 1 for update`
+	// version stored too, which a batch of a later rules version reads again from (rereadBatch),
+	// and the row's token, which each mark of the pass carries (lockedCursor).
+	lockCursorQuery = `select event_id, event_at, reach, rules, token from public.search_text_versions_fill where id = 1 for update`
 	// createCursorQuery creates the cursor row where none is: no event written, no reach, the
-	// holder $1 and this build's rules version $2.
+	// holder $1 and this build's rules version $2. It names its columns, as an earlier build's
+	// does, so the row's token is the column's default, a new one.
 	createCursorQuery = `insert into public.search_text_versions_fill (id, event_id, holder, rules) values (1, 0, $1, $2)
 	    on conflict (id) do nothing`
 	// holdCheckQuery answers whether holder $2 may write a batch under hold $1: duty_holds names
@@ -298,9 +356,12 @@ const (
 	                            where o.name = $1 and o.holder = f.holder and o.expires_at > now()))
 	  from public.search_text_versions_fill f
 	 where f.id = 1`
-	// emptyTableQuery and emptyCursorQuery empty both tables of a log that was reset: delete,
-	// not truncate, so no read of them waits on an exclusive lock. The cursor row is written
-	// again after them, at no event (createCursorQuery).
+	// emptyMarksQuery, emptyTableQuery and emptyCursorQuery empty the three tables of a log that
+	// was reset: the pass's marks (search_text_versions_spec), whose rows each name a row of the
+	// keyword table, the keyword table, and the cursor. Delete, not truncate, so no read of them
+	// waits on an exclusive lock. The cursor row is written again after them, at no event
+	// (createCursorQuery).
+	emptyMarksQuery  = `delete from public.search_text_versions_spec`
 	emptyTableQuery  = `delete from public.search_text_versions`
 	emptyCursorQuery = `delete from public.search_text_versions_fill`
 	// advanceCursorQuery moves the cursor to the last event the batch wrote ($1, its created_at
@@ -399,72 +460,68 @@ select s.id, s.type, s.issue_key, s.artifact_id::text,
  order by s.id`
 
 // batch writes one batch, up to safe, in one READ COMMITTED transaction: it locks the cursor row
-// (creating it at no event where none is); under a hold, checks that the hold is still this
-// holder's and writes nothing otherwise (duty.ErrHoldLost); checks the log against the cursor
-// (events.EventLogWasReset) and empties both tables of a log that was reset; where the cursor row
-// holds a lower rules version than the fill's, writes a re-read batch in place of this one
-// (rereadBatch), and nothing above the cursor until the re-read raises it; reads the events above
-// the cursor up to safe within the batch's bounds on what that read counts (readEventsQuery);
-// decides their versions with the rules, which count what the versions read and end the batch
-// where its bytes reach the bound (decideVersions, batchBytes); bounds its statements by the bytes
-// the rules counted (statementTimeout) and writes the versions; moves the cursor to the last event
-// decided; computes the reach (store.ComputeTextVersionsReach) and stores it where it is later
-// than the one stored; and commits. A batch that reads no event still stores the reach, so a fill
-// caught up keeps it current. An event whose payload the rules cannot read stops the batch there:
-// the events before it are written and answered, with the error that names it.
+// (creating it at no event where none is); makes the checks a batch of the pass makes too
+// (checkHoldAndLog): under a hold, writes nothing where the hold is no longer this holder's
+// (duty.ErrHoldLost), and empties the three tables of a log reset under the cursor (empty); where
+// the cursor row holds a lower rules version than the fill's, writes a re-read batch in place of
+// this one (rereadBatch), and nothing above the cursor until the re-read raises it; reads the
+// events above the cursor up to safe within the batch's bounds on what that read counts
+// (readEventsQuery); decides their versions with the rules, which count what the versions read
+// and end the batch where its bytes reach the bound (decideVersions, batchBytes); bounds its
+// statements by the bytes the rules counted (statementTimeout) and writes the versions; moves the
+// cursor to the last event decided; computes the reach (store.ComputeTextVersionsReach) and
+// stores it where it is later than the one stored; and commits, keeping the keys of the issues
+// whose versions it wrote for the pass (keep). A batch that reads no event still stores the
+// reach, so a fill caught up keeps it current. An event whose payload the rules cannot read stops
+// the batch there: the events before it are written and answered, with the error that names it.
+// batchBoundsQuery sets lock_timeout and idle_in_transaction_session_timeout; the latter frees
+// the cursor lock if the holder freezes inside a transaction. statementTimeout starts at
+// batchStatementBase and adds batchStatementPerMB for each MiB counted for the write.
 func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	started := f.clock.Now()
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := f.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: begin a batch: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	// The rollback runs on the batch's context: once that has ended, pgx closes the connection
+	// rather than wait on a database that may not answer, and Postgres rolls back the transaction
+	// of a connection that is gone.
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, batchBoundsQuery, statementTimeout(0)); err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: bound the batch: %w", err)
 	}
-	cursor, cursorAt, stored, storedRules, err := f.lockCursor(ctx, tx)
+	row, err := f.lockCursor(ctx, tx)
 	if err != nil {
 		return batchResult{}, err
 	}
-	if f.holder != uuid.Nil {
-		var holds bool
-		if err := tx.QueryRow(ctx, holdCheckQuery, fillHoldName, f.holder).Scan(&holds); err != nil {
-			return batchResult{}, fmt.Errorf("keyword fill: check the hold %q: %w", fillHoldName, err)
-		}
-		if !holds {
-			return batchResult{}, fmt.Errorf("keyword fill: write a batch under the hold %q: %w", fillHoldName, duty.ErrHoldLost)
-		}
-	}
-	newest, atCursor, err := events.EventCursorCheck(ctx, tx, cursor)
+	newest, reset, err := f.checkHoldAndLog(ctx, tx, row, "keyword fill")
 	if err != nil {
-		return batchResult{}, fmt.Errorf("keyword fill: check the event log against the cursor: %w", err)
+		return batchResult{}, err
 	}
-	var at time.Time
-	if cursorAt != nil {
-		at = *cursorAt
-	}
-	if events.EventLogWasReset(cursor, at, newest, atCursor) {
+	if reset {
 		if err := f.empty(ctx, tx); err != nil {
 			return batchResult{}, err
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return batchResult{}, fmt.Errorf("keyword fill: commit the emptied table: %w", err)
 		}
-		f.logger.Warn(resetMessage, "cursor", cursor, "newest", newest)
+		// The kept keys name issues of the old log, whose rows are gone.
+		clear(f.kept)
+		f.logger.Warn(resetMessage, "cursor", row.event, "newest", newest)
 		return batchResult{reset: true}, nil
 	}
 	if safe > newest {
 		return batchResult{oldHorizon: true}, nil
 	}
-	if storedRules < f.rules.version {
-		return f.rereadBatch(ctx, tx, started, cursor, storedRules)
+	if row.rules < f.rules.version {
+		return f.rereadBatch(ctx, tx, started, row.event, row.rules)
 	}
-	read, candidates, err := f.readEvents(ctx, tx, cursor, safe)
+	read, candidates, err := f.readEvents(ctx, tx, row.event, safe)
 	if err != nil {
 		return batchResult{}, err
 	}
-	got, n, err := decideVersions(ctx, tx, f.logger, f.rules, read, f.maxBytes)
+	got, n, err := decideVersions(ctx, tx, f.logger, f.rules, f.reads, read, f.maxBytes)
 	if err != nil && !errors.Is(err, errUnreadablePayload) {
 		return batchResult{}, fmt.Errorf("keyword fill: %w", err)
 	}
@@ -480,16 +537,16 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 		bytes:       got.Bytes,
 		rows:        len(got.Versions),
 		cut:         got.Cut,
-		cursor:      cursor,
+		cursor:      row.event,
 		full:        unreadable == nil && (n < candidates || candidates == f.maxEvents),
-		storedReach: stored,
+		storedReach: row.reach,
 	}
-	eventAt := cursorAt
+	eventAt := row.eventAt
 	if len(read) > 0 {
 		last := read[len(read)-1]
 		result.first, result.cursor, eventAt = read[0].ID, last.ID, &last.CreatedAt
 	}
-	if err := insertVersions(ctx, tx, got.Versions, false); err != nil {
+	if err := insertVersions(ctx, tx, f.reads, got.Versions, false); err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: %w", err)
 	}
 	reach, computed, err := store.ComputeTextVersionsReach(ctx, tx, result.cursor, f.reachMargin)
@@ -504,9 +561,9 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 		Scan(&result.reach); err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: move the cursor to event %d: %w", result.cursor, err)
 	}
-	if stored != nil {
+	if row.reach != nil {
 		for _, e := range read {
-			if !e.CreatedAt.After(*stored) {
+			if !e.CreatedAt.After(*row.reach) {
 				result.breaches++
 			}
 		}
@@ -514,6 +571,7 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	if err := tx.Commit(ctx); err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: commit the batch: %w", err)
 	}
+	f.keep(got.Versions)
 	result.took = f.clock.Now().Sub(started)
 	if unreadable != nil {
 		return result, fmt.Errorf("keyword fill: %w", unreadable)
@@ -521,15 +579,17 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	return result, nil
 }
 
-// insertVersionsQuery writes the rows of decided versions, given as parallel arrays, in one
-// statement. Each row's body is its version's Body, and its vector is made with the functions the
-// items' own search triggers call, so the vector of a version of an unchanged item equals the
-// item's search column: an issue's from its key, its title and the markdown of the version of its
-// primary document the row names (issue_search_vector, 20261105145242), and a comment's, a
-// message's or an ask's from its body (search_vector over search_text, 0087), an ask's body being
-// the question, a space and ask_search_suffix of the options and the answer that the ask's
-// trigger reads too, as readEventsQuery made it (askBodySQL).
-const insertVersionsQuery = `
+// insertVersionsQuery is the statement that writes the rows of decided versions, given as
+// parallel arrays, on a database of form. Each row's body is its version's Body, and its vector is
+// made with the functions the items' own search triggers call, so the vector of a version of an
+// unchanged item equals the item's search column: an issue's from its key, its title and the text
+// of the version of its primary document the row names (issue_search_vector, 20261105145242;
+// versions.Form.TextOf), and a comment's, a message's or an ask's from its body (search_vector
+// over search_text, 0087), an ask's body being the question, a space and ask_search_suffix of the
+// options and the answer that the ask's trigger reads too, as readEventsQuery made it
+// (askBodySQL).
+func insertVersionsQuery(form versions.Form) string {
+	return `
 	insert into public.search_text_versions
 	       (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from,
 	        spec_artifact_id, spec_version, search)
@@ -537,7 +597,7 @@ const insertVersionsQuery = `
 	       r.body_from, r.spec_artifact_id::uuid, r.spec_version,
 	       case r.kind
 	         when 'issue' then issue_search_vector(r.id, r.body,
-	           (select a.markdown from public.artifact_versions a
+	           (select ` + form.TextOf("a") + ` from public.artifact_versions a
 	             where a.artifact_id = r.spec_artifact_id::uuid and a.number = r.spec_version))
 	         else search_vector('', search_text(r.body))
 	       end
@@ -545,17 +605,52 @@ const insertVersionsQuery = `
 	              $7::timestamptz[], $8::text[], $9::text[], $10::text[], $11::integer[])
 	       as r (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from,
 	             spec_artifact_id, spec_version)`
+}
 
 // insertAgainSQL ends insertVersionsQuery for a re-read batch, whose versions the table can hold
 // already: those an earlier re-read wrote, of a pass a later rules version 1 batch made run again.
 const insertAgainSQL = `
 	    on conflict (kind, id, event_seq) do nothing`
 
-// insertVersions writes versions as rows of the keyword table in tx, in one statement
+// versionReads are the fill's statements that read a document version's text or its size, on a
+// database of one form: the read of an issue's rows (issueRowsQuery), the measure of the primary
+// document versions a batch's rows name (specVersionsQuery), and the insert of a batch's versions,
+// whose issue vectors read that text (insertVersionsQuery), with the re-read's own end of it
+// (insertAgainSQL). No other statement of a batch or of a re-read batch reads artifact_versions.
+type versionReads struct {
+	issueRows, specVersions, insert, insertAgain string
+}
+
+func newVersionReads(form versions.Form) versionReads {
+	insert := insertVersionsQuery(form)
+	return versionReads{
+		issueRows:    issueRowsQuery(form),
+		specVersions: specVersionsQuery(form),
+		insert:       insert,
+		insertAgain:  insert + insertAgainSQL,
+	}
+}
+
+// headVersionReads and baseVersionReads hold the statements for versions.HeadForm and
+// versions.BaseForm. Both are built once, so a batch builds no SQL.
+var (
+	headVersionReads = newVersionReads(versions.HeadForm)
+	baseVersionReads = newVersionReads(versions.BaseForm)
+)
+
+// versionReadsOf is the statements over a database of form.
+func versionReadsOf(form versions.Form) *versionReads {
+	if form.HasTextForm() {
+		return &headVersionReads
+	}
+	return &baseVersionReads
+}
+
+// insertVersions writes versions as rows of the keyword table in tx, in one statement of reads
 // (insertVersionsQuery), and writes nothing for none. Each row's body is its version's Body. A
 // batch's row is never written twice: a version whose (kind, id, event_seq) the table holds fails
 // the statement. A re-read batch's (again) writes nothing for such a version and keeps the row.
-func insertVersions(ctx context.Context, tx pgx.Tx, versions []version, again bool) error {
+func insertVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, versions []version, again bool) error {
 	if len(versions) == 0 {
 		return nil
 	}
@@ -570,9 +665,9 @@ func insertVersions(ctx context.Context, tx pgx.Tx, versions []version, again bo
 		bodies[index], bodyFroms[index] = v.Body, v.BodyFrom
 		specArtifacts[index], specVersions[index] = v.SpecArtifactID, v.SpecVersion
 	}
-	query := insertVersionsQuery
+	query := reads.insert
 	if again {
-		query += insertAgainSQL
+		query = reads.insertAgain
 	}
 	tag, err := tx.Exec(ctx, query, kinds, ids, issueKeys, projects, eventIDs, seqs, startedAts, bodies,
 		bodyFroms, specArtifacts, specVersions)
@@ -585,29 +680,72 @@ func insertVersions(ctx context.Context, tx pgx.Tx, versions []version, again bo
 	return nil
 }
 
+// lockedCursor is what lockCursor reads of the fill's cursor row: the cursor (event), the
+// created_at of the event at it (eventAt), the reach and the rules version stored, and the row's
+// token. Each new cursor row takes a new token from its column's default (migration
+// 20261202072449), the row a reset of the log writes again included, a reset of an earlier
+// build's fill too, which knows no mark and leaves the marks of the table it emptied. Each mark of
+// the pass carries the token of the row it was written under, so a mark that carries another one
+// names a row of a table since emptied, and the relation (store.TextVersions), the pass and the
+// restore read it as no mark.
+type lockedCursor struct {
+	event          int64
+	eventAt, reach *time.Time
+	rules          int
+	token          uuid.UUID
+}
+
 // lockCursor locks the cursor row for tx, creating it at no event where none is, with the fill's
-// rules version, and answers the cursor, the created_at of the event at it, the reach stored and
-// the rules version stored. A row a reset emptied and wrote again while this lock waited is gone
-// from the lock's snapshot, so it is read again.
-func (f *filler) lockCursor(ctx context.Context, tx pgx.Tx) (cursor int64, cursorAt, reach *time.Time, rules int, err error) {
+// rules version, and answers what it reads of it (lockedCursor). A row a reset emptied and wrote
+// again while this lock waited is gone from the lock's snapshot, so it is read again.
+func (f *filler) lockCursor(ctx context.Context, tx pgx.Tx) (lockedCursor, error) {
 	for attempt := 0; ; attempt++ {
-		err = tx.QueryRow(ctx, lockCursorQuery).Scan(&cursor, &cursorAt, &reach, &rules)
+		var row lockedCursor
+		err := tx.QueryRow(ctx, lockCursorQuery).Scan(&row.event, &row.eventAt, &row.reach, &row.rules, &row.token)
 		switch {
 		case err == nil:
-			return cursor, cursorAt, reach, rules, nil
+			return row, nil
 		case !errors.Is(err, pgx.ErrNoRows) || attempt > 0:
-			return 0, nil, nil, 0, fmt.Errorf("keyword fill: lock the cursor: %w", err)
+			return lockedCursor{}, fmt.Errorf("keyword fill: lock the cursor: %w", err)
 		}
 		if _, err := tx.Exec(ctx, createCursorQuery, f.holderArg(), f.rules.version); err != nil {
-			return 0, nil, nil, 0, fmt.Errorf("keyword fill: create the cursor: %w", err)
+			return lockedCursor{}, fmt.Errorf("keyword fill: create the cursor: %w", err)
 		}
 	}
 }
 
-// empty empties both tables in tx for a log that was reset, and writes the cursor row again at no
-// event, with no reach (createCursorQuery).
+// checkHoldAndLog makes in tx, once it holds the cursor row (lockCursor), the two checks a batch
+// of the fill (batch) and a batch of the pass (sweep) make before either writes: under a hold,
+// that the hold is still this holder's (holdCheckQuery), and duty.ErrHoldLost otherwise; and the
+// event log against the cursor (events.EventCursorCheck). It answers the log's newest id and
+// whether the log was reset under the cursor (events.EventLogWasReset), which each caller answers
+// in its own way: a batch of the fill empties the tables, and a batch of the pass writes nothing.
+// what names the batch in each error.
+func (f *filler) checkHoldAndLog(ctx context.Context, tx pgx.Tx, row lockedCursor, what string) (newest int64, reset bool, err error) {
+	if f.holder != uuid.Nil {
+		var holds bool
+		if err := tx.QueryRow(ctx, holdCheckQuery, fillHoldName, f.holder).Scan(&holds); err != nil {
+			return 0, false, fmt.Errorf("%s: check the hold %q: %w", what, fillHoldName, err)
+		}
+		if !holds {
+			return 0, false, fmt.Errorf("%s: write a batch under the hold %q: %w", what, fillHoldName, duty.ErrHoldLost)
+		}
+	}
+	newest, atCursor, err := events.EventCursorCheck(ctx, tx, row.event)
+	if err != nil {
+		return 0, false, fmt.Errorf("%s: check the event log against the cursor: %w", what, err)
+	}
+	var at time.Time
+	if row.eventAt != nil {
+		at = *row.eventAt
+	}
+	return newest, events.EventLogWasReset(row.event, at, newest, atCursor), nil
+}
+
+// empty empties the three tables in tx for a log that was reset, the pass's marks with the rows
+// they name, and writes the cursor row again at no event, with no reach (createCursorQuery).
 func (f *filler) empty(ctx context.Context, tx pgx.Tx) error {
-	for _, statement := range []string{emptyTableQuery, emptyCursorQuery} {
+	for _, statement := range []string{emptyMarksQuery, emptyTableQuery, emptyCursorQuery} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("keyword fill: empty the table of a reset log: %w", err)
 		}

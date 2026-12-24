@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/proxy/clock.go
-// The clock the proxy's certificate authority signs leaves and renews its intermediate by: the
-// system's in every deployment, and on the local stack the system's moved by an offset a file
-// holds (BROKER_PROXY_TEST_CLOCK_OFFSET_FILE), so a check drives days of one running broker's
-// life - its renewal at 5 days, a leaf at 6 days and 12 hours - without waiting them out, and
-// without a restart, which would make the pod a new key and so a new intermediate.
 package proxy
 
 import (
@@ -56,8 +50,11 @@ func sleepUntil(ctx context.Context, t time.Time, now func() time.Time, step tim
 }
 
 // offsetSleepStep is how often OffsetFileClock.SleepUntil reads its file again: a check that
-// moves the clock sees the broker act on it within this.
-const offsetSleepStep = time.Second
+// moves the clock sees the broker act on it within this. Only a broker started with
+// BROKER_PROXY_TEST_CLOCK_OFFSET_FILE, which a local stack or a test sets and a production start
+// refuses, reads the file, so the step costs each of its waiting loops fifty reads a second and
+// costs production nothing.
+const offsetSleepStep = 20 * time.Millisecond
 
 // OffsetFileClock is BROKER_PROXY_TEST_CLOCK_OFFSET_FILE's clock: the system's, moved by the Go
 // duration the file holds ("0s", "120h1m"), which it reads again at every reading, so writing the

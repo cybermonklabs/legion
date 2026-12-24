@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "issues": {
+      "additionalProperties": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": "object"
+    },
+    "projects": {
+      "additionalProperties": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "issues",
+    "projects"
+  ],
+  "type": "object"
+}

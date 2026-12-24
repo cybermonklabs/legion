@@ -1,3 +1,5 @@
+/** @stack real pins/unpins and asserts the refetched margin; pins first, then asserts on the
+ *  server's stored body */
 import {
   answerAsk,
   claimIssue,
@@ -7,14 +9,17 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
+  editAsk,
   getIssueEvents,
   patchIssue,
   putIssueState,
   resolveAsk,
   resolveComment,
 } from "./api";
-import { setEventCreatedAt } from "./seed";
-import { expect, test } from "./test";
+import { expectNoneOf } from "./none-of";
+import { sql } from "./psql";
+import { setEventCreatedAt, sqlLiteral } from "./seed";
+import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
 const agent = {
@@ -22,10 +27,7 @@ const agent = {
   as: "agent" as const,
 };
 
-// The other half of `e2e/conversation.e2e.ts`'s "one card per conversation and no event row":
-// the rows the Conversation leaves out are all here, on an issue seeded exactly the same way.
-// @pr: The issue's event history, which no other row reads whole.
-test("the Activity tab lists the event rows the Conversation does not draw @pr", async ({
+test("the Activity tab lists the event rows the Conversation does not draw", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -59,12 +61,10 @@ test("the Activity tab lists the event rows the Conversation does not draw @pr",
       "true"
     );
     const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
-    // The three kinds the Conversation never draws, each a line of its own.
     for (const description of ["updated the issue", "claimed the issue", "added note.md"]) {
       await expect(rows.filter({ hasText: description })).toHaveCount(1);
     }
     expect(await rows.count()).toBeGreaterThanOrEqual(3);
-    // The Conversation's list is not here, and this list carries no conversation card.
     await expect(page.getByRole("list", { name: "Conversation turns" })).toHaveCount(0);
     await expect(page.locator("[data-turn]")).toHaveCount(0);
     await page.screenshot({
@@ -76,8 +76,61 @@ test("the Activity tab lists the event rows the Conversation does not draw @pr",
   }
 });
 
+// SLOW(>=2s): a cold Activity load waits for the Markdown renderer to draw the pull request link.
+test("an Activity row for issue.pull_request_closed links the pull request and gives the reason", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Closed pull request" });
+  const url = "https://github.com/acme/widgets/pull/42";
+  const since = "2026-09-10T12:00:00Z";
+  const actor = { kind: "system", id: "pull-request-close" };
+  const payload = {
+    repo: "acme/widgets",
+    number: 42,
+    url,
+    rule: "done",
+    status: "done",
+    since,
+    comment_id: 123,
+    comment_url: `${url}#issuecomment-123`,
+  };
+  const inserted = await sql(`
+    WITH bumped AS (
+      UPDATE issues SET last_seq = last_seq + 1, last_event_at = now()
+      WHERE key = ${sqlLiteral(issue.key)}
+      RETURNING key, last_seq
+    ), logged AS (
+      INSERT INTO events (issue_key, seq, type, actor, payload, notify, published_at)
+      SELECT key, last_seq, 'issue.pull_request_closed', ${sqlLiteral(JSON.stringify(actor))}::jsonb,
+             ${sqlLiteral(JSON.stringify(payload))}::jsonb, false, now() FROM bumped
+      RETURNING type
+    )
+    SELECT type FROM logged
+  `);
+  expect(inserted).toBe("issue.pull_request_closed");
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/activity`);
+    const row = page
+      .getByRole("list", { name: "Issue activity" })
+      .getByRole("listitem")
+      .filter({ hasText: "closed pull request acme/widgets#42" });
+    await expect(row).toHaveCount(1);
+    await expect(row).toBeVisible();
+    await expect(row).toContainText(`its issue had been done since ${since}`);
+    await expect(row.getByRole("link", { name: "acme/widgets#42", exact: true })).toHaveAttribute(
+      "href",
+      url
+    );
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): four messages written in the order the dividers read, three events back-dated and
-// the read watermark set, before one cold load of the Activity tab.
 test("Activity breaks its rows by day and marks where the reader stopped", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Dividers" });
@@ -110,7 +163,6 @@ test("Activity breaks its rows by day and marks where the reader stopped", async
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The Activity tab reads the watermark; it never writes it. Only the Conversation does.
     let stateWrites = 0;
     page.on("request", (request) => {
       if (
@@ -123,16 +175,12 @@ test("Activity breaks its rows by day and marks where the reader stopped", async
     await page.goto(`/issues/${issue.key}/activity`);
 
     const list = page.getByRole("list", { name: "Issue activity" });
-    // The dividers are the list's labelled items: a day's, and the unread watermark's.
     const dividers = list.locator("li[aria-label]");
     await expect(dividers).toHaveCount(3);
     expect(
       await dividers.evaluateAll((items) => items.map((item) => item.getAttribute("aria-label")))
     ).toEqual(["Today", "Yesterday", "New since you last read"]);
 
-    // A row is an event line: it reads the event's description ("sent a message"), never the
-    // message's own body, so the rows the dividers fall between are found by the
-    // `data-event-seq` each row carries.
     const rows = await list
       .locator("li")
       .evaluateAll((items) =>
@@ -143,13 +191,9 @@ test("Activity breaks its rows by day and marks where the reader stopped", async
     const thirdIndex = rows.indexOf(String(third.seq));
     expect(secondIndex).toBeGreaterThanOrEqual(0);
     expect(thirdIndex).toBeGreaterThanOrEqual(0);
-    // Newest first: the divider sits below the oldest unread row and above the newest row the
-    // reader had already seen.
     expect(unreadIndex).toBeGreaterThan(thirdIndex);
     expect(unreadIndex).toBeLessThan(secondIndex);
 
-    // Nothing the tab did wrote the reader's watermark, and the Conversation is the control:
-    // its own write is what says the page had the chance to make one.
     expect(stateWrites).toBe(0);
     await page.getByRole("tab", { name: "Conversation" }).click();
     await expect.poll(() => stateWrites, { intervals: [50, 50, 100, 200, 500] }).toBe(1);
@@ -189,8 +233,109 @@ test("an Activity row pins into the review margin and unpins from it", async ({ 
   }
 });
 
-// The fake listener holds no record of `ghost`, so the mention is refused as `no live session
-// ghost` and its receipt settles `failed`: the row must not read as a delivery.
+const editedQuestion = [
+  "**Hold** the release until Monday?",
+  "",
+  "- the nightly build is red",
+  "",
+  "```sh",
+  "bun run verify",
+  "```",
+].join("\n");
+
+const editedOnOneLine = "Hold the release until Monday? the nightly build is red bun run verify";
+
+const editedSources = ["**", "- the nightly", "`"];
+
+const askedQuestion = "**Ship** the release tonight?";
+
+const askedSources = ["**"];
+
+async function seedEditedAsk(): Promise<string> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Formatted questions" });
+  const ask = await createAsk(issue.key, { question: askedQuestion }, agent);
+  await editAsk(ask.id, { question: editedQuestion }, agent);
+  return issue.key;
+}
+
+async function expectFormattedAtOneLine(
+  where: Locator,
+  quoted: string,
+  sources: readonly string[]
+): Promise<void> {
+  expectNoneOf(sources, {
+    amongAtLeast: 1,
+    are: (source) => !quoted.includes(source),
+    matched: "source characters the quoted text does not hold, whose absence could not fail",
+    measured: "source characters to look for",
+  });
+  for (const source of sources) await expect(where).not.toContainText(source);
+  await expect(where.locator("[data-markdown-preview]")).toHaveCSS("-webkit-line-clamp", "1");
+}
+
+test("the activity line formats a quoted question", async ({ browser }, testInfo) => {
+  const key = await seedEditedAsk();
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${key}/activity`);
+    const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
+    const asked = rows.filter({ hasText: "asked" });
+    const edited = rows.filter({ hasText: "edited the question" });
+    await expect(asked).toHaveCount(1);
+    await expect(edited).toHaveCount(1);
+
+    await expect(asked.locator("strong")).toHaveText("Ship");
+    await expect(edited.locator("strong")).toHaveText("Hold");
+    await expect(asked).toContainText("asked “Ship the release tonight?”");
+    await expect(edited).toContainText(`edited the question "${editedOnOneLine}"`);
+    await expect(edited.locator("code")).toHaveText("bun run verify");
+    await expectFormattedAtOneLine(asked, askedQuestion, askedSources);
+    await expectFormattedAtOneLine(edited, editedQuestion, editedSources);
+    await page.screenshot({
+      fullPage: true,
+      path: testInfo.outputPath(`activity-quoted-question-${testInfo.project.name}.png`),
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+test("the margin's pinned event line formats the same quoted question", async ({
+  browser,
+}, testInfo) => {
+  const key = await seedEditedAsk();
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${key}/activity`);
+    const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
+    const edited = rows.filter({ hasText: "edited the question" });
+    await edited.getByRole("button", { name: "Pin" }).click();
+    await expect(edited.getByRole("button", { name: "Unpin" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+
+    const margin = page.getByTestId("margin-sheet");
+    await margin.getByRole("tab", { name: "Pinned" }).click();
+    await expect(margin.getByText("Ask edited:")).toBeVisible();
+    await expect(margin.locator("strong")).toHaveText("Hold");
+    await expect(margin).toContainText(`Ask edited: ${editedOnOneLine}`);
+    await expect(margin.locator("code")).toHaveText("bun run verify");
+    await expectFormattedAtOneLine(margin, editedQuestion, editedSources);
+    await page.screenshot({
+      fullPage: true,
+      path: testInfo.outputPath(`margin-quoted-question-${testInfo.project.name}.png`),
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
 test("an Activity row says a mention that could not be delivered was not delivered", async ({
   browser,
 }) => {
@@ -225,17 +370,11 @@ test("an Activity row says a mention that could not be delivered was not deliver
   }
 });
 
-// A comment body is bounded block by block, so one far longer than an event carries rides as
-// its first part and the event says so. The row a reader opens then shows the part it has and,
-// under it, a link to the comment's own page, which reads the stored body whole. The margin's
-// Pinned tab is where the Activity tab draws an event's body, so the row is pinned first.
 test("an Activity row whose comment event carried the body in part links to the whole comment", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "A comment longer than one event" });
-  // Two 20,000-unit paragraphs: each is inside the 32,000-unit block bound, and together they
-  // are past the 32,000 units one event carries, so the event keeps the first paragraph alone.
   const first = "A".repeat(20_000);
   const comment = await createComment(
     issue.key,
@@ -250,7 +389,7 @@ test("an Activity row whose comment event carried the body in part links to the 
     const row = page
       .getByRole("list", { name: "Issue activity" })
       .getByRole("listitem")
-      .filter({ hasText: "commented on" });
+      .filter({ hasText: "commented" });
     await expect(row).toHaveCount(1);
     await row.getByRole("button", { name: "Pin" }).click();
 

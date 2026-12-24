@@ -1,30 +1,43 @@
-import { lazy, type ReactNode, Suspense } from "react";
+import { lazy, type ReactNode, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 
+import { abortOnReaderAct } from "../../components/reader-acts";
+import { usePageReadsPending } from "../refs/reference-reads-together";
 import type { MarginProps } from "./Margin";
+import { MARGIN_COLUMN_CLASS, type MarginLayout, useMarginLayout } from "./useMarginLayout";
 
-/**
- * Where the shell places the margin, and where the margin's own code is fetched: after the first
- * paint, not before it.
- *
- * The margin is mounted on every route, and draws nothing on most of them - it returns null on a
- * desktop route that has no margin (`Margin.tsx`) - but it carries the comment composer, the
- * thread cards and the Markdown surfaces under them, a tenth of what the entry chunk used to
- * make every first page load parse. Nothing of it is on any route's first frame, so the shell
- * loads it the way `features/doc/editor.ts` loads the editor: behind `import()`, beside the
- * component it loads rather than in the shell, since the margin's rule for what it draws is the
- * margin's own.
- *
- * It stays mounted once it arrives, as it always was: the tab, the open thread and the composer
- * the reader left behind on an issue are still there when they come back to it
- * (`useMarginSheet.ts`). `fallback={null}` is what the reader sees on the frames before it
- * arrives, which is what the margin itself draws on the route they land on.
- */
 const Margin = lazy(() => import("./Margin").then((module) => ({ default: module.Margin })));
 
 export function MarginColumn(props: MarginProps): ReactNode {
+  const { key } = useLocation();
+  const addressActs = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(() => {
+    const acts = abortOnReaderAct();
+    addressActs.current = acts;
+    return () => acts.abort();
+  }, [key]);
+  if (!useMarginNeeded(useMarginLayout(props))) return null;
   return (
-    <Suspense fallback={null}>
-      <Margin {...props} />
+    <Suspense fallback={<MarginColumnFallback {...props} />}>
+      <Margin {...props} addressActs={addressActs} />
     </Suspense>
   );
+}
+
+export function useMarginNeeded(layout: MarginLayout): boolean {
+  const [needed, setNeeded] = useState(false);
+  if (!needed && layout.draws) setNeeded(true);
+  return needed;
+}
+
+export function MarginColumnFallback(props: MarginProps): ReactNode {
+  usePageReadsPending(true);
+  const { columnShown, drawer, isCompactViewport, width } = useMarginLayout(props);
+  return columnShown && drawer === undefined && !isCompactViewport ? (
+    <div
+      aria-hidden="true"
+      className={`hidden ${MARGIN_COLUMN_CLASS}`}
+      style={{ width: `${width}px` }}
+    />
+  ) : null;
 }

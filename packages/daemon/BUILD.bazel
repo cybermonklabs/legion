@@ -1,0 +1,269 @@
+load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
+load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:vet.bzl", "go_vet", "vet_tag_sources")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load(":rig_binaries.bzl", "rig_binaries")
+
+all_files()
+
+workspace_sources(name = "tree")
+
+workspace_sources(
+    name = "context_tree",
+    kind = "context",
+)
+
+workspace_sources(
+    name = "go_tree",
+    kind = "go",
+)
+
+workspace_sources(
+    name = "go_import_tree",
+    kind = "imports",
+)
+
+rig_binaries(
+    name = "rig_test_binaries",
+    testonly = True,
+    binaries = {
+        "//packages/daemon/internal/api:rig_binary": "api.test",
+        "//packages/daemon/internal/daemon:rig_binary": "daemon.test",
+        "//packages/daemon/internal/workflow:rig_binary": "workflow.test",
+    },
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+# keep
+bun_script_test(
+    name = "codegraph_text_test",
+    size = "medium",
+    command = [
+        "bash",
+        "docker/omp-plugins/codegraph-text-test.sh",
+    ],
+    data = [
+        "docker/codegraph/bun.lock",
+        "docker/codegraph/package.json",
+        "docker/omp-plugins/bun.lock",
+        "docker/omp-plugins/codegraph-text.test.ts",
+        "docker/omp-plugins/codegraph-text-forbidden.ts",
+        "docker/omp-plugins/codegraph-text-test.sh",
+        "docker/omp-plugins/package.json",
+        "@codegraph_cli_checkout//:members.txt",
+        "@codegraph_cli_checkout//:store",
+        "@codegraph_plugin_checkout//:members.txt",
+        "@codegraph_plugin_checkout//:store",
+    ] + glob(["docker/omp-plugins/patches/**"]),
+    deadline = 120,
+    env = {
+        "BUN": "$(rlocationpath @bun//:bun)",
+        "CODEGRAPH_CLI_MEMBERS": "$(rlocationpath @codegraph_cli_checkout//:members.txt)",
+        "CODEGRAPH_PLUGIN_MEMBERS": "$(rlocationpath @codegraph_plugin_checkout//:members.txt)",
+    },
+    install = False,
+    tags = ["x86_64"],
+)
+
+# keep
+go_vet(
+    name = "go_vet_e2e",
+    variants = {"host": ["e2e"]},
+)
+
+# keep
+go_vet(
+    name = "go_vet_darwin",
+    tag_sources = vet_tag_sources(PACKAGES),
+    variants = {"darwin_arm64": [
+        "e2e,legion_move_fixture,legion_prepush_fixture,legion_stagefault",
+        "e2e,legion_move_fixture,legion_prepush_fixture",
+    ]},
+)
+
+# keep
+sh_binary(
+    name = "gofmt_command",
+    srcs = ["//bazel/go:gofmt-check.sh"],
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+# keep
+test_suite(
+    name = "gofmt",
+    tests = [":daemon_gofmt_subtree"],
+)
+
+# keep
+exports_files(
+    [
+        "docker/azure-cli/requirements.in",
+        "docker/azure-cli/requirements.txt",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# keep
+exports_files(
+    [
+        "docker/gh",
+    ],
+    visibility = [
+        "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/daemon/internal/runtime/workerbin:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "docker/worker.Dockerfile",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//bazel/go:__pkg__",
+        "//packages/daemon/internal/ghroute:__pkg__",
+        "//packages/daemon/internal/launcher:__pkg__",
+        "//packages/daemon/internal/podsafety:__pkg__",
+        "//packages/daemon/internal/runtime/sandbox:__pkg__",
+        "//packages/daemon/internal/workspace:__pkg__",
+        "//packages/pi-legion:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "docker/legion-testpg",
+    ],
+    visibility = [
+        "//packages/daemon/internal/launcher:__pkg__",
+        "//packages/envoy/internal/dispatch/testlimits:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "docker/jj",
+    ],
+    visibility = [
+        "//packages/daemon/cmd/legion:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "docker/omp-plugins/codegraph-text-forbidden.ts",
+    ],
+    visibility = [
+        "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "docker/git",
+    ],
+    visibility = [
+        "//packages/daemon/internal/workspace:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
+    name = "files_docker_all",
+    srcs = glob(["docker/**"]),
+    visibility = ["//packages/daemon/internal/leakguard:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "files_docker_claude_code_all",
+    srcs = glob(["docker/claude-code/**"]),
+    visibility = [
+        "//packages/daemon/internal/capabilities:__pkg__",
+        "//packages/daemon/internal/runtime/sandbox:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = [
+        "docker/tar/apply-patches.sh",
+        "docker/tar/tar-check.sh",
+    ] + glob(["docker/tar/patches/**"]),
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["go.mod"],
+    visibility = [
+        "//:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["go.sum"],
+    visibility = [
+        "//:__pkg__",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "legion_go_srcs",
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+    deps = ["//packages/daemon/cmd/legion"],
+)
+
+# keep
+filegroup(
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/unreleased/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# keep
+go_srcs(
+    name = "daemon_pane_go_srcs",
+    visibility = ["//packages/pi-legion:__pkg__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/daemon",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/prompts",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/runtime/tmux",
+        "//packages/daemon/internal/runtime/workerbin",
+        "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/workflow",
+    ],
+)
+
+# keep
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//scripts:__pkg__"],
+)

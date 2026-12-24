@@ -8,8 +8,9 @@ on, in the order the lines stand in the workflow file. In the text here, "this w
 ## What this workflow pushes, and why on workflow_run
 
 A job that runs dependency code holds no write scope (.github/scripts/check-release-credentials.sh),
-so release-envoy-listener.yaml's image legs, docker and merge_window_docker, push nothing: each
-hands its image over as an OCI archive, and on main docker_push and merge_window_push push it
+so release-envoy-listener.yaml's image legs, docker, merge_window_docker and intake_receiver_docker,
+push nothing: each hands its image over as an OCI archive, and on main docker_push,
+merge_window_push and intake_receiver_push push it
 (.github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main).
 A branch still needs its image: the load test pulls `envoy:<full sha>` of a branch head
 (packages/envoy/loadtest/README.md, "An image for a commit"), and 96 of the 100 dispatches of
@@ -17,8 +18,9 @@ release-envoy-listener.yaml from 2026-11-07T06:08Z to 2026-11-27T18:33Z were fro
 with `gh run list --workflow release-envoy-listener.yaml --event workflow_dispatch --limit 100` at
 2026-11-30T09:05Z).
 
-This workflow pushes such a branch's images once its run has ended. It is GitHub's split of an
-unprivileged build from a privileged follow-up
+This workflow pushes such a branch's images once its run has ended. It also pushes the branch's
+loadtest image, `loadtest:<full sha>`, which the load test's checks pull (dispatch://INFRA-7159),
+when the run built it. It is GitHub's split of an unprivileged build from a privileged follow-up
 ([`workflow_run`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run),
 [preventing pwn requests](https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/)):
 GitHub runs the default branch's copy of this file whatever the branch's copy says, so a branch
@@ -30,32 +32,57 @@ says, refuses a candidate.
 
 ## Which runs it admits
 
-The job's `if:` admits a run of Release Envoy Listener that concluded `success`, so every leg
+The job's `if:` admits a run of the Release Envoy Listener workflow, named by its file's path
+(`workflow_run.path`), that concluded `success`, so every leg
 passed its smoke test and its tripwire, and that is a run of this repository's own code
 (`head_repository.full_name == github.repository`), of a branch other than the default one (main
-publishes through its own push jobs, and its images are attested), from a dispatch. Only a
+publishes through its own push jobs, and its images are attested), from a dispatch. The path, and
+not `workflow_run.name`, names the workflow: a run's name is its `run-name` where the workflow
+sets one, and release-envoy-listener.yaml titles a keyed dispatch "Release Envoy Listener ·
+<request id>" (`legion gh`'s keyed dispatches, docs/deployment.md). Only a
 dispatch's run builds the branch head its tag names: a pull request's run builds the merge ref
 `refs/pull/<n>/merge`, not its head, and release-envoy-listener.yaml has no `pull_request` trigger,
 so such a run would come only from an edited copy; no merge group's or push's run is a candidate
 either. The last three terms and the absence of any checkout are rule 9 of
-.github/scripts/check-release-credentials.sh, so dropping one fails the
-lint job. A branch whose head is a commit main has published, such as a branch made at main's tip,
+.github/scripts/check-release-credentials.sh, so dropping one fails that checker target and its CI leg.
+A branch whose head is a commit main has published, such as a branch made at main's tip,
 is admitted too: its candidate then moves `envoy:<that commit>` to an unattested index of the same
 source, which a consumer that verifies the attestation refuses. A dispatch from such a branch did
 the same before this workflow existed, through its own image_index.
 
-Another image joins as a job of its own: its workflow's name under `workflow_run.workflows`, and
-an `if:` that names that workflow and holds the same terms, the dispatch-only one among them.
+An image built in the same Release Envoy Listener run joins as another `include` entry of this
+job's matrix, named by its own artifact: the loadtest image (dispatch://INFRA-7159) does, pushed
+as `loadtest:<sha>` beside the three listener images. An image built in a workflow of its own joins
+as a job of its own instead: its workflow's name under `workflow_run.workflows`, and an `if:` that
+names that workflow's file path and holds the same terms, the dispatch-only one among them.
+
+## Which leg may find no archive
+
+The loadtest and intake receiver rows carry `optional: true`.
+This default-branch workflow also reads successful runs from branches whose release workflow
+predates either image, so an absent archive alone must not fail those older branches.
+A run holds loadtest archives only when its branch holds the Dockerfile's loadtest stage and the
+loadtest legs of release-envoy-listener.yaml (pull request #6800, dispatch://INFRA-7159).
+Likewise, it holds receiver archives only when its branch has `intake_receiver_docker` and the
+receiver Dockerfile.
+Before its download, a marked leg reads the run's artifact names through the API with `actions: read`.
+When no name starts with the row's artifact and a hyphen, the pattern its download reads, the leg
+writes to the run summary that the run held no archive of that artifact, skips the download,
+login and push, and ends `success`.
+The skip hides no missing archive from a successful branch build that has these legs:
+`intake_receiver_docker` and the loadtest build legs have no job-level `if:`, and their
+`upload_archive` step sets `if-no-files-found: error`.
+A run with some but not `legs` archives is downloaded and still fails at the push's count.
+The original Envoy and merge-window rows remain required; skipping those absent archives would
+hide a run that lost an image it was required to build.
 
 ## What the push checks
 
-The job validates everything it reads before a command uses it. The run's head commit must be a
-full sha, since it becomes the tag. The run must hand over as many archives as the image has legs
-(`legs`, two for both listener images: one per platform). Each archive's `index.json` must name one
-manifest with a sha256 digest, and skopeo pushes the archive to `<image>@<that digest>` with `--all
---preserve-digests`: by digest, with the platform manifest and the attestation manifest, and with no
-conversion, so skopeo refuses an archive whose manifest has another digest. The job reads each
-manifest back from the registry and hashes it, as docker_push does. `docker buildx imagetools
-create` then writes the legs' index under the tag `<image>:<full head sha>`, the form main's
-image_index writes and the load test reads, and the job checks the index's digest and writes
-`<image>:<sha> is <image>@<digest>` to the run's summary.
+The run's head commit must be a full SHA, since it becomes the tag.
+The run must supply one archive per platform for each image whose leg pushes (the three listener images, and the loadtest image when built, except an optional row with no archives), and each archive's `index.json` must name one manifest with a SHA-256 digest.
+The job copies each archive by that digest, retries the copy up to twice, and reads the manifest back with up to two retries.
+A failed manifest read does not cause a second copy.
+It refuses a digest that does not match the read-back bytes.
+The [main release push](release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main) uses the same copy and digest check.
+After both platform copies pass, `docker buildx imagetools create` writes their index under `<image>:<full head sha>`, the tag that the load test reads.
+The job checks the index's digest and writes `<image>:<sha> is <image>@<digest>` to the run summary.

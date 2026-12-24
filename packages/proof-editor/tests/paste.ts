@@ -1,14 +1,10 @@
-import type { ResolvedPos } from "@milkdown/kit/prose/model";
-import { Slice } from "@milkdown/kit/prose/model";
+import { type Node as ProseMirrorNode, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
-import { CellSelection } from "@milkdown/kit/prose/tables";
+import { CellSelection, cellAround } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as proseView from "@milkdown/kit/prose/view";
+import * as Y from "yjs";
 
-/** prosemirror-view's own clipboard parser. It is marked `@internal`, so the type re-export
- *  `@milkdown/kit/prose/view` builds omits it, while the runtime export is there
- *  (prosemirror-view 1.42.3, `dist/index.js:5405` and its export list at `:5987`). The cast names
- *  the signature `doPaste` calls it with at `dist/index.js:3755`. */
 const parseFromClipboard = (
   proseView as unknown as {
     __parseFromClipboard: (
@@ -21,15 +17,11 @@ const parseFromClipboard = (
   }
 ).__parseFromClipboard;
 
-/** A clipboard holding both of the types a browser copy writes. Either may be empty: a paste from
- *  a plain-text editor carries no `text/html`, and one from a spreadsheet carries both. */
 export interface Clipboard {
   html?: string;
   text?: string;
 }
 
-/** The clipboard event a paste delivers. A clipboard without `text/html` is what a plain-text
- *  paste carries, so the markdown is parsed. */
 function clipboardEvent({ html = "", text = "" }: Clipboard): ClipboardEvent {
   return {
     clipboardData: {
@@ -38,32 +30,12 @@ function clipboardEvent({ html = "", text = "" }: Clipboard): ClipboardEvent {
   } as unknown as ClipboardEvent;
 }
 
-/**
- * What a browser paste reaches: `view.someProp("handlePaste", ...)` is what prosemirror-view's
- * `doPaste` calls, and happy-dom does not deliver a synthetic paste event to ProseMirror's own
- * listener, so this calls it directly, exercising the real clipboard plugin's `handlePaste`
- * unmodified (see clipboard-paste-recovery.test.ts). A paste whose DOM round trip reaches an
- * `instanceof HTMLElement` check needs `withHTMLElementGlobal` around it.
- */
 export function pastePlainText(view: EditorView, text: string): void {
   view.someProp("handlePaste", (handlePaste) =>
     handlePaste(view, clipboardEvent({ text }), undefined as never)
   );
 }
 
-/**
- * A whole browser paste, with its slice: `doPaste` parses the clipboard into a slice before it
- * offers it to `handlePaste` (prosemirror-view 1.42.3, `doPaste`:
- * `parseFromClipboard(view, text, html, preferPlain, view.state.selection.$from)`, then
- * `handlePaste(view, event, slice || Slice.empty)`), and this builds the same slice through the
- * module's own exported `__parseFromClipboard`.
- *
- * `pastePlainText` passes no slice at all, which is enough for a paste the clipboard plugin
- * parses out of `text/plain` and nothing else. Every other case needs the slice: the patched
- * handler reads it for the cells a copy of a table carries (`htmlLineCells(slice, schema)`,
- * `__pastedCells(slice)` in `patches/@milkdown%2Fplugin-clipboard@7.22.1.patch`), and a plain-text
- * paste onto selected cells reaches `__pastedCells(slice)` too.
- */
 export function pasteClipboard(view: EditorView, clipboard: Clipboard): void {
   const text = clipboard.text ?? "";
   const html = clipboard.html ?? "";
@@ -74,13 +46,6 @@ export function pasteClipboard(view: EditorView, clipboard: Clipboard): void {
   view.someProp("handlePaste", (handlePaste) => handlePaste(view, event, slice));
 }
 
-/**
- * What a browser paste of `html` (with `text` as its plain-text flavour) does, as
- * prosemirror-view's `doPaste` does it: the view parses the HTML with the schema's DOM parser,
- * offers the slice to every `handlePaste` (the clipboard plugin's takes it), and inserts the slice
- * itself when none does. `pasteClipboard` stops at the offer; a schema that refuses a pasted node
- * is seen only once the view inserts what no handler took.
- */
 export function pasteHtml(view: EditorView, html: string, text = ""): void {
   const event = clipboardEvent({ html, text });
   const slice = parseFromClipboard(view, text, html, false, view.state.selection.$from);
@@ -92,14 +57,6 @@ export function pasteHtml(view: EditorView, html: string, text = ""): void {
   if (slice) view.dispatch(view.state.tr.replaceSelection(slice));
 }
 
-/** `@milkdown/preset-gfm`'s `table_header_row.parseDOM` and `@milkdown/preset-commonmark`'s
- *  heading `parseDOM` check `dom instanceof HTMLElement` at runtime (a plain paste's DOM
- *  round-trip parses a table's or a heading's own serialized DOM back into a slice), and
- *  prosemirror-view's `readHTML` walks `document.styleSheets` for `CSSStyleRule`s when it reads a
- *  spreadsheet's clipboard HTML - while `withDomWindow` exposes only `document` and `window` from
- *  happy-dom's window onto `globalThis`. So such a paste throws `HTMLElement is not defined`, or
- *  `CSSStyleRule is not defined`, without the name it needs installed here. Scoped to the one call
- *  that needs it, restored after, the same save/restore shape `withDomWindow` itself uses. */
 export function withDomGlobals<T>(names: readonly string[], run: () => T): T {
   const scope = globalThis as unknown as Record<string, unknown> & {
     window: Record<string, unknown>;
@@ -116,12 +73,12 @@ export function withDomGlobals<T>(names: readonly string[], run: () => T): T {
   }
 }
 
+export const DOM_GLOBALS = ["HTMLElement", "CSSStyleRule"] as const;
+
 export function withHTMLElementGlobal<T>(run: () => T): T {
   return withDomGlobals(["HTMLElement"], run);
 }
 
-/** Puts the caret at document position `pos`, which is what a reader's click does: a headless run
- *  has no mouse, and the clipboard plugin reads the selection to decide what a paste means. */
 export function placeCaret(view: EditorView, pos: number): void {
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
 }
@@ -134,9 +91,6 @@ export function selectCells(view: EditorView, anchorCellPos: number, headCellPos
   );
 }
 
-/** Every cell of the first table of the document, in document order, as `{ pos, text }`: the
- *  position a `CellSelection` takes and the position its text starts at, so a test names a cell
- *  by what is in it rather than by a number it computed itself. */
 export function cellPositions(view: EditorView): Array<{ pos: number; text: string }> {
   const cells: Array<{ pos: number; text: string }> = [];
   view.state.doc.descendants((node, pos) => {
@@ -147,4 +101,164 @@ export function cellPositions(view: EditorView): Array<{ pos: number; text: stri
     return true;
   });
   return cells;
+}
+
+export function tableRows(doc: ProseMirrorNode): string[][] {
+  const rows: string[][] = [];
+  doc.descendants((node) => {
+    if (!node.type.name.endsWith("_row")) return true;
+    rows.push(node.children.map((cell) => `${cell.type.name}:${cell.textContent}`));
+    return false;
+  });
+  return rows;
+}
+
+export function cellAlignments(doc: ProseMirrorNode): unknown[][][] {
+  const tables: unknown[][][] = [];
+  doc.forEach((block) => {
+    if (block.type.spec.tableRole !== "table") return;
+    tables.push(
+      block.children.map((tableRow) => tableRow.children.map((cell) => cell.attrs.alignment))
+    );
+  });
+  return tables;
+}
+
+export const NOT_STORED = "not stored";
+
+function elementsOf(parent: Y.XmlElement): Y.XmlElement[] {
+  return parent.toArray().filter((child): child is Y.XmlElement => child instanceof Y.XmlElement);
+}
+
+export function storedCells(ydoc: Y.Doc): Y.XmlElement[][][] {
+  return ydoc
+    .getXmlFragment("prosemirror")
+    .toArray()
+    .filter(
+      (block): block is Y.XmlElement => block instanceof Y.XmlElement && block.nodeName === "table"
+    )
+    .map((table) => elementsOf(table).map(elementsOf));
+}
+
+export function storedAlignments(ydoc: Y.Doc): unknown[][][] {
+  return storedCells(ydoc).map((rows) =>
+    rows.map((cells) =>
+      cells.map((cell) =>
+        cell.hasAttribute("alignment") ? cell.getAttribute("alignment") : NOT_STORED
+      )
+    )
+  );
+}
+
+export function rowCells(row: string): string[] {
+  const cells: string[] = [];
+  let cell = "";
+  let backslashes = 0;
+  for (const character of row) {
+    if (character === "|" && backslashes % 2 === 0) {
+      cells.push(cell);
+      cell = "";
+    } else {
+      cell += character;
+    }
+    backslashes = character === "\\" ? backslashes + 1 : 0;
+  }
+  cells.push(cell);
+  return cells;
+}
+
+export const TABLE_ROW = /^(\s*)\|(.*\|)\s*$/;
+
+const DELIMITER_CELL = /^\s*:?-+:?\s*$/;
+
+export function isDelimiterRow(
+  lines: readonly string[],
+  index: number,
+  cells: readonly string[]
+): boolean {
+  return (
+    index > 0 &&
+    TABLE_ROW.test(lines[index - 1] ?? "") &&
+    !TABLE_ROW.test(lines[index - 2] ?? "") &&
+    cells.every((cell) => DELIMITER_CELL.test(cell))
+  );
+}
+
+export function withoutDelimiterPadding(cell: string): string {
+  const written = cell.trim();
+  return `${written.startsWith(":") ? ":" : ""}---${written.endsWith(":") ? ":" : ""}`;
+}
+
+export type ColumnAlignment = "center" | "left" | "right" | null;
+
+export function columnAlignmentOf(alignment: unknown): ColumnAlignment {
+  return alignment === "none" ? null : ((alignment as ColumnAlignment) ?? null);
+}
+
+function alignmentOf(cell: string): ColumnAlignment {
+  const written = cell.trim();
+  const left = written.startsWith(":");
+  const right = written.endsWith(":");
+  if (left && right) return "center";
+  if (left) return "left";
+  if (right) return "right";
+  return null;
+}
+
+export function delimiterAlignments(markdown: string): ColumnAlignment[][] {
+  const lines = markdown.split("\n");
+  const tables: ColumnAlignment[][] = [];
+  for (const [index, line] of lines.entries()) {
+    const row = TABLE_ROW.exec(line);
+    if (row === null) continue;
+    const cells = rowCells(row[2] ?? "").slice(0, -1);
+    if (isDelimiterRow(lines, index, cells)) tables.push(cells.map(alignmentOf));
+  }
+  return tables;
+}
+
+export function endOfText(doc: ProseMirrorNode, text: string): number {
+  const ends: number[] = [];
+  doc.descendants((node, pos) => {
+    if (node.isText && node.text === text) ends.push(pos + text.length);
+    return true;
+  });
+  if (ends.length !== 1) {
+    throw new Error(`the document holds ${ends.length} text nodes reading ${JSON.stringify(text)}`);
+  }
+  return ends[0];
+}
+
+export function cellHolding(doc: ProseMirrorNode, text: string): number {
+  const $cell = cellAround(doc.resolve(endOfText(doc, text)));
+  if ($cell === null) throw new Error(`"${text}" stands in no cell`);
+  return $cell.pos;
+}
+
+export function copySelection(view: EditorView): Required<Clipboard> {
+  const clipboardData = new window.DataTransfer();
+  withDomGlobals(DOM_GLOBALS, () =>
+    view.dom.dispatchEvent(
+      new window.ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData })
+    )
+  );
+  return { html: clipboardData.getData("text/html"), text: clipboardData.getData("text/plain") };
+}
+
+export function drag(
+  view: EditorView,
+  type: "dragstart" | "drop",
+  dataTransfer: DataTransfer,
+  at: { inside: number; pos: number },
+  clientY = 0
+): DragEvent {
+  view.posAtCoords = () => ({ ...at });
+  const event = new window.DragEvent(type, { cancelable: true });
+  Object.defineProperties(event, {
+    clientX: { value: 0 },
+    clientY: { value: clientY },
+    dataTransfer: { value: dataTransfer },
+  });
+  view.dispatchEvent(event);
+  return event;
 }

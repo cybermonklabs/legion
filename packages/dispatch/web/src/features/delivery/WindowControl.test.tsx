@@ -18,9 +18,6 @@ test("a preset calls back with that preset", async () => {
   }
 });
 
-// A `<select>` set to the value it holds fires no change when that value is picked again. The
-// list opens on the window it shows, so Enter at once picks that window, and the page is called
-// back with nothing: it keeps its brush.
 test("a pick of the window the list shows calls back with nothing", async () => {
   const user = userEvent.setup();
   const onChange = mock();
@@ -38,11 +35,6 @@ test("a pick of the window the list shows calls back with nothing", async () => 
   }
 });
 
-// R3: every list of options a reader picks from holds a text box that narrows the options. The
-// Window is the shared list's single pick of the presets and the custom range: pressed, it opens
-// with one text box, a typed word leaves the windows it matches, and Enter on the one left is the
-// pick a select's was - a preset calls back with that preset, and Custom range… opens the range's
-// fields.
 test("the Window list opens with a text box, a typed word narrows the windows, and a pick calls back or opens the range", async () => {
   const user = userEvent.setup();
   const onChange = mock();
@@ -138,9 +130,6 @@ test("a custom window from the URL shows its own dates", () => {
   }
 });
 
-// The page gives the control no key, so a new window keeps the Window list mounted, and the focus
-// a pick left on its trigger. A new window - the control's own pick, or the address changing
-// under it - starts the draft again from that window instead.
 test("a new window starts the fields and the refusal again from it, on the same list", async () => {
   const user = userEvent.setup();
   const view = render(

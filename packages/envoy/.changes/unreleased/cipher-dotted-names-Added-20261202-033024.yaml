@@ -1,0 +1,33 @@
+kind: Added
+body: |-
+  Cipher takes dotted secret names such as `github.legion`: two or more labels of lowercase
+  letters, digits and hyphens joined by dots, at most 200 characters, stored as the prefix and the
+  name with each dot an underscore (`agent-secrets-github_legion`). A dotted secret with a `proxy`
+  tag starts with the kind that tag names. The uppercase names stay served; set
+  `BROKER_UPPERCASE_NAMES=off` to refuse them once the last one has moved.
+  The profiles file takes a `namespaces` list. A secret in a namespace the list does not declare
+  must be owned by the person whose email's local part is that namespace, and a `shared`, service
+  or `group:` owner needs a declared namespace. `cipherd profiles check` prints the list and what
+  changed in it. A broker from before this release refuses a file that declares `namespaces`, so a
+  rollback takes the list out of the file in the same change.
+  Each dotted GitHub App secret whose first label is `github` and that carries no
+  `proxy-narrowed=true` serves five access words, `read`, `admin-read`, `review`, `push` and
+  `write`: the App's installation token with that word's permissions, cut to what the
+  installation holds. No file lists them, and the App is refused by its own name. An alert or a
+  dashboard that reads the `reason` label `github-app-no-profile` reads `github-app-by-name`
+  instead.
+  A profile whose `github.value` is `app` gets the App's own JSON Web Token, signed when the grant
+  is released. The proxy puts it only into a `GET` or a `HEAD` under `/app` on the GitHub API host,
+  and refuses every other call that carries it with `APP_TOKEN_REFUSED`. The approval page prints
+  that grant in place of the accounts, repositories, permissions and target the token has none of,
+  and the mint log line names the App alone.
+  The policy load and `cipherd profiles check` both refuse a `github` or `google` block on a
+  profile whose kind has no `mint` way, and, where the source's type is known, on a source that
+  does not take it. With `--secrets-json`, `cipherd profiles check` also refuses, in the load's
+  words, each stored secret and each profile the load refuses by its name, its namespace or an
+  access word (`name-kind-mismatch`, `namespace-owner-mismatch`, `namespace-undeclared`,
+  `name-is-access-word`), so a change that removes a namespace while a secret of a non-person
+  owner still stands in it exits 1 and names that secret.
+time: 2026-12-02T03:30:24Z
+custom:
+    Issue: cipher-dotted-names

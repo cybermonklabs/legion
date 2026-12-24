@@ -1,13 +1,6 @@
-// cmd/cipherd/second_prefix_test.go
-// Rows against REAL compiled brokers on one Postgres, behind one public URL as the pods of one
-// Deployment are, while a deployment moves its store to another prefix: grants made by a broker
-// on the old prefix are released, reused and connected through a broker on the new one whose
-// BROKER_SECRETS_SECOND_PREFIX is the old one, which reads each value from the new store alone;
-// with the setting empty, the same grants end, as they did before it.
 package main
 
 import (
-	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -33,20 +26,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two prefixes a move goes between, of Secret Manager's shape, in one placeholder project.
 const (
 	moveOldPrefix = "projects/000000000000/secrets/move-old-"
 	moveNewPrefix = "projects/000000000000/secrets/move-new-"
 )
 
-// The rows' service, its accounts, the pod audience their brokers verify, the host the profile's
-// proxy block binds, and the names they ask for: MOVE_TOKEN, the service's stored agent-tier
-// secret, granted at once; MOVE_APP_READ, a profile of ada's human-tier github-app secret
-// MOVE_APP behind the airlock, which ada approves; MOVE_ONLY_OLD, held under the old prefix alone
-// in the new broker's store, which no grant holds; and MOVE_FRESH, which only the new broker's
-// store holds, a new request for which freezes the new prefix.
 const (
 	movePodAudience  = "example-broker-pod"
 	moveService      = "example-service"
@@ -60,39 +47,6 @@ const (
 	moveFresh        = "MOVE_FRESH"
 )
 
-// TestSecondPrefixCarriesGrantsAcrossAStoreMove: every step starts a broker on one prefix and gets
-// two grants released through it - MOVE_TOKEN's, a stored agent-tier secret, and MOVE_APP_READ's,
-// a human-tier github-app profile behind the airlock that ada approves on the approval page - and
-// then starts a second broker on the same database and the same public URL, whose own store holds
-// those secrets under its prefix and nothing of them under the first's.
-//
-//  1. From the old prefix to the new one, with BROKER_SECRETS_SECOND_PREFIX the old prefix: the
-//     second broker releases both grants again, each value read from its own store; the proxy it
-//     runs reads the profile's grant on an airlock connection; and a Create for the same names
-//     answers the same grants, writing no request. Neither grant ends.
-//  2. The same with the setting empty: the second broker's first release of each grant ends it
-//     for good, as every broker before the setting does.
-//  3. The move back, from the new prefix to the old one with the second prefix the new one: as 1.
-//
-// In each step the second broker serves nothing else of the old prefix: a session's reread of
-// MOVE_ONLY_OLD, which its store holds under the old prefix alone, answers it not served, an ask
-// for it is refused UNKNOWN_SECRET, GET /v1/settings names the configured prefix alone, and a new
-// request freezes a source under the configured prefix. It changes no request_secrets row's name or
-// source. The brokers run on the memory store, the development store, which reads a second prefix
-// so that this move can be rehearsed: every source a row freezes is a memory source,
-// memory:<name> (memory.Source), whose name opens with the prefix behind the store's own lead, as
-// a Secret Manager source is the resource name the prefix opens; the broker hands the rule both
-// prefixes in that form (secretstore.Config.SourcePrefixes).
-// TestSourceRuleOnSecretManagerSources, in internal/cipher/requests, holds the rule's
-// answers on Secret Manager's own names.
-//
-// The named reverts: compare a frozen source with the policy's by string alone, and step 1's
-// second broker ends both grants; release the frozen source, and its releases are refused
-// SECRET_NOT_IN_STORE; count a source under any prefix with the same remainder, and step 2's
-// grants go on; and hand the rule the prefixes as configured, without the store's lead, and step
-// 1's second broker ends both grants, since a memory source opens with memory:.
-//
-// It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestSecondPrefixCarriesGrantsAcrossAStoreMove(t *testing.T) {
 	t.Parallel()
 	databaseURLs := []string{storetest.URL(t), storetest.URL(t), storetest.URL(t)}
@@ -113,10 +67,6 @@ func TestSecondPrefixCarriesGrantsAcrossAStoreMove(t *testing.T) {
 	}
 }
 
-// storeMove is one step's rig: a local issuer standing in for the cluster's token issuer and for
-// the person's sign-in provider, a GitHub stand-in the github-app profile mints at, one airlock
-// authority and one profiles file every broker of the step shares, a database of its own, and
-// one public URL in front of whichever broker the step routes it to.
 type storeMove struct {
 	t                   *testing.T
 	binary, databaseURL string
@@ -145,22 +95,18 @@ func newStoreMove(t *testing.T, binary, databaseURL string) *storeMove {
 	m := &storeMove{
 		t: t, binary: binary, databaseURL: databaseURL, issuer: issuer,
 		clientFile: signInClientSecretFile(t), certFile: certFile, keyFile: keyFile, github: github,
-		profiles: profilesFile(t, `{"profiles": [{"name": "`+moveAppRead+`", "source": "`+moveApp+`",
+		profiles: `{"profiles": [{"name": "` + moveAppRead + `", "source": "` + moveApp + `",
 			"github": {"accounts": ["acme-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
-			"proxy": {"hosts": ["`+moveHost+`"], "headers": ["authorization"], "allow": []}}]}`),
+			"proxy": {"hosts": ["` + moveHost + `"], "headers": ["authorization"], "allow": []}}]}`,
 		front: newFront(t),
 		db:    connectToBroker(t, databaseURL),
 	}
-	m.pods = podclient.Pods{T: t, Base: m.front.URL, Token: podclient.IssuerTokens(t, issuer, podKey, movePodAudience)}
+	m.pods = testPods(t, m.front.URL, podclient.IssuerTokens(t, issuer, podKey, movePodAudience))
 	return m
 }
 
-// moveValue is MOVE_TOKEN's value under prefix: each store holds its own, so a release says which
-// store it read.
 func moveValue(prefix string) string { return "move-token-under-" + prefix }
 
-// moveSecrets writes a memory secrets file of the step's own holding MOVE_TOKEN and MOVE_APP under
-// prefix, and each of extra, one entry's JSON, and answers its path.
 func (m *storeMove) moveSecrets(prefix string, extra ...string) string {
 	m.t.Helper()
 	appValue, err := json.Marshal(policytest.TypeValue(policy.TypeGitHubApp))
@@ -178,17 +124,12 @@ func (m *storeMove) moveSecrets(prefix string, extra ...string) string {
 	return path
 }
 
-// moveStored is the memory store's entry of the service's agent-tier stored secret slug under
-// prefix, holding value.
 func moveStored(prefix, slug, value string) string {
 	return `{"name": "` + prefix + slug + `",
 		 "tags": {"owner": "` + moveService + `", "tier": "agent"}, "value": "` + value + `"}`
 }
 
-// start starts a broker of the step's on its database and public URL, on the memory store under
-// prefix with second as BROKER_SECRETS_SECOND_PREFIX ("" for none), reading the memory secrets
-// file secretsFile.
-func (m *storeMove) start(prefix, second, secretsFile string) *brokerProcess {
+func (m *storeMove) start(prefix, second, secretsFile string, generation int64) *brokerProcess {
 	m.t.Helper()
 	broker := startBroker(m.t, brokerOptions{Binary: m.binary, Env: []string{
 		"BROKER_DATABASE_URL=" + m.databaseURL,
@@ -206,24 +147,21 @@ func (m *storeMove) start(prefix, second, secretsFile string) *brokerProcess {
 		"BROKER_SIGNIN_CLIENT_ID=" + ciphertest.SignInClientID,
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + m.clientFile,
 		"BROKER_SIGNIN_DOMAIN=" + ciphertest.SignInDomain,
-		"BROKER_PROFILES_FILE=" + m.profiles,
+		"BROKER_PROFILES_FILE=" + profilesFile(m.t, atGeneration(m.t, m.profiles, generation)),
 		"BROKER_AIRLOCK_PROXY_URL=http://127.0.0.1:13381",
 		"BROKER_AIRLOCK_CA_CERT_FILE=" + m.certFile,
 		"BROKER_AIRLOCK_CA_KEY_FILE=" + m.keyFile,
 		"BROKER_AIRLOCK_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_AIRLOCK_TEST_RESOLVE=" + moveHost + "=" + rereadBoundAddress,
 		"BROKER_AIRLOCK_TEST_GITHUB_API_BASE=" + m.github.URL(),
-		"BROKER_DRAIN_SECONDS=0",
 	}})
 	requireHealthy(m.t, broker.Addr)
 	return broker
 }
 
-// move is one step: grants made and released through a broker on from, then the same grants
-// through a broker on to whose second prefix is second; carries says whether they go on there.
 func (m *storeMove) move(from, to, second string, carries bool) {
 	t := m.t
-	first := m.start(from, "", m.moveSecrets(from))
+	first := m.start(from, "", m.moveSecrets(from), 0)
 	m.front.route(t, first)
 
 	launch := m.pods.LogIn(moveService, moveLoginAccount)
@@ -243,7 +181,6 @@ func (m *storeMove) move(from, to, second string, carries bool) {
 	}
 	tokenGrant, appGrant := *token.GrantID, *app.GrantID
 
-	// Released through the first broker before the second one starts, or the step proves nothing.
 	if values := m.pods.Values(pod, tokenGrant); values[moveToken] != moveValue(from) {
 		t.Fatalf("the first broker released %v for %s; want %s, the value under %s", values, moveToken, moveValue(from), from)
 	}
@@ -266,7 +203,7 @@ func (m *storeMove) move(from, to, second string, carries bool) {
 	t.Logf("--- a broker on %s with BROKER_SECRETS_SECOND_PREFIX=%q, on the same database and public URL", to, second)
 	next := m.start(to, second, m.moveSecrets(to,
 		moveStored(from, "move-only-old", "held-under-the-old-prefix-alone"),
-		moveStored(to, "move-fresh", "move-fresh-value")))
+		moveStored(to, "move-fresh", "move-fresh-value")), 1)
 	m.front.route(t, next)
 
 	if carries {
@@ -315,11 +252,6 @@ func (m *storeMove) move(from, to, second string, carries bool) {
 	}
 }
 
-// requireNothingElseOf fails the step unless the broker the front routes to now, configured on
-// configured, serves nothing under old: a session's reread of MOVE_ONLY_OLD, which its store holds
-// under old alone, answers it not served; an ask for it is refused UNKNOWN_SECRET; GET
-// /v1/settings names configured and not old; and a new request for MOVE_FRESH freezes its source
-// under configured.
 func (m *storeMove) requireNothingElseOf(pod podclient.Pod, old, configured string) {
 	t := m.t
 	t.Helper()
@@ -358,9 +290,6 @@ func (m *storeMove) requireNothingElseOf(pod podclient.Pod, old, configured stri
 	}
 }
 
-// moveRows is what the step's database holds of its grants and requests: each request_secrets
-// row's frozen source, keyed "<request id> <name>", and each grant's revoked_by, "" for a live
-// one.
 type moveRows struct {
 	sources map[string]string
 	revoked map[string]string
@@ -368,12 +297,13 @@ type moveRows struct {
 
 func (m *storeMove) readRows() moveRows {
 	m.t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(m.t)
 	rows := moveRows{sources: map[string]string{}, revoked: map[string]string{}}
 	secretRows, err := m.db.Query(ctx, `select request_id::text, name, source from request_secrets`)
 	if err != nil {
 		m.t.Fatalf("read request_secrets: %v", err)
 	}
+	defer secretRows.Close()
 	for secretRows.Next() {
 		var requestID, name, source string
 		if err := secretRows.Scan(&requestID, &name, &source); err != nil {
@@ -388,6 +318,7 @@ func (m *storeMove) readRows() moveRows {
 	if err != nil {
 		m.t.Fatalf("read grants: %v", err)
 	}
+	defer grantRows.Close()
 	for grantRows.Next() {
 		var id, revokedBy string
 		if err := grantRows.Scan(&id, &revokedBy); err != nil {
@@ -404,15 +335,11 @@ func (m *storeMove) readRows() moveRows {
 	return rows
 }
 
-// signed sends method path with no body as pod, with its proof of its enrollment at the step's
-// public URL.
 func (m *storeMove) signed(pod podclient.Pod, method, path string) (int, []byte) {
 	m.t.Helper()
 	return m.signedBody(pod, method, path, nil)
 }
 
-// signedBody sends body as JSON to path as pod, with its proof of its enrollment at the step's
-// public URL, and answers the status and the body.
 func (m *storeMove) signedBody(pod podclient.Pod, method, path string, body any) (int, []byte) {
 	m.t.Helper()
 	header, err := proof.Sign(pod.Key, pod.EnrollmentID, method, m.front.URL+path, time.Now())
@@ -422,9 +349,6 @@ func (m *storeMove) signedBody(pod podclient.Pod, method, path string, body any)
 	return accountCall(m.t, m.front.URL, method, path, map[string]string{"Proof": header}, body)
 }
 
-// airlockRelease releases grantID, MOVE_APP_READ's, as pod, and answers what the release hands
-// the command for the name behind the airlock: the proxy's password and the placeholder of the
-// token's slot. A release that is no 200, or that carries no such name, fails the step.
 func (m *storeMove) airlockRelease(pod podclient.Pod, grantID string) (password, placeholder string) {
 	m.t.Helper()
 	status, body := m.signed(pod, http.MethodPost, "/v1/grants/"+grantID+"/values")
@@ -443,10 +367,6 @@ func (m *storeMove) airlockRelease(pod podclient.Pod, grantID string) (password,
 	return release.Airlock.ProxyPassword, release.Airlock.Names[moveAppRead].Slots[requests.SlotValue]
 }
 
-// callThroughProxy opens an airlock connection on broker's proxy port with password and sends one
-// request carrying placeholder to the profile's host. The proxy block allows nothing, so the
-// airlock refuses it - once it has read the grant's values, which is what the step counts - and
-// nothing is forwarded.
 func (m *storeMove) callThroughProxy(broker *brokerProcess, password, placeholder string) {
 	m.t.Helper()
 	anchor := x509.NewCertPool()
@@ -481,12 +401,10 @@ func (m *storeMove) callThroughProxy(broker *brokerProcess, password, placeholde
 	}
 }
 
-// proxyReads counts the airlock's reads of grantID's values: each writes one grant.used row
-// marked airlock, which a session's own release does not mark.
 func (m *storeMove) proxyReads(grantID string) int {
 	m.t.Helper()
 	var reads int
-	if err := m.db.QueryRow(context.Background(), `select count(*) from audit
+	if err := m.db.QueryRow(testwait.Context(m.t), `select count(*) from audit
 		where kind='grant.used' and grant_id=$1 and detail->>'airlock'='true'`, grantID).Scan(&reads); err != nil {
 		m.t.Fatalf("count the proxy's reads of grant %s: %v", grantID, err)
 	}

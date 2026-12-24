@@ -6,21 +6,15 @@ import {
   type QueryKey,
   useQuery,
 } from "@tanstack/react-query";
-import {
-  act,
-  type RenderResult,
-  render,
-  renderHook,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, type RenderResult, renderHook, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { pickNamed } from "../../__tests__/list-picks";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { landIssueWrite } from "../../api/issue-cache";
@@ -28,7 +22,6 @@ import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArchitectureSource,
-  ArtifactApproval,
   Issue,
   IssueComponents,
   IssueDetails,
@@ -36,11 +29,6 @@ import type {
   UserState,
 } from "../../api/types";
 import { withoutEllipsis } from "../../components/tooltips";
-import {
-  pageStatusDoneText,
-  pageStatusIdleText,
-  pageStatusProgressText,
-} from "../../theme/classes";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
 import type { StepEntry } from "../issue/gated-steps";
@@ -50,48 +38,36 @@ import { stateForIssue } from "../issue/pins";
 import { RepoControl, repoControlName } from "../issue/RepoControl";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
-import { issueStatuses } from "../project/board-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { narrowIssue } from "./issue-fixtures";
-import { statusGlyph, statusTone } from "./issue-status";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
-import { StatusGlyph } from "./StatusGlyph";
 import {
   architecture,
   doc,
   draw,
   SPEC_ID,
+  type UncarriedApproval,
   undraw,
   VERIFICATION_ID,
 } from "./shared-controls-fixture";
 import { issueUpdateLabel, statusPickOnly, useIssueHeaderWrites } from "./useIssueHeaderWrites";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** What the new issue page's header and Details share. */
-
-/** The issue both callers write: the margin fixture's issue, at a later event and admitted. */
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
 
 const state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
 
-/** The header and the Details panel of one issue page: two callers of the hook on one client. */
 function useBothCallers() {
   const first = useIssueHeaderWrites(issue, state);
   const second = useIssueHeaderWrites(issue, state);
   return { first, second };
 }
 
-/** Both callers on a client of their own, signed in as alice, with every PATCH of the issue
- *  answered here: a title write is held open until the test answers `titleSave`, and a status
- *  write is answered at once with the status it set. `submitTitle` has the first caller save a
- *  new title and waits for its PATCH to go. */
 function renderBothCallers() {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -118,10 +94,6 @@ function renderBothCallers() {
   return { client, hook, patchIssue, statusWrites, submitTitle, titleSave };
 }
 
-// The source page held a status picked behind another write in one component's state, so Details
-// went on showing the old status while the header showed the new one. The pick is a write of its
-// own from the moment it is made, so every caller reads it as pending; it waits in the issue's
-// line behind the title write, and goes once, after it.
 test("a status picked behind a title write is the status both callers read, and it is sent once", async () => {
   const { hook, patchIssue, statusWrites, submitTitle, titleSave } = renderBothCallers();
 
@@ -134,8 +106,6 @@ test("a status picked behind a title write is the status both callers read, and 
     expect(second.pendingStatus).toBe("in_progress");
     expect(first.statusSaving).toBe(true);
     expect(second.statusSaving).toBe(true);
-    // Every promise the pick chained has run, and it still waits in the line: no status PATCH
-    // has gone while the title write is out.
     await act(settle);
     expect(statusWrites()).toBe(0);
     expect(hook.result.current.second.pendingStatus).toBe("in_progress");
@@ -144,7 +114,6 @@ test("a status picked behind a title write is the status both callers read, and 
       titleSave.resolve(narrowIssue({ ...issue, title: "New title" }));
     });
     await waitFor(() => expect(statusWrites()).toBe(1));
-    // A second send would follow the first as soon as its promises ran: let them all run.
     for (let turn = 0; turn < 3; turn += 1) await act(settle);
     expect(statusWrites()).toBe(1);
   } finally {
@@ -153,10 +122,6 @@ test("a status picked behind a title write is the status both callers read, and 
   }
 });
 
-// A title Dispatch refuses (too long) stays refused, with its reason, after a status picked while
-// it was out has gone: the pick is not `updateIssue`'s write, so it does not replace the refused
-// one `titleRefusal` reads, and its landing drains no draft, so the refused title is not sent
-// again. The refusal no longer holds the line, so the pick goes then.
 test("a status picked behind a refused title write leaves the refusal shown and goes once the line is free", async () => {
   const { hook, patchIssue, statusWrites, submitTitle, titleSave } = renderBothCallers();
 
@@ -181,9 +146,6 @@ test("a status picked behind a refused title write leaves the refusal shown and 
   }
 });
 
-// The reader may leave the page while the title write is still out. The pick is one write of the
-// page's store, which lives on the query client and not on the page, so with no caller drawn it
-// still waits its turn, and goes once the title write is answered.
 test("a status pick is kept in the write store when the page that made it goes", async () => {
   const { client, hook, patchIssue, statusWrites, submitTitle, titleSave } = renderBothCallers();
 
@@ -211,8 +173,6 @@ test("a status pick is kept in the write store when the page that made it goes",
   }
 });
 
-// A parent save the reader stopped may have been saved: the hook's parent line says so, and that
-// saving it again is a write of its own, rather than that the save failed.
 test("a parent save the reader stopped says it may have been saved, not that it failed", async () => {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -244,8 +204,6 @@ test("a parent save the reader stopped says it may have been saved, not that it 
   }
 });
 
-// The shell's indicator names a header write by the page's own name for each field it carries,
-// never the schema's, and a status by the board's word for it.
 test("issueUpdateLabel names each field by the page's word", () => {
   expect(issueUpdateLabel("CORE-1", { parent: "CORE-9" })).toBe("Parent of CORE-1 saved");
   expect(issueUpdateLabel("CORE-1", { status: "in_progress" })).toBe("CORE-1 set to In progress");
@@ -256,82 +214,6 @@ test("issueUpdateLabel names each field by the page's word", () => {
   expect(issueUpdateLabel("CORE-1", {})).toBe("CORE-1 saved");
 });
 
-// The prototype's `.st-*` puts every status in one of three groups, each with its glyph and its
-// colour: done, the work that moves, and the rest, a status the board does not know among them.
-test("statusGlyph and statusTone give the prototype's three groups", () => {
-  expect([statusGlyph("done"), statusTone("done")]).toEqual(["✓", pageStatusDoneText]);
-  const moving = ["in_progress", "testing", "needs_review"];
-  for (const status of moving) {
-    expect([status, statusGlyph(status), statusTone(status)]).toEqual([
-      status,
-      "◐",
-      pageStatusProgressText,
-    ]);
-  }
-  const others = [
-    ...issueStatuses.filter((status) => status !== "done" && !moving.includes(status)),
-    "blocked",
-  ];
-  expect(others).toEqual(expect.arrayContaining(["triage", "icebox", "backlog", "todo", "retro"]));
-  for (const status of others) {
-    expect([status, statusGlyph(status), statusTone(status)]).toEqual([
-      status,
-      "○",
-      pageStatusIdleText,
-    ]);
-  }
-});
-
-// The page's typeface lacks ◐, which as text would be drawn in a face of the reader's own machine,
-// at that face's width; a shape is the same whatever the reader's fonts, so each group's glyph is
-// an inline svg with no text in it.
-test("StatusGlyph draws each status's shape as an inline svg with no text", () => {
-  const groups: [status: string, shapes: (string | null)[][]][] = [
-    ["done", [["path", "none", "currentColor"]]],
-    [
-      "in_progress",
-      [
-        ["circle", "none", "currentColor"],
-        ["path", "currentColor", null],
-      ],
-    ],
-    ["todo", [["circle", "none", "currentColor"]]],
-  ];
-  for (const [status, shapes] of groups) {
-    const view = render(createElement(StatusGlyph, { glyph: statusGlyph(status) }));
-    try {
-      const svg = view.container.firstElementChild;
-      expect({
-        elements: Array.from(view.container.children, (element) => element.tagName),
-        glyph: svg?.getAttribute("data-status-glyph"),
-        hidden: svg?.getAttribute("aria-hidden"),
-        shapes: Array.from(svg?.children ?? [], (shape) => [
-          shape.tagName,
-          shape.getAttribute("fill"),
-          shape.getAttribute("stroke"),
-        ]),
-        sized: svg?.classList.contains("size-[1em]"),
-        status,
-        text: svg?.textContent,
-        textElements: svg?.querySelectorAll("text").length,
-      }).toEqual({
-        elements: ["svg"],
-        glyph: statusGlyph(status),
-        hidden: "true",
-        shapes,
-        sized: true,
-        status,
-        text: "",
-        textElements: 0,
-      });
-    } finally {
-      view.unmount();
-    }
-  }
-});
-
-/** The project's one architecture source, so the components line draws its picker
- *  (`IssueComponentsLine.test.tsx`'s `source`, counting one component). */
 const architectureSource: ArchitectureSource = {
   branch: "main",
   components: 1,
@@ -345,9 +227,6 @@ const architectureSource: ArchitectureSource = {
   repo: "legion/legion",
 };
 
-// The new issue page's add menu reaches four controls of today's pages by name, so each name is
-// the one the control has there - `main`'s for three, `CONTROL_LABELS.edit_priorities` for the
-// priorities' picker - and each control answers to it.
 test("the four control names are those of today's pages", async () => {
   expect(assigneeControlName("CORE-1")).toBe("Assignee of CORE-1");
   expect(repoControlName("CORE-1")).toBe("Repository of CORE-1");
@@ -384,8 +263,12 @@ test("the four control names are those of today's pages", async () => {
   );
   try {
     const scope = within(view.container);
-    expect(scope.getByRole("combobox", { name: "Assignee of CORE-1" })).toBeInTheDocument();
-    expect(scope.getByRole("combobox", { name: "Repository of CORE-1" })).toBeInTheDocument();
+    expect(
+      scope.getByRole("button", { name: pickNamed("Assignee of CORE-1") })
+    ).toBeInTheDocument();
+    expect(
+      scope.getByRole("button", { name: pickNamed("Repository of CORE-1") })
+    ).toBeInTheDocument();
     expect(
       await scope.findByRole("button", { name: "Edit components of CORE-1" })
     ).toBeInTheDocument();
@@ -396,12 +279,6 @@ test("the four control names are those of today's pages", async () => {
   }
 });
 
-// The new issue page's add menu, its `l` key and its rows find the labels control by the name it
-// carries inside `NoTooltips`, which `labelsControlName` builds: the words it draws, then the
-// joining word of `page-words.ts` and the issue's key, while it has no label; `main`'s name once
-// it has one; and while it saves, the words it draws then, their ellipsis dropped, then the
-// joining word of `page-words.ts` and the key. Given `null`, outside `NoTooltips`, it is `main`'s
-// name in every state. Each expected name is built from the words of `page-words.ts`.
 test("labelsControlName names the labels control as it is drawn", () => {
   const words = { ANSWER_LINES, CONTROL_LABELS };
   const addName = `${CONTROL_LABELS.add_label} ${CONTROL_LABELS.control_name_to} CORE-1`;
@@ -419,9 +296,6 @@ test("labelsControlName names the labels control as it is drawn", () => {
   expect(labelsControlName("CORE-1", { labels: [], saving: true, words })).toBe(savingName);
   expect(labelsControlName("CORE-1", { labels: ["api"], saving: true, words })).toBe(savingName);
   expect(labelsControlName(undefined, { labels: ["api"], saving: true, words })).toBe(saving);
-  // `saving` alone says whether a save is in flight: with it false the name is never the saving
-  // one, with a label or none and with a key or none. Of the four states the loop reads, one, a
-  // label with no key, is asserted nowhere above.
   for (const labels of [[], ["api"]]) {
     for (const issueKey of ["CORE-1", undefined]) {
       const name = labelsControlName(issueKey, { labels, saving: false, words });
@@ -432,7 +306,6 @@ test("labelsControlName names the labels control as it is drawn", () => {
       });
     }
   }
-  // The saving words are the ones passed, and three dots end them as an ellipsis does.
   expect(
     labelsControlName("CORE-1", {
       labels: [],
@@ -464,14 +337,6 @@ test("labelsControlName names the labels control as it is drawn", () => {
   }
 });
 
-// The new issue page's add menu and its rows find the components picker by the name its trigger
-// carries inside `NoTooltips`, which `componentsControlName` builds: the words the trigger draws,
-// then the joining word of `page-words.ts` and the issue's key, and while it saves the page's
-// `saving_components` that `ComponentPicker` draws in their place, its ellipsis dropped. On the
-// issue's own set the trigger draws a bare "+", a symbol no voice user says, and the name stays
-// `main`'s word-first one. Given `null`, as outside `NoTooltips`, it is `main`'s name, which the
-// trigger carries there in every state, beside `main`'s "Saving…" while it saves. Each expected
-// name inside is built from the words of `page-words.ts`.
 test("componentsControlName names the components picker as it is drawn", async () => {
   const notAttached: IssueComponents = {
     ids: [],
@@ -493,7 +358,6 @@ test("componentsControlName names the components picker as it is drawn", async (
   expect(drawnName(ownSet)).toBe("Edit components of CORE-1");
   expect(drawnName(notAttached, true)).toBe(savingName);
   expect(drawnName(ownSet, true)).toBe(savingName);
-  // The saving words are the ones passed, and three dots end them as an ellipsis does.
   expect(
     componentsControlName("CORE-1", {
       components: notAttached,
@@ -509,7 +373,6 @@ test("componentsControlName names the components picker as it is drawn", async (
     architectureSource,
   ]);
   const tree = spyOn(api, "getArchitecture").mockResolvedValue(architecture);
-  // Each save is held until the case answers it.
   const answers: ReturnType<typeof Promise.withResolvers<Issue>>[] = [];
   const patchIssue = answerIssuePatches().mockImplementation(() => {
     const answer = Promise.withResolvers<Issue>();
@@ -521,14 +384,12 @@ test("componentsControlName names the components picker as it is drawn", async (
       issue: { components, key, project: "CORE", status: "todo", title: "Ship" },
     });
   const user = userEvent.setup();
-  // Picks a component in the picker `trigger` opens and closes it, so its save goes.
   const save = async (trigger: HTMLElement) => {
     await user.click(trigger);
     const body = within(document.body);
     await user.click(
       await body.findByRole("option", { name: "dispatch-server · Dispatch server" })
     );
-    // The picker's own Escape handler sits on its search box (`IssueComponentsLine.test.tsx`).
     body.getByRole("combobox", { name: "Search components" }).focus();
     await user.keyboard("{Escape}");
   };
@@ -542,13 +403,10 @@ test("componentsControlName names the components picker as it is drawn", async (
     const scope = within(inside.container);
     const trigger = await scope.findByRole("button", { name: setName });
     expect(trigger.textContent).toBe(CONTROL_LABELS.components_set);
-    // Its name begins with the words it draws.
     const drawnWords = withoutEllipsis((trigger.textContent ?? "").trim());
     expect(trigger.getAttribute("aria-label")?.startsWith(drawnWords)).toBe(true);
     expect(scope.getByRole("button", { name: "Edit components of CORE-2" }).textContent).toBe("+");
 
-    // A save in flight: `ComponentPicker` draws the page's `saving_components`, and the name
-    // begins with those words, their ellipsis dropped.
     await save(trigger);
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     const saving = await scope.findByRole("button", { name: savingName });
@@ -580,8 +438,6 @@ test("componentsControlName names the components picker as it is drawn", async (
   }
 });
 
-// The header and Details are two callers of the hook on one page, and each reads the status the
-// other is saving, from the first moment of its write to its answer.
 test("two callers of useIssueHeaderWrites read the status either one is saving", async () => {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -597,7 +453,6 @@ test("two callers of useIssueHeaderWrites read the status either one is saving",
     expect(hook.result.current.second.statusSaving).toBe(false);
 
     act(() => hook.result.current.first.pickStatus("in_progress"));
-    // The first caller's write has gone, and its answer is held.
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     expect(patchIssue.mock.calls[0]?.[1]).toEqual({ status: "in_progress" });
     await act(settle);
@@ -620,13 +475,10 @@ test("two callers of useIssueHeaderWrites read the status either one is saving",
   }
 });
 
-/** The viewer's state as Dispatch holds it before the pin: the issue unpinned. */
 const unpinned: UserState = { [issue.key]: state };
 
-/** The pin's PUT's answer: Dispatch's state of the issue once it took the pin. */
 const pinnedState: UserIssueState = { ...state, pinned: true, seq: 1 };
 
-/** Every read of the viewer's state (`getMyState`), each held until the test answers it. */
 function holdStateReads() {
   const reads: ReturnType<typeof Promise.withResolvers<UserState>>[] = [];
   const getMyState = spyOn(api, "getMyState").mockImplementation(() => {
@@ -637,9 +489,6 @@ function holdStateReads() {
   return { getMyState, reads };
 }
 
-/** Each read of `queryKey` that `client` asks from now on, listed as it calls its query's
- *  function: a read a write holds is listed before it waits, and one that is not held has asked
- *  by then. */
 function readsAsked(client: DispatchQueryClient, queryKey: QueryKey) {
   const asked: string[] = [];
   const stop = client.onAttempt((queryHash) => {
@@ -648,17 +497,12 @@ function readsAsked(client: DispatchQueryClient, queryKey: QueryKey) {
   return { asked, stop };
 }
 
-/** `client`, signed in as alice, around what a hook renders. */
 function signedInWrapper(client: QueryClient) {
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   return ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client }, children);
 }
 
-// The pin's answer went into the cache under a read of the viewer's state asked while the PUT was
-// out, and that read's answer, of the state from before Dispatch took the pin, landed over it: the
-// issue read as unpinned again wherever the state was next drawn. Nothing draws the state here,
-// as when the reader has left the page, so the pin's settling does not read it again over that.
 test("a read of the state asked while the pin is out does not put back the unpinned state its answer replaced", async () => {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -679,7 +523,6 @@ test("a read of the state asked while the pin is out does not put back the unpin
       pinGuard.guard(() => pin.mutate({ issueKey: issue.key, pinned: true }));
     });
     await waitFor(() => expect(putIssueState).toHaveBeenCalledTimes(1));
-    // While the PUT is out the state is read again; Dispatch has not taken the pin yet.
     act(() => {
       void client.refetchQueries({ queryKey: userStateQuery().queryKey });
     });
@@ -703,17 +546,12 @@ test("a read of the state asked while the pin is out does not put back the unpin
   }
 });
 
-/** The pin as the issue page drives it: the viewer's state read as the page reads it, and the
- *  hook given the issue's row of it, which is what the page shows. */
 function usePagePin() {
   const userState = useQuery(userStateQuery());
   const shown = stateForIssue(userState.data, issue.key);
   return { shown, writes: useIssueHeaderWrites(issue, shown) };
 }
 
-// A refresh of the viewer's state asked while the pin was out could reach Dispatch before the pin
-// did, and its answer put the issue back unpinned under the reader's press. The read waits for the
-// pin's answer and is asked once it is in, so the page shows what Dispatch holds after the pin.
 test("a read of the state asked while the pin is out waits for its answer, and the page shows what it reads then", async () => {
   const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -724,7 +562,6 @@ test("a read of the state asked while the pin is out waits for its answer, and t
   const putIssueState = spyOn(api, "putIssueState").mockReturnValue(pinSave.promise);
   const { asked, stop } = readsAsked(client, userStateQuery().queryKey);
   const hook = renderHook(usePagePin, { wrapper });
-  // Dispatch's state once it took the pin, with a read the reader made elsewhere since.
   const after: UserIssueState = { ...pinnedState, last_read_seq: 7 };
   try {
     await waitFor(() => expect(getMyState).toHaveBeenCalledTimes(1));
@@ -745,7 +582,6 @@ test("a read of the state asked while the pin is out waits for its answer, and t
     await act(async () => {
       void client.invalidateQueries({ queryKey: userStateQuery().queryKey });
     });
-    // The refresh is asked, and waits: the state is read once, before the pin.
     await waitFor(() => expect(asked).toHaveLength(2));
     expect(getMyState).toHaveBeenCalledTimes(1);
     expect(hook.result.current.shown.pinned).toBe(true);
@@ -768,9 +604,6 @@ test("a read of the state asked while the pin is out waits for its answer, and t
   }
 });
 
-// A write of the issue's fields lands one way whichever row made it: its answer merged over the
-// cached details, or the issue read again when Dispatch took the write with no answer, and the
-// issue lists refreshed either way.
 test("landIssueWrite merges an answer and reads the issue again when none came", () => {
   const land = (next: Issue | null) => {
     const client = new QueryClient();
@@ -788,7 +621,6 @@ test("landIssueWrite merges an answer and reads the issue again when none came",
 
   const answered = land(narrowIssue({ ...issue, title: "New title" }));
   expect(answered.details?.title).toBe("New title");
-  // The answer is the narrow `Issue`: what the details alone hold stays as it was.
   expect(answered.details?.artifacts).toEqual(issue.artifacts);
   expect(answered.issueReadAgain).toBe(false);
   expect(answered.listsReadAgain).toBe(true);
@@ -799,8 +631,6 @@ test("landIssueWrite merges an answer and reads the issue again when none came",
   expect(unanswered.listsReadAgain).toBe(true);
 });
 
-// Only the Status pill's pick alone is a control's write, shown in the shell's indicator and
-// rolled back on a refusal; a write that carries any other field is the header's.
 test("statusPickOnly is true for a status alone", () => {
   expect(statusPickOnly({ status: "done" })).toBe(true);
   expect(statusPickOnly({ status: "done", title: "New title" })).toBe(false);
@@ -809,19 +639,18 @@ test("statusPickOnly is true for a status alone", () => {
   expect(statusPickOnly(undefined)).toBe(false);
 });
 
-/** The list's entry for `step`. */
 function entryOf(view: RenderResult, step: string): HTMLElement {
   const item = view.container.querySelector<HTMLElement>(`[data-approval-step="${step}"]`);
   if (item === null) throw new Error(`no entry for ${step}`);
   return item;
 }
 
-/** Records the reader's every review as Dispatch answers an approval of `artifactId`. */
 function answerReviews(artifactId: string) {
-  return spyOn(api, "createArtifactReview").mockResolvedValue({
+  return answerArtifactReviews().mockResolvedValue({
     actor: { id: "alice", kind: "user" },
     artifact_id: artifactId,
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -833,9 +662,6 @@ function answerReviews(artifactId: string) {
   });
 }
 
-// Given `actionsOn`, each entry whose document's approval request waits on the reader carries its
-// own Approve and Request changes, which review that entry's document, and no other entry carries
-// any; not given, the primary document's entry alone carries them, as on `main`.
 test("ApprovalSteps draws Approve and Request changes on each entry of actionsOn and on no other", async () => {
   const entries: StepEntry[] = [
     {
@@ -910,14 +736,9 @@ test("ApprovalSteps draws Approve and Request changes on each entry of actionsOn
   }
 });
 
-// Where `actionsOn` names two or more documents the list holds two Approve and two Request
-// changes, so inside `NoTooltips` each is named by the words it draws and then the document it
-// reviews, in the page's words, and a voice user says what they read (WCAG 2.5.3). A stale
-// approval's Approve draws its version, and its name says the version of the document. Naming
-// one document, each action is named by its words alone, as on `main`.
 test("ApprovalSteps names each document's actions when actionsOn holds two documents", async () => {
-  const awaiting: ArtifactApproval = { latest_version: 1, state: "awaiting", waiting_on: "human" };
-  const stepsWith = (specApproval: ArtifactApproval): StepEntry[] => [
+  const awaiting: UncarriedApproval = { latest_version: 1, state: "awaiting", waiting_on: "human" };
+  const stepsWith = (specApproval: UncarriedApproval): StepEntry[] => [
     { document: doc(SPEC_ID, "spec.md", specApproval), label: "Spec", step: "spec" },
     {
       document: doc(VERIFICATION_ID, "verification.md", awaiting),
@@ -930,8 +751,6 @@ test("ApprovalSteps names each document's actions when actionsOn holds two docum
       createElement(ApprovalSteps, { actionsOn, entries, primaryArtifactId: SPEC_ID }),
       "inside"
     );
-  /** Each named action of the list: the entry it is drawn in, its name and the words it draws,
-   *  and whether the name begins with those words. */
   const actionsOf = (view: RenderResult, named: readonly (readonly [string, string])[]) =>
     named.map(([step, name]) => {
       const word = within(entryOf(view, step)).getByRole("button", { name }).textContent ?? "";
@@ -1000,7 +819,6 @@ test("ApprovalSteps names each document's actions when actionsOn holds two docum
         { begins: true, name: "Approve", step: "criteria", word: "Approve" },
         { begins: true, name: "Request changes", step: "criteria", word: "Request changes" },
       ]);
-      // Named by its words alone, it carries no name of its own, as on `main`.
       expect(one.container.querySelectorAll("button[aria-label]")).toHaveLength(0);
     } finally {
       undraw(one);

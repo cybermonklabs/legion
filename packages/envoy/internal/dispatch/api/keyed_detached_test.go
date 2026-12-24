@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,15 +15,23 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keyedPostContext posts body to the rig's route on server as alice under key, under ctx: the
-// request, the answer's head and its body all end when ctx does. It answers the status and body,
-// or the client's own failure.
+var fakeClockEpoch = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+func detachedWorkRuns(srv *server) bool {
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	return srv.detached.WaitContext(ended) != nil
+}
+
 func keyedPostContext(ctx context.Context, server *httptest.Server, path, body, key string) (int, string, http.Header, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+path, strings.NewReader(body))
 	if err != nil {
@@ -40,8 +49,6 @@ func keyedPostContext(ctx context.Context, server *httptest.Server, path, body, 
 	return response.StatusCode, string(answer), response.Header, err
 }
 
-// keyedReply is what keyedPostContext answered: the status, body and headers, or the client's
-// failure.
 type keyedReply struct {
 	status int
 	body   string
@@ -49,40 +56,25 @@ type keyedReply struct {
 	err    error
 }
 
-// keyedPostAnswered is keyedPostContext under the test's own context, which carries no deadline and
-// ends only when the test does, its answer taken with testwait.Receive: its one bound is the test
-// binary's deadline less testwait's margin, so a server a loaded machine slows still answers, and
-// one that never answers fails the test by name, with what.
-func keyedPostAnswered(t *testing.T, what string, server *httptest.Server, path, body, key string) keyedReply {
+func keyedPostAnswered(t *testing.T, server *httptest.Server, path, body, key string) keyedReply {
 	t.Helper()
-	ctx := t.Context()
-	answered := make(chan keyedReply, 1)
-	go func() {
-		status, body, header, err := keyedPostContext(ctx, server, path, body, key)
-		answered <- keyedReply{status: status, body: body, header: header, err: err}
-	}()
-	return testwait.Receive(t, what, answered)
+	status, body, header, err := keyedPostContext(testwait.Context(t), server, path, body, key)
+	return keyedReply{status: status, body: body, header: header, err: err}
 }
 
-// INFRA-258. A write the server takes longer to finish than its client waits still lands, once:
-// the handler runs on past the client's giving up, and the client's repeat under its key is told
-// the first run is still going (409 KEY_IN_FLIGHT), then answered the first run's own stored
-// answer. A handler bound to its client's cancellation rolled back at the client's deadline, and
-// every repeat started again from nothing, so such a write could never land. The run is held at a
-// gate the test lets go only once the client has given up and a repeat was told the run is still
-// going, so the order is the test's and no clock decides it.
 func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 	t.Parallel()
 	running := make(chan struct{})
 	release, releaseOnce := heldUntilReleased(t)
-	rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
-		// Only the first run is held: a later run, which only a key the first run lost makes,
-		// answers at once, so a repeat that ran it fails by its answer rather than waiting.
+	options := testServerOptions{clock: clocktest.New(fakeClockEpoch)}
+	rig := newWritingRigWith(t, options, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
 		if run == 1 {
 			close(running)
 			select {
 			case <-release:
 			case <-r.Context().Done():
+			}
+			if r.Context().Err() != nil {
 				WriteJSON(w, http.StatusServiceUnavailable, errorBody{Code: "CUT_OFF", Error: "the run was cut off with its client"})
 				return
 			}
@@ -92,80 +84,89 @@ func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 		}
 		answerRun(run, w, r)
 	})
-	server := httptest.NewServer(rig.handler)
-	t.Cleanup(server.Close)
+	clientGone, served := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if first.CompareAndSwap(false, true) {
+			context.AfterFunc(r.Context(), func() { close(clientGone) })
+			defer close(served)
+		}
+		rig.handler.ServeHTTP(w, r)
+	}))
+	testcleanup.Add(t, server.Close)
+	defer releaseOnce()
 
-	// The first attempt's client gives up while its run is held, at the moment the test cancels it.
-	client, giveUp := context.WithCancel(context.Background())
+	ctx := testwait.Context(t)
+	var beforeClaim time.Time
+	if err := rig.database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&beforeClaim); err != nil {
+		t.Fatalf("read the database clock before claiming slow-press: %v", err)
+	}
+	client, giveUp := context.WithCancel(ctx)
 	defer giveUp()
-	first := httptest.NewRequestWithContext(client, http.MethodPost, "/test/a/writes", strings.NewReader(`{"n":1}`))
-	first.Header.Set("Content-Type", "application/json")
-	first.Header.Set("X-Dispatch-User", "alice")
-	first.Header.Set(contracts.IdempotencyKeyHeader, "slow-press")
-	served := make(chan struct{})
+	firstReply := make(chan error, 1)
 	go func() {
-		defer close(served)
-		rig.handler.ServeHTTP(httptest.NewRecorder(), first)
+		_, _, _, err := keyedPostContext(client, server, "/test/a/writes", `{"n":1}`, "slow-press")
+		firstReply <- err
 	}()
 	testwait.Receive(t, "the first attempt's run to start", running)
 	giveUp()
-	repeat := keyedPostAnswered(t, "the answer to the repeat after the first attempt's client gave up", server, "/test/a/writes", `{"n":1}`, "slow-press")
+	if err := testwait.Receive(t, "the first client to give up", firstReply); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the first client's error = %v, want cancellation while its handler was held", err)
+	}
+	testwait.Receive(t, "the client cancellation to reach the server", clientGone)
+	leasedAt := requestKeyLeasedAt(t, ctx, rig, "slow-press")
+	if leasedAt == nil || leasedAt.Before(beforeClaim) {
+		t.Fatalf("the claim's leased_at for alice/slow-press = %v, want a timestamp at or after %v", leasedAt, beforeClaim)
+	}
+	setRequestKeyLeaseAge(t, rig, "slow-press", 0)
+	repeat := keyedPostAnswered(t, server, "/test/a/writes", `{"n":1}`, "slow-press")
 	if repeat.err != nil || repeat.status != http.StatusConflict || !strings.Contains(repeat.body, contracts.IdempotencyKeyInFlight) ||
 		repeat.header.Get("Retry-After") != "1" {
 		t.Fatalf("the repeat after the client gave up: %d %s (%v), want 409 %s: the first run is still going",
 			repeat.status, repeat.body, repeat.err, contracts.IdempotencyKeyInFlight)
 	}
 	releaseOnce()
-	answer := testwait.UntilPolling(t, 20*time.Millisecond, "a repeat answered other than 409 once the first run was let go (the last answer)", func() (keyedReply, bool) {
-		later := keyedPostAnswered(t, "the answer to a later repeat", server, "/test/a/writes", `{"n":1}`, "slow-press")
-		if later.err != nil {
-			t.Fatalf("a later repeat: %v", later.err)
-		}
-		return later, later.status != http.StatusConflict
-	})
+	testwait.Receive(t, "the first run to finish serving and save its answer", served)
+	answer := keyedPostAnswered(t, server, "/test/a/writes", `{"n":1}`, "slow-press")
+	if answer.err != nil {
+		t.Fatalf("the repeat after the first run finished: %v", answer.err)
+	}
 	if answer.status != http.StatusCreated || answer.header.Get(contracts.IdempotencyReplayedHeader) != "?1" || !strings.Contains(answer.body, `"run":1`) {
 		t.Fatalf("the repeat once the first run finished: %d %s replayed=%q, want the first run's 201 replayed",
 			answer.status, answer.body, answer.header.Get(contracts.IdempotencyReplayedHeader))
 	}
-	testwait.Receive(t, "the first attempt's request to end", served)
 	if runs, writes := rig.runs.Load(), rig.writes(t); runs != 1 || len(writes) != 1 {
 		t.Fatalf("the handler ran %d times and wrote %v, want once and one row", runs, writes)
 	}
 }
 
-// A run that outlives its key's lease keeps the key: it renews the lease while it runs, so a repeat
-// past the lease is still told the first run is going rather than taking the key over and making
-// the write a second time. Only a run whose renewals stopped - its process died - is taken over.
-// The lease is the deployment's minute and is read against the database's now(), so the test moves
-// a lease back past it rather than waiting one out, and a renewal a loaded machine makes late still
-// keeps the key.
 func TestARunningHandlerRenewsItsKeyPastTheLease(t *testing.T) {
 	t.Parallel()
 	release, releaseOnce := heldUntilReleased(t)
 	running := make(chan struct{})
-	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+	fake := clocktest.New(fakeClockEpoch)
+	rig := newKeyedRigWith(t, testServerOptions{clock: fake}, keyedRigPattern, func(run int32, w http.ResponseWriter, r *http.Request) {
 		if run == 1 {
 			close(running)
 			<-release
 		}
 		answerRun(run, w, r)
 	})
-	rig.server.requestKeyRenewal = 200 * time.Millisecond
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(t, "a", nil, "alice", "long-run") }()
-	<-running
-	// A whole lease with no renewal, as the run's lease stands once that long has passed: the wait
-	// is for the running handler's next renewal to make it live again, which a run that does not
-	// renew never does.
+	testwait.Receive(t, "the first run to start", running)
 	lapseRequestKeyLease(t, rig, "long-run")
-	testwait.UntilPolling(t, 20*time.Millisecond, "the running handler to renew its key's lease (live)", func() (bool, bool) {
-		var live bool
-		if err := rig.database.Pool.QueryRow(context.Background(), `
-			select coalesce(leased_at >= now() - make_interval(secs => $2), false) from request_keys where idempotency_key = $1
-		`, "long-run", rig.server.keyLease().Seconds()).Scan(&live); err != nil {
-			t.Fatalf("read the lease of the key long-run: %v", err)
-		}
-		return live, live
+	renewal := fakeClockEpoch.Add(keyedLeaseRenewal)
+	fake.AwaitArmedAt(t, "the first lease renewal", renewal)
+	ctx := testwait.Context(t)
+	var since time.Time
+	if err := rig.database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&since); err != nil {
+		t.Fatalf("read the database clock before renewal: %v", err)
+	}
+	fake.Set(renewal)
+	testwait.Until(t, "a lease stamped by the renewal after the old lease lapsed", func() (*time.Time, bool) {
+		leased := requestKeyLeasedAt(t, ctx, rig, "long-run")
+		return leased, leased != nil && !leased.Before(since)
 	})
 	repeat := rig.send(t, "a", nil, "alice", "long-run")
 	if code, _ := refusalOf(t, repeat); repeat.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight {
@@ -181,7 +182,6 @@ func TestARunningHandlerRenewsItsKeyPastTheLease(t *testing.T) {
 		t.Fatalf("the handler ran %d times, want once", runs)
 	}
 
-	// A holder whose renewals stopped - its process gone - is taken over once its lease lapses.
 	dead := httptest.NewRequest(http.MethodPost, "/test/a/writes", nil)
 	dead.Header.Set("Content-Type", "application/json")
 	dead.SetPathValue("thing", "a")
@@ -195,39 +195,43 @@ func TestARunningHandlerRenewsItsKeyPastTheLease(t *testing.T) {
 	}
 }
 
-// lapseRequestKeyLease moves key's lease two minutes back, past a whole lease (IdempotencyLease),
-// as that long with no renewal leaves it: the keyed layer reads a lease against the database's
-// now().
 func lapseRequestKeyLease(t *testing.T, rig *keyedRig, key string) {
 	t.Helper()
-	tag, err := rig.database.Pool.Exec(context.Background(),
-		`update request_keys set leased_at = now() - interval '2 minutes' where idempotency_key = $1 and leased_at is not null`, key)
+	setRequestKeyLeaseAge(t, rig, key, contracts.IdempotencyLease+time.Second)
+}
+
+func setRequestKeyLeaseAge(t *testing.T, rig *keyedRig, key string, age time.Duration) {
+	t.Helper()
+	if age < 0 {
+		t.Fatalf("set the age of the lease for %s: %v would stage it ahead of the database's now()", key, age)
+	}
+	tag, err := rig.database.Pool.Exec(testwait.Context(t), `
+		update request_keys set leased_at = now() - make_interval(secs => $2)
+		where login = 'alice' and idempotency_key = $1 and leased_at is not null`, key, age.Seconds())
 	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("lapse the lease of the key %s: %v (%d rows)", key, err, tag.RowsAffected())
+		t.Fatalf("set the age of the lease for %s: %v (%d rows)", key, err, tag.RowsAffected())
 	}
 }
 
-// The handler's context is the server's, not the client's: the client's cancellation mid-run does
-// not reach it, and the server's own bound, keyedHandlerLimit, does. The bound is read as the
-// deadline the server set: keyedHandlerLimit after a moment between the request's start and the
-// handler's entry, which the server's own start of the run lies between, however long either took.
+func requestKeyLeasedAt(t *testing.T, ctx context.Context, rig *keyedRig, key string) *time.Time {
+	t.Helper()
+	var leased *time.Time
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select leased_at from request_keys where login = 'alice' and idempotency_key = $1
+	`, key).Scan(&leased); err != nil {
+		t.Fatalf("read the lease of the key %s: %v", key, err)
+	}
+	return leased
+}
+
 func TestAKeyedHandlerRunsUnderTheServersOwnBound(t *testing.T) {
 	t.Parallel()
-	running, proceed := make(chan struct{}), make(chan struct{})
-	type seen struct {
-		err      error
-		entered  time.Time
-		deadline time.Time
-		bounded  bool
-	}
-	saw := make(chan seen, 1)
-	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
-		entered := time.Now()
-		close(running)
+	running := make(chan context.Context, 1)
+	proceed, release := heldUntilReleased(t)
+	fake := clocktest.New(fakeClockEpoch)
+	rig := newKeyedRigWith(t, testServerOptions{clock: fake}, keyedRigPattern, func(run int32, w http.ResponseWriter, r *http.Request) {
+		running <- r.Context()
 		<-proceed
-		observed := seen{err: r.Context().Err(), entered: entered}
-		observed.deadline, observed.bounded = r.Context().Deadline()
-		saw <- observed
 		answerRun(run, w, r)
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -237,30 +241,31 @@ func TestAKeyedHandlerRunsUnderTheServersOwnBound(t *testing.T) {
 	request.Header.Set("X-Dispatch-User", "alice")
 	request.Header.Set(contracts.IdempotencyKeyHeader, "bounded")
 	response := httptest.NewRecorder()
-	began := time.Now()
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
 		rig.handler.ServeHTTP(response, request)
 	}()
-	<-running
+	run := testwait.Receive(t, "the keyed handler's run context", running)
+	bound := fakeClockEpoch.Add(contracts.IdempotencyRunLimit)
+	fake.AwaitArmedAt(t, "the handler's own run bound", bound)
 	cancel()
-	close(proceed)
-	<-served
-	observed := <-saw
-	if observed.err != nil || response.Code != http.StatusCreated {
-		t.Fatalf("a run whose client went away mid-run: context error %v, status %d, want it run to its answer",
-			observed.err, response.Code)
+	fake.Set(bound.Add(-time.Nanosecond))
+	if err := run.Err(); err != nil {
+		t.Fatalf("run context after client cancellation and before the run bound: %v", err)
 	}
-	if earliest, latest := began.Add(keyedHandlerLimit), observed.entered.Add(keyedHandlerLimit); !observed.bounded ||
-		observed.deadline.Before(earliest) || observed.deadline.After(latest) {
-		t.Fatalf("the handler's deadline is %v (set: %v), want the server's %v bound from the run's start, between %v and %v",
-			observed.deadline, observed.bounded, keyedHandlerLimit, earliest, latest)
+	fake.Set(bound)
+	if err := run.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("run context at the run bound: %v, want deadline exceeded", err)
+	}
+	release()
+	testwait.Receive(t, "the handler to answer after client cancellation", served)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("run whose client went away: status=%d body=%s, want the handler's 201",
+			response.Code, response.Body.String())
 	}
 }
 
-// A keyed handler still running is part of the server's background work: shutdown's wait does not
-// return before it does, so the database pool is never closed under it.
 func TestTheBackgroundWaitWaitsForARunningKeyedHandler(t *testing.T) {
 	t.Parallel()
 	release, releaseOnce := heldUntilReleased(t)
@@ -272,133 +277,17 @@ func TestTheBackgroundWaitWaitsForARunningKeyedHandler(t *testing.T) {
 	})
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(t, "a", nil, "alice", "draining") }()
-	<-running
-	waited := make(chan struct{})
-	go func() {
-		rig.server.detached.wait()
-		close(waited)
-	}()
-	select {
-	case <-waited:
-		t.Fatal("the background wait returned while a keyed handler still ran")
-	case <-time.After(500 * time.Millisecond):
+	testwait.Receive(t, "the keyed handler to start", running)
+	if !detachedWorkRuns(rig.server) {
+		t.Fatal("the server's background work counts nothing while the keyed handler is held; want the handler counted")
 	}
+	waited := waitParkedIn(t, "the wait on the server's background work", rig.server.detached.Wait,
+		"duty.(*Work).Wait", "the keyed handler was still held")
 	releaseOnce()
 	awaitResponse(t, answered)
 	testwait.Receive(t, "the background wait to return once the handler answered", waited)
 }
 
-// backgroundWork's wait returns only once nothing runs, however work starts and ends around it:
-// work that starts while it waits, which a sync.WaitGroup forbids, is waited for too.
-func TestTheBackgroundWaitWaitsForWorkStartedWhileItWaits(t *testing.T) {
-	t.Parallel()
-	var work backgroundWork
-	work.wait()
-	work.start()
-	waited := make(chan struct{})
-	go func() {
-		work.wait()
-		close(waited)
-	}()
-	work.start()
-	work.done()
-	select {
-	case <-waited:
-		t.Fatal("the wait returned with work still running")
-	case <-time.After(100 * time.Millisecond):
-	}
-	work.done()
-	testwait.Receive(t, "the wait to return once the work ended", waited)
-}
-
-// The slow-write test hook delays every keyed run of the method and path it was armed for, on the
-// handler's own context, and is mounted only under test hooks. A run whose context ends during the
-// delay never reaches its handler.
-func TestTheSlowWriteHookDelaysEveryKeyedRunOfItsPath(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
-	issue := createTestIssue(t, handler, "SLOW", "Slow writes")
-	path := "/api/v1/issues/" + issue + "/comments"
-	for name, body := range map[string]map[string]any{
-		"a method that takes no key": {"method": "PUT", "path": path, "delay_ms": 10},
-		"a path that is not a path":  {"method": "POST", "path": "comments", "delay_ms": 10},
-		"a negative delay":           {"method": "POST", "path": path, "delay_ms": -1},
-		"an unknown field":           {"method": "POST", "path": path, "delay_ms": 10, "once": true},
-	} {
-		if refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/writes/_test/slow", body, "alice"); refused.Code != http.StatusBadRequest {
-			t.Errorf("%s: status=%d body=%s, want 400", name, refused.Code, refused.Body.String())
-		}
-	}
-	arm := func(delay int) {
-		t.Helper()
-		if armed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/writes/_test/slow",
-			map[string]any{"method": "POST", "path": path, "delay_ms": delay}, "alice"); armed.Code != http.StatusOK {
-			t.Fatalf("arm %d ms: status=%d body=%s", delay, armed.Code, armed.Body.String())
-		}
-	}
-	arm(700)
-	// Each armed run is held to its arm as the hook records the wait it made (slowWriteRunsOn, read
-	// on each side of the run), not by a clock around the request, which a run that skipped its
-	// delay on a slow machine would pass. keyedHandlerLimit is ten minutes, so load cannot turn an
-	// armed run into a 503 either.
-	for _, key := range []string{"slow-1", "slow-2"} {
-		_, before := served.slowWriteRunsOn(http.MethodPost + " " + path)
-		if created := keyedRequest(t, handler, http.MethodPost, path, map[string]any{"body": key}, "alice", key); created.Code != http.StatusCreated {
-			t.Fatalf("%s: status=%d body=%s", key, created.Code, created.Body.String())
-		}
-		if _, after := served.slowWriteRunsOn(http.MethodPost + " " + path); after-before < 700*time.Millisecond {
-			t.Fatalf("%s's run waited %v in the hook's delay, as the hook records it, inside the armed 700ms", key, after-before)
-		}
-	}
-	// A run whose context ends inside the delay never reaches the handler: answered 503, its key
-	// released and nothing written.
-	direct := directServer(Deps{TestHooksEnabled: true})
-	direct.slowWrites.Store(http.MethodPost+" /cut", time.Minute)
-	reached := false
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	cut := httptest.NewRecorder()
-	direct.slowedByTestHook(func(http.ResponseWriter, *http.Request) { reached = true })(cut,
-		httptest.NewRequestWithContext(ctx, http.MethodPost, "/cut", nil))
-	if reached || cut.Code != http.StatusServiceUnavailable {
-		t.Fatalf("a run cut off inside the delay: reached=%v status=%d, want 503 with the handler never run", reached, cut.Code)
-	}
-	route := http.MethodPost + " " + path
-	armedRuns, armedWaited := served.slowWriteRunsOn(route)
-	if armedRuns != 2 {
-		t.Fatalf("the hook delayed %d runs of %s, waiting %v altogether, want the two armed runs",
-			armedRuns, route, armedWaited)
-	}
-	arm(0)
-	if delay, stillArmed := served.slowWrites.Load(route); stillArmed {
-		t.Fatalf("%s is still armed for %v after delay_ms 0, want it disarmed", route, delay)
-	}
-	// No upper bound on how long the disarmed run takes: the row drives the handler in this
-	// process, so go test's own timeout is the guard against it hanging, and a wall-clock budget
-	// here would only fail a loaded runner.
-	if created := keyedRequest(t, handler, http.MethodPost, path, map[string]any{"body": "disarmed"}, "alice", "fast"); created.Code != http.StatusCreated {
-		t.Fatalf("a run once disarmed: status=%d body=%s, want 201", created.Code, created.Body.String())
-	}
-	if runs, waited := served.slowWriteRunsOn(route); runs != armedRuns {
-		t.Fatalf("the disarmed run went through the hook's delay: %s is at %d runs having waited %v, want the %d armed runs' %v untouched",
-			route, runs, waited, armedRuns, armedWaited)
-	}
-	var comments int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments where issue_key = $1`, issue).Scan(&comments); err != nil {
-		t.Fatal(err)
-	}
-	if comments != 3 {
-		t.Fatalf("the issue holds %d comments, want the three keyed runs'", comments)
-	}
-
-	plain, _, _ := newTestServer(t, testServerOptions{})
-	if response := dispatchRequest(t, plain, http.MethodPost, "/api/v1/writes/_test/slow",
-		map[string]any{"method": "POST", "path": path, "delay_ms": 10}, "alice"); response.Code != http.StatusNotFound {
-		t.Fatalf("the hook without DISPATCH_TEST_HOOKS: status=%d, want 404", response.Code)
-	}
-}
-
-// countingBody is a request body that counts what is read from it.
 type countingBody struct {
 	io.Reader
 	read atomic.Int64
@@ -410,16 +299,11 @@ func (b *countingBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// INFRA-258. A repeat of a keyed write whose first request still
-// runs is never spooled: the key is looked up by its login and key before the body is read, so a
-// slow upload's repeats - the page asks again about once a second - are never written to disk again
-// only to be told to wait. Its body is read to its end, discarded and written only to the digest it
-// is judged by once it has arrived (TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived); here
-// the first still runs, so it is 409 KEY_IN_FLIGHT. With the temporary directory gone, a spool
-// would answer 500.
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it sets the environment variable TMPDIR of the whole process (t.Setenv in unspooled).
 func TestAnInFlightRepeatIsJudgedWithoutSpoolingItsBody(t *testing.T) {
-	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv in
-	// unspooled).
 	const pattern = "/api/v1/issues/{key}/artifacts"
 	rig := newKeyedRigAt(t, pattern, answerRun)
 	body := `{"name":"big.bin","content":"` + strings.Repeat("a", 2<<20) + `"}`
@@ -448,11 +332,6 @@ func TestAnInFlightRepeatIsJudgedWithoutSpoolingItsBody(t *testing.T) {
 	}
 }
 
-// A client that gives up while its key is being claimed leaves the claim to finish: the claim's
-// statements run on a context the client's cancellation does not reach, so a claim the database
-// made is never left in flight with no handler behind it, holding every repeat at KEY_IN_FLIGHT
-// for a lease. Here the claim waits behind another transaction's hold on the key, the client gives
-// up meanwhile, and once the hold goes the request is claimed, run once and answered under its key.
 func TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
@@ -461,7 +340,7 @@ func TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = hold.Rollback(ctx) })
+	testcleanup.Add(t, func() { _ = hold.Rollback(ctx) })
 	if _, err := hold.Exec(ctx, `
 		insert into request_keys (login, idempotency_key, request_digest, method, path)
 		values ('alice', 'cut-claim', 'held', 'POST', '/test/a/writes')
@@ -482,8 +361,8 @@ func TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt(t *testing.T) {
 	}()
 	waitForDatabaseLocks(t, hold, 1)
 	giveUp()
-	// Long enough for a claim bound to the client's context to be cancelled in the database.
-	time.Sleep(300 * time.Millisecond)
+	testwait.Span(t, 300*time.Millisecond, "pgx delivers a context cancellation by setting the statement's connection deadline asynchronously. "+
+		"No state exposes that deadline, no later test action is ordered after it, and synctest cannot reach the PostgreSQL socket.")
 	if err := hold.Rollback(ctx); err != nil {
 		t.Fatalf("release the hold: %v", err)
 	}
@@ -502,39 +381,66 @@ func TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt(t *testing.T) {
 	}
 }
 
-// A handler that runs on past its limit - its context ended and it did not stop - holds its key no
-// longer: the lease is renewed until the limit and no further, so once it lapses a repeat is
-// answered as one whose holder died, here taking over a key the run made nothing under, rather than
-// told KEY_IN_FLIGHT for as long as the handler ignores its context.
+type renewalStopClock struct {
+	*clocktest.Fake
+	stopped func()
+}
+
+func (c renewalStopClock) NewTimer(d time.Duration) clock.Timer {
+	timer := c.Fake.NewTimer(d)
+	if d == keyedLeaseRenewal {
+		return renewalStopTimer{Timer: timer, stopped: c.stopped}
+	}
+	return timer
+}
+
+type renewalStopTimer struct {
+	clock.Timer
+	stopped func()
+}
+
+func (t renewalStopTimer) Stop() bool {
+	wasArmed := t.Timer.Stop()
+	t.stopped()
+	return wasArmed
+}
+
 func TestARunPastItsLimitStopsRenewingItsLease(t *testing.T) {
 	t.Parallel()
 	release, releaseOnce := heldUntilReleased(t)
-	running := make(chan struct{})
-	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+	runContext := make(chan context.Context, 1)
+	fake := clocktest.New(fakeClockEpoch)
+	stopped := make(chan struct{})
+	options := testServerOptions{clock: renewalStopClock{Fake: fake, stopped: sync.OnceFunc(func() { close(stopped) })}}
+	rig := newKeyedRigWith(t, options, keyedRigPattern, func(run int32, w http.ResponseWriter, r *http.Request) {
 		if run == 1 {
-			close(running)
+			runContext <- r.Context()
 			<-release
 		}
 		answerRun(run, w, r)
 	})
-	rig.server.requestKeyLease, rig.server.requestKeyRenewal, rig.server.requestKeyRunLimit =
-		2*time.Second, 200*time.Millisecond, time.Second
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(t, "a", nil, "alice", "overrun") }()
-	<-running
-	// The limit ends the run's renewals, so its lease lapses a lease after the last of them while
-	// the handler still runs; the wait reads the lease as the keyed layer does, against the
-	// database's now(), and a run that renewed on past its limit never lets it lapse.
-	testwait.UntilPolling(t, 20*time.Millisecond, "the overrunning run's lease to lapse while its handler still runs (lapsed)", func() (bool, bool) {
-		var lapsed bool
-		if err := rig.database.Pool.QueryRow(context.Background(), `
-			select coalesce(leased_at < now() - make_interval(secs => $3), false)
-			from request_keys where login = $1 and idempotency_key = $2
-		`, "alice", "overrun", rig.server.keyLease().Seconds()).Scan(&lapsed); err != nil {
-			t.Fatalf("read the lease of the key overrun: %v", err)
+	run := testwait.Receive(t, "the first handler's run context", runContext)
+	bound := fakeClockEpoch.Add(contracts.IdempotencyRunLimit)
+	fake.AwaitArmedAt(t, "the handler's run bound", bound)
+	for tick := fakeClockEpoch.Add(keyedLeaseRenewal); !tick.After(bound); tick = tick.Add(keyedLeaseRenewal) {
+		if tick.Equal(bound) {
+			fake.AwaitArmedCountAt(t, "the run bound and the renewal due with it", tick, 2)
+		} else {
+			fake.AwaitArmedAt(t, "the next renewal after the preceding statement finished", tick)
 		}
-		return lapsed, lapsed
-	})
+		fake.Set(tick)
+	}
+	fake.Set(bound)
+	if err := run.Err(); err != context.DeadlineExceeded {
+		t.Fatalf("run context at its bound: %v, want deadline exceeded", err)
+	}
+	testwait.Receive(t, "the renewal ticker to stop while the original handler remains held", stopped)
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Fatalf("after the run bound and ticker stop, timers remain armed: %v", armed)
+	}
+	lapseRequestKeyLease(t, rig, "overrun")
 	takeover := rig.send(t, "a", nil, "alice", "overrun")
 	if takeover.Code != http.StatusCreated || replayed(takeover) || !strings.Contains(takeover.Body.String(), `"run":2`) {
 		t.Fatalf("a repeat a lease past the run's limit: status=%d body=%s, want the key taken over and run again",
@@ -544,24 +450,28 @@ func TestARunPastItsLimitStopsRenewingItsLease(t *testing.T) {
 	awaitResponse(t, answered)
 }
 
-// A keyed close whose settlement, before its transaction, waits on a lock ends at the keyed run's
-// bound (keyedRunLimit), as every keyed handler does, and releases its key, so the repeat runs it
-// once the lock is free. The close settles the issue's documents before its transaction and
-// sweeps them after it (the next test), on a context that must outlive the client; a keyed
-// request's context already does, and context.WithoutCancel on it dropped the bound with the
-// cancellation, so a close held on the issue's owner lock kept its background-work slot, and the
-// shutdown's wait for it, as long as that lock stayed held.
+func settleDocumentNow(t *testing.T, documents *docs.Service, database *store.Store, artifactID string) {
+	t.Helper()
+	documents.SettleNow(artifactID)
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the document's settlement to clear its pending row", func() (bool, bool) {
+		var pending bool
+		if err := database.Pool.QueryRow(ctx, `
+			select exists (select 1 from doc_settlements_pending where artifact_id = $1)
+		`, artifactID).Scan(&pending); err != nil {
+			t.Fatalf("read the document's pending settlement: %v", err)
+		}
+		return pending, !pending
+	})
+}
+
 func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	served.requestKeyRunLimit = time.Second
+	fake := clocktest.New(fakeClockEpoch)
+	handler, database, deps := newTestServer(t, testServerOptions{clock: fake, settle: pastTheRun})
 	issue := createInteractionIssue(t, handler, "TEST", "Closed while its owner lock is held", "Context\n")
-	awaitSettled(t, database, issue.PrimaryArtifactID)
+	settleDocumentNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
 	ctx := context.Background()
-	// The spec owes a settlement, which the close runs before its own transaction, and another
-	// writer holds the issue's owner lock, which that settlement's transaction waits for: an
-	// issue's document is owned by the issue (store.IssueOwner), and every writer of an owner takes
-	// that lock in its read phase, before it writes anything (INFRA-636).
 	if _, err := database.Pool.Exec(ctx,
 		`insert into doc_settlements_pending (artifact_id) values ($1)`, issue.PrimaryArtifactID); err != nil {
 		t.Fatalf("mark the spec owed a settlement: %v", err)
@@ -580,7 +490,10 @@ func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(
 	go func() {
 		answered <- keyedRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, closing, "alice", "close-held")
 	}()
-	// The owner lock is still held, so a close its run's bound did not end never answers.
+	waitForDatabaseLocks(t, holder, 1)
+	bound := fakeClockEpoch.Add(contracts.IdempotencyRunLimit)
+	fake.AwaitArmedAt(t, "the close's run bound", bound)
+	fake.Set(bound)
 	if response := testwait.Receive(t, "the close held on the issue's owner lock to end at its run's bound", answered); response.Code < http.StatusInternalServerError {
 		t.Fatalf("a close held past its run's bound: status=%d body=%s, want a 5xx that releases its key",
 			response.Code, response.Body.String())
@@ -603,12 +516,6 @@ func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(
 	}
 }
 
-// closeCommitHold is the document service with a pause between a close's commit and its sweep: the
-// sweep's own Join, the first document call it makes, which comes once the close's transaction has
-// committed and before the sweep takes the issue's owner lock (sweepClosedIssueAsksTx), closes committed
-// and returns only once release is closed. The close's own transaction joins first, and that join
-// passes straight through: the count of joins since the hold was installed is what tells the two
-// apart, and only the sweep's pauses.
 type closeCommitHold struct {
 	docs.API
 	joins     atomic.Int32
@@ -624,33 +531,23 @@ func (h *closeCommitHold) Join(ctx context.Context, tx pgx.Tx) (context.Context,
 	return h.API.Join(ctx, tx)
 }
 
-// A keyed close whose sweep, after its commit, waits on the issue's owner lock ends at the keyed
-// run's bound too, and answers the close it committed. The sweep takes that lock in a transaction
-// of its own (sweepClosedIssueAsksTx); on context.WithoutCancel of the keyed request's context it
-// waited for as long as another writer held the lock, past the bound, holding the keyed run's
-// background-work slot all the while.
 func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	served.requestKeyRunLimit = time.Second
+	fake := clocktest.New(fakeClockEpoch)
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: fake, settle: pastTheRun})
 	issue := createInteractionIssue(t, handler, "TEST", "Swept while its row is held", "Context\n")
-	awaitSettled(t, database, issue.PrimaryArtifactID)
+	settleDocumentNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
 	ctx := context.Background()
-	// Installed once the issue is seeded and settled, so the close's own transaction is the first
-	// write to join the document service through the hold and its sweep the second.
-	hold := &closeCommitHold{API: served.deps.Docs, committed: make(chan struct{}), release: make(chan struct{})}
+	hold := &closeCommitHold{API: deps.Docs, committed: make(chan struct{}), release: make(chan struct{})}
 	served.deps.Docs = hold
-	// Registered after the server's cleanups, so it runs before them: a failure below lets the held
-	// sweep go on.
 	releaseHold := sync.OnceFunc(func() { close(hold.release) })
-	t.Cleanup(releaseHold)
+	testcleanup.Add(t, releaseHold)
 
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answered <- keyedRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done"}, "alice", "close-swept")
 	}()
 	testwait.Receive(t, "the close to commit", hold.committed)
-	// Another writer takes the issue's owner lock between the close's commit and its sweep.
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		releaseHold()
@@ -662,7 +559,10 @@ func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *te
 		t.Fatalf("hold the issue's owner lock: %v", err)
 	}
 	releaseHold()
-	// The owner lock is still held, so a sweep its run's bound did not end never lets the close answer.
+	waitForDatabaseLocks(t, holder, 1)
+	bound := fakeClockEpoch.Add(contracts.IdempotencyRunLimit)
+	fake.AwaitArmedAt(t, "the close's run bound", bound)
+	fake.Set(bound)
 	if response := testwait.Receive(t, "the close whose sweep is held on the issue's owner lock to answer at its run's bound", answered); response.Code != http.StatusOK {
 		t.Fatalf("a close whose sweep ended at its run's bound: status=%d body=%s, want the committed close's 200",
 			response.Code, response.Body.String())

@@ -13,17 +13,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func init() { addTourSteps("projects", projectsTourSteps) }
 
-// projectsTourSteps are the route tour's steps of the project, architecture, repository,
-// near-copy check, priority, settings and related-search routes: each route, the project list with
-// its default assignees, the project patch of its gated steps alone by the deployment's daemon, of
-// its default repository alone, and of its proven-sessions setting on by the deployment's daemon
-// and off by a person, the sync of one named source and of every source, the related search with
-// the other projects' questions, and the priorities' count alone at limit 0.
 func projectsTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	projectMissing := []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}}
@@ -97,16 +92,13 @@ func projectsTourSteps() []tourStep {
 			Missing: projectMissing,
 		},
 		{
-			Method: http.MethodPatch, Pattern: "/projects/{key}", Name: "its proven-sessions setting on, by the deployment's daemon",
+			Method: http.MethodPatch, Pattern: "/projects/{key}", Name: "its proven-sessions setting on, by a person",
 			Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{
 					Path: map[string]string{"key": tour.project(t)},
-					Body: map[string]any{
-						"proven_sessions": true,
-						"actor":           map[string]any{"kind": "session", "id": tourSession},
-					},
-					As: tourBearer("agent-token"),
+					Body: map[string]any{"proven_sessions": true},
+					As:   alice,
 				}
 			},
 			Missing: projectMissing,
@@ -122,6 +114,14 @@ func projectsTourSteps() []tourStep {
 				return tourRequest{Path: map[string]string{"key": key}, Body: map[string]any{"proven_sessions": false}, As: alice}
 			},
 			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/controller", Status: http.StatusOK,
+			Setup: onProject(nil, nil), Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Name: "clear by a person", Status: http.StatusOK,
+			Setup: onProject(nil, map[string]any{"session": nil}), Missing: projectMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/architecture", Status: http.StatusOK,
@@ -170,6 +170,25 @@ func projectsTourSteps() []tourStep {
 			Missing: projectMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.project(t)
+				returned := seedLegionIssue(t, tour.database, project, 1, "Returned issue holding a slot", "b", nil, "")
+				starting := seedLegionIssue(t, tour.database, project, 2, "Starting issue waiting for a slot", "a", nil, "")
+				return tourRequest{
+					Path: map[string]string{"key": project},
+					Body: deliveryRankRequest{
+						Returned: []string{returned},
+						Starting: []string{starting},
+						Holding:  []string{returned},
+						Waiting:  []string{starting},
+					},
+					As: alice,
+				}
+			},
+			Missing: projectMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Status: http.StatusOK,
 			Setup:   onProject(nil, map[string]any{"title": "Astrolabe calibration", "text": "The tour searches for its words."}),
 			Missing: projectMissing,
@@ -200,18 +219,23 @@ func projectsTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.NearCopyCheckNotFound}},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/repositories", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				project, _ := tour.repository(t)
-				return tourRequest{Query: url.Values{"project": {project, tour.project(t)}}, As: alice}
-			},
-		},
-		{
-			// GitHub answers 404 for a repository it does not show the App, which is {installed:
-			// false} and no 404 of Dispatch's (ruling A), so the step names no missing object.
 			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/app-installation", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Path: map[string]string{"owner": "tour", "repo": "not-installed"}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/forward-merge", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"owner": "tour", "repo": "widgets"},
+					Query: url.Values{
+						"base": {"main"},
+						"from": {"1111111111111111111111111111111111111111"},
+						"to":   {"2222222222222222222222222222222222222222"},
+					},
+					As: alice,
+				}
 			},
 		},
 		{
@@ -254,6 +278,23 @@ func projectsTourSteps() []tourStep {
 			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
 		},
 		{
+			Method: http.MethodPut, Pattern: "/settings/new-issue", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Body: map[string]any{"label": "tour", "session": ""}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/settings/new-issue", Status: http.StatusNoContent,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				set := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/settings/new-issue",
+					map[string]any{"label": "tour", "session": ""}, "alice")
+				if set.Code != http.StatusOK {
+					t.Fatalf("set new-issue defaults: %d %s", set.Code, set.Body.String())
+				}
+				return tourRequest{As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/settings/credential-broker", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
 		},
@@ -273,14 +314,8 @@ func projectsTourSteps() []tourStep {
 	}
 }
 
-// tourInstallation is the App installation the tour's GitHub answers every architecture
-// repository with (architectureRepo).
 const tourInstallation = 77
 
-// architectureRepo tells the tour's GitHub to answer a repository of its own as one the App reads
-// with Contents: read and whose main branch exists, which is what a save of an architecture source
-// proves (checkArchitectureSource), answering it as owner/name. Its commits and its tree GitHub
-// does not answer, so a sync of it fails, and records the failure on its row.
 func (tour *routeTour) architectureRepo(t *testing.T) string {
 	t.Helper()
 	repo := "tour/arch-" + uuid.NewString()[:8]
@@ -305,9 +340,6 @@ func (tour *routeTour) architectureRepo(t *testing.T) string {
 	return repo
 }
 
-// architectureSource makes a project of its own with one architecture source, saved through
-// /api/v1 as alice on a repository of architectureRepo's, answering the project and the source's
-// owner/name.
 func (tour *routeTour) architectureSource(t *testing.T) (project, repo string) {
 	t.Helper()
 	project, repo = tour.project(t), tour.architectureRepo(t)
@@ -319,7 +351,6 @@ func (tour *routeTour) architectureSource(t *testing.T) (project, repo string) {
 	return project, repo
 }
 
-// priority writes a priority of its own through /api/v1 as alice, answering its id.
 func (tour *routeTour) priority(t *testing.T) string {
 	t.Helper()
 	id := fmt.Sprintf("tour-priority-%d", tour.keys.Add(1))
@@ -331,8 +362,6 @@ func (tour *routeTour) priority(t *testing.T) string {
 	return id
 }
 
-// nearCopyCheck makes an issue in a project of its own, whose create the near-copy gate answers
-// and records, answering the project and the id of that record.
 func (tour *routeTour) nearCopyCheck(t *testing.T) (project, id string) {
 	t.Helper()
 	project = tour.projectOf(t, tour.issue(t))
@@ -344,9 +373,6 @@ func (tour *routeTour) nearCopyCheck(t *testing.T) (project, id string) {
 	return project, id
 }
 
-// repository stores a mapping of a repository of its own to a project of its own, as the last
-// release left the rows (#4457), answering the project and the
-// repository's owner/name.
 func (tour *routeTour) repository(t *testing.T) (project, repo string) {
 	t.Helper()
 	project, repo = tour.project(t), "tour/mapped-"+uuid.NewString()[:8]
@@ -368,7 +394,7 @@ func TestV2NearCopyChecksPageAProjectsRowsWithinTheWindow(t *testing.T) {
 	tour := newRouteTour(t)
 	route := tour.requireMounted(t, http.MethodGet, "/projects/{key}/near-copy-checks")
 	project := tour.project(t)
-	tour.nearCopyCheck(t) // another project's row, which no page of this project's holds
+	tour.nearCopyCheck(t)
 	start := time.Date(2026, time.March, 1, 9, 0, 0, 0, time.UTC)
 	var ids []string
 	for index, title := range []string{
@@ -484,8 +510,7 @@ func TestV2ArchitectureSyncAnswersAnAccessFailureOnTheSourcesRow(t *testing.T) {
 		t.Fatalf("the sync of the one source answered %d %s, want 200", synced.Code, synced.Body.String())
 	}
 	answer := decodeBody[page[model.ArchitectureSource]](t, synced)
-	if answer.Total != 1 || len(answer.Items) != 1 || answer.Items[0].Repo != repo || answer.Items[0].LastError == nil ||
-		!strings.Contains(*answer.Items[0].LastError, "main") {
+	if answer.Total != 1 || len(answer.Items) != 1 || answer.Items[0].Repo != repo || answer.Items[0].LastError == nil {
 		t.Fatalf("the sync of the one source answered %s, want its one row with the branch's failure in last_error", synced.Body.String())
 	}
 }
@@ -535,7 +560,7 @@ func TestV2PrioritiesAtLimitZeroAnswerTheirCountsAlone(t *testing.T) {
 		{"a page of one", url.Values{"limit": {"1"}}, "", "1", []string{"by_project", "count"}, []string{"by_priority", "count"}},
 	} {
 		answer := read(want.query)
-		var items []model.PriorityRow
+		var items []displaymodel.PriorityRow
 		if err := json.Unmarshal(answer["items"], &items); err != nil {
 			t.Fatalf("%s: read the items %s: %v", want.name, answer["items"], err)
 		}

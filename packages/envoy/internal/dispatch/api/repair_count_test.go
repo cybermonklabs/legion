@@ -1,0 +1,99 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+func TestAnUnguardedReplacementIsCountedApartFromARepair(t *testing.T) {
+	t.Parallel()
+	const (
+		replacements = "envoy_dispatch_document_replacements_unguarded_total"
+		repairs      = "envoy_dispatch_document_repairs_total"
+	)
+	registry := metrics.New()
+	handler, database, deps := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry, settle: pastTheRun})
+	fileSample := counterSampleLine(t, registry, unguardedFileReplacementsMetric)
+	counted := func(after string, wantReplacements, wantRepairs int) {
+		t.Helper()
+		for _, counter := range []struct {
+			name string
+			want int
+		}{{replacements, wantReplacements}, {repairs, wantRepairs}} {
+			if sample, want := counterSampleLine(t, registry, counter.name), fmt.Sprintf("%s %d", counter.name, counter.want); sample != want {
+				t.Errorf("after %s the sample line of %s reads %q, want %q", after, counter.name, sample, want)
+			}
+		}
+		if sample := counterSampleLine(t, registry, unguardedFileReplacementsMetric); sample != fileSample {
+			t.Errorf("after %s the file counter reads %q, want %q as before any write", after, sample, fileSample)
+		}
+	}
+
+	counted("the server's start", 0, 0)
+	issue := createInteractionIssue(t, handler, "COUNT", "Replacements and repairs", roleDocumentSpec)
+	counted("an issue's creation", 0, 0)
+	upload := func(what, name, content string, precondition map[string]string, status int, code string) {
+		t.Helper()
+		body := map[string]any{"name": name, "content": content}
+		if precondition != nil {
+			body["precondition"] = precondition
+		}
+		answer := postUpload(t, handler, issue.Key, body)
+		if answer.Code != status {
+			t.Fatalf("%s: status=%d body=%s; want %d", what, answer.Code, answer.Body.String(), status)
+		}
+		if got := decodeBody[struct {
+			Code string `json:"code"`
+		}](t, answer).Code; code != "" && got != code {
+			t.Fatalf("%s: code %q, want %q: %s", what, got, code, answer.Body.String())
+		}
+	}
+	notes := seedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
+	counted("a document's creation", 0, 0)
+
+	stale := uploadBase(t, handler, notes)
+	upload("a replacement naming no token", "notes.md", "# Notes\n\nreplaced\n", nil, http.StatusCreated, "")
+	counted("a replacement naming no token", 1, 0)
+	upload("a replacement naming the live token", "notes.md", "# Notes\n\nguarded\n", uploadBase(t, handler, notes), http.StatusCreated, "")
+	counted("a replacement naming the live token", 1, 0)
+	upload("a replacement naming a stale token", "notes.md", "# Notes\n\nstale\n", stale, http.StatusConflict, "PRECONDITION_FAILED")
+	counted("a replacement naming a stale token", 1, 0)
+
+	newer := seedUploadedDocument(t, handler, issue.Key, "newer.md", "before\n")
+	if err := deps.Docs.(*docs.Service).InjectUnknownElementForTest(context.Background(), newer); err != nil {
+		t.Fatalf("write an element this build does not know: %v", err)
+	}
+	upload("an upload over newer content", "newer.md", "replaced\n", nil, http.StatusConflict, "DOC_NEWER_CONTENT")
+	counted("an upload over newer content", 1, 0)
+
+	corrupt := docs.OutsideSchemaCorruptionsForTest[0].Corrupt
+	rolled := seedUploadedDocument(t, handler, issue.Key, "rolled.md", "before\n")
+	rolledRepair := seedUploadedDocument(t, handler, issue.Key, "rolled-repair.md", "before\n")
+	corruptDocument(t, database, deps, rolledRepair, corrupt)
+	seedExec(t, database, "a trigger that refuses the versions of rolled.md and rolled-repair.md", fmt.Sprintf(`
+		create function dispatch_test_refuse_version() returns trigger language plpgsql as $$
+		begin raise exception 'the version is refused, so its upload rolls back'; end $$;
+		create trigger dispatch_test_refuse_version before insert on artifact_versions for each row
+			when (new.artifact_id in ('%s', '%s')) execute function dispatch_test_refuse_version()`, rolled, rolledRepair))
+	upload("a replacement whose write rolls back", "rolled.md", "replaced\n", nil, http.StatusInternalServerError, "")
+	counted("a replacement whose write rolls back", 1, 0)
+	upload("a repair whose write rolls back", "rolled-repair.md", "repaired\n", nil, http.StatusInternalServerError, "")
+	counted("a repair whose write rolls back", 1, 0)
+
+	repaired := seedUploadedDocument(t, handler, issue.Key, "repair.md", "before\n")
+	corruptDocument(t, database, deps, repaired, corrupt)
+	upload("a repair", "repair.md", "repaired\n", nil, http.StatusCreated, "")
+	counted("a repair", 1, 1)
+
+	apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", "text/plain; charset=utf-8", []byte("The plan.\n"))
+	upload("the conversion of plan.md, stored as a file, into the plan", "plan.md",
+		"# Plan\n\n"+planTaskServing("t1", "dispatch://"+issue.Key+"/spec#b-r1"), nil, http.StatusCreated, "")
+	counted("a role file's conversion", 1, 1)
+}

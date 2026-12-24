@@ -1,8 +1,7 @@
 package intake
 
-//ci:reads packages/contracts/fixtures/hash-gate/** hashGateEvent
-
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,11 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// hashGateEvent is the whole Dispatch event one event file of packages/contracts/fixtures/hash-gate,
-// the wire contract of Dispatch's hash gate (R1 of dispatch://INFRA-6065), stands for. The file
-// holds the event's type and payload alone; the event wraps them in the envelope the issue's event
-// log serves and the Envoy envelope carries (id, issue_key, artifact_id, project, seq, type, actor,
-// notify, created_at, payload), on ACME-7 at sequence seq and time at, made by actor.
 func hashGateEvent(t *testing.T, name string, seq int64, at string, actor dispatch.Actor) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "hash-gate", name))
@@ -45,24 +39,10 @@ func hashGateEvent(t *testing.T, name string, seq int64, at string, actor dispat
 	return event
 }
 
-// Intake decodes the hash-gate event fixtures, each in the envelope of its event (hashGateEvent):
-// an artifact.version reads digest_owed, true (artifact-version.json) or false
-// (artifact-version-filled.json), and its content_sha256, the digest of the version's text; an
-// artifact.digest is a DispatchArtifact of its own kind, with its version, its verdict
-// (approval_current), the event's mark and actor and its digests, with approved_sha256
-// (artifact-digest.json) and without it (that digest with approval_current false and no
-// approved-version field, which the fixtures do not hold). Each decodes alike from the event log
-// (DecodeDispatchEvent) and from the Envoy envelope on its subject
-// (notifications.dispatch.issue.<PROJECT>.<KEY>.<type>). The captured events of a Dispatch that
-// sends no digest field decode with none set, and a digest that names no artifact, no positive
-// version or no verdict is refused, as the other artifact events are.
 func TestHashGateDecodesDigestEvents(t *testing.T) {
 	t.Parallel()
 	const (
-		artifact = "00000000-0000-4000-8000-000000000001"
-		// recordDigest is artifact-digest.json's content_sha256, the digest of version 2's record,
-		// and its approved_sha256, the approved version's, which matches it; markdownDigest is the
-		// content_sha256 of both artifact.version files, the digest of version 2's text.
+		artifact       = "00000000-0000-4000-8000-000000000001"
 		recordDigest   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		markdownDigest = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 		subjectPrefix  = "notifications.dispatch.issue.ACME.ACME-7."
@@ -109,7 +89,7 @@ func TestHashGateDecodesDigestEvents(t *testing.T) {
 				t.Fatalf("fact from the event log = %#v, want %#v", fact, tc.want)
 			}
 			envelope := envelopeJSON(t, fmt.Sprintf("dispatch-%d", tc.want.Mark.Seq), "dispatch", string(tc.event))
-			delivered, err := decodeMessage(subjectPrefix+tc.eventType, "ACME", capturedRepositories, envelope)
+			delivered, err := decodeMessage(subjectPrefix+tc.eventType, "ACME", capturedRepositories, nil, envelope, nil)
 			if err != nil || delivered.LegacyName || !reflect.DeepEqual(delivered.Fact, tc.want) {
 				t.Fatalf("fact from the envelope on %s = %#v (legacy name %t), %v; want %#v", subjectPrefix+tc.eventType, delivered.Fact, delivered.LegacyName, err, tc.want)
 			}
@@ -126,7 +106,7 @@ func TestHashGateDecodesDigestEvents(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the captured envelope %s: %v", captured.file, err)
 			}
-			decoded, err := decodeMessage(captured.subject, "CAPTURE", capturedRepositories, data)
+			decoded, err := decodeMessage(captured.subject, "CAPTURE", capturedRepositories, nil, data, nil)
 			if err != nil {
 				t.Fatalf("decode the captured envelope %s: %v", captured.file, err)
 			}
@@ -144,8 +124,7 @@ func TestHashGateDecodesDigestEvents(t *testing.T) {
 	t.Run("a digest Dispatch could not have sent is refused", func(t *testing.T) {
 		for _, refused := range []struct {
 			name, want string
-			// set is written on the digest's payload, a nil value leaving the key out (withPayloadFields).
-			set map[string]json.RawMessage
+			set        map[string]json.RawMessage
 		}{
 			{"no artifact_id", "artifact_id", map[string]json.RawMessage{"artifact_id": nil}},
 			{"version 0", "version", map[string]json.RawMessage{"version": json.RawMessage("0")}},
@@ -161,14 +140,6 @@ func TestHashGateDecodesDigestEvents(t *testing.T) {
 	})
 }
 
-// A read of a document's approval records one thing of one Dispatch body, whichever reader made it
-// (ReadApproval: register_gate and the gate seed). With a Dispatch that sends digest_owed it records
-// the approval Dispatch shows at approval.version, never the latest version, with its reviewer,
-// also while the digest is owed (R3 of dispatch://INFRA-6065, "A read"), and its verdict at the
-// latest version only where no digest is owed, marked at the floor of the issue's last_seq and the
-// review's sequence (the review's alone for a carried copy) and at the read's time, raised to the
-// review's. A read of a Dispatch that sends no digest_owed records today's: an approval only of the
-// latest version, a changes request of it, or the latest version with no reviewer.
 func TestHashGateReadApprovalRecordsOneReading(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "person"}
@@ -219,6 +190,88 @@ func TestHashGateReadApprovalRecordsOneReading(t *testing.T) {
 	t.Run("the verdict's time is raised to a review Dispatch marked after the read", func(t *testing.T) {
 		if got := ReadApproval(approval("approved", 1, new(false)), 7, reviewedAt.Add(-time.Minute), false); got.VerdictMark != (record.EventMark{Seq: 7, At: reviewedAt}) {
 			t.Fatalf("the verdict's mark = %+v, want sequence 7 at the review's time %s", got.VerdictMark, reviewedAt)
+		}
+	})
+
+	shown := func(read ApprovalRead) ApprovalRead {
+		return ApprovalRead{Kind: read.Kind, Version: read.Version, Mark: read.Mark, Actor: read.Actor, Reason: read.Reason,
+			DigestOwed: read.DigestOwed, CurrentSHA256: read.CurrentSHA256, Verdict: read.Verdict, VerdictMark: read.VerdictMark,
+			ReviewKind: read.ReviewKind, CarriesVersion: read.CarriesVersion, CarryKnown: read.CarryKnown, Refused: read.Refused}
+	}
+	described := func(read ApprovalRead) string {
+		owed, verdict, kind, carries := "absent", "none", "absent", "none"
+		if read.DigestOwed != nil {
+			owed = fmt.Sprint(*read.DigestOwed)
+		}
+		if read.Verdict != nil {
+			verdict = fmt.Sprintf("%t at %+v", *read.Verdict, read.VerdictMark)
+		}
+		if read.ReviewKind != nil {
+			kind = fmt.Sprintf("%q", *read.ReviewKind)
+		}
+		if read.CarriesVersion != nil {
+			carries = fmt.Sprint(*read.CarriesVersion)
+		}
+		return fmt.Sprintf("{%s of version %d at %+v by %q, reason %q, digest_owed %s, current_sha256 %q, verdict %s, kind %s, carries_version %s (sent %t), refused %t}",
+			read.Kind, read.Version, read.Mark, read.Actor.Name(), read.Reason, owed, read.CurrentSHA256, verdict, kind, carries, read.CarryKnown, read.Refused)
+	}
+	for _, who := range []struct {
+		name         string
+		by           dispatch.Actor
+		kind         *string
+		carry, opens bool
+	}{
+		{name: "a session's approval", by: dispatch.Actor{Kind: "session", ID: "session-architect"}, kind: new("person")},
+		{name: "a github_app's approval", by: dispatch.Actor{Kind: "github_app", ID: "acme-checks"}, kind: new("person")},
+		{name: "a person's plan review", by: person, kind: new("plan_review")},
+		{name: "an approval by nobody", kind: new("person")},
+		{name: "a person's approval", by: person, kind: new("person"), opens: true},
+		{name: "Dispatch's carry of a person's approval", by: person, kind: new("person"), carry: true, opens: true},
+	} {
+		for _, mode := range []struct {
+			name string
+			owed *bool
+		}{{"version mode", nil}, {"hash mode", new(false)}} {
+			t.Run(mode.name+", "+who.name+" of the latest version", func(t *testing.T) {
+				read := approval("approved", 2, mode.owed)
+				read.By, read.Kind, read.CarryKnown = who.by, who.kind, true
+				if who.carry {
+					read.CarriesVersion = new(1)
+				}
+				want := ApprovalRead{Kind: DispatchArtifactVersion, Version: 2}
+				if who.opens {
+					want = ApprovalRead{Kind: DispatchArtifactApproved, Version: 2, Mark: review, Actor: person}
+				}
+				if mode.owed != nil {
+					want.DigestOwed, want.CurrentSHA256 = new(false), digest
+					want.Verdict, want.VerdictMark = new(who.opens), record.EventMark{Seq: 7, At: readAt}
+				}
+				want.ReviewKind, want.CarryKnown, want.Refused = who.kind, true, !who.opens
+				if who.carry {
+					want.CarriesVersion = new(1)
+				}
+				if got := shown(ReadApproval(read, 7, readAt, false)); !reflect.DeepEqual(got, want) {
+					t.Fatalf("ReadApproval = %s, want %s", described(got), described(want))
+				}
+			})
+		}
+	}
+	t.Run("version mode, a person's approval read through the client from a Dispatch before review kinds", func(t *testing.T) {
+		body, err := os.ReadFile(filepath.Join("..", "dispatch", "testdata", "reviews", "prekind-artifact.json"))
+		if err != nil {
+			t.Fatalf("read the captured artifact read: %v", err)
+		}
+		read, err := servedBy(t, body).Approval(context.Background(), "9e1e0e55-c2d0-4fc3-a069-d168ef20e9af")
+		if err != nil {
+			t.Fatalf("read the captured approval: %v", err)
+		}
+		if read.Kind != nil || read.DigestOwed != nil {
+			t.Fatalf("the captured approval reads %#v, want one of no kind and no digest_owed, as the release before review kinds served it", read)
+		}
+		want := ApprovalRead{Kind: DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 2, At: time.Date(2026, 12, 1, 11, 24, 57, 306579000, time.UTC)},
+			Actor: dispatch.Actor{Kind: "user", ID: "smoke"}}
+		if got := shown(ReadApproval(read, 7, readAt, false)); !reflect.DeepEqual(got, want) {
+			t.Fatalf("ReadApproval = %s, want %s", described(got), described(want))
 		}
 	})
 }

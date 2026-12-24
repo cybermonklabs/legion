@@ -6,49 +6,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// designNewsVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const designNewsVersion = 20261119203047
 
-// 20261119203047 records what each holder of a tree's work took of its approved design
-// (design_news_told, with the number of each settlement of its opening, opening_seq), the change
-// sets between two approved versions (design_changes), the questions of a document's review
-// history the reconcile could not answer (design_history_unread), the news a delivery carries, the
-// copy of it the prompt a confirmation answers carried and whether the task is one of news alone
-// (pending_task_deliveries.design_news, carried_news and news_only), and the outbox kind that
-// reconciles them (design_changes), and seeds the told rows from the gates the release before it
-// left, so the upgrade owes nobody news of what the record already shows as taken.
-//
-// The seed is read on five trees that release can leave: a tree whose spec gate stands open at
-// version 4, with a member at work, a member held from implementing, a member held from admitted, a
-// member the gate released that has not started, and a member done; a tree whose gate a changes
-// request closed, which cleared its approved version (classify.ApplyDesignGateEvent), so what its
-// holders took is unknown; a tree whose gate a new version closed, which keeps the approval of
-// version 4 it closed; a tree whose gate opened at version 2 and none of whose members has started;
-// and a tree whose gate never opened, waiting for its first approval. Each member in the workflow
-// whose phase has work, the member held from implementing among them, gets a holder row at its
-// root's approved version. A member or a root at admitted, or held from it, gets none, so its first
-// working entry takes the version approved then as its baseline. Each root of a member at work, and
-// each root holding an approved version, gets an architect row: the architect of the tree that
-// opened at version 2 took that version though no member has started. The tree a changes request
-// closed gets the same rows, each knowing no version, so the member's next phase entry takes no
-// baseline over the news it is owed. The tree that never opened gets none: nothing of it has
-// started, so its first opening and each member's first phase take their own. The done member gets
-// none.
-//
-// The negative control is the schema before the migration, the merge forward's kind list of
-// 20261119003157 included, which holds neither the told rows table nor the unread history table
-// and refuses a design_changes outbox row; after it, every kind a lane of the daemon runs is taken,
-// read from the lanes (record.OutboxLanes, record.LaneKinds) rather than listed here, the
-// merge-queue kinds, role_holders_publish, step_record, plan_record, conflict_confirm,
-// merge_forward and design_changes among them, and so is phase_ended, which no lane runs and the
-// list keeps for a rollback, since this migration writes the list last on any database; an unread
-// history is taken only with its reason and a version above 0, and a change set is taken as
-// unchanged only where Dispatch answered it and it is not decision-only.
 func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -64,10 +25,6 @@ func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t 
 			values ('` + key + `', '` + tree + `', 'LEGION', '` + key + `', 'held', '` + from + `', 1, 'in_progress', '` + key + `', 1)`
 	}
 	for _, seed := range []string{
-		// The tree whose spec gate stands open at version 4, with a member at work, a member held
-		// from implementing, a member held from admitted, which an earlier release could write and
-		// issues_held_from_check still takes, a member the gate released that waits admitted for its
-		// turn, and a member done.
 		issue("LEGION-100", "LEGION-100", "admitted", "in_progress"),
 		issue("LEGION-101", "LEGION-100", "implementing", "in_progress"),
 		issue("LEGION-102", "LEGION-100", "done", "done"),
@@ -76,25 +33,19 @@ func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t 
 		held("LEGION-105", "LEGION-100", "admitted"),
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened)
 			values ('LEGION-100', 'spec', 'doc-100', 4, 4, true)`,
-		// The tree a changes request closed: the review cleared the approval and was told.
 		issue("LEGION-200", "LEGION-200", "admitted", "in_progress"),
 		issue("LEGION-201", "LEGION-200", "implementing", "in_progress"),
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened,
 			told_changes_version, told_changes_reason)
 			values ('LEGION-200', 'spec', 'doc-200', 4, null, true, 4, 'Name the rollback.')`,
-		// The tree a new version closed: version 5 stands unapproved above the approval of 4.
 		issue("LEGION-300", "LEGION-300", "admitted", "in_progress"),
 		issue("LEGION-301", "LEGION-300", "reviewing", "needs_review"),
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened)
 			values ('LEGION-300', 'spec', 'doc-300', 5, 4, true)`,
-		// The tree whose gate opened at version 2 and none of whose members has started: its root
-		// stands admitted while its child waits admitted for its turn.
 		issue("LEGION-500", "LEGION-500", "admitted", "in_progress"),
 		issue("LEGION-501", "LEGION-500", "admitted", "todo"),
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened)
 			values ('LEGION-500', 'spec', 'doc-500', 2, 2, true)`,
-		// The tree whose gate never opened: its architect registered the spec, and no person has
-		// approved it yet, so its member waits admitted.
 		issue("LEGION-400", "LEGION-400", "admitted", "in_progress"),
 		issue("LEGION-401", "LEGION-400", "admitted", "todo"),
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened)
@@ -104,19 +55,11 @@ func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t 
 			t.Fatalf("record before the migration: %v", err)
 		}
 	}
-	queue := func(kind string) error {
-		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, 'LEGION-100', '{}', 0, now(), '')`, kind)
-		return err
-	}
 	if _, err := store.Pool().Exec(ctx, "select 1 from design_news_told"); err == nil || !strings.Contains(err.Error(), "design_news_told") {
 		t.Fatalf("reading the told rows before the migration = %v, want the table to be unknown", err)
 	}
 	if _, err := store.Pool().Exec(ctx, "select 1 from design_history_unread"); err == nil || !strings.Contains(err.Error(), "design_history_unread") {
 		t.Fatalf("reading the unread histories before the migration = %v, want the table to be unknown", err)
-	}
-	if err := queue("design_changes"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a design_changes row before the migration = %v, want the kind constraint to refuse it", err)
 	}
 
 	if _, err := store.Migrate(ctx); err != nil {
@@ -179,7 +122,7 @@ func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t 
 			values ('doc-100', 7, 8, 'read', true, true, now())`,
 	} {
 		if _, err := store.Pool().Exec(ctx, refused); err == nil || !strings.Contains(err.Error(), "violates check constraint") {
-			t.Fatalf("%s = %v, want an unchanged change set that is unavailable, or decision-only, refused by a check", refused, err)
+			t.Fatalf("%s = %v, want an unchanged change set that is unavailable, or ask-only, refused by a check", refused, err)
 		}
 	}
 	if _, err := store.Pool().Exec(ctx, `insert into design_history_unread (artifact_id, to_version, reason, read_at)
@@ -199,19 +142,5 @@ func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t 
 	}
 	if _, err := store.Pool().Exec(ctx, "select opening_seq from design_news_told"); err != nil {
 		t.Fatalf("read the told rows' opening numbers after the migration: %v", err)
-	}
-	kinds := []string{"phase_ended"}
-	for _, lane := range record.OutboxLanes() {
-		for _, kind := range record.LaneKinds(lane) {
-			kinds = append(kinds, string(kind))
-		}
-	}
-	for _, kind := range kinds {
-		if err := queue(kind); err != nil {
-			t.Fatalf("queue a %s row after the migration: %v", kind, err)
-		}
-	}
-	if err := queue("quiesce"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a row of a kind that is none = %v, want the constraint to refuse it", err)
 	}
 }

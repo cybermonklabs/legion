@@ -14,13 +14,10 @@ import { precompressAssets } from "./precompressed-assets";
 
 const assetsDirectory = temporaryDirectories("dispatch-precompressed-");
 
-/** `bytes` bytes of `line` repeated, as a build's text is. */
 function text(line: string, bytes: number): Buffer {
   return Buffer.from(line.repeat(Math.ceil(bytes / line.length)).slice(0, bytes));
 }
 
-/** `bytes` bytes of words in a fixed pseudo-random order, as varied as a build's code, so that
- *  brotli at quality 10 and at 11, or gzip at level 8 and at 9, write different bytes for it. */
 function varied(bytes: number, seed: number): Buffer {
   const words = ["const", "let", "return", "function", "export", "import", "await", "=>", "{", "}"];
   let state = seed;
@@ -32,7 +29,6 @@ function varied(bytes: number, seed: number): Buffer {
   return Buffer.from(out.slice(0, bytes));
 }
 
-/** A new assets directory holding `files`, by slash-separated path below it. */
 function assetsWith(files: Record<string, Buffer>): string {
   const dir = assetsDirectory();
   for (const [name, bytes] of Object.entries(files)) {
@@ -83,8 +79,6 @@ test("a file of exactly 1,024 bytes is compressed and one of 1,023 is not", asyn
   expect(existsSync(join(dir, "under-a.js.gz"))).toBe(false);
 });
 
-// Each copy's bytes are what brotli at its best quality in text mode and gzip at level 9 write for
-// the file, so a server serves the same bytes however the build reaches them.
 test("each copy holds the bytes brotli at quality 11 and gzip at level 9 write for its file", async () => {
   const files = {
     "index-b.js": varied(64 * 1024, 1),

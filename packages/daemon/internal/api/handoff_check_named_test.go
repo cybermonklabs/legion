@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// completeCheck writes the wire member even before the Go request acquires it, so the first
-// run exercises readBody's refusal rather than a compiler error.
 func completeCheck(h *harness, req HandoffCompleteRequest, opened time.Time) *httptest.ResponseRecorder {
 	return h.request(http.MethodPost, "/legion/v1/handoff/complete", struct {
 		HandoffCompleteRequest
@@ -31,21 +29,24 @@ func completeCheck(h *harness, req HandoffCompleteRequest, opened time.Time) *ht
 }
 
 func TestAStepsCompletionWithNoCheckCompletesTheStep(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
 	c := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	takeTask(t, h, c.token, "outbox:testing-1", "test it", 1, 1)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass", Verdict: "pass",
-		Commit: headSHA, HandoffID: c.writeHandoff("test", 1), HandoffVersion: 1}))
+		Commit: headSHA, Report: c.report("test", 1)}))
 	lastCompletion(t, facts)
 }
 
 func TestALookOfADoneIssueIsReportedByNamingItsCheck(t *testing.T) {
+	t.Parallel()
 	testNamedLook(t, phase.Done)
 }
 
 func TestALookOfAnIssueThatIsNotDoneIsReportedByNamingItsCheck(t *testing.T) {
+	t.Parallel()
 	testNamedLook(t, phase.Implementing)
 }
 
@@ -63,6 +64,7 @@ func testNamedLook(t *testing.T, at phase.Phase) {
 }
 
 func TestADoneIssuesLookReportThatNamesNoCheckIsRefused(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
@@ -70,6 +72,130 @@ func TestADoneIssuesLookReportThatNamesNoCheckIsRefused(t *testing.T) {
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "production passes", Verdict: "pass"}), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 	namesTheRuleAndNoLookID(t, h, "LEGION-208", message)
 	assertNoNamedFact(t, h, facts)
+}
+
+func TestAVerifyingIssuesUnnamedLookReportAsksForItsCheckOpening(t *testing.T) {
+	t.Parallel()
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	const key = "LEGION-208"
+	seedIssueAt(t, h, key, phase.Verifying)
+	seedCheck(t, h, key, claim.RoleTester, false, false)
+	c := newCheckLookClaim(t, h, key, claim.RoleTester, 2)
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "production passes", Verdict: "pass",
+		Commit: headSHA, Report: c.report("test", 1)}),
+		http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
+	if !strings.Contains(message, "serves a look of "+key+"'s production check") ||
+		!strings.Contains(message, "checkOpenedAt") || strings.Contains(message, "no phase of it is open") {
+		t.Fatalf("refusal = %q, want it to say the claim serves a look and ask for checkOpenedAt", message)
+	}
+	assertNoNamedFact(t, h, facts)
+}
+
+func TestAMergerCanCompleteItsMergeWhileTheIssueIsVerifying(t *testing.T) {
+	t.Parallel()
+	h, handlers, _ := statusHarness(t)
+	merger := newLiveClaim(t, h, statusRoot, claim.RoleMerger)
+	mergedWithItsMergerAtWork(t, h, handlers, merger.token)
+	takeTask(t, h, merger.token, "outbox:merge-1", "Merge pull request #42.", 1, 1)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}))
+	var owed bool
+	if err := h.store.Pool().QueryRow(t.Context(), `select merger_completion_owed from issues where key = $1`, statusRoot).Scan(&owed); err != nil || owed {
+		t.Fatalf("merger completion owed after reporting = %t, %v; want false", owed, err)
+	}
+}
+
+func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *testing.T) {
+	t.Parallel()
+	h, handlers, _ := statusHarness(t)
+	merger := untaskedClaim(t, h, statusRoot, claim.RoleMerger)
+	mergedWithItsMergerAtWork(t, h, handlers, merger.token)
+	holdingTask(t, h, merger, supervise.RequestDeliver{
+		ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1})
+
+	request := HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}
+	completion(t, h.complete(request))
+	if stored := readIssue(t, h, statusRoot); stored == nil || stored.MergerCompletionOwed {
+		t.Fatalf("the record of %s after reporting = %+v, want it to owe no merger completion", statusRoot, stored)
+	}
+	request.GrantID = merger.grant(t)
+	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+}
+
+func TestACompletionInVerifyingOrImplementingFromAHeldTaskThatBacksNoneIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		role        claim.Role
+		mergerEntry int64
+		at          phase.Phase
+		task        supervise.RequestDeliver
+		says        []string
+	}{
+		{
+			name: "a merging task of another entry", role: claim.RoleMerger, mergerEntry: 2,
+			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1},
+			says: []string{"the task this claim holds (outbox:merge-1) is entry 1 of the merging phase", "the merger's run of LEGION-208 stands on entry 2"},
+		},
+		{
+			name: "a merging task of another generation", role: claim.RoleMerger, mergerEntry: 1,
+			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 2, Phase: phase.Merging, Entry: 1},
+			says: []string{"the task this claim holds (outbox:merge-1) is generation 2's, and LEGION-208 is on generation 1"},
+		},
+		{
+			name: "an implementing task", role: claim.RoleImplementer, mergerEntry: 1,
+			task: supervise.RequestDeliver{ID: "outbox:implement-1", Task: "Implement the change.", Generation: 1, Phase: phase.Implementing, Entry: 1},
+			says: []string{"the task this claim holds (outbox:implement-1) is the implementing phase's, and LEGION-208 is in verifying"},
+		},
+		{
+			name: "a merger holding a task of another phase", role: claim.RoleMerger, mergerEntry: 1,
+			task: supervise.RequestDeliver{ID: "outbox:implement-2", Task: "Implement the change.", Generation: 1, Phase: phase.Implementing, Entry: 2},
+			says: []string{"the task this claim holds (outbox:implement-2) is the implementing phase's, and LEGION-208 is in verifying"},
+		},
+		{
+			name: "a reviewer holding the merging task", role: claim.RoleReviewer, mergerEntry: 1,
+			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1},
+			says: []string{"the task this claim holds (outbox:merge-1) is the merging phase's, and LEGION-208 is in verifying"},
+		},
+		{
+			name: "a merger holding its merge task while the issue is in implementing", role: claim.RoleMerger, mergerEntry: 1, at: phase.Implementing,
+			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1},
+			says: []string{"the task this claim holds (outbox:merge-1) is the merging phase's, and LEGION-208 is in implementing"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, handlers, _ := statusHarness(t)
+			var merger, worker liveClaim
+			if tc.role == claim.RoleMerger {
+				merger = untaskedClaim(t, h, statusRoot, claim.RoleMerger)
+				worker = merger
+			} else {
+				merger = newLiveClaim(t, h, statusRoot, claim.RoleMerger)
+				worker = untaskedClaim(t, h, statusRoot, tc.role)
+			}
+			mergedWithItsMergerAtWork(t, h, handlers, merger.token)
+			if tc.mergerEntry != 1 {
+				seedEntryRun(t, h, statusRoot, claim.RoleMerger, record.RunEntry{Entry: tc.mergerEntry, Task: "Merge pull request #42."})
+			}
+			if tc.at != "" {
+				acceptPhase(t, h, statusRoot, tc.at)
+			}
+			holdingTask(t, h, worker, tc.task)
+
+			message := refused(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "the work is done", Commit: defectHead}),
+				http.StatusConflict, "HANDOFF_NO_RUN")
+			for _, want := range append(tc.says, "nothing was recorded") {
+				if !strings.Contains(message, want) {
+					t.Fatalf("the refusal = %q, want it to say %q", message, want)
+				}
+			}
+			if stored := readIssue(t, h, statusRoot); stored == nil || !stored.MergerCompletionOwed {
+				t.Fatalf("the record of %s after the refusal = %+v, want it still to owe the merger's completion", statusRoot, stored)
+			}
+			if stored := recordedCompletions(t, h, tc.role); stored != 0 {
+				t.Fatalf("the refused completion was recorded as processed %d times, want none", stored)
+			}
+		})
+	}
 }
 
 func assertNoNamedFact(t *testing.T, h *harness, facts *factRecorder) {
@@ -83,6 +209,7 @@ func assertNoNamedFact(t *testing.T, h *harness, facts *factRecorder) {
 }
 
 func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
+	t.Parallel()
 	for _, order := range []string{"step then look", "look then step", "step queued during look", "unconfirmed look"} {
 		t.Run(order, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -94,7 +221,7 @@ func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
 			m, _ := h.supervisor.Machine(c.token)
 			step := func() {
 				completion(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass", Verdict: "pass",
-					Commit: headSHA, HandoffID: c.writeHandoff("test", 1), HandoffVersion: 1}))
+					Commit: headSHA, Report: c.report("test", 1)}))
 				lastCompletion(t, facts)
 			}
 			look := func() {
@@ -132,7 +259,6 @@ func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
 				}
 				look()
 			case "unconfirmed look":
-				// No turn confirmed the look's task: the look id, not the turn, names the look.
 				if err := m.Handle(t.Context(), supervise.StreamTurnEnd{Claim: c.token}); err != nil {
 					t.Fatal(err)
 				}
@@ -153,6 +279,7 @@ func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
 }
 
 func TestAReportNamingNoOpenCheckOfThatTimeIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, which := range []string{"replaced", "wrong time", "closed", "absent", "step without a check"} {
 		t.Run(which, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -197,14 +324,14 @@ func TestAReportNamingNoOpenCheckOfThatTimeIsRefused(t *testing.T) {
 }
 
 func TestANamedCheckReportRefusesPhaseOnlyFields(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		req  HandoffCompleteRequest
 	}{
 		{"commit", HandoffCompleteRequest{Commit: headSHA}},
-		{"handoff id", HandoffCompleteRequest{HandoffID: "test-phase-1"}},
-		{"handoff version", HandoffCompleteRequest{HandoffVersion: 1}},
-		{"all phase fields", HandoffCompleteRequest{Commit: headSHA, HandoffID: "test-phase-1", HandoffVersion: 1}},
+		{"report", HandoffCompleteRequest{Report: `{"note":"production passes"}`}},
+		{"all phase fields", HandoffCompleteRequest{Commit: headSHA, Report: `{"note":"production passes"}`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -219,6 +346,7 @@ func TestANamedCheckReportRefusesPhaseOnlyFields(t *testing.T) {
 }
 
 func TestAReportNamingAnotherRolesCheckIsRefused(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
@@ -228,15 +356,18 @@ func TestAReportNamingAnotherRolesCheckIsRefused(t *testing.T) {
 }
 
 func TestACallWithNoCheckAndNoStepOfARunningIssueIsRefused(t *testing.T) {
+	t.Parallel()
 	testLateNamedCompletion(t, false, true, "HANDOFF_NOT_CURRENT_PHASE")
 }
 
 func TestAStartedStepsLateCompletionBesideItsRolesLookIsRecorded(t *testing.T) {
+	t.Parallel()
 	testLateNamedCompletion(t, true, true, "")
 }
 
-func TestAStartedStepsLateCompletionWithNoRecordIsRefused(t *testing.T) {
-	testLateNamedCompletion(t, true, false, "HANDOFF_RECORD_REQUIRED")
+func TestAStartedStepsLateCompletionWithNoReportIsRefused(t *testing.T) {
+	t.Parallel()
+	testLateNamedCompletion(t, true, false, "HANDOFF_REPORT_REQUIRED")
 }
 
 func testLateNamedCompletion(t *testing.T, started, hasRecord bool, want string) {
@@ -247,10 +378,11 @@ func testLateNamedCompletion(t *testing.T, started, hasRecord bool, want string)
 	c := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	if started {
 		if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: c.issue, Role: claim.RoleTester, Claim: c.token, Entry: 1, EntryTask: "test this change"})
+			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: c.issue, Role: claim.RoleTester, Claim: c.token})
 		}); err != nil {
 			t.Fatal(err)
 		}
+		seedEntryRun(t, h, c.issue, claim.RoleTester, record.RunEntry{Entry: 1, Task: "test this change"})
 		takeTask(t, h, c.token, "outbox:testing-1", "test this change", 1, 1)
 	}
 	c.worksLook(t, 2, checkOpenedAt)
@@ -268,11 +400,15 @@ func testLateNamedCompletion(t *testing.T, started, hasRecord bool, want string)
 	}
 	req := HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass", Verdict: "pass", Commit: headSHA}
 	if hasRecord {
-		req.HandoffID, req.HandoffVersion = c.writeHandoff("test", 1), 1
+		req.Report = c.report("test", 1)
 	}
 	response := h.complete(req)
 	if want != "" {
-		refused(t, response, http.StatusConflict, want)
+		status := http.StatusConflict
+		if want == "HANDOFF_REPORT_REQUIRED" {
+			status = http.StatusBadRequest
+		}
+		refused(t, response, status, want)
 	} else {
 		completion(t, response)
 	}
@@ -281,7 +417,7 @@ func testLateNamedCompletion(t *testing.T, started, hasRecord bool, want string)
 		if !reflect.DeepEqual(before, after) {
 			t.Fatalf("refusal changed tester row:\nbefore %+v\nafter %+v", before, after)
 		}
-	} else if !after.Completed() || after.HandoffRecord != req.HandoffID || after.HandoffVersion != 1 || after.HandoffCommit != headSHA {
+	} else if !after.Completed() || after.HandoffRecord != h.writtenRecord(req.Report).ID || after.HandoffVersion != 1 || after.HandoffCommit != headSHA {
 		t.Fatalf("late completion = %+v, want the fresh testing handoff", after)
 	}
 	if got := recordedCheck(t, h, c.issue); !reflect.DeepEqual(got, check) {

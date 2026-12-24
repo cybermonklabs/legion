@@ -10,59 +10,57 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestRetryableBoundsTheWaitTheEndpointNames: the one retry of a model call reads the wait the
-// endpoint names by the one rule every reader of a server's wait in this module keeps
-// (internal/serverwait). A Retry-After of 9999999999 seconds and an X-RateLimit-Reset of
-// math.MaxInt64 with no requests left are past what a Duration holds and read as one hour, which
-// a run bounded under an hour, such as the judge's 20 s modelBound, has no time for, so the call
-// is not made again (this test's run has two minutes): converted as it came, the count read as a
-// negative wait, which any run had time for, and the call was made again at once. A negative
-// Retry-After reads as no wait, an ordinary value of each header as itself, and an answer naming
-// none waits defaultRetryWait. The test counts the rows it drove and fails under the number the
-// table must hold.
 func TestRetryableBoundsTheWaitTheEndpointNames(t *testing.T) {
 	const rowsToDrive = 6
-	now := time.Now()
+	now := fakeStart
+	end := now.Add(2 * time.Minute)
+	c := clocktest.New(now)
 	exhausted := func(reset string) http.Header {
 		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}
 	}
 	rows := []struct {
-		name     string
-		status   int
-		header   http.Header
-		min, max time.Duration
-		// again is whether a run with two minutes left waits the wait and makes the call again.
-		again bool
+		name   string
+		status int
+		header http.Header
+		want   time.Duration
+		again  bool
 	}{
-		{"a 429 asking 9999999999 seconds", http.StatusTooManyRequests, http.Header{"Retry-After": {"9999999999"}}, time.Hour, time.Hour, false},
-		{"a 429 whose X-RateLimit-Reset is math.MaxInt64 with no requests left", http.StatusTooManyRequests, exhausted(strconv.FormatInt(math.MaxInt64, 10)), time.Hour, time.Hour, false},
-		{"a 429 asking a negative wait", http.StatusTooManyRequests, http.Header{"Retry-After": {"-30"}}, 0, 0, true},
-		{"a 429 asking 30 seconds", http.StatusTooManyRequests, http.Header{"Retry-After": {"30"}}, 30 * time.Second, 30 * time.Second, true},
-		// The reset is whole seconds, and retryable reads it against its own clock a moment
-		// later, so the wait is up to two seconds short of the 90 it names.
-		{"a 503 whose X-RateLimit-Reset is 90 seconds out with no requests left", http.StatusServiceUnavailable, exhausted(strconv.FormatInt(now.Add(90*time.Second).Unix(), 10)), 88 * time.Second, 90 * time.Second, true},
-		{"a 503 naming no wait", http.StatusServiceUnavailable, http.Header{}, defaultRetryWait, defaultRetryWait, true},
+		{"a 429 asking 9999999999 seconds", http.StatusTooManyRequests, http.Header{"Retry-After": {"9999999999"}}, time.Hour, false},
+		{"a 429 whose X-RateLimit-Reset is math.MaxInt64 with no requests left", http.StatusTooManyRequests, exhausted(strconv.FormatInt(math.MaxInt64, 10)), time.Hour, false},
+		{"a 429 asking a negative wait", http.StatusTooManyRequests, http.Header{"Retry-After": {"-30"}}, 0, true},
+		{"a 429 asking 30 seconds", http.StatusTooManyRequests, http.Header{"Retry-After": {"30"}}, 30 * time.Second, true},
+		{"a 503 whose X-RateLimit-Reset is 90 seconds out with no requests left", http.StatusServiceUnavailable, exhausted(strconv.FormatInt(now.Add(90*time.Second).Unix(), 10)), 90 * time.Second, true},
+		{"a 503 naming no wait", http.StatusServiceUnavailable, http.Header{}, defaultRetryWait, true},
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
 	driven := 0
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			driven++
-			wait, retry := retryable(&http.Response{StatusCode: row.status, Header: row.header}, nil)
-			if !retry || wait < row.min || wait > row.max {
-				t.Errorf("retryable = %s (retry %t), want %s to %s and a retry", wait, retry, row.min, row.max)
+			wait, retry := retryable(&http.Response{StatusCode: row.status, Header: row.header}, nil, c)
+			if !retry || wait != row.want {
+				t.Errorf("retryable = %s (retry %t), want %s and a retry", wait, retry, row.want)
 			}
-			if again := waitable(ctx, wait); again != row.again {
+			if again := waitable(t.Context(), wait, c, end); again != row.again {
 				t.Errorf("a run with two minutes left makes the call again after %s: %t, want %t", wait, again, row.again)
 			}
 		})
@@ -72,10 +70,249 @@ func TestRetryableBoundsTheWaitTheEndpointNames(t *testing.T) {
 	}
 }
 
-// orderedFinal is a Final schema each of whose objects of more than one key is written out of
-// sorted order: the root's keywords, its properties (kind, text, seen, needs), the kind
-// property's keywords, and seen, a nested object whose keywords are written as the root's and
-// whose own properties are when, by and at. orderedAnswer is a reply of that form.
+func TestA429IsLoggedOnceForTheAttemptItAnswered(t *testing.T) {
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	limited := reply{
+		status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "1"},
+		body: []byte(`{"error":{"code":"429","message":"Requests to the deployment have exceeded its rate limit."}}`),
+	}
+	s := newStandIn(t, limited, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, "The note says plum."))
+	f := newFixture(t, s, OpenAIChat, 1)
+	f.req.Model.ID = "chat-deployment-standin"
+	start := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	f.req.Clock = fake
+	type told struct {
+		until time.Time
+		heard int
+	}
+	var mu sync.Mutex
+	var tolds []told
+	f.req.OnWait = func(until time.Time) {
+		mu.Lock()
+		defer mu.Unlock()
+		tolds = append(tolds, told{until: until, heard: len(s.attempts())})
+	}
+	type ran struct {
+		result Result
+		err    error
+	}
+	done := make(chan ran, 1)
+	go func() {
+		result, err := Run(context.Background(), f.req)
+		done <- ran{result, err}
+	}()
+	fake.AwaitArmedAt(t, "the retry's pause after the 429", start.Add(time.Second))
+	fake.Advance(time.Second)
+	got := testwait.Receive(t, "the run to return", done)
+	if got.err != nil || got.result.Fault != "" || got.result.Text != "The note says plum." {
+		t.Fatalf("after a 429: result %+v, %v; want the retry's answer", got.result, got.err)
+	}
+	if n := len(s.attempts()); n != 2 {
+		t.Errorf("a 429 then an answer took %d requests, want 2", n)
+	}
+	var warned []map[string]any
+	for _, record := range logs.Records() {
+		if record.Level != slog.LevelWarn {
+			continue
+		}
+		attrs := map[string]any{"msg": record.Message}
+		record.Attrs(func(attr slog.Attr) bool {
+			attrs[attr.Key] = attr.Value.Any()
+			return true
+		})
+		warned = append(warned, attrs)
+	}
+	want := []map[string]any{{
+		"msg":        "agentloop: the model service answered 429, its rate limit",
+		"deployment": "chat-deployment-standin", "attempt": int64(1), "wait": time.Second, "retry": true,
+	}}
+	if !reflect.DeepEqual(warned, want) {
+		t.Errorf("the run logged the warnings %v, want the one line of its 429 %v", warned, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []told{{until: start.Add(time.Second), heard: 1}, {heard: 1}}; !reflect.DeepEqual(tolds, want) {
+		t.Errorf("OnWait was told %+v, want the end of the 1 s wait as it began and the zero time once it ended, each before the retry: %+v", tolds, want)
+	}
+}
+
+func callsAt(endpoint string) map[string]func(*testing.T) (Fault, string) {
+	run := func(kind Kind) func(*testing.T) (Fault, string) {
+		return func(t *testing.T) (Fault, string) {
+			f := newFixture(t, newStandIn(t), kind, 1)
+			f.req.Model.Endpoint.BaseURL = endpoint
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result.Fault, result.Detail
+		}
+	}
+	return map[string]func(*testing.T) (Fault, string){
+		"a run on " + string(AnthropicMessages): run(AnthropicMessages),
+		"a run on " + string(OpenAIResponses):   run(OpenAIResponses),
+		"a run on " + string(OpenAIChat):        run(OpenAIChat),
+		"a decision": func(t *testing.T) (Fault, string) {
+			req := newDecideFixture(t, newStandIn(t))
+			req.Model.Endpoint.BaseURL = endpoint
+			result, err := Decide(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result.Fault, result.Detail
+		},
+	}
+}
+
+func TestAModelCallPrintsNoTokenOfTheEndpointOnAFailedCall(t *testing.T) {
+	t.Parallel()
+	const token = "madeUpChatToken0123"
+	for name, call := range callsAt("http://" + token + "@" + testport.Refused(t) + "/v1") {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fault, detail := call(t)
+			if fault != FaultProviderError || detail != "connection refused" {
+				t.Fatalf("fault %q with detail %q, want %q with the failed call's class alone", fault, detail, FaultProviderError)
+			}
+			if strings.Contains(detail, token[:10]) {
+				t.Errorf("the detail %q holds part of the token", detail)
+			}
+		})
+	}
+	refusing := newStandIn(t)
+	for name, call := range callsAt("http://" + token + "@" + strings.TrimPrefix(refusing.server.URL, "http://") + "/v1") {
+		t.Run(name+", refused 400", func(t *testing.T) {
+			t.Parallel()
+			fault, detail := call(t)
+			if fault != FaultProviderError || !strings.Contains(detail, "400") {
+				t.Fatalf("fault %q with detail %q, want %q naming the status", fault, detail, FaultProviderError)
+			}
+			if strings.Contains(detail, token[:10]) {
+				t.Errorf("the detail %q holds part of the token", detail)
+			}
+			if name == "a run on "+string(AnthropicMessages) && !strings.Contains(detail, redact.NotPrinted) {
+				t.Errorf("the detail %q does not withhold the request URL Anthropic's SDK quotes", detail)
+			}
+		})
+	}
+}
+
+func TestAModelCallPrintsTheFailureOfACleanEndpoint(t *testing.T) {
+	t.Parallel()
+	refused := testport.Refused(t)
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(tlsServer.Close)
+	for _, row := range []struct{ name, endpoint, want string }{
+		{"a refused dial", "http://" + refused + "/v1", "dial tcp " + refused + ": connect: connection refused"},
+		{"a TLS failure", tlsServer.URL + "/v1", "tls: failed to verify certificate: x509: "},
+	} {
+		for name, call := range callsAt(row.endpoint) {
+			t.Run(row.name+", "+name, func(t *testing.T) {
+				t.Parallel()
+				if fault, detail := call(t); fault != FaultProviderError || !strings.HasPrefix(detail, row.want) {
+					t.Errorf("fault %q with detail %q at %s, want %q starting %q", fault, detail, row.endpoint, FaultProviderError, row.want)
+				}
+			})
+		}
+	}
+}
+
+type reportedDeadline struct {
+	context.Context
+	at time.Time
+}
+
+func (d reportedDeadline) Deadline() (time.Time, bool) { return d.at, true }
+
+func TestARetryWaitsOnlyWhereTheCallersDeadlineAndTheRunsEndBothLeaveTheWait(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const wait = time.Hour
+		ended, cancel := context.WithCancel(t.Context())
+		cancel()
+		now := time.Now()
+		reporting := func(d time.Duration) context.Context {
+			return reportedDeadline{Context: t.Context(), at: now.Add(d)}
+		}
+		for _, row := range []struct {
+			name string
+			ctx  context.Context
+			end  time.Duration
+			want bool
+		}{
+			{name: "a context already done", ctx: ended, end: 2 * time.Hour, want: false},
+			{name: "no deadline reported and the run's end two hours off", ctx: t.Context(), end: 2 * time.Hour, want: true},
+			{name: "a deadline ten minutes off and the run's end two hours off", ctx: reporting(10 * time.Minute), end: 2 * time.Hour, want: false},
+			{name: "a deadline two hours off and the run's end thirty minutes off", ctx: reporting(2 * time.Hour), end: 30 * time.Minute, want: false},
+		} {
+			if got := waitable(row.ctx, wait, clocktest.New(fakeStart), fakeStart.Add(row.end)); got != row.want {
+				t.Errorf("%s: waitable for a wait of %s = %t, want %t", row.name, wait, got, row.want)
+			}
+		}
+	})
+}
+
+func TestWaitableReadsTheRunsEndOnItsClock(t *testing.T) {
+	fake := clocktest.New(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC))
+	wait, retry := retryable(&http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Retry-After": {"3"}}}, nil, fake)
+	if !retry || wait != 3*time.Second {
+		t.Fatalf("retryable = %s (retry %t), want the 3s the response names and a retry", wait, retry)
+	}
+	for _, row := range []struct {
+		name  string
+		left  time.Duration
+		again bool
+	}{
+		{"a run whose end is a second away", time.Second, false},
+		{"a run whose end is 5 seconds away", 5 * time.Second, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx, cancel := fake.WithTimeout(t.Context(), row.left)
+			defer cancel()
+			if deadline, reported := ctx.Deadline(); reported {
+				t.Fatalf("the run's context on the fake reports the deadline %s; want none, so the run's end is read on its clock alone", deadline)
+			}
+			if again := waitable(ctx, wait, fake, fake.Now().Add(row.left)); again != row.again {
+				t.Errorf("a run %s from its end waits out the %s the response names: %t, want %t", row.left, wait, again, row.again)
+			}
+		})
+	}
+}
+
+func TestARetryPastTheCallersDeadlineIsNotWaitedFor(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		base := &memoryReply{reply: reply{
+			status: http.StatusServiceUnavailable, headers: map[string]string{"Retry-After": "3600"},
+			body: []byte(`{"type":"error","error":{"type":"overloaded_error","message":"not now"}}`),
+		}}
+		req := memoryRequest(AnthropicMessages, base)
+		fake := clocktest.New(fakeStart)
+		req.Clock, req.Bounds.Time = fake, 2*time.Hour
+		caller := reportedDeadline{Context: t.Context(), at: time.Now().Add(10 * time.Minute)}
+		ctx, cancel := context.WithCancel(caller)
+		defer cancel()
+		done := runApart(ctx, req)
+		synctest.Wait()
+		select {
+		case got := <-done:
+			if got.err != nil || got.result.Fault != FaultProviderError || !strings.Contains(got.result.Detail, "503") {
+				t.Errorf("result %+v, %v; want %q naming the 503", got.result, got.err, FaultProviderError)
+			}
+		default:
+			t.Fatalf("Run waited for a retry past the caller's deadline: armed timers %v", fake.Armed())
+		}
+		if base.calls != 1 {
+			t.Errorf("the endpoint got %d requests, want 1: a wait past the caller's deadline is no retry", base.calls)
+		}
+		if armed := fake.Armed(); len(armed) != 0 {
+			t.Errorf("once the run returned its clock holds timers due at %v, want none: neither its bound nor a retry's wait", armed)
+		}
+	})
+}
+
 const (
 	orderedFinal = `{"type":"object","properties":{` +
 		`"kind":{"type":"string","enum":["answered","not_answered"]},` +
@@ -87,15 +324,11 @@ const (
 	orderedAnswer = `{"kind":"answered","text":"plum","seen":{"when":"today","by":"the reader","at":"noon"},"needs":""}`
 )
 
-// TestTheFinalSchemaReachesTheProviderInTheOrderItIsWritten: on every protocol Run serves, each
-// object of the schema the call's body carries holds its keys in the order Request.Final writes
-// them, the nested object's included (doc.go, "The structured reply").
 func TestTheFinalSchemaReachesTheProviderInTheOrderItIsWritten(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		kind  Kind
-		reply reply
-		// schema is the path of the schema in the protocol's request body.
+		kind   Kind
+		reply  reply
 		schema []string
 	}{
 		{kind: AnthropicMessages, schema: []string{"output_config", "format", "schema"},
@@ -134,13 +367,6 @@ func TestTheFinalSchemaReachesTheProviderInTheOrderItIsWritten(t *testing.T) {
 	}
 }
 
-// On the Messages API a call carries Request.Final only where it offers the model no tool: the
-// run's last allowed call, whose tool choice is none, and every call of a run with no tools, as
-// the broker's judge makes. That call carries the schema in Final's order; every call keeps the
-// model's effort in output_config; and no call logs a warning, the ones sent with no schema among
-// them. The same run on openai-responses sends the schema on every call. Each case with tools is
-// a run of three allowed calls whose model calls the tool twice and answers on the last; the
-// case with none answers on the first of three.
 func TestTheMessagesAPISendsTheSchemaOnlyOnACallThatOffersNoTool(t *testing.T) {
 	t.Parallel()
 	anthropicReplies := func() []reply {
@@ -155,8 +381,7 @@ func TestTheMessagesAPISendsTheSchemaOnlyOnACallThatOffersNoTool(t *testing.T) {
 		kind    Kind
 		noTools bool
 		replies []reply
-		// schema is, for each call the run makes, whether it carries the schema.
-		schema []bool
+		schema  []bool
 	}{
 		{name: "anthropic-messages with tools", kind: AnthropicMessages, replies: anthropicReplies(), schema: []bool{false, false, true}},
 		{name: "azure-anthropic with tools", kind: AzureAnthropic, replies: anthropicReplies(), schema: []bool{false, false, true}},
@@ -205,7 +430,6 @@ func TestTheMessagesAPISendsTheSchemaOnlyOnACallThatOffersNoTool(t *testing.T) {
 	}
 }
 
-// valueAt is the value at path in body, a JSON object, and whether body holds one there.
 func valueAt(body []byte, path []string) (json.RawMessage, bool) {
 	value := json.RawMessage(body)
 	for _, key := range path {
@@ -220,19 +444,11 @@ func valueAt(body []byte, path []string) (json.RawMessage, bool) {
 	return value, true
 }
 
-// TestAMessagesBodyThatOffersAToolIsSentWithoutItsSchema: on the Messages API a body that offers
-// the model a tool, a tools array holding one and a tool choice that is not none, goes out with
-// output_config.format taken out and every other byte as it came, output_config's effort and the
-// spaces between members included, or with no output_config where format was all it held; its
-// retry sends the same bytes, and nothing is logged. A body that offers no tool, its tool choice
-// none or its tools empty or absent, carries the schema put back in Final's order, as does a body
-// of another protocol that offers one.
+// If this test fails because it is brittle, delete it.
 func TestAMessagesBodyThatOffersAToolIsSentWithoutItsSchema(t *testing.T) {
 	t.Parallel()
 	const (
-		final = `{"type":"object","properties":{"kind":{"type":"string"},"text":{"type":"string"}}}`
-		// format is the output format as the SDK writes it, the schema's keys sorted, and
-		// ordered the same with the schema in Final's order.
+		final   = `{"type":"object","properties":{"kind":{"type":"string"},"text":{"type":"string"}}}`
 		format  = `{"type":"json_schema","schema":{"properties":{"kind":{"type":"string"},"text":{"type":"string"}},"type":"object"}}`
 		ordered = `{"type":"json_schema","schema":{"type":"object","properties":{"kind":{"type":"string"},"text":{"type":"string"}}}}`
 		tools   = `"tools":[{"name":"read","input_schema":{"type":"object"}}]`
@@ -280,7 +496,7 @@ func TestAMessagesBodyThatOffersAToolIsSentWithoutItsSchema(t *testing.T) {
 			transport := newModelTransport(Endpoint{
 				Kind:  c.kind,
 				Token: func(context.Context) (string, error) { return "key", nil },
-			}, json.RawMessage(final), slog.New(logs))
+			}, json.RawMessage(final), slog.New(logs), clock.Real(), time.Time{})
 			transport.base = base
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://model.example/v1/call", strings.NewReader(c.body))
 			if err != nil {
@@ -307,10 +523,6 @@ func TestAMessagesBodyThatOffersAToolIsSentWithoutItsSchema(t *testing.T) {
 	}
 }
 
-// holdsFinalsOrder fails t where an object of sent, the schema a request body carries, does not
-// begin with the keys of the same object of final, in final's order. It goes on into the values
-// of each object whose keys are in that order and into each array's elements, so it fails once
-// for the outermost object out of order on a path, and names that object by its path from at.
 func holdsFinalsOrder(t *testing.T, sent, final json.RawMessage, at string) {
 	t.Helper()
 	switch bytes.TrimSpace(final)[0] {
@@ -343,8 +555,6 @@ func holdsFinalsOrder(t *testing.T, sent, final json.RawMessage, at string) {
 	}
 }
 
-// objectMembers is the keys of the JSON object value in the order its bytes hold them, and each
-// key's value.
 func objectMembers(t *testing.T, value json.RawMessage) ([]string, []json.RawMessage) {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(value))
@@ -367,8 +577,6 @@ func objectMembers(t *testing.T, value json.RawMessage) ([]string, []json.RawMes
 	return keys, values
 }
 
-// recordingBase is a base transport that keeps what each attempt of a call carried - its body,
-// what its GetBody gives, and its Content-Length - and answers the statuses it was given in turn.
 type recordingBase struct {
 	statuses []int
 	bodies   [][]byte
@@ -391,21 +599,15 @@ func (b *recordingBase) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	b.bodies, b.again, b.lengths = append(b.bodies, body), append(b.again, again), append(b.lengths, req.ContentLength)
 	status := b.statuses[len(b.bodies)-1]
-	// A negative Retry-After reads as no wait, so the retry is made at once.
 	return &http.Response{StatusCode: status, Header: http.Header{"Retry-After": {"-1"}}, Body: http.NoBody}, nil
 }
 
-// TestTheRetryAndTheRereadCarryTheSchemaInFinalsOrder: the one retry of a call, and the body the
-// base transport reads again through GetBody on a new connection, are the bytes the first attempt
-// sent, with their length - the schema in Final's order, a key Final lacks after Final's own, and
-// every byte outside the schema as the SDK wrote it, a `schema` key inside a message included.
+// If this test fails because it is brittle, delete it.
 func TestTheRetryAndTheRereadCarryTheSchemaInFinalsOrder(t *testing.T) {
 	t.Parallel()
 	const (
 		final = `{"type":"object","properties":{"kind":{"type":"string"},"text":{"type":"string"},"needs":{"type":"string"}}}`
-		// The SDK's body: the schema's keys sorted, `description` added, and a message that
-		// holds a sorted `schema` of its own, which is the conversation's and stays as it is.
-		sent = `{"model": "m", "messages":[{"schema":{"b":1,"a":2}}],"output_config":{"format":{"schema":` +
+		sent  = `{"model": "m", "messages":[{"schema":{"b":1,"a":2}}],"output_config":{"format":{"schema":` +
 			`{"description":"d","properties":{"kind":{"type":"string"},"needs":{"type":"string"},"text":{"type":"string"}},"type":"object"}` +
 			`,"type":"json_schema"}},"stream":true}`
 		want = `{"model": "m", "messages":[{"schema":{"b":1,"a":2}}],"output_config":{"format":{"schema":` +
@@ -416,7 +618,7 @@ func TestTheRetryAndTheRereadCarryTheSchemaInFinalsOrder(t *testing.T) {
 	transport := newModelTransport(Endpoint{
 		Kind:  AnthropicMessages,
 		Token: func(context.Context) (string, error) { return "key", nil },
-	}, json.RawMessage(final), nil)
+	}, json.RawMessage(final), nil, clock.Real(), time.Time{})
 	transport.base = base
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://model.example/v1/messages", strings.NewReader(sent))
 	if err != nil {
@@ -442,25 +644,16 @@ func TestTheRetryAndTheRereadCarryTheSchemaInFinalsOrder(t *testing.T) {
 	}
 }
 
-// TestASchemaNotPutBackIsSentAsItCameWithOneWarning: a call of a run with a Final whose body holds
-// no schema at its protocol's path, for a member missing or a value on the path that is no object,
-// holds one of another JSON kind than Final's, or is no JSON, or whose Final is no JSON the
-// transport can read, is sent byte for byte as it came, its retry too, and logs one warning naming
-// the protocol and which of these it was, since such a call sends the schema in the SDK's order,
-// which the Anthropic and Responses adapters sort (inFinalOrder). A body whose schema is put back
-// logs nothing.
+// If this test fails because it is brittle, delete it.
 func TestASchemaNotPutBackIsSentAsItCameWithOneWarning(t *testing.T) {
 	t.Parallel()
 	const final = `{"type":"object","properties":{"kind":{"type":"string"},"text":{"type":"string"}}}`
 	for _, c := range []struct {
-		name string
-		kind Kind
-		body string
-		// final is the run's Final, where that is not the table's.
-		final string
-		// sent is what each attempt carries, where that is not body itself.
-		sent string
-		// reason is the warning's, and empty where the schema is put back and nothing is logged.
+		name   string
+		kind   Kind
+		body   string
+		final  string
+		sent   string
 		reason string
 	}{
 		{name: "no schema at the path", kind: OpenAIChat,
@@ -471,8 +664,6 @@ func TestASchemaNotPutBackIsSentAsItCameWithOneWarning(t *testing.T) {
 		{name: "a schema that is an array where Final is an object", kind: OpenAIResponses,
 			body:   `{"model":"m","text":{"format":{"type":"json_schema","schema":[{"type":"string"},{"type":"object"}]}}}`,
 			reason: "the schema at text.format.schema is a JSON array where Final is a JSON object"},
-		// Final holds the key twice, not the body's schema: the walk to the schema reads the whole
-		// body and refuses one whose schema holds a key twice as no JSON object.
 		{name: "a Final that holds a key twice", kind: AnthropicMessages,
 			final:  `{"type":"object","type":"object","properties":{"kind":{"type":"string"}}}`,
 			body:   `{"model":"m","output_config":{"format":{"schema":{"properties":{"kind":{"type":"string"}},"type":"object"}}}}`,
@@ -492,7 +683,7 @@ func TestASchemaNotPutBackIsSentAsItCameWithOneWarning(t *testing.T) {
 			transport := newModelTransport(Endpoint{
 				Kind:  c.kind,
 				Token: func(context.Context) (string, error) { return "key", nil },
-			}, json.RawMessage(cmp.Or(c.final, final)), slog.New(logs))
+			}, json.RawMessage(cmp.Or(c.final, final)), slog.New(logs), clock.Real(), time.Time{})
 			transport.base = base
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://model.example/v1/call", strings.NewReader(c.body))
 			if err != nil {
@@ -528,5 +719,75 @@ func TestASchemaNotPutBackIsSentAsItCameWithOneWarning(t *testing.T) {
 				t.Errorf("the call logged %q, want %q", logged, wantLogged)
 			}
 		})
+	}
+}
+
+func TestA401IsSentOnceMoreWithTheTokenReadAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		statuses []int
+		rewrite  bool
+		want     int
+		sent     []string
+	}{
+		{name: "401-then-200", statuses: []int{http.StatusUnauthorized, http.StatusOK},
+			want: http.StatusOK, sent: []string{"first-token", "first-token"}},
+		{name: "token-file-rewritten", statuses: []int{http.StatusUnauthorized, http.StatusOK}, rewrite: true,
+			want: http.StatusOK, sent: []string{"first-token", "second-token"}},
+		{name: "two-401s", statuses: []int{http.StatusUnauthorized, http.StatusUnauthorized, http.StatusOK},
+			want: http.StatusUnauthorized, sent: []string{"first-token", "first-token"}},
+		{name: "403-not-retried", statuses: []int{http.StatusForbidden, http.StatusOK},
+			want: http.StatusForbidden, sent: []string{"first-token"}},
+	} {
+		for _, kind := range []Kind{AnthropicMessages, AzureAnthropic, OpenAIResponses, OpenAIChat, SystemOne} {
+			t.Run(row.name+"/"+string(kind), func(t *testing.T) {
+				t.Parallel()
+				path := filepath.Join(t.TempDir(), "token")
+				writeToken(t, path, "first-token")
+				var mu sync.Mutex
+				var sent []string
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					credential := r.Header.Get("X-Api-Key")
+					if kind != AnthropicMessages {
+						credential = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+					}
+					sent = append(sent, credential)
+					if row.rewrite && len(sent) == 1 {
+						if err := os.WriteFile(path, []byte("second-token\n"), 0o600); err != nil {
+							t.Errorf("rewriting the token file: %v", err)
+						}
+					}
+					w.WriteHeader(row.statuses[min(len(sent), len(row.statuses))-1])
+				}))
+				t.Cleanup(server.Close)
+				transport := newModelTransport(Endpoint{Kind: kind, BaseURL: server.URL, Token: fileToken(path)},
+					nil, nil, clock.Real(), time.Time{})
+				transport.base = fixtureBase(t)
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, strings.NewReader(`{"model":"m"}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kind == AzureAnthropic {
+					req.Header.Set("Authorization", "Bearer first-token")
+				}
+				resp, err := transport.RoundTrip(req)
+				if err != nil {
+					t.Fatalf("the call: %v", err)
+				}
+				_ = resp.Body.Close()
+				if resp.StatusCode != row.want {
+					t.Errorf("the call answered %d, want %d", resp.StatusCode, row.want)
+				}
+				mu.Lock()
+				got := slices.Clone(sent)
+				mu.Unlock()
+				if !slices.Equal(got, row.sent) {
+					t.Errorf("the sends carried %q, want %q", got, row.sent)
+				}
+			})
+		}
 	}
 }

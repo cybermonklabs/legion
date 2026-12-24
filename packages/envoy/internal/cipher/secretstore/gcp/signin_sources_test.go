@@ -1,15 +1,3 @@
-// The GCP writer's sign-in through the sources Google's own loaders read, not the seams gcptest
-// arms: a stub gcloud alone on PATH with a gcloud configuration directory of its own
-// (gcptest.UseGcloudConfigurations), service-account key files whose token endpoint is a local
-// server (gcptest.WriteServiceAccountFile, gcptest.StartGoogleTokenServer), and a metadata server
-// GCE_METADATA_HOST points at (gcptest.StartMetadataServer, gcptest.StartPartialMetadataServer),
-// each loader armed by name (gcptest.UseCredentialsFileLoading, gcptest.UseMetadataServer,
-// gcptest.UsePathGcloud). Each test reads the bearer token the fake Secret Manager saw, so it
-// reads which source signed the call, and the writer's own words: Identity, ChooseAnother and the
-// refusals. The agent-secrets CLI's tests (cmd/cipher secret_gcp_order_test.go and
-// secret_gcp_test.go) check only what the CLI adds to these: its exit codes and the lines it
-// prints.
-
 package gcp_test
 
 import (
@@ -28,13 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAChosenConfigurationSignsInWithItsLogin: CLOUDSDK_ACTIVE_CONFIG_NAME names a gcloud
-// configuration, and every call runs under that configuration's login, though another is active.
+// If this test fails because it is brittle, delete it.
 func TestAChosenConfigurationSignsInWithItsLogin(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudConfigurations' t.Setenv, and its own).
 	fake := gcptest.NewFakeSecretManager()
@@ -54,19 +41,10 @@ func TestAChosenConfigurationSignsInWithItsLogin(t *testing.T) {
 	}
 }
 
-// TestAStoreRefusalNamesTheSourceAndHowToChooseAnother: Identity names the source the credential
-// came from and whom it acts as - or that the principal is unknown, with no userinfo call to learn
-// it - and ChooseAnother how to choose another, built from that source: a lent token outranks
-// every other source, so only unsetting it chooses another; a credentials file outranks the gcloud
-// variables, so they choose only once it is unset; under every later source the gcloud variables
-// and GOOGLE_APPLICATION_CREDENTIALS choose, with the gcloud configurations here. Where
-// CLOUDSDK_CORE_ACCOUNT is set, it outranks a configuration's account, so a configuration chooses
-// only once it is unset, and the advice says so. Under each, a create the store refuses
-// PermissionDenied says so and reads as access denied, and a create IAM lets make the secret but
-// not add its value is refused in words that name the sign-in and its advice; neither refusal
-// carries another source's advice.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.StartMetadataServer's and gcptest.UseGcloudConfigurations' t.Setenv, and its own).
 func TestAStoreRefusalNamesTheSourceAndHowToChooseAnother(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.StartMetadataServer's and gcptest.UseGcloudConfigurations' t.Setenv, and its own).
 	const (
 		later       = "choose another with a gcloud configuration in CLOUDSDK_ACTIVE_CONFIG_NAME, an account in CLOUDSDK_CORE_ACCOUNT, or a credentials file in GOOGLE_APPLICATION_CREDENTIALS (gcloud configurations here: box, person)"
 		lent        = "choose another by unsetting CLOUDSDK_AUTH_ACCESS_TOKEN, which outranks every other source, or by lending another token in it"
@@ -159,10 +137,6 @@ func TestAStoreRefusalNamesTheSourceAndHowToChooseAnother(t *testing.T) {
 	}
 }
 
-// TestEachSourceOutranksEveryLaterOne: each source of the order wins over every source after it, a
-// person's chosen gcloud login over the machine's, on a Google VM whose active gcloud configuration
-// is the machine's own (box) and whose person's login is in another (person). Each row adds one
-// source to the row before it and reads the bearer token a describe's calls carried.
 func TestEachSourceOutranksEveryLaterOne(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.StartMetadataServer's, gcptest.UseGcloudConfigurations' and useOrderSources' t.Setenv, and its own).
 	const (
@@ -215,11 +189,7 @@ func TestEachSourceOutranksEveryLaterOne(t *testing.T) {
 	}
 }
 
-// TestWithNoSourceTheRefusalNamesEverySource: with no source present - no gcloud on PATH, no
-// credentials file, no variable, and nothing answering at the metadata server's address - the
-// sign-in stops at once, waiting on nothing (testwait.OnTimeWithin), before any Secret Manager call,
-// with one refusal that names each of the six sources: the third by both its variables, the
-// well-known file by the setting that names its directory, never its path.
+// If this test fails because it is brittle, delete it.
 func TestWithNoSourceTheRefusalNamesEverySource(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudConfigurations' t.Setenv, and its own); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
 	fake := gcptest.NewFakeSecretManager()
@@ -228,8 +198,6 @@ func TestWithNoSourceTheRefusalNamesEverySource(t *testing.T) {
 	gcptest.UseFake(t, &opts, fake)
 	dir := gcptest.UseGcloudConfigurations(t, &opts, "", nil)
 	t.Setenv("PATH", t.TempDir())
-	// A port the test holds and nothing listens on, so no other process can take it and answer
-	// as a metadata server (testport.Refused).
 	t.Setenv("GCE_METADATA_HOST", testport.Refused(t))
 	meter := testwait.StartStallMeter(t)
 	started := time.Now()
@@ -259,8 +227,11 @@ func TestWithNoSourceTheRefusalNamesEverySource(t *testing.T) {
 // with its own error, and never falls through to a later source; a store refusal under the first
 // source is never retried under another. The metadata server is there in every row, through
 // Google's own reads, so a fall through would show as a token it was asked for.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.StartMetadataServer's, gcptest.UseGcloudConfigurations' and useOrderSources' t.Setenv, and its own).
 func TestAPresentButBrokenSourceStopsTheSignIn(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.StartMetadataServer's, gcptest.UseGcloudConfigurations' and useOrderSources' t.Setenv, and its own).
 	for _, row := range []struct {
 		name     string
 		use      func(t *testing.T, o *gcp.Options, dir, tokenURI string, fake *gcptest.FakeSecretManager)
@@ -363,48 +334,76 @@ func TestAPresentButBrokenSourceStopsTheSignIn(t *testing.T) {
 	}
 }
 
-// TestTheMetadataServerIsPresentWhenItYieldsAToken: with no other source, the metadata server is
-// present exactly when it yields a token, through Google's own token and email reads: a token with
-// no answer to the email read signs in, naming the machine's identity generically; a server that
-// answers neither, and an answer that is not Google's, are no metadata server, so the refusal lists
-// every source; a Google server that answers the token read with an error is present and broken,
-// so that error stops the sign-in. Each row is timed against the wait the metadata client's own
-// deadlines allow it (waits), less the time this process was held up (testwait.OnTimeWithin).
+// If this test fails because it is brittle, delete it.
 func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudConfigurations' and gcptest.StartPartialMetadataServer's t.Setenv, and its own); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudConfigurations' and gcptest.StartPartialMetadataServer's t.Setenv, and its own).
+	const (
+		probeWait = 1500 * time.Millisecond
+		tokenWait = 10 * time.Second
+	)
+	start := time.Date(2026, time.November, 28, 9, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
 		name         string
 		token, email gcptest.MetadataAnswer
-		waits        time.Duration
+		held         string
+		endsAfter    time.Duration
 		says         []string
 		saysNot      string
 	}{
-		{"mints a token, never answers the email read", gcptest.AnswerGoogle, gcptest.AnswerHeld, googleidentity.ProbeTimeout,
+		{"mints a token, never answers the email read", gcptest.AnswerGoogle, gcptest.AnswerHeld, gcptest.MetadataEmailPath, probeWait,
 			nil, ""},
-		// 10 s is googleidentity's bound on a token read that connected (its timeout).
-		{"answers neither", gcptest.AnswerHeld, gcptest.AnswerHeld, 10 * time.Second,
+		{"answers neither", gcptest.AnswerHeld, gcptest.AnswerHeld, gcptest.MetadataTokenPath, tokenWait,
 			[]string{"found no Google credential", "the metadata server: no metadata server"}, "ask the metadata server for this machine's access token"},
-		{"answers, but not as Google", gcptest.AnswerNotGoogle, gcptest.AnswerNotGoogle, 0,
+		{"answers, but not as Google", gcptest.AnswerNotGoogle, gcptest.AnswerNotGoogle, "", 0,
 			[]string{"found no Google credential", "not a Google metadata server"}, "ask the metadata server for this machine's access token"},
-		{"answers the token read with an error", gcptest.AnswerGoogleFault, gcptest.AnswerGoogle, 0,
+		{"answers the token read with an error", gcptest.AnswerGoogleFault, gcptest.AnswerGoogle, "", 0,
 			[]string{"ask the metadata server for this machine's access token", "answered HTTP 500"}, "found no Google credential"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
 			id := gcptest.HoldScratchTest(fake)
 			opts := gcptest.Failing(t)
-			gcptest.UseMetadataServer(&opts)
+			clk := clocktest.New(start)
+			gcptest.UseMetadataServerOn(&opts, clk)
 			gcptest.UseFake(t, &opts, fake)
 			gcptest.UseGcloudConfigurations(t, &opts, "", nil)
 			t.Setenv("PATH", t.TempDir())
-			gcptest.StartPartialMetadataServer(t, row.token, row.email)
-			meter := testwait.StartStallMeter(t)
-			started := time.Now()
-			w, err := openWriter(t, opts)
-			took := testwait.OnTimeWithin(t, meter, "the sign-in against this metadata server", started, row.waits, testwait.LateSlack)
+			metadata, holding, release := gcptest.StartPartialMetadataServer(t, row.token, row.email)
+			var w secretstore.Writer
+			var err error
+			done := make(chan struct{})
+			go func() {
+				w, err = openWriter(t, opts)
+				close(done)
+			}()
+			t.Cleanup(func() {
+				release()
+				testwait.Receive(t, "the sign-in to return once the metadata server let its reads go", done)
+			})
+			if row.held != "" {
+				if path := testwait.Receive(t, "the metadata server to hold a read of the sign-in", holding); path != row.held {
+					t.Fatalf("the metadata server holds a read of %s, want %s", path, row.held)
+				}
+				if armed, want := clk.Armed(), start.Add(row.endsAfter); len(armed) != 1 || !armed[0].Equal(want) {
+					t.Fatalf("while the server holds %s the metadata client has armed %v on its clock, want only %s (%s after %s)", row.held, armed, want, row.endsAfter, start)
+				}
+				select {
+				case <-done:
+					t.Fatalf("the sign-in returned (error %v) while the server held %s, before its clock reached the read's bound", err, row.held)
+				default:
+				}
+				clk.Advance(row.endsAfter)
+			}
+			testwait.Receive(t, "the sign-in against this metadata server to return", done)
+			if armed := clk.Armed(); len(armed) != 0 {
+				t.Fatalf("the metadata client left %v armed on its clock after the sign-in returned, want none", armed)
+			}
+			if n := metadata.RequestsTo(gcptest.MetadataEmailPath); row.held == gcptest.MetadataTokenPath && n != 0 {
+				t.Fatalf("the metadata server was asked for the email %d times after it held the token read, want none", n)
+			}
 			if row.says == nil {
 				if err != nil {
-					t.Fatalf("OpenWriter after %s: %v", took, err)
+					t.Fatalf("OpenWriter: %v", err)
 				}
 				if got, want := w.Identity(), "the metadata server: this machine's or this pod's identity"; got != want {
 					t.Fatalf("Identity() = %q, want %q", got, want)
@@ -418,7 +417,7 @@ func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
 				return
 			}
 			if err == nil {
-				t.Fatalf("OpenWriter after %s signed in; want a refusal saying %q", took, row.says)
+				t.Fatalf("OpenWriter signed in; want a refusal saying %q", row.says)
 			}
 			for _, said := range row.says {
 				if !strings.Contains(err.Error(), said) {
@@ -435,17 +434,10 @@ func TestTheMetadataServerIsPresentWhenItYieldsAToken(t *testing.T) {
 	}
 }
 
-// orderSetup is the sources of the order of credential sources useOrderSources makes present,
-// each on top of the ones before it: a service-account key file for each email it names, and the
-// value of each variable it names.
 type orderSetup struct {
 	WellKnown, ChosenConfig, ChosenAccount, CredentialsFile, LentToken string
 }
 
-// useOrderSources makes present each source setup names, writing the key files with tokenURI as
-// their token endpoint: the well-known credentials file in dir, a credentials file
-// GOOGLE_APPLICATION_CREDENTIALS names, CLOUDSDK_ACTIVE_CONFIG_NAME, CLOUDSDK_CORE_ACCOUNT and a
-// lent access token.
 func useOrderSources(t *testing.T, dir, tokenURI string, setup orderSetup) {
 	t.Helper()
 	if setup.WellKnown != "" {

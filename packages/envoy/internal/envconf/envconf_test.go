@@ -1,7 +1,6 @@
 package envconf_test
 
 import (
-	"bytes"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -9,11 +8,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/envconf"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// environment is a program's own read of its environment, as os.LookupEnv and Dispatch's
-// settings table both answer: the value and whether it is set.
 func environment(values map[string]string) func(string) (string, bool) {
 	return func(name string) (string, bool) {
 		value, ok := values[name]
@@ -21,19 +19,11 @@ func environment(values map[string]string) func(string) (string, bool) {
 	}
 }
 
-// logged is a logger writing to the buffer a test reads back, as each program's own logger
-// writes to its stderr.
-func logged() (*slog.Logger, *bytes.Buffer) {
-	var buffer bytes.Buffer
+func logged() (*slog.Logger, *logtest.Buffer) {
+	var buffer logtest.Buffer
 	return slog.New(slog.NewJSONHandler(&buffer, nil)), &buffer
 }
 
-// A period or a window an operator wrote as zero or a negative value is refused by name, and the
-// program does not start: ENVOY_SESSION_REAP_INTERVAL=0 reached time.NewTicker and panicked the
-// listener's reaper loops before these readers existed. A value time.ParseDuration cannot read
-// is a WARN and the default, since a program never refuses to start over a malformed duration.
-// A setting where zero says something - ENVOY_UNPLACEABLE_RETRY_WINDOW=0s, which asks for no wait
-// before a wake is reported - is read through Duration, which takes it.
 func TestPositiveDurationRefusesADurationThatIsNotPositive(t *testing.T) {
 	const name = "ENVOY_SESSION_REAP_INTERVAL"
 	for _, value := range []string{"0", "0s", "-1m"} {
@@ -70,9 +60,6 @@ func TestPositiveDurationRefusesADurationThatIsNotPositive(t *testing.T) {
 		}
 	})
 	t.Run("a setting zero speaks for keeps taking it", func(t *testing.T) {
-		// ENVOY_UNPLACEABLE_RETRY_WINDOW=0s asks the listener for no wait before it reports the
-		// wake of a session with no record; its own default is a minute
-		// (defaultUnplaceableRetryWindow).
 		const window = "ENVOY_UNPLACEABLE_RETRY_WINDOW"
 		logger, _ := logged()
 		if got := envconf.Duration(logger, environment(map[string]string{window: "0s"}), window, time.Minute); got != 0 {
@@ -81,11 +68,6 @@ func TestPositiveDurationRefusesADurationThatIsNotPositive(t *testing.T) {
 	})
 }
 
-// The listener and Dispatch judge the same role holder, so both read the two session windows
-// through SessionWindows: the same variables, the same compiled defaults (session.LiveWindow and
-// session.GoneHorizon) and the same refusal of a value that is not positive. Each hands it its
-// own reader of the environment - the listener's os.LookupEnv, Dispatch's settings table - so
-// neither program spells the pair out again.
 func TestSessionWindowsReadsTheTwoWindowsBothProgramsCarry(t *testing.T) {
 	t.Run("unset, each window is the package's own declaration", func(t *testing.T) {
 		logger, logs := logged()
@@ -115,5 +97,25 @@ func TestSessionWindowsReadsTheTwoWindowsBothProgramsCarry(t *testing.T) {
 				t.Fatalf("SessionWindows with %s=0s = %s, %s, %v; want a refusal naming %s", name, live, horizon, err, name)
 			}
 		})
+	}
+}
+
+func TestRenamedReadsTheFormerNameWhileTheCurrentOneIsBlank(t *testing.T) {
+	const current, former = "ENVOY_VERDICT_APP_ID", "ENVOY_REVIEWER_APP_ID"
+	for _, c := range []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{name: "the former name alone", env: map[string]string{former: " 5341243 "}, want: former},
+		{name: "both names", env: map[string]string{current: "5341240", former: "5341243"}, want: current},
+		{name: "the current name alone", env: map[string]string{current: "5341240"}, want: current},
+		{name: "a blank current name beside the former", env: map[string]string{current: "  ", former: "5341243"}, want: former},
+		{name: "a blank former name alone", env: map[string]string{former: "  "}, want: current},
+		{name: "neither name", env: map[string]string{}, want: current},
+	} {
+		if got := envconf.Renamed(environment(c.env), current, former); got != c.want {
+			t.Errorf("%s: Renamed = %s, want %s", c.name, got, c.want)
+		}
 	}
 }

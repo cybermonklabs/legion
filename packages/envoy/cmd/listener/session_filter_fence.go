@@ -1,11 +1,7 @@
-// The fence that keeps the filter of an older interest row off a session's consumer, and the one
-// step every write of a stored row's filter takes under it. Four writers take that step - the
-// repair of a session's consumer, an unsubscribe, a registration this listener did not answer and
-// the relay's restart - and each builds its write from a bucket read the row can move under.
-
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,23 +10,14 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// filterWriteOutcome is what one pass of a fenced filter write answers the fence driving it
-// (fenceFilterWrite): what that pass left on the session's consumer, which is what decides
-// whether the fence reads the bucket again and whether the filter the loop ends on is a window
-// worth a line. Beside it a pass answers the KV revision of the interest row it built its write
-// from, which a filterWriteLanded carries and the other three have no use for. The zero value is
-// filterWriteLanded, the answer that keeps the fence judging rather than ending it.
 type filterWriteOutcome int
 
 const (
-	// filterWriteLanded is a write of the pass's own row that stands on the consumer, or may: the
-	// server answered the call, or its answer did not come back and the server may have applied
-	// it all the same (consumerCallAnswered). The fence reads the bucket again, since a row
-	// stored under that write makes the filter standing an older row's.
 	filterWriteLanded filterWriteOutcome = iota
 	// filterWriteSettled is a pass that left the fence nothing to judge: it sent nothing
 	// because the consumer already filters on what its row asks, because the stream holds no
@@ -55,11 +42,6 @@ const (
 	// that leaves the filter to the next heartbeat, since this loop has none to wait on
 	// (fenceFilterWrite).
 	filterWriteSessionGone
-	// filterWriteNotMade is a pass that planned no write, or whose write the server refused with
-	// an answer of its own: nothing of this pass reached the consumer. The fence ends on it, and
-	// what stands is what the pass before it left - nothing at all on the first pass, and on a
-	// later one a filter the bucket has already answered a newer row than, which is the window
-	// fenceFilterWrite names.
 	filterWriteNotMade
 )
 
@@ -179,16 +161,11 @@ const filterFenceAttempts = 5
 // those end on a filter the session's next heartbeat sets, which is the same act whatever the
 // write followed.
 func fenceFilterWrite(ctx context.Context, logger *logging.Logger, registry *store.Registry, sessionID, after string, write func() (uint64, filterWriteOutcome)) error {
-	// stands is the revision of the row whose filter is on the consumer, and landed says a pass
-	// put one there, which stands alone cannot: a write built for a session the bucket holds no
-	// row for is fenced on revision 0. newest is what the bucket answered after that write.
 	var stands, newest uint64
 	landed := false
 	for range filterFenceAttempts {
 		wrote, outcome := write()
 		if outcome == filterWriteSettled {
-			// The consumer is as its row asks, there is none, or the record names none: no
-			// filter of any row is a window in what this session is delivered through.
 			return nil
 		}
 		if outcome == filterWriteSessionGone {
@@ -203,12 +180,8 @@ func fenceFilterWrite(ctx context.Context, logger *logging.Logger, registry *sto
 		}
 		if outcome == filterWriteNotMade {
 			if !landed {
-				// Nothing of this loop's landed, so no older row's filter stands, and the
-				// filter the consumer had before the loop is still on it.
 				return errFilterNotWritten
 			}
-			// A corrective pass that wrote nothing leaves the pass before it standing, and the
-			// bucket answered a newer row than that one: that is the line below's case too.
 			break
 		}
 		stands, landed = wrote, true
@@ -227,16 +200,29 @@ func fenceFilterWrite(ctx context.Context, logger *logging.Logger, registry *sto
 	return errFilterOlderRow
 }
 
-// The ends of a fenced filter write that leave the consumer on a filter the bucket's newest row
-// does not ask for, or one nobody judged, each as fenceFilterWrite answers it beside the line it
-// or the pass logs: a caller that must say what that costs it (the takeover's narrowing of the
-// former holder, roleSetHandler) names it, and the rest have nothing to add.
 var (
 	errFilterSessionGone = errors.New("the bucket holds no record of the session, so the filter a write of this loop left stands on a consumer no session reads")
 	errFilterNotWritten  = errors.New("no write of the newest interest row's filter landed, so the consumer keeps the filter it had")
 	errFilterUnjudged    = errors.New("the filter was written and the interest row could not be read again to judge it")
 	errFilterOlderRow    = errors.New("the filter left on the consumer is an older interest row's than the bucket holds")
 )
+
+func (m *sessionDelivery) fenceFilterWrite(ctx context.Context, registry *store.Registry, sessionID, after string, write func() (uint64, filterWriteOutcome)) error {
+	err := fenceFilterWrite(ctx, m.logger, registry, sessionID, after, write)
+	if filterLeftUnconfirmed(err) {
+		m.filterUnconfirmed(sessionID)
+	}
+	return err
+}
+
+func filterLeftUnconfirmed(err error) bool {
+	return errors.Is(err, errFilterUnjudged) || errors.Is(err, errFilterOlderRow)
+}
+
+func (m *sessionDelivery) filterUnconfirmed(sessionID string) {
+	m.registrations.mark(sessionID)
+	m.rewrites.ask(sessionID)
+}
 
 // rowMovedUnder reports whether the interest row the bucket answered at revision newest was
 // stored after the row a filter write was built from, at revision wrote, so that a pass planned
@@ -270,18 +256,6 @@ var (
 // lower revision than the write it follows.
 func rowMovedUnder(newest, wrote uint64) bool { return newest > wrote }
 
-// storedTopics is the topics of sessionID's interest row as the bucket holds it now, with the KV
-// revision it was read at: none where the session has no row (nats.ErrKeyNotFound), and none
-// where the row is one this build cannot decode (store.ErrMalformedInterest), whose topics
-// nothing routes. Both carry the revision all the same - a row this build cannot decode is
-// fenced on its own revision, and a session with no row answers 0 - so a write built from either
-// is fenced on what the bucket answered. Every other failure is the caller's to answer for, and
-// carries no revision.
-//
-// The row is read from the bucket and never from the cache (store.Registry.RefreshAt): a caller
-// writing the session consumer's filter from what it reads must hold a registration this
-// listener's watch need not have delivered yet, and the revision is what that write is fenced
-// on, which the fence reads this way too to see whether the row has moved (fenceFilterWrite).
 func storedTopics(ctx context.Context, registry *store.Registry, sessionID string) ([]string, uint64, error) {
 	row, revision, err := registry.RefreshAt(ctx, sessionID)
 	if errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, store.ErrMalformedInterest) {
@@ -293,13 +267,6 @@ func storedTopics(ctx context.Context, registry *store.Registry, sessionID strin
 	return row.Topics, revision, nil
 }
 
-// filterAfterUnsubscribe, filterAfterUnansweredRegistration, filterAfterRestart and
-// filterAfterTakeover name what a write of a session consumer's filter built from the bucket's
-// newest row follows, which its log line carries (storedFilterStep): the unsubscribe that removed
-// topics from the row (refollow), the registration this listener could not answer
-// (registerSession), the relay restart whose own filter write the fence is correcting
-// (sessionRelays.settleFilter), or a claim that took a controller role from the session
-// (narrowFormerHolder).
 const (
 	filterAfterUnsubscribe            = "unsubscribe"
 	filterAfterUnansweredRegistration = "unanswered registration"
@@ -307,67 +274,65 @@ const (
 	filterAfterTakeover               = "role takeover"
 )
 
-// storedFilterWrite holds the filter of sessionID's consumer to the topics the bucket's newest
-// row holds, every pass of it fenced on the revision that row was read at (fenceFilterWrite,
-// storedFilterStep). after names what the write follows, for the log.
-//
-// It owns the three things its callers would otherwise each repeat (refollow, registerSession,
-// narrowFormerHolder): the listener that holds no session-consumer connection, which only a test
-// builds and which writes nothing; the consumer-call budget (sessionConsumerCallTimeout) inside
-// any earlier deadline ctx carries, which here covers the whole loop and the wait for the
-// session's lock before it, as it covers a relay restart's calls and the corrections after them;
-// and the session's lock, which orders these writes against the registrations', the relay's
-// restart and the delete a reaper or a stop makes of the same session. A registration holds that
-// lock across its consumer call and its writes, so a write that found the lock taken for the whole
-// budget gives up rather than wait on: the budget would be spent by then, and its own calls would
-// fail. A route whose client waits for the write passes its request's ctx, bounded by
-// sendRequestBudget (refollow); a registration this listener did not answer passes one bounded
-// by the same budget, with the client's cancel dropped (registerSession); and a claim that took a
-// controller role from the session passes one detached from its request and bounded by the claim
-// route's deadline (narrowFormerHolder).
-//
-// It answers nil when the consumer filters on what the bucket's newest row asks, or there is no
-// consumer to filter, and otherwise why it may not: a listener with no session-consumer
-// connection, a lock that was not free within the budget, or the end the fence answered
-// (fenceFilterWrite). When its last pass could not write the filter because NATS is reconnecting
-// (bus.ErrReconnecting), the answer is that pass's failure, followed by the fence's end where the
-// fence answered one: the fence judges the revision a pass was built from, not whether the
-// pass's call reached the server, so it can answer nil for a write nats.go refused. The pass or
-// the fence has logged what it met (storedFilterStep, fenceFilterWrite). A caller whose client
-// waits answers the reconnect alone (refollow), and a caller that must say what the filter left
-// standing costs it logs that itself (narrowFormerHolder).
 func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store.Registry, sessionID, after string) error {
+	return m.storedFilterWriteMode(ctx, registry, sessionID, after, false)
+}
+
+func (m *sessionDelivery) strictFilterWrite(ctx context.Context, registry *store.Registry, sessionID, after string) error {
+	return m.storedFilterWriteMode(ctx, registry, sessionID, after, true)
+}
+
+func (m *sessionDelivery) storedFilterWriteMode(ctx context.Context, registry *store.Registry, sessionID, after string, strict bool) error {
 	if m == nil || m.consumers == nil {
 		return errNoSessionConsumers
 	}
-	ctx, cancel := context.WithTimeout(ctx, sessionConsumerCallTimeout)
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sendRequestBound(sessionConsumerCallTimeout))
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		m.filterUnconfirmed(sessionID)
+		m.logger.Warn("session consumer filter left unchanged: the filter write's budget had ended before the write began; the session's next heartbeat sets it",
+			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
+		return fmt.Errorf("the filter write's budget had ended before the write began: %w", err)
+	}
 	unlock, err := m.locks.lockWithin(ctx, sessionID)
 	if err != nil {
+		m.filterUnconfirmed(sessionID)
 		m.logger.Warn("session consumer filter left unchanged: the session's lock was not free within the filter write's budget; the session's next heartbeat sets it",
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return fmt.Errorf("the session's lock was not free within the filter write's budget: %w", err)
 	}
-	defer unlock()
-	var last error
-	end := fenceFilterWrite(ctx, m.logger, registry, sessionID, after, func() (uint64, filterWriteOutcome) {
-		var revision uint64
-		var outcome filterWriteOutcome
-		revision, outcome, last = m.storedFilterStep(ctx, registry, sessionID, after)
-		return revision, outcome
-	})
-	switch {
-	case !errors.Is(last, bus.ErrReconnecting):
-		return end
-	case end == nil:
-		return last
-	default:
-		return fmt.Errorf("%w: %w", last, end)
+	defer func() { unlock() }()
+	locked := bus.WithLockHeld(ctx)
+	for {
+		var last, lost error
+		end := m.fenceFilterWrite(locked, registry, sessionID, after, func() (uint64, filterWriteOutcome) {
+			var revision uint64
+			var outcome filterWriteOutcome
+			revision, outcome, last = m.storedFilterStep(locked, registry, sessionID, after)
+			lost = cmp.Or(lost, lostConnection(last))
+			return revision, outcome
+		})
+		if lost := cmp.Or(lost, lostConnection(end)); m.relockAfterReconnect(ctx, sessionID, &unlock, lost) {
+			continue
+		} else if lost != nil {
+			last = lostWaitEnded(ctx, lost)
+		}
+		switch {
+		case strict && last != nil && end != nil:
+			return fmt.Errorf("%w: %w", last, end)
+		case strict && last != nil:
+			return last
+		case !unanswered(last):
+			return end
+		case end == nil:
+			m.rewrites.ask(sessionID)
+			return last
+		default:
+			return fmt.Errorf("%w: %w", last, end)
+		}
 	}
 }
 
-// errNoSessionConsumers is storedFilterWrite's answer on a listener that holds no
-// session-consumer connection, which only a test builds: it writes no filter.
 var errNoSessionConsumers = errors.New("this listener holds no session-consumer connection, so it writes no consumer filter")
 
 // storedFilterStep is one pass of a fenced write of the filter the bucket's newest interest row
@@ -384,12 +349,18 @@ var errNoSessionConsumers = errors.New("this listener holds no session-consumer 
 // before it left and ends the fence (filterWriteNotMade). A call whose answer did not come back may
 // have set this row's filter, so it is the fence's to judge like one that answered
 // (filterWriteLanded, consumerCallAnswered). The read's, the judgement's or the call's failure,
-// which it logs, is its third answer, nil for a pass that met none (storedFilterWrite).
+// which it logs, is its third answer, nil for a pass that met none (storedFilterWrite). A request
+// that sent nothing because its connection was down (bus.RequestUnsent) is no failure it logs: the
+// pass made nothing, and its caller makes the fence again once the connection is back
+// (storedFilterWrite's relockAfterReconnect, and the relay's restart after settleFilter).
 //
 // It takes no lock and bounds nothing: the caller holds the session's lock over every pass of
 // the fence and bounds ctx (storedFilterWrite, and sessionRelays.settleFilter under a restart).
 func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.Registry, sessionID, after string) (uint64, filterWriteOutcome, error) {
 	topics, revision, err := storedTopics(ctx, registry, sessionID)
+	if bus.RequestUnsent(err) {
+		return 0, filterWriteNotMade, err
+	}
 	if err != nil {
 		m.logger.Warn("session consumer filter left unchanged: the session's interests could not be read",
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
@@ -404,37 +375,55 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return 0, filterWriteNotMade, err
 	}
-	if err := m.consumers.UpdateFilter(ctx, sessionID, filter); err != nil {
-		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+	err = m.consumers.UpdateFilter(ctx, sessionID, filter)
+	if m.afterFilterUpdate != nil {
+		m.afterFilterUpdate()
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, bus.ErrSessionConsumerNotFound):
+			m.registrations.mark(sessionID)
+			m.rewrites.ask(sessionID)
 			return 0, filterWriteSettled, nil
+		case bus.RequestUnsent(err):
+			return 0, filterWriteNotMade, err
 		}
 		m.logger.Warn("session consumer filter update failed",
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		if consumerCallAnswered(err) {
 			return 0, filterWriteNotMade, err
 		}
+		m.registrations.mark(sessionID)
 		return revision, filterWriteLanded, err
 	}
 	return revision, filterWriteLanded, nil
 }
 
-// consumerCallAnswered reports whether err is the server's own answer to a consumer call, which
-// says that call changed nothing: a JetStream API error (a create or an update the server
-// refused, bus.ErrConsumerLimitReached among them), a call the connection's grant may not make
-// (bus.ErrConsumerNotGranted, which wraps bus.ErrPublishDenied), a consumer the stream does not
-// hold (bus.ErrSessionConsumerNotFound), and a session id no consumer can be named after
-// (bus.ErrNoSessionConsumerName), which is refused before anything is sent.
-//
-// Every other failure leaves the call ambiguous: a request that timed out, a context that ended
-// under it, a connection that went are answers that did not come back, and the server may have
-// applied the call all the same. A fenced filter write treats one as a write that may stand
-// (fenceFilterWrite), because an older row's filter left on a consumer with nothing to read it
-// again is exactly what that fence is there to catch; the cost of being wrong is one bucket read
-// and one consumer call that changes nothing.
+func lostConnection(err error) error {
+	if errors.Is(err, bus.ErrRequestLostWithConnection) {
+		return err
+	}
+	return nil
+}
+
+func lostWaitEnded(ctx context.Context, err error) error {
+	if errors.Is(err, bus.ErrRequestLostWithConnection) && ctx.Err() != nil {
+		return fmt.Errorf("%w: %w: %w", err, bus.ErrReconnecting, ctx.Err())
+	}
+	return err
+}
+
 func consumerCallAnswered(err error) bool {
+	if errors.Is(err, bus.ErrConsumerWriteUnconfirmed) {
+		return false
+	}
 	var api *jetstream.APIError
 	return errors.As(err, &api) ||
 		errors.Is(err, bus.ErrConsumerNotGranted) ||
 		errors.Is(err, bus.ErrSessionConsumerNotFound) ||
 		errors.Is(err, bus.ErrNoSessionConsumerName)
+}
+
+func unanswered(err error) bool {
+	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection)
 }

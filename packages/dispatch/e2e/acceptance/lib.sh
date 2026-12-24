@@ -1,24 +1,7 @@
 # shellcheck shell=bash
-# The preamble the acceptance drivers share: the bearer each run reads, the directory it works in,
-# the lines it prints for a check, the CLI it runs and the steps of the two looks at production.
-# Sourced, never run. Each function that refuses prints why on stderr and exits the calling script
-# with 2; one that names its usage calls the caller's own `usage`.
-#
-# The functions below read what the run sets: `token` (read_bearer), `work` (work_dir), and
-# `bun_bin`, `saved_path`, `saved_tmpdir` and the `home` and `state` directories under $work
-# (cli_env). `cli` needs three more, which each driver sets itself and nothing here sets: the
-# `base` URL it talks to, the driver's own `session` and its `cli_entry`. `hold_roles` sends
-# through the driver's own `send` function, which nothing here defines either.
-#
-# The check vocabulary below (body, want_status, expect, query) reads the caller's own `work`,
-# `status`, `base` and `database_url`, which every driver sets after sourcing this file and before
-# its first check: a function resolves them when it runs, not when it is read. Those four are
-# named below so a reader of this file - and shellcheck, which reads one file at a time - sees what
-# it reads of its caller. The caller assigns each before its first check, and may make its own
-# readonly afterwards.
 : "${work:=}" "${status:=}" "${base:=}" "${database_url:=}"
+: "${driver:=}" "${session:=}" "${stamp:=}" "${login:=}" "${key:=}" "${cli_entry:=}"
 
-# require_env NAME…: refuses the first named environment variable that is unset or empty.
 require_env() {
   local variable
   for variable in "$@"; do
@@ -30,10 +13,6 @@ require_env() {
   done
 }
 
-# loopback_database_url URL: succeeds only for a single loopback postgres URL authority.
-# Connection overrides and escaped parameter names are refused, and so is any `@` after the
-# authority: libpq reads user credentials up to the first `@` or `/`, not stopping at `?`, so a query
-# value holding `@` can name the host, and an override can replace even an explicit loopback one.
 loopback_database_url() {
   local url="$1" authority host query parameter name
   [[ "$url" == postgres://* || "$url" == postgresql://* ]] || return 1
@@ -55,7 +34,6 @@ loopback_database_url() {
   fi
 }
 
-# require_commands COMMAND…: refuses the first named command that is not on PATH.
 require_commands() {
   local command
   for command in "$@"; do
@@ -66,10 +44,18 @@ require_commands() {
   done
 }
 
-# read_bearer sets the caller's unexported `token` to the agent bearer, DISPATCH_TOKEN or else
-# DISPATCH_TOKEN_FILE's contents trimmed of surrounding whitespace, and refuses an unreadable file
-# or an empty bearer. It never prints the bearer, and it unsets both variables, so no child process
-# the caller starts inherits the bearer from its environment.
+require_server_bin() {
+  # shellcheck disable=SC2031 # the TMPDIR `cli` exports is its own; this one is the caller's
+  server_bin="${DISPATCH_E2E_SERVER_BIN:-${TMPDIR:-/tmp}/bin/envoy-dispatch}"
+  [[ "$server_bin" == /* ]] || server_bin="$PWD/$server_bin"
+  readonly server_bin
+  [[ -x "$server_bin" ]] || {
+    printf 'DISPATCH_E2E_SERVER_BIN names %s, which is not an executable file\n' "$server_bin" >&2
+    usage
+    exit 2
+  }
+}
+
 read_bearer() {
   if [[ -n "${DISPATCH_TOKEN:-}" ]]; then
     token="$DISPATCH_TOKEN"
@@ -93,17 +79,12 @@ read_bearer() {
   unset DISPATCH_TOKEN DISPATCH_TOKEN_FILE
 }
 
-# work_dir sets the caller's `work` to a directory of its own, which the caller removes. The umask
-# is the run's own, so nothing it writes there is readable by another account.
 work_dir() {
   umask 077
   work="$(mktemp -d)"
   readonly work
 }
 
-# cli_env saves what `cli` needs from the environment it scrubs — the caller's `bun_bin`,
-# `saved_path` and `saved_tmpdir` — and makes the `home` and `state` directories under $work that
-# `cli` points the CLI at. A driver that runs the CLI calls it after work_dir.
 cli_env() {
   bun_bin="$(command -v bun)"
   readonly bun_bin
@@ -119,15 +100,12 @@ fail() {
 }
 skip() { printf 'SKIP: %s %s\n' "$1" "$2"; }
 
-# body: the head of the last answer's body, for a failure message.
 body() { head -c 600 "$work/body"; }
 
-# want_status CODE SECTION WHAT: the last answer's status is CODE.
 want_status() {
   [[ "$status" == "$1" ]] || fail "$2" "$3" "HTTP $status, want $1: $(body)"
 }
 
-# expect SECTION WHAT WANT JQ-ARGS...: jq -cS JQ-ARGS over the last answer's body prints WANT.
 expect() {
   local section="$1" what="$2" want="$3" got
   shift 3
@@ -136,14 +114,9 @@ expect() {
   pass "$section" "$what"
 }
 
-# q VALUE: VALUE as one path or query component of a URL.
 # shellcheck disable=SC2016 # the jq filter names a jq variable, not a shell one
 q() { jq -rn --arg v "$1" '$v|@uri'; }
 
-# query SECTION WHAT SQL: one value of one row, read through DATABASE_URL into $answer. psql runs
-# without PGHOSTADDR, which libpq would otherwise connect to in place of the DSN's host, and without
-# PGSERVICE and PGSERVICEFILE, whose service entry can carry a hostaddr of its own: the DSN alone
-# names the server, as the loopback guard read it.
 # shellcheck disable=SC2034 # $answer is this function's answer, read by its caller
 query() {
   local section="$1" what="$2" sql="$3"
@@ -151,10 +124,31 @@ query() {
     fail "$section" "$what" "psql: $(<"$work/psql")"
 }
 
-# The real `dispatch` CLI as an agent session runs it, in an environment holding only what this
-# driver names: nothing a calling shell exported (its Dispatch URL, token file or Envoy config)
-# reaches it. It reads the caller's $base, $token, $session, $work, $cli_entry and what cli_env
-# saved.
+psql_run() {
+  local section="$1" what="$2"
+  shift 2
+  env -u PGHOSTADDR psql "$database_url" -X -q -At -v ON_ERROR_STOP=1 "$@" >"$work/psql.out" 2>&1 ||
+    fail "$section" "$what" "psql: $(<"$work/psql.out")"
+}
+
+# shellcheck disable=SC2034 # $answer is this function's answer, read by its caller
+with_vars() {
+  local section="$1" what="$2" sql="$3" pair
+  shift 3
+  local -a vars=()
+  for pair in "$@"; do
+    vars+=(-v "$pair")
+  done
+  answer="$(env -u PGHOSTADDR psql "$database_url" -X -q -At -v ON_ERROR_STOP=1 "${vars[@]}" <<<"$sql" 2>"$work/psql")" ||
+    fail "$section" "$what" "psql: $(<"$work/psql")"
+}
+
+want_value() {
+  query "$1" "$2" "$4"
+  [[ "$answer" == "$3" ]] || fail "$1" "$2" "read '$answer', want '$3' (from: $4)"
+  pass "$1" "$2"
+}
+
 cli() {
   (
     set +x
@@ -176,22 +170,129 @@ cli() {
   )
 }
 
-# run SECTION WHAT ARGS...: runs the CLI with ARGS, its output in $work/out; a non-zero exit fails.
 run() {
   local section="$1" what="$2"
   shift 2
   cli "$@" >"$work/out" 2>&1 || fail "$section" "$what" "dispatch $1 exited $?: $(<"$work/out")"
 }
 
-# hold_roles SECTION ISSUE ROLE=SESSION...: publishes the session that holds each named Legion role
-# of ISSUE, the issue's whole set, as the Legion daemon of ISSUE's project publishes it: PUT
-# /api/v1/issues/ISSUE/role-holders through the caller's own `send` (METHOD PATH JSON, over the
-# agent bearer), naming the session legion-daemon:<PROJECT>, <PROJECT> the key up to its first `-`.
-# Dispatch stores, as a result's role, the role its recording session holds on the issue it is
-# recorded on, so a driver that reads a role back gives its session that role before its first
-# result there. A server with DISPATCH_LEGION_STATUS_SCOPE on takes the write from a daemon's own
-# broker token alone, and a project with proven_sessions on from a credential that proves that
-# session, so the shared bearer publishes only where both are off, as on the local harness.
+
+seeded_kinds='["best-practice","boring-solution","botec","conway","first-principles","inversion","pre-mortem","reversibility","second-order","trade-off"]'
+
+declare -A minted=()
+
+# shellcheck disable=SC2034 # $content_type is this function's answer, read by its caller
+request() {
+  local -a auth data=() run=()
+  local host answer
+  case "$1" in
+    cookie:*)
+      host="${base#*://}"
+      auth=(-b "$work/jar.${1#cookie:}" -H "Origin: ${base%%://*}://${host%%/*}")
+      ;;
+    token:*) auth=(-H "@$work/auth.${1#token:}") ;;
+    *) auth=(-H "@$work/auth") ;;
+  esac
+  [[ $# -lt 4 ]] || data=(-H 'Content-Type: application/json' --data-binary "$4")
+  [[ $# -lt 5 ]] || run=(-H "Dispatch-Going-Run: $5")
+  if answer="$(curl -sS --max-time "${max_time:-60}" -X "$2" -o "$work/body" -w '%{http_code} %{content_type}' \
+    "${auth[@]}" "${data[@]}" "${run[@]}" "$base$3" 2>"$work/curl")"; then
+    status="${answer%% *}" content_type="${answer#* }"
+  else
+    status="curl failed: $(<"$work/curl")" content_type=""
+  fi
+}
+
+send() { request agent "$@"; }
+person_send() { request "cookie:$login" "$@"; }
+
+actor() { jq -cn --arg s "$session" '{kind: "session", id: $s}'; }
+
+close_issue() {
+  send PATCH "/api/v1/issues/$1" "$(jq -cn --argjson a "$(actor)" '{status: "done", actor: $a}')"
+  [[ "$status" == 200 ]] ||
+    printf '%s: could not close %s: HTTP %s: %s\n' "$driver" "$1" "$status" "$(body)" >&2
+}
+
+sign_in() {
+  status="$(curl -sS --max-time 60 -o "$work/body" -w '%{http_code}' -c "$work/jar.$2" \
+    "$base/auth/_dev/signin?login=$(q "$2")" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+  want_status 302 "$1" "dev sign-in as $2"
+  grep -q $'\tdsession\t' "$work/jar.$2" || fail "$1" "dev sign-in as $2" "the answer set no session cookie"
+  pass "$1" "signed in as $2${3-}"
+}
+
+mint_token() {
+  local plaintext scopes
+  request "cookie:$1" POST /api/v1/me/agent-tokens "$(jq -cn --arg n "${driver%.sh} $1 $stamp" '{name: $n}')"
+  want_status 201 setup "mint a personal token for $1"
+  plaintext="$(jq -er '.token | select(type == "string" and . != "")' "$work/body")" ||
+    fail setup "mint a personal token for $1" "the answer holds no token"
+  minted[$1]="$(jq -er '.id' "$work/body")" || fail setup "mint a personal token for $1" "the answer holds no id"
+  scopes="$(jq -c '.scopes' "$work/body")"
+  printf 'Authorization: Bearer %s\n' "$plaintext" >"$work/auth.$1"
+  : >"$work/body"
+  pass setup "minted a personal token for $1 with no scopes asked for; it holds $scopes"
+}
+
+revoke_tokens() {
+  local person
+  for person in "${!minted[@]}"; do
+    request "cookie:$person" DELETE "/api/v1/me/agent-tokens/$(q "${minted[$person]}")"
+    [[ "$status" == 2?? ]] ||
+      printf '%s: could not revoke the token %s minted: HTTP %s: %s\n' "$driver" "$person" "$status" "$(body)" >&2
+  done
+}
+
+invoke() {
+  request "$3" POST "/api/v1/issues/$key/lenses" "$4"
+  want_status 201 "$1" "$2"
+  cp "$work/body" "$work/invoked"
+  lens="$(jq -er '.address' "$work/invoked")" || fail "$1" "$2" "no address: $(body)"
+  lens_id="$(jq -er '.id' "$work/invoked")" || fail "$1" "$2" "no id: $(body)"
+  [[ "$lens" == "dispatch://lens/$lens_id" ]] ||
+    fail "$1" "$2" "the lens answers the address $lens, want dispatch://lens/$lens_id"
+  pass "$1" "$2 ($lens)"
+}
+
+seeded_catalogue() {
+  local held
+  send GET /api/v1/schema/blocks
+  want_status 200 "$driver" "read the catalogue"
+  cp "$work/body" "$work/catalogue.json"
+  held="$(jq -cS --argjson want "$seeded_kinds" '[.lens_kinds[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
+    "$work/catalogue.json")" || fail "$driver" "read the catalogue" "unreadable: $(body)"
+  [[ "$held" == "$seeded_kinds" ]] ||
+    fail "$driver" "the catalogue holds its ten kinds" "it holds $held of $seeded_kinds"
+  pass "$driver" "the catalogue holds its ten kinds"
+}
+
+# shellcheck disable=SC2034 # $checked_assignee is this function's answer, read by its caller
+checked_issue() {
+  send POST /api/v1/issues "$(jq -cn --arg p "$2" --arg t "$3" --argjson a "$(actor)" \
+    '{project: $p, title: $t, spec: "An issue whose verification document holds one check.", force: true, actor: $a}')"
+  want_status 201 "$1" "create the issue \"$3\" in $2"
+  checked_key="$(jq -er '.key' "$work/body")" || fail "$1" "create the issue \"$3\" in $2" "no key: $(body)"
+  keys+=("$checked_key")
+  checked_assignee="$(jq -r '.assignee // empty' "$work/body")"
+  send POST "/api/v1/issues/$checked_key/artifacts" "$(jq -cn --arg k "$checked_key" --argjson a "$(actor)" \
+    '{name: "verification.md", content: "How \($k) is proved.\n\n:::check{#c1}\nThe one check of \($k).\n:::\n", actor: $a}')"
+  want_status 201 "$1" "write the verification document of $checked_key"
+  checked_check="dispatch://$checked_key/artifact/verification-md#b-c1"
+  send GET "/api/v1/issues/$checked_key/artifacts/verification-md/blocks"
+  want_status 200 "$1" "read the blocks of the verification document of $checked_key"
+  expect "$1" "created $checked_key in $2, whose verification document holds the check $checked_check" '["check"]' \
+    '[.[] | select(.id == "c1") | .type]'
+}
+
+another_project() {
+  other_project="X$(printf '%09d' "$((($(date +%s) % 100000) * 10000 + $$ % 10000))" | tr 0-9 A-J)"
+  send POST /api/v1/projects "$(jq -cn --arg k "$other_project" --arg d "$2" --arg n "${driver%.sh} $stamp" \
+    --argjson a "$(actor)" '{key: $k, name: "Another project of \($n)", default_assignee: $d, actor: $a}')"
+  want_status 201 "$1" "create the project $other_project, whose default assignee is $2"
+  pass "$1" "created the project $other_project, whose default assignee is $2"
+}
+
 # shellcheck disable=SC2016 # the jq filter names jq variables, not shell ones
 hold_roles() {
   local section="$1" issue="$2"
@@ -204,25 +305,15 @@ hold_roles() {
   pass "$section" "gave the roles of $issue: $*"
 }
 
-# The two looks at production, priorities-production.sh and priority-list-production.sh, share
-# what follows: each reads Dispatch's access log in production's container logs, and only once
-# production's fleet serves a commit that carries MERGE_SHA. A look that cannot measure prints why
-# on stderr and exits 2, as a refusal above does; a look that waits prints its line on stdout and
-# exits 3. `fleet_commit` reads the caller's `base` and `work`, `carries` its `merge` (MERGE_SHA,
-# checked) and `work`, and `access_log` its `work` and LOGGING_PROJECT.
 
-# cannot_measure WHY: the look cannot measure (exit 2).
 cannot_measure() {
   printf '%s\n' "$1" >&2
   exit 2
 }
 
-# stamp SECONDS: the time SECONDS after the epoch, as a look prints a time.
 # shellcheck disable=SC2016 # the jq filter names a jq variable, not a shell one
 stamp() { jq -rn --argjson s "$1" '$s | todateiso8601'; }
 
-# epoch NAME: sets `epoch_s` to the time the variable NAME holds, in seconds since the epoch. A
-# time a look does not print cannot be measured against.
 # shellcheck disable=SC2016 # the jq filter names a jq variable, not a shell one
 # shellcheck disable=SC2034 # $epoch_s is this function's answer, read by its caller
 epoch() {
@@ -232,19 +323,42 @@ epoch() {
   epoch_s="$(jq -rn --arg t "${!1}" '$t | fromdateiso8601 | floor')"
 }
 
-# p90 FILE: the p90 of the numbers FILE holds, one a line: the value at rank ceil(0.9 n) of them in
-# ascending order.
+p90_rank() { printf '%s' $(((9 * $1 + 9) / 10)); }
+
 p90() {
   local -a sorted
+  local rank
   mapfile -t sorted < <(sort -n "$1")
-  local rank=$(((9 * ${#sorted[@]} + 9) / 10))
+  rank="$(p90_rank "${#sorted[@]}")"
   printf '%s' "${sorted[rank - 1]}"
 }
 
-# fleet_commit CODE: sets `fleet` to /healthz's `fleet_commit`, the commit every live server
-# process serves, from the answer of GET $base/healthz the caller wrote to $work/healthz, CODE its
-# status (000 where none came) and curl's stderr in $work/curl. No answer ends the look, which
-# cannot measure; an answer that names no one commit ends it too, and the look waits.
+now() {
+  local seconds
+  seconds="$(date -u +%s)"
+  [[ "$seconds" =~ ^[0-9]+$ ]] || cannot_measure "date -u +%s answered $seconds, not a count of seconds"
+  printf '%s' "$seconds"
+}
+
+# shellcheck disable=SC2034 # $elapsed_us is this function's answer, read by its caller
+# shellcheck disable=SC2154 # max_time_s is set by the look that sources this file
+fetch() {
+  local out="$1" url="$2" total=''
+  shift 2
+  curl --compressed --max-time "$max_time_s" -sS -o "$out" -w '%{http_code} %{time_total}\n' \
+    "$@" "$url" >"$work/written" 2>"$work/curl" </dev/null || true
+  read -r code total <"$work/written" || true
+  [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+  if [[ "$total" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
+    local fraction="${BASH_REMATCH[2]}000000"
+    elapsed_us=$((10#${BASH_REMATCH[1]} * 1000000 + 10#${fraction:0:6}))
+  elif [[ "$total" =~ ^[0-9]+$ ]]; then
+    elapsed_us=$((10#$total * 1000000))
+  else
+    elapsed_us=$((max_time_s * 1000000))
+  fi
+}
+
 fleet_commit() {
   [[ "$1" =~ ^[0-9]{3}$ && "$1" != 000 ]] ||
     cannot_measure "GET $base/healthz got no answer: $(head -c 300 "$work/curl" | tr '\n' ' ')"
@@ -256,9 +370,6 @@ fleet_commit() {
   fi
 }
 
-# carries COMMIT: GitHub's compare of MERGE_SHA with COMMIT. Sets `compared`, its status, and
-# `carried`, yes where COMMIT carries MERGE_SHA (`identical` or `ahead`) and no where it does not
-# (`behind` or `diverged`). A compare GitHub does not answer ends the look, which waits.
 # shellcheck disable=SC2034 # $carried is this function's answer, read by its caller
 # shellcheck disable=SC2154 # merge is set by the look that sources this file
 carries() {
@@ -279,14 +390,362 @@ carries() {
   esac
 }
 
-# access_log TERM...: the lines of Dispatch's access log in production's container logs that each
-# TERM of a Logging filter matches as well, from `gcloud logging read` into $work/log. A read that
-# fails ends the look, which cannot measure.
-access_log() {
+container_log() {
   local filter
+  local -a flags=()
+  while [[ "${1:-}" == --* ]]; do
+    flags+=("$1")
+    shift
+  done
   printf -v filter '%s AND ' 'resource.type="k8s_container"' \
-    'resource.labels.namespace_name="dispatch"' 'textPayload:"msg=\"dispatch: request\""' "$@"
-  gcloud logging read "${filter% AND }" --project "$LOGGING_PROJECT" --format='value(textPayload)' \
+    "resource.labels.namespace_name=\"${LOGGING_NAMESPACE:-dispatch}\"" "$@"
+  gcloud logging read "${filter% AND }" --project "$LOGGING_PROJECT" "${flags[@]}" \
     >"$work/log" 2>"$work/gcloud" </dev/null ||
     cannot_measure "gcloud logging read failed: $(head -c 600 "$work/gcloud" | tr '\n' ' ')"
+}
+
+access_log() {
+  container_log --format='value(textPayload)' 'textPayload:"msg=\"dispatch: request\""' "$@"
+}
+
+# shellcheck disable=SC2034 # $status and $elapsed are this function's answer, read by its caller
+request_fields() {
+  [[ "$1" =~ \ status=([0-9]+)\  ]] || cannot_measure "$2 holds no status:$1"
+  status=$((10#${BASH_REMATCH[1]}))
+  [[ "$1" =~ \ elapsed_ms=([0-9]+)\  ]] || cannot_measure "$2 holds no elapsed_ms:$1"
+  elapsed=$((10#${BASH_REMATCH[1]}))
+}
+
+announcement() {
+  local time='' line='' whole fraction
+  local msg='msg="dispatch: every live server process serves one build; announced it"'
+  local commit_field=' commit=([0-9a-f]{40}) '
+  local entry_time='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$'
+  announced='' announced_s=0
+  container_log --freshness=7d --order=desc --limit=1 --format='value(timestamp,textPayload)' \
+    "textPayload:\"${msg//\"/\\\"}\""
+  IFS=$'\t' read -r time line <"$work/log" || true
+  line=" $line "
+  [[ "$line" == *" $msg "* && "$line" =~ $commit_field ]] || return 0
+  announced="${BASH_REMATCH[1]}"
+  [[ "$announced" == "$fleet" ]] || return 0
+  [[ "$time" =~ $entry_time ]] ||
+    cannot_measure "the log entry of the fleet's announcement of $announced holds the time $time, not one as Logging writes it (YYYY-MM-DDTHH:MM:SS[.fraction]Z)"
+  # shellcheck disable=SC2034 # `epoch` reads `whole` through its name
+  whole="${BASH_REMATCH[1]}Z" fraction="${BASH_REMATCH[2]}"
+  epoch whole
+  announced_s="$epoch_s"
+  [[ "$fraction" != *[1-9]* ]] || announced_s=$((announced_s + 1))
+}
+
+# shellcheck disable=SC2034 # $since_s, $since and $earlier_s are this function's answer, read by
+fleet_since() {
+  earlier_s=0
+  if [[ -n "${FLEET_SINCE:-}" && "${FLEET_COMMIT:-}" == "$fleet" ]]; then
+    epoch FLEET_SINCE
+    earlier_s="$epoch_s" since_s="$epoch_s" since="$FLEET_SINCE"
+  else
+    since_s="$1" since="$(stamp "$1")"
+  fi
+  announcement
+  if [[ "$announced" == "$fleet" ]]; then
+    since_s="$announced_s" since="$(stamp "$announced_s")"
+  fi
+}
+
+fleet_waits() {
+  local at="$1" wait_s="$2"
+  ((at < since_s + wait_s)) || return 0
+  printf "production's fleet serves %s, and its three hours start at %s: read again at or after %s with FLEET_SINCE=%s FLEET_COMMIT=%s\n" \
+    "$fleet" "$since" "$(stamp $((since_s + wait_s)))" "$since" "$fleet"
+  exit 3
+}
+
+
+probe_numbers() {
+  local rank
+  readonly reads_per_form=200 bound_ms=200 slow_read_us=1000000
+  rank="$(p90_rank "$reads_per_form")"
+  readonly stop_after=$((reads_per_form - rank + 1))
+  readonly log_window_s=7200 log_pause_s=30 log_pauses=20
+}
+
+# shellcheck disable=SC2034 # what this function sets is its answer, read by its caller
+# shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
+probe_inputs() {
+  local names
+  replay=0
+  [[ -n "${PROBE_ID:-}${PROBE_AT:-}${PROBE_STOPPED:-}" ]] || return 0
+  [[ -n "${PROBE_ID:-}" && -n "${PROBE_AT:-}" && -n "${PROBE_STOPPED:-}" ]] ||
+    cannot_measure "PROBE_ID, PROBE_AT and PROBE_STOPPED come together, as the line that ends a look prints them"
+  [[ "$PROBE_ID" =~ ^([0-9a-f]{40})/[0-9a-f]{16}$ ]] ||
+    cannot_measure "PROBE_ID is $PROBE_ID, not a commit's 40 hex digits, a slash and 16 hex digits"
+  probe_commit="${BASH_REMATCH[1]}"
+  probe_id="$PROBE_ID"
+  probe_at="$PROBE_AT"
+  epoch PROBE_AT
+  probe_at_s="$epoch_s"
+  stopped="$PROBE_STOPPED"
+  printf -v names '%s|' "${forms[@]}"
+  if [[ "$stopped" =~ ^(${names%|}):([0-9]+)$ ]]; then
+    ((10#${BASH_REMATCH[2]} >= stop_after && 10#${BASH_REMATCH[2]} <= reads_per_form)) ||
+      cannot_measure "PROBE_STOPPED is $stopped: a probe stops after $stop_after to $reads_per_form reads of a form"
+  elif [[ "$stopped" != none ]]; then
+    cannot_measure "PROBE_STOPPED is $stopped, not none or a form and the reads sent of it, as ${forms[0]}:$stop_after"
+  fi
+  replay=1
+}
+
+# shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
+probe_replays() {
+  local relation
+  carries "$probe_commit"
+  if [[ "$carried" != "$wanted" ]]; then
+    if [[ "$carried" == yes ]]; then relation='carries'; else relation='does not carry'; fi
+    cannot_measure "probe $probe_id read $probe_commit, which $relation $merge (GitHub's compare: $compared)${BEFORE_DEPLOY:+ under BEFORE_DEPLOY=1}: it read another build"
+  fi
+  printf 'PROBE_ID given: this look sends nothing and reads back the lines of probe %s\n' "$probe_id"
+}
+
+# shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
+fleet_serves_merge() {
+  local now_s
+  fetch "$work/healthz" "$base/healthz"
+  fleet_commit "$code"
+  carries "$fleet"
+  if [[ "$carried" != "$wanted" ]]; then
+    if [[ "$carried" == yes ]]; then
+      printf "production's fleet serves %s, which carries %s (GitHub's compare: %s), and BEFORE_DEPLOY=1 measures a fleet that does not\n" \
+        "$fleet" "$merge" "$compared"
+    else
+      printf "production's fleet serves %s, which does not carry %s (GitHub's compare: %s)\n" \
+        "$fleet" "$merge" "$compared"
+    fi
+    exit 3
+  fi
+  if ((before_deploy)); then
+    printf "production's fleet serves %s, which does not carry %s (GitHub's compare: %s): BEFORE_DEPLOY=1 measures it\n" \
+      "$fleet" "$merge" "$compared"
+  else
+    now_s="$(now)"
+    fleet_since "$now_s"
+    fleet_waits "$now_s" "$1"
+  fi
+}
+
+# shellcheck disable=SC2034 # $priority and $open_issues are this function's answer
+largest_priority() {
+  local largest
+  fetch "$work/priorities" "$base/api/v1/priorities" -H "@$work/auth"
+  [[ "$code" == 200 ]] ||
+    cannot_measure "GET /api/v1/priorities answered HTTP $code: $(head -c 300 "$work/priorities" 2>/dev/null)"
+  largest="$(jq -r '[.priorities[]? | {id, open: ([.work.by_status[]?] | add // 0)}]
+    | sort_by(-.open) | .[0] // empty | "\(.id) \(.open)"' "$work/priorities" 2>/dev/null)" || largest=''
+  read -r priority open_issues <<<"$largest" || true
+  [[ -n "${priority:-}" && "${open_issues:-0}" =~ ^[1-9][0-9]*$ ]] ||
+    cannot_measure "no live priority has an open issue: $(head -c 300 "$work/priorities")"
+  printf 'priority %s: %s open issues\n' "$priority" "$open_issues"
+}
+
+# shellcheck disable=SC2034 # what this function sets is its answer, read by its caller
+# shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
+probe_starts() {
+  local now_s
+  probe_id="$fleet/$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+  [[ "$probe_id" =~ ^[0-9a-f]{40}/[0-9a-f]{16}$ ]] || cannot_measure "no probe id could be made: $probe_id"
+  now_s="$(now)"
+  probe_at_s=$((now_s - 60))
+  probe_at="$(stamp "$probe_at_s")"
+}
+
+# shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
+send_probe() {
+  local form i slow
+  local -A client_reads=()
+  probe_starts
+  stopped=none
+  for form in "${forms[@]}"; do
+    [[ "$stopped" == none ]] || break
+    slow=0
+    : >"$work/client-$form"
+    for ((i = 1; i <= reads_per_form; i++)); do
+      fetch "$work/body" "$base${probe_path[$form]}" -H "@$work/auth" -A "$agent_prefix/$probe_id/$form"
+      client_reads[$form]=$i
+      if ((i == 1)); then
+        [[ "$code" == 200 ]] ||
+          cannot_measure "${title[$form]}: the first answer of GET ${probe_path[$form]} is HTTP $code, not 200: $(head -c 300 "$work/body" 2>/dev/null)"
+        probe_first_answer "$form"
+      fi
+      printf '%d\n' $((elapsed_us / 1000)) >>"$work/client-$form"
+      ((elapsed_us <= slow_read_us)) || slow=$((slow + 1))
+      if ((slow >= stop_after)); then
+        stopped="$form:$i"
+        break
+      fi
+    done
+  done
+  for form in "${forms[@]}"; do
+    if [[ -n "${client_reads[$form]:-}" ]]; then
+      printf "%s by curl's clock: p90 %s ms over %d reads\n" \
+        "${title[$form]}" "$(p90 "$work/client-$form")" "${client_reads[$form]}"
+    else
+      printf "%s by curl's clock: not read\n" "${title[$form]}"
+    fi
+  done
+  printf 'PROBE_ID=%s PROBE_AT=%s PROBE_STOPPED=%s\n' "$probe_id" "$probe_at" "$stopped"
+}
+
+# shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
+probe_sent() {
+  local form after_stop=0
+  declare -gA sent=()
+  stopped_form=''
+  [[ "$stopped" == none ]] || stopped_form="${stopped%%:*}"
+  for form in "${forms[@]}"; do
+    if ((after_stop)); then
+      sent[$form]=0
+    elif [[ "$form" == "$stopped_form" ]]; then
+      sent[$form]="$((10#${stopped#*:}))"
+      after_stop=1
+    else
+      sent[$form]=$reads_per_form
+    fi
+  done
+}
+
+# shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
+read_probe_log() {
+  local line form status elapsed names agent_field
+  local -a lines
+  printf -v names '%s|' "${forms[@]}"
+  agent_field=" user_agent=$agent_prefix/$probe_id/(${names%|}) "
+  access_log "$@"
+  declare -gA held=() over=() failed_status=() statuses=() values=()
+  for form in "${forms[@]}"; do
+    held[$form]=0 over[$form]=0 failed_status[$form]=0 statuses[$form]='' values[$form]=''
+  done
+  mapfile -t lines <"$work/log"
+  for line in "${lines[@]}"; do
+    line=" $line "
+    [[ "$line" == *' msg="dispatch: request" '* && "$line" == *' method=GET '* &&
+      "$line" == *" route=$probe_route "* && "$line" =~ $agent_field ]] || continue
+    form="${BASH_REMATCH[1]}"
+    request_fields "$line" "a line of probe $probe_id"
+    values[$form]+="$elapsed"$'\n'
+    held[$form]=$((held[$form] + 1))
+    ((elapsed <= bound_ms)) || over[$form]=$((over[$form] + 1))
+    if ((status != 200)); then
+      failed_status[$form]=$((failed_status[$form] + 1))
+      statuses[$form]="${statuses[$form]:+${statuses[$form]} }$status"
+    fi
+  done
+}
+
+probe_complete() {
+  local form
+  for form in "${forms[@]}"; do
+    ((held[$form] >= sent[$form])) || return 1
+  done
+}
+
+# shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
+probe_log_wait() {
+  local complete_check="$1" pauses=0
+  shift
+  "$@"
+  until "$complete_check" || ((pauses >= log_pauses)); do
+    sleep "$log_pause_s"
+    pauses=$((pauses + 1))
+    "$@"
+  done
+}
+
+# shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
+probe_lines() {
+  local form total=0 counts='' log_until
+  local -a terms
+  printf -v log_until 'timestamp<="%s"' "$(stamp $((probe_at_s + log_window_s)))"
+  terms=("textPayload:\"user_agent=$agent_prefix/$probe_id/\"" "timestamp>=\"$probe_at\"" "$log_until")
+  probe_log_wait probe_complete read_probe_log "${terms[@]}"
+  for form in "${forms[@]}"; do
+    printf '%s' "${values[$form]}" >"$work/elapsed-$form"
+    total=$((total + held[$form]))
+    counts+="${held[$form]} of ${title[$form]}, "
+  done
+  ((total > 0)) ||
+    cannot_measure "no line of probe $probe_id reached the log in $((log_pause_s * log_pauses / 60)) minutes: its User-Agent header did not reach it"
+  printf 'the log holds lines of probe %s: %s\n' "$probe_id" "${counts%, }"
+}
+
+# shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
+probe_verdicts() {
+  local form name value
+  missing=0 restart=0
+  for form in "${forms[@]}"; do
+    name="${title[$form]}"
+    if ((sent[$form] == 0)); then
+      printf '%s: not read\n' "$name"
+      continue
+    fi
+    if ((held[$form] == 0)); then
+      printf '%s: none of the %d reads sent is in the log\n' "$name" "${sent[$form]}"
+      missing=1
+      continue
+    fi
+    if [[ "$form" == "$stopped_form" ]]; then
+      if ((over[$form] >= stop_after)); then
+        probe_over "$form" "$(p90 "$work/elapsed-$form")"
+      elif ((held[$form] < sent[$form])); then
+        printf '%s: %d of the %d reads sent are in the log\n' "$name" "${held[$form]}" "${sent[$form]}"
+        missing=1
+      else
+        printf '%s: stopped after %d reads, %d of them over %d ms on the server\n' \
+          "$name" "${sent[$form]}" "${over[$form]}" "$bound_ms"
+        restart=1
+      fi
+    elif ((held[$form] >= sent[$form])); then
+      value="$(p90 "$work/elapsed-$form")"
+      if ((value > bound_ms)); then
+        probe_over "$form" "$value"
+      else
+        printf '%s: p90 %d ms over %d reads, at most %d ms\n' \
+          "$name" "$value" "${held[$form]}" "$bound_ms"
+      fi
+    elif ((over[$form] >= stop_after)); then
+      probe_over "$form" "$(p90 "$work/elapsed-$form")"
+    else
+      printf '%s: %d of the %d reads sent are in the log\n' "$name" "${held[$form]}" "${sent[$form]}"
+      missing=1
+    fi
+    if ((failed_status[$form] > 0)); then
+      printf '%s: %d of its lines answered a status other than 200 (%s)\n' \
+        "$name" "${failed_status[$form]}" "${statuses[$form]}"
+      failed=1
+    fi
+  done
+}
+
+# shellcheck disable=SC2034 # $failed is the look's verdict, read by its caller
+# shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
+probe_over() {
+  printf '%s: p90 %d ms over %d reads, over %d ms\n' "${title[$1]}" "$2" "${held[$1]}" "$bound_ms"
+  failed=1
+}
+
+# shellcheck disable=SC2034 # $again_s and $again_with are this function's answer, read by its caller
+# shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
+probe_waits() {
+  local now_s span="${1:-$((log_window_s / 60)) minutes}"
+  again_s=0 again_with=''
+  ((missing || restart)) || return 0
+  now_s="$(now)"
+  if ((missing && now_s < probe_at_s + log_window_s)); then
+    again_s=$((now_s + 600))
+    again_with="PROBE_ID=$probe_id PROBE_AT=$probe_at PROBE_STOPPED=$stopped"
+    return 0
+  fi
+  ((missing == 0)) ||
+    printf 'the lines of probe %s the log lacks are lost: %s have passed since PROBE_AT\n' \
+      "$probe_id" "$span"
+  again_s=$((now_s + 3600)) again_with='no PROBE_ID'
 }

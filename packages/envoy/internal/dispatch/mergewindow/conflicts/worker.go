@@ -1,83 +1,77 @@
-// Package conflicts implements the merge window's versioned Git conflict method.
-// It depends on the standard library alone and never checks out a branch's tree.
 package conflicts
 
 import (
 	"container/list"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
-// MethodVersion names the method's steps. Raise it on any change to them: every answer carries
-// it, and the worker's cache is keyed by it.
 const MethodVersion = 1
 
-// maxQuestions is the most questions one Request, and the most pairs one ForwardMergeRequest,
-// may carry.
 const maxQuestions = 64
 
-// cacheSize is how many answers the worker keeps. An answer is a fact about four immutable
-// commits, so it never goes stale; a restart costs one cold evaluation.
 const cacheSize = 200_000
 
-// An answer names at most maxAnswerFiles files, of at most maxAnswerFileBytes together, and
-// carries at most maxAnswerErrorBytes of error text, so one pull request's thousand conflicting
-// files cannot make a response too large for its batch to be read.
 const (
 	maxAnswerFiles      = 100
 	maxAnswerFileBytes  = 8 << 10
 	maxAnswerErrorBytes = 4 << 10
 )
 
-// maxResponseBytes bounds a response's JSON: JSON escapes a byte into at most six, and 4 KiB per
-// answer covers the keys, the commits and the punctuation between files.
 const maxResponseBytes = maxQuestions*(6*(maxAnswerFileBytes+maxAnswerErrorBytes)+4<<10) + 1<<10
 
-// Verdict is one question's answer.
+const deadlineMargin = 5 * time.Second
+
+const DeadlineMargin = deadlineMargin
+
 type Verdict string
 
 const (
-	// VerdictClean: landing Head adds no conflict to Protected.
-	VerdictClean Verdict = "clean"
-	// VerdictConflict: landing Head adds a conflict to Protected, in Answer.Files.
-	VerdictConflict Verdict = "conflict"
-	// VerdictChangeConflictsBase: Head, or the layer below it, cannot land on Base cleanly.
+	VerdictClean               Verdict = "clean"
+	VerdictConflict            Verdict = "conflict"
 	VerdictChangeConflictsBase Verdict = "change_conflicts_base"
-	// VerdictError: the worker could not judge the question, for the reason in Answer.Error. Only
-	// a stack that is not up to date is cached as an error; a failed read of git is not.
-	VerdictError Verdict = "error"
+	VerdictError               Verdict = "error"
 )
 
-// Question asks whether landing Head, on top of Below landed on the request's Base ("" means
-// nothing below), adds a conflict to Protected. Below must be an ancestor of Head: a stack that is
-// not up to date is not judged.
 type Question struct {
 	Below     string `json:"below"`
 	Head      string `json:"head"`
 	Protected string `json:"protected"`
 }
 
+// Request asks Questions about the repository Repo at Base, whose commits the worker fetches with
+// FetchToken. Deadline, an RFC 3339 time in JSON and absent when zero, is the moment the caller
+// stops waiting for the response, as ForwardMergeRequest's is: where it is later than the worker's
+// clock when the request arrives, the worker answers by Deadline less deadlineMargin, and at once
+// where that moment has passed, and each question it has not answered by then has an error answer
+// that names the deadline (answerBy). The worker keeps no such answer, and the window keeps none
+// either, so the next request asks the question again. A request with no deadline, or with one
+// already past, is answered once every question is. The client sends Deadline as the caller sets
+// it and reads no deadline of its context: the window sets the one its own clock gives its pass.
 type Request struct {
 	Repo       string     `json:"repo"`
 	FetchToken string     `json:"fetch_token"`
 	Base       string     `json:"base"`
 	Questions  []Question `json:"questions"`
+	Deadline   time.Time  `json:"deadline,omitzero"`
 }
 
-// Answer is one question's verdict, with the files git names for a conflict and the reason for
-// an error. Files holds the first of them, sorted, within the answer's bounds; FileCount counts
-// them all.
+func (r Request) secrets() []string { return []string{r.FetchToken} }
+
 type Answer struct {
 	Question  Question `json:"question"`
 	Verdict   Verdict  `json:"verdict"`
@@ -87,7 +81,6 @@ type Answer struct {
 	Method    int      `json:"method"`
 }
 
-// Response holds one answer per question, in the request's order.
 type Response struct {
 	Answers []Answer `json:"answers"`
 }
@@ -102,14 +95,79 @@ type ForwardMergeRequest struct {
 	FetchToken string             `json:"fetch_token"`
 	Base       string             `json:"base"`
 	Pairs      []ForwardMergePair `json:"pairs"`
+	Deadline   time.Time          `json:"deadline,omitzero"`
+	Proxy      *Proxy             `json:"proxy,omitempty"`
 }
 
-// ForwardMergeAnswer says whether To only merges Base into From: From is an ancestor of To, and
-// every commit of From..To that Base does not hold is a merge whose other parents Base holds.
+func (r ForwardMergeRequest) secrets() []string { return r.remote().secrets() }
+
+func (r ForwardMergeRequest) remote() remote { return remote{token: r.FetchToken, proxy: r.Proxy} }
+
+type Proxy struct {
+	URL string `json:"url"`
+	CA  string `json:"ca"`
+}
+
+func (p *Proxy) password() string {
+	if p == nil {
+		return ""
+	}
+	parsed, err := url.Parse(p.URL)
+	if err != nil || parsed.User == nil {
+		return ""
+	}
+	password, _ := parsed.User.Password()
+	return password
+}
+
+func (r remote) secrets() []string { return []string{r.token, r.proxy.password()} }
+
+func parseProxy(p *Proxy) (*Proxy, error) {
+	if p == nil {
+		return nil, nil
+	}
+	parsed, err := url.Parse(p.URL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User == nil {
+		return nil, errors.New("proxy.url is no absolute http(s) URL with a host and a user (not echoed)")
+	}
+	if password, set := parsed.User.Password(); !set || password == "" {
+		return nil, errors.New("proxy.url names no password (not echoed)")
+	}
+	if !x509.NewCertPool().AppendCertsFromPEM([]byte(p.CA)) {
+		return nil, errors.New("proxy.ca holds no PEM certificate")
+	}
+	return p, nil
+}
+
 type ForwardMergeAnswer struct {
-	Pair             ForwardMergePair `json:"pair"`
-	ForwardMergeOnly bool             `json:"forward_merge_only"`
-	Error            string           `json:"error,omitempty"`
+	Pair                  ForwardMergePair `json:"pair"`
+	ForwardMergeOnly      bool             `json:"forward_merge_only"`
+	BaseMergesOnly        bool             `json:"base_merges_only"`
+	ConflictMerges        []string         `json:"conflict_merges"`
+	Error                 string           `json:"error,omitempty"`
+	baseMergesOnlyMissing bool
+}
+
+func (a ForwardMergeAnswer) DecidesBaseMergesOnly() bool {
+	return !a.baseMergesOnlyMissing
+}
+
+func (a *ForwardMergeAnswer) UnmarshalJSON(data []byte) error {
+	type wire ForwardMergeAnswer
+	var raw struct {
+		wire
+		BaseMergesOnly *bool `json:"base_merges_only"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*a = ForwardMergeAnswer(raw.wire)
+	if raw.BaseMergesOnly == nil {
+		a.baseMergesOnlyMissing = true
+	} else {
+		a.BaseMergesOnly = *raw.BaseMergesOnly
+	}
+	return nil
 }
 
 type ForwardMergeResponse struct {
@@ -128,20 +186,35 @@ type cacheEntry struct {
 
 type handler struct {
 	gitDir, origin string
+	parallel       int
+	unchanged      bool
+	mux            *http.ServeMux
 	slots          chan struct{}
 	reposMu        sync.Mutex
 	repos          map[string]*repository
 	cacheMu        sync.Mutex
 	cache          map[cacheKey]*list.Element
 	lru            list.List
+	deadlineWork   sync.WaitGroup
+	clock          deadlineClock
+	observePut     func(k int, kept bool)
+	stall          time.Duration
 }
 
-// NewHandler serves the worker's API: POST /v1/conflicts, POST /v1/forward-merges and GET
-// /livez. It has no authentication of its own, so its deployment admits Dispatch's pods alone.
-// gitDir holds a bare, blobless clone per repository; origin is the server the clones fetch
-// from; at most parallel comparisons run at once (runtime.GOMAXPROCS(0), which follows the
-// container's CPU limit, when parallel is 0 or less).
+type deadlineClock interface {
+	Now() time.Time
+	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
+}
+
 func NewHandler(gitDir, origin string, parallel int) http.Handler {
+	return newHandler(gitDir, origin, parallel, false)
+}
+
+func NewUnchangedHandler(gitDir, origin string, parallel int) http.Handler {
+	return newHandler(gitDir, origin, parallel, true)
+}
+
+func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 	if parallel <= 0 {
 		parallel = runtime.GOMAXPROCS(0)
 	}
@@ -149,43 +222,53 @@ func NewHandler(gitDir, origin string, parallel int) http.Handler {
 	if err != nil {
 		dir = gitDir
 	}
-	h := &handler{gitDir: dir, origin: strings.TrimRight(origin, "/"), slots: make(chan struct{}, parallel), repos: make(map[string]*repository), cache: make(map[cacheKey]*list.Element)}
+	h := &handler{
+		gitDir:    dir,
+		origin:    strings.TrimRight(origin, "/"),
+		parallel:  parallel,
+		unchanged: unchanged,
+		slots:     make(chan struct{}, parallel),
+		repos:     make(map[string]*repository),
+		cache:     make(map[cacheKey]*list.Element),
+		stall:     defaultStall,
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("POST /v1/conflicts", h.conflicts)
 	mux.HandleFunc("POST /v1/forward-merges", h.forwardMerges)
-	return mux
+	mux.HandleFunc("POST /v1/staging", h.stage)
+	mux.HandleFunc("POST /v1/staging-refs/delete", h.deleteStagingRefs)
+	h.mux = mux
+	return h
 }
 
-// A GitHub owner is letters, digits and hyphens; a repository name is letters, digits, '.', '-'
-// and '_'. Neither may start with '.' or '-', so neither is "." or "..", neither reads as an
-// option, and a clone's directory never meets the worker's own .home and .comparisons.
-var ownerRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
-var nameRule = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mux.ServeHTTP(w, r)
+}
 
-// A commit is its full SHA-1 in lowercase hex: no ref name, no abbreviation, nothing an option.
-var shaRule = regexp.MustCompile(`^[0-9a-f]{40}$`)
+var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
 
-// parseRepo answers repo when it is exactly <owner>/<name>, and an error naming what it is not.
-// Every path and git argument the worker builds from a repository comes from its answer.
+var shaRule = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+func CheckRepo(repo string) error {
+	_, err := parseRepo(repo)
+	return err
+}
+
 func parseRepo(repo string) (string, error) {
-	owner, name, ok := strings.Cut(repo, "/")
-	if !ok || !ownerRule.MatchString(owner) || !nameRule.MatchString(name) {
-		return "", errors.New("repo is not <owner>/<name> in GitHub's characters, with neither part starting with '.' or '-'")
+	if !repoRule.MatchString(repo) {
+		return "", errors.New("must be a GitHub owner/name (owner up to 39 characters, name up to 100), with neither part starting with '.' or '-'")
 	}
-	return owner + "/" + name, nil
+	return repo, nil
 }
 
-// parseCommit answers sha when it is a full commit SHA, and an error naming field when it is not.
-// Every git argument the worker builds from a commit comes from its answer.
 func parseCommit(field, sha string) (string, error) {
 	if !shaRule.MatchString(sha) {
-		return "", fmt.Errorf("%s is not a full commit SHA (40 lowercase hex digits)", field)
+		return "", fmt.Errorf("%s is not a whole commit id (40 lowercase hex digits, or 64 for a SHA-256 repository)", field)
 	}
 	return sha, nil
 }
 
-// parseConflicts answers req with every field checked, or the first field's error.
 func parseConflicts(req Request) (Request, error) {
 	if len(req.Questions) > maxQuestions {
 		return Request{}, fmt.Errorf("a request carries at most %d questions, and this one carries %d", maxQuestions, len(req.Questions))
@@ -198,7 +281,7 @@ func parseConflicts(req Request) (Request, error) {
 	if err != nil {
 		return Request{}, err
 	}
-	checked := Request{Repo: repo, FetchToken: req.FetchToken, Base: base, Questions: make([]Question, len(req.Questions))}
+	checked := Request{Repo: repo, FetchToken: req.FetchToken, Base: base, Questions: make([]Question, len(req.Questions)), Deadline: req.Deadline}
 	for i, q := range req.Questions {
 		var c Question
 		if c.Head, err = parseCommit(fmt.Sprintf("questions[%d].head", i), q.Head); err != nil {
@@ -217,7 +300,6 @@ func parseConflicts(req Request) (Request, error) {
 	return checked, nil
 }
 
-// parseForwardMerges answers req with every field checked, or the first field's error.
 func parseForwardMerges(req ForwardMergeRequest) (ForwardMergeRequest, error) {
 	if len(req.Pairs) > maxQuestions {
 		return ForwardMergeRequest{}, fmt.Errorf("a request carries at most %d pairs, and this one carries %d", maxQuestions, len(req.Pairs))
@@ -230,7 +312,11 @@ func parseForwardMerges(req ForwardMergeRequest) (ForwardMergeRequest, error) {
 	if err != nil {
 		return ForwardMergeRequest{}, err
 	}
-	checked := ForwardMergeRequest{Repo: repo, FetchToken: req.FetchToken, Base: base, Pairs: make([]ForwardMergePair, len(req.Pairs))}
+	proxy, err := parseProxy(req.Proxy)
+	if err != nil {
+		return ForwardMergeRequest{}, err
+	}
+	checked := ForwardMergeRequest{Repo: repo, FetchToken: req.FetchToken, Base: base, Pairs: make([]ForwardMergePair, len(req.Pairs)), Deadline: req.Deadline, Proxy: proxy}
 	for i, p := range req.Pairs {
 		var c ForwardMergePair
 		if c.From, err = parseCommit(fmt.Sprintf("pairs[%d].from", i), p.From); err != nil {
@@ -263,7 +349,6 @@ func respond(w http.ResponseWriter, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-// clip cuts s to at most n bytes, at a character boundary.
 func clip(s string, n int) string {
 	if len(s) <= n {
 		return s
@@ -271,7 +356,6 @@ func clip(s string, n int) string {
 	return strings.ToValidUTF8(s[:n], "")
 }
 
-// capFiles answers the first of files, sorted, within an answer's bounds, and how many there are.
 func capFiles(files []string) ([]string, int) {
 	kept := make([]string, 0, min(len(files), maxAnswerFiles))
 	size := 0
@@ -304,8 +388,9 @@ func (h *handler) conflicts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := time.Now()
-	response := Response{Answers: make([]Answer, len(req.Questions))}
-	h.answerAll(r.Context(), req, response.Answers)
+	response := Response{Answers: answerBy(r.Context(), h, req.Deadline, len(req.Questions), "question",
+		func(ctx context.Context, put func(k int, a Answer)) { h.answerAll(ctx, req, put) },
+		func(k int, err error) Answer { return errorAnswer(req.Questions[k], err) })}
 	failed := 0
 	for _, a := range response.Answers {
 		if a.Verdict == VerdictError {
@@ -313,7 +398,7 @@ func (h *handler) conflicts(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("merge window: a conflict question has no answer", "repo", req.Repo, "base", req.Base, "below", a.Question.Below, "head", a.Question.Head, "protected", a.Question.Protected, "error", a.Error)
 		}
 	}
-	slog.Info("merge window: answered conflict questions", "repo", req.Repo, "questions", len(req.Questions), "errors", failed, "duration", time.Since(started))
+	slog.Info("merge window: answered conflict questions", "repo", req.Repo, "questions", len(req.Questions), "errors", failed, "duration", time.Since(started), "deadline", req.Deadline.UTC().Format(time.RFC3339Nano))
 	respond(w, response)
 }
 
@@ -321,30 +406,131 @@ func cacheKeyOf(req Request, q Question) cacheKey {
 	return cacheKey{MethodVersion, req.Repo, req.Base, q.Below, q.Head, q.Protected}
 }
 
-// answerAll fills cached answers before asking Git for the remaining questions.
-func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) {
+func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a Answer)) {
 	pending := make([]int, 0, len(req.Questions))
 	groups := make([][]string, 0, len(req.Questions))
 	for i, q := range req.Questions {
 		if a, ok := h.cached(cacheKeyOf(req, q)); ok {
-			answers[i] = a
+			put(i, a)
 			continue
 		}
 		pending = append(pending, i)
 		groups = append(groups, []string{req.Base, q.Below, q.Head, q.Protected})
 	}
-	h.eachPrepared(ctx, req.Repo, req.FetchToken, groups, func(k int, err error) {
-		answers[pending[k]] = errorAnswer(req.Questions[pending[k]], err)
-	}, func(k int, repo *repository) {
-		answers[pending[k]] = h.answer(ctx, repo, req, req.Questions[pending[k]])
+	if h.unchanged {
+		h.eachPrepared(ctx, req.Repo, remote{token: req.FetchToken}, req.Base, groups, func(k int, err error) {
+			put(pending[k], errorAnswer(req.Questions[pending[k]], err))
+		}, func(k int, repo *repository) {
+			put(pending[k], h.answer(ctx, repo, req, req.Questions[pending[k]]))
+		})
+		return
+	}
+	if len(pending) == 0 {
+		return
+	}
+	repo, err := h.repository(req.Repo)
+	if err != nil {
+		for _, idx := range pending {
+			put(idx, errorAnswer(req.Questions[idx], err))
+		}
+		return
+	}
+	prepared := make([]int, 0, len(pending))
+	for k, err := range repo.prepareAll(ctx, remote{token: req.FetchToken}, groups) {
+		if err != nil {
+			put(pending[k], errorAnswer(req.Questions[pending[k]], err))
+			continue
+		}
+		prepared = append(prepared, pending[k])
+	}
+	if len(prepared) == 0 {
+		return
+	}
+	repo.enterBase(ctx, req.Base)
+	h.landAll(ctx, repo, req, prepared)
+	subBatches := min(len(prepared), h.parallel)
+	baseSize := len(prepared) / subBatches
+	extra := len(prepared) % subBatches
+	var wg sync.WaitGroup
+	start := 0
+	for b := range subBatches {
+		size := baseSize
+		if b < extra {
+			size++
+		}
+		batch := prepared[start : start+size]
+		start += size
+		wg.Go(func() {
+			if err := h.acquire(ctx); err != nil {
+				for _, idx := range batch {
+					put(idx, errorAnswer(req.Questions[idx], err))
+				}
+				return
+			}
+			defer h.release()
+			h.answerBatch(ctx, repo, req, batch, put)
+		})
+	}
+	wg.Wait()
+}
+
+func (h *handler) landAll(ctx context.Context, repo *repository, req Request, prepared []int) {
+	keys := make([]landingKey, len(prepared))
+	for k, idx := range prepared {
+		q := req.Questions[idx]
+		keys[k] = landingKey{base: req.Base, below: q.Below, head: q.Head}
+	}
+	_, missing := repo.landings.lookupBatch(keys)
+	var wg sync.WaitGroup
+	for _, key := range missing {
+		wg.Go(func() {
+			if h.acquire(ctx) != nil {
+				return
+			}
+			defer h.release()
+			repo.landOne(ctx, req.FetchToken, key)
+		})
+	}
+	wg.Wait()
+}
+
+func (h *handler) answerBatch(ctx context.Context, repo *repository, req Request, batch []int, put func(k int, a Answer)) {
+	toRunIdx := make([]int, 0, len(batch))
+	toRunQ := make([]Question, 0, len(batch))
+	for _, idx := range batch {
+		q := req.Questions[idx]
+		if a, ok := h.cached(cacheKeyOf(req, q)); ok {
+			put(idx, a)
+			continue
+		}
+		toRunIdx = append(toRunIdx, idx)
+		toRunQ = append(toRunQ, q)
+	}
+	if len(toRunQ) == 0 {
+		return
+	}
+	repo.judgeBatch(ctx, req.FetchToken, req.Base, toRunQ, func(j int, res judgeResult) {
+		q := toRunQ[j]
+		put(toRunIdx[j], h.finalizeAnswer(cacheKeyOf(req, q), q, res))
 	})
 }
 
-// eachPrepared fetches, together, the commits of groups that the clone of name lacks, then calls
-// answer with each group whose commits the clone holds, all at once, each within a comparison
-// slot. It calls fail with the error of each group it could not prepare or that found no slot.
-// With no groups it makes no clone.
-func (h *handler) eachPrepared(ctx context.Context, name, token string, groups [][]string, fail func(k int, err error), answer func(k int, repo *repository)) {
+func (h *handler) finalizeAnswer(key cacheKey, q Question, res judgeResult) Answer {
+	if errors.Is(res.err, errStackNotUpToDate) {
+		a := errorAnswer(q, res.err)
+		h.remember(key, a)
+		return a
+	}
+	if res.err != nil {
+		return errorAnswer(q, res.err)
+	}
+	a := Answer{Question: q, Verdict: res.verdict, Method: MethodVersion}
+	a.Files, a.FileCount = capFiles(res.files)
+	h.remember(key, a)
+	return a
+}
+
+func (h *handler) eachPrepared(ctx context.Context, name string, via remote, enter string, groups [][]string, fail func(k int, err error), answer func(k int, repo *repository)) {
 	if len(groups) == 0 {
 		return
 	}
@@ -355,8 +541,12 @@ func (h *handler) eachPrepared(ctx context.Context, name, token string, groups [
 		}
 		return
 	}
+	errs := repo.prepareAll(ctx, via, groups)
+	if enter != "" && slices.Contains(errs, nil) {
+		repo.enterBase(ctx, enter)
+	}
 	var wg sync.WaitGroup
-	for k, err := range repo.prepareAll(ctx, token, groups) {
+	for k, err := range errs {
 		if err != nil {
 			fail(k, err)
 			continue
@@ -373,28 +563,13 @@ func (h *handler) eachPrepared(ctx context.Context, name, token string, groups [
 	wg.Wait()
 }
 
-// answer judges q within the comparison slot eachPrepared holds, unless another request cached
-// its answer while this one waited for the slot, and caches the answer. A stack that is not up to
-// date is a fact about its commits, so its error is cached too; any other error is not, and the
-// next request asks git again.
 func (h *handler) answer(ctx context.Context, repo *repository, req Request, q Question) Answer {
 	key := cacheKeyOf(req, q)
 	if a, ok := h.cached(key); ok {
 		return a
 	}
-	verdict, files, err := repo.judge(ctx, req.FetchToken, req.Base, q)
-	if errors.Is(err, errStackNotUpToDate) {
-		answer := errorAnswer(q, err)
-		h.remember(key, answer)
-		return answer
-	}
-	if err != nil {
-		return errorAnswer(q, err)
-	}
-	answer := Answer{Question: q, Verdict: verdict, Method: MethodVersion}
-	answer.Files, answer.FileCount = capFiles(files)
-	h.remember(key, answer)
-	return answer
+	verdict, files, err := repo.judgeUnchanged(ctx, req.FetchToken, req.Base, q)
+	return h.finalizeAnswer(key, q, judgeResult{verdict: verdict, files: files, err: err})
 }
 
 func (h *handler) acquire(ctx context.Context) error {
@@ -445,8 +620,9 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := time.Now()
-	response := ForwardMergeResponse{Answers: make([]ForwardMergeAnswer, len(req.Pairs))}
-	h.forwardAll(r.Context(), req, response.Answers)
+	response := ForwardMergeResponse{Answers: answerBy(r.Context(), h, req.Deadline, len(req.Pairs), "pair",
+		func(ctx context.Context, put func(k int, a ForwardMergeAnswer)) { h.forwardAll(ctx, req, put) },
+		func(k int, err error) ForwardMergeAnswer { return forwardErrorAnswer(req.Pairs[k], err) })}
 	failed := 0
 	for _, a := range response.Answers {
 		if a.Error != "" {
@@ -458,22 +634,89 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 	respond(w, response)
 }
 
-func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, answers []ForwardMergeAnswer) {
+func answerBy[A any](ctx context.Context, h *handler, deadline time.Time, n int, what string, all func(ctx context.Context, put func(k int, a A)), late func(k int, err error) A) []A {
+	now, withDeadline := time.Now, context.WithDeadline
+	if h.clock != nil {
+		now, withDeadline = h.clock.Now, h.clock.WithDeadline
+	}
+	arrived := now()
+	if deadline.IsZero() || !deadline.After(arrived) {
+		answers := make([]A, n)
+		all(ctx, func(k int, a A) { answers[k] = a })
+		return answers
+	}
+	respondBy := deadline.Add(-deadlineMargin)
+	answers := &deadlineAnswers[A]{observe: h.observePut, answers: make([]A, n), answered: make([]bool, n)}
+	if respondBy.After(arrived) {
+		work, cancel := withDeadline(ctx, respondBy)
+		defer cancel()
+		answers.work = work
+		done := make(chan struct{})
+		h.deadlineWork.Go(func() {
+			defer close(done)
+			all(work, answers.put)
+		})
+		select {
+		case <-done:
+		case <-work.Done():
+		}
+	}
+	return answers.take(deadline, what, late)
+}
+
+type deadlineAnswers[A any] struct {
+	work     context.Context
+	observe  func(k int, kept bool)
+	mu       sync.Mutex
+	answers  []A
+	answered []bool
+}
+
+func (c *deadlineAnswers[A]) put(k int, a A) {
+	c.mu.Lock()
+	kept := c.work.Err() == nil
+	if kept {
+		c.answers[k], c.answered[k] = a, true
+	}
+	c.mu.Unlock()
+	if c.observe != nil {
+		c.observe(k, kept)
+	}
+}
+
+func (c *deadlineAnswers[A]) take(deadline time.Time, what string, late func(k int, err error) A) []A {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var lateErr error
+	for k, answered := range c.answered {
+		if answered {
+			continue
+		}
+		if lateErr == nil {
+			lateErr = fmt.Errorf(LateAnswerPrefix+"%s by %s, %s before the request's deadline %s",
+				what, deadline.Add(-deadlineMargin).Format(time.RFC3339Nano), deadlineMargin, deadline.Format(time.RFC3339Nano))
+		}
+		c.answers[k] = late(k, lateErr)
+	}
+	return c.answers
+}
+
+func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, put func(k int, a ForwardMergeAnswer)) {
 	groups := make([][]string, len(req.Pairs))
 	for k, pair := range req.Pairs {
 		groups[k] = []string{req.Base, pair.From, pair.To}
 	}
-	h.eachPrepared(ctx, req.Repo, req.FetchToken, groups, func(k int, err error) {
-		answers[k] = forwardErrorAnswer(req.Pairs[k], err)
+	h.eachPrepared(ctx, req.Repo, req.remote(), "", groups, func(k int, err error) {
+		put(k, forwardErrorAnswer(req.Pairs[k], err))
 	}, func(k int, repo *repository) {
-		answers[k] = h.forward(ctx, repo, req, req.Pairs[k])
+		put(k, h.forward(ctx, repo, req, req.Pairs[k]))
 	})
 }
 
 func (h *handler) forward(ctx context.Context, repo *repository, req ForwardMergeRequest, pair ForwardMergePair) ForwardMergeAnswer {
-	only, err := repo.forwardMergeOnly(ctx, req.FetchToken, req.Base, pair)
+	answer, err := repo.forwardMergeOnly(ctx, req.remote(), req.Base, pair)
 	if err != nil {
 		return forwardErrorAnswer(pair, err)
 	}
-	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: only}
+	return answer
 }

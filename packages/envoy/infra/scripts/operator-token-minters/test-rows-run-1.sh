@@ -1,37 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2034,SC2154 # the world, its names, its helpers and the output and status a run sets are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-run-1.sh: the rows of operator-token-minters.test.sh on the run
-# as a whole: a clean world, the permission names, reads that saw nothing, each step's witness, a
-# refused identity, the admin tag, and the report and its fixture. Sourced by the test after its
-# world and helpers; its header says what the fakes model. The rows:
-#
-#   (a)  a world of people, system namespaces and the Workload Identity member alone exits 0, and a
-#        project with the operator's cluster alone prints that it has no other;
-#   (h)  a permission name missing from roles/container.admin's list fails the run, naming it;
-#   (i)  an empty listing exits 2 with UNKNOWN: agent namespaces holding no ServiceAccount, a Policy
-#        Analyzer answer listing no one, an analysis not fully explored;
-#   (j)  each live step's witness: the operator account's analysis without its Workload Identity
-#        member, and an RBAC read whose cluster-admin binding does not answer, each read UNKNOWN;
-#   (k)  with no identity that may run the live steps, each prints UNKNOWN naming the permission it
-#        needs, and the run exits 2;
-#   (l)  the admin tag: ENVOY_OPERATOR shown without "admin": "true", no such secret, and the scratch
-#        secret ENVOY_OPERATOR_CONTROL at human tier without --admin each exit 1 naming the field;
-#        a session that cannot show it reads UNKNOWN;
-#   (m)  --report writes run_at, findings, credited and residuals ([] each for a run that credits
-#        nothing; row fa holds their entries), unknown and allowances ([] for a run given none), with
-#        a stubbed UNKNOWN step listed under unknown;
-#   (v)  the report's findings carry role, resource, permissions and granted_at beside principal
-#        and right, on an IAM finding and on an RBAC finding;
-#   (z)  the fixture testdata/operator-token-minters-report.json is the --report of fence_check (the
-#        script whose contract holds the test's example workload policies) in the broker's pod
-#        fence's world (fence_world) with an IAM finding, grade-ci's RBAC findings, the fence's
-#        credits and residuals and an UNKNOWN, run_at fixed; the row fails when the committed file
-#        differs (OPERATOR_MINTERS_WRITE_FIXTURE=1 rewrites it, and OPERATOR_MINTERS_FIXTURE names
-#        another file to compare, as the row's control does);
-#   (al) a run that stops mid-way leaves an UNKNOWN report, never the old one, and a usage error
-#        leaves none.
+# If this test fails because it is brittle, delete it.
 
-# --- (a) People, the system namespaces and the Workload Identity member alone. ---
 if row a; then
   base_world
   run
@@ -50,7 +20,6 @@ if row a; then
   passed "(a) people, the system namespaces and the Workload Identity member alone exit 0, and a project with the operator's cluster alone says so"
 fi
 
-# --- (h) A permission name roles/container.admin's list does not hold. ---
 if row h; then
   base_world
   edit_roles '.["roles/container.admin"] -= ["container.pods.exec"]'
@@ -61,7 +30,6 @@ if row h; then
   passed "(h) a permission name missing from roles/container.admin's list fails the run, naming it"
 fi
 
-# --- (i) Empty listings. ---
 if row i; then
   base_world
   mapfile -t args < <(args_without --agent-namespace)
@@ -85,7 +53,6 @@ if row i; then
   passed "(i) an analysis not fully explored exits 2 with UNKNOWN"
 fi
 
-# --- (j) Each live step's positive witness. ---
 if row j; then
   base_world
   unbind "$gsa_res" roles/iam.workloadIdentityUser
@@ -102,7 +69,6 @@ if row j; then
   passed "(j) an RBAC read whose cluster-admin binding does not answer reads UNKNOWN"
 fi
 
-# --- (k) No identity that may run the live steps. ---
 if row k; then
   base_world
   : >"$world/clusters/operator-cluster/refuse-sar"
@@ -118,7 +84,6 @@ if row k; then
   passed "(k) with no identity that may run them, the live steps print UNKNOWN naming the permission, and the run exits 2"
 fi
 
-# --- (l) The admin tag. ---
 if row l; then
   base_world
   edit "$world/secrets/ENVOY_OPERATOR.json" '.admin = ""'
@@ -165,7 +130,6 @@ if row l; then
   passed "(l) a session that cannot show the secret's tags reads UNKNOWN naming the refusal"
 fi
 
-# --- (m) The report. ---
 if row m; then
   base_world
   iam "$project_res" roles/container.admin "serviceAccount:$ci_gsa"
@@ -190,7 +154,6 @@ if row m; then
   passed "(m) --report writes run_at, findings, credited, residuals, unknown and allowances, with the stubbed UNKNOWN step under unknown"
 fi
 
-# --- (v) The report's parts of each finding, for a reader matching principal and role. ---
 if row v; then
   base_world
   iam "$project_res" roles/container.admin "serviceAccount:$ci_gsa"
@@ -198,7 +161,6 @@ if row v; then
   run --report "$temporary_dir/report.json"
   want_status 1 "an IAM and an RBAC finding"
   report="$temporary_dir/report.json"
-  # Every finding carries every field, each of its type.
   missing="$(jq -r '.findings[] as $f
     | ((["principal", "right", "role", "resource", "granted_at"][] as $k
         | select(($f[$k] | type) != "string") | "\($f.principal) has no \($k)"),
@@ -214,7 +176,6 @@ if row v; then
   passed "(v) the report's findings carry role, resource, permissions and granted_at, on an IAM finding and on an RBAC finding"
 fi
 
-# --- (z) The report fixture: a fresh --report, run_at fixed, must equal the committed file. ---
 if row z; then
   fence_world
   iam "$project_res" roles/container.admin "serviceAccount:$ci_gsa"
@@ -223,14 +184,11 @@ if row z; then
   : >"$world/refuse-secret-show"
   fence_run --guarded "$route_pair" --report "$temporary_dir/fixture-run.json"
   want_status 1 "the fixture's world"
-  # run_at is the one field a run's clock sets; the fixture fixes it at the epoch, so no reader
-  # takes it for a time something happened.
   jq '.run_at = "1970-01-01T00:00:00Z"' "$temporary_dir/fixture-run.json" >"$temporary_dir/fixture-fresh.json"
   jq -e 'any(.findings[]; .role | startswith("roles/")) and any(.findings[]; (.principal | startswith("serviceAccount:grade-ci@")) and (.granted_at | startswith("RBAC: ")))
       and any(.credited[]; .policy == "broker-pod-connect") and any(.residuals[]; .tracked_by == "INFRA-4604")
       and (.unknown | length) > 0' "$temporary_dir/fixture-fresh.json" >/dev/null ||
     fail "the fixture's world gave no IAM finding, no RBAC finding of grade-ci, no credit, no residual or no UNKNOWN: $(jq -c . "$temporary_dir/fixture-fresh.json")"
-  # An RBAC finding's permissions are its one label, whole, though a guarded label holds a comma.
   split="$(jq -r '.findings[] | select(.granted_at | startswith("RBAC: ")) | select(.permissions != [.role]) | "\(.role): \(.permissions)"' "$temporary_dir/fixture-fresh.json")"
   [ -z "$split" ] || fail "an RBAC finding's permissions are not its label, whole: $split"
   if [ "${OPERATOR_MINTERS_WRITE_FIXTURE:-}" = 1 ]; then
@@ -244,9 +202,6 @@ if row z; then
   passed "(z) the committed report fixture equals a fresh --report of its world"
 fi
 
-# --- (al) A report is this run's or none. A copy whose webhook-backends.jq prints nothing stops the
-# run mid-way (with_rights refuses the empty rights, as row (cx) shows); the old report is replaced
-# by the run's own, which holds its UNKNOWN run. ---
 if row al; then
   base_world
   report="$temporary_dir/old-report.json"

@@ -1,37 +1,35 @@
+/** @stack real two live documents, each with its own room; the margin sits on the live document;
+ *  the reading pane draws the anchored comment thread inside its document's live room, which the
+ *  stub layer does not serve */
+import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { openAgents } from "./agents";
+import { listMyReplies } from "./api";
+import { drawer } from "./inbox-drawer";
+import { inboxPane, selectRow } from "./inbox-pane";
+import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { expect, test } from "./test";
 import {
+  collapsedParts,
   DECISION_BLOCK,
   expand,
   FOLD_ORDERS,
   foldParts,
+  openInPane,
   REPLIES,
   ROOT,
   readAskThrough,
+  readThrough,
   seedThreads,
   setThreadOrder,
   verticalOrder,
 } from "./threads-order";
 import { asUser } from "./users";
 
-/**
- * One thread order everywhere (INFRA-450), in the two surfaces that sit on the live document: a
- * document block's thread in the spec, and the margin thread beside the passage it is about,
- * with the Conversation card next to it. The Inbox's own surfaces - its reading pane, its card
- * and an ask's own thread - are in `threads-order.stub.e2e.ts`, and the three threads both
- * files are read over are in `threads-order.ts`.
- *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
- */
-
 test("a document block's thread folds and places its box by the chosen order", async ({
   browser,
 }) => {
-  // Two live documents, each opened with its own room and editor.
   test.slow();
   const seeded = await seedThreads();
-  // The block's card marks the thread read as the reader looks at it, so it folds by the
-  // reader's unread set rather than by count alone: read through reply 4, leaving 5 and 6.
   await readAskThrough(seeded.blockIssue, seeded.blockAsk, 4);
   const alice = await asUser(browser, "alice");
   try {
@@ -40,9 +38,6 @@ test("a document block's thread folds and places its box by the chosen order", a
       await page.goto("/");
       await setThreadOrder(page, order);
       await page.goto(`/issues/${seeded.blockIssue}/spec`);
-      // The block holds the thread's section and, beside it, the control that reveals the
-      // reply box: a collapsed thread puts the box after its own Write a reply (`AskCard`'s
-      // `thread="collapsed"`), so the block is what the order places both in.
       const block = page.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
       const parts = foldParts(block, 4);
       await expect(block.getByTestId(`thread-${seeded.blockAsk}`), order).toBeVisible();
@@ -69,8 +64,6 @@ test("a margin thread and the Conversation show every reply in the chosen order"
     await page.goto("/");
     await setThreadOrder(page, "oldest");
 
-    // A thread card is collapsed until the reader opens it, on the tab and in the margin alike,
-    // and an opened one shows every reply: neither surface folds.
     await page.goto(`/issues/${seeded.commentIssue}/conversation`);
     const card = page.locator(`[data-turn="comment:${seeded.comment}"]`);
     await expect(card).toBeVisible();
@@ -81,7 +74,6 @@ test("a margin thread and the Conversation show every reply in the chosen order"
       REPLIES.map((reply) => expect.stringContaining(reply))
     );
 
-    // The issue's margin draws the same thread, the same way.
     await page.goto(`/issues/${seeded.commentIssue}/spec?comment=${seeded.comment}`);
     const margin = page.locator(`[data-margin-item="${seeded.comment}"]`);
     await expect(margin).toBeVisible();
@@ -100,7 +92,6 @@ test("a margin thread and the Conversation show every reply in the chosen order"
       })
     ).toEqual(["root", "last", "box"]);
 
-    // Newest first turns both round and puts the box under the root.
     await setThreadOrder(page, "newest");
     await page.goto(`/issues/${seeded.commentIssue}/conversation`);
     await expand(card);
@@ -123,6 +114,105 @@ test("a margin thread and the Conversation show every reply in the chosen order"
         root: margin.getByText(ROOT).first(),
       })
     ).toEqual(["root", "box", "first"]);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("the Inbox's pane, its reading view and the drawer's card read a thread in the chosen order, and keep it over a reload", async ({
+  browser,
+}) => {
+  const scene = await seedThreads();
+  await readThrough(scene.commentIssue, scene.comment, 4);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    await page.goto("/");
+    const id = replyRowId(scene.comment);
+
+    await setThreadOrder(page, "oldest");
+    let body = await openInPane(page, id);
+    const box = body.getByRole("textbox", { name: "Reply" });
+    expect(await verticalOrder(collapsedParts(body, 4, box))).toEqual([
+      "root",
+      "fold",
+      "reply-5",
+      "reply-6",
+      "box",
+    ]);
+    expect(
+      await inboxPane(page).evaluate((pane, text) => {
+        let scroller = pane;
+        for (const candidate of pane.querySelectorAll<HTMLElement>("*")) {
+          const overflow = window.getComputedStyle(candidate).overflowY;
+          if (overflow === "auto" || overflow === "scroll") {
+            scroller = candidate;
+            break;
+          }
+        }
+        const fifth = [...pane.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]")].find(
+          (turn) => (turn.textContent ?? "").includes(text)
+        );
+        if (fifth === undefined) return false;
+        const box = scroller.getBoundingClientRect();
+        const rect = fifth.getBoundingClientRect();
+        return rect.bottom > box.top && rect.top < box.bottom;
+      }, REPLIES[4] ?? "")
+    ).toBe(true);
+
+    await setThreadOrder(page, "newest");
+    body = await openInPane(page, id);
+    expect(
+      await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
+    ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
+
+    await page.reload();
+    body = await openInPane(page, id);
+    expect(
+      await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
+    ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
+
+    await page.setViewportSize({ height: 900, width: 1024 });
+    await page.goto("/");
+    await selectRow(page, id);
+    body = inboxPane(page).locator("[data-inbox-thread-body]");
+    await expect(page.getByTestId("inbox-reading-view")).toBeVisible();
+    expect(
+      await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
+    ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
+    await openAgents(page);
+    await page.keyboard.press("i");
+    const card = drawer(page).locator(`[data-inbox-row="${id}"] [data-inbox-thread-body]`);
+    await expect(card).toBeVisible();
+    expect(
+      await verticalOrder(collapsedParts(card, 4, card.getByRole("textbox", { name: "Reply" })))
+    ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("an unread reply is never folded: with 3 to 6 unread the fold holds only 1 and 2", async ({
+  browser,
+}) => {
+  const scene = await seedThreads();
+  await readThrough(scene.commentIssue, scene.comment, 2);
+  const { rows } = await listMyReplies({ kind: INBOX_THREAD_KINDS, state: "unread" });
+  expect(rows?.find((row) => row.thread_id === scene.comment)?.unread_count).toBe(4);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    await page.goto("/");
+    await setThreadOrder(page, "oldest");
+    const body = await openInPane(page, replyRowId(scene.comment));
+    await expect(body.getByRole("button", { name: "Show 2 earlier replies" })).toBeVisible();
+    await expect(body.locator("[data-inbox-thread-turn]")).toHaveCount(5);
+    for (const reply of REPLIES.slice(2)) {
+      await expect(body.getByText(reply)).toBeVisible();
+    }
+    await expect(body.getByText(REPLIES[1] ?? "")).toHaveCount(0);
   } finally {
     await alice.close();
   }

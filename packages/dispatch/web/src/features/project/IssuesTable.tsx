@@ -1,6 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import type { FilterFn, RowSelectionState } from "@tanstack/react-table";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type FocusEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import {
@@ -12,7 +21,12 @@ import {
   useDataTable,
 } from "../../components/DataTable";
 import type { FilterChip } from "../../components/filter-chips";
-import { ARM_ON_PRESS, armHandOff, useFocusPlace } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  armHandOff,
+  focusedOutOfSight,
+  useFocusPlace,
+} from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import type { PagerOptions } from "../../components/Pager";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
@@ -24,21 +38,23 @@ import {
   useAddressNavigate,
   usePageAddress,
 } from "../../lib/page-address";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
   focusVisibleRing,
-  textMutedOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
-import { useAgentRegistry } from "../refs/agent-registry";
+} from "../../theme/shell-classes";
+import { PRIORITY_TRIGGER_SELECTOR } from "../issue/PriorityControl";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { EpicNameDialog } from "./EpicNameDialog";
 import { useIssueFilters } from "./issue-filters";
+import { tableStorageKey } from "./issues-table-action-storage";
 import { ISSUES_NOT_LOADED, useIssueTableActions } from "./issues-table-actions";
 import {
+  AllInContext,
   type IssueTableColumnId,
   type IssueTableWidths,
   issueTableLayout,
@@ -50,6 +66,7 @@ import {
   answeredWhole,
   type IssueListing,
   listsQueued,
+  readsInPages,
   useIssueTableItems,
 } from "./issues-table-data";
 import {
@@ -61,6 +78,7 @@ import {
   ISSUE_GROUP_ATTRIBUTE,
   ISSUE_LINK_ATTRIBUTE,
   ISSUE_ROW_ATTRIBUTE,
+  ISSUE_ROWS_WAIT,
   type Item,
   isEpic,
   matchesFilters,
@@ -68,18 +86,29 @@ import {
   NOBODY_FACET,
   narrowsNothing,
   PAGE_SIZES,
-  tableStorageKey,
+  pageStartsIn,
+  SERVER_ORDER,
   UNCLAIMED_FACET,
+  viewAnsweredByRead,
 } from "./issues-table-model";
-import { IssueTableSelection, IssueTableStatus, IssueTableToolbar } from "./issues-table-page";
+import {
+  IssueTableSelection,
+  IssueTableStatus,
+  IssueTableStatusWaiting,
+  IssueTableToolbar,
+} from "./issues-table-page";
 import { GroupRow, IssueRow } from "./issues-table-rows";
 import { useTableView } from "./issues-table-view";
 import { OpenedLabelsContext } from "./LabelsGroup";
 import { issueIsUnread } from "./UnreadDot";
+import { usePriorityPick } from "./usePriorityPick";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
 /** Status offers Done before the closed issues it would count are read. */
 const DONE_UNLOADED: ReadonlyMap<string, readonly string[]> = new Map([["status", ["done"]]]);
+/** The rows a table read in pages draws while the view asks for more than its read answers: none,
+ *  since a sort or a filter over the first page alone would answer over part of the listing. */
+const NO_ITEMS: Item[] = [];
 /** The one layout key of every table scoped to a priority that names no layout of its own: the
  *  work advancing a priority is one table wherever it is drawn, so the columns a reader drags
  *  there are dragged once rather than once per priority. A priority's own page names its own
@@ -128,17 +157,18 @@ const ISSUE_TABLE_PAGER: PagerOptions = {
 /**
  * A table of issues: a project's, or the work advancing one priority. Its groups, in this order,
  * each on a line of its own: Notices (a read that failed, the closed issues loading), Statuses
- * (`IssueTableStatus`: the counts and the status bar), Toolbar (`IssueTableToolbar`: search,
- * filters, the chips of every narrowing that is on - the chip of a table showing only some rows
- * among them - columns and view), Feedback (the line that says how a table action went; an
- * interrupted action's Finish and Dismiss; the warning that an epic's creation got no answer,
- * with Dismiss; and the warning that an epic of that title exists, with Create anyway and Cancel
- * new epic), Table (the rows, in their own box that scrolls sideways with its key columns pinned
- * at the left, the data-table exception of the Layout rule in `web/src/AGENTS.md`, then the
- * pager) and, while rows are ticked, Selection (`IssueTableSelection`, over the page rather than
- * in it). The action dialogs open over it. Each group lays out its own entries; which rows'
- * labels the reader opened is the table's (`OpenedLabelsContext`), since a row the window stops
- * drawing loses its own state.
+ * (`IssueTableStatus`: the counts and the status bar, one height whatever they count, which
+ * `IssueTableStatusWaiting` keeps while the rest of the issues loads), Toolbar
+ * (`IssueTableToolbar`: search, filters, the chips of every narrowing that is on - the chip of a
+ * table showing only some rows among them - columns and view), Feedback (the line that says how a
+ * table action went; an interrupted action's Finish and Dismiss; the warning that an epic's
+ * creation got no answer, with Dismiss; and the warning that an epic of that title exists, with
+ * Create anyway and Cancel new epic), Table (the rows, in their own box that scrolls sideways with
+ * its key columns pinned at the left, the data-table exception of the Layout rule in
+ * `web/src/AGENTS.md`, then the pager) and, while rows are ticked, Selection
+ * (`IssueTableSelection`, over the page rather than in it). The action dialogs open over it. Each
+ * group lays out its own entries; which rows' labels the reader opened is the table's
+ * (`OpenedLabelsContext`), since a row the window stops drawing loses its own state.
  */
 export function IssuesTable({
   empty,
@@ -168,12 +198,8 @@ export function IssuesTable({
    *  and the selection's bar keeps Start next. `wrapTitles: true` wraps each row's title onto as
    *  many as eight lines, ending in '…' with the whole title in its tooltip where it runs
    *  longer, where a project's table clamps it to two lines that end in '…': a table read by its
-   *  titles, as each fault list of the priorities page and a priority's work table are.
-   *  `statusLegend: true` draws each segment of the status bar as its count alone where the
-   *  segments with their names are wider than the bar, and the names in a legend under it
-   *  (`IssueTableStatus`), so no name is cut at the bar's edge: each of those tables stands in a
-   *  box narrower than a project's, whose bar keeps its names and wraps them onto further lines
-   *  on a phone. Each of those gives its own; unset, the table opens as a project's table does. */
+   *  titles, as each fault list of the priorities page and a priority's work table are. Each of
+   *  those gives its own; unset, the table opens as a project's table does. */
   layout?: {
     readonly key: string;
     readonly opens: readonly IssueTableColumnId[];
@@ -181,7 +207,6 @@ export function IssuesTable({
     readonly rowActions?: boolean;
     readonly pins?: readonly IssueTableColumnId[];
     readonly wrapTitles?: boolean;
-    readonly statusLegend?: boolean;
   };
   /** What this table lists: one project's issues, or the issues advancing one priority, which
    *  belong to no project (`issues-table-data.ts`). */
@@ -201,8 +226,14 @@ export function IssuesTable({
   // Whether the listing's one open read is every row it holds, so the table reads no closed
   // issue beside it (`answeredWhole`).
   const whole = answeredWhole(listing);
+  // Whether the table draws its listing's first page while the whole read is out
+  // (`readsInPages`): the work under one priority, or in flight under none, which opens in the
+  // server's own order, the one its first page is drawn in.
+  const paged = readsInPages(listing);
+  // The sort the table opens with, which its link leaves out (`useTableView`).
+  const defaultSorting = paged ? SERVER_ORDER : undefined;
   const { params, view, setFilters, setGrouping, setPagination, setSearch, setSorting } =
-    useTableView(stateKey);
+    useTableView(stateKey, defaultSorting);
   const address = usePageAddress();
   const navigate = useAddressNavigate();
   const { sorting, grouping, filters, search } = view;
@@ -258,10 +289,10 @@ export function IssuesTable({
   const wantsDone = !whole && (statusPicked.length === 0 || statusPicked.includes("done"));
   const claimPicked = (filters.find((filter) => filter.id === "claim")?.value ?? []) as string[];
   // Which claims have lapsed is the agent registry's answer, read only while the Claimed by
-  // filter asks for it: because it is picked, or because its panel is open and counting.
+  // filter asks for it: because it is picked, or because its panel is open and counting. It names
+  // the claim holder of every listed issue (`useIssueTableItems`).
   const wantsFree = claimPicked.includes(UNCLAIMED_FACET);
   const readsRegistry = wantsFree || openFilter === "claim";
-  const registry = useAgentRegistry(readsRegistry);
   const {
     all,
     allItems,
@@ -272,10 +303,26 @@ export function IssuesTable({
     issues,
     listingError,
     missingParents,
-  } = useIssueTableItems(listing, { wantsDone, registry });
+    registry,
+  } = useIssueTableItems(listing, { readsRegistry, wantsDone });
   const loading = issues.isPending || userState.isPending;
   const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
   const loaded = !loading && !failed;
+  // A listing read in pages draws its first page as soon as it is in, in the server's order,
+  // while its whole read is out (`useListingRead`). What waits for that read is `AllInContext`'s
+  // rule, which `loadingRest` and `waitingForRows` carry here: a view its read does not answer yet
+  // (`viewAnsweredByRead`) draws no row. Nothing counts the rows after the whole read failed
+  // either: it would count part of the listing as the whole.
+  const loadingRest = paged && loaded && !issues.allIn;
+  const rowsIn = issues.data?.length ?? 0;
+  const waitingForRows =
+    loadingRest &&
+    (flags.needsYou || flags.unread || !viewAnsweredByRead(view, doneLoaded, rowsIn));
+  // What the listing's alert says it could not load (`listingError`): closed issues where the
+  // read of every issue failed before it answered, while the open read's rows are drawn, and
+  // issues where the whole read of a listing read in pages failed, whose missing rows are open
+  // issues as well.
+  const closedMissing = wantsDone && listingError?.data === undefined;
   // The issues an address names with `only=`, which the table shows alone until its chip is
   // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.
@@ -309,9 +356,10 @@ export function IssuesTable({
   // the narrowing back (`useAddressNavigate`'s `replace: false`). The toolbar is drawn in every
   // state, so the chip counts what it shows only once the rows the table waits on are in: not
   // beside the loading skeleton, not after a failed read, and not while the closed issues it
-  // asked for are still out, where it would count rows the table has not read. Until then it
-  // names its narrowing alone.
-  const counted = loaded && listingError === undefined && (!wantsDone || doneLoaded);
+  // asked for, or the whole read of a listing read in pages, are still out, where it would
+  // count rows the table has not read. Until then it names its narrowing alone.
+  const counted =
+    loaded && listingError === undefined && (!wantsDone || doneLoaded) && issues.allIn;
   const pickedChip: FilterChip | undefined =
     picked === null
       ? undefined
@@ -337,7 +385,7 @@ export function IssuesTable({
   );
 
   const model = useDataTable<Item>({
-    rows: items,
+    rows: waitingForRows ? NO_ITEMS : items,
     columns,
     getRowId: (item) => item.issue.key,
     layout,
@@ -358,6 +406,10 @@ export function IssuesTable({
   const leaves = () => model.displayRows.flatMap(({ row }) => (row.getIsGrouped() ? [] : [row.id]));
   // The List's own stop: its named table, which is drawn with no row as well.
   const tableStop = () => model.layout.scrollRef.current?.querySelector("table") ?? null;
+  // The bar's own element while it is drawn (`SelectionBar`'s `barRef`): the one bar that covers
+  // the table for a landing of the bar's hand-off (`MarkedList`'s `bar`, below), and where the
+  // press that answers a dialog the bar opened arms that hand-off (`armAtBar`, below).
+  const barRef = useRef<HTMLElement>(null);
   // The bar's hand-off (`useLastMarkedPlace`): the checkbox of the issue marked last while the
   // table lists it, drawing its row first where the window has not (`drawRow`, below), out of
   // sight or not. After a press that took that issue out of the view - off the list, or out of
@@ -377,6 +429,7 @@ export function IssuesTable({
   // row has gone.
   const leavingNow = useRef<((key: string) => boolean) | undefined>(undefined);
   const landAtPlace = useLastMarkedPlace({
+    bar: () => barRef.current,
     control: (key) =>
       model.layout.scrollRef.current
         ?.querySelector(`[${ISSUE_ROW_ATTRIBUTE}="${CSS.escape(key)}"]`)
@@ -408,9 +461,6 @@ export function IssuesTable({
     landAtPlace.land();
     return null;
   };
-  // The bar's own element while it is drawn (`SelectionBar`'s `barRef`): where the press that
-  // answers a dialog the bar opened arms the bar's hand-off (`armAtBar`, below).
-  const barRef = useRef<HTMLElement>(null);
   // A control of the table's head - a column filter, or the list it opened in a portal of its
   // own - goes with the table when a press in it sends the List back to its skeleton. Each notice
   // under the toolbar is a container of its own for this hand-off (`HAND_OFF_CONTAINER`): the
@@ -444,6 +494,36 @@ export function IssuesTable({
     },
     () => null
   );
+  // A pick in a row's Priority that sorts the row out of the window the table draws takes the
+  // row's trigger off the page with it, and the table's own hand-off then walks the focus back
+  // from the row's old place (`DataTable`). The focus follows the row instead, as it does a row
+  // that moves inside the window: the table draws the row where it sorts now and its own trigger
+  // takes the focus (`focusRow`). It follows by the rule the Board shares (`usePriorityPick`), and
+  // never a trigger the reader had scrolled out of their sight or moved the focus off. The trigger
+  // is kept once it has left the page until this commit reads it, past the focus the table's
+  // hand-off gave another control before.
+  const focusedPriority = useRef<{ element: Element; key: string } | null>(null);
+  const followsPriorityPick = usePriorityPick();
+  const notePriorityFocus = (event: FocusEvent) => {
+    if (focusedPriority.current?.element.isConnected === false) return;
+    const { target } = event;
+    const key = target.matches(PRIORITY_TRIGGER_SELECTOR)
+      ? target.closest(`[${ISSUE_ROW_ATTRIBUTE}]`)?.getAttribute(ISSUE_ROW_ATTRIBUTE)
+      : undefined;
+    focusedPriority.current = key == null ? null : { element: target, key };
+  };
+  const notePriorityLeft = (event: FocusEvent) => {
+    if (event.relatedTarget !== null && event.target === focusedPriority.current?.element) {
+      focusedPriority.current = null;
+    }
+  };
+  useLayoutEffect(() => {
+    const lost = focusedPriority.current;
+    if (lost === null || lost.element.isConnected) return;
+    focusedPriority.current = null;
+    if (focusedOutOfSight() || !followsPriorityPick(lost)) return;
+    model.focusRow(lost.key, PRIORITY_TRIGGER_SELECTOR);
+  });
 
   // The keys the table lists under the filters and the search it is showing, in row order. A key
   // it no longer lists drops out of the selection - another filter, another project - so a row
@@ -451,9 +531,10 @@ export function IssuesTable({
   // the Inbox's marks to, written against the table's own `rowSelection` rather than a second
   // selection beside it. Joined into a string, so the pruning runs when the keys change rather
   // than on every render that rebuilds the rows, and `undefined` while the listing is still out,
-  // which prunes nothing.
+  // or while a listing read in pages withholds its rows until its whole read is in, which prunes
+  // nothing.
   const listedKeys =
-    issues.data === undefined
+    issues.data === undefined || waitingForRows
       ? undefined
       : table
           .getFilteredRowModel()
@@ -533,8 +614,8 @@ export function IssuesTable({
   // (`askMerge`). A press in a dialog is a press outside the group's heading line too, so the
   // confirm of a question the merge asked (`origin` "merge") arms the hand-off at those actions
   // as well, as the bar's questions arm it at the bar: the line's going, once the merge has moved
-  // the epic's last issue out, is the reader's doing, and the table's hand-off walks the focus on
-  // from where the Epic actions stood (`issues-table-rows.tsx`'s `EpicActions`).
+  // the epic's last issue out, is the reader's doing, and the table's hand-off hands the focus to
+  // the heading line now at that line's place (`issues-table-rows.tsx`'s `EpicActions`).
   const mergeActions = useRef<Element | null>(null);
   const askMerge = (from: string, into: string, actions: Element | null) => {
     mergeActions.current = actions;
@@ -549,7 +630,7 @@ export function IssuesTable({
   };
   const nameNewEpic = (keys: readonly string[], name: string, control: HTMLElement) => {
     armAtBar(control);
-    void newEpic?.(keys, { origin: "bar", title: name });
+    void newEpic?.(keys, { title: name });
   };
 
   // How many parents the walk could not read: every one of them when the walk itself failed,
@@ -561,14 +642,16 @@ export function IssuesTable({
         ? missingParents.length
         : (ancestry.data?.unreadable.length ?? 0);
   const pageCount = table.getPageCount();
+  // Held until the whole read of a listing read in pages is in: a link to the table's tenth page
+  // of rows names rows the first page may not reach.
   useEffect(() => {
     if (
       (!wantsDone || everyIssue.data !== undefined) &&
-      issues.data &&
+      issues.allIn &&
       pagination.pageIndex >= Math.max(pageCount, 1)
     )
       table.setPageIndex(Math.max(pageCount - 1, 0));
-  }, [wantsDone, everyIssue.data, issues.data, pagination.pageIndex, pageCount, table]);
+  }, [wantsDone, everyIssue.data, issues.allIn, pagination.pageIndex, pageCount, table]);
   const openFacets = useMemo(
     () => (openFilter ? facetCounts(items, openFilter, filters, search) : EMPTY_FACETS),
     [items, openFilter, filters, search]
@@ -580,9 +663,7 @@ export function IssuesTable({
   // still pending (`registryPending`), the listed rows can still change when the registry answers,
   // so no column draws a count. Once the registry answers or settles on its error (where the page
   // shows `unclaimed-unchecked` and counts every claim as held), each count that the registry does
-  // not decide draws: every other column, and Claimed by's Nobody. Every other Claimed by value -
-  // Nobody or lapsed, and each holder - still waits until the registry's latest read has succeeded
-  // (`known`), since only it decides which claims have lapsed (`claimIsTakeable`).
+  // not decide draws: every other column, and Claimed by's Nobody.
   const registryPending = wantsFree && !registry.known && !registry.isError;
   const filterCounted = (column: string, value: string) =>
     counted && !registryPending && (column !== "claim" || value === NOBODY_FACET || registry.known);
@@ -601,19 +682,23 @@ export function IssuesTable({
   // focus on it, stays where it was. Everything else here needs the listing and waits for it.
   // The section is the table's frame: its toolbar, box and pager, which another table's
   // page-wide keys leave to it (`TABLE_FRAME_ATTRIBUTE`). From `sm` up its bottom padding is the
-  // room the selection bar takes at the foot of the screen: the bar's whole height and the 1rem
-  // under it while it is drawn (`SELECTION_BAR_TOP_PROPERTY`, which the bar's foot inset writes),
-  // and never less than 6rem, which it keeps with no bar or a one-line one, so the box under the
-  // bar ends above it and its last rows scroll clear of it however many lines the bar wraps onto.
-  // Below `sm` the bar stands under the header, and the section keeps no room at its end. The box
-  // takes the window less that padding (`components/table-layout.ts`).
+  // room the List's own selection bar takes at the foot of the screen: the bar's whole height and
+  // the 1rem under it while it is drawn (`SELECTION_BAR_TOP_PROPERTY`, the property the bar
+  // publishes its band under by default, which its foot inset writes), and never less than 6rem,
+  // which it keeps with no bar or a one-line one, so the box under the bar ends above it and its
+  // last rows scroll clear of it however many lines the bar wraps onto. The Inbox's bar writes a
+  // property of its own, so the drawer's bar over the List gives the List no room. Below `sm` the
+  // bar stands under the header, and the section keeps no room at its end. The box takes the
+  // window less that padding (`components/table-layout.ts`).
   return (
     <section
       aria-label={name}
       className="space-y-3 sm:pb-[max(6rem,var(--selection-bar-top,0px))]"
       {...TABLE_FRAME_MARK}
       {...ARM_ON_PRESS}
+      onBlurCapture={notePriorityLeft}
       onFocus={noteFocus}
+      onFocusCapture={notePriorityFocus}
       ref={sectionRef}
     >
       <div className="space-y-3" ref={attachAbove}>
@@ -621,10 +706,12 @@ export function IssuesTable({
           <>
             {listingError ? (
               <p className={dangerText} role="alert">
-                Could not load {wantsDone ? "closed " : ""}issues.{" "}
+                Could not load {closedMissing ? "closed " : ""}issues.{" "}
                 <button
                   type="button"
-                  aria-label={wantsDone ? "Retry loading closed issues" : "Retry loading issues"}
+                  aria-label={
+                    closedMissing ? "Retry loading closed issues" : "Retry loading issues"
+                  }
                   onClick={() => void listingError.refetch()}
                 >
                   Retry
@@ -646,17 +733,23 @@ export function IssuesTable({
                 Loading closed issues…
               </p>
             ) : null}
-            {/* Issues by status: a click shows only that status, a second click every status. */}
-            <IssueTableStatus
-              epics={epics}
-              items={allItems}
-              legend={ownLayout?.statusLegend}
-              table={table}
-            />
+            {/* Issues by status: a click shows only that status, a second click every status.
+                While the rest of the issues loads, and after a whole read that failed, the strip
+                stands at its height and counts nothing: the rows in are not every issue. */}
+            {loadingRest ? (
+              <IssueTableStatusWaiting
+                failed={issues.isError}
+                rowsIn={issues.data?.length ?? 0}
+                total={issues.total ?? 0}
+              />
+            ) : (
+              <IssueTableStatus epics={epics} items={allItems} table={table} />
+            )}
           </>
         ) : null}
 
         <IssueTableToolbar
+          defaultSorting={defaultSorting}
           selection={pickedChip}
           stateKey={stateKey}
           table={table}
@@ -720,11 +813,7 @@ export function IssuesTable({
                   type="button"
                   disabled={busy}
                   onClick={() =>
-                    void newEpic(duplicateEpic.keys, {
-                      force: true,
-                      intoWork: duplicateEpic.intoWork,
-                      title: duplicateEpic.title,
-                    })
+                    void newEpic(duplicateEpic.keys, { force: true, title: duplicateEpic.title })
                   }
                 >
                   Create anyway
@@ -755,13 +844,17 @@ export function IssuesTable({
         </p>
       ) : null}
       {loaded ? (
-        <>
+        <AllInContext.Provider value={issues.allIn}>
           <OpenedLabelsContext.Provider value={openedLabels}>
             <DataTable
               empty={
-                empty !== undefined && narrowsNothing(view) && !flags.needsYou && !flags.unread
-                  ? empty
-                  : "No issues match these filters."
+                waitingForRows
+                  ? pageStartsIn(view, rowsIn)
+                    ? `Filters and sorts apply ${ISSUE_ROWS_WAIT}.`
+                    : `Page ${view.page + 1} shows ${ISSUE_ROWS_WAIT}.`
+                  : empty !== undefined && narrowsNothing(view) && !flags.needsYou && !flags.unread
+                    ? empty
+                    : "No issues match these filters."
               }
               filterCounted={filterCounted}
               filterCounts={openFacets}
@@ -808,11 +901,22 @@ export function IssuesTable({
               size="compact"
               stackColumn="title"
               trailingWidth={actions}
+              waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
             />
           </OpenedLabelsContext.Provider>
 
           <IssueTableSelection
             barRef={barRef}
+            // The selected issues' rows the table draws now, by TanStack's own row selection: a
+            // row its window has not drawn is in no page, so nothing in it can be pressed.
+            marked={() =>
+              table.getSelectedRowModel().flatRows.flatMap((row) => {
+                const drawn = model.layout.scrollRef.current?.querySelector(
+                  `[${ISSUE_ROW_ATTRIBUTE}="${CSS.escape(row.id)}"]`
+                );
+                return drawn === null || drawn === undefined ? [] : [drawn];
+              })
+            }
             returnFocus={returnFocus}
             table={table}
             epics={epics}
@@ -853,7 +957,7 @@ export function IssuesTable({
               title="Rename the epic"
             />
           )}
-        </>
+        </AllInContext.Provider>
       ) : null}
     </section>
   );

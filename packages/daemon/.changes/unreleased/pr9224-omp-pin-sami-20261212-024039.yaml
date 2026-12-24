@@ -1,0 +1,27 @@
+kind: Changed
+body: |-
+  Worker images use Oh My Pi `v18.18.6-sami.20261212-024039` (`26d6d1b1`) of cybermonklabs/oh-my-pi,
+  which `.omp-pin` names, in place of `v18.18.6-sami.20261211-212232`. The releases since the
+  previous pin carry these changes for a Legion session:
+
+  - `20261211-221230`: the built-in `rm -ri` (`0c16eac1`) asks before it removes a directory whose
+    empty-directory probe succeeded and whose later traversal failed, where it used to remove it
+    without asking.
+  - `20261211-231748`: an extension's context hook, pi-envoy's and pi-legion's among them, gets a
+    full structured clone of the session's messages at each call again (`5e0259df`), as before
+    the cold-history member shared strings between the copy and the history. The Cowork HTTPS
+    transport (`6919bebf`) drains a response with no body (HEAD, 204 or 304), so a later abort of
+    the caller's signal leaves its socket in the keep-alive pool.
+  - `20261212-024039`: two fixes to the model-switch member (`73e6e8d1`, `93febf22`). A queue edit
+    while a model-return handoff holds parked input (taking back or dropping another queued
+    message, clearing the queue, a held IRC wake) no longer loses that input: it reaches the
+    returned model once. Clearing the queue while the returned run chooses its route sends that
+    model no empty request and releases the queue gate's claim on the input. A run with nothing
+    to answer at its first request sends no request and ends at its stop poll, where it used to
+    send one; pi-legion reports such a run clean, not as a refusal.
+
+  The SQL session store's files are unchanged from the previous pin, so a deployment already on
+  `18.18.6-sami.20261211-212232` needs no owner run before this one.
+time: 2026-12-12T10:32:30Z
+custom:
+  Issue: pr9224

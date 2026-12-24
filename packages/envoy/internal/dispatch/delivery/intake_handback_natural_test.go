@@ -3,6 +3,7 @@ package delivery
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"testing"
@@ -10,23 +11,26 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A lost hold ends the connection of a pending hand-back even while a read of that connection
-// waits for nats.go's lock. The holder's stop holds two messages of a pull request behind the one in
-// its handler. The first hand-back's publish waits behind a held write, and the second's connected
-// read (mayHandBack) waits for nats.go's lock, and is left running. The holder's renewals are then
-// refused: by the time the standby creates the durable, the connection that carries the pending
-// hand-back must be closed, and no -NAK may reach the server after the creation. A Sever that
-// waited behind that read let the standby create the durable with the connection still open. The
-// read holds no lock of the bus client's while it waits: Connected reads nats.go's status with the
-// client's lock released (bus.Client.Connected).
-func TestALostHoldSeversAPendingHandBackBehindAConnectedRead(t *testing.T) {
+const stalledWriteDeadline = 24 * time.Hour
+
+func requireStalledWriteDeadline(t *testing.T, conn *natsgo.Conn) {
+	t.Helper()
+	if got := conn.Opts.FlusherTimeout; got != stalledWriteDeadline {
+		t.Fatalf("control: the holder's connection writes with a deadline of %s (Opts.FlusherTimeout), want stalledWriteDeadline (%s): its stalled write would end by itself rather than by the sever", got, stalledWriteDeadline)
+	}
+}
+
+func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
+	t.Parallel()
 	testnats.RequireSocketQueues(t)
-	shrinkIntakeFlowControl(t)
+	ackWaitPastTheRun(t)
 	tuning := tuningFor(t)
-	tuning.stopBudget = stopBudget
 	var row heldHandBack
 	pool, ctx := deliveryTestPool(t)
 	row.pool = pool
@@ -39,59 +43,69 @@ func TestALostHoldSeversAPendingHandBackBehindAConnectedRead(t *testing.T) {
 	row.recorded = watchDurableEvents(t, natsURL)
 
 	const inFlight = 100
-	holder := startIntakeProcess(t, pool, link.URL(), func(number int) bool { return number == inFlight })
-	row.holder = holder
-	awaitBoundDurable(t, publisher)
-	startIntakeProcess(t, pool, natsURL, nil)
+	row.holderAndStandby = startHolderAndStandby(t, pool, publisher, link.URL(), natsURL, inFlight, bus.WithWriteDeadline(stalledWriteDeadline))
+	holder := row.holder
 	holderConn := holder.client.Connection()
+	requireStalledWriteDeadline(t, holderConn)
 	row.conn = holderConn
 
 	row.sequences = append(row.sequences, publishMergedPullRequest(t, publisher, inFlight))
-	waitFor(t, 20*time.Second, func() bool { return holder.fetches(inFlight) == 1 }, func() string {
+	waitFor(t, func() bool { return holder.fetches(inFlight) == 1 }, func() string {
 		return "the holder never started on the first message: " + consumerState(publisher)
 	})
 	row.sequences = append(row.sequences, publishMergedPullRequest(t, publisher, inFlight))
 	row.sequences = append(row.sequences, publishMergedPullRequest(t, publisher, inFlight))
-	waitFor(t, 20*time.Second, func() bool { return queuedBehindKeys(subscribedDelivery(holder.intake)) == 2 }, func() string {
-		return fmt.Sprintf("control: %d message(s) wait behind the holder's handler, want the second and third messages: %s", queuedBehindKeys(subscribedDelivery(holder.intake)), consumerState(publisher))
+	row.delivery = subscribedDelivery(holder.intake)
+	waitFor(t, func() bool { return queuedBehindKeys(row.delivery) == 2 }, func() string {
+		return fmt.Sprintf("control: %d message(s) wait behind the holder's handler, want the second and third messages: %s", queuedBehindKeys(row.delivery), consumerState(publisher))
 	})
 
-	wait := tuning.callWait.Swap(int64(30 * time.Second))
+	wait := tuning.callWait.Swap(math.MaxInt64)
 	restoreWait := sync.OnceFunc(func() { tuning.callWait.Store(wait) })
 	t.Cleanup(restoreWait)
 	var holding sync.Once
 	held := make(chan struct{})
+	stopID := make(chan uint64, 1)
 	thawed := make(chan func(), 1)
 	hook := func() {
 		holding.Do(func() {
+			stopID <- goroutinetest.ID()
 			restoreWait()
 			thawed <- link.HoldStalledWrite(t, holderConn)
 			close(held)
 		})
 	}
-	row.delivery = subscribedDelivery(holder.intake)
 	row.delivery.beforeHandBackPublish.Store(&hook)
 	row.from = row.recorded.count()
 	done := make(chan struct{})
+	row.stopped = done
 	go func() {
 		holder.stop()
 		close(done)
 	}()
-	waitFor(t, 20*time.Second, holder.keyedRunnerStopped, func() string {
+	waitFor(t, holder.keyedRunnerStopped, func() string {
 		return "the stopping holder has not stopped its keyed runner: " + consumerState(publisher)
 	})
 	holder.release()
-	select {
-	case <-held:
-	case <-time.After(30 * time.Second):
-		t.Fatal("control: the stop's hand-back never reached its publish")
-	}
-	row.thaw = <-thawed
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the holder's Run did not return within 30 s while its hand-back was held")
-	}
+	testwait.Receive(t, "the stop's hand-back to reach its publish (control)", held)
+	stopping := testwait.Receive(t, "the stop's goroutine id, sent before held closed", stopID)
+	row.thaw = testwait.Receive(t, "the hook's stalled write, sent before held closed", thawed)
+	passCallWaitOnceParked(t, row.callClock, stopping, "the first hand-back's publish", handBackPublish...)
+	testwait.Until(t, "the second hand-back to pass its connection check while the live write is held", func() (string, bool) {
+		row.delivery.mu.Lock()
+		pending, allowed := row.delivery.publishing, row.delivery.handBackAllowed
+		row.delivery.mu.Unlock()
+		if !allowed {
+			t.Fatal("the second hand-back was withheld because a write held the lock on a live connection")
+		}
+		if pending == 2 {
+			return "both hand-backs admitted", true
+		}
+		passNextWait(row.callClock, callWait(t))
+		return fmt.Sprintf("%d hand-back publish(es) pending, want 2", pending), false
+	})
+	passCallWaitOnceParked(t, row.callClock, stopping, "the second hand-back's publish", handBackPublish...)
+	row.passStop(t)
 	if !row.handBackPending() {
 		t.Fatal("control: the stop's hand-back reached NATS while the write was held")
 	}
@@ -99,50 +113,31 @@ func TestALostHoldSeversAPendingHandBackBehindAConnectedRead(t *testing.T) {
 		t.Fatal("control: the stop released its hold with its hand-back pending")
 	}
 	row.holder.leases.cut.Store(true)
-	waitFor(t, 60*time.Second, func() bool { return slices.Contains(row.recorded.since(row.from), durableCreated) }, func() string {
+	loseHoldUntilSevered(t, row.holdClock, row.holder.intake,
+		"the lost hold's sever to close the connection that carries the pending hand-back (a sever that waits behind the connected read's lock leaves it open)",
+		connectionClosed(row.conn))
+	pendingAtSever := row.handBackPending()
+	lapseHoldRow(t, row.pool, row.holder.intake.holder)
+	row.standby.untilDelivering(t, "the standby to take over the hold the holder lost")
+	row.recorded.waitFor(t, func() bool { return slices.Contains(row.recorded.since(row.from), durableCreated) }, func() string {
 		return fmt.Sprintf("the standby did not take over the lapsed hold and create the durable: %q; %s", row.recorded.since(row.from), consumerState(row.publisher))
 	})
-	closed := make(chan bool, 1)
-	go func() { closed <- row.conn.IsClosed() }()
-	var ended bool
-	select {
-	case ended = <-closed:
-	case <-time.After(2 * time.Second):
-	}
-	pendingAtCreation := row.handBackPending()
 	row.thaw()
-	select {
-	case <-row.delivery.handBacksLanded():
-	case <-time.After(30 * time.Second):
-		t.Fatal("the hand-back's publish had not returned 30 s after the link moved")
-	}
-	if err := row.conn.FlushTimeout(10 * time.Second); err != nil && !errors.Is(err, natsgo.ErrConnectionClosed) {
+	testwait.Receive(t, "the hand-back's publish to return once the link moved", row.delivery.handBacksLanded())
+	if err := row.conn.FlushWithContext(testnats.Context(t)); err != nil && !errors.Is(err, natsgo.ErrConnectionClosed) {
 		t.Fatalf("flush the holder's connection once its link moved: %v", err)
 	}
 	row.recorded.barrier(t)
-	t.Logf("at the standby's creation: holder connection closed=%v, hand-back pending=%v; events after: %q", ended, pendingAtCreation, row.recorded.since(row.from))
-	if !ended {
-		t.Errorf("the standby created the durable while the connection carrying the pending hand-back was still open (its held write still held nats.go's lock 2 s later): the lost hold's sever had not ended it")
-	}
+	t.Logf("at the sever: hand-back pending=%v; events after: %q", pendingAtSever, row.recorded.since(row.from))
 	requireNoHandBackAfterCreation(t, row.recorded, row.from, row.publisher, row.sequences)
 }
 
-// A lost hold ends the connection of an unconfirmed hand-back even while the finalizer's flush waits
-// for nats.go's lock. The holder's stop hands back the message behind its handler onto a frozen
-// link: the publish lands in the socket, the stop's flush gets no answer, and the stop returns with
-// the hold renewing (finalizeHandBacks). Then a stalled write holds nats.go's lock, so the
-// finalizer's next flush waits for that lock with no bound of its own, and the holder's renewals are
-// refused. By the time the standby creates the durable, the holder's connection must be closed. A
-// finalizer that read the lost hold only between its flushes, and severed from there, waited inside
-// that flush, and the standby created the durable with the connection still open. The row checks the
-// connection and not the order of events: what the frozen relay had already read of the socket
-// before the sever is beyond the client, and reaches the server once the relay thaws.
 func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *testing.T) {
+	t.Parallel()
 	testnats.RequireSocketQueues(t)
 	logs := captureIntakeLogs(t)
-	shrinkIntakeFlowControl(t)
+	ackWaitPastTheRun(t)
 	tuning := tuningFor(t)
-	tuning.stopBudget = stopBudget
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
@@ -152,22 +147,21 @@ func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *tes
 	recorded := watchDurableEvents(t, natsURL)
 
 	const inFlight = 100
-	holder := startIntakeProcess(t, pool, link.URL(), func(number int) bool { return number == inFlight })
-	awaitBoundDurable(t, publisher)
-	startIntakeProcess(t, pool, natsURL, nil)
+	started := startHolderAndStandby(t, pool, publisher, link.URL(), natsURL, inFlight, bus.WithWriteDeadline(stalledWriteDeadline))
+	holder, stopClock, holdClock, standby := started.holder, started.stopClock, started.holdClock, started.standby
 	holderConn := holder.client.Connection()
+	requireStalledWriteDeadline(t, holderConn)
 	publishMergedPullRequest(t, publisher, inFlight)
-	waitFor(t, 20*time.Second, func() bool { return holder.fetches(inFlight) == 1 }, func() string {
+	waitFor(t, func() bool { return holder.fetches(inFlight) == 1 }, func() string {
 		return "the holder never started on the first message: " + consumerState(publisher)
 	})
 	publishMergedPullRequest(t, publisher, inFlight)
-	waitFor(t, 20*time.Second, func() bool { return queuedBehindKeys(subscribedDelivery(holder.intake)) == 1 }, func() string {
-		return fmt.Sprintf("control: %d message(s) wait behind the holder's handler, want the second message: %s", queuedBehindKeys(subscribedDelivery(holder.intake)), consumerState(publisher))
+	delivery := subscribedDelivery(holder.intake)
+	waitFor(t, func() bool { return queuedBehindKeys(delivery) == 1 }, func() string {
+		return fmt.Sprintf("control: %d message(s) wait behind the holder's handler, want the second message: %s", queuedBehindKeys(delivery), consumerState(publisher))
 	})
 
-	// The stop's hand-backs go out only once its drain has answered; the row gives the stop's calls
-	// a 30 s guard, and puts the wait back as the hand-back's publish begins (stopWithAHeldHandBack).
-	wait := tuning.callWait.Swap(int64(30 * time.Second))
+	wait := tuning.callWait.Swap(math.MaxInt64)
 	restoreWait := sync.OnceFunc(func() { tuning.callWait.Store(wait) })
 	t.Cleanup(restoreWait)
 	var freezing sync.Once
@@ -179,7 +173,6 @@ func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *tes
 			close(frozen)
 		})
 	}
-	delivery := subscribedDelivery(holder.intake)
 	delivery.beforeHandBackPublish.Store(&hook)
 	from := recorded.count()
 	stopped := make(chan struct{})
@@ -187,42 +180,48 @@ func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *tes
 		holder.stop()
 		close(stopped)
 	}()
-	waitFor(t, 20*time.Second, holder.keyedRunnerStopped, func() string {
+	waitFor(t, holder.keyedRunnerStopped, func() string {
 		return "the stopping holder has not stopped its keyed runner: " + consumerState(publisher)
 	})
 	holder.release()
-	select {
-	case <-frozen:
-	case <-time.After(30 * time.Second):
-		t.Fatal("control: the stop's hand-back never reached its publish")
-	}
-	select {
-	case <-stopped:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the holder's Run did not return within 30 s of its hand-back")
-	}
-	select {
-	case <-delivery.handBacksLanded():
-	case <-time.After(30 * time.Second):
-		t.Fatal("control: the hand-back's publish did not land in the frozen link's socket")
-	}
+	testwait.Receive(t, "the stop's hand-back to reach its publish (control)", frozen)
+	waitFor(t, delivery.handedBack, func() string {
+		return "control: the stop's hand-back was never published after its hook: " + consumerState(publisher)
+	})
+	testwait.Receive(t, "the hand-back's publish to land in the frozen link's socket (control)", delivery.handBacksLanded())
+	passStopOn(t, stopClock, holdClock, started.callClock, stopped)
 	if !loggedMessage(logs(), intakeHoldFinalizing) || !holdLive(t, pool, holder.intake.holder) {
 		t.Fatalf("control: the stop released its hold although no flush could confirm its hand-back; logged %q", loggedMessages(logs()))
 	}
 	thaw := link.HoldStalledWrite(t, holderConn)
 	holder.leases.cut.Store(true)
-	waitFor(t, 60*time.Second, func() bool { return slices.Contains(recorded.since(from), durableCreated) }, func() string {
+	loseHoldUntilSevered(t, holdClock, holder.intake,
+		"the lost hold's sever to close the connection that carries the unconfirmed hand-back while the finalizer's flush waits for nats.go's lock (a finalizer that reads the loss only between its flushes leaves it open)",
+		connectionClosed(holderConn))
+	lapseHoldRow(t, pool, holder.intake.holder)
+	standby.untilDelivering(t, "the standby to take over the hold the holder lost")
+	recorded.waitFor(t, func() bool { return slices.Contains(recorded.since(from), durableCreated) }, func() string {
 		return fmt.Sprintf("the standby did not take over the lapsed hold and create the durable: %q; %s", recorded.since(from), consumerState(publisher))
 	})
-	closed := make(chan bool, 1)
-	go func() { closed <- holderConn.IsClosed() }()
-	ended := false
-	select {
-	case ended = <-closed:
-	case <-time.After(2 * time.Second):
-	}
 	thaw()
-	if !ended {
-		t.Fatalf("the standby created the durable while the connection carrying the unconfirmed hand-back was still open: the finalizer's flush waited for nats.go's lock, and nothing severed the connection; events %q", recorded.since(from))
+}
+
+func connectionClosed(conn *natsgo.Conn) func() (string, bool) {
+	var asked chan bool
+	return func() (string, bool) {
+		if asked == nil {
+			asked = make(chan bool, 1)
+			go func(answer chan<- bool) { answer <- conn.IsClosed() }(asked)
+		}
+		select {
+		case closed := <-asked:
+			asked = nil
+			if closed {
+				return "the holder's connection is closed", true
+			}
+			return "the holder's connection is open (IsClosed answered false)", false
+		default:
+			return "the holder's connection has not answered IsClosed: nats.go's connection lock is held", false
+		}
 	}
 }

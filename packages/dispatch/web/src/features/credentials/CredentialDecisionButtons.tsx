@@ -3,20 +3,20 @@ import type { ReactNode } from "react";
 
 import { apiErrorMessage } from "../../api/client";
 import type { StateResponse } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import type { SubmitGuard } from "../../hooks/useSubmitGuard";
+import { primaryButtonDisabled } from "../../theme/classes";
 import {
   dangerText,
   primaryButtonBg,
-  primaryButtonDisabled,
   primaryButtonEnabledHoverBg,
   secondaryButtonBorder,
+  secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 
-/** What the buttons read of an approval, and the press that makes one: `MachineLoginPage` builds
- *  the press, so it carries what the page showed when Approve was pressed. */
 export interface ApprovalButton {
   readonly error: Error | null;
   readonly isError: boolean;
@@ -24,13 +24,6 @@ export interface ApprovalButton {
   readonly mutate: () => void;
 }
 
-/**
- * The Approve/Deny button pair `MachineLoginPage` renders for a pending machine login: that page
- * builds its own `approve`/`deny` mutations, whose POST bodies carry the code the operator typed,
- * then hands them here for the shared disabled-guard, click-wiring, and verbatim broker-error
- * rendering. With no `approve`, only Deny shows: a record nobody may approve any more, such as a
- * service's machine login from before services logged in with their tokens.
- */
 export function CredentialDecisionButtons({
   approve,
   deny,
@@ -47,24 +40,21 @@ export function CredentialDecisionButtons({
         {approve === undefined ? null : (
           <button
             className={`min-h-11 rounded-lg px-4 py-2 text-sm font-medium ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-            disabled={deciding}
-            onClick={() => submitGuard.guard(() => approve.mutate())}
+            {...heldPress(deciding, () => submitGuard.guard(() => approve.mutate()))}
             type="button"
           >
-            Approve
+            {approve.isPending ? "Approving…" : "Approve"}
           </button>
         )}
         <button
-          className={`min-h-11 rounded-lg border px-4 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-          disabled={deciding}
-          onClick={() => submitGuard.guard(() => deny.mutate())}
+          className={`min-h-11 rounded-lg border px-4 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
+          {...heldPress(deciding, () => submitGuard.guard(() => deny.mutate()))}
           type="button"
         >
-          Deny
+          {deny.isPending ? "Denying…" : "Deny"}
         </button>
       </div>
-      {/* A decision the reader stopped may have been made, and each button is a press of its own,
-          under a key of its own: none makes the stopped decision again. */}
+      {}
       {approve?.isError ? (
         <p className={dangerText}>
           {approve.error instanceof SendStoppedError

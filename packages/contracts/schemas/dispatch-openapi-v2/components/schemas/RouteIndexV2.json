@@ -1,0 +1,34 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "docs": {
+      "type": "string"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/RouteIndexV2Entry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "docs",
+    "items",
+    "total",
+    "limit",
+    "offset"
+  ],
+  "type": "object"
+}

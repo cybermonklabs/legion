@@ -7,25 +7,15 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A JetStream send made while nats.go reconnects the connection fails at once by name, at the one
-// place its kind of send names its error: an answer to a pulled message (sessionAck), a session
-// consumer's pull request (SessionPull.pull), and a request through the client's JetStream
-// context or through a context a caller hands a bucket call (namedRequests). Each error is
-// ErrReconnecting, reads `bus: NATS is reconnecting` and nothing more, so nothing named it twice,
-// and still unwraps to the error nats.go gave. Most sends nats.go refuses with "nats: outbound
-// buffer limit exceeded", since the client keeps no reconnect buffer. A KV bucket's lookup it
-// refuses before it sends, with "nats: key-value requires at least server version 2.6.2", since a
-// reconnecting connection reports no server version; the context names that from the
-// connection's state. EnsureKeyValue's create of a bucket's stream (createBucket, over
-// createBucketStream) makes nats.go's requests one at a time: its account read is a request of
-// the context, and its own check of the server's version refuses as nats.go's does, which the
-// step names from the connection's state too.
+// If this test fails because it is brittle, delete it.
 func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 	t.Parallel()
 	const (
@@ -34,52 +24,69 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 		bucket  = "reconnecting-sends"
 	)
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
 	ctx := context.Background()
 	agent := contracts.LegacyAgentSubject(session)
-	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
+	ensured := testwait.Context(t)
+	if err := madeAgainOnceBack(ensured, func() error {
+		_, err := consumers.Ensure(ensured, session, []string{agent}, 0)
+		return err
+	}); err != nil {
 		t.Fatalf("ensure the session's consumer: %v", err)
 	}
 	publishStored(t, owner, agent, "held")
 	pull := pullSession(t, consumers, session)
 	msg := next(t, pull)
-	// A context of the caller's own, as the listener opens its spent-proof bucket through one
-	// (cmd/listener/brokerauth.go): nothing names its requests until a bucket call is handed it.
-	handed, err := owner.Conn.JetStream()
+	handed, err := owner.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open a JetStream context of the test's own: %v", err)
 	}
-	if _, err := handed.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket}); err != nil {
+	created, err := handed.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
+	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
+	}
+	kv, err := OpenKeyValue(ensured, owner.Conn, owner.JS(), bucket)
+	if err != nil {
+		t.Fatalf("open the bucket through the client: %v", err)
+	}
+	watchCtx, endWatch := context.WithCancel(ctx)
+	t.Cleanup(endWatch)
+	watcher, err := kv.WatchKeys(watchCtx, jetstream.AllKeys)
+	if err != nil {
+		t.Fatalf("watch the bucket's keys: %v", err)
+	}
+	t.Cleanup(func() { go DrainWatcher(watcher) })
+	for entry := range watcher.Updates() {
+		if entry == nil {
+			break
+		}
 	}
 
 	srv.Stop(t)
-	testwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "both connections to start reconnecting", func() bool {
-		return owner.Conn.IsReconnecting() && consumers.client.Connection().IsReconnecting()
+	testwait.Until(t, "both connections to start reconnecting (the last read is the owner's status, then the session consumers')", func() ([2]nats.Status, bool) {
+		read := [2]nats.Status{owner.Conn.Status(), consumers.client.Connection().Status()}
+		return read, read[0] == nats.RECONNECTING && read[1] == nats.RECONNECTING
 	})
 
 	for _, row := range []struct {
-		what string
-		send func() error
-		want string
-		// refused is whether nats.go refused the send at its reconnect buffer, rather than
-		// answering it with words of its own before it sent anything.
+		what    string
+		send    func() error
+		want    string
 		refused bool
 	}{
 		{what: "an ack of a pulled message", send: msg.Ack, want: named, refused: true},
 		{what: "a progress of a pulled message", send: msg.InProgress, want: named, refused: true},
 		{what: "a nak of a pulled message", send: func() error { return msg.NakWithDelay(0) }, want: named, refused: true},
 		{what: "a pull request", send: func() error {
-			// The pull's request in flight has delivered all it may, so Next sends the next.
 			pull.remaining = 0
 			_, err := pull.Next(ctx)
 			return err
@@ -113,9 +120,26 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 			return err
 		}, want: named, refused: true},
 		{what: "a bucket's create step through a context its caller handed it", send: func() error {
-			return createBucket(ctx, owner.Conn, readsRefusals(owner.Conn, namedJetStream(owner.Conn, handed)),
+			sent, err := createBucket(ctx, owner.Conn, readsRefusals(owner.Conn, namedJetStream(owner.Conn, handed)),
 				&nats.KeyValueConfig{Bucket: bucket + "-created"})
+			if sent || !errors.Is(err, ErrNoServerVersion) {
+				t.Errorf("the create step sent = %t, error = %v, want no send and ErrNoServerVersion", sent, err)
+			}
+			return err
 		}, want: named},
+		{what: "a watcher's stop, the delete of the consumer nats.go made for its watch", send: watcher.Stop, want: named, refused: true},
+		{what: "a bucket's status through its handle", send: func() error {
+			_, err := kv.Status()
+			return err
+		}, want: named, refused: true},
+		{what: "a bucket's stream state through its handle", send: func() error {
+			_, err := kv.ReadStreamState(ctx)
+			return err
+		}, want: named, refused: true},
+		{what: "a bucket handle's wrap on the client's connection", send: func() error {
+			_, err := WrapKeyValue(owner.Conn, created)
+			return err
+		}, want: "open the jetstream handle of KV bucket " + bucket + ": " + named, refused: true},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			err := row.send()
@@ -136,20 +160,12 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 	}
 }
 
-// A bucket call whose caller's ctx had ended before the call started sends nothing. While NATS
-// reconnects, its error says why the bus did not answer: ErrReconnecting with ctx's error,
-// `bus: NATS is reconnecting: context deadline exceeded`, as for a ctx that ends in the call's
-// wait for the connection (Bounded). While the connection is up, the error is ctx's own. The
-// listener's routes answer such an error, and its session filter fence logs it
-// (cmd/listener/session_filter_fence.go). With ctx's own error, that line would read `context
-// deadline exceeded` once in each outage and name no reconnect.
+// If this test fails because it is brittle, delete it.
 //
-// The control: while the connection is up, the same call under a live ctx starts and is answered,
-// so a call that started under an ended ctx would be seen.
+//nolint:paralleltest // its connected rows' reads have a wall-clock bound, ConnLockWait.
 func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T) {
-	// Serial (busTestParallelism): its connected rows' reads have a wall-clock bound, ConnLockWait.
 	srv, uri := testnats.Start(t)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -170,8 +186,6 @@ func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T
 			return ctx, cancel
 		}, err: context.Canceled, want: "bus: NATS is reconnecting: context canceled"},
 	}
-	// bounded makes one bucket call under the ended ctx that ctx returns, and requires that the
-	// call never started.
 	bounded := func(t *testing.T, ctx func() (context.Context, context.CancelFunc)) error {
 		t.Helper()
 		ended, cancel := ctx()
@@ -189,8 +203,7 @@ func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T
 
 	for _, end := range ends {
 		t.Run("connected, "+end.what, func(t *testing.T) {
-			live, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
+			live := testwait.Context(t)
 			started := false
 			_, answered, err := Bounded(live, conn, func() (struct{}, error) {
 				started = true
@@ -206,7 +219,8 @@ func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T
 	}
 
 	srv.Stop(t)
-	testwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "the connection to start reconnecting", conn.IsReconnecting)
+	testwait.Until(t, "the connection to start reconnecting (the last read is its status)",
+		func() (nats.Status, bool) { status := conn.Status(); return status, status == nats.RECONNECTING })
 
 	for _, end := range ends {
 		t.Run("reconnecting, "+end.what, func(t *testing.T) {
@@ -217,4 +231,67 @@ func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T
 			}
 		})
 	}
+}
+
+func TestJetStreamReadsReturnWhenCanceledDuringAHeldHandshake(t *testing.T) {
+	t.Parallel()
+	client, hold := heldHandshakeClient(t, answered(t, WithPromptReconnect())...)
+	conn := client.Connection()
+	const prefix = "held-read"
+	js, err := JetStreamOn(conn, nats.APIPrefix(prefix))
+	if err != nil {
+		t.Fatalf("open the JetStream context: %v", err)
+	}
+	js = unwatchedJetStream(js)
+
+	guard, release := clock.WithShownDeadline(testwait.Context(t))
+	t.Cleanup(release)
+	ctx, cancel := context.WithCancel(guard)
+	t.Cleanup(cancel)
+	opt := nats.Context(ctx)
+	rows := []struct {
+		name    string
+		subject string
+		read    func() error
+	}{
+		{"StreamInfo", "STREAM.INFO." + Stream, func() error { _, err := js.StreamInfo(Stream, opt); return err }},
+		{"AccountInfo", "INFO", func() error { _, err := js.AccountInfo(opt); return err }},
+		{"GetLastMsg", "STREAM.MSG.GET." + Stream, func() error { _, err := js.GetLastMsg(Stream, "test", opt); return err }},
+		{"GetMsg", "STREAM.MSG.GET." + Stream, func() error { _, err := js.GetMsg(Stream, 1, opt); return err }},
+		{"ConsumerInfo", "CONSUMER.INFO." + Stream + ".test", func() error { _, err := js.ConsumerInfo(Stream, "test", opt); return err }},
+	}
+	requests := make(chan string, len(rows))
+	silent := testnats.Connect(t, testnats.URL(t))
+	if _, err := silent.Subscribe(prefix+".>", func(m *nats.Msg) {
+		select {
+		case requests <- m.Subject:
+		case <-ctx.Done():
+		}
+	}); err != nil {
+		t.Fatalf("subscribe without answering the JetStream requests: %v", err)
+	}
+	if err := silent.FlushWithContext(guard); err != nil {
+		t.Fatalf("flush the silent subscription: %v", err)
+	}
+
+	rowAnswers := make([]<-chan error, 0, len(rows))
+	for _, row := range rows {
+		answer := make(chan error, 1)
+		go func() { answer <- row.read() }()
+		want := prefix + "." + row.subject
+		if got := testwait.Receive(t, "the silent subscriber to receive "+row.name+" on "+want, requests); got != want {
+			t.Fatalf("%s: the silent subscriber received %q, want %q", row.name, got, want)
+		}
+		rowAnswers = append(rowAnswers, answer)
+	}
+
+	hold.HoldReconnectUntilEnded(t, conn)
+	cancel()
+	for i, answer := range rowAnswers {
+		what := rows[i].name + " to answer after cancellation during the held handshake"
+		if err := testwait.Receive(t, what, answer); !errors.Is(err, context.Canceled) || !errors.Is(err, ErrReconnecting) {
+			t.Errorf("%s answered %v, want ErrReconnecting wrapping %v", rows[i].name, err, context.Canceled)
+		}
+	}
+	testnats.RequireLockHeld(t, conn)
 }

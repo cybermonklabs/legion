@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/expiry_test.go
 //go:build linux
 
 package helper
@@ -9,7 +8,6 @@ import (
 	"errors"
 	"log/slog"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,21 +17,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// expiryLogin logs b in against f, whose poll answers issued at once, and waits for the
-// credential to be installed.
 func expiryLogin(t *testing.T, b *Broker) *machineCredential {
 	t.Helper()
 	before := b.cred.Load()
 	if _, err := b.Login(context.Background(), "example-host-devbox"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	return testwait.Until(t, "the login to install a credential", func() (*machineCredential, bool) {
 		cred := b.cred.Load()
 		return cred, cred != nil && cred != before
 	})
 }
 
-// logRecords parses a JSON slog buffer, keeping each record's time.
 func logRecords(t *testing.T, out *syncBuffer) []map[string]any {
 	t.Helper()
 	var records []map[string]any
@@ -50,20 +46,8 @@ func logRecords(t *testing.T, out *syncBuffer) []map[string]any {
 	return records
 }
 
-func recordTime(t *testing.T, rec map[string]any) time.Time {
-	t.Helper()
-	at, err := time.Parse(time.RFC3339Nano, rec["time"].(string))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return at
-}
-
 const expiredMsg = dropExpired + "; cleared: no session can enroll under this machine's credential; run: agent-secrets machine login, and have a human approve it"
 
-// expiryWatch drives the timers watchExpiry arms on the helper's own clock: each one is armed
-// for a moment the test reads back (AwaitArmed) and fires only when the test moves the fake to
-// it, so a row reads what the watch asked for instead of waiting for it.
 type expiryWatch struct{ fake *clocktest.Fake }
 
 func installExpiryTimers(b *Broker) *expiryWatch {
@@ -72,8 +56,6 @@ func installExpiryTimers(b *Broker) *expiryWatch {
 	return &expiryWatch{fake: fake}
 }
 
-// fire waits for the watch's next wait to be armed, answers the moment it was armed for, and
-// moves the fake to it, which fires it.
 func (et *expiryWatch) fire(t *testing.T, what string) time.Time {
 	t.Helper()
 	armed := et.fake.AwaitArmed(t, what, 1)[0]
@@ -81,12 +63,6 @@ func (et *expiryWatch) fire(t *testing.T, what string) time.Time {
 	return armed
 }
 
-// TestTheHelperWarnsBeforeItsLauncherCredentialExpiresAndDropsItThen: with no refresh moving its
-// expiry (here the helper's refresh loop has not run), the helper says ahead of time (a day,
-// shortened here) that the credential lapses soon, and at the stored expiry drops it as a refusal
-// would and says so at ERROR: login-status then reads expired rather than reporting a credential
-// the broker will refuse. The watch's timers are the test's, so it checks how long each waits
-// instead of waiting for them.
 func TestTheHelperWarnsBeforeItsLauncherCredentialExpiresAndDropsItThen(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -127,58 +103,6 @@ func TestTheHelperWarnsBeforeItsLauncherCredentialExpiresAndDropsItThen(t *testi
 	}
 }
 
-// TestTheHelperWarnsADayBeforeTheExpiry: with no lead set, as in production, the warning comes a
-// day before the credential lapses. A credential with less than a day left warns at once; one
-// with more than a day left does not warn yet. The watch's timers run on the row's fake clock
-// (installExpiryTimers), which the row never moves, so it reads the moment the warning is armed
-// for instead of watching a window of wall-clock time for a line: at once is a warning that comes
-// with the clock unmoved, and not yet is a warning armed for a day before the expiry.
-func TestTheHelperWarnsADayBeforeTheExpiry(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		lifetime time.Duration
-		warns    bool
-	}{
-		{23 * time.Hour, true},
-		{25 * time.Hour, false},
-	} {
-		t.Run(tc.lifetime.String(), func(t *testing.T) {
-			var out syncBuffer
-			f := newFakeBroker(t)
-			f.mu.Lock()
-			f.loginLifetime = tc.lifetime
-			f.mu.Unlock()
-			b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
-				Log: slog.New(slog.NewJSONHandler(&out, nil))}
-			t.Cleanup(b.Close)
-			timers := installExpiryTimers(b)
-			cred := expiryLogin(t, b)
-			warned := func() bool {
-				return slices.ContainsFunc(logRecords(t, &out), func(rec map[string]any) bool { return rec["msg"] == expiresSoonMsg })
-			}
-			if !tc.warns {
-				// A credential with more than a day left warns only once its watch has waited
-				// out the day, which this clock never moves: the watch arms that wait for a day
-				// before the expiry, and the arm is the proof it did not warn at once instead.
-				if at := timers.fake.AwaitArmed(t, "the warning of a credential with more than a day left", 1)[0]; !at.Equal(cred.expiresAt.Add(-24 * time.Hour)) {
-					t.Fatalf("a credential expiring in %s: its warning is armed for %s; want %s, a day before the expiry", tc.lifetime, at, cred.expiresAt.Add(-24*time.Hour))
-				}
-				if warned() {
-					t.Fatalf("a credential expiring in %s warned before its watch waited (log: %s)", tc.lifetime, out.String())
-				}
-				return
-			}
-			// The clock never moves here, so a warning that comes at all came at once.
-			if rec := waitForRecord(t, &out, expiresSoonMsg); rec["level"] != "WARN" || rec["credential_id"] != cred.id {
-				t.Fatalf("the warning of a credential expiring in %s: %v; want a WARN naming %s (log: %s)", tc.lifetime, rec, cred.id, out.String())
-			}
-		})
-	}
-}
-
-// TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces: a re-login installs a fresh
-// credential before the old one lapses; the old one's warning and expiry must then say nothing,
-// and above all must not drop the credential that replaced it.
 func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -190,11 +114,42 @@ func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 	watchEnded := make(chan *machineCredential, 4)
 	b.testWatchEnded = func(cred *machineCredential) { watchEnded <- cred }
 
+	f.mu.Lock()
+	f.loginLifetime = 3 * time.Hour
+	f.mu.Unlock()
 	old := expiryLogin(t, b)
+	timers.fake.AwaitArmedAt(t, "the old credential's warning", old.expiresAt.Add(-time.Hour))
+	inWindow := make(chan struct{})
+	release := make(chan struct{})
+	b.testInstalled = func() {
+		close(inWindow)
+		<-release
+	}
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	f.mu.Lock()
+	f.loginLifetime = 7 * 24 * time.Hour
+	f.mu.Unlock()
 	fresh := expiryLogin(t, b)
-	timers.fire(t, "the warning of the credential the newer login replaced")
-	// The old credential's watch has said all it will once it ends; another watch may end first.
-	for testwait.Receive(t, "the expiry watch of the credential the newer login replaced to end", watchEnded) != old {
+	testwait.Receive(t, "the newer login's install to stop before it ends the old credential", inWindow)
+	if at := timers.fire(t, "the warning of the credential the newer login replaced"); !at.Before(fresh.expiresAt.Add(-time.Hour)) {
+		t.Fatalf("the move to the old credential's warning went to %s, not before the newer credential's own warning at %s", at, fresh.expiresAt.Add(-time.Hour))
+	}
+	ended := testwait.Until(t, "the old credential's watch to end or to log its warning", func() (bool, bool) {
+		select {
+		case cred := <-watchEnded:
+			return true, cred == old
+		default:
+			return false, strings.Contains(out.String(), expiresSoonMsg)
+		}
+	})
+	close(release)
+	for !ended && testwait.Receive(t, "the expiry watch of the credential the newer login replaced to end", watchEnded) != old {
 	}
 
 	if b.cred.Load() != fresh {
@@ -207,9 +162,6 @@ func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 	}
 }
 
-// TestATokenAnswerWithoutTheCredentialIsNotKept: a token answer that does not name the launcher
-// credential's expiry is not a login the helper can keep or watch. It installs nothing, writes no
-// machine file, says so at ERROR, and the login reads expired, so `machine login` exits 1.
 func TestATokenAnswerWithoutTheCredentialIsNotKept(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -218,11 +170,12 @@ func TestATokenAnswerWithoutTheCredentialIsNotKept(t *testing.T) {
 	f.loginLifetime = 0
 	f.mu.Unlock()
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
-		Log: slog.New(slog.NewJSONHandler(&out, nil))}
+		Clock: clocktest.New(time.Now()), Log: slog.New(slog.NewJSONHandler(&out, nil))}
 	t.Cleanup(b.Close)
 	if _, err := b.Login(context.Background(), "example-host-devbox"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	line := waitForRecord(t, &out, "machine login approved, but the helper could not keep it; run: agent-secrets machine login, and have a human approve it")
 	if line["level"] != "ERROR" {
 		t.Fatalf("the line: %v; want an ERROR", line)

@@ -13,15 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimSecrets writes what a tmux launch leaves under the secrets directory for token: the boot
-// token file, the grant file, and the gh directory with its two files.
-func claimSecrets(t *testing.T, stateDir string, token claim.Token) {
+func launchFiles(t *testing.T, stateDir string, token claim.Token) {
 	t.Helper()
-	for _, name := range []string{string(token), string(token) + "-grant"} {
+	for _, name := range []string{string(token), string(token) + "-envoy_token"} {
 		writeFile(t, runtime.SecretFilePath(stateDir, name))
 	}
 	for _, name := range []string{ghconfig.HostsFile, ghconfig.ConfigFile} {
@@ -29,7 +28,6 @@ func claimSecrets(t *testing.T, stateDir string, token claim.Token) {
 	}
 }
 
-// secretEntries are the names under the secrets directory, directories included, sorted.
 func secretEntries(t *testing.T, stateDir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(runtime.SecretsDir(stateDir))
@@ -44,26 +42,21 @@ func secretEntries(t *testing.T, stateDir string) []string {
 	return names
 }
 
-// A claim's gh directory (runtime.GHConfigDir) is one of its secret files: it goes, whole, when the
-// claim is written with no process, with the boot token and grant files — while the daemon's own
-// provider-env directory and another claim's gh directory, which no write of this claim names,
-// stay. The provider-env directory is the one subdirectory that is nobody's claim's, and a prune
-// must never take it.
 func TestTheClaimPruneTakesTheGhDirectoryOfAClaimWrittenWithNoProcess(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	project, _ := claim.ProjectToken("omp")
 	ended, _ := claim.NewToken(project, "LEGION-1", claim.RoleTester)
 	live, _ := claim.NewToken(project, "LEGION-2", claim.RoleImplementer)
-	claimSecrets(t, stateDir, ended)
-	claimSecrets(t, stateDir, live)
+	launchFiles(t, stateDir, ended)
+	launchFiles(t, stateDir, live)
 	writeFile(t, filepath.Join(config.ProviderEnvDir(stateDir), "ANTHROPIC_API_KEY"))
 	writeFile(t, runtime.SecretFilePath(stateDir, runtime.DispatchTokenFileName))
 
 	store := pruningStore{dir: runtime.SecretsDir(stateDir), log: quietLogger()}
 	store.written(supervise.Claim{Token: ended})
 
-	want := []string{runtime.DispatchTokenFileName, string(live), string(live) + "-gh", string(live) + "-grant", "provider-env"}
+	want := []string{runtime.DispatchTokenFileName, string(live), string(live) + "-envoy_token", string(live) + "-gh", "provider-env"}
 	if got := secretEntries(t, stateDir); !slices.Equal(got, want) {
 		t.Fatalf("after the claim's write the secrets directory holds %v, want %v", got, want)
 	}
@@ -79,7 +72,6 @@ func TestTheClaimPruneTakesTheGhDirectoryOfAClaimWrittenWithNoProcess(t *testing
 		t.Errorf("the provider key: %v", err)
 	}
 
-	// A claim written with a process keeps everything.
 	store.written(supervise.Claim{Token: live, Locator: &runtime.Locator{
 		Runtime: runtime.RuntimeTmux, Claim: live, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
 	}})
@@ -88,8 +80,6 @@ func TestTheClaimPruneTakesTheGhDirectoryOfAClaimWrittenWithNoProcess(t *testing
 	}
 }
 
-// releaseStore is a store whose one claim write is an operator's release (supervise.Store.
-// ReleaseHolds), which answers err, or takes the write when err is nil.
 type releaseStore struct {
 	supervise.Store
 	err error
@@ -99,20 +89,12 @@ func (s releaseStore) ReleaseHolds(context.Context, supervise.Claim, []supervise
 	return nil, s.err
 }
 
-// An operator's release writes the claim (supervise.Store.ReleaseHolds) and so is one of the
-// claim writes the prune follows: a release of a claim with no process that the store took takes
-// its secret files, as a PutClaim of it would, and one the store refused takes nothing, since the
-// claim was not written (review of #4355).
-//
-// The control (the pull request records the run): pruningStore without its ReleaseHolds, so the
-// embedded store's is promoted and the prune is skipped: the files are still there after a
-// release the store took.
 func TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	project, _ := claim.ProjectToken("omp")
 	ended, _ := claim.NewToken(project, "LEGION-1", claim.RoleTester)
-	claimSecrets(t, stateDir, ended)
+	launchFiles(t, stateDir, ended)
 	held := secretEntries(t, stateDir)
 	ctx := context.Background()
 
@@ -133,9 +115,6 @@ func TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles(t *testing.T) {
 	}
 }
 
-// Boot's prune takes every file and gh directory that no claim with a process owns — what a daemon
-// killed between clearing a locator and removing its files left — and keeps a live claim's, the
-// Dispatch token file, and the provider-env directory.
 func TestBootsPruneTakesTheGhDirectoriesOfClaimsWithNoProcess(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -144,7 +123,7 @@ func TestBootsPruneTakesTheGhDirectoriesOfClaimsWithNoProcess(t *testing.T) {
 	suspended, _ := claim.NewToken(project, "LEGION-3", claim.RoleArchitect)
 	live, _ := claim.NewToken(project, "LEGION-2", claim.RoleImplementer)
 	for _, token := range []claim.Token{crashed, suspended, live} {
-		claimSecrets(t, stateDir, token)
+		launchFiles(t, stateDir, token)
 	}
 	writeFile(t, filepath.Join(config.ProviderEnvDir(stateDir), "ANTHROPIC_API_KEY"))
 	writeFile(t, runtime.SecretFilePath(stateDir, runtime.DispatchTokenFileName))
@@ -156,7 +135,7 @@ func TestBootsPruneTakesTheGhDirectoriesOfClaimsWithNoProcess(t *testing.T) {
 		}},
 	}, quietLogger())
 
-	want := []string{runtime.DispatchTokenFileName, string(live), string(live) + "-gh", string(live) + "-grant", "provider-env"}
+	want := []string{runtime.DispatchTokenFileName, string(live), string(live) + "-envoy_token", string(live) + "-gh", "provider-env"}
 	if got := secretEntries(t, stateDir); !slices.Equal(got, want) {
 		t.Fatalf("after boot's prune the secrets directory holds %v, want %v", got, want)
 	}
@@ -170,26 +149,59 @@ func TestBootsPruneTakesTheGhDirectoriesOfClaimsWithNoProcess(t *testing.T) {
 	}
 }
 
-// Under the tmux runtime a claim's gh directory is one its pane's own user can write, so the prune
-// removes it without following a link the pane planted in it, wherever the secrets directory is
-// reached through a link: under a state directory that is a link, or as a link itself. A link at
-// the gh directory's top to a directory outside the state directory is unlinked, and the file in
-// what it names stays. A link under a subdirectory the pane made 0555, which the daemon, holding no
-// capability, cannot unlink it from, is left as it is: the prune logs the removal's refusal and
-// leaves the gh directory holding that subdirectory alone, while the claim's other files go.
-// os.RemoveAll opens such an entry with O_DIRECTORY|O_NOFOLLOW, which a gVisor release follows a
-// link through (rolefile.OpenDirectory), so in such a pod it deletes the file the link names;
-// Linux refuses that open, so only such a gVisor shows that control fail. Without the secrets
-// directory's resolution, the second row's removal is refused ("… is a symlink"), and its gh
-// directory keeps every file in it.
+// A tmux pane's agent-secrets directory under dispatch_token_broker,
+// `<state_dir>/secrets/<claim>-agent_secrets` (runtime.AgentSecretsDir: the pane's key and the
+// record of its registration at the secrets broker), is one of its claim's secret files, as the gh
+// directory is: the claim's write with no process takes it whole, boot's prune takes a claim's with
+// no process, and both keep a live claim's, whose pane's `dispatch` proves every trade with that
+// key and whose registration a restarted daemon reads back from that record.
+func TestTheClaimPrunesTakeAPanesAgentSecretsDirectoryWithItsClaim(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	project, _ := claim.ProjectToken("omp")
+	ended, _ := claim.NewToken(project, "LEGION-1", claim.RoleTester)
+	crashed, _ := claim.NewToken(project, "LEGION-3", claim.RoleArchitect)
+	live, _ := claim.NewToken(project, "LEGION-2", claim.RoleImplementer)
+	keyDir := func(token claim.Token) string {
+		return runtime.SecretFilePath(stateDir, string(token)+"-agent_secrets")
+	}
+	for _, token := range []claim.Token{ended, crashed, live} {
+		writeFile(t, runtime.SecretFilePath(stateDir, string(token)))
+		for _, name := range []string{"key.pem", "registration.json"} {
+			writeFile(t, filepath.Join(keyDir(token), name))
+		}
+	}
+	liveLocator := &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: live, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+
+	store := pruningStore{dir: runtime.SecretsDir(stateDir), log: quietLogger()}
+	store.written(supervise.Claim{Token: ended})
+	store.written(supervise.Claim{Token: live, Locator: liveLocator})
+
+	want := []string{string(live), string(live) + "-agent_secrets", string(crashed), string(crashed) + "-agent_secrets"}
+	if got := secretEntries(t, stateDir); !slices.Equal(got, want) {
+		t.Fatalf("after the claims' writes the secrets directory holds %v, want %v", got, want)
+	}
+
+	pruneAllBut(runtime.SecretsDir(stateDir), []supervise.Claim{{Token: crashed}, {Token: live, Locator: liveLocator}}, quietLogger())
+
+	want = []string{string(live), string(live) + "-agent_secrets"}
+	if got := secretEntries(t, stateDir); !slices.Equal(got, want) {
+		t.Fatalf("after boot's prune the secrets directory holds %v, want %v", got, want)
+	}
+	for _, name := range []string{"key.pem", "registration.json"} {
+		if _, err := os.Stat(filepath.Join(keyDir(live), name)); err != nil {
+			t.Errorf("the live claim's %s: %v", name, err)
+		}
+	}
+}
+
 func TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("as root a 0555 directory does not stop the unlink, so the removal never opens the link")
 	}
 	for _, tc := range []struct {
-		name string
-		// stateDir is a state directory whose secrets directory is reached through a link.
+		name     string
 		stateDir func(t *testing.T) string
 	}{
 		{"under a state directory that is a link", func(t *testing.T) string {
@@ -216,7 +228,7 @@ func TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt(t *testing.T) {
 			stateDir := tc.stateDir(t)
 			project, _ := claim.ProjectToken("omp")
 			ended, _ := claim.NewToken(project, "LEGION-1", claim.RoleTester)
-			claimSecrets(t, stateDir, ended)
+			launchFiles(t, stateDir, ended)
 			gh := runtime.GHConfigDir(stateDir, ended)
 			if err := os.Symlink(outside, filepath.Join(gh, "outside")); err != nil {
 				t.Fatal(err)
@@ -232,7 +244,6 @@ func TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt(t *testing.T) {
 			if err := os.Chmod(locked, 0o555); err != nil {
 				t.Fatal(err)
 			}
-			// The temporary directory's own cleanup could not remove the locked directory at 0555.
 			t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 
 			var logged bytes.Buffer
@@ -255,5 +266,106 @@ func TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt(t *testing.T) {
 				t.Errorf("the prune logged %q, want the gh directory's removal refused (permission denied)", logged.String())
 			}
 		})
+	}
+}
+
+func launchWrites(t *testing.T, stateDir string, token claim.Token) map[string]string {
+	t.Helper()
+	text := "the work of " + string(token)
+	writers := map[string]func() (string, error){
+		runtime.ClaimFile(token, runtime.SystemPromptFile): func() (string, error) {
+			return runtime.WriteSystemPrompt(stateDir, string(token), text, paneuser.Modes{})
+		},
+		planRolePromptName(token): func() (string, error) { return writePlanRolePrompt(stateDir, token, text, paneuser.Modes{}) },
+	}
+	deployment := config.Config{EnvoyTokenFile: "/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/run/legion/NATS_NKEY_SEED",
+		PrivateNameRulesFile: "/etc/legion/private-names.toml", PrivateNameRulesNamedBy: "private_name_rules_file"}
+	files := []string{string(token), runtime.ClaimFile(token, runtime.SystemPromptFile+runtime.SystemPromptArmsSuffix)}
+	for _, secret := range launchSecretNames(deployment, lookup(nil)) {
+		files = append(files, runtime.ClaimFile(token, strings.ToLower(secret)))
+	}
+	for _, name := range files {
+		writers[name] = func() (string, error) { return runtime.WriteSecretFile(stateDir, name, name, text, paneuser.Modes{}) }
+	}
+	wrote := map[string]string{}
+	keep := func(path string) {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrote[path] = string(body)
+	}
+	for name, write := range writers {
+		if _, err := os.Lstat(runtime.SecretFilePath(stateDir, name)); err == nil {
+			continue
+		}
+		path, err := write()
+		if err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		keep(path)
+	}
+	gh := runtime.GHConfigDir(stateDir, token)
+	if info, err := os.Lstat(gh); err == nil && !info.IsDir() {
+		return wrote
+	}
+	for _, name := range []string{ghconfig.HostsFile, ghconfig.ConfigFile} {
+		path := filepath.Join(gh, name)
+		writeFile(t, path)
+		keep(path)
+	}
+	return wrote
+}
+
+func TestThePruneOfAClaimLeavesEveryFileOfAClaimWhoseTokenExtendsItsOwn(t *testing.T) {
+	t.Parallel()
+	project, _ := claim.ProjectToken("omp")
+	agent := func(issue string, name claim.Agent) claim.Token {
+		token, err := claim.AgentToken(project, issue, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	for _, pair := range []struct {
+		name        string
+		short, long claim.Token
+	}{
+		{"a role of a plan that extends the reviewer", agent("LEGION-43", "reviewer"), agent("LEGION-43", "reviewer-security")},
+		{"a second agent of the implementer", agent("LEGION-43", "implementer"), agent("LEGION-43", "implementer-2")},
+		{"a role whose name ends in -gh", agent("LEGION-43", "reviewer"), agent("LEGION-43", "reviewer-gh")},
+		{"an issue of the project CONTROLLER", claim.ControllerToken(project), agent("CONTROLLER-1", "reviewer")},
+	} {
+		for _, way := range []struct{ ended, live claim.Token }{{pair.short, pair.long}, {pair.long, pair.short}} {
+			for _, prune := range []struct {
+				name string
+				run  func(dir string)
+			}{
+				{"the claim's prune", func(dir string) {
+					pruningStore{dir: dir, log: quietLogger()}.written(supervise.Claim{Token: way.ended})
+				}},
+				{"boot's prune", func(dir string) {
+					pruneAllBut(dir, []supervise.Claim{{Token: way.ended}, {Token: way.live, Locator: pluginTestLocator(way.live)}}, quietLogger())
+				}},
+			} {
+				t.Run(pair.name+", "+prune.name+" of "+string(way.ended), func(t *testing.T) {
+					t.Parallel()
+					stateDir := t.TempDir()
+					live := launchWrites(t, stateDir, way.live)
+					ended := launchWrites(t, stateDir, way.ended)
+					prune.run(runtime.SecretsDir(stateDir))
+					for path, want := range live {
+						if got, err := os.ReadFile(path); err != nil || string(got) != want {
+							t.Errorf("the live %s's file %s holds %q (%v), want %q", way.live, path, got, err, want)
+						}
+					}
+					for path := range ended {
+						if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+							t.Errorf("the pruned %s's file %s is still there (%v)", way.ended, path, err)
+						}
+					}
+				})
+			}
+		}
 	}
 }

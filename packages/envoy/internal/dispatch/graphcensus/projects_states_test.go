@@ -10,23 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Two releases serve one database during a roll, and after a rollback. A document this build
-// removed has its node stated gone, and a build before this one that then creates a document of
-// the same issue and slug writes its row and leaves the node gone, since it writes no node. A
-// row whose node is gone is a row a read limited to its project would answer as removed, so the
-// project census names it (gone), as the store census names a row naming a gone node for a
-// comment and a block, and the backfill gives it a live node again: a node not gone is the
-// backfill's marker for these kinds, so the row is one the marker does not mark, and the backfill
-// writes its node from the row's own content, dated at its created_at and made by its author.
-//
-// Its controls, each on its own: the gone class taken out of the census, and the backfill's
-// marker read as any node rather than one not gone. With the first the census reads the row as
-// complete; with the second the backfill leaves the node gone.
 func TestARowWhoseNodeIsGoneIsNamedAndTheBackfillMakesItLive(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -59,12 +48,11 @@ func TestARowWhoseNodeIsGoneIsNamedAndTheBackfillMakesItLive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run the backfill: %v", err)
 	}
-	// The node was there, gone: moving it live states its state and nothing else.
 	if done := reportedKind(t, report, graphstore.KindArtifact); done.Nodes != 1 || done.Tuples != 1 {
 		t.Errorf("the backfill reports %+v for documents, want one node and the one state tuple it appended", done)
 	}
 	requireComplete(t, ctx, database, "after the backfill")
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
 	if err != nil || !held || node.State != graphstore.StateLive {
 		t.Fatalf("after the backfill the document's node is %+v (held %t, %v), want live", node, held, err)
 	}
@@ -78,28 +66,18 @@ func TestARowWhoseNodeIsGoneIsNamedAndTheBackfillMakesItLive(t *testing.T) {
 	}
 }
 
-// A row a build before this one made again at an address this build's removal stated gone is a new
-// document, and its node owes nothing to the removed one but the address: the backfill writes the
-// node the row's own content makes, its visibility included, rather than keeping what the removed
-// document's node held. Only a node that is its row's own, and not gone, is written again keeping
-// its state and visibility (graphstore.Node's Restates), since the backfill then states only the
-// project or parties it lacks.
-//
-// Its control is every node of the object batch written restating: the node then keeps the removed
-// document's author visibility.
 func TestARowMadeAgainAtAnAddressTakesNoVisibilityOfTheRowBefore(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	created := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	seedGoneRow(t, database, created, model.Actor{Kind: "user", ID: "alice"})
-	// The removed document's node was reserved for its author before it went.
-	removed, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
+	removed, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
 	if err != nil || !held {
 		t.Fatalf("read the removed document's node: held %t, %v", held, err)
 	}
-	removed.Visibility, removed.MadeAt = graphstore.VisibilityAuthor, created.Add(-time.Minute)
+	removed.MadeAt = created.Add(-time.Minute)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		return graphstore.Write(ctx, tx, []graphstore.Node{removed}, nil)
+		return graphseedtest.SeedAuthorOnly(ctx, tx, removed)
 	}); err != nil {
 		t.Fatalf("reserve the removed document's node for its author: %v", err)
 	}
@@ -108,20 +86,13 @@ func TestARowMadeAgainAtAnAddressTakesNoVisibilityOfTheRowBefore(t *testing.T) {
 		t.Fatalf("run the backfill: %v", err)
 	}
 	requireComplete(t, ctx, database, "after the backfill")
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
 	if err != nil || !held || node.State != graphstore.StateLive || node.Visibility != graphstore.VisibilityProject {
 		t.Errorf("after the backfill the new document's node is %+v (held %t, %v), want live and %s, as its own row makes it",
 			node, held, err, graphstore.VisibilityProject)
 	}
 }
 
-// The backfill reads a batch of rows and then writes their nodes. A removal that commits between
-// the two leaves the row gone, and a node written live then would stand behind no row. The batch
-// takes the owner locks a removal takes, reads again under them which of its rows stand, and writes
-// the node of those alone, so it leaves no live node behind a row that is gone.
-//
-// Its control is that second read taken out: the node then stands live behind no row, and the
-// census reads it as orphaned.
 func TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -139,8 +110,6 @@ func TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead(t *testing.T) {
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("read the document naming no node: %d node(s), %v; want 1", len(nodes), err)
 	}
-	// A build before this one removes the document between the read and the write: it deletes
-	// the row and writes no node.
 	if _, err := database.Pool.Exec(ctx, `delete from artifacts where ref_key = 'RACE-1/notes-md'`); err != nil {
 		t.Fatalf("remove the document: %v", err)
 	}
@@ -151,7 +120,7 @@ func TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead(t *testing.T) {
 	if written.Rows != 0 || written.Nodes != 0 {
 		t.Errorf("the batch wrote %+v, want no row and no node for a row removed after it read it", written)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "RACE-1/notes-md"); err != nil || (held && node.State == graphstore.StateLive) {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "RACE-1/notes-md"); err != nil || (held && node.State == graphstore.StateLive) {
 		t.Errorf("after the batch the removed document's node is %+v (held %t, %v), want gone or none", node, held, err)
 	}
 	census, err := ProjectCensus(ctx, database.Pool)
@@ -165,15 +134,6 @@ func TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead(t *testing.T) {
 	}
 }
 
-// A build before this one can remove a document and create another at the same issue and slug,
-// which takes the same address, between the batch's read and its write. The node the batch built
-// from the first row would then be written for the second, made by the first row's author at its
-// created_at, and the node keeps that over its life. The batch writes a node only for the row it
-// read, told by its created_at, and leaves the second for the backfill's next pass, which makes
-// its node from its own row.
-//
-// Its control is the batch's created_at test taken out: the second row's node is then made by
-// bob, the first row's author, at the first row's created_at.
 func TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -201,7 +161,6 @@ func TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead(t *testing.T) {
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("read the document naming no node: %d node(s), %v; want 1", len(nodes), err)
 	}
-	// A build before this one removes bob's document and carol makes another at its address.
 	if _, err := database.Pool.Exec(ctx, `delete from artifacts where ref_key = 'REPL-1/notes-md'`); err != nil {
 		t.Fatalf("remove bob's document: %v", err)
 	}
@@ -217,7 +176,7 @@ func TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead(t *testing.T) {
 		t.Fatalf("run the backfill: %v", err)
 	}
 	requireComplete(t, ctx, database, "after the backfill")
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "REPL-1/notes-md")
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "REPL-1/notes-md")
 	if err != nil || !held {
 		t.Fatalf("read the node of REPL-1/notes-md: held %t, %v", held, err)
 	}
@@ -226,22 +185,8 @@ func TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead(t *testing.T) {
 	}
 }
 
-// laterObjectState is a state a later release marks a node with, such as a requirement's proposed,
-// which this build never writes.
 const laterObjectState = "proposed"
 
-// A later release can mark the node of an issue, a document, an ask or a message with a state this
-// build never writes, and this build serves beside that release during a roll and alone after a
-// rollback. Every state but gone is a node there, as the store
-// census reads a comment's and a block's (census.go's presentNodes): a row whose node is at such a
-// state is no gone row, and the node of one no row stands behind is orphaned all the same. The
-// backfill writes such a node again only for the project or parties it lacks, and keeps the state
-// the later release gave it (graphstore.Node's Restates).
-//
-// Its controls, each on its own: the census's gone class read as every state but live, which
-// names both rows gone; the backfill's marker read as a live node, which never marks the issue, so
-// the backfill reports it remaining after every run; and the object batch's nodes written without
-// restating, which moves the ask back to live.
 func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -261,8 +206,6 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 	`, ask, at); err != nil {
 		t.Fatalf("seed the ask: %v", err)
 	}
-	// The issue's node names its project; the ask's names none, as a build before this one's
-	// writer left it. A later release then marks both, as its build writes a state it owns.
 	issueNode := graphstore.IssueNode("LATE-1", "LATE", alice, at)
 	askNode := graphstore.AskNode(ask, "", nil, alice, at)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -270,6 +213,7 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 			return err
 		}
 		issueNode.State, askNode.State = laterObjectState, laterObjectState
+		issueNode.Restates, askNode.Restates = false, false
 		issueNode.MadeAt, askNode.MadeAt = at.Add(time.Minute), at.Add(time.Minute)
 		return graphstore.Write(ctx, tx, []graphstore.Node{issueNode, askNode}, nil)
 	}); err != nil {
@@ -299,7 +243,7 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 	}
 	requireComplete(t, ctx, database, "after the backfill")
 	for _, node := range []struct{ kind, id string }{{graphstore.KindIssue, "LATE-1"}, {graphstore.KindAsk, ask}} {
-		held, found, err := graphstore.ReadNode(ctx, database.Pool, node.kind, node.id)
+		held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, node.kind, node.id)
 		if err != nil || !found || held.State != laterObjectState || held.Project != "LATE" {
 			t.Errorf("after the backfill the node of %s %s is %+v (held %t, %v), want it %s in project LATE",
 				node.kind, node.id, held, found, err, laterObjectState)
@@ -307,9 +251,6 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 	}
 }
 
-// seedGoneRow writes project GONE, issue GONE-1 with its node, and a document GONE-1/notes-md
-// whose row a build before this one wrote at created, by author, after this build removed an
-// earlier document of that address and stated its node gone.
 func seedGoneRow(t *testing.T, database *store.Store, created time.Time, author model.Actor) {
 	t.Helper()
 	ctx := context.Background()
@@ -336,7 +277,6 @@ func seedGoneRow(t *testing.T, database *store.Store, created time.Time, author 
 	}
 }
 
-// objectKindOf is the backfill's object kind named kind.
 func objectKindOf(t *testing.T, kind string) objectKind {
 	t.Helper()
 	for _, held := range objectKinds {

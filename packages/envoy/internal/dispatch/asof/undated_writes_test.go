@@ -12,22 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Six writes can change what a read at a cut would have given without appending an event:
-//   - the restore of a decided ask's wording (docs' decidedWordingRestore);
-//   - a comment anchor orphaned by a suggestion action before that action's 409 wrote an event,
-//     or by the deletion of a suggestion;
-//   - an outbox attempt that records a session's published destination (outbox.recordBatch);
-//   - the pin of an anchor's block id (docs' Service.BackfillAnchorBlocks);
-//   - an item's block re-plan (refs.IndexOwedItemBlocks);
-//   - the boot fill of a review's content hash and its source (docs.FillReviewContentHashes).
-// The tests here hold the shadow statements' rules for undated writes. The HTTP regressions
-// check what each route names absent and gives at the cut.
-
-// The wording of an ask at a cut is unknown where the wording just after the cut, by the record,
-// is not the wording of the ask's newest state event at the cut: the previous wording of its
-// first edit after the cut, the own wording of any other first event after the cut, or the
-// present row's wording when no event is later. A payload's options carry part ids that the
-// row's and an edit's previous options do not; the comparison reads none of them.
 func TestAnAskWhoseWordingNoRecordDatesHasItsWordingUnknownAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	made := when(t, "2026-11-10T09:00:00Z")
@@ -41,7 +25,6 @@ func TestAnAskWhoseWordingNoRecordDatesHasItsWordingUnknownAtTheCut(t *testing.T
 	reworded := model.AskEditPrevious{Question: "Ship it today?", Options: []model.AskOption{{Label: "yes"}, {Label: "no"}, {Label: "later"}}, Multiple: true, Urgency: "high"}
 	rewordedAgain := model.AskEditPrevious{Question: "Ship it this week?", Options: decided.Options, Urgency: "low"}
 	asks := map[string]string{}
-	// ask writes an ask whose row holds row's wording, and answers its id.
 	ask := func(name string, row model.AskEditPrevious) string {
 		id := "00000000-0000-4000-8000-0000000000" + name
 		asks[id] = name
@@ -49,8 +32,6 @@ func TestAnAskWhoseWordingNoRecordDatesHasItsWordingUnknownAtTheCut(t *testing.T
 			id, key, w.encode(alice), row.Question, w.encode(row.Options), row.Multiple, row.Urgency, made)
 		return id
 	}
-	// worded is the ask id in state with wording, as an event's payload holds it: its options carry
-	// part ids, as a payload read back from a hydrated ask carries them.
 	worded := func(id, state string, wording model.AskEditPrevious) model.Ask {
 		withIDs := make([]model.AskOption, len(wording.Options))
 		for index, option := range wording.Options {
@@ -61,55 +42,46 @@ func TestAnAskWhoseWordingNoRecordDatesHasItsWordingUnknownAtTheCut(t *testing.T
 			Options: withIDs, Multiple: wording.Multiple, Urgency: wording.Urgency, State: state, CreatedAt: made}
 	}
 	opened := func(id string, wording model.AskEditPrevious, at string) {
-		w.event(issueOwned(key), "ask.opened", alice, model.NewAskEventPayload(worded(id, "open", wording), model.ReferenceChanges{}), when(t, at))
+		w.event(issueOwned(key), "ask.opened", alice, model.NewAskEventPayload(worded(id, "open", wording), model.ReferenceChanges{}, ""), when(t, at))
 	}
 	answered := func(id string, wording model.AskEditPrevious, at string) {
-		w.event(issueOwned(key), "ask.answered", alice, model.NewAskEventPayload(worded(id, "answered", wording), model.ReferenceChanges{}), when(t, at))
+		w.event(issueOwned(key), "ask.answered", alice, model.NewAskEventPayload(worded(id, "answered", wording), model.ReferenceChanges{}, ""), when(t, at))
 	}
 	edit := func(id, state string, wording, previous model.AskEditPrevious, at string) {
 		w.event(issueOwned(key), "ask.edited", alice,
-			model.NewAskEditEventPayload(worded(id, state, wording), previous, alice, model.ReferenceChanges{}), when(t, at))
+			model.NewAskEditEventPayload(worded(id, state, wording), previous, alice, model.ReferenceChanges{}, ""), when(t, at))
 	}
 
-	// A decided ask an earlier release reworded after its decision, then restored with no event.
 	restored := ask("a1", decided)
 	opened(restored, decided, "2026-11-10T09:00:00Z")
 	answered(restored, decided, "2026-11-10T09:10:00Z")
 	edit(restored, "answered", reworded, decided, "2026-11-10T09:20:00Z")
 
-	// An ask edited after the cut, whose edit recorded the wording at the cut as its previous.
 	editedLater := ask("a2", reworded)
 	opened(editedLater, decided, "2026-11-10T09:00:00Z")
 	edit(editedLater, "open", reworded, decided, "2026-11-10T09:40:00Z")
 
-	// An ask restored with no event and then edited again: the second edit's previous wording is
-	// the restored one, not the wording of the first edit.
 	editedAfterRestore := ask("a3", rewordedAgain)
 	opened(editedAfterRestore, decided, "2026-11-10T09:00:00Z")
 	edit(editedAfterRestore, "open", reworded, decided, "2026-11-10T09:20:00Z")
 	edit(editedAfterRestore, "open", rewordedAgain, decided, "2026-11-10T09:40:00Z")
 
-	// An ask answered after the cut, which does not change its wording.
 	answeredLater := ask("a4", decided)
 	opened(answeredLater, decided, "2026-11-10T09:00:00Z")
 	answered(answeredLater, decided, "2026-11-10T09:40:00Z")
 
-	// An ask edited after the cut by an edit whose previous wording records only the question:
-	// each part it does not record counts as the wording at the cut.
 	questionOnly := ask("a5", reworded)
 	opened(questionOnly, decided, "2026-11-10T09:00:00Z")
 	var payload map[string]any
-	if err := json.Unmarshal(w.encode(model.NewAskEditEventPayload(worded(questionOnly, "open", reworded), decided, alice, model.ReferenceChanges{})), &payload); err != nil {
+	if err := json.Unmarshal(w.encode(model.NewAskEditEventPayload(worded(questionOnly, "open", reworded), decided, alice, model.ReferenceChanges{}, "")), &payload); err != nil {
 		t.Fatalf("decode the edit's payload: %v", err)
 	}
 	payload["previous"] = map[string]any{"question": decided.Question}
 	w.event(issueOwned(key), "ask.edited", alice, payload, when(t, "2026-11-10T09:40:00Z"))
 
-	// An ask opened after the cut.
 	openedLater := ask("a6", decided)
 	opened(openedLater, decided, "2026-11-10T09:40:00Z")
 
-	// An ask no write changed since the cut.
 	unchanged := ask("a7", decided)
 	opened(unchanged, decided, "2026-11-10T09:00:00Z")
 
@@ -117,10 +89,7 @@ func TestAnAskWhoseWordingNoRecordDatesHasItsWordingUnknownAtTheCut(t *testing.T
 		cut  string
 		want []string
 	}{
-		// a2's and a5's edits record the wording at the cut as their previous, a4's answer does
-		// not change it, and a6 is opened after the cut.
 		{"2026-11-10T09:30:00Z", []string{"a1", "a3"}},
-		// Before the rewording, the edit's previous wording is the wording at the cut.
 		{"2026-11-10T09:15:00Z", nil},
 		{"2026-11-10T09:50:00Z", []string{"a1"}},
 	} {
@@ -137,13 +106,6 @@ func TestAnAskWhoseWordingNoRecordDatesHasItsWordingUnknownAtTheCut(t *testing.T
 	}
 }
 
-// A comment's anchor at a cut is its newest state event's. Only a comment.anchor_refreshed dates
-// an orphaning: an accept or a reject before its 409 appended one, and a delete of a suggestion,
-// set the flag with no event that dates it. So the flag at a cut where the newest event gives it
-// false is unknown where, by the record, it was true just before the comment's first state event
-// after the cut: the present row's flag with no later event; false before a refresh that orphans
-// the anchor; true before a refresh that found the mark again with the quote it had; the later
-// event's own flag before any other event.
 func TestACommentAnchorOrphanedWithNoEventThatDatesItIsUnknownAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
@@ -162,9 +124,6 @@ func TestACommentAnchorOrphanedWithNoEventThatDatesItIsUnknownAtTheCut(t *testin
 	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'The quick brown fox.', $2)`, spec, made)
 
 	comments := map[string]string{}
-	// comment writes a comment on quote "brown", created at made, whose row's anchor holds the
-	// flag orphaned and whose events are the kinds of later, each with its anchor, after the cut
-	// at 10:00 unless its time says otherwise.
 	type later struct {
 		kind, at, quote string
 		orphaned        bool
@@ -204,21 +163,12 @@ func TestACommentAnchorOrphanedWithNoEventThatDatesItIsUnknownAtTheCut(t *testin
 		got = append(got, comments[row["id"].(string)])
 	}
 	slices.Sort(got)
-	// c1: an old 409, and no event since. c2: an old 409, then a delete, which does not date it.
-	// c5: a refresh that found the mark again, which it had lost with no event.
 	if want := []string{"c1", "c2", "c5"}; !slices.Equal(got, want) {
 		t.Errorf("the comments whose anchor's flag no record gives at the cut are %v, want %v "+
 			"(c3 a refresh orphaned, c4 a resolve read the flag false, c6 orphaned at the cut, c7 a quote move, c8 never orphaned)", got, want)
 	}
 }
 
-// The backfill of anchor blocks writes the block id of an anchor that names none into the row of
-// a comment or an ask, and appends no event. So where the anchor of the item's newest state event
-// at the cut names no block (its block id null or empty), the block id at the cut is unknown where
-// the anchor names one just before the item's first state event after the cut: that event's
-// anchor, or the present row's with no later event. Where that anchor names none, the anchor named
-// none at the cut, though the backfill wrote the row after that event; and a block id that the
-// newest event at the cut names is the one it had then. The two statements hold one rule.
 func TestAnAnchorBlockABackfillPinnedIsUnknownAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
@@ -236,18 +186,13 @@ func TestAnAnchorBlockABackfillPinnedIsUnknownAtTheCut(t *testing.T) {
 	}
 
 	pinned, empty := "b-brown", ""
-	// anchor is an anchor on the spec whose block id is blockID, nil for an anchor that names no
-	// block, which its JSON writes as null.
 	anchor := func(blockID *string) *model.Anchor {
 		return &model.Anchor{ArtifactID: spec, BlockID: blockID, MarkID: "m1", Quote: "brown"}
 	}
-	// later is a state event of the item at at, whose anchor's block id is blockID.
 	type later struct {
 		at      string
 		blockID *string
 	}
-	// Each item is written by its number: the anchor of its creating event at 09:00 names created,
-	// its row names row, and its later state events follow.
 	comments, asks := map[string]string{}, map[string]string{}
 	comment := func(number string, created, row *string, events ...later) {
 		id := "00000000-0000-4000-8000-0000000000c" + number
@@ -270,17 +215,14 @@ func TestAnAnchorBlockABackfillPinnedIsUnknownAtTheCut(t *testing.T) {
 			id, key, w.encode(alice), w.encode(anchor(row)), made)
 		opened := model.Ask{ID: id, IssueKey: &key, Author: alice, Kind: "question", Question: "Ship it?",
 			Options: []model.AskOption{}, Urgency: "med", State: "open", CreatedAt: made, Anchor: anchor(created)}
-		w.event(issueOwned(key), "ask.opened", alice, model.NewAskEventPayload(opened, model.ReferenceChanges{}), made)
+		w.event(issueOwned(key), "ask.opened", alice, model.NewAskEventPayload(opened, model.ReferenceChanges{}, ""), made)
 		for _, event := range events {
 			resolved := opened
 			resolved.State, resolved.Anchor = "resolved", anchor(event.blockID)
-			w.event(issueOwned(key), "ask.resolved", alice, model.NewAskEventPayload(resolved, model.ReferenceChanges{}), when(t, event.at))
+			w.event(issueOwned(key), "ask.resolved", alice, model.NewAskEventPayload(resolved, model.ReferenceChanges{}, ""), when(t, event.at))
 		}
 	}
 	const before, after = "2026-11-10T09:30:00Z", "2026-11-10T10:30:00Z"
-	// 1, pinned with no event since; 2, pinned, then an event that read the pin; 3, an event, then
-	// pinned; 4, never pinned; 5, pinned at its create; 6, an empty block id, then pinned; 7,
-	// pinned, then an event before the cut that read the pin.
 	for _, write := range []func(string, *string, *string, ...later){comment, ask} {
 		write("1", nil, &pinned)
 		write("2", nil, &pinned, later{after, &pinned})
@@ -302,11 +244,7 @@ func TestAnAnchorBlockABackfillPinnedIsUnknownAtTheCut(t *testing.T) {
 			cut  string
 			want []string
 		}{
-			// 2: the event after the cut read the pin, which can be before the cut. 3: the event
-			// after the cut read no pin, so the anchor named no block at the cut.
 			{"2026-11-10T10:00:00Z", []string{"1", "2", "6"}},
-			// After the later events: 2's newest event names its block; 3's names none, and its
-			// row, with no later event, does.
 			{"2026-11-10T10:45:00Z", []string{"1", "3", "6"}},
 		} {
 			rows, err := w.database.Pool.Query(ctx, read.statement, slices.Sorted(maps.Keys(read.items)), mustCut(t, at.cut).Time())

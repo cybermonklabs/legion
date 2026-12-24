@@ -8,15 +8,14 @@ import (
 	"time"
 )
 
-// The waits a row reads as true or false rather than failing the test itself, so the caller can
-// kill what it started before it fails, and the stall meter that times code against a deadline of
-// its own, less the time this process was held up meanwhile. The agent-secrets CLI's tests and the
-// secret stores' tests share this one copy.
-
-// CleanupShare is how long a cleanup that runs after a wait gave up may wait for what it has just
-// ended (a call it released, a helper it interrupted) before it kills or reports it: a third of
-// Margin, so two such steps and the test's report still fit before go test's alarm. It bounds no
-// verdict of a row that has not failed already.
+// CleanupShare is how long a cleanup may wait for what it has just ended (a call it released, a
+// helper it interrupted, a process it killed) before it kills or reports it: a third of Margin, so
+// two such steps and the test's report still fit before go test's alarm. cmdtest.StartThen waits
+// this long at the end of every test that started a process for the exit of the process it killed
+// to be reported, afterExit included, kills it again if it has not been, and fails the row only if
+// it is still not reported a short wait after that. A stopped NATS server is not one of these:
+// its shutdown is a fact testnats.Server.stop waits for, up to the moment every wait for a fact
+// gives up.
 const CleanupShare = Margin / 3
 
 // UntilGiveUp is how long is left before the moment every wait for a fact gives up: the test
@@ -36,9 +35,6 @@ func NoteGaveUp(t *testing.T) {
 	_, _ = fmt.Fprintf(os.Stderr, "testwait: %s: gave up waiting %s before the test binary's deadline\n", t.Name(), Margin)
 }
 
-// HeldBeforeGiveUp is Holds bounded by the moment every wait for a fact gives up (UntilGiveUp):
-// whether condition held by then. When it did not, it notes so on stderr (NoteGaveUp), and the
-// caller fails the test with its own text.
 func HeldBeforeGiveUp(t *testing.T, condition func() bool) bool {
 	if Holds(UntilGiveUp(t), Poll, condition) {
 		return true
@@ -47,10 +43,6 @@ func HeldBeforeGiveUp(t *testing.T, condition func() bool) bool {
 	return false
 }
 
-// Received is the next value ch receives, and true; or, when the moment every wait for a fact
-// gives up passes first, the zero value and false, having noted so on stderr (NoteGaveUp), and the
-// caller fails the test with its own text, after anything it must kill first. A value ch has by
-// then is still taken.
 func Received[T any](t *testing.T, ch <-chan T) (T, bool) {
 	t.Helper()
 	giveUp := time.NewTimer(UntilGiveUp(t))
@@ -70,28 +62,24 @@ func Received[T any](t *testing.T, ch <-chan T) (T, bool) {
 	}
 }
 
-// stallTick is how long each sleep of a StallMeter asks for.
 const stallTick = 5 * time.Millisecond
 
-// StallMeter adds up how long this process was held up while it runs: a goroutine sleeps stallTick
-// at a time and counts how much longer each sleep took than that. A loaded machine, a CPU quota or
-// a frozen cgroup holds the whole process up, the code a row times with it, and the meter counts
-// that time; code that is late on its own does not move it. Code in another process the row
-// started shares the machine, so a machine that holds every process up is counted; one that
-// starves that process alone and not this one is not, and only the row's slack covers it. It keeps
-// each stall too (HeldAround), for a step of another process, which this process's hold-ups delay
-// only where they fall on a moment this process marks.
+// StallMeter keeps each span this process was held up while it runs, a stall: a goroutine sleeps
+// stallTick at a time, and each sleep that took longer than that is a stall from the end of its tick
+// to its wake. A loaded machine, a CPU quota or a frozen cgroup holds the whole process up, the code
+// a row times with it, and the meter counts that time; code that is late on its own does not move
+// it. It cannot account for the machine starving another process alone. Code timed from a start to
+// an end of its own (OnTimeWithin) is credited only with the stalls between the two, and a step
+// whose timing depends on a moment this process marks only with the stalls near that moment
+// (HeldAround), the only stalls that delay the mark.
 type StallMeter struct {
 	mu       sync.Mutex
-	held     time.Duration
 	lastWake time.Time
 	stalls   []stall
 }
 
-// stall is one sleep of a StallMeter that ran past stallTick: the span past it, from start to end.
 type stall struct{ start, end time.Time }
 
-// StartStallMeter starts a StallMeter, which runs until t ends.
 func StartStallMeter(t *testing.T) *StallMeter {
 	t.Helper()
 	m := &StallMeter{lastWake: time.Now()}
@@ -109,7 +97,6 @@ func StartStallMeter(t *testing.T) *StallMeter {
 			m.mu.Lock()
 			now := time.Now()
 			if over := now.Sub(m.lastWake) - stallTick; over > 0 {
-				m.held += over
 				m.stalls = append(m.stalls, stall{start: now.Add(-over), end: now})
 			}
 			m.lastWake = now
@@ -119,27 +106,41 @@ func StartStallMeter(t *testing.T) *StallMeter {
 	}()
 	t.Cleanup(func() {
 		close(stop)
-		<-stopped
+		Receive(t, "the stall meter to stop", stopped)
 	})
 	return m
 }
 
-// HeldUp is how long the meter has counted this process held up so far, the sleep it is in now
-// included: when a frozen process wakes, the code it timed can end before the meter's goroutine has
-// run again.
-func (m *StallMeter) HeldUp() time.Duration {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	held := m.held
-	if over := time.Since(m.lastWake) - stallTick; over > 0 {
-		held += over
+func (m *StallMeter) sleepingLocked(now time.Time) (stall, bool) {
+	if now.Sub(m.lastWake) <= stallTick {
+		return stall{}, false
+	}
+	return stall{start: m.lastWake.Add(stallTick), end: now}, true
+}
+
+func (m *StallMeter) heldWithinLocked(from, to, now time.Time) time.Duration {
+	var held time.Duration
+	within := func(s stall) {
+		start, end := s.start, s.end
+		if start.Before(from) {
+			start = from
+		}
+		if end.After(to) {
+			end = to
+		}
+		if end.After(start) {
+			held += end.Sub(start)
+		}
+	}
+	for _, s := range m.stalls {
+		within(s)
+	}
+	if s, ok := m.sleepingLocked(now); ok {
+		within(s)
 	}
 	return held
 }
 
-// markWindow is how near a mark a stall must reach to count as holding that mark up (HeldAround):
-// two of the meter's ticks, so the stall in progress when the mark is taken, and the one the meter
-// ends just before the code that takes the mark runs, both count.
 const markWindow = 2 * stallTick
 
 // HeldAround is how long this process was held up in the stalls that reach within markWindow of
@@ -159,8 +160,8 @@ func (m *StallMeter) HeldAround(at time.Time) time.Duration {
 	for _, s := range m.stalls {
 		reaches(s)
 	}
-	if now := time.Now(); now.Sub(m.lastWake) > stallTick {
-		reaches(stall{start: m.lastWake.Add(stallTick), end: now})
+	if s, ok := m.sleepingLocked(time.Now()); ok {
+		reaches(s)
 	}
 	return held
 }
@@ -174,17 +175,22 @@ func (m *StallMeter) HeldAround(at time.Time) time.Duration {
 // it.
 const LateSlack = time.Second
 
-// OnTimeWithin fails t where code started at start under a deadline of its own, deadline after
-// start (0 for code that should not wait at all), and ended just now, ended later than that
-// deadline by more than slack plus the time meter, started before start, counted this process held
-// up: that is code whose own deadline came late, or that waited for something it should not. It
-// answers how long the code took, and logs how late it was. what names the code for the failure's
-// text. Code in this process takes LateSlack; a command in another process takes more, since the
-// meter counts only this process's hold-ups.
+// OnTimeWithin fails t where code in this process started at start under a deadline of its own,
+// deadline after start (0 for code that should not wait at all), and ended just now, ended later
+// than that deadline by more than slack plus the time meter, started no later than start, counted
+// this process held up between start and that end (heldWithinLocked): that is code whose own
+// deadline came late, or that waited for something it should not. No stall before start, such as
+// one of the row's setup, excuses any of it. It answers how long the code took, and logs how late it
+// was. what names the code for the failure's text. Code in this process takes LateSlack. The meter
+// cannot time a command in another process, which the machine can starve without holding this
+// process up.
 func OnTimeWithin(t *testing.T, meter *StallMeter, what string, start time.Time, deadline, slack time.Duration) time.Duration {
 	t.Helper()
-	took := time.Since(start)
-	held := meter.HeldUp()
+	end := time.Now()
+	took := end.Sub(start)
+	meter.mu.Lock()
+	held := meter.heldWithinLocked(start, end, time.Now())
+	meter.mu.Unlock()
 	late := took - deadline - held
 	if late > slack {
 		t.Fatalf("%s ended %s after it started, past its %s deadline; this process was held up %s of that, so the code was %s late on its own, more than %s",

@@ -9,6 +9,17 @@
   },
   "admission": {
     "cap": 4,
+    "flow": {
+      "repositories": [
+        {
+          "repo": "sjawhar/legion-smoke",
+          "inFlight": 0,
+          "delivered": 0,
+          "reasons": []
+        }
+      ],
+      "runs": []
+    },
     "p0Holders": 0,
     "p0Bound": {
       "bound": null,
@@ -25,7 +36,47 @@
       "LEGION-209"
     ],
     "blocked": [],
-    "held": []
+    "held": [],
+    "rank": {
+      "setting": "priority_first",
+      "order": [
+        "LEGION-209"
+      ],
+      "readAt": "2126-09-22T17:30:00Z",
+      "unread": null
+    },
+    "slots": {
+      "inUse": 1,
+      "cap": 4,
+      "p0": 0,
+      "working": {
+        "count": 0
+      },
+      "stopped": {
+        "count": 0
+      },
+      "person": {
+        "count": 0
+      },
+      "issue": {
+        "count": 0
+      },
+      "idle": {
+        "count": 1,
+        "oldest": "2126-09-22T14:00:00Z"
+      },
+      "waitOnlyForSlot": {
+        "count": 0
+      },
+      "startedWithoutSlot": {
+        "count": 0
+      },
+      "belowFirstWaiting": {
+        "count": 0,
+        "first": "LEGION-209"
+      },
+      "line": "slots: 1 of 4 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2126-09-22T14:00Z). Started work without a slot: 0 wait only for a slot, 0 in all. 0 holders rank below LEGION-209, which waits for a slot."
+    }
   },
   "issues": {
     "LEGION-208": {
@@ -48,10 +99,30 @@
       ],
       "slot": {
         "index": 0,
-        "admittedAt": "2126-09-22T14:00:00Z"
+        "admittedAt": "2126-09-22T14:00:00Z",
+        "state": "idle",
+        "since": "2126-09-22T14:00:00Z"
       },
       "treeMovedAt": "2126-09-22T17:24:00Z",
-      "quietHours": 0.10833333333333334
+      "quietHours": 0.10833333333333334,
+      "tasks": [
+        {
+          "id": "default",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "reviewing",
+          "branch": "legion/LEGION-208",
+          "position": 4,
+          "role": "reviewer",
+          "agent": "reviewer",
+          "claim": "legion-legion-legion-208-reviewer",
+          "phaseEntryRole": "reviewer",
+          "counts": {
+            "pass": 0
+          }
+        }
+      ]
     },
     "LEGION-209": {
       "key": "LEGION-209",
@@ -59,6 +130,8 @@
       "phase": "admitted",
       "status": "todo",
       "tree": "LEGION-209",
+      "rank": "00009",
+      "rootRank": "00009",
       "treeRuns": false,
       "repo": "sjawhar/legion-smoke",
       "defaultBranch": "main",
@@ -79,16 +152,16 @@
         "partPlace": 1,
         "partLength": 1,
         "holdsSlot": false,
-        "rootRank": "00009",
         "ownRank": "00009",
         "rootKey": "LEGION-209",
         "priority": null,
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank."
+        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank."
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank."
+        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank."
       },
+      "phaseEntryRole": "architect",
       "treeMovedAt": "2126-09-22T16:02:00Z",
       "quietHours": 1.475
     }
@@ -263,7 +336,7 @@
     "launch_failure_limit": 3,
     "prompt_failure_limit": 3,
     "prompt_retire_limit": 2,
-    "worker_wakes_per_minute": 8,
+    "worker_wakes_per_minute": 0,
     "worker_wake_burst": 1,
     "envoy_url": "http://127.0.0.1:9020",
     "nats_urls": [],
@@ -281,10 +354,10 @@
     "worker_background_hours": 4,
     "pod_update_max_open_rounds": null,
     "pod_update_rounds_per_minute": null,
-    "review_round_cap": 3,
     "controller": "operator",
     "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
+    "consumer_names": "fixed",
     "capabilities": {
       "decided": {}
     },

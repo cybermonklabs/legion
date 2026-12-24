@@ -9,8 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -31,84 +30,95 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// startReplica runs one auth service replica against the servers at urls with keys' seeds,
-// admitting services, deciding with decide, stopped when the test ends, and returns once its
-// subscription has reached the hub.
-func startReplica(t *testing.T, urls []string, keys testnats.CalloutKeys, services []config.NATSService, deps Deps, decide decideFunc) *Service {
+func startReplica(t *testing.T, urls []string, withoutInterest func(string) []string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) {
 	t.Helper()
-	dir := t.TempDir()
-	write := func(name, seed string) string {
-		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, []byte(seed+"\n"), 0o600))
-		return path
-	}
-	settings := Settings{
-		URLs:           urls,
-		SeedFile:       write("service.seed", keys.ServiceSeed),
-		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
-		XKeySeedFile:   write("xkey.seed", keys.XKeySeed),
-		Services:       services,
-	}
-	service, err := start(t.Context(), settings, deps, decide)
-	require.NoError(t, err)
-	t.Cleanup(service.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	require.NoError(t, service.Ready(ctx), "the auth service's subscription never reached the hub")
-	return service
+	settings := serviceSettings(t, urls[0], keys)
+	settings.URLs = urls
+	settings.Services = holdServices
+	startServiceWith(t, settings, deps, decide)
+	testwait.Until(t, "every running member to hold interest in "+authSubject, func() ([]string, bool) {
+		without := withoutInterest(authSubject)
+		return without, len(without) == 0
+	})
 }
 
-// readUnsignedToken is a stub ServiceToken: the account, issue and expiry an unsigned platform
-// token names (unsignedServiceToken), read without verifying it.
-func readUnsignedToken(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+func readUnsignedToken(_ context.Context, raw string) (identity.Caller, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
-		return "", false, time.Time{}, time.Time{}, errors.New("the token is no JWT")
+		return identity.Caller{}, errors.New("the token is no JWT")
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return "", false, time.Time{}, time.Time{}, err
+		return identity.Caller{}, err
 	}
 	var claims struct {
 		Sub      string `json:"sub"`
 		Iat, Exp int64
 	}
 	if err := json.Unmarshal(payload, &claims); err != nil {
-		return "", false, time.Time{}, time.Time{}, err
+		return identity.Caller{}, err
 	}
-	return claims.Sub, false, time.Unix(claims.Iat, 0), time.Unix(claims.Exp, 0), nil
+	return identity.Caller{Account: inCluster(claims.Sub), IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
 }
 
-// tokenLives is a natscred.TokenReader that answers a fresh unsigned token of account at each
-// CONNECT, living the next of lives, and the last of lives at every read past them, so a test sets
-// the expiry of each decision a connection's reconnects ask for.
 type tokenLives struct {
 	account string
 	mu      sync.Mutex
 	lives   []time.Duration
 	reads   int
+	armed   time.Duration
+	tokens  []issuedToken
+}
+
+type issuedToken struct {
+	token  string
+	expiry time.Time
+	life   time.Duration
 }
 
 func (r *tokenLives) Read() (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	life := r.lives[min(r.reads, len(r.lives)-1)]
-	r.reads++
-	return unsignedServiceToken(r.account, life), nil
+	life := r.armed
+	if life == 0 {
+		life = r.lives[min(r.reads, len(r.lives)-1)]
+		r.reads++
+	}
+	exp := time.Now().Add(life)
+	token := unsignedServiceTokenUntil(r.account, exp)
+	r.tokens = append(r.tokens, issuedToken{token: token, expiry: time.Unix(exp.Unix(), 0), life: life})
+	return token, nil
 }
 
-// hourLong is a reader whose every token lives an hour.
+func (r *tokenLives) arm(life time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.armed = life
+}
+
+func (r *tokenLives) disarm() { r.arm(0) }
+
+func (r *tokenLives) issued(t *testing.T, token string) (time.Time, time.Duration) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	i := slices.IndexFunc(r.tokens, func(issued issuedToken) bool { return issued.token == token })
+	if i < 0 {
+		t.Fatalf("the token reader never returned the token %q; it returned %d tokens", token, len(r.tokens))
+	}
+	return r.tokens[i].expiry, r.tokens[i].life
+}
+
 func hourLong(account string) *tokenLives {
 	return &tokenLives{account: account, lives: []time.Duration{time.Hour}}
 }
 
-// decided is one decision the auth service admitted, and when its decision ended.
 type decided struct {
 	Decision
-	done time.Time
+	done  time.Time
+	token string
 }
 
-// decisionLog keeps every decision a replica admits, by user name.
 type decisionLog struct {
 	mu     sync.Mutex
 	byName map[string][]decided
@@ -116,44 +126,24 @@ type decisionLog struct {
 
 func newDecisionLog() *decisionLog { return &decisionLog{byName: map[string][]decided{}} }
 
-// wrap is decide, keeping each decision it admits.
-func (l *decisionLog) wrap(decide decideFunc) decideFunc {
+func (l *decisionLog) wrap(decide DecideFunc) DecideFunc {
 	return func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		decision, err := decide(ctx, deps, services, req)
 		if err == nil {
 			l.mu.Lock()
-			l.byName[decision.Name] = append(l.byName[decision.Name], decided{decision, time.Now()})
+			l.byName[decision.Name] = append(l.byName[decision.Name], decided{Decision: decision, done: time.Now(), token: req.Password})
 			l.mu.Unlock()
 		}
 		return decision, err
 	}
 }
 
-// count is how many decisions admitted name.
 func (l *decisionLog) count(name string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.byName[name])
 }
 
-// since is every decision admitting name past the first n.
-func (l *decisionLog) since(name string, n int) []decided {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.byName[name][n:])
-}
-
-// latest is the last decision admitting name, the zero decided when there is none.
-func (l *decisionLog) latest(name string) decided {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if decisions := l.byName[name]; len(decisions) > 0 {
-		return decisions[len(decisions)-1]
-	}
-	return decided{}
-}
-
-// after waits for a decision admitting name past the first n, and returns the latest.
 func (l *decisionLog) after(t *testing.T, name string, n int) decided {
 	t.Helper()
 	testwait.WithinPolling(t, 15*time.Second, 20*time.Millisecond, "a decision admitting "+name, func() bool { return l.count(name) > n })
@@ -162,8 +152,6 @@ func (l *decisionLog) after(t *testing.T, name string, n int) decided {
 	return l.byName[name][len(l.byName[name])-1]
 }
 
-// requireOperatorDecision requires d to be the operator's user with phase's grant, expiring at most
-// operatorLife after its decision.
 func requireOperatorDecision(t *testing.T, d decided, phase natsgrant.OperatorPhase) {
 	t.Helper()
 	require.Equal(t, natsgrant.Operator(phase), d.Grant, "the operator was not answered with %s's grant", phase)
@@ -171,53 +159,48 @@ func requireOperatorDecision(t *testing.T, d decided, phase natsgrant.OperatorPh
 		"the operator's user expires %s after its decision, past 10 minutes", d.Expires.Sub(d.done))
 }
 
-// The names a decision answers the operator, a listener and the probe with.
-var (
-	operatorName = "operator/" + operatorAccount
-	listenerName = "listener/example-hub"
-)
+var operatorName = "operator/" + operatorAccount
 
-// operatorRig is the clustered hub each phase's grant is exercised on: three members of
-// testnats.StartClusterWithCallout, one auth service replica deciding with Decide and keeping its
-// decisions, the operator's hold signing key and a hold view whose read the test sets, and an
-// admin static user that makes the streams the deployment's programs make.
+type operatorAdmission struct {
+	urls      []string
+	url       string
+	decisions *decisionLog
+	registry  *metrics.Registry
+	listens   atomic.Int64
+}
+
 type operatorRig struct {
+	*operatorAdmission
 	cluster   *testnats.Cluster
-	keys      testnats.CalloutKeys
 	adminSeed string
 	signer    holdSigner
 	hold      *holdStub
 	gen       uint64
-	decisions *decisionLog
-	registry  *metrics.Registry
-	service   *Service
-	// listens counts listen's connects, which go to each member in turn.
-	listens atomic.Int64
 }
 
-// newOperatorRig starts the rig with a hold signing key of its own. read is the replica's hold
-// view's read; nil is the rig's own stub, whose row setPhase writes. sessions are the sessions the
-// broker's introspection answers live.
 func newOperatorRig(t *testing.T, read func(context.Context) (natshold.Reading, bool, error), sessions ...*session) *operatorRig {
 	t.Helper()
-	return newOperatorRigSigned(t, read, newHoldSigner(t), sessions...)
+	keys := testnats.NewCalloutKeys(t)
+	adminSeed, adminKey := testnats.User(t)
+	cluster := startCalloutCluster(t, keys, adminKey)
+	signer := newHoldSigner(t)
+	hold := &holdStub{}
+	if read == nil {
+		read = hold.read
+	}
+	admission := startOperatorAdmission(t, cluster.URLs(), cluster.WithoutInterest, keys, read, signer, sessions...)
+	return &operatorRig{operatorAdmission: admission, cluster: cluster, adminSeed: adminSeed, signer: signer, hold: hold}
 }
 
-// setPhase writes the rig's stub row: phase at the next gen, signed by the operator's key.
 func (r *operatorRig) setPhase(t *testing.T, phase natsgrant.OperatorPhase) {
 	t.Helper()
 	r.gen++
 	r.hold.set(rowOf(r.signer.reading(t, r.gen, phase, "hold-1")))
 }
 
-// listen connects once as the listener entry, with an hour-long token and no reconnect, to one
-// member, each call the next member, so an authorization request reaches the replica from every
-// member in turn, and one connect is one decision: a connect to the cluster's whole list would try
-// each member in turn on a refusal, one decision each. It answers the server's refusal, or nil once
-// admitted.
-func (r *operatorRig) listen() error {
-	member := r.cluster.Servers[int(r.listens.Add(1))%len(r.cluster.Servers)]
-	nc, err := nats.Connect(member.URL(), nats.UserInfo(natscred.ServiceUser, unsignedServiceToken(listenerAccount, time.Hour)),
+func (r *operatorAdmission) listen() error {
+	member := r.urls[int(r.listens.Add(1))%len(r.urls)]
+	nc, err := nats.Connect(member, nats.UserInfo(natscred.ServiceUser, unsignedServiceToken(listenerAccount, time.Hour)),
 		nats.NoReconnect(), nats.Timeout(5*time.Second))
 	if err == nil {
 		nc.Close()
@@ -225,26 +208,22 @@ func (r *operatorRig) listen() error {
 	return err
 }
 
-// admin is a JetStream context of the admin static user, once JetStream answers it.
 func (r *operatorRig) admin(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	nc, err := testnats.ConnectSeed(t, r.cluster.URL(), r.adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
-	js, err := nc.JetStream(nats.MaxWait(30 * time.Second))
+	js, err := nc.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "JetStream to answer the admin", func() bool {
-		_, err := js.AccountInfo()
+		_, err := js.AccountInfo(nats.MaxWait(pollAsk))
 		return err == nil
 	})
 	return nc, js
 }
 
-// kvBucket is KV_<bucket>, the stream behind a bucket.
 func kvBucket(bucket string) string { return "KV_" + bucket }
 
-// The buckets the operator's grant names: envoy-infra buckets' copied buckets, the session
-// consumers' records, and the other protected buckets.
 var (
 	copiedBuckets       = []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket, bus.CIStateBucket}
 	sessionConsumers    = "envoy_session_consumers"
@@ -252,31 +231,32 @@ var (
 	retiredHoldBucketKV = "$KV.envoy_maintenance.hold"
 )
 
-// makeStreams makes, as the admin, every bucket the operator's grant names, envoy_sessions holding
-// entries of entryBytes random bytes each, three copies of it and one of the others, and
-// ENVOY_NOTIFICATIONS capped at maxConsumers (0 for the server's default), and returns the admin's
-// JetStream context. Each create is sent until the cluster answers it (testnats.SendCreate): a
-// create can land while its reply is lost, and the same create sent again is answered with the
-// stream it made.
+var rigBuckets = slices.Concat(copiedBuckets, []string{sessionConsumers}, otherProtected)
+
 func (r *operatorRig) makeStreams(t *testing.T, entries, entryBytes, maxConsumers int) nats.JetStreamContext {
 	t.Helper()
 	admin, js := r.admin(t)
-	for _, bucket := range slices.Concat(copiedBuckets, []string{sessionConsumers}, otherProtected) {
+	for _, bucket := range rigBuckets {
 		replicas := 1
 		if bucket == bus.SessionBucket {
 			replicas = 3
 		}
 		kv := testnats.CreateKeyValueOn(t, admin, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: replicas})
 		if bucket == sessionConsumers {
-			_, err := kv.Put("listener.example-hub", []byte(`{"name":"session-a"}`))
-			require.NoError(t, err)
+			writeWhenRouted(t, "the admin's put of listener.example-hub in "+bucket, func() error {
+				_, err := kv.Put("listener.example-hub", []byte(`{"name":"session-a"}`))
+				return err
+			})
 		}
 		if bucket == bus.SessionBucket {
 			for index := range entries {
 				value := make([]byte, entryBytes)
 				_, _ = rand.Read(value)
-				_, err := kv.Put(fmt.Sprintf("ses_%03d", index), value)
-				require.NoError(t, err)
+				key := fmt.Sprintf("ses_%03d", index)
+				writeWhenRouted(t, "the admin's put of "+key+" in "+bucket, func() error {
+					_, err := kv.Put(key, value)
+					return err
+				})
 			}
 		}
 	}
@@ -284,7 +264,19 @@ func (r *operatorRig) makeStreams(t *testing.T, entries, entryBytes, maxConsumer
 	return js
 }
 
-// serverErrors keeps every asynchronous error the server sends a connection.
+func writeWhenRouted(t *testing.T, what string, write func() error) {
+	t.Helper()
+	err := testwait.Until(t, what+" to reach its stream", func() (error, bool) {
+		err := write()
+		if errors.Is(err, nats.ErrNoStreamResponse) {
+			t.Logf("%s reached no stream, so it is sent again: %v", what, err)
+			return err, false
+		}
+		return err, true
+	})
+	require.NoError(t, err, what)
+}
+
 type serverErrors struct {
 	mu    sync.Mutex
 	lines []string
@@ -296,8 +288,6 @@ func (e *serverErrors) handle(_ *nats.Conn, _ *nats.Subscription, err error) {
 	e.lines = append(e.lines, err.Error())
 }
 
-// String is every error the server sent, one a line, for a failure's message: a refused publish
-// inside a backup or a restore is named only here.
 func (e *serverErrors) String() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -305,31 +295,40 @@ func (e *serverErrors) String() string {
 }
 
 func (e *serverErrors) seen(want string) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return slices.ContainsFunc(e.lines, func(line string) bool { return strings.Contains(line, want) })
+	return e.count(want) > 0
 }
 
-// operatorConn is the operator's connection as its commands make one: user service and its
-// platform token through natscred.Service, the operator's own inbox prefix, the server's
-// asynchronous errors kept, and each disconnect and reconnect signalled.
+func (e *serverErrors) count(want string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := 0
+	for _, line := range e.lines {
+		if strings.Contains(line, want) {
+			n++
+		}
+	}
+	return n
+}
+
 type operatorConn struct {
 	*nats.Conn
 	errs                      *serverErrors
 	disconnected, reconnected chan struct{}
 }
 
-// connectOperator connects the operator through reader to the cluster.
-func (r *operatorRig) connectOperator(t *testing.T, reader natscred.TokenReader) *operatorConn {
+func (r *operatorAdmission) connectOperator(t *testing.T, reader natscred.TokenReader) *operatorConn {
 	t.Helper()
-	return connectService(t, r.cluster.URL(), reader, natsgrant.OperatorInbox)
+	return connectService(t, r.url, reader, natsgrant.OperatorInbox)
 }
 
-// connectService connects a service to url through reader, its inboxes under inbox ("" for
-// nats.go's own).
 func connectService(t *testing.T, url string, reader natscred.TokenReader, inbox string) *operatorConn {
 	t.Helper()
 	option, _ := natscred.Service(reader)
+	return connectWith(t, url, option, inbox)
+}
+
+func connectWith(t *testing.T, url string, option nats.Option, inbox string) *operatorConn {
+	t.Helper()
 	o := &operatorConn{errs: &serverErrors{}, disconnected: make(chan struct{}, 16), reconnected: make(chan struct{}, 16)}
 	signal := func(ch chan struct{}) {
 		select {
@@ -351,7 +350,6 @@ func connectService(t *testing.T, url string, reader natscred.TokenReader, inbox
 	return o
 }
 
-// drain empties ch.
 func drain(ch chan struct{}) {
 	for {
 		select {
@@ -362,7 +360,6 @@ func drain(ch chan struct{}) {
 	}
 }
 
-// reconnect forces a reconnect, so the connection is decided again, and waits for it.
 func (o *operatorConn) reconnect(t *testing.T) {
 	t.Helper()
 	drain(o.reconnected)
@@ -375,7 +372,6 @@ func (o *operatorConn) reconnect(t *testing.T) {
 	drain(o.disconnected)
 }
 
-// apiAnswer is a JetStream API answer, read as far as its error.
 type apiAnswer struct {
 	Error *struct {
 		Code        int    `json:"code"`
@@ -385,13 +381,13 @@ type apiAnswer struct {
 	raw []byte
 }
 
-// answerWait bounds one JetStream request the grant admits. A create of a stream of three copies is
-// answered by its first leader once its members elect one, which on a loaded machine comes after
-// ten seconds (testnats.jetStreamWait says so): one such create here got no answer within ten.
 const answerWait = 30 * time.Second
 
-// requestAnswer sends one request and returns its decoded answer. A caller that can safely retry
-// a request after its reply is lost reads the timeout rather than failing here.
+// pollAsk bounds one ask of a poll sent through the admin's context, whose other requests wait to
+// the test's deadline: a member that cannot answer yet answers nothing, so the ask ends here and
+// the poll asks again.
+const pollAsk = 5 * time.Second
+
 func requestAnswer(t *testing.T, nc *nats.Conn, subject string, body any) (apiAnswer, error) {
 	t.Helper()
 	msg, err := nc.Request(subject, encoded(t, body), answerWait)
@@ -403,7 +399,6 @@ func requestAnswer(t *testing.T, nc *nats.Conn, subject string, body any) (apiAn
 	return answer, nil
 }
 
-// answered requires a request on subject to be answered, and returns the answer.
 func answered(t *testing.T, nc *nats.Conn, subject string, body any) apiAnswer {
 	t.Helper()
 	answer, err := requestAnswer(t, nc, subject, body)
@@ -411,15 +406,8 @@ func answered(t *testing.T, nc *nats.Conn, subject string, body any) apiAnswer {
 	return answer
 }
 
-// notFoundRetry bounds succeeds's retry of a 10059, "stream not found", for a stream the test made.
-// Twice in about ten runs, on this package's three members of nats-server v2.15.1,
-// STREAM.MSG.GET.KV_envoy_session_consumers was answered so just after the same stream's
-// STREAM.INFO was answered, with no meta leader change logged in the run; nats-server's
-// jsMsgGetRequest answers it only from a meta leader with no assignment for the stream, or from
-// the stream leader's failed lookup. The cause is not found, so each retry is logged.
 const notFoundRetry = 5 * time.Second
 
-// succeeds requires a request on subject to be answered with no error, and returns the answer.
 func succeeds(t *testing.T, nc *nats.Conn, subject string, body any) apiAnswer {
 	t.Helper()
 	answer := answered(t, nc, subject, body)
@@ -432,26 +420,10 @@ func succeeds(t *testing.T, nc *nats.Conn, subject string, body any) apiAnswer {
 	return answer
 }
 
-type streamRequester func(t *testing.T, nc *nats.Conn, subject string, body any) (apiAnswer, error)
-
-// createsStream creates config's named stream with a raw create on subject, sent on nc until the
-// cluster answers it (testnats.SendCreate). A create can land while its reply is lost, and the
-// same create sent again is answered with the stream it made. Any refusal fails the test at once
-// and names it: an answer that carries an error, a name in use with other settings among them,
-// and a create nc's grant does not cover, which draws no answer and which the server reports on
-// nc. The held operator's grant names the barrier's create and delete and no read of it, so the
-// answer alone decides.
 func createsStream(t *testing.T, nc *nats.Conn, subject string, config map[string]any) {
 	t.Helper()
-	createsStreamWith(t, nc, subject, config, requestAnswer)
-}
-
-// createsStreamWith is createsStream with the request function the test uses. Its caller can make
-// a reply unavailable after the server created the stream, the loss the send again recovers.
-func createsStreamWith(t *testing.T, nc *nats.Conn, subject string, config map[string]any, ask streamRequester) {
-	t.Helper()
 	err := testnats.SendCreate(t, nc, subject, answerWait, []string{subject}, func() error {
-		answer, err := ask(t, nc, subject, config)
+		answer, err := requestAnswer(t, nc, subject, config)
 		if err != nil {
 			return err
 		}
@@ -463,20 +435,65 @@ func createsStreamWith(t *testing.T, nc *nats.Conn, subject string, config map[s
 	require.NoError(t, err, "%s was refused", subject)
 }
 
-// refused requires a request on subject to get no answer, and the server to report a publish
-// permissions violation naming subject.
-func (o *operatorConn) refused(t *testing.T, subject string, body any) {
+func (o *operatorConn) refusedFirst(t *testing.T, subject string, call func(context.Context) error) (bool, error) {
 	t.Helper()
-	msg, err := o.Request(subject, encoded(t, body), time.Second)
-	if err == nil {
-		t.Fatalf("%s was answered: %s", subject, msg.Data)
-	}
-	require.ErrorIs(t, err, nats.ErrTimeout, "%s", subject)
 	want := `Permissions Violation for Publish to "` + subject + `"`
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, want, func() bool { return o.errs.seen(want) })
+	before := o.errs.count(want)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	type reading struct {
+		returned bool
+		err      error
+	}
+	done := make(chan error, 1)
+	go func() { done <- call(ctx) }()
+	got := testwait.Until(t, fmt.Sprintf("a publish violation or answer for %s", subject), func() (reading, bool) {
+		select {
+		case err := <-done:
+			return reading{returned: true, err: err}, true
+		default:
+		}
+		return reading{}, o.errs.count(want) > before
+	})
+	if got.returned {
+		return false, got.err
+	}
+	cancel()
+	return true, testwait.Receive(t, fmt.Sprintf("the cancelled call on %s to return", subject), done)
 }
 
-// encoded is body as a request's payload: nil for none, bytes as they are, anything else as JSON.
+func (o *operatorConn) outcome(t *testing.T, subject string, body any) error {
+	t.Helper()
+	payload := encoded(t, body)
+	var msg *nats.Msg
+	refused, err := o.refusedFirst(t, subject, func(ctx context.Context) (err error) {
+		msg, err = o.RequestWithContext(ctx, subject, payload)
+		return err
+	})
+	switch {
+	case refused && msg == nil && errors.Is(err, context.Canceled):
+		return nil
+	case msg != nil:
+		return fmt.Errorf("%s was answered: %s", subject, msg.Data)
+	case errors.Is(err, nats.ErrNoResponders):
+		return fmt.Errorf("%s was admitted by the server with no responders (%w)", subject, err)
+	default:
+		return fmt.Errorf("%s returned %w", subject, err)
+	}
+}
+
+func (o *operatorConn) refused(t *testing.T, subject string, body any) {
+	t.Helper()
+	require.NoError(t, o.outcome(t, subject, body))
+}
+
+func (o *operatorConn) answers(t *testing.T, subject string, call func(context.Context) error) {
+	t.Helper()
+	refused, err := o.refusedFirst(t, subject, call)
+	require.False(t, refused, "the server refused the publish on %s: %s", subject, o.errs)
+	require.NoError(t, err, "%s", subject)
+}
+
 func encoded(t *testing.T, body any) []byte {
 	t.Helper()
 	switch body := body.(type) {
@@ -490,7 +507,6 @@ func encoded(t *testing.T, body any) []byte {
 	return raw
 }
 
-// streamConfig is stream's configuration as its info answers it, for an update of it.
 func streamConfig(t *testing.T, nc *nats.Conn, stream string) map[string]any {
 	t.Helper()
 	var info struct {
@@ -500,56 +516,35 @@ func streamConfig(t *testing.T, nc *nats.Conn, stream string) map[string]any {
 	return info.Config
 }
 
-// protectedKey is a key of envoy_sessions, a protected bucket, that the admin puts, and which no
-// write outside a hold may change.
 type protectedKey struct {
 	subject  string
 	sequence uint64
 	value    string
 }
 
-// putProtectedKey puts key in envoy_sessions as the admin and reads back where it is stored.
 func putProtectedKey(t *testing.T, js nats.JetStreamContext, key string) protectedKey {
 	t.Helper()
 	kv, err := js.KeyValue(bus.SessionBucket)
 	require.NoError(t, err)
-	sequence, err := kv.Put(key, []byte("put by the admin"))
-	require.NoError(t, err)
+	var sequence uint64
+	writeWhenRouted(t, "the admin's put of "+key+" in "+bus.SessionBucket, func() error {
+		var err error
+		sequence, err = kv.Put(key, []byte("put by the admin"))
+		return err
+	})
 	return protectedKey{subject: "$KV." + bus.SessionBucket + "." + key, sequence: sequence, value: "put by the admin"}
 }
 
-// checkUnchanged checks that the key's last stored message stays the admin's put for three
-// seconds, past the time a snapshot's chunks or a republish reach it, and fails the test naming
-// the key and what was stored over it, going on, so a test checking two keys names both.
 func (k protectedKey) checkUnchanged(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		msg, err := js.GetLastMsg(kvBucket(bus.SessionBucket), k.subject)
-		require.NoError(t, err, "read %s", k.subject)
-		if msg.Sequence != k.sequence || string(msg.Data) != k.value {
-			t.Errorf("the protected key %s was written: sequence %d (%q) became sequence %d (%q, headers %v)",
-				k.subject, k.sequence, k.value, msg.Sequence, msg.Data, msg.Header)
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
+	msg, err := js.GetLastMsg(kvBucket(bus.SessionBucket), k.subject)
+	require.NoError(t, err, "read %s", k.subject)
+	if msg.Sequence != k.sequence || string(msg.Data) != k.value {
+		t.Errorf("the protected key %s was written: sequence %d (%q) became sequence %d (%q, headers %v)",
+			k.subject, k.sequence, k.value, msg.Sequence, msg.Data, msg.Header)
 	}
 }
 
-// staticUserEntry is one nkey user of a lone server's configuration, holding exactly grant.
-func staticUserEntry(nkey string, grant natsgrant.Permissions) string {
-	quoted := func(subjects []string) string {
-		out := make([]string, len(subjects))
-		for index, subject := range subjects {
-			out[index] = fmt.Sprintf("%q", subject)
-		}
-		return strings.Join(out, ", ")
-	}
-	return fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } } }",
-		nkey, quoted(grant.Publish), quoted(grant.Subscribe))
-}
-
-// storedMessage is one message as the server stores it, read back with STREAM.MSG.GET.
 type storedMessage struct {
 	Subject string    `json:"subject"`
 	Seq     uint64    `json:"seq"`
@@ -558,8 +553,6 @@ type storedMessage struct {
 	Time    time.Time `json:"time"`
 }
 
-// storedMessages is every message stream stores, in sequence order, read through nc one sequence
-// at a time, a sequence the server no longer stores (10037) left out.
 func storedMessages(t *testing.T, nc *nats.Conn, stream string) []storedMessage {
 	t.Helper()
 	var info struct {
@@ -585,7 +578,6 @@ func storedMessages(t *testing.T, nc *nats.Conn, stream string) []storedMessage 
 	return messages
 }
 
-// mapped is each of in through f.
 func mapped(in []string, f func(string) string) []string {
 	out := make([]string, len(in))
 	for index, each := range in {
@@ -594,34 +586,30 @@ func mapped(in []string, f func(string) string) []string {
 	return out
 }
 
-// newOperatorRigSigned is newOperatorRig with signer the operator's key its rows are signed with.
-func newOperatorRigSigned(t *testing.T, read func(context.Context) (natshold.Reading, bool, error), signer holdSigner, sessions ...*session) *operatorRig {
+func startCalloutCluster(t *testing.T, keys testnats.CalloutKeys, adminKey string) *testnats.Cluster {
 	t.Helper()
-	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
-	r := &operatorRig{keys: keys, adminSeed: adminSeed, signer: signer, hold: &holdStub{}, decisions: newDecisionLog(), registry: metrics.New()}
-	r.cluster = testnats.StartClusterWithCallout(t, 3, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	cluster := testnats.StartClusterWithCallout(t, 3, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
 	t.Cleanup(func() {
 		if !t.Failed() {
 			return
 		}
-		// A JetStream answer that names a stream missing which exists comes from a meta leader that
-		// has not applied the stream's assignment yet: each member's leader changes say whether one
-		// came during the test.
-		for i, server := range r.cluster.Servers {
+		for i, server := range cluster.Servers {
 			for _, line := range strings.Split(server.Log(), "\n") {
 				if strings.Contains(line, "leader") {
-					t.Logf("member %s: %s", r.cluster.Name(i), line)
+					t.Logf("member %s: %s", cluster.Name(i), line)
 				}
 			}
 		}
 	})
-	if read == nil {
-		read = r.hold.read
-	}
+	return cluster
+}
+
+func startOperatorAdmission(t *testing.T, urls []string, withoutInterest func(string) []string, keys testnats.CalloutKeys, read func(context.Context) (natshold.Reading, bool, error), signer holdSigner, sessions ...*session) *operatorAdmission {
+	t.Helper()
+	r := &operatorAdmission{urls: urls, url: strings.Join(urls, ","), decisions: newDecisionLog(), registry: metrics.New()}
 	metrics := NewMetrics(r.registry)
 	deps := Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken, Metrics: metrics,
 		Hold: NewHoldView(read, signer.HoldKeys, nil, metrics)}
-	r.service = startReplica(t, r.cluster.URLs(), keys, holdServices, deps, r.decisions.wrap(Decide))
+	startReplica(t, urls, withoutInterest, keys, deps, r.decisions.wrap(Decide))
 	return r
 }

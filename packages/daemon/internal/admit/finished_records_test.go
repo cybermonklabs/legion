@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,27 +17,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const (
-	// runningTrees is the slotted roots the project runs, each with a live child.
-	runningTrees = 350
-	// finishedTrees is the done roots of the larger project, each with finishedChildren done
-	// children: finishedTrees * (1 + finishedChildren) done records, every one with its mirror row.
+	runningTrees     = 350
 	finishedTrees    = 2000
 	finishedChildren = 4
-	// stillWaiting is the waiting roots, and the held children, an unfinished Dispatch issue holds.
-	stillWaiting = 5
-	waitedOn     = "LEGION-BLOCKER"
+	stillWaiting     = 5
+	waitedOn         = "LEGION-BLOCKER"
 )
 
 func runningChild(i int) string { return fmt.Sprintf("LEGION-%d", 2000+i) }
 
-// seedRunningProject records runningTrees slotted roots, each implementing with a live child
-// implementing beside it, stillWaiting labelled todo roots waiting for a slot and stillWaiting
-// children held at admitted in the first trees, the roots and the children all waiting on
-// waitedOn, which Dispatch shows unfinished; and, when finished, finishedTrees done roots, one in
-// four still lingering, each with its done children, every one with a mirror row.
 func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -45,7 +38,7 @@ func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 		put := func(issue record.Issue, waits ...string) {
 			issue.Repo, issue.DefaultBranch, issue.GitHubRepo, issue.Project, issue.Title = "acme/widgets", "main", "acme/widgets", testProject, issue.Key
 			issue.Generation, issue.Rank, issue.HandedOver = 1, "M", true
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if err := seedPut(ctx, tx, records, issue); err != nil {
 				t.Fatalf("record %s: %v", issue.Key, err)
 			}
 			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue.Key, Project: testProject, Seq: 1,
@@ -64,10 +57,6 @@ func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 			if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: i, AdmittedAt: fixedNow}); err != nil {
 				t.Fatalf("slot %s: %v", root, err)
 			}
-			// The tree's lifecycle, open under the workflow, is what says the tree runs
-			// (record.TreeLive): a slot counts one issue at work now, so a running tree is not
-			// known by its root's slot any more, and a root the net found in no live tree is
-			// taken out of the workflow (releaseUnslotted).
 			seedLifecycleTx(t, tx, root)
 		}
 		for i := range stillWaiting {
@@ -80,30 +69,125 @@ func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 			return
 		}
 		lingering := fixedNow.Add(time.Hour)
-		for i := range finishedTrees {
-			root := fmt.Sprintf("LEGION-%d", 10000+i*(1+finishedChildren))
+		before := tableWrites(ctx, t, tx)
+		for i := range seededFinished {
+			root := finishedKey(i, 0)
 			done := record.Issue{Key: root, Tree: root, Phase: phase.Done, Status: "done"}
 			if i%4 == 0 {
 				done.LingerUntil = &lingering
 			}
 			put(done)
 			for c := 1; c <= finishedChildren; c++ {
-				child := fmt.Sprintf("LEGION-%d", 10000+i*(1+finishedChildren)+c)
-				put(record.Issue{Key: child, Tree: root, Parent: record.ParentOf(root), Phase: phase.Done, Status: "done"})
+				put(record.Issue{Key: finishedKey(i, c), Tree: root, Parent: record.ParentOf(root), Phase: phase.Done, Status: "done"})
 			}
 		}
+		after := tableWrites(ctx, t, tx)
+		var wrote []string
+		for table, rows := range after {
+			if rows != before[table] {
+				wrote = append(wrote, table)
+			}
+		}
+		slices.Sort(wrote)
+		if !slices.Equal(wrote, finishedTables) {
+			t.Fatalf("the seed of a finished tree wrote the tables %v, and copyFinished copies %v", wrote, finishedTables)
+		}
+		copyFinished(ctx, t, tx)
 	})
 }
 
-// A project keeps the record of every issue it ever finished, and its mirror row, for good, while
-// what it runs at once is bounded by admission's cap. Every pass (the pass rule, Admission.Apply)
-// runs admission under the one fact lock, so a pass that read every record would cost more with
-// each tree the project finishes, until the consumers fall behind Dispatch and GitHub. Each kind
-// of fact the daemon applies all day — a pull request opened, pushed to, settled and reviewed, an
-// observation of a running root, one of an issue nobody handed to Legion (which asks whether a
-// slot stands free), and the controller tick — reads the same statements and the same rows with
-// 10,000 finished records as with none.
+const seededFinished = 6
+
+func finishedKey(i, member int) string {
+	return fmt.Sprintf("LEGION-%d", 10000+i*(1+finishedChildren)+member)
+}
+
+var finishedTables = []string{"dispatch_issues", "issues"}
+
+func tableWrites(ctx context.Context, t *testing.T, tx pgx.Tx) map[string]int64 {
+	t.Helper()
+	rows, err := tx.Query(ctx, `select relname::text, n_tup_ins + n_tup_upd + n_tup_del from pg_stat_xact_user_tables`)
+	if err != nil {
+		t.Fatalf("read the writes of the transaction: %v", err)
+	}
+	defer rows.Close()
+	counts := map[string]int64{}
+	for rows.Next() {
+		var table string
+		var written int64
+		if err := rows.Scan(&table, &written); err != nil {
+			t.Fatalf("read the writes of the transaction: %v", err)
+		}
+		counts[table] = written
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the writes of the transaction: %v", err)
+	}
+	return counts
+}
+
+func copyFinished(ctx context.Context, t *testing.T, tx pgx.Tx) {
+	t.Helper()
+	ownColumns := map[string]string{
+		"key":    "made.key",
+		"tree":   "made.tree",
+		"title":  "made.key",
+		"parent": "case when coalesce(src.parent, '') = '' then src.parent else made.tree end",
+	}
+	size := fmt.Sprint(1 + finishedChildren)
+	made := `(select format('LEGION-%s', 10000 + tree * ` + size + ` + member) as key,
+			format('LEGION-%s', 10000 + tree * ` + size + `) as tree,
+			format('LEGION-%s', 10000 + case when tree % 4 = 0 then 0 else ` + size + ` end + member) as source
+		from unnest($1::int[]) tree, generate_series(0, ` + fmt.Sprint(finishedChildren) + `) member) made`
+	var checked, rest []int32
+	for i := 2; i < finishedTrees; i++ {
+		if i < seededFinished {
+			checked = append(checked, int32(i))
+		} else {
+			rest = append(rest, int32(i))
+		}
+	}
+	for _, table := range finishedTables {
+		rows, err := tx.Query(ctx, `select column_name::text from information_schema.columns
+			where table_schema = current_schema() and table_name = $1 and is_generated = 'NEVER'
+			and identity_generation is distinct from 'ALWAYS' order by ordinal_position`, table)
+		if err != nil {
+			t.Fatalf("read the columns of %s: %v", table, err)
+		}
+		columns, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || len(columns) == 0 {
+			t.Fatalf("read the columns of %s = %v, %v", table, columns, err)
+		}
+		values := make([]string, len(columns))
+		for i, column := range columns {
+			values[i] = "src." + column
+			if own, ok := ownColumns[column]; ok {
+				values[i] = own
+			}
+			values[i] += " as " + column
+		}
+		list := strings.Join(columns, ", ")
+		copied := "select " + strings.Join(values, ", ") + " from " + table + " src join " + made + " on made.source = src.key"
+		seeded := "select " + list + " from " + table + " where key in (select key from " + made + ")"
+		copiedRows := "select to_jsonb(c) from (" + copied + ") c"
+		seededRows := "select to_jsonb(s) from (" + seeded + ") s"
+		for _, diff := range []string{copiedRows + " except all " + seededRows, seededRows + " except all " + copiedRows} {
+			var differ int
+			if err := tx.QueryRow(ctx, "select count(*) from ("+diff+") d", checked).Scan(&differ); err != nil {
+				t.Fatalf("compare the copies of %s with the seed: %v", table, err)
+			}
+			if differ != 0 {
+				t.Fatalf("%d rows of %s differ between the seed of the finished trees %v and their copies", differ, table, checked)
+			}
+		}
+		if _, err := tx.Exec(ctx, "insert into "+table+" ("+list+") "+copied, rest); err != nil {
+			t.Fatalf("copy the finished trees into %s: %v", table, err)
+		}
+	}
+}
+
 func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *testing.T) {
+	t.Parallel()
 	branch := "legion/" + runningChild(0)
 	facts := []struct {
 		name, source string
@@ -136,9 +220,10 @@ func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *t
 		for i, tc := range facts {
 			counter.sent.Store(0)
 			counter.rows.Store(0)
-			if _, err := intake.ApplyFact(context.Background(), counted, tc.source, fmt.Sprintf("fact-%d", i), tc.fact, handlers...); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(counted), tc.source, fmt.Sprintf("fact-%d", i), tc.fact, handlers...); err != nil {
 				t.Fatalf("apply %s: %v", tc.name, err)
 			}
+			settleOwedPasses(t, counted, admission)
 			costs[i] = cost{counter.sent.Load(), counter.rows.Load()}
 		}
 		return costs, pool
@@ -153,9 +238,6 @@ func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *t
 		}
 	}
 
-	// The facts did their work on the larger project: the pull request is recorded at its new head,
-	// and the controller was woken for the free slot and by the tick, the tick naming every root and
-	// child the unfinished issue holds.
 	inTx(t, pool, func(tx pgx.Tx) {
 		pr, err := record.NewStore().PullRequestByNumber(context.Background(), tx, "acme/widgets", 7)
 		if err != nil || pr == nil || pr.HeadSHA != "a2" {

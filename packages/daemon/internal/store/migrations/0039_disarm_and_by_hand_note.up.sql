@@ -3,6 +3,8 @@
 -- The outbox kind that takes a pull request out of the merge queue and disables its auto-merge
 -- when no READY covers its head (auto_merge_disable), beside every kind 0034 admits. The check is
 -- rewritten whole, naming every kind: this sets the list after every migration that adds a kind.
+--
+-- It carries no way back.
 alter table outbox drop constraint outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

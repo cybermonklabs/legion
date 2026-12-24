@@ -1,6 +1,7 @@
 package logging
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -10,19 +11,41 @@ import (
 
 // Logger wraps slog with structured JSON output.
 type Logger struct {
-	machineID string
-	logger    *slog.Logger
+	ids    []slog.Attr
+	logger *slog.Logger
+}
+
+// Option configures a Logger New or NewWithWriter builds.
+type Option func(*options)
+
+type options struct {
+	instance string
+}
+
+// WithInstance adds an instance attribute, beside machine_id, to every line the logger writes:
+// which process of the machine wrote it, where several run for one machine id. An empty instance
+// adds none.
+func WithInstance(instance string) Option {
+	return func(o *options) { o.instance = instance }
 }
 
 // New creates a new structured logger with the given machine ID.
-func New(machineID string) *Logger {
-	return NewWithWriter(machineID, os.Stderr)
+func New(machineID string, opts ...Option) *Logger {
+	return NewWithWriter(machineID, os.Stderr, opts...)
 }
 
 // NewWithWriter is New writing to w instead of stderr, so a test can read the lines back.
-func NewWithWriter(machineID string, w io.Writer) *Logger {
+func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	ids := []slog.Attr{slog.String("machine_id", machineID)}
+	if o.instance != "" {
+		ids = append(ids, slog.String("instance", o.instance))
+	}
 	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})
-	return &Logger{machineID: machineID, logger: slog.New(handler)}
+	return &Logger{ids: ids, logger: slog.New(handler)}
 }
 
 // NewCloudHandler is the handler for a process whose stderr Cloud Logging reads, as the secrets
@@ -36,9 +59,6 @@ func NewCloudHandler(w io.Writer) slog.Handler {
 	return slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: cloudAttr})
 }
 
-// cloudAttr is NewCloudHandler's ReplaceAttr. Of the three built-in keys, level and msg are
-// renamed (severity, message) and time is kept and converted to UTC, each only outside a group,
-// where slog passes them, so an attribute of the same name inside a group is left alone.
 func cloudAttr(groups []string, a slog.Attr) slog.Attr {
 	if len(groups) == 0 {
 		switch a.Key {
@@ -61,9 +81,6 @@ func cloudAttr(groups []string, a slog.Attr) slog.Attr {
 	return a
 }
 
-// cloudSeverity is the LogSeverity name of a slog level: each of slog's four levels has its own,
-// and a level between two of them takes the name of the one below it, as slog's own Level.String
-// does (INFO+2 is INFO, not WARNING).
 func cloudSeverity(level slog.Level) string {
 	switch {
 	case level < slog.LevelInfo:
@@ -77,10 +94,11 @@ func cloudSeverity(level slog.Level) string {
 	}
 }
 
-// Slog is this logger as a plain *slog.Logger carrying the machine id, to hand to a package that
-// takes one (store.WithLogger). Its records are the JSON the wrapper's own calls produce, so a
-// query keyed on msg or machine_id finds them both. It carries no ts attribute: the JSON handler
-// already stamps every record with time, and only the wrapper's own calls add the duplicate.
+// Slog is this logger as a plain *slog.Logger carrying the machine id and instance, to hand to a
+// package that takes one (store.WithLogger). Its records are the JSON the wrapper's own calls
+// produce, so a query keyed on msg, machine_id or instance finds them both. It carries no ts
+// attribute: the JSON handler already stamps every record with time, and only the wrapper's own
+// calls add the duplicate.
 //
 // It is not for slog.SetDefault. That would also route the stdlib log package into this handler,
 // and the deployed CloudWatch metric filters for publish failures, webhook refusals and dropped
@@ -88,16 +106,16 @@ func cloudSeverity(level slog.Level) string {
 // prefix. The handler for slog.SetDefault is NewCloudHandler's, which the secrets broker
 // installs, since Cloud Logging reads its stderr.
 func (l *Logger) Slog() *slog.Logger {
-	return l.logger.With(slog.String("machine_id", l.machineID))
+	return slog.New(l.logger.Handler().WithAttrs(l.ids))
 }
 
 // LogEvent logs a structured event with required fields.
 func (l *Logger) LogEvent(level slog.Level, msg string, attrs ...slog.Attr) {
-	attrs = append([]slog.Attr{
-		slog.String("machine_id", l.machineID),
-		slog.String("ts", time.Now().UTC().Format(time.RFC3339Nano)),
-	}, attrs...)
-	l.logger.LogAttrs(nil, level, msg, attrs...)
+	all := make([]slog.Attr, 0, len(l.ids)+1+len(attrs))
+	all = append(all, l.ids...)
+	all = append(all, slog.String("ts", time.Now().UTC().Format(time.RFC3339Nano)))
+	all = append(all, attrs...)
+	l.logger.LogAttrs(context.Background(), level, msg, all...)
 }
 
 // Info logs an info-level event.

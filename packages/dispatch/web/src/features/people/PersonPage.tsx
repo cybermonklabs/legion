@@ -1,47 +1,37 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { nextOffsetPage } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
 import { ShowMore } from "../../components/ShowMore";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
+import { parseIssuePath, unknownToShell } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { parseIssuePath, unknownToShell } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 
 const PAGE_SIZE = 50;
 
-/** What each tie reads as on the page. A row carries one or both: a comment a person wrote that
- *  was then delivered back to a session of theirs is authored and received at once. */
 const RELATION_LABELS: Record<string, string> = {
   authored_by: "Authored",
   delivered_to: "Received",
 };
 
-/** `/people/<login>`: one person's page, from one `GET /api/v1/people/{login}/nodes` — what they
- *  wrote and what reached them, newest first, read from the node and tuple store. Every row is
- *  re-read from that route: the page holds no list of its own and walks no edge, because the
- *  route takes no kind, filter or traversal. A comment its author deleted keeps its row, drawn
- *  as the deleted line in place of its title (`DeletedBody`), and one its author edited says
- *  ` · edited` after its kind in the row's byline (`EditedMark`), as every surface that prints a
- *  post marks it (dispatch://INFRA-1523, R2 and R3). A row with neither mark draws exactly what
- *  it drew before the marks. */
 export function PersonPage(): ReactNode {
   const { login = "" } = useParams();
   useDocumentTitle(`${login} · Dispatch`);
@@ -95,9 +85,8 @@ export function PersonPage(): ReactNode {
                     <LabelPill key={relation}>{RELATION_LABELS[relation] ?? relation}</LabelPill>
                   ))}
                 </div>
-                {/* The line reaches the page with no tree: the person nodes read sends none, so
-                    the preview parses it (`UNTREED_ROWS` in `refs/surface-lists.test.ts`). */}
                 <PostPreview
+                  taskComments={EMPTY_CUT}
                   className="mt-2 text-sm"
                   deleted={deleted}
                   fullTitle
@@ -106,13 +95,11 @@ export function PersonPage(): ReactNode {
                   source={textSourceOf(
                     textSourceKind(row.kind),
                     row.id,
-                    // The row carries no issue key; a comment on an issue links to that issue's
-                    // conversation, so a role reference in its line is read by that issue.
-                    // An address of the new issue page alone, which no row's link is, names no
-                    // issue here, as on `main` (`unknownToShell`).
                     unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key
                   )}
                   surface="person-node-title"
+                  tree={row.title_tree}
+                  wholeText={!row.title_piece}
                 />
                 <Link
                   className={`mt-2 inline-block min-h-11 py-2 text-sm ${linkText} ${linkHoverText}`}

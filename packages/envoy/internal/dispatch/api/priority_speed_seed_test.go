@@ -12,24 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// How the corpus the two speed tests are measured over is built, and what is in it. It is a file
-// of its own because none of it is a measurement: a reader asking what each number is held to
-// reads api/priority_speed_test.go, and a reader asking what was in the database when it was
-// taken reads this one.
-//
-// The whole corpus is five COPY statements into the database storetest.Open cloned from this
-// package's migrated template (priority_fixture_test.go): 2,500 open issues over 18 projects,
-// two events on every one of them, 20 priorities and 400 `advances` relations, one chain as deep
-// as the parent-depth cap, and the cap of 20 relations on one issue. Written through the routes
-// it would be some 8,000 requests and the minutes they cost. One VACUUM (ANALYZE) follows the
-// five (settleSpeedCorpus), so every read is planned from the corpus's own statistics. Once every
-// other reading is taken, the Go side's growth is read over speedCorpusMoreRelations relations
-// more (growSpeedPriorities), which a sixth COPY writes.
-//
-// Twenty priorities rather than the sixteen the work is spread over: one issue carries the most
-// relations a write allows (contracts.MaxIssueAdvances, 20), and an issue cannot hold twenty
-// distinct priorities where the store holds sixteen. So the store holds twenty, the 380 spread
-// relations name the first sixteen of them, and the heaviest issue names all twenty.
 const (
 	speedCorpusProjects   = 18
 	speedCorpusIssues     = 2500
@@ -37,49 +19,26 @@ const (
 	speedCorpusSpread     = 16
 	speedCorpusRelations  = 400
 	speedCorpusEvents     = 2 * speedCorpusIssues
-	// speedCorpusChain is the chain as deep as the parent-depth cap: its root and the
-	// refs.IssueDepthCap issues below it, which is the deepest tree a write allows
 	// (refuseParentTooDeep) and the deepest the inheritance walk climbs.
-	speedCorpusChain = refs.IssueDepthCap + 1
-	// speedCorpusFanout is how many children an issue of the trees below takes, so the corpus
-	// is trees an inheritance walk climbs rather than 2,500 roots.
-	speedCorpusFanout = 4
-	// speedCorpusPage is the page the listing is read over, the most issues one page holds
-	// (contracts.MaxIssuePageLimit).
-	speedCorpusPage = 250
-	// speedCorpusMoreRelations is how many `advances` relations the Go side's growth is read
-	// over (growSpeedPriorities): written after every other reading, they double the store's
-	// relations, each on a leaf issue in `triage` that held none (seedSpeedCorpus).
+	speedCorpusChain         = refs.IssueDepthCap + 1
+	speedCorpusFanout        = 4
+	speedCorpusPage          = 250
 	speedCorpusMoreRelations = speedCorpusRelations
 )
 
-// speedCorpusStatuses are the statuses the corpus's issues stand in: every status of the
-// lifecycle work is open in. None of them is `done`, because every issue of the corpus is open.
 var speedCorpusStatuses = []string{"triage", "icebox", "backlog", "todo", "in_progress", "testing", "needs_review", "retro"}
 
-// speedCorpusShape is the corpus as the readings address it: the server over it, the issue
-// carrying the most relations, the chain as deep as the cap and the priorities' ids; the
-// database under the server, which the counts explain each statement on, and the trace of what
-// the server sends for a counted request. The server reads through a traced pool of that
-// database, and the caller's identity is resolved on the untraced one, so a count is the read's
-// own statements and not the sign-in lookup every request makes.
 type speedCorpusShape struct {
-	handler    http.Handler
-	server     *server
-	heaviest   string
-	chain      []string
-	priorities []string
-	database   *store.Store
-	trace      *speedTrace
-	// moreRelations are the speedCorpusMoreRelations tuples growSpeedPriorities writes, once
-	// every other reading is taken.
+	handler       http.Handler
+	server        *server
+	heaviest      string
+	chain         []string
+	priorities    []string
+	database      *store.Store
+	trace         *speedTrace
 	moreRelations [][]any
 }
 
-// seedSpeedCorpus writes the corpus and answers the server over it. Every issue of the first
-// page the readings take stands in `triage` with the lowest board keys, so that page is the
-// chain as deep as the cap, the issue carrying twenty relations and the issues below them —
-// the heaviest page the corpus holds, which is the one worth reading.
 func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	t.Helper()
 	database := storetest.Open(t)
@@ -108,13 +67,9 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 		var parent *string
 		switch {
 		case index > 0 && index < speedCorpusChain:
-			// The chain: each issue the child of the one before it, so the last stands
-			// refs.IssueDepthCap links below its root.
 			above := keys[index-1]
 			parent = &above
 		case index >= speedCorpusChain:
-			// The trees: each project's work under roots of its own, one issue the parent of
-			// the next speedCorpusFanout.
 			if ordinal := len(projectTrees[project]); ordinal > 0 {
 				above := projectTrees[project][(ordinal-1)/speedCorpusFanout]
 				parent = &above
@@ -153,27 +108,17 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 			"What this goal is for.", "alice", fmt.Sprintf("s%02d", index), at))
 	}
 
-	// The heaviest issue is the chain's root: it states every priority the store holds, so the
-	// 32 issues below it each inherit twenty.
 	heaviest := chain[0]
 	tuples := make([][]any, 0, speedCorpusRelations)
 	for _, id := range priorityIDs {
 		tuples = append(tuples, seededAdvancesTuple(heaviest, id, at))
 	}
-	// The rest, spread over the corpus by a stride that reaches its far end, each naming one of
-	// the sixteen priorities the work is spread over.
 	stride := (speedCorpusIssues - speedCorpusChain) / (speedCorpusRelations - len(tuples))
 	for spread := 0; len(tuples) < speedCorpusRelations; spread++ {
 		tuples = append(tuples, seededAdvancesTuple(
 			keys[speedCorpusChain+spread*stride], priorityIDs[spread%speedCorpusSpread], at))
 	}
 
-	// The relations the Go side's growth is read over (growSpeedPriorities), on issues off the
-	// first page that stand in `triage`, which neither fault reads, hold no relation yet and have
-	// no issue below them to inherit one: so a second read answers the same faults, and every
-	// priority already counts work in `triage` (the chain's), so the counts answer the same rows.
-	// Each leaf names priorities one after another, a different one on each pass over the
-	// leaves, so no pair is written twice.
 	holding := make(map[string]bool, speedCorpusRelations)
 	for _, tuple := range tuples {
 		holding[tuple[1].(string)] = true
@@ -198,35 +143,86 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 	for index, key := range projectKeys {
 		projects = append(projects, seededProject(key, projectCounts[index], at))
 	}
+	// The per-row triggers of priority_members and issue_resolved stand down while the COPY runs, as
+	// writeListCorpus's do: row by row they recompute each issue's chain once for every issue and
+	// tuple, most of the COPY's time. An AFTER trigger on a COPY runs once the rows are all in, so
+	// one recompute of issue_resolved over every issue afterwards writes what the triggers would
+	// have, and fillPriorityMembers below rebuilds priority_members from its sources either way.
+	// Neither touches a fill's record, so the server reads the same fills done as with the triggers.
+	ctx := context.Background()
+	setTriggers := func(action string) {
+		for _, statement := range []string{
+			`alter table issues ` + action + ` trigger issues_priority_members_insert`,
+			`alter table issues ` + action + ` trigger issues_issue_resolved_insert`,
+			`alter table priority_tuples ` + action + ` trigger priority_tuples_priority_members`,
+		} {
+			if _, err := database.Pool.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+	}
+	setTriggers("disable")
 	copySeededRows(t, database, "projects", seededProjectColumns, projects)
 	copySeededRows(t, database, "issues", seededIssueColumns, issues)
 	copySeededRows(t, database, "events", seededEventColumns, events)
 	copySeededRows(t, database, "priority_nodes", seededNodeColumns, priorities)
 	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
-	// A deployment-sized corpus needs deployment planner statistics. Fresh COPY-loaded tables
-	// otherwise retain reltuples=-1 until an unrelated autovacuum happens to analyze them,
-	// changing the relation plan (and the ratio) independently of the code being measured.
+	setTriggers("enable")
+	if _, err := database.Pool.Exec(ctx, `select issue_resolved_recompute(array(select key from issues), false)`); err != nil {
+		t.Fatalf("recompute issue_resolved over the speed corpus: %v", err)
+	}
 	if _, err := database.Pool.Exec(context.Background(), "ANALYZE projects, issues, events, priority_nodes, priority_tuples"); err != nil {
 		t.Fatalf("analyze the speed corpus: %v", err)
 	}
 	assertSpeedCorpus(t, database)
+	fillPriorityMembers(t, database)
 	settleSpeedCorpus(t, database)
 
 	trace := &speedTrace{}
 	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+	requirePriorityMembersRead(t, srv, true, true, "the speed corpus")
 	return speedCorpusShape{
 		handler: handler, server: srv, heaviest: heaviest, chain: chain, priorities: priorityIDs,
 		database: database, trace: trace, moreRelations: more,
 	}
 }
 
-// settleSpeedCorpus leaves the corpus as a deployment's database stands between writes: every
-// table vacuumed and analyzed, which autovacuum does for a deployment some time after its writes.
-// Left to autovacuum here, each read runs the plan Postgres makes from no statistics until
-// autovacuum reaches this database, and when that is depends on how busy the server is: a reading
-// taken before it and one taken after are readings of two different plans. With the corpus's few
-// thousand rows, ANALYZE reads every row rather than a sample, so the statistics, and the plans
-// made from them, are the same on every run.
+func bootFill(passes ...*store.CursorFill) func(testing.TB, *store.Store) {
+	return func(t testing.TB, database *store.Store) {
+		t.Helper()
+		ctx := context.Background()
+		for _, pass := range passes {
+			if _, err := database.Pool.Exec(ctx, `update `+pass.Table()+` set migration_xid = '0'::xid8`); err != nil {
+				t.Fatalf("set %s's migration_xid below every transaction: %v", pass.Table(), err)
+			}
+			if _, err := pass.Run(ctx, database); err != nil {
+				t.Fatalf("run the %s fill: %v", pass.Name(), err)
+			}
+			if finished, err := pass.Done(ctx, database); err != nil || !finished {
+				t.Fatalf("after the fill, %s reads done = %t (%v), want done", pass.Table(), finished, err)
+			}
+		}
+	}
+}
+
+var (
+	fillPriorityMembers = bootFill(&store.PriorityMembersFill, &store.PriorityMembersFieldsFill, &store.PriorityMembersOrderFill)
+	fillIssueResolved   = bootFill(&store.IssueResolvedFill)
+)
+
+func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, over string) {
+	t.Helper()
+	if got := s.priorityMembersFilled(context.Background()); got != members {
+		t.Fatalf("the server over %s reads the fill of priority_members done = %t, want %t", over, got, members)
+	}
+	if !members {
+		return
+	}
+	if got := s.priorityMembersFieldsFilled(context.Background()); got != fields {
+		t.Fatalf("the server over %s reads the fill of the fields of priority_members done = %t, want %t", over, got, fields)
+	}
+}
+
 func settleSpeedCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), "vacuum (analyze)"); err != nil {
@@ -234,8 +230,6 @@ func settleSpeedCorpus(t *testing.T, database *store.Store) {
 	}
 }
 
-// assertSpeedCorpus holds the corpus to its own counts before anything is measured: a measurement
-// over a corpus that landed short is a measurement of a corpus nobody meant to build.
 func assertSpeedCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, counted := range []struct {

@@ -1,0 +1,555 @@
+package sandbox
+
+import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
+
+const (
+	sharedOverlay   = "/etc/legion-operator/overlay.yml"
+	projectOverlay  = "/etc/legion-operator/project.yml"
+	testerOverlay   = "/etc/legion-operator/role-tester.yml"
+	reviewerOverlay = "/etc/legion-operator/role-reviewer.yml"
+	armOverlay      = "/etc/legion-operator/alpha.yml"
+	imageOverlay    = "/opt/legion-test/image.yml"
+)
+
+const notRecordedReason = "not in the pod's record"
+
+const leavesOutMessage = "sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod is replaced"
+
+func leftOutLines(logs *lockedLog) []string {
+	return linesHolding(logs.String(), leavesOutMessage)
+}
+
+func operatorTells(o *Options, entries ...string) {
+	if o.Pod.Env == nil {
+		o.Pod.Env = map[string]string{}
+	}
+	o.Pod.Env["PI_CONFIG_FILES"] = strings.Join(entries, ":")
+}
+
+func mountOverlay(o *Options, volume, file, subPath string, more ...string) {
+	items := []corev1.KeyToPath{item(path.Base(subPath), subPath)}
+	for _, key := range more {
+		items = append(items, item(key, key))
+	}
+	o.Pod.Volumes = append(o.Pod.Volumes, configMapVolume(volume, "legion-"+volume, false, items...))
+	o.Pod.VolumeMounts = append(o.Pod.VolumeMounts, fileMount(volume, file, subPath))
+}
+
+func alphaArms() []runtime.Variant {
+	return []runtime.Variant{
+		{Experiment: "alpha", Name: "on", ConfigFiles: []string{armOverlay}, ConfigFilesField: "projects.LEGION.experiments.alpha.variants.on.config_files"},
+		{Experiment: "alpha", Name: "off"},
+	}
+}
+
+func drawnIntoAlpha(t *testing.T) runtime.SpawnSpec {
+	t.Helper()
+	spec := workerSpec(t)
+	spec.Variants = alphaArms()[:1]
+	return spec
+}
+
+func toldKeptTester(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) string {
+	t.Helper()
+	kept := resumeTester(t, g, r, loc)
+	if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("Resume replaced the pod %s with %s; this test is about the pod a launch keeps", loc.Sandbox.PodUID, kept.Sandbox.PodUID)
+	}
+	return startEnv(startSent(t, g, 2))["PI_CONFIG_FILES"]
+}
+
+func keptOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator, spec runtime.SpawnSpec) keptPod {
+	t.Helper()
+	s := g.sandbox(loc.Sandbox.Name)
+	if s == nil {
+		t.Fatalf("sandbox %s is absent", loc.Sandbox.Name)
+	}
+	kept, readable := r.keptBy(s, loc.Sandbox.PodUID, launchOf(t, r, spec))
+	if !readable {
+		t.Fatalf("keptBy could not read the template of sandbox %s", loc.Sandbox.Name)
+	}
+	return kept
+}
+
+func holdOverlayRecord(t *testing.T, g *rig, r *Runtime, name, record string) {
+	t.Helper()
+	s := g.sandbox(name)
+	if s == nil {
+		t.Fatalf("sandbox %s is absent", name)
+	}
+	annotations := map[string]string{}
+	for key, value := range s.Spec.PodTemplate.Metadata.Annotations {
+		if key != settingsOverlaysAnnotation {
+			annotations[key] = value
+		}
+	}
+	if record != "" {
+		annotations[settingsOverlaysAnnotation] = record
+	}
+	s.Spec.PodTemplate.Metadata.Annotations = annotations
+	u, err := encodeSandbox(*s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.dyn.Tracker().Update(sandboxGVR, u, testNamespace); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("the sandbox store to see "+name+" recording the settings overlays "+record, func() bool {
+		stored, err := r.storedSandbox(name)
+		return err == nil && stored != nil && stored.Spec.PodTemplate.Metadata.Annotations[settingsOverlaysAnnotation] == record
+	})
+}
+
+type storedOverlayRecord struct {
+	Roles map[string]struct {
+		Operator *[]string `json:"operator"`
+		Own      *[]string `json:"own"`
+	} `json:"roles"`
+	Arms *[]string `json:"arms"`
+}
+
+func overlayRecordOf(t *testing.T, g *rig, name string) storedOverlayRecord {
+	t.Helper()
+	s := g.sandbox(name)
+	if s == nil {
+		t.Fatalf("sandbox %s is absent", name)
+	}
+	raw, written := s.Spec.PodTemplate.Metadata.Annotations[settingsOverlaysAnnotation]
+	if !written {
+		t.Fatalf("the stored pod template of %s carries no %s annotation; its annotations are %v",
+			name, settingsOverlaysAnnotation, slices.Sorted(maps.Keys(s.Spec.PodTemplate.Metadata.Annotations)))
+	}
+	var record storedOverlayRecord
+	if err := json.Unmarshal([]byte(raw), &record); err != nil {
+		t.Fatalf("the stored pod template of %s records %s=%s, which does not decode: %v", name, settingsOverlaysAnnotation, raw, err)
+	}
+	return record
+}
+
+func TestAKeptPodsRoleIsToldNoEntryThePodLacks(t *testing.T) {
+	t.Parallel()
+	built := func(o *Options) {
+		operatorTells(o, sharedOverlay)
+		mountOverlay(o, "operator-overlay", sharedOverlay, "overlay.yml")
+		mountOverlay(o, "role-tester", testerOverlay, "role-tester.yml")
+		o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {testerOverlay}}
+	}
+	g := newRig(t, nil, withOptions(built))
+	loc := g.spawn(workerSpec(t))
+	r2 := restartedOver(t, g, loc, func(o *Options) {
+		built(o)
+		operatorTells(o, sharedOverlay, projectOverlay)
+		mountOverlay(o, "operator-project", projectOverlay, "project.yml")
+	})
+	if got, want := toldKeptTester(t, g, r2, loc), sharedOverlay+":"+testerOverlay; got != want {
+		t.Errorf("the tester's generation 2 in the kept pod is told PI_CONFIG_FILES = %q, want exactly %q: the pod holds no %s", got, want, projectOverlay)
+	}
+
+	const (
+		dirMountPath = "/etc/legion-operator/dir"
+		builtEntry   = dirMountPath + "/x.yml"
+		heldEntry    = dirMountPath + "/y.yml"
+	)
+	directory := func(entries ...string) func(*Options) {
+		return func(o *Options) {
+			operatorTells(o, entries...)
+			o.Pod.Volumes = append(o.Pod.Volumes, configMapVolume("dir", "legion-dir", false, item("x.yml", "x.yml"), item("y.yml", "y.yml")))
+			o.Pod.VolumeMounts = append(o.Pod.VolumeMounts, dirMount("dir", dirMountPath))
+			mountOverlay(o, "role-tester", testerOverlay, "role-tester.yml")
+			o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {testerOverlay}}
+		}
+	}
+	for _, tc := range []struct {
+		name, added string
+		shown       overlayAnswer
+	}{
+		{"added-entry-the-pod-holds", heldEntry, overlayAnswer{hold: overlayHeld, volume: "dir"}},
+		{"added-image-entry", imageOverlay, overlayAnswer{hold: overlayImageFile}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil, withOptions(directory(builtEntry)))
+			loc := g.spawn(workerSpec(t))
+			logs := &lockedLog{}
+			r2 := restartedOver(t, g, loc, func(o *Options) {
+				directory(builtEntry, tc.added)(o)
+				o.Log = slogTo(logs)
+			})
+			if got, want := toldKeptTester(t, g, r2, loc), builtEntry+":"+testerOverlay; got != want {
+				t.Errorf("the tester's generation 2 in the kept pod is told PI_CONFIG_FILES = %q, want exactly %q: %s is not in the pod's record", got, want, tc.added)
+			}
+			stored := g.sandbox(loc.Sandbox.Name).Spec.PodTemplate.Spec
+			seen, readable := roleMounts(stored, claim.RoleTester)
+			if !readable {
+				t.Fatal("the kept template holds no container for the tester")
+			}
+			if got := r2.overlayHolding(seen, stored.Volumes, tc.added); got != tc.shown {
+				t.Fatalf("the kept template shows %s of %s, want %s, or this case proves nothing", describeAnswer(got), tc.added, describeAnswer(tc.shown))
+			}
+			kept := keptOf(t, g, r2, loc, workerSpec(t))
+			if want := []string{"pod.env PI_CONFIG_FILES " + tc.added + ": " + notRecordedReason}; !slices.Equal(kept.leftOut, want) {
+				t.Errorf("the launch leaves out %q, want exactly %q", kept.leftOut, want)
+			}
+			if string(kept.overlaysRecord) != "recorded" {
+				t.Errorf("the launch reads the pod's record as %q, want recorded", kept.overlaysRecord)
+			}
+			if lines := leftOutLines(logs); len(lines) != 1 || !strings.Contains(lines[0], tc.added+": "+notRecordedReason) {
+				t.Errorf("the launch logged %q, want one line naming %s as %s", lines, tc.added, notRecordedReason)
+			}
+		})
+	}
+
+	t.Run("recorded-entry-the-pod-lacks", func(t *testing.T) {
+		const lackedEntry = dirMountPath + "/z.yml"
+		before := configuredRuntime(t, directory(builtEntry, lackedEntry))
+		s := &sandbox{Spec: sandboxSpec{PodTemplate: before.podTemplate(launchOf(t, before, workerSpec(t)))}}
+		for _, tc := range []struct {
+			name   string
+			now    func(*Options)
+			source string
+		}{
+			{"an entry the configuration still names", directory(builtEntry, lackedEntry), "pod.env PI_CONFIG_FILES"},
+			{"an entry the configuration dropped", directory(builtEntry), "recorded"},
+		} {
+			after := configuredRuntime(t, tc.now)
+			kept, readable := after.keptBy(s, "", launchOf(t, after, workerSpec(t)))
+			if !readable {
+				t.Fatalf("%s: keptBy could not read the pod's template", tc.name)
+			}
+			if want := []string{builtEntry, testerOverlay}; !slices.Equal(kept.told, want) {
+				t.Errorf("%s: the launch tells %q, want exactly %q: the pod's volume lists no item at %s", tc.name, kept.told, want, lackedEntry)
+			}
+			if want := []string{tc.source + " " + lackedEntry + ": " + noItemReason("dir")}; !slices.Equal(kept.leftOut, want) {
+				t.Errorf("%s: the launch leaves out %q, want exactly %q", tc.name, kept.leftOut, want)
+			}
+		}
+	})
+}
+
+func TestAKeptPodsRoleIsToldTheEntriesItWasMadeFor(t *testing.T) {
+	t.Parallel()
+	const (
+		renamedShared   = "/etc/legion-operator/overlay-v2.yml"
+		renamedReviewer = "/etc/legion-operator/role-reviewer-v2.yml"
+	)
+	configured := func(shared, reviewer string, operator ...string) func(*Options) {
+		return func(o *Options) {
+			operatorTells(o, operator...)
+			mountOverlay(o, "operator-overlay", shared, "overlay.yml")
+			mountOverlay(o, "operator-project", projectOverlay, "project.yml")
+			mountOverlay(o, "role-tester", testerOverlay, "role-tester.yml")
+			mountOverlay(o, "role-reviewer", reviewer, "role-reviewer.yml")
+			o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {testerOverlay}, claim.RoleReviewer: {reviewer}}
+		}
+	}
+	built := configured(sharedOverlay, reviewerOverlay, sharedOverlay, projectOverlay)
+	renamed := configured(renamedShared, renamedReviewer, projectOverlay, renamedShared)
+
+	g := newRig(t, nil, withOptions(built))
+	loc := g.spawn(workerSpec(t))
+	r2 := restartedOver(t, g, loc, renamed)
+	if got, want := toldKeptTester(t, g, r2, loc), strings.Join([]string{sharedOverlay, projectOverlay, testerOverlay}, ":"); got != want {
+		t.Errorf("the tester's generation 2 in the kept pod is told PI_CONFIG_FILES = %q, want exactly %q: the pod was made for these, and holds no %s", got, want, renamedShared)
+	}
+
+	t.Run("another-role", func(t *testing.T) {
+		g := newRig(t, nil, withOptions(built))
+		loc := g.spawn(workerSpec(t))
+		restartedOver(t, g, loc, renamed)
+		reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+		if reviewer.Sandbox.PodUID != loc.Sandbox.PodUID {
+			t.Fatalf("the reviewer's first launch replaced the pod %s with %s; this case is about the pod a launch keeps", loc.Sandbox.PodUID, reviewer.Sandbox.PodUID)
+		}
+		start := lastStart(t, g, otherToken)
+		if start.Generation != 1 {
+			t.Fatalf("the reviewer's launcher last received generation %d's start command, want generation 1's", start.Generation)
+		}
+		if got, want := startEnv(start)["PI_CONFIG_FILES"], strings.Join([]string{sharedOverlay, projectOverlay, reviewerOverlay}, ":"); got != want {
+			t.Errorf("the reviewer's first generation in the kept pod is told PI_CONFIG_FILES = %q, want exactly %q: the pod's record holds these for the reviewer", got, want)
+		}
+	})
+}
+
+func TestAKeptPodsRoleKeepsAnOverlayWhoseVolumeChanged(t *testing.T) {
+	t.Parallel()
+	configured := func(sharedSubPath string, more ...string) func(*Options) {
+		return func(o *Options) {
+			operatorTells(o, sharedOverlay, projectOverlay)
+			mountOverlay(o, "operator-overlay", sharedOverlay, sharedSubPath, more...)
+			mountOverlay(o, "operator-project", projectOverlay, "project.yml", more...)
+			mountOverlay(o, "role-tester", testerOverlay, "role-tester.yml", more...)
+			mountOverlay(o, "arm-alpha", armOverlay, "alpha.yml", more...)
+			o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {testerOverlay}}
+			o.ExperimentVariants = alphaArms()
+		}
+	}
+	g := newRig(t, nil, withOptions(configured("overlay.yml")))
+	spec := drawnIntoAlpha(t)
+	loc := g.spawn(spec)
+	restartedOver(t, g, loc, configured("shared/overlay.yml", "added.yml"))
+	kept := g.resumeNext(loc, &spec)
+	if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("Resume replaced the pod %s with %s; this test is about the pod a launch keeps", loc.Sandbox.PodUID, kept.Sandbox.PodUID)
+	}
+	env := startEnv(startSent(t, g, 2))
+	want := []string{sharedOverlay, projectOverlay, testerOverlay, armOverlay}
+	got := strings.Split(env["PI_CONFIG_FILES"], ":")
+	for _, overlay := range want {
+		if !slices.Contains(got, overlay) {
+			t.Errorf("the tester's generation 2 in the kept pod is not told %s, which its pod holds", overlay)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the tester's generation 2 in the kept pod is told PI_CONFIG_FILES = %q, want exactly %q", got, want)
+	}
+	if arms := runtime.SpendArmsAttribute + "=alpha%3Aon"; !slices.Contains(strings.Split(env[runtime.SpendAttributesVariable], ","), arms) {
+		t.Errorf("the tester's generation 2 names %s=%q, want %s among it: its pod holds the arm's overlay", runtime.SpendAttributesVariable, env[runtime.SpendAttributesVariable], arms)
+	}
+}
+
+func TestAPodWithNoRecordIsKeptAndToldTheEntriesItHolds(t *testing.T) {
+	t.Parallel()
+	configured := func(operator []string, more ...string) func(*Options) {
+		return func(o *Options) {
+			operatorTells(o, operator...)
+			mountOverlay(o, "operator-overlay", sharedOverlay, "overlay.yml", more...)
+			mountOverlay(o, "role-tester", testerOverlay, "role-tester.yml")
+			o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {testerOverlay}}
+		}
+	}
+	changed := func(o *Options) {
+		configured([]string{sharedOverlay, imageOverlay, projectOverlay}, "added.yml")(o)
+		mountOverlay(o, "operator-project", projectOverlay, "project.yml")
+	}
+	g := newRig(t, nil, withOptions(configured([]string{sharedOverlay})))
+	loc := g.spawn(workerSpec(t))
+	r2 := restartedOver(t, g, loc, changed)
+	holdOverlayRecord(t, g, r2, loc.Sandbox.Name, "")
+	drifted := driftReasonsOf(t, g, r2, loc)
+	if len(drifted) == 0 {
+		t.Fatal("the pod has drifted from nothing, so this test does not show that its drift only drains")
+	}
+	if drifted.Breaks() {
+		t.Errorf("PodDrift = %s, want no reason of a kind that breaks: no round opens over a pod for its overlays or for its missing record", drifted)
+	}
+	if got, want := toldKeptTester(t, g, r2, loc), strings.Join([]string{sharedOverlay, imageOverlay, testerOverlay}, ":"); got != want {
+		t.Errorf("the tester's generation 2 in the kept pod with no record is told PI_CONFIG_FILES = %q, want exactly %q: the pod holds no %s", got, want, projectOverlay)
+	}
+	kept := keptOf(t, g, r2, loc, workerSpec(t))
+	if string(kept.overlaysRecord) != "none" {
+		t.Errorf("the launch reads the pod's record as %q, want none", kept.overlaysRecord)
+	}
+	if want := []string{"pod.env PI_CONFIG_FILES " + projectOverlay + ": " + addedSinceReason}; !slices.Equal(kept.leftOut, want) {
+		t.Errorf("the launch leaves out %q, want exactly %q", kept.leftOut, want)
+	}
+
+	for _, tc := range []struct {
+		name, record, logged string
+	}{
+		{"undecodable-record", `{"roles":`, "unexpected end of JSON input"},
+		{"no-key-for-the-role", `{"roles":{"reviewer":{"operator":[],"own":[]}},"arms":[]}`, "tester"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, after := configuredRuntime(t, configured([]string{sharedOverlay})), configuredRuntime(t, changed)
+			template := before.podTemplate(launchOf(t, before, workerSpec(t)))
+			template.Metadata.Annotations[settingsOverlaysAnnotation] = tc.record
+			s := &sandbox{Spec: sandboxSpec{PodTemplate: template}}
+			s.Name = "legion-issue-pod"
+			l := launchOf(t, after, workerSpec(t))
+			logs := &bytes.Buffer{}
+			after.log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			kept, readable := after.keptBy(s, "uid-kept-pod", l)
+			if !readable {
+				t.Fatal("keptBy answers that the template cannot be read, which replaces the pod: a record is no reason to replace one")
+			}
+			if string(kept.overlaysRecord) != "unreadable" {
+				t.Errorf("the launch reads the pod's record as %q, want unreadable", kept.overlaysRecord)
+			}
+			if want := []string{sharedOverlay, imageOverlay, testerOverlay}; !slices.Equal(kept.told, want) {
+				t.Errorf("the launch tells %q, want exactly %q, as of a pod with no record", kept.told, want)
+			}
+			line := logs.String()
+			if n := strings.Count(line, "level=WARN"); n != 1 {
+				t.Errorf("the launch logged %d warnings, want one:\n%s", n, line)
+			}
+			for _, named := range []string{"sandbox=legion-issue-pod", "pod=uid-kept-pod", tc.logged} {
+				if !strings.Contains(line, named) {
+					t.Errorf("the launch logged\n%s\nwant one line naming %s", line, named)
+				}
+			}
+		})
+	}
+}
+
+func TestABuiltPodsRoleIsToldEveryEntry(t *testing.T) {
+	t.Parallel()
+	configured := func(o *Options) {
+		operatorTells(o, sharedOverlay, projectOverlay)
+		mountOverlay(o, "operator-overlay", sharedOverlay, "overlay.yml")
+		mountOverlay(o, "operator-project", projectOverlay, "project.yml")
+		mountOverlay(o, "role-tester", testerOverlay, "role-tester.yml")
+		mountOverlay(o, "arm-alpha", armOverlay, "alpha.yml")
+		o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {testerOverlay}}
+		o.ExperimentVariants = alphaArms()
+	}
+	g := newRig(t, nil, withOptions(configured))
+	loc := g.spawn(drawnIntoAlpha(t))
+	if got, want := startEnv(startSent(t, g, 1))["PI_CONFIG_FILES"], strings.Join([]string{sharedOverlay, projectOverlay, testerOverlay, armOverlay}, ":"); got != want {
+		t.Errorf("the tester's first generation in the pod its launch built is told PI_CONFIG_FILES = %q, want exactly %q", got, want)
+	}
+	record := overlayRecordOf(t, g, loc.Sandbox.Name)
+	var roles []string
+	for _, role := range claim.Roles {
+		roles = append(roles, string(role))
+	}
+	slices.Sort(roles)
+	if got := slices.Sorted(maps.Keys(record.Roles)); !slices.Equal(got, roles) {
+		t.Fatalf("the issue pod's template records the roles %q, want exactly the six of the workflow, %q", got, roles)
+	}
+	for role, entries := range record.Roles {
+		if entries.Operator == nil || entries.Own == nil {
+			t.Errorf("the issue pod's template records the %s with a list that is null or not written (operator %v, own %v), want each list written, an empty one as []", role, entries.Operator, entries.Own)
+			continue
+		}
+		if want := []string{sharedOverlay, projectOverlay}; !slices.Equal(*entries.Operator, want) {
+			t.Errorf("the issue pod's template records the %s's operator entries %q, want %q", role, *entries.Operator, want)
+		}
+		own := []string{}
+		if role == string(claim.RoleTester) {
+			own = []string{testerOverlay}
+		}
+		if !slices.Equal(*entries.Own, own) {
+			t.Errorf("the issue pod's template records the %s's own entries %q, want %q", role, *entries.Own, own)
+		}
+		if slices.Contains(slices.Concat(*entries.Operator, *entries.Own), armOverlay) {
+			t.Errorf("the issue pod's template records the arm's file %s under the %s: the arms a launch runs in are its unit's, not its role's", armOverlay, role)
+		}
+	}
+	if want := []string{armOverlay}; record.Arms == nil || !slices.Equal(*record.Arms, want) {
+		t.Errorf("the issue pod's template records the arms' files %v, want %q, the files of every arm the project declares", record.Arms, want)
+	}
+
+	t.Run("controller", func(t *testing.T) {
+		const controllerOverlay = "/etc/legion-operator/role-controller.yml"
+		g := newRig(t, nil, withOptions(func(o *Options) {
+			configured(o)
+			mountOverlay(o, "role-controller", controllerOverlay, "role-controller.yml")
+			o.RoleConfigFiles[claim.RoleController] = []string{controllerOverlay}
+		}))
+		loc := g.spawn(controllerSpec(t))
+		start := lastStart(t, g, controllerToken)
+		if got, want := startEnv(start)["PI_CONFIG_FILES"], strings.Join([]string{sharedOverlay, projectOverlay, controllerOverlay}, ":"); got != want {
+			t.Errorf("the controller's first generation in the pod its launch built is told PI_CONFIG_FILES = %q, want exactly %q", got, want)
+		}
+		record := overlayRecordOf(t, g, loc.Sandbox.Name)
+		if got, want := slices.Sorted(maps.Keys(record.Roles)), []string{string(claim.RoleController)}; !slices.Equal(got, want) {
+			t.Fatalf("the controller's pod's template records the roles %q, want exactly %q", got, want)
+		}
+		entries := record.Roles[string(claim.RoleController)]
+		if entries.Operator == nil || !slices.Equal(*entries.Operator, []string{sharedOverlay, projectOverlay}) {
+			t.Errorf("the controller's pod's template records the operator's entries %v, want %q", entries.Operator, []string{sharedOverlay, projectOverlay})
+		}
+		if entries.Own == nil || !slices.Equal(*entries.Own, []string{controllerOverlay}) {
+			t.Errorf("the controller's pod's template records the controller's own entries %v, want %q", entries.Own, []string{controllerOverlay})
+		}
+	})
+
+	t.Run("spec-env", func(t *testing.T) {
+		g := newRig(t, nil, withOptions(configured))
+		spec := drawnIntoAlpha(t)
+		spec.Env["PI_CONFIG_FILES"] = imageOverlay
+		g.launcher(spec.Claim)
+		const refusal = "Env sets PI_CONFIG_FILES"
+		if _, err := g.r.Spawn(g.ctx, spec); err == nil || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("Spawn of a spec whose Env sets PI_CONFIG_FILES = %v, want a refusal containing %q", err, refusal)
+		}
+		if s := g.sandbox(SandboxName(spec.Claim)); s != nil {
+			t.Errorf("the refused launch left the Sandbox %s in the API, want none: the spec is refused before any Sandbox is touched", s.Name)
+		}
+	})
+}
+
+func TestALaunchLogsEachEntryItLeavesOutOnce(t *testing.T) {
+	t.Parallel()
+	const renamedTester = "/etc/legion-operator/role-tester-v2.yml"
+	declared := twoExperimentVariants()
+	for i := range declared {
+		declared[i].ConfigFilesField = "projects.LEGION.experiments." + declared[i].Experiment + ".variants." + declared[i].Name + ".config_files"
+	}
+	mountArms := func(o *Options, files []string) {
+		for _, file := range files {
+			mountOverlay(o, "arm-"+strings.TrimSuffix(path.Base(file), ".yml"), file, path.Base(file))
+		}
+	}
+	built := func(o *Options) {
+		operatorTells(o, sharedOverlay)
+		mountOverlay(o, "operator-overlay", sharedOverlay, "overlay.yml")
+		mountOverlay(o, "role-tester", testerOverlay, "role-tester.yml")
+		mountArms(o, alphaOverlays)
+		o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {testerOverlay}}
+		o.ExperimentVariants = declared[:2]
+	}
+	logs := &lockedLog{}
+	g := newRig(t, nil, withOptions(built))
+	spec := workerSpec(t)
+	spec.Variants = []runtime.Variant{declared[0]}
+	loc := g.spawn(spec)
+	restartedOver(t, g, loc, func(o *Options) {
+		operatorTells(o, sharedOverlay, projectOverlay)
+		mountOverlay(o, "operator-overlay", sharedOverlay, "overlay.yml")
+		mountOverlay(o, "operator-project", projectOverlay, "project.yml")
+		mountOverlay(o, "role-tester", renamedTester, "role-tester.yml")
+		mountArms(o, slices.Concat(alphaOverlays, betaOverlays))
+		o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {renamedTester}}
+		o.ExperimentVariants = declared
+		o.Log = slogTo(logs)
+	})
+	spec.Variants = []runtime.Variant{declared[0], declared[2]}
+	kept := g.resumeNext(loc, &spec)
+	if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("Resume replaced the pod %s with %s; this test is about the pod a launch keeps", loc.Sandbox.PodUID, kept.Sandbox.PodUID)
+	}
+	startSent(t, g, 2)
+	lines := leftOutLines(logs)
+	if len(lines) != 1 {
+		t.Fatalf("the tester's generation 2 in the kept pod logged %d lines of the entries it left out, want one:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	for _, named := range []string{
+		"issue=" + spec.Issue, "role=tester", "generation=2", "pod=" + loc.Sandbox.PodUID,
+		projectOverlay + ": " + notRecordedReason,
+		renamedTester + ": " + notRecordedReason,
+		betaOverlays[0] + ": " + addedSinceReason,
+		"notCarried=[beta/on]", "record=recorded",
+	} {
+		if !strings.Contains(lines[0], named) {
+			t.Errorf("the tester's generation 2 in the kept pod logged\n%s\nwant the line to name %s", lines[0], named)
+		}
+	}
+
+	restartedOver(t, g, kept, func(o *Options) {
+		built(o)
+		o.Log = slogTo(logs)
+	})
+	spec.Variants = spec.Variants[:1]
+	if again := g.resumeNext(kept, &spec); again.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("Resume under the build's configuration replaced the pod %s with %s; this case is about the pod a launch keeps", loc.Sandbox.PodUID, again.Sandbox.PodUID)
+	}
+	startSent(t, g, 3)
+	if lines := leftOutLines(logs); len(lines) != 1 {
+		t.Errorf("after generation 3, started in the kept pod under the configuration it was built with, the log holds %d lines of entries a launch left out, want generation 2's alone:\n%s",
+			len(lines), strings.Join(lines, "\n"))
+	}
+}

@@ -1,21 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-fragment-contracts.sh`: a fragment that declares its own number with the words
-# `daemon API contract <n>`, in any case and across a line break, passes where the commit of main
-# that added it gave one of its entries that number, and is refused where that commit gave its
-# entries another number, or where the number is above L; a fragment whose change has no number
-# (its commit gave no entry one, or main does not hold it yet) has its words listed, as every other
-# contract number a fragment names is; and a clone the check cannot read history from is refused
-# by name.
-#
-# The cases share one miniature upstream, whose main adds, commit by commit, numbered entries to a
-# version.go and fragments beside them, and read it from a clone made without blobs, as the
-# check's own run is, with the real script linked in and left untracked. A case changes the
-# clone's working tree, runs the check, and puts the tree back.
-#
-# The numbers here are the fixtures' own (L is 2): no contract number of this repository is
-# written into this file.
-#
-# Run from anywhere: .github/scripts/check-fragment-contracts.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -35,7 +18,6 @@ version=packages/daemon/internal/api/version.go
 released=packages/contracts/fixtures/daemon-api/released-contracts.json
 changes=packages/pi-legion/.changes/unreleased
 
-# put <root> <path> <text>: writes <text> and a newline to <path> under <root>.
 put() {
   mkdir -p "$(dirname "$1/$2")"
   printf '%s\n' "$3" > "$1/$2"
@@ -49,24 +31,18 @@ step() {
   git -C "$upstream" add -A
   git -C "$upstream" commit -q -m "$1"
 }
-# Entry 1, and its fragment, which also names another contract as context.
 put "$upstream" "$version" $'package api\n\n// 1: the first numbered entry.'
 put "$upstream" "$released" '[1, 2]'
 put "$upstream" "$changes/one.yaml" \
   $'kind: Added\nbody: The plugin declares daemon API contract 1; a caller at contract 0 reads it as before.'
 step "entry 1"
-# Entry 2, with two fragments: one that declares it in capitals across a line break, and one that
-# names no number.
 put "$upstream" "$version" $'package api\n\n// 1: the first numbered entry.\n//\n// 2: the second numbered entry.'
 put "$upstream" "$changes/two.yaml" $'kind: Changed\nbody: |-\n  Declares DAEMON api\n  Contract 2.'
 put "$upstream" packages/daemon/.changes/unreleased/two.yaml $'kind: Changed\nbody: The daemon serves the new key.'
 step "entry 2"
-# A change that gives no entry a number, whose fragment names another change's contract with the
-# words that declare one.
 put "$upstream" "$changes/numberless.yaml" \
   $'kind: Removed\nbody: The notice that daemon API contract 1 declared never shipped, and is gone.'
 step "a change of no contract"
-# A change that rewrites entry 1's header and adds no entry: it gave no number either.
 put "$upstream" "$version" $'package api\n\n// 1: the first numbered entry, reworded.\n//\n// 2: the second numbered entry.'
 put "$upstream" "$changes/reworded.yaml" $'kind: Changed\nbody: Entry 1 of daemon API contract 1 is reworded.'
 step "a header reworded"
@@ -76,8 +52,6 @@ git clone -q --filter=blob:none "file://$upstream" "$clone"
 mkdir -p "$clone/.github/scripts"
 ln -s "$check_script" "$clone/.github/scripts/check-fragment-contracts.sh"
 
-# run_check [<argument>...]: runs the real script in the clone. Sets out (stdout), err (stderr)
-# and status.
 run_check() {
   set +e
   out=$("$clone/.github/scripts/check-fragment-contracts.sh" "$@" 2> "$work/stderr")
@@ -86,7 +60,6 @@ run_check() {
   err=$(cat "$work/stderr")
 }
 
-# restore: puts the clone's working tree back as main has it.
 restore() {
   git -C "$clone" checkout -q -- .
   git -C "$clone" clean -q -fd -e .github/
@@ -140,6 +113,28 @@ check "refuses one that stays a number its commit did not give" \
   "$(contains "$err" "^::error file=$changes/two.yaml::$changes/two.yaml:2: declares daemon API contract 1, and the commit of main that added this fragment, $(git -C "$upstream" rev-parse --short=10 HEAD~2) (entry 2), gave its own entries 2 in $version")"
 check "refuses one that moves to a number above L, after the words that say which it is" \
   "$(contains "$err" "^::error file=$changes/numberless.yaml::$changes/numberless.yaml:4: declares daemon API contract 3, above L = 2")"
+restore
+
+echo "case: a fragment names a contract entry by its id"
+for words in \
+  'daemon API contract entry is 20261126000000' \
+  'daemon API contract entry stays 20261126000000' \
+  'daemon API contract entry moves to 20261126000000' \
+  'daemon API contract 20261126000000' \
+  'contracts 2 and 20261126000000'; do
+  put "$clone" "$changes/new-entry.yaml" "kind: Added
+body: The $words."
+  run_check
+  check "$words: exits 0" "$(is "$status" 0)"
+  check "$words: does not list the entry id as a contract number" \
+    "$(is "$(contains "$out" 'contract 20261126000000:')" false)"
+done
+put "$clone" "$changes/new-entry.yaml" \
+  $'kind: Added\nbody: The daemon API contract entry is 3; entry 20261126000000 adds a key.'
+run_check
+check "a prohibited contract number beside an entry id: exits 1" "$(is "$status" 1)"
+check "refuses the contract number" \
+  "$(contains "$err" "^::error file=$changes/new-entry.yaml::.*declares daemon API contract 3, above L = 2")"
 restore
 
 echo "case: fragments main does not hold yet"

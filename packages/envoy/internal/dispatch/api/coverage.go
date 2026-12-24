@@ -1,42 +1,30 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// coverage.go answers what each requirement of an issue's spec lacks. The requirements are the
-// `requirement` blocks of the issue's spec, in document order. A requirement has a check when a
-// `check` block of any document of that issue or of any descendant issue, at any status, names
-// it in `serves`, and a plan task when a `plan_task` block of that set does; the descendants are
-// read with refs.IssueDescendants, the server's one recursive `child_of` subtree walk. The
-// missing-plan-task gap is named only once the issue has a plan document, since the plan comes
-// after the spec's approval. Nothing is ever refused for a gap: three readers show it — the
-// route below for the Spec tab, `dispatch read --issue`, which prints each gap after
-// `Coverage: `, and an approval request's answer, which names the missing checks alone.
-
-// noRequirementsGap is the one gap line a spec that marks no requirement answers, in place of a
-// line per requirement. noCheckReason and noPlanTaskReason are what one requirement lacks, as
-// RequirementCoverage.Gaps carries it; a document-level gap line is the requirement's block id
-// and one of these, which is what noCheckGap builds.
 const (
 	noRequirementsGap = "the spec marks no requirements"
 	noCheckReason     = "has no check"
 	noPlanTaskReason  = "has no plan task"
 )
 
-// GET /api/v1/issues/{key}/coverage  (any authenticated caller)
-//
-// What each requirement of the issue's spec lacks. An issue with no spec, or a spec that marks
-// no requirements, answers no requirements and the single gap line. A caller that sent
-// `Dispatch-Trees: 1` is given each requirement's whole content as its text_tree.
 func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -57,24 +45,16 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, coverage)
 }
 
-// issueCoverage reads the issue's requirements and what serves each, for who: an issue below it
-// who may not see serves nothing here (refs.IssueDescendants). The documents' blocks are read
-// from the block index (document_blocks and block_refs), which every accepted write leaves in
-// step with the document it wrote; the requirements' order and words come from the live spec.
-// trees is the reader of a request that answers the requirements' trees, nil for every other
-// caller: each requirement registers with it (requirementBlocksIn), in the row the answer
-// carries, the markdown typedBlocksIn reads the block's tree from and the footnotes the block
-// calls that the document defines outside it, which is the rule GET /api/v1/reference-targets
-// reads the same block's tree by (registerBlockTree), and the caller resolves it. The rows are
-// filled in place, so each registered pointer is into the answer itself.
-func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, issueKey string, trees *displayTreeReader) (model.IssueCoverage, error) {
-	coverage := model.IssueCoverage{Issue: issueKey, Requirements: []model.RequirementCoverage{}, Gaps: []string{}}
+func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, issueKey string, trees *displayTreeReader) (displaymodel.IssueCoverage, error) {
+	coverage := displaymodel.IssueCoverage{Issue: issueKey, Requirements: []displaymodel.RequirementCoverage{}, Gaps: []string{}}
+	var specRefKey string
 	err := q.QueryRow(ctx, `
 		select coalesce((select a.id::text from artifacts a where a.issue_key = $1 and a.is_primary), ''),
+		       coalesce((select a.ref_key from artifacts a where a.issue_key = $1 and a.is_primary), ''),
 		       exists (select 1 from artifacts a where a.issue_key = $1 and `+aliasedPlanRole+`)
-	`, issueKey).Scan(&coverage.SpecArtifactID, &coverage.HasPlan)
+	`, issueKey).Scan(&coverage.SpecArtifactID, &specRefKey, &coverage.HasPlan)
 	if err != nil {
-		return model.IssueCoverage{}, fmt.Errorf("read the documents of %s: %w", issueKey, err)
+		return displaymodel.IssueCoverage{}, fmt.Errorf("read the documents of %s: %w", issueKey, err)
 	}
 	if coverage.SpecArtifactID == "" {
 		coverage.Gaps = []string{noRequirementsGap}
@@ -82,7 +62,7 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 	}
 	requirements, err := s.requirementBlocksIn(ctx, coverage.SpecArtifactID, trees)
 	if err != nil {
-		return model.IssueCoverage{}, err
+		return displaymodel.IssueCoverage{}, err
 	}
 	if len(requirements) == 0 {
 		coverage.Gaps = []string{noRequirementsGap}
@@ -90,11 +70,18 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 	}
 	descendants, err := refs.IssueDescendants(ctx, q, who, issueKey)
 	if err != nil {
-		return model.IssueCoverage{}, err
+		return displaymodel.IssueCoverage{}, err
 	}
-	served, err := servingBlockCounts(ctx, q, coverage.SpecArtifactID, append([]string{issueKey}, descendants...))
-	if err != nil {
-		return model.IssueCoverage{}, err
+	if descendants, err = seenDescendants(ctx, q, issueKey, descendants); err != nil {
+		return displaymodel.IssueCoverage{}, err
+	}
+	batch := &pgx.Batch{}
+	states := make(map[string]string, len(requirements))
+	served := map[string]servingCounts{}
+	queueRequirementStates(batch, who, specRefKey, requirements, states)
+	queueServingBlockCounts(batch, who, coverage.SpecArtifactID, requirements, append([]string{issueKey}, descendants...), served)
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+		return displaymodel.IssueCoverage{}, err
 	}
 	for index := range requirements {
 		requirement := &requirements[index]
@@ -103,12 +90,15 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 		})
 		counts := served[requirement.BlockID]
 		requirement.Checks, requirement.PlanTasks = counts.checks, counts.planTasks
+		requirement.State = cmp.Or(states[requirement.BlockID], graphstore.StateLive)
 		requirement.Gaps = []string{}
-		if requirement.Checks == 0 {
-			requirement.Gaps = append(requirement.Gaps, noCheckReason)
-		}
-		if coverage.HasPlan && requirement.PlanTasks == 0 {
-			requirement.Gaps = append(requirement.Gaps, noPlanTaskReason)
+		if requirement.State != graphstore.StateProposed {
+			if requirement.Checks == 0 {
+				requirement.Gaps = append(requirement.Gaps, noCheckReason)
+			}
+			if coverage.HasPlan && requirement.PlanTasks == 0 {
+				requirement.Gaps = append(requirement.Gaps, noPlanTaskReason)
+			}
 		}
 		for _, reason := range requirement.Gaps {
 			coverage.Gaps = append(coverage.Gaps, requirement.BlockID+" "+reason)
@@ -118,43 +108,55 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 	return coverage, nil
 }
 
-// noCheckGap is the gap line a requirement with no check earns, written in one place: the
-// route's gap list, which builds it from the requirement's own reason, and the approval
-// request's answer (missingCheckGaps) carry the same words.
+var requirementStatesQuery = `
+	select held.id, held.state
+	from graph_nodes held
+	where held.kind = '` + refs.StoredKindOf(refs.BlockNodeKind) + `' and held.id = any($1)
+	  and ` + refs.VisibleKindRow(refs.BlockNodeKind, "held", "$2")
+
+func queueRequirementStates(b *pgx.Batch, who model.Actor, refKey string, requirements []displaymodel.RequirementCoverage, states map[string]string) {
+	prefix := refKey + "#"
+	ids := make([]string, len(requirements))
+	for index, requirement := range requirements {
+		ids[index] = prefix + requirement.BlockID
+	}
+	b.Queue(requirementStatesQuery, ids, refs.VisibilityArg(who)).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var id, state string
+			if err := rows.Scan(&id, &state); err != nil {
+				return fmt.Errorf("read the node state of the requirements of %s: %w", refKey, err)
+			}
+			states[strings.TrimPrefix(id, prefix)] = state
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read the node state of the requirements of %s: %w", refKey, err)
+		}
+		return nil
+	})
+}
+
 func noCheckGap(blockID string) string {
 	return blockID + " " + noCheckReason
 }
 
-// missingCheckGaps is the gap lines an approval request's answer carries: one per requirement
-// with no check, and never a missing plan task, since the plan comes after the approval. A spec
-// that marks no requirements carries the one line that says so, as the route does, so the
-// approver is told that too; a spec every requirement of which has a check carries none.
-func missingCheckGaps(coverage model.IssueCoverage) []string {
+func missingCheckGaps(coverage displaymodel.IssueCoverage) []string {
 	if len(coverage.Requirements) == 0 {
 		return []string{noRequirementsGap}
 	}
 	gaps := []string{}
 	for _, requirement := range coverage.Requirements {
-		if requirement.Checks == 0 {
+		if requirement.Checks == 0 && requirement.State != graphstore.StateProposed {
 			gaps = append(gaps, noCheckGap(requirement.BlockID))
 		}
 	}
 	return gaps
 }
 
-// requirementBlocksIn is every `requirement` block of one document, in document order, with its
-// words, read live out of the document's markdown (typedBlocksIn). trees is the request's own
-// reader, nil for a caller that asked for no tree: each requirement registers with it, as its
-// text_tree, the markdown typedBlocksIn hands over from the block's stored text with the
-// footnotes the block calls that the document defines outside it (registerBlockTree), so a
-// requirement answers here the tree the batched reference read answers for it. It registers once
-// the slice has stopped growing, since what is registered is a pointer into the row, and the
-// caller fills in the rest of each row in place.
-func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, trees *displayTreeReader) ([]model.RequirementCoverage, error) {
-	var requirements []model.RequirementCoverage
+func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, trees *displayTreeReader) ([]displaymodel.RequirementCoverage, error) {
+	var requirements []displaymodel.RequirementCoverage
 	var typedTrees []typedBlockTree
 	err := s.typedBlocksIn(ctx, artifactID, "requirement", trees != nil, func(node *pmdoc.Node, id string, tree typedBlockTree) {
-		requirements = append(requirements, model.RequirementCoverage{BlockID: id, Text: blockWords(node)})
+		requirements = append(requirements, displaymodel.RequirementCoverage{BlockID: id, Text: blockWords(node)})
 		if trees != nil {
 			typedTrees = append(typedTrees, tree)
 		}
@@ -163,72 +165,142 @@ func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, tre
 		return nil, err
 	}
 	for index, tree := range typedTrees {
-		registerBlockTree(trees, &requirements[index].TextTree, tree.markdown, tree.source)
+		registerBlockTree(trees, pmdoc.DisplayLatest, &requirements[index].TextTree, tree.markdown, tree.source)
 	}
 	return requirements, nil
 }
 
-// servingCounts is how many `check` and `plan_task` blocks serve one requirement.
+func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string, trees bool, visit func(node *pmdoc.Node, id string, tree typedBlockTree)) error {
+	markdown, texts, err := s.typedBlockMarkdown(ctx, artifactID, blockType, trees)
+	if err != nil {
+		return err
+	}
+	tree, err := parseTypedBlocks(artifactID, blockType, markdown)
+	if err != nil {
+		return err
+	}
+	visitTypedBlocks(tree, blockType, texts, trees, visit)
+	return nil
+}
+
+func parseTypedBlocks(artifactID, blockType, markdown string) (*pmdoc.Node, error) {
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		return nil, fmt.Errorf("read the %s blocks of document %s: %w", blockType, artifactID, err)
+	}
+	return tree, nil
+}
+
+func visitTypedBlocks(tree *pmdoc.Node, blockType string, texts map[string]string, trees bool, visit func(node *pmdoc.Node, id string, tree typedBlockTree)) {
+	seen := map[string]struct{}{}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type != blockType {
+			return true
+		}
+		id := node.ID()
+		if id == "" {
+			return true
+		}
+		if _, repeated := seen[id]; repeated {
+			return true
+		}
+		seen[id] = struct{}{}
+		var blockTree typedBlockTree
+		if trees {
+			source := blockTreeSource{labels: pmdoc.CalledFootnoteLabels(node), piece: true}
+			var content string
+			if whole, held := texts[id]; held {
+				content = blockTextContent(whole, true, fencePrefix(whole))
+			} else {
+				content = blockContent(node)
+			}
+			blockTree = typedBlockTree{markdown: content, source: source}
+		}
+		visit(node, id, blockTree)
+		return true
+	})
+}
+
+type typedBlockTree struct {
+	markdown string
+	source   blockTreeSource
+}
+
+func (s *server) typedBlockMarkdown(ctx context.Context, artifactID, blockType string, trees bool) (string, map[string]string, error) {
+	if trees {
+		markdown, blocks, err := s.deps.Docs.TextWithBlocks(ctx, artifactID)
+		if err == nil {
+			texts := map[string]string{}
+			for _, block := range blocks {
+				if block.Type != blockType {
+					continue
+				}
+				if _, held := texts[block.ID]; !held {
+					texts[block.ID] = sliceMarkdown(markdown, block.From, block.To)
+				}
+			}
+			return markdown, texts, nil
+		}
+		slog.Warn("dispatch: read a document's blocks for its typed blocks' trees", "artifact", artifactID, "type", blockType, "error", docs.LoggedError(err))
+	}
+	markdown, err := s.deps.Docs.Text(ctx, artifactID)
+	return markdown, nil, err
+}
+
+func sliceMarkdown(markdown string, from, to int) string {
+	if from < 0 || to > len(markdown) || from > to {
+		return ""
+	}
+	return markdown[from:to]
+}
+
 type servingCounts struct {
 	checks    int
 	planTasks int
 }
 
-// servingBlockCounts counts, for each block of the spec, the `check` and `plan_task` blocks of
-// the documents of issues that name it in `serves`. Both ends are current blocks of their
-// documents: deleting the check deletes its row, so its requirement is uncovered again.
-func servingBlockCounts(ctx context.Context, q queryer, specArtifactID string, issues []string) (map[string]servingCounts, error) {
-	rows, err := q.Query(ctx, `
-		select t.block_id, s.type, count(*)
-		from block_refs r
-		join document_blocks t on t.node_id = r.to_id and t.artifact_id = $1::uuid and t.type = 'requirement'
-		join document_blocks s on s.artifact_id = r.artifact_id and s.block_id = r.block_id
-		join artifacts a on a.id = r.artifact_id
-		where r.kind = 'serves' and r.to_kind = 'block'
-		  and a.issue_key = any($2) and s.type in ('check', 'plan_task')
-		group by t.block_id, s.type
-	`, specArtifactID, issues)
-	if err != nil {
-		return nil, fmt.Errorf("read what serves the requirements of %s: %w", specArtifactID, err)
+func queueServingBlockCounts(b *pgx.Batch, who model.Actor, specArtifactID string, requirements []displaymodel.RequirementCoverage, issues []string, served map[string]servingCounts) {
+	blockIDs := make([]string, len(requirements))
+	for index, requirement := range requirements {
+		blockIDs[index] = requirement.BlockID
 	}
-	defer rows.Close()
-	served := map[string]servingCounts{}
-	for rows.Next() {
-		var blockID, blockType string
-		var count int
-		if err := rows.Scan(&blockID, &blockType, &count); err != nil {
-			return nil, fmt.Errorf("read what serves the requirements of %s: %w", specArtifactID, err)
+	b.Queue(servingBlockCountsQuery, specArtifactID, blockIDs, issues, refs.VisibilityArg(who)).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var blockID, blockType string
+			var count int
+			if err := rows.Scan(&blockID, &blockType, &count); err != nil {
+				return fmt.Errorf("read what serves the requirements of %s: %w", specArtifactID, err)
+			}
+			counts := served[blockID]
+			if blockType == "check" {
+				counts.checks += count
+			} else {
+				counts.planTasks += count
+			}
+			served[blockID] = counts
 		}
-		counts := served[blockID]
-		if blockType == "check" {
-			counts.checks += count
-		} else {
-			counts.planTasks += count
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read what serves the requirements of %s: %w", specArtifactID, err)
 		}
-		served[blockID] = counts
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read what serves the requirements of %s: %w", specArtifactID, err)
-	}
-	return served, nil
+		return nil
+	})
 }
 
-// approvalCoverage is the coverage an approval request's answer carries for the document id
-// names, read for who, the requester, and whether that coverage could not be read. The gaps are
-// the issue's, when that document is the issue's spec (isSpecDocument), and none for any other
-// document.
-//
-// It is read before the request opens its transaction. Reading it folds the issue's live spec,
-// which for a document no room holds is a cold read bounded by a minute (docs/read_cache.go),
-// and no owner lock is held across a read that long: four writers parked on one issue's row
-// lock already cost a read of an unrelated issue the whole seventeen seconds the lock was held
-// (store/pool.go). Nothing the lock protects is settled here - the coverage is a report the
-// answer carries, and a gap refuses nothing.
-//
-// A coverage read that fails does not fail the request: it is logged here, the request is
-// recorded as it was before the answer carried any coverage at all, and unread says the answer
-// could not count the gaps rather than that it found none. Reading the document itself is the
-// request's error, as it is inside the transaction.
+var servingBlockCountsQuery = `
+	select t.block_id, s.type, count(*)
+	from document_blocks t
+	join block_refs r on r.to_kind = 'block' and r.to_id = t.node_id
+	join document_blocks s on s.artifact_id = r.artifact_id and s.block_id = r.block_id
+	join artifacts a on a.id = r.artifact_id
+	where t.artifact_id = $1::uuid and t.block_id = any($2) and t.type = 'requirement'
+	  and r.kind = 'serves' and a.issue_key = any($3) and s.type in ('check', 'plan_task')
+	  and not coalesce((
+	      select true from graph_nodes serving
+	      where serving.kind = '` + refs.StoredKindOf(refs.BlockNodeKind) + `' and serving.id = s.node_id
+	        and serving.state = '` + graphstore.StateProposed + `'
+	        and ` + refs.VisibleKindRow(refs.BlockNodeKind, "serving", "$4") + `), false)
+	group by t.block_id, s.type`
+
 func (s *server) approvalCoverage(ctx context.Context, q queryer, who model.Actor, id string) (gaps []string, unread bool, err error) {
 	artifact, err := s.loadArtifact(ctx, q, id)
 	if err != nil {
@@ -239,7 +311,7 @@ func (s *server) approvalCoverage(ctx context.Context, q queryer, who model.Acto
 	}
 	coverage, err := s.issueCoverage(ctx, q, who, *artifact.IssueKey, nil)
 	if err != nil {
-		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", err)
+		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", docs.LoggedError(err))
 		return []string{}, true, nil
 	}
 	return missingCheckGaps(coverage), false, nil

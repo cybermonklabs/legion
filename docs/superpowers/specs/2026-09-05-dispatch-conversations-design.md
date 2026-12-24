@@ -31,12 +31,12 @@ Five further defects on the same dashboard, all observed on live threads:
 
 ## Scope
 
-Everything Sami raised, and nothing he did not. Not in scope, with his reasons: removing the
+Not in scope, with the reasons: removing the
 Go dispatch service or changing who calls GitHub (the service is the seed of Legion's future
 tracker and stays in Go); the Legion daemon; the Claude plugin's dependency packaging
 (approved separately: publish `@legion/envoy-client`, give the plugin its own lockfile).
 
-## Decisions (settled with Sami, 2026-09-05)
+## Decisions
 
 - A thread is **one decision as a conversation on one GitHub issue**. Any turn may carry a
   question. The thread closes when the decision is settled, not when the first reply lands.

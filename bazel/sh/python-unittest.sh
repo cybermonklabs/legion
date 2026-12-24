@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+directory=${1:?usage: python-unittest.sh <directory> <module>...}
+shift
+[ "$#" -gt 0 ] || { echo "python-unittest.sh: no test module to run" >&2; exit 2; }
+root=$TEST_TMPDIR/root
+mkdir -p "$root"
+cp -RL "$TEST_SRCDIR/_main/." "$root/"
+cd "$root/$directory"
+exec python3 -B -m unittest -v "$@"

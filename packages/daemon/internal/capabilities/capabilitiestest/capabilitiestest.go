@@ -1,22 +1,17 @@
-// Package capabilitiestest is the worker image in miniature that internal/capabilities and
-// cmd/legion's probe-image tests each build: a bin of stub binaries for the image rows that check
-// PATH alone, the plugin lock the worker image's `omp plugin link` writes, with the CodeGraph
-// plugin enabled, and the claude-envoy root and Claude Code pin the claude-code row reads.
 package capabilitiestest
 
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 )
 
-// binaries are the binaries the capability check's image rows look for.
 var binaries = []string{"gopls", "typescript-language-server", "pyright-langserver", "codegraph", "go", "gcc", "curl", "wget", "python3", "node", "bun", "uv", "kubectl", "jq", "ssh-keygen", "flock", "psql", "redis-cli", "sqlite3", "nc", "dig", "chromium", "npm"}
 
-// BinaryScript is what a stubbed binary runs: `go version` answers a Go version, `chromium
-// --version` a Chromium one.
 const BinaryScript = `#!/bin/sh
 case "$1" in
 version) echo "go version go1.27.3 linux/amd64" ;;
@@ -24,16 +19,12 @@ version) echo "go version go1.27.3 linux/amd64" ;;
 esac
 `
 
-// CodeGraphLock is the plugin lock the worker image's `omp plugin link` writes, with the
-// CodeGraph plugin enabled.
 const CodeGraphLock = `{"plugins":{"@bopstack/pi-codegraph":{"version":"0.1.1","enabledFeatures":null,"enabled":true}}}`
 
-// LockPath is where the legion profile under home keeps its plugin lock.
 func LockPath(home string) string {
 	return filepath.Join(home, ".omp", "profiles", "legion", "plugins", "omp-plugins.lock.json")
 }
 
-// InstallBinaries writes BinaryScript, executable, as every binary the image rows look for, under bin.
 func InstallBinaries(t testing.TB, bin string) {
 	t.Helper()
 	for _, name := range binaries {
@@ -43,7 +34,6 @@ func InstallBinaries(t testing.TB, bin string) {
 	}
 }
 
-// WriteLock writes content to LockPath(home), making the directories it needs.
 func WriteLock(t testing.TB, home, content string) {
 	t.Helper()
 	path := LockPath(home)
@@ -55,11 +45,8 @@ func WriteLock(t testing.TB, home, content string) {
 	}
 }
 
-// ClaudeCodeVersion is the version ClaudeCodePackageJSON pins and ClaudeCodeLock locks.
 const ClaudeCodeVersion = "2.1.310"
 
-// ClaudeCodePackageJSON is the image's Claude Code pin's package.json, as
-// packages/daemon/docker/claude-code commits it: @anthropic-ai/claude-code at one exact version.
 const ClaudeCodePackageJSON = `{
   "name": "legion-worker-claude-code",
   "private": true,
@@ -69,9 +56,6 @@ const ClaudeCodePackageJSON = `{
 }
 `
 
-// ClaudeCodeLock is the pin's package-lock.json, cut to what a pod's install of it reads: the
-// root package recording the pin, and @anthropic-ai/claude-code and the linux-x64 package whose
-// binary that install runs, each at the pinned version with its sha512 integrity.
 const ClaudeCodeLock = `{
   "name": "legion-worker-claude-code",
   "lockfileVersion": 3,
@@ -88,8 +72,15 @@ const ClaudeCodeLock = `{
       "resolved": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.310.tgz",
       "integrity": "sha512-EySpBwaocdU1nc9r7JH+GOlnMsbXc764d3HX7NL8fr7qqdxz2MiXI9hqf/rzeE/XgU23HHFltIqhb+Fq6G1CVw==",
       "optionalDependencies": {
+        "@anthropic-ai/claude-code-linux-arm64": "2.1.310",
         "@anthropic-ai/claude-code-linux-x64": "2.1.310"
       }
+    },
+    "node_modules/@anthropic-ai/claude-code-linux-arm64": {
+      "version": "2.1.310",
+      "resolved": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.310.tgz",
+      "integrity": "sha512-iAukGiGmsInasuW34o4ExD8Gqh3b/CPUp6kjxsWIBT8tFBrVFxtWGfI7wfRy3owWrbuRekBCaHQFMiI2ddWUpA==",
+      "optional": true
     },
     "node_modules/@anthropic-ai/claude-code-linux-x64": {
       "version": "2.1.310",
@@ -101,27 +92,43 @@ const ClaudeCodeLock = `{
 }
 `
 
-// ClaudeRoot writes the claude-envoy root the worker image carries under a fresh directory and
-// returns it: its manifest declaring contract (a daemon API version, as the manifest writes it),
-// the built channel server a worker runs as its MCP server, and the generated Legion plugin's
-// manifest.
-func ClaudeRoot(t testing.TB, contract string) string {
-	t.Helper()
-	return writeTree(t, map[string]string{
-		"package.json":                      `{"name":"@sjawhar/claude-envoy","version":"1.0.0","legion":{"daemonApiVersion":` + contract + `}}`,
-		"dist/envoy-channel.js":             "// the channel server\n",
-		"legion/.claude-plugin/plugin.json": `{"name":"legion"}`,
-	})
+type ClaudeCodePlatform struct {
+	Package, Integrity string
 }
 
-// ClaudeCodePin writes the image's Claude Code pin, ClaudeCodePackageJSON and ClaudeCodeLock,
-// under a fresh directory and returns it.
+var ClaudeCodePlatforms = map[string]ClaudeCodePlatform{
+	"amd64": {"@anthropic-ai/claude-code-linux-x64", "sha512-CuzpJrMBbqaR3+1SiLrBtPV3w/cFvcqBfhe9kNskzZ2Fm6KXa7v0l7tM+Ln6l5QLb79WoU0CcacXnYtsygbe6A=="},
+	"arm64": {"@anthropic-ai/claude-code-linux-arm64", "sha512-iAukGiGmsInasuW34o4ExD8Gqh3b/CPUp6kjxsWIBT8tFBrVFxtWGfI7wfRy3owWrbuRekBCaHQFMiI2ddWUpA=="},
+}
+
+func ThisMachinesClaudeCodePlatform(t testing.TB) ClaudeCodePlatform {
+	t.Helper()
+	platform, ok := ClaudeCodePlatforms[runtime.GOARCH]
+	if !ok {
+		t.Fatalf("no Claude Code package runs on GOARCH %s", runtime.GOARCH)
+	}
+	return platform
+}
+
+func ClaudeRoot(t testing.TB, contract string) string {
+	t.Helper()
+	files := map[string]string{
+		"package.json":          `{"name":"@sjawhar/claude-envoy","version":"1.0.0","legion":{"daemonApiVersion":` + contract + `}}`,
+		"dist/envoy-channel.js": "// the channel server\n",
+	}
+	for _, file := range claudelaunch.PluginFiles() {
+		if file != "dist/envoy-channel.js" {
+			files[file] = `{"name":"` + filepath.Base(filepath.Dir(filepath.Dir(file))) + `"}`
+		}
+	}
+	return writeTree(t, files)
+}
+
 func ClaudeCodePin(t testing.TB) string {
 	t.Helper()
 	return writeTree(t, map[string]string{"package.json": ClaudeCodePackageJSON, "package-lock.json": ClaudeCodeLock})
 }
 
-// writeTree writes files, slash-separated paths to their contents, under a fresh directory.
 func writeTree(t testing.TB, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()

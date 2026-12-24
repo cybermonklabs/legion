@@ -1,5 +1,6 @@
 import {
   DELIVERY_DUPLICATE_WINDOW_HOURS,
+  NO_LIVE_SESSION,
   RECEIPT_TIMEOUT_CAUSE,
   SETTLED_DELIVERY_STATES,
 } from "../../../packages/contracts/src/dispatch-api";
@@ -25,12 +26,6 @@ import {
 } from "./inputs.ts";
 import { join } from "./join.ts";
 
-// The comment delivery audit's verdicts (#2366): the causes and their fixes, each pair's
-// verdict, each comment's class, the counts, and the checks that refuse input that does not add up.
-
-/** The problems with receipts-counts.txt: a sum that its own numbers do not make, a number that
- *  is not what the report counts from receipts.tsv and comments.csv, or a rows_without_id that is
- *  not 0. Each problem names its line. */
 function countProblems(
   counts: ReceiptCounts,
   rows: readonly CommentRow[],
@@ -53,7 +48,6 @@ function countProblems(
       );
     }
   }
-  // A comments.csv row with no target has no receipts.tsv row; every other row has one listed row.
   if (counts.listed_pairs !== rows.length - counts.empty_target_pairs) {
     problems.push(
       `${line("listed_pairs")}: listed_pairs is ${counts.listed_pairs}, but comments.csv's ` +
@@ -65,7 +59,6 @@ function countProblems(
   const status = (value: Status) => listed.filter((receipt) => receipt.status === value).length;
   const reason = (value: UnknownReason) =>
     listed.filter((receipt) => receipt.unknownReason === value).length;
-  // A comment with a receipt has a received row, listed or unlisted, of either evidence.
   const withReceipt = new Set(
     receipts.filter((receipt) => receipt.status === "received").map((receipt) => receipt.commentId)
   ).size;
@@ -104,11 +97,8 @@ export type ClassName = "delivered" | "not-delivered" | "unknown";
 
 export interface Verdict {
   readonly class: ClassName;
-  /** The cause of a not-delivered verdict; empty otherwise. */
   readonly cause: string;
-  /** Why a verdict is unknown: the unknown_reason of each unknown pair. */
   readonly why?: string;
-  /** What a delivered pair rests on: `transcript` or `btw_reply:<reply id>`. */
   readonly evidence?: string;
 }
 
@@ -118,8 +108,6 @@ function notDelivered(cause: string): Verdict {
   return { class: "not-delivered", cause };
 }
 
-/** What a cause means and what fixes it. A `not-addressed:<a>+<b>` cause is read as its parts,
- *  `not-addressed:<a>` and `not-addressed:<b>`. */
 export interface CauseEntry {
   readonly meaning: string;
   readonly fix: string;
@@ -133,7 +121,6 @@ const LAST_HOP_FIX =
   "The last-hop fix, outside this pull request: sessions take every event addressed to them, " +
   "also when it was published while they were down.";
 
-/** Every cause, in the order the report gives the first one that applies, and its fix. */
 export const CAUSES: Readonly<Record<string, CauseEntry>> = {
   "never-published": {
     meaning: "Dispatch's outbox never published the comment's event.",
@@ -205,6 +192,16 @@ export const CAUSES: Readonly<Record<string, CauseEntry>> = {
       `session does not run again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours, since the ` +
       `stream drops a message ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours old.`,
   },
+  "mention-kept": {
+    meaning:
+      "The mention is of a role that no live session held. The Envoy listener took it and kept " +
+      "it on the role's kept lane for the first session that holds the role live, within one " +
+      "hour of keeping it. That session reads it when it takes the role.",
+    fix:
+      "Nothing to fix: the mention is kept for the role, not thrown away. When no session takes " +
+      "it within that hour, the listener drops it, and Dispatch records the attempt failed with " +
+      "no envelope, so a person can retry it.",
+  },
   "not-running": {
     meaning:
       "Dispatch sent the comment to the session, and the transcript store's recorded start and " +
@@ -220,15 +217,14 @@ export const CAUSES: Readonly<Record<string, CauseEntry>> = {
   },
 };
 
-/** A mention delivery's error, as the rule of its `mention-failed` cause. */
+const SESSION_NOT_LIVE = new RegExp(`^${NO_LIVE_SESSION}\\b|session not found|not live`, "i");
+
 export function mentionErrorClass(error: string): "session-not-live" | "receipt-timeout" | "other" {
-  if (/^no live session\b|session not found|not live/i.test(error)) return "session-not-live";
+  if (SESSION_NOT_LIVE.test(error)) return "session-not-live";
   if (error === RECEIPT_TIMEOUT_CAUSE) return "receipt-timeout";
   return "other";
 }
 
-/** A cause's parts: `not-addressed:<a>+<b>` is `not-addressed:<a>` and `not-addressed:<b>`;
- *  any other cause is its one part. */
 function causeParts(cause: string): string[] {
   return cause.startsWith("not-addressed:")
     ? cause
@@ -240,8 +236,6 @@ function causeParts(cause: string): string[] {
 
 const CAUSE_RANKS = new Map(Object.keys(CAUSES).map((cause, index) => [cause, index]));
 
-/** The CAUSES entry of one part of a cause. Every cause the report builds has one; a part without
- *  one is a bug, so it throws rather than leaving an empty cell or an arbitrary order. */
 function causePart(part: string): { rank: number; entry: CauseEntry } {
   const rank = CAUSE_RANKS.get(part);
   const entry = CAUSES[part];
@@ -249,7 +243,6 @@ function causePart(part: string): { rank: number; entry: CauseEntry } {
   return { rank, entry };
 }
 
-/** Orders causes as the report checks them: by the CAUSES place of each part in turn. */
 export function compareCauses(left: string, right: string): number {
   const a = causeParts(left).map((part) => causePart(part).rank);
   const b = causeParts(right).map((part) => causePart(part).rank);
@@ -260,7 +253,6 @@ export function compareCauses(left: string, right: string): number {
   return compare(left, right);
 }
 
-/** What CAUSES says of a cause: each part's meaning, and each distinct fix. */
 export function describeCause(cause: string): CauseEntry {
   const found = causeParts(cause).map((part) => causePart(part).entry);
   return {
@@ -269,21 +261,12 @@ export function describeCause(cause: string): CauseEntry {
   };
 }
 
-/** One pair, judged alone from its receipts.tsv status. A not_received pair gets the first cause
- *  that applies: never-published; not-addressed, when it was owed, the outbox did not send it,
- *  and no mention attempt was sent, queued or failed; mention-failed; mention-queued, when the
- *  listener stored the newest attempt for a session that was not running; not-running, when
- *  published_at is outside the checked session's times; else running-no-row. */
 function judgePair(comment: Comment, pair: Pair): Verdict {
   const { receipt } = pair;
   if (receipt.status === "received") return { ...DELIVERED, evidence: receipt.evidence };
   if (receipt.status === "unknown")
     return { class: "unknown", cause: "", why: receipt.unknownReason };
   if (comment.publishedAt === "") return notDelivered("never-published");
-  // A mention attempt that settled - sent, queued (stored for a session the listener knows that
-  // was not running) or failed - is a delivery Dispatch tried, so the pair is not-addressed only
-  // when no attempt settled. A queued pair has not reached the session yet, so it is not
-  // delivered either.
   const settled = (SETTLED_DELIVERY_STATES as readonly string[]).includes(pair.mentionState);
   if (pair.reasons.length > 0 && !pair.addressed && !settled) {
     return notDelivered(`not-addressed:${pair.reasons.join("+")}`);
@@ -291,7 +274,10 @@ function judgePair(comment: Comment, pair: Pair): Verdict {
   if (pair.mentionState === "failed") {
     return notDelivered(`mention-failed:${mentionErrorClass(pair.mentionError)}`);
   }
-  if (pair.mentionState === "queued") return notDelivered("mention-queued");
+  if (pair.mentionState === "queued") {
+    const kept = pair.target.startsWith("role:") && pair.mentionAttemptSessionId === "";
+    return notDelivered(kept ? "mention-kept" : "mention-queued");
+  }
   const at = comment.publishedUs ?? 0;
   const running =
     receipt.startedUs !== undefined &&
@@ -300,15 +286,12 @@ function judgePair(comment: Comment, pair: Pair): Verdict {
   return notDelivered(running ? "running-no-row" : "not-running");
 }
 
-/** What one comment's class reads. */
 export interface CommentFacts {
   readonly comment: Comment;
-  /** Every receipts.tsv row of the comment, listed or not. */
   readonly receipts: readonly Receipt[];
   readonly pairs: readonly { readonly pair: Pair; readonly verdict: Verdict }[];
 }
 
-/** The first cause, in CAUSES order, of the comment's pairs. */
 function primaryCause(facts: CommentFacts): string {
   const causes = facts.pairs
     .map(({ verdict }) => verdict.cause)
@@ -317,9 +300,6 @@ function primaryCause(facts: CommentFacts): string {
   return causes[0] ?? "";
 }
 
-/** A comment's class: the first that applies of delivered (a row of the comment is received),
- *  never-published, no-target (no pair), unknown (a pair is unknown), and not delivered with the
- *  first cause of its pairs, every one of which is then not_received and has a cause. */
 function classify(facts: CommentFacts): Verdict {
   if (facts.receipts.some((receipt) => receipt.status === "received")) return DELIVERED;
   if (facts.comment.publishedAt === "") return notDelivered("never-published");
@@ -344,7 +324,6 @@ export interface Counts {
   readonly delivered: number;
   readonly notDelivered: number;
   readonly unknown: number;
-  /** Every cause of CAUSES (zero included) and every combined cause the input produced. */
   readonly causes: ReadonlyMap<string, number>;
 }
 
@@ -364,7 +343,6 @@ function countVerdicts(verdicts: readonly Verdict[]): Counts {
   };
 }
 
-/** `Total T = delivered D + not delivered N (cause n, ...) + unknown U`. */
 export function identityLine(counts: Counts): string {
   const causes = [...counts.causes].map(([cause, count]) => `${cause} ${count}`).join(", ");
   return (
@@ -385,11 +363,9 @@ export interface Report {
   readonly comments: readonly Judged[];
   readonly commentCounts: Counts;
   readonly pairCounts: Counts;
-  /** The listed=false rows: sessions that took a comment in and are no target, by comment. */
   readonly unlisted: readonly Receipt[];
 }
 
-/** Reads and judges the three files, or throws ReportRefusal naming every problem. */
 export function judge(input: ReportInput): Report {
   const problems: string[] = [];
   const rows = parseCommentsCsv(input.comments, problems);
@@ -418,7 +394,6 @@ export function judge(input: ReportInput): Report {
   }
 
   const commentVerdicts = judged.map((comment) => comment.verdict);
-  // A comment with no target counts once at the pair level too, with its own verdict.
   const pairVerdicts = judged.flatMap((comment) =>
     comment.pairs.length === 0 ? [comment.verdict] : comment.pairs.map(({ verdict }) => verdict)
   );

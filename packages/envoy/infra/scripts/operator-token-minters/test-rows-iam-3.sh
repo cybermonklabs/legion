@@ -1,44 +1,17 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-iam-3.sh: the rows of operator-token-minters.test.sh on Google
-# IAM: legacy ABAC and token Secrets made through IAM, Google's service agents, a fleet member's
-# Workload Identity member, and Deployment Manager. Sourced by the test after its world and helpers;
-# its header says what the fakes model. The rows:
-#
-#   (bq) container.clusters.update, by which a holder turns on legacy ABAC, held on the project by
-#        an agent's Google service account exits 1;
-#   (bs) container.secrets.create, by which a holder makes a token Secret for a guarded
-#        ServiceAccount, held on the project by an agent's Google service account exits 1;
-#   (cb) the Cloud Build service agent holding roles/container.admin exits 1 unless --service-agent
-#        names it, and GKE's service agent holding it exits 0;
-#   (cd) rv11: grade-ci, cluster-admin on a fleet member, has the Workload Identity member ci/runner,
-#        and legion/worker may create pods in ci on the operator's cluster: exits 1 naming
-#        legion/worker, who can become ci/runner and so act as grade-ci;
-#   (ch) GKE's service agent of a project number the check does not read (999999999999) holding
-#        roles/container.admin exits 1 naming the number; that of a fleet member's project
-#        (example-grade, 222222222222) holding it there exits 0;
-#   (dm) Deployment Manager acts as the project's Google APIs service agent, which holds roles/editor:
-#        an agent's Google service account holding roles/deploymentmanager.editor on the project
-#        exits 1 naming it and the route, and a copy of the check without the step exits 0 in that
-#        world (the step's control); a role list without deploymentmanager.deployments.update reads
-#        UNKNOWN in the permission names, and a refused analysis UNKNOWN in the step.
+# If this test fails because it is brittle, delete it.
 
-# --- (bq) container.clusters.update, through IAM: a holder can turn on legacy ABAC, which authorizes
-# requests beside RBAC. ---
 if row bq; then
   new_container_rows container.clusters.update
   passed "(bq) container.clusters.update held by an agent's Google service account exits 1"
 fi
 
-# --- (bs) container.secrets.create, through IAM: a Secret of type kubernetes.io/service-account-token
-# naming a ServiceAccount is filled with that ServiceAccount's token. ---
 if row bs; then
   new_container_rows container.secrets.create
   passed "(bs) container.secrets.create held by an agent's Google service account exits 1"
 fi
 
-# --- (cb) Google's service agents: GKE's, GKE Hub's and Compute Engine's are allowed, and any other
-# only by --service-agent, since a product's agent acts for whoever uses that product. ---
 service_agent_row() {
   local agent
   base_world
@@ -68,8 +41,6 @@ if row cb; then
   passed "(cb) another product's service agent holding roles/container.admin exits 1 unless --service-agent names it; GKE's exits 0"
 fi
 
-# --- (cd) rv11: who can become a Workload Identity member of an RBAC finding's Google account holds
-# what the finding gives the account. ---
 if row cd; then
   base_world
   grade_member
@@ -84,8 +55,6 @@ if row cd; then
   passed "(cd) rv11: who can become the Workload Identity member of an RBAC finding's Google account exits 1 naming it"
 fi
 
-# --- (ch) The service agents of the projects the check reads alone: another project's GKE robot acts
-# for whoever owns that project. ---
 foreign_agent_row() {
   local agent
   base_world
@@ -111,7 +80,6 @@ if row ch; then
   passed "(ch) GKE's service agent of an unknown project number holding roles/container.admin exits 1 naming the number; a fleet member project's exits 0"
 fi
 
-# --- (dm) Who can make or change a Deployment Manager deployment acts as roles/editor. ---
 readonly dm_step="live: Deployment Manager on project $project"
 dm_row() {
   local copy
@@ -126,7 +94,6 @@ dm_row() {
       [ "$(count_prefix 'UNKNOWN ')" -eq 0 ] || fail "an agent's account holding roles/deploymentmanager.editor: an UNKNOWN beside the finding"
       ;;
     control)
-      # The same world, run by a copy without the step: what found the holder is the step.
       iam "$project_res" roles/deploymentmanager.editor "serviceAccount:$worker_gsa"
       copy="$temporary_dir/copy-without-dm-$$"
       rm -rf "$copy"
@@ -156,4 +123,42 @@ dm_row() {
 if row dm; then
   each dm_row holder control misspelt unread
   passed "(dm) an agent's Google service account that may make or change a Deployment Manager deployment exits 1 naming it and the route, which a copy without the step misses; a misspelt name and a refused analysis read UNKNOWN"
+fi
+
+if row dh; then
+  base_world
+  printf '%s\n' 'not JSON' >"$world/describe/role-roles%2Fiam.serviceAccountUser"
+  run
+  want_status 2 "a role's description that is not JSON"
+  want_line_with "UNKNOWN permission names: gcloud iam roles describe roles/iam.serviceAccountUser answered no JSON role: jq: parse error: " \
+    "Invalid numeric literal at line 1, column 4" "a role's description that is not JSON"
+  ! has_prefix "PASS permission names: " || fail "a role's description that is not JSON: the permission names passed"
+  passed "(dh) a role's description that is not JSON reads UNKNOWN in the permission names naming jq's parse error, exit 2"
+fi
+
+if row dj; then
+  base_world
+  dj_what="a Policy Analyzer answer that is not JSON"
+  dj_bin="$temporary_dir/dj-bin"
+  rm -rf "$dj_bin"
+  mkdir -p "$dj_bin"
+  printf '#!%s\nfor arg in "$@"; do\n  case "$arg" in --full-resource-name=%q | --full-resource-name=%q) echo "not JSON"; exit 0 ;; esac\ndone\nexec %q "$@"\n' \
+    "$BASH" "$gsa_res" "$sql_res" "$fake_bin/gcloud" >"$dj_bin/gcloud"
+  chmod +x "$dj_bin/gcloud"
+  printf 'PATH=%q:"$PATH"\nexec bash %q "$@"\n' "$dj_bin" "$check" >"$temporary_dir/check-dj.sh"
+  run_script="$temporary_dir/check-dj.sh" run
+  want_status 2 "$dj_what"
+  for dj_step in "live: minters of $gsa" "live: hold writers: Cloud SQL users of example-instance"; do
+    want_line_with "UNKNOWN $dj_step: the analysis is not the JSON Policy Analyzer answers: jq: parse error: " \
+      "Invalid numeric literal at line 1, column 4" "$dj_what ($dj_step)"
+    ! has_prefix "PASS $dj_step: " || fail "$dj_what: the step $dj_step passed"
+  done
+  for dj_step in "live: GKE IAM on project $project" "live: Deployment Manager on project $project" \
+    "live: minters of the broker account $broker" \
+    "live: who can register a cluster to, or write namespaces and RBAC on, the fleet of project $project" \
+    "live: hold writers: Secret example-db/broker-db-login" "live: hold writers: the broker program's state in gs://example-state" \
+    "live: hold writers: the signing key hold-signing-example"; do
+    want_text "PASS $dj_step: " "$dj_what, beside it: $dj_step"
+  done
+  passed "(dj) a Policy Analyzer answer that is not JSON for the operator's account and for the broker's instance reads UNKNOWN in each of those steps naming jq's parse error, the other analyses passing, exit 2"
 fi

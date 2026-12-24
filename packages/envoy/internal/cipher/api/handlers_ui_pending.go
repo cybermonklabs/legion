@@ -1,15 +1,11 @@
-// handlers_ui_pending.go: GET /v1/pending — lists the credential-request records naming an
-// approver that nobody has decided, each with its state, pending or expired, and its deadline.
-// With no ?state=, the list is every record still pending by what is stored, newest first, as it
-// was before a record had a state; each ?state=pending or ?state=expired asks for the records of
-// that state, the expired ones nobody has dismissed, the pending ones first. Part of the routes a
-// listed service calls with its own ServiceAccount token (accountAuth), relaying a person's own
-// page: each secret request names the broker's own page where that person decides it.
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -20,6 +16,11 @@ import (
 // declares, as introspectionResponse names oauthwire.Introspection (handlers_introspect.go).
 type pendingResponse = wire.PendingResponse
 
+// listPending answers GET /v1/pending. A read of the records that failed because its caller went
+// away first (context.Canceled) is 503 REQUEST_ENDED, writes no line and is counted cancelled, as
+// a reread and a held read are: it says nothing of the store. Any other failed read, one that
+// passed the request bound (context.DeadlineExceeded) on a store too slow to answer among them,
+// is 500 INTERNAL and "broker: list pending requests failed".
 func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 	approver := r.URL.Query().Get("approver")
 	if !requireApprover(w, approver) {
@@ -30,6 +31,11 @@ func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	rows, err := s.deps.Machine.PendingForApprover(r.Context(), approver, states)
+	if err != nil && errors.Is(r.Context().Err(), context.Canceled) {
+		answer.FromWriter(w).NoteCallerEnded()
+		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the list was read; send it again")
+		return
+	}
 	if err != nil {
 		writeInternal(w, "list pending requests", err)
 		return

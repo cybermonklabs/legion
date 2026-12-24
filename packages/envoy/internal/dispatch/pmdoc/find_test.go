@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func TestFindQuoteDisambiguatesByOccurrenceAndNearest(t *testing.T) {
@@ -23,13 +24,13 @@ func TestFindQuoteDisambiguatesByOccurrenceAndNearest(t *testing.T) {
 
 	one := 1
 	rangeAtOccurrence, err := FindQuote(doc, "brown", &one, nil)
-	if err != nil || rangeAtOccurrence.From != 1+len16("brown X ") {
+	if err != nil || rangeAtOccurrence.From != 1+text.Units16("brown X ") {
 		t.Fatalf("occurrence 1: %v %v", rangeAtOccurrence, err)
 	}
 
-	near := 1 + len16("brown X brown Y b")
+	near := 1 + text.Units16("brown X brown Y b")
 	rangeNearHint, err := FindQuote(doc, "brown", nil, &near)
-	if err != nil || rangeNearHint.From != 1+len16("brown X brown Y ") {
+	if err != nil || rangeNearHint.From != 1+text.Units16("brown X brown Y ") {
 		t.Fatalf("nearest: %v %v", rangeNearHint, err)
 	}
 	if _, err := FindQuote(doc, "purple", nil, nil); !errors.Is(err, ErrTargetNotFound) {
@@ -216,23 +217,15 @@ func TestFindQuoteHeadingMarkerToleratesInlineMarkdownAndWhitespace(t *testing.T
 	}
 }
 
-// A heading quote matches each heading, at any level, whose whole text is its title, so a title
-// that is only part of a longer heading matches nothing there, and two headings of one title are
-// still ambiguous. The range is the title's text inside the heading, without the whitespace at the
-// heading's edges.
 func TestFindQuoteHeadingMarkerMatchesWholeTitlesOnly(t *testing.T) {
 	backLinks := "# Back-links in issue specs\n\nA spec links back to its issue.\n\n## Back-link\n\nEach issue lists its specs.\n"
 	heading := func(level int, value string) *Node {
-		return &Node{Type: "heading", Attrs: Attrs{"level": level}, Children: []*Node{{Type: "text", Text: value}}}
+		return &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(float64(level))}}, Children: []*Node{{Type: "text", Text: value}}}
 	}
 	for _, test := range []struct {
-		name, markdown string
-		// doc is the document when no markdown writes it.
-		doc   *Node
-		quote string
-		// heading is the zero-based index, among the document's headings, of the one heading the
-		// quote matches, or -1 for none. matches is how many headings it matches when that is more
-		// than one: they are the document's first headings, in order.
+		name, markdown   string
+		doc              *Node
+		quote            string
 		heading, matches int
 	}{
 		{name: "the whole title of the shorter heading", markdown: backLinks, quote: "## Back-link", heading: 1},
@@ -286,17 +279,15 @@ func TestFindQuoteHeadingMarkerMatchesWholeTitlesOnly(t *testing.T) {
 	}
 }
 
-// headingTitles is the range of each top-level heading's text in doc, in document order, without
-// the whitespace at its edges. Each heading holds text alone.
 func headingTitles(doc *Node) []Range {
 	var titles []Range
 	pos := 0
 	for _, child := range doc.Children {
 		end := pos + nodeSize(child)
 		if child.Type == "heading" {
-			text := TextContent(child)
-			leading := len16(text) - len16(strings.TrimLeftFunc(text, unicode.IsSpace))
-			trailing := len16(text) - len16(strings.TrimRightFunc(text, unicode.IsSpace))
+			title := TextContent(child)
+			leading := text.Units16(title) - text.Units16(strings.TrimLeftFunc(title, unicode.IsSpace))
+			trailing := text.Units16(title) - text.Units16(strings.TrimRightFunc(title, unicode.IsSpace))
 			titles = append(titles, Range{From: pos + 1 + leading, To: end - 1 - trailing})
 		}
 		pos = end
@@ -318,7 +309,6 @@ func TestFindHeadingMatchesTitleAcrossLevels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// doc = h1("A")[0,3) p("text")[3,9) h2("A")[9,12) h1("B")[12,15)
 	if r != (Range{From: 9, To: 12}) {
 		t.Fatalf("second A = %v, want [9,12)", r)
 	}
@@ -333,7 +323,7 @@ func TestFindHeadingMatchesTitleAcrossLevels(t *testing.T) {
 	}
 }
 
-func TestListMarksAndMarkAttrs(t *testing.T) {
+func TestListMarksAndFindMarkAttrs(t *testing.T) {
 	t.Parallel()
 	doc, err := FromJSON(fixtureNamed(t, "marks").PMJSON)
 	if err != nil {
@@ -347,11 +337,11 @@ func TestListMarksAndMarkAttrs(t *testing.T) {
 	if got := ListMarks(doc); !reflect.DeepEqual(got, want) {
 		t.Fatalf("ListMarks = %v, want %v", got, want)
 	}
-	attrs, ok := MarkAttrs(doc, "proofSuggestion", "s1")
-	if !ok || attrs["kind"] != "replace" || attrs["by"] != "session:01a0" {
-		t.Fatalf("MarkAttrs = %v %v", attrs, ok)
+	attrs, ok := FindMarkAttrs(doc, "proofSuggestion", "s1")
+	if !ok || attrsOf[SuggestionMarkAttrs](attrs.Core).Kind.Value() != "replace" || attrs.By().Value() != "session:01a0" {
+		t.Fatalf("FindMarkAttrs = %v %v", attrs, ok)
 	}
-	if _, ok := MarkAttrs(doc, "proofComment", "nope"); ok {
+	if _, ok := FindMarkAttrs(doc, "proofComment", "nope"); ok {
 		t.Fatal("unknown id must not resolve")
 	}
 }
@@ -376,7 +366,7 @@ func TestMarkRangeThenFindMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc.Transact(func(txn *crdt.Transaction) {
-		err = MarkRange(txn, frag, rangeBrown, Mark{Type: "dispatchAsk", Attrs: Attrs{"id": "a1", "by": "session:x"}})
+		err = MarkRange(txn, frag, rangeBrown, Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("a1"), By: Some("session:x")}}})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -432,7 +422,7 @@ func TestFindMarkSpansTextblocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc.Transact(func(txn *crdt.Transaction) {
-		err = MarkRange(txn, fragment, range_, Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:alice"}})
+		err = MarkRange(txn, fragment, range_, Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:alice")}}})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -447,13 +437,10 @@ func TestFindMarkSpansTextblocks(t *testing.T) {
 	}
 }
 
-// Two readers' record marks of one type may cover one character: Bob's comment over "quick brown",
-// Alice's over "brown fox". Whichever order the shared run lists them in, each reads as its own
-// whole text.
 func TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 	t.Parallel()
-	bob := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:bob"}}
-	alice := Mark{Type: "proofComment", Attrs: Attrs{"id": "c2", "by": "user:alice"}}
+	bob := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:bob")}}}
+	alice := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c2"), By: Some("user:alice")}}}
 	for name, shared := range map[string][]Mark{"bob first": {bob, alice}, "alice first": {alice, bob}} {
 		t.Run(name, func(t *testing.T) {
 			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
@@ -467,12 +454,12 @@ func TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 			if got, quote, ok := FindMark(doc, "proofComment", "c2"); !ok || quote != "brown fox" || got != (Range{From: 7, To: 16}) {
 				t.Fatalf("FindMark(c2) = %v %q %t, want {7 16} \"brown fox\" true", got, quote, ok)
 			}
-			if attrs, ok := MarkAttrs(doc, "proofComment", "c2"); !ok || attrs["by"] != "user:alice" {
-				t.Fatalf("MarkAttrs(c2) = %v %t, want Alice's", attrs, ok)
+			if attrs, ok := FindMarkAttrs(doc, "proofComment", "c2"); !ok || attrs.By().Value() != "user:alice" {
+				t.Fatalf("FindMarkAttrs(c2) = %v %t, want Alice's", attrs, ok)
 			}
-			covering := AnchorMarksCovering(doc, Range{From: 7, To: 12})
-			if len(covering) != 2 || !containsSameMark(covering, bob) || !containsSameMark(covering, alice) {
-				t.Fatalf("AnchorMarksCovering(brown) = %v, want both comments", covering)
+			covering, spans := MarksCovering(doc, Range{From: 7, To: 12})
+			if len(covering) != 2 || !containsSameMark(covering, bob) || !containsSameMark(covering, alice) || len(spans) != 0 {
+				t.Fatalf("MarksCovering(brown) = %v, %v, want both comments and no span", covering, spans)
 			}
 			bobsRef := Marked{MarkRef{Type: "proofComment", ID: "c1"}, "user:bob"}
 			alicesRef := Marked{MarkRef{Type: "proofComment", ID: "c2"}, "user:alice"}
@@ -484,14 +471,12 @@ func TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 	}
 }
 
-// The server writing a second record mark of one type over text the first covers keeps both: each
-// is its own Y attribute key, and removing one leaves the other whole.
 func TestMarkRangeKeepsAnotherMarkOfTheTypeOnTheSameText(t *testing.T) {
 	t.Parallel()
 	for _, markType := range []string{"proofComment", "proofSuggestion", "dispatchAsk"} {
 		t.Run(markType, func(t *testing.T) {
-			first := Mark{Type: markType, Attrs: Attrs{"id": "m1", "by": "user:bob"}}
-			second := Mark{Type: markType, Attrs: Attrs{"id": "m2", "by": "user:alice"}}
+			first := Mark{Type: markType, Attrs: decodeMarkAttrs(markType, map[string]any{"id": "m1", "by": "user:bob"}, false)}
+			second := Mark{Type: markType, Attrs: decodeMarkAttrs(markType, map[string]any{"id": "m2", "by": "user:alice"}, false)}
 			marked := func(t *testing.T) (*crdt.Doc, *crdt.YXmlFragment) {
 				t.Helper()
 				doc := crdt.New()
@@ -997,7 +982,7 @@ func TestMarkRangeSupportsCodeBlocksAndMultipleBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.Transact(func(txn *crdt.Transaction) {
-		err = MarkRange(txn, frag, code, Mark{Type: "proofComment", Attrs: Attrs{"id": "code", "by": "session:x"}})
+		err = MarkRange(txn, frag, code, Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("code"), By: Some("session:x")}}})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1011,7 +996,7 @@ func TestMarkRangeSupportsCodeBlocksAndMultipleBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.Transact(func(txn *crdt.Transaction) {
-		err = MarkRange(txn, frag, Range{From: one.From, To: two.To}, Mark{Type: "dispatchAsk", Attrs: Attrs{"id": "both", "by": "session:x"}})
+		err = MarkRange(txn, frag, Range{From: one.From, To: two.To}, Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("both"), By: Some("session:x")}}})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1025,10 +1010,6 @@ func TestMarkRangeSupportsCodeBlocksAndMultipleBlocks(t *testing.T) {
 	}
 }
 
-// A mark the schema allows nowhere its text stands - an ask in a code block, any anchor in the front
-// matter - is refused as ErrMarkNotAllowed, still ErrSchema to a caller that only knows that, and
-// names the place for a person. A refusal of the mark itself (an unknown type, an empty range) is
-// not ErrMarkNotAllowed: no text a caller wrote causes it.
 func TestAMarkNotAllowedWhereItsTextStandsIsTheOnlyErrMarkNotAllowed(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse("---\ntitle: Hello world\n---\n\n```\nrun the tests\n```\n\nIntro.\n")
@@ -1049,7 +1030,7 @@ func TestAMarkNotAllowedWhereItsTextStandsIsTheOnlyErrMarkNotAllowed(t *testing.
 	mark := func(r Range, markType string) error {
 		var err error
 		state.Transact(func(txn *crdt.Transaction) {
-			err = MarkRange(txn, frag, r, Mark{Type: markType, Attrs: Attrs{"id": "m1", "by": "session:x"}})
+			err = MarkRange(txn, frag, r, Mark{Type: markType, Attrs: decodeMarkAttrs(markType, map[string]any{"id": "m1", "by": "session:x"}, false)})
 		})
 		return err
 	}
@@ -1088,13 +1069,6 @@ func TestAMarkNotAllowedWhereItsTextStandsIsTheOnlyErrMarkNotAllowed(t *testing.
 	}
 }
 
-// NearestFirst lists every match of a quote in the order Find with near chooses among them: its
-// first is Find's answer, the nearest to near, and of two as near the earlier comes first. A quote
-// that matches nothing is ErrTargetNotFound itself, not a miss describing the document's nearest
-// blocks, which a caller dropping the miss would pay another walk for. The first paragraph holds an
-// even number of positions, so the two matches in it and the next paragraph stand an even number of
-// positions apart and the position halfway between them is as near each: the tie is a real one, not
-// one the fixture can miss.
 func TestNearestFirstListsEveryMatchInFindsOrderOfChoice(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse("brown ones\n\nbrown two\n\nbrown three\n")
@@ -1141,12 +1115,6 @@ func TestNearestFirstListsEveryMatchInFindsOrderOfChoice(t *testing.T) {
 	}
 }
 
-// A quote is matched by its text, and the cells a table's short rows are padded with hold none, so
-// a quote's table is read as markdown only while its rows need no padding: neither a quote of a
-// table whose 99-cell header holds `**bold**` over 99 one-cell rows, nor one whose one-cell header
-// holding it stands over a two-column delimiter row, is the text of a paragraph reading
-// `A **bold** word.`, and matching either pads no cell. Each operation of an edit batch resolves
-// its quotes, so a quote padded for each would cost the batch as many cells as it has operations.
 func TestFindQuoteReadsNoTablePaddingInAQuote(t *testing.T) {
 	doc, err := Parse("A **bold** word.\n")
 	if err != nil {

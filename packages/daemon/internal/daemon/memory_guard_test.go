@@ -5,34 +5,35 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// memoryGuardIssue is the issue whose pod's guard reports the kills below.
 const memoryGuardIssue = "LEGION-209"
 
-// memoryGuardKill is one kill of memoryGuardIssue's pod, as its launcher reports it.
 func memoryGuardKill() shimwire.LauncherMemoryKill {
 	return shimwire.LauncherMemoryKill{Guard: "guard-7f3a", Sequence: 3, PID: 4242, Executable: "python3",
 		SizeBytes: 851862979, ReadingBytes: 3360811909, CounterBytes: 3500000000, LimitBytes: 4 << 30,
 		At: time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)}
 }
 
-// roleMessageRows is every role message the outbox holds for issue, oldest first.
 func roleMessageRows(t *testing.T, pool *store.Pool, issue string) []record.OutboxRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, kind, issue, payload from outbox
@@ -55,20 +56,13 @@ func roleMessageRows(t *testing.T, pool *store.Pool, issue string) []record.Outb
 	return held
 }
 
-// boundMemoryGuardKills is a holder bound to a workflow over an isolated outbox pool that records
-// memoryGuardIssue in testing, and the claim token of that issue's tester.
 func boundMemoryGuardKills(t *testing.T) (*store.Pool, *memoryGuardKills, claim.Token) {
 	t.Helper()
-	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, record.Issue{Key: memoryGuardIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: memoryGuardIssue, Project: "LEGION", Title: memoryGuardIssue, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
-	}); err != nil {
-		t.Fatalf("record %s: %v", memoryGuardIssue, err)
-	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	putOutboxIssue(t, pool, records, record.Issue{Key: memoryGuardIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: memoryGuardIssue, Project: "LEGION", Title: memoryGuardIssue, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	kills := &memoryGuardKills{}
 	kills.bind(pool, []intake.Handler{engine})
 	token, err := claim.NewToken("legion", memoryGuardIssue, claim.RoleTester)
@@ -78,7 +72,6 @@ func boundMemoryGuardKills(t *testing.T) (*store.Pool, *memoryGuardKills, claim.
 	return pool, kills, token
 }
 
-// appliedMemoryGuardKills is how many facts the launcher source applied under eventID.
 func appliedMemoryGuardKills(t *testing.T, pool *store.Pool, eventID string) int {
 	t.Helper()
 	var applied int
@@ -89,10 +82,6 @@ func appliedMemoryGuardKills(t *testing.T, pool *store.Pool, eventID string) int
 	return applied
 }
 
-// The holder applies a kill as one fact under the kill's own identity, so the same report sent
-// twice is one fact and one note; the note's row, run by the outbox's role message executor, is
-// published once, to the role topic of the role whose connection reported the kill, and to no
-// other topic.
 func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -115,8 +104,10 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 	}
 
 	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), notices: publisher}
-	if err := runner.execute(ctx, rows[0]); err != nil {
+	runner := &outbox{log: quietLogger(), pool: pool, records: record.NewStore(), notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	row := rows[0]
+	row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
+	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("run the note's row: %v", err)
 	}
 	const topic = "notifications.role.legion-legion-legion-209-tester"
@@ -127,13 +118,12 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 		t.Fatalf("the note was published to %q, want once to %q alone", got, topic)
 	}
 	message := publisher.publishes()[0].message
-	for _, part := range []string{"SIGKILL", "`python3` (pid 4242)", "812.40 MiB", "3.13 GiB", "4.00 GiB", "skill://legion-worker/references/tools.md"} {
+	for _, part := range []string{"SIGKILL", "`python3` (pid 4242)", "812.40 MiB", "3.13 GiB", "4.00 GiB"} {
 		if !strings.Contains(message, part) {
 			t.Fatalf("the note %q does not name %q", message, part)
 		}
 	}
 
-	// The guard's next kill is another fact, and another note.
 	next := report
 	next.Sequence = 4
 	if err := kills.killed(ctx, memoryGuardIssue, token, "pod-209", next); err != nil {
@@ -144,19 +134,12 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 	}
 }
 
-// The holder applies a kill of the controller's pod as one fact under the kill's own identity, so
-// the same report sent twice is one fact and one controller notice; the outbox's run publishes
-// that notice once, to the controller's role topic while the registered controller session holds
-// the role live, as `memory-guard-kill on LEGION`, and to no other topic. The notice's reason is
-// the guard's note whole: the process, its pid, its size, the pod's reading and the limit, then
-// the advice, with no pointer to the controller's skill, which has no section for this notice
-// (dispatch://INFRA-3368/ask/aa99c6ba-8a58-4830-998c-7f8102f65dd0).
 func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleTopic(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	kills := &memoryGuardKills{}
 	kills.bind(pool, []intake.Handler{engine})
 	token := claim.ControllerToken("legion")
@@ -176,7 +159,7 @@ func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleT
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &outboxPublisher{}
 	publisher.holds(legionController, "ses_controller")
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, project: "legion", now: time.Now}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	for run := range 2 {
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run %d: %v", run, err)
@@ -201,8 +184,6 @@ func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleT
 	}
 }
 
-// A holder the boot never bound refuses a kill of the controller's pod as it refuses an issue
-// pod's, so the launcher session logs the report it drops.
 func TestMemoryGuardAnUnboundHolderRefusesEveryControllerKill(t *testing.T) {
 	t.Parallel()
 	err := (&memoryGuardKills{}).controllerKilled(context.Background(), claim.ControllerToken("legion"), "pod-controller", memoryGuardKill())
@@ -211,9 +192,6 @@ func TestMemoryGuardAnUnboundHolderRefusesEveryControllerKill(t *testing.T) {
 	}
 }
 
-// A kill the pod's kernel made reaches the workflow through the same holder, with its cause: it is
-// applied once under the same identity a guard's kill is, memory-guard-kill:<guard>:<sequence>,
-// and the role is told the kernel's note rather than the guard's.
 func TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -232,8 +210,10 @@ func TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID(t *t
 		t.Fatalf("the outbox holds %d role messages of %s, want the one note of the one kill", len(rows), memoryGuardIssue)
 	}
 	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), notices: publisher}
-	if err := runner.execute(ctx, rows[0]); err != nil {
+	runner := &outbox{log: quietLogger(), pool: pool, records: record.NewStore(), notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	row := rows[0]
+	row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
+	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("run the note's row: %v", err)
 	}
 	message := publisher.publishes()[0].message
@@ -243,8 +223,6 @@ func TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID(t *t
 	}
 }
 
-// A holder the boot never bound has no fact path, and says so to the launcher session, which logs
-// the report it drops: a boot that skipped the bind shows in the log rather than nowhere.
 func TestMemoryGuardAnUnboundHolderRefusesEveryKill(t *testing.T) {
 	t.Parallel()
 	err := (&memoryGuardKills{}).killed(context.Background(), memoryGuardIssue, "legion-legion-legion-209-tester", "pod-209", memoryGuardKill())
@@ -253,11 +231,6 @@ func TestMemoryGuardAnUnboundHolderRefusesEveryKill(t *testing.T) {
 	}
 }
 
-// runtime.kubernetes.memory_guard reaches sandbox.Options each pod kind's block apart: with
-// different numbers in the two, Options.MemoryGuard carries issue_pods' settings, which an issue
-// pod's launchers are handed, and Options.ControllerMemoryGuard controller_pod's, which the
-// controller pod's launcher is handed, neither ever the other's; a kind turned off is none, and
-// leaves the other kind's settings as they were.
 func TestMemoryGuardEachPodKindsSettingsReachTheSandboxRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}
@@ -269,15 +242,21 @@ func TestMemoryGuardEachPodKindsSettingsReachTheSandboxRuntime(t *testing.T) {
 		g.Enabled = false
 		return g
 	}
+	defaults := func(act, wait int) *shimwire.LauncherMemoryGuard {
+		return &shimwire.LauncherMemoryGuard{ActPercent: act, FloorPercent: 10, WaitSeconds: wait, IntervalMilliseconds: 100}
+	}
 	for _, tc := range []struct {
 		name                      string
 		guard                     config.MemoryGuardConfig
 		wantIssue, wantController *shimwire.LauncherMemoryGuard
+		wantActSet                bool
 	}{
-		{"both on", config.MemoryGuardConfig{IssuePods: issue, ControllerPod: controller}, issueWire, controllerWire},
-		{"the issue pods' guard off", config.MemoryGuardConfig{IssuePods: off(issue), ControllerPod: controller}, nil, controllerWire},
-		{"the controller pod's guard off", config.MemoryGuardConfig{IssuePods: issue, ControllerPod: off(controller)}, issueWire, nil},
-		{"both off", config.MemoryGuardConfig{IssuePods: off(issue), ControllerPod: off(controller)}, nil, nil},
+		{"both on", config.MemoryGuardConfig{IssuePods: issue, ControllerPod: controller, IssuePodsActPercentSet: true}, issueWire, controllerWire, true},
+		{"both on with no act share set", config.MemoryGuardConfig{IssuePods: issue, ControllerPod: controller}, issueWire, controllerWire, false},
+		{"the issue pods' guard off", config.MemoryGuardConfig{IssuePods: off(issue), ControllerPod: controller, IssuePodsActPercentSet: true}, nil, controllerWire, true},
+		{"the controller pod's guard off", config.MemoryGuardConfig{IssuePods: issue, ControllerPod: off(controller), IssuePodsActPercentSet: true}, issueWire, nil, true},
+		{"both off", config.MemoryGuardConfig{IssuePods: off(issue), ControllerPod: off(controller), IssuePodsActPercentSet: true}, nil, nil, true},
+		{"the defaults", config.DefaultMemoryGuard(), defaults(75, 5), defaults(85, 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k := config.Kubernetes{
@@ -300,6 +279,104 @@ func TestMemoryGuardEachPodKindsSettingsReachTheSandboxRuntime(t *testing.T) {
 					t.Errorf("Options.%s = %+v, want %+v", member.name, member.got, member.want)
 				}
 			}
+			if opts.IssuePodsActPercentSet != tc.wantActSet {
+				t.Errorf("Options.IssuePodsActPercentSet = %t, want %t", opts.IssuePodsActPercentSet, tc.wantActSet)
+			}
+		})
+	}
+}
+
+type memoryKillShutdownRuntime struct {
+	*fake.Runtime
+	ctx       context.Context
+	waiting   chan struct{}
+	release   <-chan struct{}
+	cancelled error
+}
+
+func (r *memoryKillShutdownRuntime) WaitMemoryKillReports() {
+	r.cancelled = r.ctx.Err()
+	close(r.waiting)
+	<-r.release
+}
+
+func TestMemoryGuardSupervisionStopWaitsForReportsBeforeObservationWithinTheStopBudget(t *testing.T) {
+	t.Parallel()
+	for _, exceedsBudget := range []bool{false, true} {
+		name := "workers_finish"
+		if exceedsBudget {
+			name = "outer_stop_budget_expires"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				release := make(chan struct{})
+				releaseWorker := sync.OnceFunc(func() { close(release) })
+				defer releaseWorker()
+				rt := &memoryKillShutdownRuntime{Runtime: fake.NewRuntime(), ctx: ctx,
+					waiting: make(chan struct{}), release: release}
+				draining, endDrain := context.WithCancel(context.Background())
+				defer endDrain()
+				stopping, beginStop := context.WithCancel(context.Background())
+				defer beginStop()
+				s := &supervision{
+					cfg: config.Config{Project: "LEGION"}, log: quietLogger(),
+					plan: plan{stopBudget: time.Second}, runtime: rt,
+					supervisor: newSupervisor(ctx, nil, "legion", "LEGION", "", quietLogger()),
+					stream:     &stream.Listener{}, cancel: cancel,
+					draining: draining, endDrain: endDrain, decided: api.NewRouteDecisions(),
+					stopping: stopping, beginStop: beginStop, sessionStops: &sessionStopsInFlight{},
+				}
+				stopped := make(chan struct{})
+				lived := make(chan error, 1)
+				go func() {
+					s.stop()
+					lived <- nil
+					close(stopped)
+				}()
+				select {
+				case <-rt.waiting:
+				case <-stopped:
+					t.Fatal("supervision.stop returned without joining the runtime's report workers")
+				}
+				if rt.cancelled != context.Canceled {
+					t.Fatalf("the runtime context at its worker join = %v, want context.Canceled", rt.cancelled)
+				}
+				for _, call := range rt.Calls() {
+					if call.Method == "Observe" {
+						t.Fatal("observation already started, so this does not cover an early-boot stop")
+					}
+				}
+				returned := make(chan error, 1)
+				go func() { returned <- s.awaitStop(lived, nil, 0) }()
+				synctest.Wait()
+				select {
+				case <-stopped:
+					t.Fatal("supervision.stop returned while report workers were still held")
+				case <-returned:
+					t.Fatal("the outer stop returned before the workers finished or its budget expired")
+				default:
+				}
+				if exceedsBudget {
+					time.Sleep(s.plan.stopBudget)
+					if err := <-returned; err != nil {
+						t.Fatalf("the outer stop at its budget = %v, want nil", err)
+					}
+					select {
+					case <-stopped:
+						t.Fatal("supervision.stop stopped joining workers when only the outer budget expired")
+					default:
+					}
+				}
+				releaseWorker()
+				<-stopped
+				if !exceedsBudget {
+					if err := <-returned; err != nil {
+						t.Fatalf("the outer stop after workers finished = %v, want nil", err)
+					}
+				}
+			})
 		})
 	}
 }

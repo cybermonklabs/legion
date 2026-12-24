@@ -2,11 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
+
+func execute(args []string, stdout, stderr io.Writer) int {
+	return executeContext(context.Background(), args, stdout, stderr)
+}
 
 func runQuality(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
@@ -73,5 +79,17 @@ func TestUnknownFlagExitsTwo(t *testing.T) {
 	code, _, stderr := runQuality(t, "census", "--nope")
 	if code != 2 {
 		t.Fatalf("exit %d, want 2; stderr %q", code, stderr)
+	}
+}
+
+func TestExecuteContextExitsOneWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, args := range [][]string{{"--help"}, {"census", "--repo", t.TempDir()}} {
+		var out, errOut bytes.Buffer
+		code := executeContext(ctx, args, &out, &errOut)
+		if code != 1 || !strings.Contains(errOut.String(), context.Canceled.Error()) {
+			t.Fatalf("executeContext(%q) = %d, stderr %q; want exit 1 and context.Canceled", args, code, errOut.String())
+		}
 	}
 }

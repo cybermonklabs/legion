@@ -1,51 +1,4 @@
 #!/usr/bin/env bash
-# Drives the project of every node, which a read limited to a project depends on: every issue,
-# document, ask, message, comment and block a create writes is a node of the store that names its
-# project, written by its kind's own writer in the create's transaction.
-#
-# It creates one object of each kind through the API - an issue (whose spec is a document with
-# blocks), a document uploaded to the issue, a document of the project, an ask, a comment and a
-# message on the issue - and reads each one's node in graph_nodes: in the project, with the
-# `project` value tuple that states it. It then writes the three things no project owns - a file
-# sent in an agent's conversation, a direct message to that agent and a broadcast's copy to it -
-# and reads each one's node between its parties, with the `parties` value tuple that states them:
-# the conversation's session for the file, and for each message the session that sent it and the
-# one it went to. It removes an empty document and reads its node gone. It then runs
-# `envoy-dispatch backfill-graph-store` and `envoy-dispatch census --store` and holds the census to
-# `missing=0 gone=0 differs=0 unscoped=0 orphaned=0` for every project-owned kind. Then the control:
-# it takes the ask's node away and holds the census to naming exactly that ask, `missing=1` on the
-# ask kind and `census: project incomplete ask <id>: missing; run envoy-dispatch backfill-graph-store`, so the zeros before are read from an
-# instrument that sees a missing node; then the backfill writes the node again and the census reads
-# zeros. Last, the writes of a build before this one, which writes no node, during a roll: it
-# creates a document's row at the removed document's address, which the census names `gone` and
-# the backfill gives a live node, then removes that row, which leaves the live node with no row:
-# the census names it `orphaned`, with no in-band cure, and the backfill leaves it, and the run
-# ends there.
-#
-# Inputs: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read
-# here and never printed), PROJECT (an existing project key), AGENT_SESSION (a session the
-# server's Envoy listener lists, which takes direct messages and broadcasts), DEV_SIGNIN_LOGIN (a
-# login the server's dev sign-in route signs in: a direct message and a broadcast are a person's
-# writes, which an agent's bearer may not make), DATABASE_URL (the database that server serves,
-# which `envoy-dispatch` reads from its own environment), and `envoy-dispatch` on PATH. It reads
-# this pod's own test database and never a deployment's: it refuses a DATABASE_URL whose host is
-# not loopback, and the node it deletes is the ask's this run made.
-#
-# Under e2e/acceptance/with-harness.sh, which exports DISPATCH_E2E_PORT, FAKE_ENVOY_PORT and
-# DATABASE_URL and none of the other inputs, the driver is its own caller, so the check that runs
-# it (c-a-node-projects) is one command: it
-# addresses the harness's server with the agent bearer the harness pins (`e2e-token`), signs in
-# `alice`, whom the harness seeds, creates a project of its own, adds an agent session of its own
-# to the fake Envoy's session list and puts the list back when it ends, and builds
-# `envoy-dispatch` from this checkout and runs that build, whatever PATH holds.
-#
-# The node writers' own grep, where a reader wants one: `graphstore\.(PlanUncaused|Write|WriteArms)\(|graphstore\.Node\{`,
-# with api/comment_create.go as its control. `graphstore.Caused` is left out on purpose: it names
-# every deferred write of the store, a block index's and a follow's among them, so it cannot tell a
-# node writer from the cause of another write.
-#
-# Each passing check prints `PASS: <section> <what>`; the first failing one prints
-# `FAIL: <section> <what>: <observed>` and the script exits 1.
 
 set -euo pipefail
 set +x
@@ -81,8 +34,6 @@ command -v envoy-dispatch >/dev/null || [[ -n "$harness" ]] || require_commands 
 read_bearer
 
 readonly base="${DISPATCH_URL%/}"
-# The dashboard's origin, the scheme and host of DISPATCH_URL: a write the person's cookie
-# authenticates must name it (enforceCookieOrigin).
 base_host="${base#*://}"
 readonly origin="${base%%://*}://${base_host%%/*}"
 readonly person="$DEV_SIGNIN_LOGIN"
@@ -121,9 +72,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# send METHOD PATH [JSON]: sends METHOD PATH with the agent's bearer; send_as_person does the same
-# with the person's cookie and the dashboard's origin. The answer's body goes to $work/body and
-# its status to $status.
 send() { request "$work/auth.args" "$@"; }
 send_as_person() { request "$work/person.args" "$@"; }
 request() {
@@ -139,14 +87,10 @@ printf '%s\n' -b "$work/jar" -H "Origin: $origin" >"$work/person.args"
 
 actor() { jq -cn --arg s "$session" '{kind: "session", id: $s}'; }
 
-# Under the harness the driver makes what its inputs would otherwise name (the header says what).
-# The census and the backfill it runs are this checkout's: it builds envoy-dispatch and
-# puts it first on PATH, so an envoy-dispatch installed on the machine, of another build, is never
-# the one under test.
 if [[ -n "$harness" ]]; then
   require_commands go
   mkdir "$work/bin"
-  go -C "$script_dir/../../../envoy" build -o "$work/bin/envoy-dispatch" ./cmd/dispatch 2>"$work/build" ||
+  go -C "$script_dir/../../../envoy" build -tags testhooks -o "$work/bin/envoy-dispatch" ./cmd/dispatch 2>"$work/build" ||
     fail setup "build envoy-dispatch from this checkout" "$(tail -n 5 "$work/build")"
   # shellcheck disable=SC2031 # this shell's own PATH, which every command after it reads
   PATH="$work/bin:$PATH"
@@ -173,9 +117,6 @@ if [[ -n "$harness" ]]; then
   pass setup "made project $project and agent session $AGENT_SESSION on the harness"
 fi
 
-# quotable SECTION WHAT VALUE...: fails unless each VALUE holds no single quote, the one character
-# that ends the SQL string literal a statement names it in, as the checks below name an id or a
-# party.
 quotable() {
   local section="$1" what="$2" value
   shift 2
@@ -184,8 +125,6 @@ quotable() {
   done
 }
 
-# node_names_project SECTION KIND ID: the node KIND/ID is in the project, and its `project` value
-# tuple says so.
 node_names_project() {
   quotable "$1" "the $2 node of $3 names $project" "$3"
   query "$1" "the $2 node of $3 names $project" \
@@ -197,8 +136,6 @@ node_names_project() {
   pass "$1" "the $2 node of $3 names $project"
 }
 
-# node_names_parties SECTION KIND ID PARTY...: the node KIND/ID is in no project and between the
-# PARTYs, and its `parties` value tuple names them sorted, each once, as the store writes them.
 node_names_parties() {
   local section="$1" kind="$2" id="$3" want
   shift 3
@@ -213,13 +150,8 @@ node_names_parties() {
   pass "$section" "the $kind node of $id is between $want"
 }
 
-# census_line KIND: the census's project line of KIND, from the last census run.
 census_line() { grep -E "^census: project kind=$1 " "$work/census" || true; }
 
-# census_complete SECTION WHEN: runs the census and holds it to naming no incomplete row and to
-# zeros over the rows it read for every project-owned kind, WHEN saying at which point of the run.
-# The census's exit is not read: on a database with no role, page, person or block reference the
-# store census refuses those kinds for having no row to check, which says nothing of the projects.
 census_complete() {
   local kind line
   envoy-dispatch census --store >"$work/census" 2>&1 || true
@@ -238,11 +170,6 @@ send POST /api/v1/issues "$(jq -cn --arg p "$project" --argjson a "$(actor)" \
   '{project: $p, title: "Every node names its project", spec: "First paragraph.\n\nSecond paragraph.\n", actor: $a}')"
 want_status 201 "$section" "create an issue"
 key="$(jq -r .key "$work/body")"
-# Each value read from the server's answer goes into the SQL text query passes to psql, or into a
-# request's path, so each is checked before a statement or a path names it: the issue key, the
-# ask's id and the empty document's id and address are held to their shapes, and
-# node_names_project, node_names_parties and sender_party refuse an id or a party that holds a
-# single quote (quotable).
 readonly uuid_shape='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 [[ "$key" =~ ^[A-Z][A-Z0-9]{1,9}-[0-9]+$ ]] || fail "$section" "create an issue" "the answer's key is '$key', not an issue key"
 pass "$section" "created $key"
@@ -294,9 +221,6 @@ status="$(curl -sS -X POST -o "$work/body" -w '%{http_code}' -H "@$work/auth" \
 want_status 201 "$section" "send a file in $agent's conversation"
 node_names_parties "$section" artifact "$(jq -r .artifact.ref_key "$work/body")" "session:$agent"
 
-# sender_party ID: the party the message row's own author names - a person by the canonical login
-# the server stored for them, lower-cased and trimmed as graphstore.AuthorOf reads it - into
-# $answer. It reads the row the create wrote, not the node under test.
 sender_party() {
   quotable "$section" "read the sender of $1" "$1"
   query "$section" "read the sender of $1" \
@@ -339,23 +263,6 @@ envoy-dispatch backfill-graph-store >"$work/backfill" 2>&1 ||
 pass "$section" "backfill-graph-store runs"
 census_complete "$section" "after the backfill"
 
-# The server's block-index tick runs the object pass on every tick while a process of another
-# build serves and the first tick after one did, on the first tick that joins the build's cursor,
-# on a tick whose events name a row with no node (graphcensus.EventsOweObjectPass), and once 10
-# minutes have passed since its last pass finished (docs' objectPassInterval). This driver does
-# not start the server it reads; it needs that server - the harness's own under with-harness.sh,
-# or the one DISPATCH_URL names - to be the only build serving the database, since with another
-# build serving every tick owes the pass, and the sections below hold no quiet interval. The pass
-# writes the node of every row that names none and cures every node no row stands behind (docs'
-# writeObjectNodesAnotherBuildWrote). The sections below take a row's node away or remove a row as
-# an earlier build would, and read the census before any backfill, so a pass among them would cure
-# what they read first. So, as an earlier build would, a direct message is sent here with its event
-# and no node, and the sections wait until the pass that event owes has written its node and
-# cleared the debt: with this build serving alone, the next pass is then 10 minutes away, and no
-# event below names a row with no node. A cursor row whose event_id has reached that event was
-# moved by a tick of this server after it - a cursor an earlier server left on a reused database
-# stands behind it - and with the debt clear there and the message's node written, that tick's
-# pass has finished.
 section=pass
 query "$section" "an earlier build sends a direct message with its event and no node" "
   with message as (
@@ -394,15 +301,10 @@ grep -qxF "census: project incomplete ask $ask: missing; run envoy-dispatch back
   fail "$section" "the census names the ask" "$(grep '^census: project incomplete' "$work/census" | head -n 5)"
 pass "$section" "the census names ask $ask"
 
-# The backfill writes the ask's node again, so the database is left as complete as the run found
-# it, and a later census over it reads no project finding with no backfill of its own.
 envoy-dispatch backfill-graph-store >"$work/backfill" 2>&1 ||
   fail "$section" "backfill-graph-store writes the ask's node again" "$(tail -n 5 "$work/backfill")"
 census_complete "$section" "after the ask's node is written again"
 
-# A build before this one serves beside this one during a roll and after a rollback, and writes no
-# node: the two statements below are its writes, a document's create and its removal, each the
-# row alone. The census's exit is not read, for the reason census_complete gives.
 section=roll
 query "$section" "an earlier build makes a document at $scratch_ref, whose node is gone" "
   insert into artifacts (issue_key, project_key, slug, name, kind, created_by)

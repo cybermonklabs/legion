@@ -1,96 +1,89 @@
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useRef } from "react";
 import { flushSync } from "react-dom";
 
+import { badged } from "../../components/bar-look";
+import type { PhoneRowParts } from "../../components/ControlRow";
 import { ShellNavigationButton } from "../shell/shell-navigation";
+import { DONE_WORDS } from "./done-words";
 import { InboxCountBadge } from "./InboxCountBadge";
 import { PhoneShape, phoneControl } from "./phone-controls";
+import { useDrawnInboxCount } from "./useInboxCount";
 
-/**
- * The Inbox page's one bar on a phone, one line of 44 px that scrolls away with the list. In
- * this order: the shell's navigation (`ShellNavigationButton`, where the shell draws no bar of its
- * own), the page's name with its count in the navigation's own badge (`InboxCountBadge`), Inbox
- * search, and Inbox options. Inbox search opens the search box in the name's place with the focus
- * in it, and its close control empties the box, puts the name back and gives the focus back to
- * Inbox search. Inbox options opens `options` under the bar: Answered by you, Filter, Mark all
- * read and View. Whether the box is open is the Inbox's (`searching`): its `f` opens it too.
- */
 export function PhoneInboxBar({
-  count,
+  done = false,
+  main,
+  narrowingCount,
   onCloseSearch,
   onOpenSearch,
   options,
   searchBox,
   searching,
 }: {
-  /** The shell's one Inbox number. */
-  count: number;
-  /** Empties the search and closes the box. */
+  done?: boolean;
+  main: PhoneRowParts["main"];
+  narrowingCount: number;
   onCloseSearch: () => void;
-  /** Opens the box with the focus in it. */
   onOpenSearch: () => void;
-  options: ReactNode;
+  options: PhoneRowParts["options"];
   searchBox: ReactNode;
   searching: boolean;
 }): ReactNode {
-  const optionsId = useId();
-  const [optionsOpen, setOptionsOpen] = useState(false);
   const searchButton = useRef<HTMLButtonElement>(null);
+  const inbox = useDrawnInboxCount();
+  const count = inbox.count ?? 0;
   return (
-    <>
-      <header className="flex h-11 min-w-0 items-center gap-1" data-inbox-phone-bar="">
-        <ShellNavigationButton className={`-ml-2.5 ${phoneControl}`} />
-        {searching ? (
-          <>
-            <div className="flex min-w-0 flex-1">{searchBox}</div>
-            <button
-              aria-label="Close search"
-              className={phoneControl}
-              onClick={() => {
-                flushSync(onCloseSearch);
-                searchButton.current?.focus();
-              }}
-              type="button"
-            >
-              <PhoneShape shape="close" />
-            </button>
-          </>
-        ) : (
-          <>
-            <h1 className="min-w-0 flex-1 truncate text-base font-semibold">
-              Inbox
-              {count === 0 ? null : " "}
-              <InboxCountBadge count={count} />
-            </h1>
-            <button
-              aria-label="Inbox search"
-              className={phoneControl}
-              onClick={onOpenSearch}
-              ref={searchButton}
-              type="button"
-            >
-              <PhoneShape shape="search" />
-            </button>
-          </>
-        )}
-        <button
-          aria-controls={optionsId}
-          aria-expanded={optionsOpen}
-          aria-label="Inbox options"
-          className={`-mr-2.5 ${phoneControl}`}
-          onClick={() => setOptionsOpen(!optionsOpen)}
-          type="button"
-        >
-          <PhoneShape shape="options" />
-        </button>
-      </header>
-      <div
-        className="space-y-3 pb-3"
-        data-inbox-phone-options=""
-        hidden={!optionsOpen}
-        id={optionsId}
+    <header className="flex h-11 min-w-0 items-center gap-1" data-inbox-phone-bar="">
+      <ShellNavigationButton className={`-ml-2.5 ${phoneControl}`} />
+      {searching ? (
+        <>
+          <div className="flex min-w-0 flex-1">{searchBox}</div>
+          <button
+            aria-label="Close search"
+            className={phoneControl}
+            onClick={() => {
+              flushSync(onCloseSearch);
+              searchButton.current?.focus();
+            }}
+            type="button"
+          >
+            <PhoneShape shape="close" />
+          </button>
+        </>
+      ) : (
+        <>
+          <h1
+            className="min-w-0 flex-1 truncate text-base font-semibold"
+            data-inbox-count-pending={(!done && inbox.pending) || undefined}
+          >
+            {done ? DONE_WORDS.name : "Inbox"}
+            {done || count === 0 ? null : " "}
+            {done ? null : <InboxCountBadge count={count} />}
+          </h1>
+          <button
+            aria-label="Inbox search"
+            className={phoneControl}
+            onClick={onOpenSearch}
+            ref={searchButton}
+            type="button"
+          >
+            <PhoneShape shape="search" />
+          </button>
+        </>
+      )}
+      <button
+        {...options}
+        aria-label="Inbox options"
+        aria-description={
+          narrowingCount === 0
+            ? undefined
+            : `${narrowingCount} active ${narrowingCount === 1 ? "filter" : "filters"}`
+        }
+        className={main == null ? `-mr-2.5 ${phoneControl}` : phoneControl}
+        type="button"
       >
-        {options}
-      </div>
-    </>
+        {badged(<PhoneShape shape="options" />, narrowingCount)}
+      </button>
+      {main == null ? null : <span className="-mr-2.5 flex shrink-0">{main}</span>}
+    </header>
   );
 }

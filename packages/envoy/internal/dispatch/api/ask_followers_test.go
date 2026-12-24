@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -94,8 +96,6 @@ func TestEveryoneWhoWritesToAnAskFollowsIt(t *testing.T) {
 	}
 }
 
-// askSessionsOf is the ask_sessions a comment event's payload carries, and whether it carries the
-// field at all.
 func askSessionsOf(t *testing.T, payload map[string]any) ([]string, bool) {
 	t.Helper()
 	value, present := payload["ask_sessions"]
@@ -117,9 +117,6 @@ func askSessionsOf(t *testing.T, payload map[string]any) ([]string, bool) {
 	return sessions, true
 }
 
-// askSessionsInBothLogs is the ask_sessions of the issue's newest comment.created, and whether its
-// payload carries the field, read from the /api/v1 log and from the /api/v2 log, newest first,
-// failing unless both answer the same: each serves the payload the event stored.
 func askSessionsInBothLogs(t *testing.T, handler http.Handler, issueKey string) ([]string, bool) {
 	t.Helper()
 	v1, v1Present := askSessionsOf(t, latestCommentCreatedPayload(t, handler, issueKey))
@@ -147,18 +144,12 @@ func askSessionsInBothLogs(t *testing.T, handler http.Handler, issueKey string) 
 	return nil, false
 }
 
-// A comment.created in an ask's thread names the sessions that own the ask once the comment is in
-// (ask_sessions): the ask's author when a session wrote it, then its followers in the order they
-// joined, each once, a session that replies among them. An author that left its ask still owns it,
-// since it wrote it. An ask a person wrote that no session follows names [], and a comment outside
-// an ask's thread carries no ask_sessions at all.
 func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Ask sessions", "A spec")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	askID := openAskAs(t, handler, issue.Key, "s1", "Ship it?")
-	// s3 follows before s2 replies, so the list is in the order the sessions joined, not by id.
 	if followed := followerRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/followers/s3", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s3"},
 	}); followed.Code != http.StatusNoContent {
@@ -182,8 +173,6 @@ func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
 	if got, present := askSessionsInBothLogs(t, handler, issue.Key); !present || strings.Join(got, ",") != "s1,s3,s2" {
 		t.Fatalf("alice's reply after s1 left ask_sessions = %v (present %v), want [s1 s3 s2]: s1 wrote the ask", got, present)
 	}
-	// A reply through /api/v2's comment route, which writes through the same writeComment, names
-	// the same owners.
 	if replied := keyedRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Hold for a week.", "ask_id": askID,
 	}, "alice", "ask-sessions-v2-reply"); replied.Code != http.StatusCreated {
@@ -221,32 +210,12 @@ func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
 	}
 }
 
-func TestApprovalAskFollowsItsRequestingSession(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Approval followers", "A spec")
-	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": "s-architect"},
-	})
-	if response.Code != http.StatusCreated {
-		t.Fatalf("request approval: status=%d body=%s", response.Code, response.Body.String())
-	}
-	askID := decodeBody[struct {
-		Ask struct {
-			ID string `json:"id"`
-		} `json:"ask"`
-	}](t, response).Ask.ID
-	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s-architect" {
-		t.Fatalf("approval ask followers = %v, want [s-architect]", got)
-	}
-}
-
 func TestApprovalHandBackFollowsItsActorWithoutChangingTheRequester(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Approval hand-back followers", "A spec")
@@ -310,7 +279,7 @@ func TestAskBlockWrittenBySessionFollowsThatSession(t *testing.T) {
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Ask block followers", "Context\n")
@@ -372,9 +341,6 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 		t.Fatalf("bearer without a body: status=%d body=%s", noBody.Code, noBody.Body.String())
 	}
 
-	// The id the route records is the one bearerSessionActor answers, as sent, so an id with
-	// space around it names a writer that is not the path's session and is refused: nothing
-	// decides "this is my own session" from a trimmed copy of a value it then stores untrimmed.
 	padded := followerRequest(t, handler, http.MethodDelete, "/api/v1/asks/"+askID+"/followers/s1", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": " s1"},
 	})
@@ -511,11 +477,6 @@ func TestAHumanAddsAndRemovesAnyFollower(t *testing.T) {
 	}
 }
 
-// PUT /api/v2/asks/{id}/followers/{session_id} reads the follower it answers on the follow's own
-// transaction, before the commit, as a /api/v2 ask write reads its answer (askReadBack):
-// a read that fails rolls the follow back and answers 500 with nothing stored and its
-// Idempotency-Key unclaimed, so the retry under that key follows afresh, and the follower answered
-// is the one a fresh read of the followers holds.
 func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -528,8 +489,6 @@ func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	// A follower table the answer's read cannot select from: the follow's insert names no since,
-	// and the read of the follower it answers does.
 	alter(t, `alter table ask_followers rename column since to since_unread`)
 	failed := keyedRequest(t, handler, http.MethodPut, target, nil, "alice", "follow-read-back-1")
 	alter(t, `alter table ask_followers rename column since_unread to since`)
@@ -558,4 +517,24 @@ func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 		}
 	}
 	t.Fatalf("the follow answered %+v, and a fresh read of the followers holds no such follower", answered)
+}
+
+func TestApprovalAskFollowsItsRequestingSession(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Approval followers", "A spec")
+	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "s-architect"},
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("request approval: status=%d body=%s", response.Code, response.Body.String())
+	}
+	askID := decodeBody[struct {
+		Ask struct {
+			ID string `json:"id"`
+		} `json:"ask"`
+	}](t, response).Ask.ID
+	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s-architect" {
+		t.Fatalf("approval ask followers = %v, want [s-architect]", got)
+	}
 }

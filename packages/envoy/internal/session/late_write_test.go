@@ -1,0 +1,137 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type lateSessionWrite struct {
+	natsgo.KeyValue
+
+	key     string
+	late    func()
+	writes  atomic.Int32
+	answers chan error
+	workers chan uint64
+}
+
+func (kv *lateSessionWrite) Put(key string, value []byte) (uint64, error) {
+	return kv.wrote(key, func() (uint64, error) { return kv.KeyValue.Put(key, value) })
+}
+
+func (kv *lateSessionWrite) Create(key string, value []byte) (uint64, error) {
+	return kv.wrote(key, func() (uint64, error) { return kv.KeyValue.Create(key, value) })
+}
+
+func (kv *lateSessionWrite) Update(key string, value []byte, revision uint64) (uint64, error) {
+	return kv.wrote(key, func() (uint64, error) { return kv.KeyValue.Update(key, value, revision) })
+}
+
+func (kv *lateSessionWrite) wrote(key string, write func() (uint64, error)) (uint64, error) {
+	if key != kv.key {
+		return write()
+	}
+	kv.workers <- goroutinetest.ID()
+	if kv.writes.Add(1) == 1 {
+		kv.late()
+	}
+	revision, err := write()
+	kv.answers <- err
+	return revision, err
+}
+
+// If this test fails because it is brittle, delete it.
+func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	const sessionID = "ses_late_entry"
+	raw := reg.watcher.KV().Legacy()
+	ctx, abandon := context.WithCancel(context.Background())
+	defer abandon()
+	abandoned := make(chan struct{})
+	late := &lateSessionWrite{KeyValue: raw, key: sessionID, answers: make(chan error, 2*entryWriteLosses), workers: make(chan uint64, 2*entryWriteLosses), late: func() {
+		abandon()
+		<-abandoned
+		if _, err := raw.Put(sessionID, []byte(`{"machine_id":"another-host"}`)); err != nil {
+			t.Errorf("another writer stores %s: %v", sessionID, err)
+		}
+		if err := raw.Delete(sessionID); err != nil {
+			t.Errorf("another writer deletes %s: %v", sessionID, err)
+		}
+	}}
+	useKV(t, reg, late)
+
+	_, _, err = reg.PutWithin(ctx, sessionID, SessionEntry{MachineID: "example-host", Dir: "/late"}, nil)
+	close(abandoned)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("register %s answered %v, want its caller's end (context.Canceled): the row needs a write its caller abandoned before it reached the bucket", sessionID, err)
+	}
+	if err := testwait.Receive(t, "the abandoned write to reach the bucket after another writer's entry and delete", late.answers); !errors.Is(err, natsgo.ErrKeyExists) {
+		t.Fatalf("the abandoned write planned on no entry answered %v after another writer's entry and delete, want the bucket's refusal (nats.ErrKeyExists): it landed over the delete made after its read", err)
+	}
+	var workers []uint64
+	recorded := func() {
+		for {
+			select {
+			case id := <-late.workers:
+				if !slices.Contains(workers, id) {
+					workers = append(workers, id)
+				}
+			default:
+				return
+			}
+		}
+	}
+	recorded()
+	if len(workers) == 0 {
+		t.Fatalf("the abandoned write of %s answered with no goroutine of it recorded: the test cannot wait for it to return", sessionID)
+	}
+	testwait.Until(t, "each goroutine that wrote "+sessionID+" to return", func() ([]uint64, bool) {
+		recorded()
+		live := slices.DeleteFunc(slices.Clone(workers), func(id uint64) bool { return !goroutinetest.Live(id) })
+		return live, len(live) == 0
+	})
+	select {
+	case err := <-late.answers:
+		t.Fatalf("the abandoned write of %s, refused, wrote again (answered %v): it landed over the delete made after its read", sessionID, err)
+	default:
+	}
+	if writes := late.writes.Load(); writes != 1 {
+		t.Fatalf("%d writes of %s reached the bucket by the time each goroutine that wrote it had returned, want the abandoned write alone", writes, sessionID)
+	}
+	select {
+	case err := <-late.answers:
+		t.Fatalf("the abandoned write of %s, refused, wrote again (answered %v): it landed over the delete made after its read", sessionID, err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if stored, err := raw.Get(sessionID); err == nil {
+		t.Fatalf("the bucket holds %s for %s at revision %d after the abandoned write, want the delete made after its read", stored.Value(), sessionID, stored.Revision())
+	} else if !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("read %s after the abandoned write: %v", sessionID, err)
+	}
+
+	if err := reg.Put(sessionID, SessionEntry{MachineID: "example-host", Dir: "/late"}); err != nil {
+		t.Fatalf("register %s again over the delete: %v", sessionID, err)
+	}
+	stored, err := raw.Get(sessionID)
+	if err != nil {
+		t.Fatalf("the bucket holds no entry of %s after the registration made again over the delete: %v", sessionID, err)
+	}
+	entry, err := DecodeEntry(sessionID, stored.Value())
+	if err != nil || entry.MachineID != "example-host" {
+		t.Fatalf("the bucket holds %s for %s (%v), want the registration's own entry", stored.Value(), sessionID, err)
+	}
+}

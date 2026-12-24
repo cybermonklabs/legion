@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"cloud.google.com/go/iam/apiv1/iampb"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
@@ -16,23 +17,15 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
-// FakeSecret is one secret FakeSecretManager holds: Secret is its metadata as the API answers it
-// (annotations, labels, replication, create and expire times, etag), Versions its versions in the
-// order they were made, and Payloads[i] Versions[i]'s value.
 type FakeSecret struct {
 	Secret      *secretmanagerpb.Secret
 	Versions    []*secretmanagerpb.SecretVersion
 	Payloads    [][]byte
 	EtagCounter int
-	// DenyVersion makes GetSecretVersion on the secret answer PERMISSION_DENIED, as for a secret
-	// outside the namespace the broker's condition grants it.
 	DenyVersion bool
-	// KeyUnusable makes AccessSecretVersion answer FAILED_PRECONDITION on an ENABLED version, as
-	// an unusable CMEK key might.
 	KeyUnusable bool
 }
 
-// Value is the secret's newest version's value, nil for a secret with none.
 func (s *FakeSecret) Value() []byte {
 	if len(s.Payloads) == 0 {
 		return nil
@@ -40,66 +33,32 @@ func (s *FakeSecret) Value() []byte {
 	return s.Payloads[len(s.Payloads)-1]
 }
 
-// FakeSecretManager is an in-memory Secret Manager server answering every call the GCP store and
-// its writer make as the real service answers them: resource names with the project number,
-// NOT_FOUND for a missing secret or version, FAILED_PRECONDITION for a stale etag and for a
-// disabled or destroyed version's access. A test that reads or changes its fields while a client
-// may call it holds Mu. Start serves it to the broker's own client over TLS; UseFake serves it to
-// the agent-secrets writer.
 type FakeSecretManager struct {
 	secretmanagerpb.UnimplementedSecretManagerServiceServer
 
-	Mu      sync.Mutex
-	Secrets map[string]*FakeSecret // full resource name -> secret
-	// FailList, when set, is what ListSecrets answers.
-	FailList error
-	// Calls counts each method's calls the fake answered or refused, and Unavailable is how many
-	// calls of each method still answer UNAVAILABLE first, as a transient outage does.
-	Calls, Unavailable map[string]int
-	// RefuseAnnotationUpdates, when set, makes UpdateSecret refuse an annotations-field-mask
-	// request with PermissionDenied, as IAM refuses a person changing a shared secret's tags.
+	Mu                      sync.Mutex
+	Secrets                 map[string]*FakeSecret
+	FailList                error
+	Calls, Unavailable      map[string]int
 	RefuseAnnotationUpdates bool
-	// Race, when set, runs once on the secret named by the first GetSecret or UpdateSecret after the
-	// first GetSecret, before that call is answered, as another writer's update landing between a
-	// read and the next call does; gets counts GetSecret calls.
-	Race  func(*FakeSecret)
-	Gets  int
-	Raced bool
-	// Refuse, when set, is an authorization every call carrying it is refused with
-	// PermissionDenied, as IAM refuses an identity it grants no role on the secrets.
-	Refuse string
-	// RefuseMethods is, for each method it names (CreateSecret, AddSecretVersion, DeleteSecret,
-	// ...), the code every call of that method is refused with, as IAM refuses an identity one
-	// permission it does not grant while granting it the others.
-	RefuseMethods map[string]codes.Code
-	// RefuseText is added to the text of a refusal RefuseMethods makes, as the service's own words,
-	// which no line agent-secrets prints may carry.
-	RefuseText string
-	// AnswerAfter is, for each method it names, the code every call of that method is answered
-	// with once the fake has applied it, as a call the server carried out and whose answer was lost
-	// (DeadlineExceeded, Unavailable) reaches the caller. beforeCall, when set, runs with each
-	// call's method before the fake answers it, outside f.mu.
-	AnswerAfter map[string]codes.Code
-	// LostAnswers is the method of each call the fake applied and then answered with its
-	// AnswerAfter code, in order: a test that arms a lost answer reads here that it fired.
-	LostAnswers []string
-	BeforeCall  func(method string)
-	AfterCall   func(method string)
-	// Authorizations is the authorization metadata each call carried, in order: the sign-in it
-	// ran under (Intercept). methods is the method each call named, in the same order.
-	Authorizations []string
-	Methods        []string
-	// RefuseAccess, when not OK, is the code every AccessSecretVersion answers: PERMISSION_DENIED
-	// as IAM answers a sign-in without secretmanager.versions.access, or any other failure;
-	// accesses counts the AccessSecretVersion calls, answered or refused.
-	RefuseAccess codes.Code
-	Accesses     int
-	// Withheld are the permissions TestIamPermissions answers the caller does not hold, of those
-	// it asks about; it answers every other one held, as IAM does for a sign-in that holds them.
-	Withheld []string
+	Race                    func(*FakeSecret)
+	Gets                    int
+	Raced                   bool
+	Refuse                  string
+	RefuseMethods           map[string]codes.Code
+	RefuseText              string
+	AnswerAfter             map[string]codes.Code
+	LostAnswers             []string
+	BeforeCall              func(method string)
+	AfterCall               func(method string)
+	Authorizations          []string
+	Methods                 []string
+	Deadlines               []time.Duration
+	RefuseAccess            codes.Code
+	Accesses                int
+	Withheld                []string
 }
 
-// raceOnce runs f.race on entry once, on a call after the first GetSecret.
 func (f *FakeSecretManager) raceOnce(entry *FakeSecret) {
 	if f.Race != nil && !f.Raced && f.Gets > 0 {
 		f.Raced = true
@@ -107,10 +66,6 @@ func (f *FakeSecretManager) raceOnce(entry *FakeSecret) {
 	}
 }
 
-// Intercept notes the authorization metadata and the method of each call before the
-// fake answers it, as the real API reads the caller's sign-in from it, runs f.beforeCall, refuses
-// a call carrying f.refuse, or naming a method f.refuseMethods refuses, and answers a call naming
-// a method f.answerAfter names with that code once it has applied it.
 func (f *FakeSecretManager) Intercept(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
 	authorization := strings.Join(md.Get("authorization"), ",")
@@ -118,6 +73,11 @@ func (f *FakeSecretManager) Intercept(ctx context.Context, req any, info *grpc.U
 	f.Mu.Lock()
 	f.Authorizations = append(f.Authorizations, authorization)
 	f.Methods = append(f.Methods, method)
+	var left time.Duration
+	if deadline, ok := ctx.Deadline(); ok {
+		left = time.Until(deadline)
+	}
+	f.Deadlines = append(f.Deadlines, left)
 	refused := f.Refuse != "" && authorization == f.Refuse
 	code, after, before, text := f.RefuseMethods[method], f.AnswerAfter[method], f.BeforeCall, f.RefuseText
 	f.Mu.Unlock()
@@ -143,15 +103,12 @@ func (f *FakeSecretManager) Intercept(ctx context.Context, req any, info *grpc.U
 	return resp, err
 }
 
-// Called is the method of every call so far, in order, refused ones included.
 func (f *FakeSecretManager) Called() []string {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
 	return slices.Clone(f.Methods)
 }
 
-// CalledUnder is the authorization every call so far carried, and how many calls there were; ""
-// when the calls carried different ones or none was made.
 func (f *FakeSecretManager) CalledUnder() (authorization string, calls int) {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
@@ -164,23 +121,18 @@ func (f *FakeSecretManager) CalledUnder() (authorization string, calls int) {
 	return authorization, len(f.Authorizations)
 }
 
-// Written is how many secrets f holds.
 func (f *FakeSecretManager) Written() int {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
 	return len(f.Secrets)
 }
 
-// Reads is the calls made so far that Secret Manager counts against its 600-per-minute read
-// quota: every metadata read, which is every call but AccessSecretVersion and the writes.
 func (f *FakeSecretManager) Reads() int {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
 	return f.Calls["ListSecrets"] + f.Calls["GetSecret"] + f.Calls["GetSecretVersion"]
 }
 
-// call counts one call of method and answers UNAVAILABLE while Unavailable holds some for it.
-// f.Mu is held.
 func (f *FakeSecretManager) call(method string) error {
 	if f.Calls == nil {
 		f.Calls = map[string]int{}
@@ -193,7 +145,6 @@ func (f *FakeSecretManager) call(method string) error {
 	return nil
 }
 
-// NewFakeSecretManager is a fake holding no secret.
 func NewFakeSecretManager() *FakeSecretManager {
 	return &FakeSecretManager{Secrets: map[string]*FakeSecret{}}
 }
@@ -232,9 +183,6 @@ func (f *FakeSecretManager) GetSecret(_ context.Context, req *secretmanagerpb.Ge
 	return entry.Secret, nil
 }
 
-// UpdateSecret refuses an Etag that does not match the secret's current one with
-// FAILED_PRECONDITION, as the real API does for optimistic concurrency, and bumps the etag on
-// every applied update; a delete or restore, which sends no Etag, skips the check.
 func (f *FakeSecretManager) UpdateSecret(_ context.Context, req *secretmanagerpb.UpdateSecretRequest) (*secretmanagerpb.Secret, error) {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
@@ -267,9 +215,6 @@ func (f *FakeSecretManager) UpdateSecret(_ context.Context, req *secretmanagerpb
 	return entry.Secret, nil
 }
 
-// ListSecrets answers, in one page, every secret of the request's project, and of them, under a
-// name: filter, those whose id holds the filter's text, as Secret Manager's ":" matches: a
-// case-insensitive substring.
 func (f *FakeSecretManager) ListSecrets(_ context.Context, req *secretmanagerpb.ListSecretsRequest) (*secretmanagerpb.ListSecretsResponse, error) {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
@@ -306,13 +251,19 @@ func (f *FakeSecretManager) AddSecretVersion(_ context.Context, req *secretmanag
 	}
 	number := len(entry.Versions) + 1
 	name := req.GetParent() + "/versions/" + strconv.Itoa(number)
-	version := &secretmanagerpb.SecretVersion{Name: name, State: secretmanagerpb.SecretVersion_ENABLED}
+	status := &secretmanagerpb.ReplicationStatus_AutomaticStatus{}
+	if key := entry.Secret.GetReplication().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyName(); key != "" {
+		status.CustomerManagedEncryption = &secretmanagerpb.CustomerManagedEncryptionStatus{KmsKeyVersionName: key + "/cryptoKeyVersions/3"}
+	}
+	version := &secretmanagerpb.SecretVersion{
+		Name: name, State: secretmanagerpb.SecretVersion_ENABLED,
+		ReplicationStatus: &secretmanagerpb.ReplicationStatus{ReplicationStatus: &secretmanagerpb.ReplicationStatus_Automatic{Automatic: status}},
+	}
 	entry.Versions = append(entry.Versions, version)
 	entry.Payloads = append(entry.Payloads, req.GetPayload().GetData())
 	return version, nil
 }
 
-// DeleteSecret deletes the secret outright, with every version it holds, as the real API does.
 func (f *FakeSecretManager) DeleteSecret(_ context.Context, req *secretmanagerpb.DeleteSecretRequest) (*emptypb.Empty, error) {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
@@ -330,10 +281,6 @@ func (f *FakeSecretManager) DeleteSecret(_ context.Context, req *secretmanagerpb
 	return &emptypb.Empty{}, nil
 }
 
-// AccessSecretVersion answers versions/latest, the one version name the store and the forms
-// access, with the payload of the newest version, or RefuseAccess when that is set. A newest
-// version that is not ENABLED, or one whose key is unusable (KeyUnusable), is refused
-// FAILED_PRECONDITION, as the real API refuses a disabled or destroyed version's access.
 func (f *FakeSecretManager) AccessSecretVersion(_ context.Context, req *secretmanagerpb.AccessSecretVersionRequest) (*secretmanagerpb.AccessSecretVersionResponse, error) {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
@@ -398,9 +345,6 @@ func (f *FakeSecretManager) ListSecretVersions(_ context.Context, req *secretman
 	return &secretmanagerpb.ListSecretVersionsResponse{Versions: entry.Versions, TotalSize: int32(len(entry.Versions))}, nil
 }
 
-// TestIamPermissions answers, of the permissions asked about on the secret, every one f does not
-// withhold, as IAM answers a sign-in the permissions its roles grant on that resource. It refuses a
-// secret it does not hold NotFound.
 func (f *FakeSecretManager) TestIamPermissions(_ context.Context, req *iampb.TestIamPermissionsRequest) (*iampb.TestIamPermissionsResponse, error) {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()

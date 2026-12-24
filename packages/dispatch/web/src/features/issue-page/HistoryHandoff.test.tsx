@@ -18,15 +18,8 @@ import { useHandoffFold } from "./HistoryHandoff";
 import { IssueHistory } from "./IssueHistory";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
-/**
- * A handoff's fields in the issue's history (`HistoryHandoff.tsx`, the plan's D11 and D12): a
- * list is one numbered entry for each item, an object each key with its value, each value inside
- * them by the same rule, an empty one None, and only the fold control folds them.
- */
-
 const KEY = "CORE-1";
 
-/** A handoff of `KEY` as its list gives it, version 2 of its implement phase. */
 const LISTED: HandoffSummary = {
   author: { id: "fedcba9876543210", kind: "session", origin: { session_title: "Implementer" } },
   created_at: "2026-11-19T11:30:00Z",
@@ -36,28 +29,26 @@ const LISTED: HandoffSummary = {
   version: 2,
 };
 
-// The reads a row spies on, each put back after it.
 let getHandoff: Mock<typeof api.getHandoff> | undefined;
 let summaries: Mock<typeof api.getIssueSummary> | undefined;
+let names: Mock<typeof api.getReferenceTargets> | undefined;
 beforeEach(() => {
   getHandoff = undefined;
   summaries = undefined;
+  names = undefined;
 });
 afterEach(() => {
   getHandoff?.mockRestore();
   summaries?.mockRestore();
+  names?.mockRestore();
 });
 
-/** Brings the place of every handoff the history watches within one screen of Details' view, as
- *  the browser's observer reports it, and lets the read that sends land. */
 async function showHandoffs(near: IntersectionControl): Promise<void> {
   await act(async () => {
     for (const element of near.observed()) near.show(element);
   });
 }
 
-/** A handoff's fields drawn in the history: the bodies read the row answered, the fields' `dl`,
- *  the observer that brought them near, and what restores the reads and unmounts it. */
 interface DrawnHandoff {
   bodies: Mock<typeof api.getHandoffBodies>;
   fields: HTMLElement;
@@ -65,14 +56,10 @@ interface DrawnHandoff {
   unmount: () => void;
 }
 
-/** Draws the history of `KEY` with the one handoff `LISTED`, whose body is `body` as the bodies
- *  read answers it, with `trees` beside it where given; brings its entry within one screen of
- *  the view, and waits until its fields are drawn. */
 async function drawBody(body: unknown, trees?: Record<string, DisplayTree>): Promise<DrawnHandoff> {
   return drawText(JSON.stringify(body), trees);
 }
 
-/** `drawBody`, with the body's text, as the bodies read answers it, written by the row itself. */
 async function drawText(text: string, trees?: Record<string, DisplayTree>): Promise<DrawnHandoff> {
   const near = installIntersectionObserver();
   const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue({
@@ -107,7 +94,6 @@ async function drawText(text: string, trees?: Record<string, DisplayTree>): Prom
   }
 }
 
-/** The value of the top-level field `key` of the fields drawn. */
 function fieldValue(fields: HTMLElement, key: string): HTMLElement {
   const field = [...fields.querySelectorAll<HTMLElement>("[data-handoff-field]")].find(
     (element) => element.getAttribute("data-handoff-field") === key
@@ -117,7 +103,6 @@ function fieldValue(fields: HTMLElement, key: string): HTMLElement {
   return value;
 }
 
-/** The value `value` of a list or an object holds under `key`, drawn inside `within`. */
 function memberValue(scope: HTMLElement, key: string): HTMLElement {
   const member = [...scope.querySelectorAll<HTMLElement>("[data-handoff-key]")].find(
     (element) => element.getAttribute("data-handoff-key") === key
@@ -127,15 +112,12 @@ function memberValue(scope: HTMLElement, key: string): HTMLElement {
   return value;
 }
 
-/** The items of the list drawn first inside `scope`, each as the reader reads it. */
 function items(scope: HTMLElement): string[] {
   const list = scope.querySelector("ol");
   if (list === null) throw new Error("no list is drawn");
   return [...list.querySelectorAll(":scope > li")].map((item) => item.textContent ?? "");
 }
 
-/** `inner` inside `levels` levels of lists and objects, the outermost a list and each level
- *  inside it the other of the two, an object's one key `deeper`. */
 function nestedIn(levels: number, inner: unknown): unknown {
   let value = inner;
   for (let level = levels; level >= 1; level -= 1) {
@@ -144,9 +126,6 @@ function nestedIn(levels: number, inner: unknown): unknown {
   return value;
 }
 
-/** How deep `value` nests lists and objects: 0 for anything else, 1 for a list or an object
- *  holding none, and one more for each level inside. Measured by a loop with a stack of its own,
- *  so a value nested past the call stack's size is measured too; a value met twice is read once. */
 function nesting(value: unknown): number {
   let deepest = 0;
   const seen = new Set<object>();
@@ -162,8 +141,6 @@ function nesting(value: unknown): number {
 }
 
 describe("a handoff's values are drawn as lists and keys", () => {
-  // A list is an ordered list with one entry for each item, in the box that bounds an entry's
-  // open height, and never the JSON it was written as.
   test("H1: a list is one numbered entry for each item", async () => {
     const drawn = await drawBody({
       filesChanged: ["web/src/a.ts", "web/src/b.ts", "web/src/a.ts"],
@@ -174,7 +151,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
       expect(value.querySelector("ol")?.className).toContain("list-decimal");
       expect(value.querySelector("pre"), "the list is drawn as JSON").toBeNull();
       expect(value.textContent).not.toContain("[");
-      // The box of a list at the top: at most 16 rem high, and scrolling inside itself.
       const box = value.querySelector("ol")?.parentElement;
       expect(box?.className).toContain("max-h-64");
       expect(box?.className).toContain("overflow-auto");
@@ -183,7 +159,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
     }
   });
 
-  // An object is each of its keys, in the words the key spells, with its value.
   test("H2: an object is each key with its value", async () => {
     const drawn = await drawBody({
       implementerProof: { verdict: "verified", how: "Each check was run again, and passed." },
@@ -202,9 +177,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
     }
   });
 
-  // A value inside a list or an object is drawn by the same rule: an object in a list is its keys,
-  // an object in an object its keys, a number its JSON text, and a string plain text, however
-  // much markdown it holds.
   test("H3: a list of objects, and an object in an object", async () => {
     const drawn = await drawBody({
       keyFindings: [
@@ -237,8 +209,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
     }
   });
 
-  // An empty list and an empty object read None, as every row of Details reads a value it does
-  // not hold, at the top and inside.
   test("H4: an empty list and an empty object read None", async () => {
     const drawn = await drawBody({
       failures: [],
@@ -256,9 +226,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
     }
   });
 
-  // A value nested deeper than the page draws as lists and keys: its first 8 levels are lists and
-  // keys, and the value below them is its JSON text, in the box that bounds an entry's open
-  // height, so no handoff's nesting sets how deep the page's elements go.
   test("H10: a value nested past 8 levels draws 8 as lists and keys, and the rest as its JSON text in the box", async () => {
     const rest = nestedIn(4, "The bottom of the value.");
     const drawn = await drawBody({ nested: nestedIn(8, rest) });
@@ -276,10 +243,8 @@ describe("a handoff's values are drawn as lists and keys", () => {
       expect(texts, "the rest is not drawn as one JSON text").toHaveLength(1);
       const text = texts[0];
       expect(text?.textContent).toBe(JSON.stringify(rest));
-      // It is the value of the 8th level's key, and holds no list and no key of its own.
       expect(keys.at(-1)?.querySelector(":scope > dd > pre")).toBe(text ?? null);
       expect(text?.querySelector("ol, dl, [data-handoff-key]")).toBeNull();
-      // The box of a JSON text: at most 16 rem high, scrolling inside itself.
       expect(text?.className).toContain("max-h-64");
       expect(text?.className).toContain("overflow-auto");
       expect(text?.className).toContain("whitespace-pre-wrap");
@@ -288,9 +253,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
     }
   });
 
-  // Any session can record a handoff nested 3,000 deep, about 20 KB of JSON, far under what the
-  // server takes. Drawn as lists and keys to the bottom it throws out of React (the call stack's
-  // size) for every reader of Details; past 8 levels it is the JSON text in the box.
   test("H11: a value nested 3,000 deep draws, with the levels past 8 as its JSON text in the box", async () => {
     const rest = nestedIn(3_000 - 8, "The bottom of the value.");
     const drawn = await drawBody({ nested: nestedIn(8, rest) });
@@ -301,8 +263,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
       const text = value.querySelector("pre");
       expect(text?.className).toContain("max-h-64");
       expect(text?.className).toContain("overflow-auto");
-      // The text has no indent, so it is no longer than the body it comes from, however deep the
-      // value nests: an indent a level would make it millions of characters.
       expect(
         text?.textContent === JSON.stringify(rest),
         "the levels past 8 are not drawn as their JSON text"
@@ -315,13 +275,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
     }
   });
 
-  // The most the server takes: 10,000 levels counting the body's own object, which any session
-  // can record on any open issue. `JSON.stringify` recurses once a level, and in Chrome's engine
-  // throws the call stack's size from about 4,500 levels, so the page gives it no list or object
-  // nested past the 8 levels it draws as lists and keys, neither to read the field's rows nor to
-  // write the text past those levels. JavaScriptCore, which runs these rows, does not throw there,
-  // so the row reads what each call was given; the browser row of `e2e/issue-page-m.e2e.ts` reads
-  // the page in Chrome's engine.
   test("H12: a value nested 9,999 deep, the server's most, draws with no JSON.stringify of a value nested past 8 levels", async () => {
     const depth = 9_999;
     const stringify = spyOn(JSON, "stringify");
@@ -349,19 +302,18 @@ describe("a handoff's values are drawn as lists and keys", () => {
     }
   });
 
-  // Each shape the bodies of two real issues held (`fixtures/handoff-bodies.json`): every key at
-  // the top is a field, every key of an object inside it is drawn, every item of a list inside it
-  // is one entry, and every string inside them is drawn as written.
   test("H5: each shape of the captured bodies draws every key", async () => {
     await warmMarkdownRenderer();
     expect(capturedBodies.length, "the fixture holds the captured shapes").toBeGreaterThan(5);
-    // The bodies cite issues by their addresses, which the renderer names by each one's title.
     summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
       documents: [],
       key,
       project: "ACME",
       status: "in_progress",
       title: "An issue",
+    }));
+    names = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+      targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
     }));
     for (const captured of capturedBodies) {
       const body: Record<string, unknown> = JSON.parse(captured.body);
@@ -413,10 +365,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
     }
   });
 
-  // A string field is drawn from the reading the server sent beside the body in the bodies
-  // answer (`field_trees`), not read again on the page: where the two differ, the tree's words
-  // are drawn. An entry that carries no trees - the first of an answer, whose trees alone would
-  // pass the answer's limit - is read by the renderer itself, from the words as stored.
   test("H8: a string field is drawn from the answer's tree", async () => {
     await warmMarkdownRenderer();
     const tree = displayTree("The **server's** reading of the summary.") as DisplayTree;
@@ -439,9 +387,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
     }
   });
 
-  // The fold control folds the fields and opens them again, from the body read once, though its
-  // entry is in view again as it opens; a press anywhere else on the handoff - its fields, a
-  // value, its box - folds nothing.
   test("H9: the fold control folds and opens, and is the only thing that folds", async () => {
     const drawn = await drawBody({
       summary: "First pass",
@@ -483,13 +428,6 @@ describe("a handoff's values are drawn as lists and keys", () => {
   });
 });
 
-// ---------------------------------------------------------------------------------------------
-// The loader's states (t7): an entry whose body is not read yet, and a read of bodies that
-// failed. The body comes from the bodies read of the history (`GET .../handoffs/bodies`), never
-// from a read of one handoff.
-// ---------------------------------------------------------------------------------------------
-
-/** The history of `KEY` with the one handoff `LISTED` and nothing else, drawn with its fold. */
 function HistoryWithHandoff(): ReactNode {
   return (
     <IssueHistory
@@ -505,8 +443,6 @@ function HistoryWithHandoff(): ReactNode {
   );
 }
 
-/** Draws `HistoryWithHandoff`, every read but the bodies' answered, and returns what restores
- *  the reads and unmounts it. */
 function drawHistoryWithHandoff(): () => void {
   const reads = [
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
@@ -534,7 +470,6 @@ function drawHistoryWithHandoff(): () => void {
   };
 }
 
-/** The entry of the handoff `LISTED`, once the history draws it. */
 async function handoffEntry(): Promise<HTMLElement> {
   return waitFor(() => {
     const found = document.querySelector<HTMLElement>(
@@ -545,9 +480,6 @@ async function handoffEntry(): Promise<HTMLElement> {
   });
 }
 
-// While the bodies read of an entry is out, the entry draws its handoff's phase, version, author
-// and time, which the list gives, and the word for a body being read; it sends one bodies read
-// for it and no read of the handoff alone.
 test("H6: an entry whose body is not read draws the phase, the version, the author, the time and the loading word", async () => {
   const near = installIntersectionObserver();
   const bodies = spyOn(api, "getHandoffBodies").mockImplementation(() => new Promise(() => {}));
@@ -574,8 +506,6 @@ test("H6: an entry whose body is not read draws the phase, the version, the auth
   }
 });
 
-// A bodies read that failed says so in the entry it was for, with a Retry that sends the read
-// again; the handoff's phase, version, author and time stay.
 test("H7: a failed read draws the failure line with Retry, and the phase, version, author and time stay", async () => {
   const near = installIntersectionObserver();
   const bodies = spyOn(api, "getHandoffBodies").mockRejectedValue(new Error("the bodies are down"));

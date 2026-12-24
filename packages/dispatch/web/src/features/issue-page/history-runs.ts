@@ -4,33 +4,16 @@ import { type StepRow, stepTasks } from "../steps/steps-model";
 import type { Dated, HistoryInput } from "./history-model";
 import { comparePlaces, type HistoryPlace } from "./history-place";
 
-/**
- * The runs and the handoffs of the timeline (the plan's D9): each run of `input.runs` one entry,
- * whose place is its time with sequence 0, so runs at one instant stand in the order of their ids
- * (`comparePlaces`); and each handoff of `input.handoffs` that no run holds one entry at its own
- * time. A run is its record with the row the steps model reads from it (`stepTasks`), found by the
- * record's id. A run stands at its start; where its record holds none, at its end; then at the
- * time of the handoff it reports, where the list holds it; then at the place of the next run of
- * its task in the server's order; then at the issue's own start. It holds the handoff its
- * `report` names where the list holds it, and where two runs report one, the newer holds it: the
- * one that stands higher. The handoff's own event (`recorded`) gives the entry that holds the
- * handoff its Pin, and an entry of the handoff alone its place in the log. A run or a handoff
- * older than what the log has read waits for its page, as a thread does (`threadsOf`), all but
- * the entry an address names (`HistoryInput.addressed`).
- */
 export function runsOf(input: HistoryInput, recorded: ReadonlyMap<string, DispatchEvent>): Dated[] {
   const handoffs = new Map((input.handoffs ?? []).map((handoff) => [handoff.id, handoff]));
   const runs: { at: string; id: string; report: string | null; row: StepRow; task: string }[] = [];
   if (input.runs !== undefined) {
-    // The row and the task of each run as the steps model reads them, by the id of its record.
     const rowsById = new Map(
       stepTasks(input.runs).flatMap(({ rows, task }) =>
         rows.map((row) => [row.id, { row, task }] as const)
       )
     );
     for (const { steps } of input.runs.tasks ?? []) {
-      // Each run's place, from the task's last run back, so that a run with no time of its own
-      // finds the place of the run after it.
       let next: string | undefined;
       for (const record of [...(steps ?? [])].reverse()) {
         const reported =
@@ -42,7 +25,6 @@ export function runsOf(input: HistoryInput, recorded: ReadonlyMap<string, Dispat
       }
     }
   }
-  // The run that holds each handoff the list holds and a run reports: the one that stands higher.
   const placeOfRun = (run: (typeof runs)[number]): HistoryPlace => ({
     at: run.at,
     id: run.id,
@@ -88,8 +70,6 @@ export function runsOf(input: HistoryInput, recorded: ReadonlyMap<string, Dispat
   return entries.filter((entry) => entry.id === named || compareTimestamps(entry.at, from) >= 0);
 }
 
-/** The id of the entry of `entries` that `addressed` names: the one that holds the handoff, or the
- *  newest run, the first of the runs that stand highest. */
 export function addressedEntry(
   entries: readonly Dated[],
   addressed: HistoryInput["addressed"]

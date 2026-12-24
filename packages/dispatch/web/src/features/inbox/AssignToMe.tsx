@@ -1,58 +1,260 @@
-import { type ReactNode, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
+import { inboxQuery } from "../../api/queries";
+import { readOut } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
   secondaryButtonBorder,
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-} from "../../theme/classes";
-import { useIssueAssignee } from "../issue/useIssueAssignee";
-import { useLiveRegistration } from "../writes/useKeyedWrite";
+} from "../../theme/shell-classes";
+import { type IssueAssigneeWrite, useIssueAssignee } from "../issue/useIssueAssignee";
+import { useInboxWrites } from "./ask-writes";
 
-/** Takes an issue nobody holds for the viewer: one PATCH through the shared assignee write, so
- *  the row is theirs at once and rolls back if the server refuses. Under the Unassigned filter
- *  the row stops matching while the save is in flight, so the control tells the Inbox when its
- *  write is live (pending or failed) and the Inbox keeps the row listed until then: `Assigning…`,
- *  and on refusal the server's reason with Retry, are shown by this same instance rather than
- *  lost to a remount.
- *
- *  Its own module rather than `Inbox.tsx`'s, because the Inbox's reading pane draws it too
- *  (`ReadingPaneHead`): the Inbox mounts the pane, so a control the pane's head imports from the
- *  Inbox would close a cycle between the three files. */
+const inboxKey = inboxQuery().queryKey;
+
+type AssignShown = Readonly<Pick<IssueAssigneeWrite, "error" | "failed" | "pending">> & {
+  readonly retryable: boolean;
+};
+
+const NOTHING_SAVED: AssignShown = {
+  error: undefined,
+  failed: false,
+  pending: false,
+  retryable: false,
+};
+
+const SAVING: AssignShown = {
+  error: undefined,
+  failed: false,
+  pending: true,
+  retryable: false,
+};
+
+export interface AskAssignWrite extends AssignShown {
+  readonly retry: (() => void) | undefined;
+  readonly submit: (viewer: string) => void;
+}
+
+export interface AskAssignWrites {
+  readonly draw: (askId: string, issueKey: string) => () => void;
+  readonly live: ReadonlySet<string>;
+  readonly of: (askId: string) => AskAssignWrite;
+  readonly out: ReadonlySet<string>;
+  readonly pressOf: (askId: string) => WritePress;
+}
+
+export const AskAssignWritesContext = createContext<AskAssignWrites | undefined>(undefined);
+
+export function useAskAssign(askId: string): AskAssignWrite {
+  return useInboxWrites(AskAssignWritesContext).of(askId);
+}
+
+interface AssignEntry {
+  readonly issueKey: string;
+  readonly shown: AssignShown;
+}
+
+export function AskAssignWritesProvider({ children }: { children: ReactNode }): ReactNode {
+  const [entries, setEntries] = useState<ReadonlyMap<string, AssignEntry>>(() => new Map());
+  const [drawn] = useState(() => new Map<string, number>());
+  const [made] = useState(() => new Map<string, RefObject<IssueAssigneeWrite>>());
+  const [pressed] = useState(() => new Map<string, WritePress>());
+  const update = useCallback(
+    (askId: string, change: (entry: AssignEntry) => AssignEntry) => {
+      const controlDrawn = drawn.has(askId);
+      setEntries((current) => {
+        const entry = current.get(askId);
+        if (entry === undefined) return current;
+        const next = change(entry);
+        const kept = controlDrawn || next.shown.pending || next.shown.failed;
+        if (kept && next === entry) return current;
+        const changed = new Map(current);
+        if (kept) changed.set(askId, next);
+        else changed.delete(askId);
+        return changed;
+      });
+    },
+    [drawn]
+  );
+  const draw = useCallback(
+    (askId: string, issueKey: string) => {
+      const controls = drawn.get(askId) ?? 0;
+      drawn.set(askId, controls + 1);
+      if (controls === 0) {
+        setEntries((current) =>
+          current.has(askId)
+            ? current
+            : new Map(current).set(askId, { issueKey, shown: NOTHING_SAVED })
+        );
+      }
+      return () => {
+        const left = (drawn.get(askId) ?? 0) - 1;
+        if (left > 0) {
+          drawn.set(askId, left);
+          return;
+        }
+        drawn.delete(askId);
+        update(askId, (entry) => entry);
+      };
+    },
+    [drawn, update]
+  );
+  const report = useCallback(
+    (askId: string, shown: AssignShown) =>
+      update(askId, (entry) =>
+        entry.shown.error === shown.error &&
+        entry.shown.failed === shown.failed &&
+        entry.shown.pending === shown.pending &&
+        entry.shown.retryable === shown.retryable
+          ? entry
+          : { ...entry, shown }
+      ),
+    [update]
+  );
+  const writes = useMemo<AskAssignWrites>(() => {
+    const out = new Set<string>();
+    const live = new Set<string>();
+    for (const [askId, { shown }] of entries) {
+      if (shown.pending) out.add(askId);
+      if (shown.pending || shown.failed) live.add(askId);
+    }
+    const writeOf = (askId: string): IssueAssigneeWrite => {
+      const write = made.get(askId)?.current;
+      if (write === undefined) {
+        throw new Error(`Assign to me of ${askId} was pressed before the Inbox drew its write`);
+      }
+      return write;
+    };
+    return {
+      draw,
+      live,
+      of: (askId) => {
+        const shown = entries.get(askId)?.shown ?? NOTHING_SAVED;
+        return {
+          ...shown,
+          retry: shown.retryable
+            ? () => {
+                const retry = writeOf(askId).retry;
+                if (retry === undefined) return;
+                pressed.set(askId, pressOfWrite());
+                retry();
+                update(askId, (entry) => ({ ...entry, shown: SAVING }));
+              }
+            : undefined,
+          submit: (viewer) => {
+            pressed.set(askId, pressOfWrite());
+            writeOf(askId).submit(viewer);
+            update(askId, (entry) => ({ ...entry, shown: SAVING }));
+          },
+        };
+      },
+      out,
+      pressOf: (askId) => pressed.get(askId) ?? null,
+    };
+  }, [draw, entries, made, pressed, update]);
+  return (
+    <>
+      {[...entries].map(([askId, { issueKey }]) => (
+        <AssignWrite
+          askId={askId}
+          issueKey={issueKey}
+          key={askId}
+          made={made}
+          pressed={pressed}
+          report={report}
+        />
+      ))}
+      <AskAssignWritesContext value={writes}>{children}</AskAssignWritesContext>
+    </>
+  );
+}
+
+function AssignWrite({
+  askId,
+  issueKey,
+  made,
+  pressed,
+  report,
+}: {
+  askId: string;
+  issueKey: string;
+  made: Map<string, RefObject<IssueAssigneeWrite>>;
+  pressed: Map<string, WritePress>;
+  report: (askId: string, shown: AssignShown) => void;
+}): ReactNode {
+  const write = useIssueAssignee(issueKey, null);
+  const latest = useRef(write);
+  useLayoutEffect(() => {
+    latest.current = write;
+  });
+  useLayoutEffect(() => {
+    made.set(askId, latest);
+    return () => {
+      made.delete(askId);
+    };
+  }, [askId, made]);
+  const client = useQueryClient();
+  const [, holdThrough] = useReadBound(inboxKey);
+  const [landing, setLanding] = useState({ pending: write.pending, reading: false });
+  if (landing.pending !== write.pending) {
+    setLanding({ pending: write.pending, reading: landing.pending && !write.failed });
+  }
+  const { reading } = landing;
+  useLayoutEffect(() => {
+    if (!reading) return;
+    const done = () => setLanding((current) => ({ ...current, reading: false }));
+    const read = readOut(client, inboxKey);
+    if (read === undefined) {
+      done();
+      return;
+    }
+    void holdThrough(read, pressed.get(askId) ?? null).then(done);
+  }, [askId, client, holdThrough, pressed, reading]);
+  const { error, failed } = write;
+  const pending = write.pending || reading;
+  const retryable = write.retry !== undefined;
+  useLayoutEffect(() => {
+    report(askId, { error, failed, pending, retryable });
+  }, [askId, error, failed, pending, report, retryable]);
+  return null;
+}
+
 export function AssignToMe({
   askId,
   issueKey,
-  onLive,
   viewer,
 }: {
-  /** The row this control sits in; liveness is registered per row, never per issue, so a
-   *  sibling row of the same issue leaving the list cannot drop this row's registration. */
   askId: string;
   issueKey: string;
-  /** Registers the row of the ask its write was pressed on while that write is in flight or
-   *  failed; unregistered once it settles cleanly or the control unmounts. */
-  onLive: (askId: string, live: boolean) => void;
   viewer: string;
 }): ReactNode {
-  // Offered on an issue nobody holds, it stands on no assignee, and draws none: its words say
-  // whether its write is out, not who holds the issue.
-  const write = useIssueAssignee(issueKey, null);
-  // The row held is the one the live save was pressed on, which is this row's unless a host has
-  // drawn the control for another ask since that press. The save carries its issue and not the
-  // row it was pressed on (`useIssueAssignee`), so the control keeps that row's ask itself.
-  const [pressedOn, setPressedOn] = useState<string | undefined>(undefined);
-  useLiveRegistration(write.pending || write.failed ? pressedOn : undefined, onLive);
+  const writes = useInboxWrites(AskAssignWritesContext);
+  const { draw } = writes;
+  useLayoutEffect(() => draw(askId, issueKey), [askId, draw, issueKey]);
+  const write = writes.of(askId);
+  const held = useHeldThroughAnswer(write.pending);
   return (
     <>
       <button
-        aria-label={`Assign ${issueKey} to me`}
+        aria-label={write.pending ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
         className={`min-h-11 shrink-0 rounded-lg px-2 py-1 text-xs font-medium md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-        disabled={write.pending}
-        onClick={() => {
-          setPressedOn(askId);
-          write.submit(viewer);
-        }}
+        data-inbox-assign=""
+        {...heldPress(held, () => write.submit(viewer))}
         type="button"
       >
         {write.pending ? "Assigning…" : "Assign to me"}

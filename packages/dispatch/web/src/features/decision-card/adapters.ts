@@ -1,32 +1,42 @@
-import type { Artifact, Decision } from "../../api/types";
+import type { Actor, Artifact, DecisionEntry, DisplayTree } from "../../api/types";
+import { isPersonDecision } from "../issue/decision-entries";
+import { decisionHeading } from "../issue/decision-heading";
+import { blocksBelowHeading, holdsUnsureParagraph, pieceMarkdown } from "../issue/decision-text";
 import { blockFragment } from "../refs/block-reference";
-import { buildIssuePath, documentItemPath } from "../refs/routes";
-import type { CardDecision, CardLink, CardPaths } from "./DecisionCard";
+import { buildIssuePath } from "../refs/page-routes";
+import { documentItemPath, parseDispatchReference, referenceHref } from "../refs/routes";
+import { decisionContent } from "./change-anchor";
+import type { CardDecision, CardLink, CardPaths, DecisionText } from "./DecisionCard";
 
-/** A statement's words, as the caller's batched read of the statements' names gives them: the
- *  words and the server's reading of them, or no words until the read answers for it. */
 export type StatementWords = Pick<CardLink, "text" | "text_tree">;
 
-/**
- * A decision of the bare `decisions` member of `GET /api/v1/issues/{key}/decisions`
- * (`model.Decision`) as the card draws it (R20): its `unsure` is the level, and the read holds no
- * author, no level and no reason apart from the text. Only a tie to a block is a statement it
- * shaped, as the tab and the margin read the ties on `main`. A Keep names its person by login.
- */
-export function fromDecision(decision: Decision): CardDecision {
+function deciderOf(decider: NonNullable<DecisionEntry["decided_by"]>): Actor {
+  if (decider.kind === "person") return { id: decider.id, kind: "user" };
+  return decider.title === undefined
+    ? { id: decider.id, kind: decider.kind }
+    : { id: decider.id, kind: decider.kind, origin: { session_title: decider.title } };
+}
+
+export function fromEntry(entry: DecisionEntry): CardDecision {
+  const ask = entry.node.kind === "ask";
+  const own = decisionContent(entry);
+  const text = ask ? (entry.answer ?? (entry.selected ?? []).join(", ")) : own.text;
+  const tree = ask ? entry.answer_tree : own.tree;
+  const reason = entry.uncertainty_reason ?? "";
   return {
-    asks: decision.asks ?? [],
-    changed_at: decision.changed_at,
-    heading: decision.heading,
-    kept_by: decision.kept === null ? undefined : { id: decision.kept.kept_by, kind: "user" },
-    kind: decision.kind === "person" ? "person" : "agent",
-    links: (decision.links ?? []).flatMap((link) =>
+    asks: ask ? [entry.node.id] : (entry.from_ask ?? []),
+    changed_at: entry.changed_at,
+    ...(entry.decided_by === null ? {} : { decided_by: deciderOf(entry.decided_by) }),
+    heading: decisionHeading(entry),
+    ...(entry.kept_by === null ? {} : { kept_by: { id: entry.kept_by, kind: "user" } }),
+    kind: isPersonDecision(entry) ? "person" : "agent",
+    links: (entry.shaped ?? []).flatMap((link) =>
       link.to.block_id === undefined
         ? []
         : [
             {
               block_id: link.to.block_id,
-              changed_at: link.to.changed_at,
+              changed_since_tie: link.changed_since_tie,
               created_at: link.created_at,
               ref: link.to.ref,
               stale: link.stale,
@@ -34,19 +44,19 @@ export function fromDecision(decision: Decision): CardDecision {
             },
           ]
     ),
-    replaced: decision.replaced,
-    text: decision.text,
-    text_tree: decision.text_tree,
-    unsure: decision.unsure,
-    waiting_review: decision.waiting_review,
+    replaced: entry.replaced,
+    text,
+    ...(tree === undefined ? {} : { text_tree: tree }),
+    ...(entry.uncertainty === null ? {} : { uncertainty: entry.uncertainty }),
+    ...(reason === "" || holdsUnsureParagraph(entry.text_tree, entry.text, { wholeText: ask })
+      ? {}
+      : { uncertainty_reason: reason }),
+    unsure: entry.uncertainty === "high",
+    waiting_review: entry.waiting_review,
+    whole_text: ask,
   };
 }
 
-/** `card` with the words of each statement it shaped that the decision's read holds none for -
- *  the bare read sends none today - from the caller's one batched read of the statements' names
- *  (`statementOf`: `useStatementExcerpts`, or Dashboard's names read), which gives none until it
- *  answers for one, so the card reads no statement of its own and draws the card's word for a
- *  statement it shaped (`DECISION_LINK_WORDS.statement`) until then. */
 export function withStatementTexts(
   card: CardDecision,
   statementOf: (reference: string) => StatementWords
@@ -61,42 +71,24 @@ export function withStatementTexts(
   };
 }
 
-/** A directive's own opening line, `:::plan_task{#t1 serves="…"}`, and its closing fence. */
-const DIRECTIVE_OPENER = /^:{3,}[a-z_]/;
-const DIRECTIVE_FENCE = /^:{3,}\s*$/;
-
-/**
- * The words of the name the batched reference read gives a target (`ReferenceTarget.name`).
- * The read names a document's block by its stored excerpt, which is the block's source: a typed
- * block is a directive, so its excerpt opens on the directive's line - its type and its
- * attributes - and, where the excerpt holds the whole block, ends on its closing fence. Both are
- * markup and no word of the block (R21), so they are left out. Any other name is left as the
- * read gives it. The page names a target by it (`issue-page/target-naming.ts`), and a card's
- * statement line reads it (`useStatementExcerpts`).
- */
-export function blockWords(name: string): string {
-  const lines = name.trimEnd().split("\n");
-  if (!DIRECTIVE_OPENER.test(lines[0] ?? "")) return name;
-  lines.shift();
-  if (DIRECTIVE_FENCE.test(lines.at(-1) ?? "")) lines.pop();
-  return lines.join("\n").trim();
+export function textBelowHeading(
+  { markdown, tree, wholeText }: DecisionText,
+  name: string | undefined
+): DecisionText {
+  if (tree === undefined) {
+    return {
+      markdown: pieceMarkdown(blocksBelowHeading(markdown, name, { wholeText }).join("\n\n")),
+    };
+  }
+  const content = tree.content;
+  if (!Array.isArray(content)) return { markdown, tree, wholeText };
+  return {
+    markdown,
+    tree: { ...tree, content: blocksBelowHeading(content as DisplayTree[], name) },
+    wholeText,
+  };
 }
 
-/** The blocks of a decision's text below its heading, as the browser splits a text whose answer
- *  carried no reading of it - a pod of the build before this one serves none during a rolling
- *  deploy: by its blank lines, each block trimmed, an empty one and a heading left out. The
- *  heading is the decision's own, which the card draws above the text, or one written inside
- *  it. */
-export function markdownBodyBlocks(text: string): string[] {
-  return text
-    .split(/\n\s*\n/)
-    .map((block) => block.trim())
-    .filter((block) => block !== "" && !block.startsWith("#"));
-}
-
-/** The path that opens the issue's spec at `blockId`: through the spec's own document route when
- *  the issue's documents are loaded (`spec`), as every in-app block link is built, and else by
- *  the block's fragment on the issue's spec. */
 export function specBlockPath(
   issueKey: string,
   spec: Artifact | undefined,
@@ -107,11 +99,14 @@ export function specBlockPath(
     : documentItemPath(spec, { blockID: blockId, id: blockId, kind: "comment" });
 }
 
-/** Where a card's links go on issue `issueKey`'s surfaces: an ask to its address on the issue,
- *  and a statement it shaped to its block of the spec (`specBlockPath`). */
 export function cardPaths(issueKey: string, spec: Artifact | undefined): CardPaths {
   return {
     ask: (id) => buildIssuePath({ id, key: issueKey, kind: "ask" }),
-    statement: (blockId) => specBlockPath(issueKey, spec, blockId),
+    statement: (link) => {
+      const route = link.ref === undefined ? undefined : parseDispatchReference(link.ref);
+      const href =
+        route?.kind === "artifact" && route.block !== undefined ? referenceHref(route) : undefined;
+      return href ?? specBlockPath(issueKey, spec, link.block_id);
+    },
   };
 }

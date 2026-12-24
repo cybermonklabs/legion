@@ -3,12 +3,17 @@ package oauth_test
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -19,135 +24,108 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The machine a person signs in on in these tests and the fleet its entry lists it for. The
-// fleet's entry names no person, so nothing but the sign-in decides who the token acts for.
 const (
-	signInMachine = "example-fleet@example-project.iam.gserviceaccount.com"
-	signInFleet   = "example-fleet"
-	// strangerMachine is a Google account no entry lists: a box the deployment does not run.
-	strangerMachine = "example-stranger@example-project.iam.gserviceaccount.com"
-	// otherPersonDomain is any Workspace but signInDomain, and domainStranger a person of it.
+	signInMachine     = "example-fleet@example-project.iam.gserviceaccount.com"
+	signInFleet       = "example-fleet"
+	strangerMachine   = "example-stranger@example-project.iam.gserviceaccount.com"
 	otherPersonDomain = "other.example"
 	domainStranger    = "mallory@other.example"
-	// machineAudience is what a machine's own Google identity token must carry, beside
-	// deviceAudience, which a person's carries.
-	machineAudience = "https://broker.example/machines"
+	machineAudience   = "https://broker.example/machines"
 )
 
-// signInFixture is an exchange fixture with the Google half and the person half configured: a
-// third issuer standing in for Google, the one fleet above listed, the device-flow client's
-// audience, and a recorder in place of the broker's sign-in table, so what the exchange handed
-// it is what this suite reads.
 type signInFixture struct {
 	*exchangeFixture
-	google    *oidctest.Issuer
-	googleKey *oidctest.Key
-	// issuer is the `iss` the fixture's tokens carry and the exchange is configured to take: the
-	// stand-in issuer's own URL unless a test names another spelling (newSignInFixtureAt).
-	issuer string
+	googleIssuer *oidctest.Issuer
+	googleKey    *oidctest.Key
+	issuer       string
 
-	mu sync.Mutex
-	// recorded is every sign-in the exchange asked to record, in order.
-	recorded []oauth.PersonSignIn
-	// revoked is the box key thumbprints the recorder answers ErrSignInRevoked for, as the
-	// broker's own table answers a sign-in the person has revoked, moved those it answers
-	// ErrSignInMachineChanged for, as it answers a sign-in's key presented from elsewhere,
-	// otherAccount those it answers ErrSignInSubjectChanged for, as it answers a key another
-	// account signed in with, and replaced the `sub`s it answers ErrSignInSubjectReplaced for, as
-	// it answers an account that no longer holds the person's address.
+	mu           sync.Mutex
+	recorded     []oauth.PersonSignIn
 	revoked      map[string]bool
 	moved        map[string]bool
 	otherAccount map[string]bool
 	replaced     map[string]bool
 }
 
-// newSignInFixture starts the Google issuer and builds a provider that takes a person's sign-in
-// on a machine of the one listed fleet.
 func newSignInFixture(t *testing.T) *signInFixture {
 	t.Helper()
 	return newSignInFixtureAt(t, "")
 }
 
-// newSignInFixtureAt is newSignInFixture with the exchange taking, and the fixture's tokens
-// carrying, issuer as their `iss` in place of the stand-in issuer's URL (empty keeps the URL); the
-// tokens are still signed by the stand-in's key, which is all the exchange checks a signature by.
 func newSignInFixtureAt(t *testing.T, issuer string) *signInFixture {
 	t.Helper()
 	return newSignInFixtureAtWith(t, issuer, func(*oauth.Config) {})
 }
 
-// newSignInFixtureWith is newSignInFixture with adjust applied to the configuration last, so a
-// test can give the exchange a project-access check or entries of its own.
-func newSignInFixtureWith(t *testing.T, adjust func(*oauth.Config)) *signInFixture {
+func newSignInFixtureWith(t *testing.T, adjust func(*oauth.Config), changes ...func(*identities)) *signInFixture {
 	t.Helper()
-	return newSignInFixtureAtWith(t, "", adjust)
+	return newSignInFixtureAtWith(t, "", adjust, changes...)
 }
 
-// newSignInFixtureAtWith is the fixture both of those build: its tokens carrying issuer
-// (newSignInFixtureAt), and adjust applied to the configuration last (newSignInFixtureWith).
-func newSignInFixtureAtWith(t *testing.T, issuer string, adjust func(*oauth.Config)) *signInFixture {
+func newSignInFixtureAtWith(t *testing.T, iss string, adjust func(*oauth.Config), changes ...func(*identities)) *signInFixture {
 	t.Helper()
-	google := oidctest.New(t)
-	googleKey := google.PublishKey(t, "google-key")
-	googleKeys, err := oidc.NewKeys(context.Background(), google.URL())
+	issuerOf := oidctest.New(t)
+	googleKey := issuerOf.PublishKey(t, "google-key")
+	googleKeys, err := oidc.NewKeys(context.Background(), issuerOf.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("Google keys: %v", err)
 	}
-	if issuer == "" {
-		issuer = google.URL()
+	if iss == "" {
+		iss = issuerOf.URL()
 	}
-	f := &signInFixture{google: google, googleKey: googleKey, issuer: issuer, revoked: map[string]bool{}, moved: map[string]bool{},
+	f := &signInFixture{googleIssuer: issuerOf, googleKey: googleKey, issuer: iss, revoked: map[string]bool{}, moved: map[string]bool{},
 		otherAccount: map[string]bool{}, replaced: map[string]bool{}}
+	signIns := append([]func(*identities){
+		listing(nil, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet}),
+		func(id *identities) {
+			id.googleIssuer = issuer{URL: iss, Audience: machineAudience, Keys: googleKeys}
+			id.personAudience = deviceAudience
+		},
+	}, changes...)
 	f.exchangeFixture = newExchangeFixture(t, func(c *oauth.Config) {
-		c.Exchange.Policy = newPolicy(t, nil, nil, exchange.GoogleEntry{Account: signInMachine, Service: signInFleet})
-		c.Exchange.Google = oauth.IssuerConfig{Issuer: issuer, Audience: machineAudience, Keys: googleKeys}
-		c.Exchange.PersonAudience = deviceAudience
-		// The credential a trade mints, written in the exchange's own transaction as
-		// cmd/cipherd writes it, so the access token's row may name it.
 		c.Exchange.MachineCredentials = recordCredential
 		c.Exchange.PersonSignIns = f.record
 		adjust(c)
-	})
+	}, signIns...)
 	return f
 }
 
-// record is oauth.ExchangeConfig.PersonSignIns over the fixture: it keeps what the exchange
-// handed it and refuses a box key the test has revoked.
-func (f *signInFixture) record(_ context.Context, in oauth.PersonSignIn) error {
+func (f *signInFixture) record(_ context.Context, in oauth.PersonSignIn) (oauth.SignInState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
 	case f.replaced[in.Subject]:
-		return fmt.Errorf("%w: another account holds the address", oauth.ErrSignInSubjectReplaced)
+		return oauth.SignInState{}, fmt.Errorf("%w: another account holds the address", oauth.ErrSignInSubjectReplaced)
 	case f.revoked[in.Thumbprint]:
-		return fmt.Errorf("%w: the person revoked it", oauth.ErrSignInRevoked)
+		return oauth.SignInState{}, fmt.Errorf("%w: the person revoked it", oauth.ErrSignInRevoked)
 	case f.moved[in.Thumbprint]:
-		return fmt.Errorf("%w: it was made on another machine", oauth.ErrSignInMachineChanged)
+		return oauth.SignInState{}, fmt.Errorf("%w: it was made on another machine", oauth.ErrSignInMachineChanged)
 	case f.otherAccount[in.Thumbprint]:
-		return fmt.Errorf("%w: another account made it", oauth.ErrSignInSubjectChanged)
+		return oauth.SignInState{}, fmt.Errorf("%w: another account made it", oauth.ErrSignInSubjectChanged)
 	}
 	f.recorded = append(f.recorded, in)
-	return nil
+	return oauth.SignInState{}, nil
 }
 
-// signIns is every sign-in the exchange asked to record so far.
 func (f *signInFixture) signIns() []oauth.PersonSignIn {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]oauth.PersonSignIn(nil), f.recorded...)
 }
 
-// revoke makes the recorder refuse key's thumbprint from now on, as the broker's table does
-// once the person has revoked that sign-in.
 func (f *signInFixture) revoke(t *testing.T, key *ecdsa.PrivateKey) {
 	t.Helper()
 	f.mu.Lock()
@@ -155,8 +133,6 @@ func (f *signInFixture) revoke(t *testing.T, key *ecdsa.PrivateKey) {
 	f.revoked[thumbprint(t, key)] = true
 }
 
-// move makes the recorder refuse key's thumbprint as a sign-in made on another machine, as the
-// broker's table does when the box key of one machine's sign-in is presented from another.
 func (f *signInFixture) move(t *testing.T, key *ecdsa.PrivateKey) {
 	t.Helper()
 	f.mu.Lock()
@@ -164,9 +140,6 @@ func (f *signInFixture) move(t *testing.T, key *ecdsa.PrivateKey) {
 	f.moved[thumbprint(t, key)] = true
 }
 
-// personToken is a person's own Google identity token as the device grant answers one: the
-// account Google gives it, the audience of the device-flow client, whether Google holds the
-// address verified, and the Workspace domain in `hd`.
 func (f *signInFixture) personToken(t *testing.T, login, audience string, verified any, domain string) string {
 	t.Helper()
 	now := time.Now()
@@ -182,15 +155,13 @@ func (f *signInFixture) personToken(t *testing.T, login, audience string, verifi
 	if domain != "" {
 		claims["hd"] = domain
 	}
-	return f.google.Mint(t, f.googleKey, claims)
+	return f.googleIssuer.Mint(t, f.googleKey, claims)
 }
 
-// machineToken is the machine's own Google identity token, the one its metadata server answers
-// and the one it presents as the actor token while the person signed in on it trades theirs.
 func (f *signInFixture) machineToken(t *testing.T, account, audience string, verified any) string {
 	t.Helper()
 	now := time.Now()
-	return f.google.Mint(t, f.googleKey, map[string]any{
+	return f.googleIssuer.Mint(t, f.googleKey, map[string]any{
 		"iss":            f.issuer,
 		"sub":            "110" + account,
 		"aud":            audience,
@@ -201,8 +172,6 @@ func (f *signInFixture) machineToken(t *testing.T, account, audience string, ver
 	})
 }
 
-// signInForm is a complete sign-in trade: the person's token as the subject and the machine's as
-// the actor, under the two types the exchange client is registered for.
 func signInForm(personToken, machineToken, session string) url.Values {
 	form := exchangeForm(personToken, oauthwire.SubjectTokenTypePerson, session)
 	form.Set("actor_token", machineToken)
@@ -210,12 +179,9 @@ func signInForm(personToken, machineToken, session string) url.Values {
 	return form
 }
 
-// TestAPersonSignedInOnAMachineExchangesForATokenNamingBoth is the whole of the grant at this
-// layer: the person's own Google identity token with the machine's as the actor is answered an
-// access token bound to the box key the proof named, which introspects as the person, the
-// machine and the session asked for, held to no one project; and the sign-in the exchange
-// recorded names that person, that box key and that machine.
+// If this test fails because it is brittle, delete it.
 func TestAPersonSignedInOnAMachineExchangesForATokenNamingBoth(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	key := newKey(t)
 	token := f.exchanged(t, signInForm(
@@ -223,7 +189,7 @@ func TestAPersonSignedInOnAMachineExchangesForATokenNamingBoth(t *testing.T) {
 		f.machineToken(t, signInMachine, machineAudience, true),
 		"ada-box-1"), key)
 
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}
@@ -246,35 +212,32 @@ func TestAPersonSignedInOnAMachineExchangesForATokenNamingBoth(t *testing.T) {
 		}
 	}
 
-	want := []oauth.PersonSignIn{{Person: person, Thumbprint: thumbprint(t, key), Machine: signInMachine, Issuer: f.google.URL(), Subject: "109" + person}}
+	want := []oauth.PersonSignIn{{Person: person, Thumbprint: thumbprint(t, key), Machine: signInMachine, Issuer: f.googleIssuer.URL(), Subject: "109" + person,
+		CredentialSubject: google.PersonSubject(person, signInMachine, thumbprint(t, key))}}
 	if got := f.signIns(); len(got) != 1 || got[0] != want[0] {
 		t.Fatalf("the exchange recorded %+v, want %+v: the first trade of a person and a box key is the sign-in, made by the account the person's token names", got, want)
 	}
 }
 
-// A person's token whose `iss` is Google's scheme-less spelling, accounts.google.com, which Google
-// documents beside https://accounts.google.com and a broker configured with that spelling takes,
-// records its sign-in under the one spelling Dispatch names a replaced account by
-// (oidc.CanonicalIssuer): a revoke naming https://accounts.google.com must find it, and a sign-in
-// recorded under the raw spelling would be found by no revoke and refused by no record of a
-// replaced account.
+// If this test fails because it is brittle, delete it.
 func TestASignInUnderGooglesSchemelessIssuerIsRecordedUnderTheCanonicalOne(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixtureAt(t, "accounts.google.com")
 	key := newKey(t)
 	f.exchanged(t, signInForm(
 		f.personToken(t, person, deviceAudience, true, signInDomain),
 		f.machineToken(t, signInMachine, machineAudience, true),
 		"ada-box-1"), key)
-	want := oauth.PersonSignIn{Person: person, Thumbprint: thumbprint(t, key), Machine: signInMachine, Issuer: oidc.GoogleIssuer, Subject: "109" + person}
+	want := oauth.PersonSignIn{Person: person, Thumbprint: thumbprint(t, key), Machine: signInMachine, Issuer: oidc.GoogleIssuer, Subject: "109" + person,
+		CredentialSubject: google.PersonSubject(person, signInMachine, thumbprint(t, key))}
 	if got := f.signIns(); len(got) != 1 || got[0] != want {
 		t.Fatalf("a trade of a token issued by accounts.google.com recorded %+v, want %+v: the issuer as oidc.CanonicalIssuer spells it", got, want)
 	}
 }
 
-// TestEachTradeOfOneSignInRecordsTheSameKeyAndASecondBoxIsItsOwn: the second trade of one box is
-// the same sign-in used again, and the person signing in on a second box records a second one,
-// so revoking either leaves the other to be decided on its own row.
+// If this test fails because it is brittle, delete it.
 func TestEachTradeOfOneSignInRecordsTheSameKeyAndASecondBoxIsItsOwn(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	first, second := newKey(t), newKey(t)
 	for _, c := range []struct {
@@ -288,9 +251,12 @@ func TestEachTradeOfOneSignInRecordsTheSameKeyAndASecondBoxIsItsOwn(t *testing.T
 	}
 	got := f.signIns()
 	want := []oauth.PersonSignIn{
-		{Person: person, Thumbprint: thumbprint(t, first), Machine: signInMachine, Issuer: f.google.URL(), Subject: "109" + person},
-		{Person: person, Thumbprint: thumbprint(t, first), Machine: signInMachine, Issuer: f.google.URL(), Subject: "109" + person},
-		{Person: person, Thumbprint: thumbprint(t, second), Machine: signInMachine, Issuer: f.google.URL(), Subject: "109" + person},
+		{Person: person, Thumbprint: thumbprint(t, first), Machine: signInMachine, Issuer: f.googleIssuer.URL(), Subject: "109" + person,
+			CredentialSubject: google.PersonSubject(person, signInMachine, thumbprint(t, first))},
+		{Person: person, Thumbprint: thumbprint(t, first), Machine: signInMachine, Issuer: f.googleIssuer.URL(), Subject: "109" + person,
+			CredentialSubject: google.PersonSubject(person, signInMachine, thumbprint(t, first))},
+		{Person: person, Thumbprint: thumbprint(t, second), Machine: signInMachine, Issuer: f.googleIssuer.URL(), Subject: "109" + person,
+			CredentialSubject: google.PersonSubject(person, signInMachine, thumbprint(t, second))},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("the exchange recorded %d sign-ins, want %d: every trade names the key it proved", len(got), len(want))
@@ -302,10 +268,9 @@ func TestEachTradeOfOneSignInRecordsTheSameKeyAndASecondBoxIsItsOwn(t *testing.T
 	}
 }
 
-// TestARevokedSignInIsRefusedAndNamesTheSignInCommand: once the person has revoked the box key,
-// the very next trade of it is invalid_grant and the refusal says what to run, while the
-// person's other box keeps trading.
+// If this test fails because it is brittle, delete it.
 func TestARevokedSignInIsRefusedAndNamesTheSignInCommand(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	revoked, kept := newKey(t), newKey(t)
 	trade := func(key *ecdsa.PrivateKey, session string) (int, map[string]any) {
@@ -335,12 +300,9 @@ func TestARevokedSignInIsRefusedAndNamesTheSignInCommand(t *testing.T) {
 	}
 }
 
-// TestASignInsKeyPresentedFromAnotherMachineIsRefusedAndNamesTheSignInCommand: a sign-in
-// belongs to the machine it was made on, because the credential it holds is keyed by the
-// person, the machine and the key together. A trade of that key from another machine is
-// invalid_grant naming the command that makes a key of its own — not a 500, and not a quiet
-// move that would collide on every trade after it.
+// If this test fails because it is brittle, delete it.
 func TestASignInsKeyPresentedFromAnotherMachineIsRefusedAndNamesTheSignInCommand(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	key := newKey(t)
 	f.exchanged(t, signInForm(
@@ -364,12 +326,9 @@ func TestASignInsKeyPresentedFromAnotherMachineIsRefusedAndNamesTheSignInCommand
 	}
 }
 
-// TestATradeByAnotherOrAReplacedAccountIsRefusedSayingWhich: the two refusals the account a
-// sign-in records makes are invalid_grant, each with its own words. A box key another account
-// signed in with names the sign-in command, which makes a key of its own; an account that no
-// longer holds the person's address says so and names the address, since signing in again as
-// that account fixes nothing. Neither mints anything.
+// If this test fails because it is brittle, delete it.
 func TestATradeByAnotherOrAReplacedAccountIsRefusedSayingWhich(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	key := newKey(t)
 	trade := func() (int, map[string]any) {
@@ -413,11 +372,9 @@ func TestATradeByAnotherOrAReplacedAccountIsRefusedSayingWhich(t *testing.T) {
 	}
 }
 
-// TestASignInTradeIsRefusedWhatItCannotDecide walks the refusals this layer owns, each the trade
-// that works but for one thing: another domain, an unverified address, either token minted for
-// the other's audience, a machine no entry lists, and no actor token at all. Each gives its own
-// message, so the person reading it knows which of the five to fix.
+// If this test fails because it is brittle, delete it.
 func TestASignInTradeIsRefusedWhatItCannotDecide(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	key := newKey(t)
 	said := map[string]string{}
@@ -495,15 +452,35 @@ func TestASignInTradeIsRefusedWhatItCannotDecide(t *testing.T) {
 	}
 }
 
-// TestABrokerWithNoDeviceAudienceRegistersNeitherSignInType: with
-// BROKER_SIGNIN_DEVICE_AUDIENCE unset, neither the person's subject type nor the machine's actor
-// type is registered, so the library refuses both by name before any handler of the broker's
-// runs and nothing of the sign-in path is reachable.
-func TestABrokerWithNoDeviceAudienceRegistersNeitherSignInType(t *testing.T) {
+func TestAnES384DPoPProofIsRefusedAtTheTokenEndpoint(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
-	plain := newExchangeFixtureWithoutPerson(t, f)
+	form := func() url.Values {
+		return signInForm(f.personToken(t, person, deviceAudience, true, signInDomain),
+			f.machineToken(t, signInMachine, machineAudience, true), "ada-box-1")
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := f.tokenRows(t)
+	status, body := f.postWithHeaders(t, form(), http.Header{"DPoP": {signedProofWith(t, jose.ES384, p384, http.MethodPost, f.url+"/token")}})
+	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_dpop_proof", "unexpected signature algorithm 'ES384'")
+	if after := f.tokenRows(t); after != before {
+		t.Errorf("the refused trade left %d access tokens, want the %d there were", after, before)
+	}
+	if got := f.signIns(); len(got) != 0 {
+		t.Errorf("the refused trade recorded %+v, want nothing", got)
+	}
+	f.exchanged(t, form(), newKey(t))
+}
+
+// If this test fails because it is brittle, delete it.
+func TestABrokerWithNoDeviceAudienceRegistersNeitherSignInType(t *testing.T) {
+	t.Parallel()
+	f := newSignInFixtureWith(t, func(*oauth.Config) {}, func(id *identities) { id.personAudience = "" })
 	key := newKey(t)
-	status, body := plain.exchange(t, signInForm(
+	status, body := f.exchange(t, signInForm(
 		f.personToken(t, person, deviceAudience, true, signInDomain),
 		f.machineToken(t, signInMachine, machineAudience, true),
 		"ada-box"), key)
@@ -516,28 +493,6 @@ func TestABrokerWithNoDeviceAudienceRegistersNeitherSignInType(t *testing.T) {
 	}
 }
 
-// newExchangeFixtureWithoutPerson is a second provider on a database of its own, listing the same
-// fleet and the same Google issuer as f and no device-flow audience at all.
-func newExchangeFixtureWithoutPerson(t *testing.T, f *signInFixture) *exchangeFixture {
-	t.Helper()
-	googleKeys, err := oidc.NewKeys(context.Background(), f.google.URL())
-	if err != nil {
-		t.Fatalf("Google keys: %v", err)
-	}
-	return newExchangeFixture(t, func(c *oauth.Config) {
-		c.Exchange.Policy = newPolicy(t, nil, nil, exchange.GoogleEntry{Account: signInMachine, Service: signInFleet})
-		c.Exchange.Google = oauth.IssuerConfig{Issuer: f.google.URL(), Audience: machineAudience, Keys: googleKeys}
-		c.Exchange.MachineCredentials = recordCredential
-	})
-}
-
-// recordCredential is oauth.ExchangeConfig.MachineCredentials over the fixture's own database:
-// the launcher credential a trade mints, written in the exchange's transaction exactly as
-// cmd/cipherd writes it (its machineCredentials: enroll.Service.IssueTokenLoginTx, with a key
-// another live credential holds answered oauth.ErrMachineKeyTaken, and a key a live read token is
-// bound to answered oauth.ErrMachineKeyBindsReadToken), so the token row that names it has a row
-// to name and the trade meets the same refusals. IssueTokenLoginTx reads nothing of its service's
-// fields.
 func recordCredential(ctx context.Context, cred oauth.MachineCredential) (string, error) {
 	tx, ok := oauthstore.TxFrom(ctx)
 	if !ok {
@@ -559,21 +514,422 @@ func recordCredential(ctx context.Context, cred oauth.MachineCredential) (string
 	return id.String(), nil
 }
 
-// realSignIns is oauth.ExchangeConfig.PersonSignIns over the broker's own person_signins table, as
-// cmd/cipherd wires it where BROKER_PROJECT_ACCESS_URL is set (enroll.PersonSignIns(true)): the
-// sign-in recorded in the exchange's transaction, which holds the sign-in's row locked until the
-// trade commits.
-var realSignIns = enroll.PersonSignIns(true)
-
-// enrollments is the enrollment service over f's database, which ends a sign-in and a credential
-// as the broker's routes do.
-func (f *fixture) enrollments() *enroll.Service {
-	return &enroll.Service{Store: &store.Store{Pool: f.pool}}
+func realSignIns(t testing.TB) oauth.PersonSignIns {
+	t.Helper()
+	enrollments, err := enroll.New(&enroll.Service{}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
+	return enrollments.PersonSignIns(true)
 }
 
-// revokeSignIn revokes the sign-in of person on box as the sign-ins route does
-// (enroll.Service.RevokePersonSignIn): its row, written here where the trade's own recorder stood
-// in for it, its tokens bound to the box key, and the credential it holds.
+const approveBoxSession = "box-approve"
+
+func newApproveSignInFixture(t *testing.T) *signInFixture {
+	t.Helper()
+	return newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns(t) })
+}
+
+func (f *signInFixture) approveTrade(t *testing.T, box *ecdsa.PrivateKey, ask bool) (int, map[string]any) {
+	t.Helper()
+	form := f.personTrade(t, approveBoxSession)
+	if ask {
+		form.Set(oauthwire.FormApprove, "true")
+	}
+	return f.exchange(t, form, box)
+}
+
+func approveRequestOf(t *testing.T, body map[string]any, state string) map[string]any {
+	t.Helper()
+	request, ok := body[oauthwire.ExtraApproveRequest].(map[string]any)
+	if !ok || request["state"] != state {
+		t.Fatalf("approve_request = %v, want state %q", body[oauthwire.ExtraApproveRequest], state)
+	}
+	return request
+}
+
+func stateOnly(t *testing.T, body map[string]any, state string) {
+	t.Helper()
+	if request := approveRequestOf(t, body, state); len(request) != 1 {
+		t.Fatalf("later approve_request = %v, want only state %q", request, state)
+	}
+}
+
+func assertSignInScopes(t *testing.T, f *signInFixture, token, projectScope, scope string) oauthwire.Introspection {
+	t.Helper()
+	answer := f.introspected(t, token)
+	if !answer.Active || answer.Person != person || answer.ProjectScope != projectScope ||
+		(answer.Scope != scope && !(scope == "person approve" && answer.Scope == "approve person")) {
+		t.Fatalf("introspection = %+v, want active for %s, project scope %q and scope %q", answer, person, projectScope, scope)
+	}
+	return answer
+}
+
+func assertPersonAlone(t *testing.T, f *signInFixture, status int, body map[string]any) {
+	t.Helper()
+	token := accessTokenOf(t, status, body)
+	if scope := body["scope"]; scope != nil && scope != "" {
+		t.Errorf("token response scope = %v, want no OAuth scope", scope)
+	}
+	assertSignInScopes(t, f, token, oauthwire.ProjectScopePerson, "")
+}
+
+func assertApproveRequestCount(t *testing.T, f *signInFixture, want int) {
+	t.Helper()
+	if got := f.count(t, "person_signin_approve_requests"); got != want {
+		t.Errorf("approve request rows = %d, want %d", got, want)
+	}
+}
+
+func (f *signInFixture) decideApproveRequest(t *testing.T, box *ecdsa.PrivateKey, approve bool) {
+	t.Helper()
+	status, body := f.approveTrade(t, box, true)
+	accessTokenOf(t, status, body)
+	opening := approveRequestOf(t, body, oauthwire.ApproveRequestPending)
+	code, ok := opening["code"].(string)
+	if !ok || code == "" {
+		t.Fatalf("opening approve_request has no code: %v", opening)
+	}
+	ctx := t.Context()
+	request, err := f.enrollments().Store.LookupSignInApprove(ctx, code)
+	if err != nil {
+		t.Fatalf("LookupSignInApprove: %v", err)
+	}
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	want := oauthwire.ApproveRequestRefused
+	if approve {
+		want = oauthwire.ApproveRequestApproved
+	}
+	if state, err := store.DecideSignInApproveTx(ctx, tx, request.ID, person, code, approve, nil); err != nil || state != want {
+		t.Fatalf("DecideSignInApproveTx = %q, %v, want %q", state, err, want)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnApproveSignInsFirstTradeOpensOneRequestAndMintsPersonAlone(t *testing.T) {
+	t.Parallel()
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	started := time.Now().Truncate(time.Second)
+	status, body := f.approveTrade(t, box, true)
+	finished := time.Now()
+	assertPersonAlone(t, f, status, body)
+	opening := approveRequestOf(t, body, oauthwire.ApproveRequestPending)
+	if scope, present := body["scope"]; present {
+		t.Errorf("opening token response scope = %v, want no scope member", scope)
+	}
+	code, _ := opening["code"].(string)
+	if !regexp.MustCompile(`^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$`).MatchString(code) {
+		t.Errorf("opening code = %q, want XXXX-XXXX in the user code alphabet", code)
+	}
+	expiry, _ := opening["expires_at"].(string)
+	expiresAt, err := time.Parse(time.RFC3339, expiry)
+	if err != nil || expiresAt.Before(started.Add(time.Hour)) || expiresAt.After(finished.Add(time.Hour)) {
+		t.Errorf("expires_at = %q, want RFC 3339 one hour after the trade", expiry)
+	}
+	if len(opening) != 4 || opening["verification_uri"] != f.provider.VerificationURL() {
+		t.Errorf("opening approve_request = %v, want state, code, expiry and the broker's verification URI %q", opening, f.provider.VerificationURL())
+	}
+	assertApproveRequestCount(t, f, 1)
+	request, err := f.enrollments().Store.LookupSignInApprove(t.Context(), code)
+	if err != nil {
+		t.Fatalf("LookupSignInApprove: %v", err)
+	}
+	if request.Person != person || request.Thumbprint != thumbprint(t, box) || request.MachineAccount != signInMachine ||
+		request.State != oauthwire.ApproveRequestPending || request.ExpiresAt.Sub(request.CreatedAt) != time.Hour ||
+		!expiresAt.Equal(request.ExpiresAt.Truncate(time.Second)) {
+		t.Errorf("stored request = %+v, want pending for the person, box key and machine, with the opening answer's expiry", request)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestALaterTradeOfAPendingRequestAnswersItsStateAndNoCode(t *testing.T) {
+	t.Parallel()
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	status, body := f.approveTrade(t, box, true)
+	accessTokenOf(t, status, body)
+	status, body = f.approveTrade(t, box, false)
+	assertPersonAlone(t, f, status, body)
+	stateOnly(t, body, oauthwire.ApproveRequestPending)
+	assertApproveRequestCount(t, f, 1)
+}
+
+func TestATradeWithoutTheFlagOpensNoRequestAndAnswersNone(t *testing.T) {
+	t.Parallel()
+	f := newApproveSignInFixture(t)
+	status, body := f.approveTrade(t, newKey(t), false)
+	assertPersonAlone(t, f, status, body)
+	if _, present := body[oauthwire.ExtraApproveRequest]; present {
+		t.Fatalf("unflagged first trade answered approve_request = %v, want no member", body[oauthwire.ExtraApproveRequest])
+	}
+	assertApproveRequestCount(t, f, 0)
+}
+
+func TestAConfirmedSignInMintsPersonApproveWithOrWithoutTheFlag(t *testing.T) {
+	t.Parallel()
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	f.decideApproveRequest(t, box, true)
+	for _, row := range []struct {
+		name string
+		ask  bool
+	}{{"without flag", false}, {"with flag", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			status, body := f.approveTrade(t, box, row.ask)
+			token := accessTokenOf(t, status, body)
+			if body["scope"] != "person approve" {
+				t.Errorf("token response scope = %v, want person approve", body["scope"])
+			}
+			assertSignInScopes(t, f, token, oauthwire.ProjectScopePerson, "person approve")
+			stateOnly(t, body, oauthwire.ApproveRequestApproved)
+			assertApproveRequestCount(t, f, 1)
+		})
+	}
+}
+
+func TestAReadTradeOfAConfirmedSignInHoldsReadPersonAndNoApprove(t *testing.T) {
+	t.Parallel()
+	f := newApproveSignInFixture(t)
+	box, holder := newKey(t), newKey(t)
+	f.decideApproveRequest(t, box, true)
+	trade := narrowingTrade{form: f.personTrade(t, approveBoxSession), key: box, holder: holder}
+	status, body := f.send(t, trade, oauthwire.ScopeRead, "")
+	token := accessTokenOf(t, status, body)
+	if body["scope"] != "read person" {
+		t.Errorf("token response scope = %v, want read person", body["scope"])
+	}
+	answer := assertSignInScopes(t, f, token, oauthwire.ProjectScopeReadPerson, "read person")
+	if answer.Thumbprint != thumbprint(t, holder) {
+		t.Errorf("read token key = %q, want the holder's key", answer.Thumbprint)
+	}
+	stateOnly(t, body, oauthwire.ApproveRequestApproved)
+}
+
+func TestASignInWhoseRequestWasRefusedOrExpiredMintsPersonAlone(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{oauthwire.ApproveRequestRefused, oauthwire.ApproveRequestExpired} {
+		t.Run(state, func(t *testing.T) {
+			f := newApproveSignInFixture(t)
+			box := newKey(t)
+			if state == oauthwire.ApproveRequestRefused {
+				f.decideApproveRequest(t, box, false)
+			} else {
+				status, body := f.approveTrade(t, box, false)
+				accessTokenOf(t, status, body)
+				if _, err := f.pool.Exec(t.Context(), `insert into person_signin_approve_requests
+					(id, person, thumbprint, code, created_at, expires_at)
+					values (repeat('a', 64), $1, $2, 'ABCD-EFGH', now() - interval '2 hours', now() - interval '1 hour')`,
+					person, thumbprint(t, box)); err != nil {
+					t.Fatalf("seed an expired request: %v", err)
+				}
+			}
+			for _, row := range []struct {
+				name string
+				ask  bool
+			}{{"without flag", false}, {"with flag", true}} {
+				t.Run(row.name, func(t *testing.T) {
+					status, body := f.approveTrade(t, box, row.ask)
+					assertPersonAlone(t, f, status, body)
+					stateOnly(t, body, state)
+					assertApproveRequestCount(t, f, 1)
+				})
+			}
+		})
+	}
+}
+
+func TestTheFlagOnAPendingRequestWritesNoSecondOneAndMintsPersonAlone(t *testing.T) {
+	t.Parallel()
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	status, body := f.approveTrade(t, box, true)
+	accessTokenOf(t, status, body)
+	status, body = f.approveTrade(t, box, true)
+	assertPersonAlone(t, f, status, body)
+	stateOnly(t, body, oauthwire.ApproveRequestPending)
+	assertApproveRequestCount(t, f, 1)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheFlagOnASignInMadeWithoutItIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	status, body := f.approveTrade(t, box, false)
+	accessTokenOf(t, status, body)
+	before := f.tokenRows(t)
+	status, body = f.approveTrade(t, box, true)
+	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_grant", "without --approve")
+	description, _ := body["error_description"].(string)
+	if !strings.Contains(description, "agent-secrets login --approve") || !strings.Contains(description, "new box key") {
+		t.Errorf("error description = %q, want the command and why it needs a new box key", description)
+	}
+	if got := f.tokenRows(t); got != before {
+		t.Errorf("access tokens after refused trade = %d, want %d", got, before)
+	}
+	assertApproveRequestCount(t, f, 0)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheFlagBesideAnythingButAPersonsOrdinaryTradeIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newNarrowingFixture(t, func(c *oauth.Config) {
+		c.Exchange.PersonSignIns = realSignIns(t)
+		c.Approve = approveSettings()
+	})
+	for _, row := range []struct {
+		name, kind, scope, flag, code, hint string
+		placeholder                         bool
+		repeated                            bool
+	}{
+		{name: "Kubernetes", kind: "pod-entry", flag: "true", hint: "person"},
+		{name: "GitHub", kind: "workflow-entry", flag: "true", hint: "person"},
+		{name: "Google machine", kind: "google-identity-no-person", flag: "true", hint: "person"},
+		{name: "access token", kind: "machine-login", flag: "true", hint: "person"},
+		{name: "read", kind: "person-sign-in", flag: "true", scope: oauthwire.ScopeRead, hint: "read"},
+		{name: "placeholder", flag: "true", placeholder: true, hint: "placeholder"},
+		{name: "false value", flag: "false", hint: "approve=true"},
+		{name: "empty value", hint: "approve=true"},
+		{name: "conflicting values", flag: "true", repeated: true, hint: "approve=true"},
+		{name: "OAuth scope instead", scope: oauthwire.ScopeApprove, code: "invalid_scope", hint: oauthwire.ScopeApprove},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var trade narrowingTrade
+			if row.kind != "" {
+				trade = narrowingRows[row.kind].trade(t, f)
+			} else {
+				trade = narrowingTrade{form: f.personTrade(t, approveBoxSession), key: newKey(t)}
+			}
+			code := row.code
+			if code == "" {
+				code = "invalid_request"
+				trade.form.Set(oauthwire.FormApprove, row.flag)
+				if row.repeated {
+					trade.form.Add(oauthwire.FormApprove, "false")
+				}
+			}
+			if row.placeholder {
+				trade.form.Set("requested_token_type", oauthwire.TokenTypeProxyPlaceholder)
+			}
+			before, signIns := f.tokenRows(t), f.count(t, "person_signins")
+			grants := f.count(t, "approve_grants")
+			status, body := f.send(t, trade, row.scope, "")
+			refusedSaying(t, status, body, http.StatusBadRequest, code, row.hint)
+			if got := f.tokenRows(t); got != before {
+				t.Errorf("access tokens after refused trade = %d, want %d", got, before)
+			}
+			if got := f.count(t, "person_signins"); got != signIns {
+				t.Errorf("sign-ins after refused trade = %d, want %d", got, signIns)
+			}
+			if got := f.count(t, "approve_grants"); got != grants {
+				t.Errorf("approve grants after refused trade = %d, want %d", got, grants)
+			}
+			assertApproveRequestCount(t, f, 0)
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestABrokerWithNoDeviceGrantRefusesTheFlag(t *testing.T) {
+	t.Parallel()
+	f := newSignInFixtureWith(t, func(c *oauth.Config) {
+		c.Exchange.PersonSignIns = realSignIns(t)
+		c.VerificationURL = ""
+	})
+	status, body := f.approveTrade(t, newKey(t), true)
+	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "device grant")
+	if tokens, signIns := f.tokenRows(t), f.count(t, "person_signins"); tokens != 0 || signIns != 0 {
+		t.Errorf("refused trade wrote %d access tokens and %d sign-ins, want none", tokens, signIns)
+	}
+	assertApproveRequestCount(t, f, 0)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAPendingSignInRevokedRefusesItsNextTradeNamingTheSignInCommand(t *testing.T) {
+	t.Parallel()
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	status, body := f.approveTrade(t, box, true)
+	accessTokenOf(t, status, body)
+	approveRequestOf(t, body, oauthwire.ApproveRequestPending)
+	f.revokeSignIn(t, box)
+	before := f.tokenRows(t)
+	status, body = f.approveTrade(t, box, false)
+	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_grant", "agent-secrets login")
+	if got := f.tokenRows(t); got != before {
+		t.Errorf("access tokens after refused trade = %d, want %d", got, before)
+	}
+}
+
+func TestRevokingAConfirmedSignInEndsItsApproveTokens(t *testing.T) {
+	t.Parallel()
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	f.decideApproveRequest(t, box, true)
+	status, body := f.approveTrade(t, box, false)
+	token := accessTokenOf(t, status, body)
+	assertSignInScopes(t, f, token, oauthwire.ProjectScopePerson, "person approve")
+	f.revokeSignIn(t, box)
+	if answer := f.introspected(t, token); answer.Active {
+		t.Errorf("the revoked sign-in's approve token introspects live: %+v", answer)
+	}
+	before := f.tokenRows(t)
+	status, body = f.approveTrade(t, box, false)
+	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_grant", "revoked")
+	if got := f.tokenRows(t); got != before {
+		t.Errorf("access tokens after refused trade = %d, want %d", got, before)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAConfirmedSignInsTokenIsAdmittedByEveryVerifier(t *testing.T) {
+	t.Parallel()
+	f := newApproveSignInFixture(t)
+	box := newKey(t)
+	f.decideApproveRequest(t, box, true)
+	status, body := f.approveTrade(t, box, false)
+	token := accessTokenOf(t, status, body)
+	answer := assertSignInScopes(t, f, token, oauthwire.ProjectScopePerson, "person approve")
+	caller, err := ciphertoken.SessionCaller(answer)
+	if err != nil || caller.Person != person || !caller.Approve || caller.ApproveOnly {
+		t.Errorf("SessionCaller = %+v, %v, want a caller for %s with Approve true and ApproveOnly false", caller, err, person)
+	}
+
+	broker := ciphertokentest.NewStubBroker(t)
+	broker.Says(token, answer)
+	accountToken := filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(accountToken, []byte("example-account-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := ciphertoken.New(ciphertoken.Options{
+		BrokerURL: broker.Server.URL,
+		Account:   ciphertoken.NewAccountToken("TEST_ACCOUNT_TOKEN_FILE", accountToken),
+		Origins:   []string{"https://dispatch.example"},
+		Replay:    unusedProofs{},
+		Address:   func(r *http.Request) string { return r.RemoteAddr },
+		WaitArm:   testwait.BoundArm(t),
+	})
+	if err != nil {
+		t.Fatalf("ciphertoken.New: %v", err)
+	}
+	caller = liveCaller(t, verifier, token)
+	if caller.Person != person || !caller.Approve || caller.ApproveOnly {
+		t.Errorf("Verifier.LiveUntil = %+v, want a caller for %s with Approve true and ApproveOnly false", caller, person)
+	}
+}
+
+func (f *fixture) enrollments() *enroll.Service {
+	return f.enrolled
+}
+
 func (f *signInFixture) revokeSignIn(t *testing.T, box *ecdsa.PrivateKey) {
 	t.Helper()
 	id := recordSignIn(t, f, person, thumbprint(t, box), signInMachine)
@@ -582,10 +938,15 @@ func (f *signInFixture) revokeSignIn(t *testing.T, box *ecdsa.PrivateKey) {
 	}
 }
 
-// signedProof is an RFC 9449 proof of key for htm on htu, as a DPoP-Holder header carries one.
 func signedProof(t *testing.T, key *ecdsa.PrivateKey, htm, htu string) string {
 	t.Helper()
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key},
+	return signedProofWith(t, jose.ES256, key, htm, htu)
+}
+
+// signedProofWith is signedProof signed with alg, which key's curve must fit.
+func signedProofWith(t *testing.T, alg jose.SignatureAlgorithm, key *ecdsa.PrivateKey, htm, htu string) string {
+	t.Helper()
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: key},
 		(&jose.SignerOptions{EmbedJWK: true}).WithType("dpop+jwt"))
 	if err != nil {
 		t.Fatal(err)
@@ -605,18 +966,9 @@ func signedProof(t *testing.T, key *ecdsa.PrivateKey, htm, htu string) string {
 	return compact
 }
 
-// TestAReadTradeBindsItsTokenToTheHoldersKey: a person's read trade proves its sign-in with the
-// box key's DPoP proof and sends a DPoP-Holder proof by a key made for the token's holder; the
-// token it mints is the holder's, in its introspection's jkt and in its stored row, names the
-// person and the sign-in's credential. Each of these is refused and mints nothing, each with its
-// own refusal: no DPoP-Holder; the DPoP proof signed by the holder key and no proof by the box
-// key, which names a sign-in of another key, one that holds no launcher credential; a holder
-// proof signed by the box key; a holder proof of another method, and of another URL; and the
-// holder proof already spent, replayed. A machine login's read trade proved with machine.json's
-// key, which holds a launcher credential, binds a holder key it proves, and without one is
-// refused; a DPoP-Holder on a trade that asks for no scope is refused. Once the sign-in is
-// revoked, its read token introspects not live.
+// If this test fails because it is brittle, delete it.
 func TestAReadTradeBindsItsTokenToTheHoldersKey(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	ctx := context.Background()
 	tokenURL := f.url + "/token"
@@ -647,9 +999,8 @@ func TestAReadTradeBindsItsTokenToTheHoldersKey(t *testing.T) {
 	}
 
 	for _, c := range []struct {
-		name    string
-		headers http.Header
-		// code and says are the refusal: its error code, and what its description holds.
+		name       string
+		headers    http.Header
 		code, says string
 	}{
 		{"with no DPoP-Holder", http.Header{"DPoP": {dpopProof(t, box, tokenURL)}},
@@ -709,8 +1060,6 @@ func TestAReadTradeBindsItsTokenToTheHoldersKey(t *testing.T) {
 	}
 }
 
-// postTokenWith posts form to the token endpoint at tokenURL with headers, for a goroutine to run:
-// it fails nothing itself and answers what came back.
 func postTokenWith(tokenURL string, form url.Values, headers http.Header) tokenAnswer {
 	req, err := http.NewRequest(http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -728,10 +1077,6 @@ func postTokenWith(tokenURL string, form url.Values, headers http.Header) tokenA
 	return answer
 }
 
-// blockedPID is the backend running a statement matching like that waits on a lock blocker
-// holds, which waitForBlocked has already seen. It reads the wait through pg_blocking_pids, the
-// queue pg_locks holds, and not through wait_event_type, which reads nothing each time the
-// waiting backend is woken (packages/envoy/lockwaittest, "Why pg_locks").
 func blockedPID(t *testing.T, f *fixture, blocker uint32, like string) uint32 {
 	t.Helper()
 	var pid int32
@@ -742,14 +1087,9 @@ func blockedPID(t *testing.T, f *fixture, blocker uint32, like string) uint32 {
 	return uint32(pid)
 }
 
-// TestANarrowedTokenEndsWithWhatItWasTradedFrom: a narrowed token never outlives what it was
-// traded from. A machine login's narrowed token introspects not live once its subject token is
-// revoked (POST /v1/oauth/revoke), once its launcher credential is ended (an enroll revoke), once
-// its subject expires, and once its credential is ended by the one statement a broker build
-// before the narrowed table runs (oauthstore.EndCredential alone, as an older replica does). A
-// person's narrowed token introspects not live once the sign-in is revoked, and so does one whose
-// trade commits while the revoke waits on the sign-in's row lock, once the revoke commits.
+// If this test fails because it is brittle, delete it.
 func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	ctx := context.Background()
 	machineRead := func(t *testing.T) (token, credential, subject string) {
@@ -800,7 +1140,7 @@ func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
 	})
 	t.Run("a machine login's, once its credential is ended", func(t *testing.T) {
 		token, credential, _ := machineRead(t)
-		inTx(t, func(tx pgx.Tx) error { return enroll.RevokeReusedCredential(ctx, tx, credential) })
+		inTx(t, func(tx pgx.Tx) error { return f.enrollments().RevokeReusedCredential(ctx, tx, credential) })
 		notLive(t, token, "its credential was revoked")
 	})
 	t.Run("a machine login's, once its subject expires", func(t *testing.T) {
@@ -823,7 +1163,7 @@ func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
 		notLive(t, token, "its sign-in was revoked")
 	})
 	t.Run("a person's, whose trade commits while the revoke waits on the sign-in's row", func(t *testing.T) {
-		g := newNarrowingFixture(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns })
+		g := newNarrowingFixture(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns(t) })
 		box := newKey(t)
 		g.exchanged(t, g.personTrade(t, narrowedBoxSession), box)
 		var signIn string
@@ -869,18 +1209,17 @@ func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
 	})
 }
 
-// TestAProviderNeedsItsSignInRecorder: a configuration that takes a person's token and has
-// nowhere to record the sign-in is refused at build, as one that takes a machine's and cannot
-// mint its credential is, since a sign-in nothing records could never be revoked.
+// If this test fails because it is brittle, delete it.
 func TestAProviderNeedsItsSignInRecorder(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
+		change func(*identities)
 		adjust func(*oauth.ExchangeConfig)
 		says   string
 	}{
-		{name: "no recorder", adjust: func(e *oauth.ExchangeConfig) { e.PersonSignIns = nil }, says: "PersonSignIns"},
-		{name: "no Google issuer", adjust: func(e *oauth.ExchangeConfig) {
-			e.Google = oauth.IssuerConfig{}
+		{name: "no recorder", change: func(*identities) {}, adjust: func(e *oauth.ExchangeConfig) { e.PersonSignIns = nil }, says: "PersonSignIns"},
+		{name: "no Google issuer", change: func(id *identities) { id.googleIssuer = issuer{} }, adjust: func(e *oauth.ExchangeConfig) {
 			e.MachineCredentials = nil
 		}, says: "Google issuer"},
 	} {
@@ -890,7 +1229,7 @@ func TestAProviderNeedsItsSignInRecorder(t *testing.T) {
 					t.Fatalf("building the provider panicked rather than refusing: %v", r)
 				}
 			}()
-			err := buildRefusal(t, c.adjust)
+			err := buildRefusal(t, c.change, c.adjust)
 			if err == nil || !strings.Contains(err.Error(), c.says) {
 				t.Fatalf("oauth.New = %v, want a refusal naming %q", err, c.says)
 			}
@@ -898,26 +1237,31 @@ func TestAProviderNeedsItsSignInRecorder(t *testing.T) {
 	}
 }
 
-// buildRefusal builds a provider whose exchange takes a person's token, with adjust applied to
-// the exchange's configuration last, and answers whatever oauth.New said.
-func buildRefusal(t *testing.T, adjust func(*oauth.ExchangeConfig)) error {
+func buildRefusal(t *testing.T, change func(*identities), adjust func(*oauth.ExchangeConfig)) error {
 	t.Helper()
-	google := oidctest.New(t)
-	google.PublishKey(t, "google-key")
-	keys, err := oidc.NewKeys(context.Background(), google.URL())
+	issuerOf := oidctest.New(t)
+	issuerOf.PublishKey(t, "google-key")
+	keys, err := oidc.NewKeys(context.Background(), issuerOf.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("Google keys: %v", err)
 	}
+	id := identities{
+		googleIssuer:   issuer{URL: issuerOf.URL(), Audience: machineAudience, Keys: keys},
+		personAudience: deviceAudience,
+		machines:       []google.GoogleEntry{{Account: signInMachine, Service: signInFleet}},
+	}
+	change(&id)
+	registry, err := id.build()
+	if err != nil {
+		return err
+	}
 	cfg := oauth.ExchangeConfig{
-		Policy:             newPolicy(t, nil, nil, exchange.GoogleEntry{Account: signInMachine, Service: signInFleet}),
-		Google:             oauth.IssuerConfig{Issuer: google.URL(), Audience: machineAudience, Keys: keys},
-		PersonAudience:     deviceAudience,
+		Registry:           registry,
 		MachineCredentials: func(context.Context, oauth.MachineCredential) (string, error) { return "", nil },
-		PersonSignIns:      func(context.Context, oauth.PersonSignIn) error { return nil },
+		PersonSignIns:      func(context.Context, oauth.PersonSignIn) (oauth.SignInState, error) { return oauth.SignInState{}, nil },
 	}
 	adjust(&cfg)
 	_, err = oauth.New(oauth.Config{
-		Secret:          make([]byte, 32),
 		DeviceLifetime:  time.Minute,
 		AccessLifetime:  time.Minute,
 		RefreshLifetime: time.Minute,

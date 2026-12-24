@@ -10,17 +10,13 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// absentSessionCopyKV is the session bucket as a direct get of a replicated bucket can answer it: a
-// Get of key answers that the bucket holds no record, as a copy that has not applied the session's
-// registration answers; every other call is the bucket's own, and a read from the stream's leader
-// does not go through this handle.
 type absentSessionCopyKV struct {
 	nats.KeyValue
 	key string
@@ -33,15 +29,12 @@ func (kv absentSessionCopyKV) Get(key string) (nats.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// behindForSession makes the copy of the session bucket observer's direct gets reach answer
-// sessionID absent, after checking that observer's session cache does not hold sessionID, so the
-// reaper's read of the bucket is what the row tests.
 func behindForSession(t *testing.T, observer *listenerDeps, sessionID string) {
 	t.Helper()
 	if _, err := observer.sessions.Get(sessionID); err == nil {
 		t.Fatalf("the observer's session cache holds %s, so the reaper's bucket read is not under test", sessionID)
 	}
-	swapSessionBucket(t, observer.sessions, func(kv nats.KeyValue) nats.KeyValue {
+	swapSessionBucket(t, observer.consumers, observer.sessions, func(kv nats.KeyValue) nats.KeyValue {
 		return absentSessionCopyKV{KeyValue: kv, key: sessionID}
 	})
 	if _, err := observer.sessions.Refresh(context.Background(), sessionID); !errors.Is(err, nats.ErrKeyNotFound) {
@@ -49,12 +42,6 @@ func behindForSession(t *testing.T, observer *listenerDeps, sessionID string) {
 	}
 }
 
-// The interest reaper keeps the interest of a session the session bucket holds, even where the
-// copy of the bucket a direct get reaches has not applied the session's registration: the reaper
-// asks the stream's leader whether the session is gone (sessionMayBeLive). Before, the copy's
-// "no record" made the reaper delete a live session's interest, and messages for its topics went
-// nowhere until it subscribed again. Control: the interest of a session the bucket has no record
-// of is reaped through the same copy.
 func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -65,7 +52,8 @@ func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *
 		{"control: a session the bucket has no record of", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			claimant, observer := trailingListeners(t)
+			clock := clocktest.New(time.Now())
+			claimant, observer := trailingListenersOn(t, clock, nil)
 			const sessionID = "ses_reap_interest_copy_behind"
 			interests, err := claimant.client.JS().KeyValue(bus.InterestBucket)
 			if err != nil {
@@ -76,7 +64,7 @@ func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *
 					t.Fatalf("register %s: %v", sessionID, err)
 				}
 			}
-			stored, err := json.Marshal(store.Interest{SessionID: sessionID, MachineID: "test-machine", Topics: []string{"notifications.agent." + sessionID}, UpdatedAt: time.Now().Add(-20 * time.Minute).UnixMilli()})
+			stored, err := json.Marshal(store.Interest{SessionID: sessionID, MachineID: "test-machine", Topics: []string{"notifications.agent." + sessionID}, UpdatedAt: clock.Now().Add(-20 * time.Minute).UnixMilli()})
 			if err != nil {
 				t.Fatalf("encode %s's interest: %v", sessionID, err)
 			}
@@ -89,10 +77,14 @@ func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *
 			})
 			behindForSession(t, observer, sessionID)
 
-			reaped, err := observer.registry.Reap(func(id string) (bool, error) { return sessionMayBeLive(clock.Real(), observer.sessions, id) }, 10*time.Minute)
-			want := map[bool]int{true: 0, false: 1}[tc.registered]
-			if err != nil || reaped != want {
-				t.Errorf("reap interests = %d, %v; want %d", reaped, err, want)
+			bounds := clocktest.New(time.Now())
+			sweep, err := observer.registry.Reap(t.Context(), func(id string) (bool, error) { return sessionMayBeLive(bounds, observer.sessions, id) }, interestLastWrite(observer.registry), 10*time.Minute)
+			var want store.InterestSweep
+			if !tc.registered {
+				want.Reaped = 1
+			}
+			if err != nil || sweep != want {
+				t.Errorf("Reap = %+v, %v; want %+v", sweep, err, want)
 			}
 			_, err = interests.Get(sessionID)
 			switch {
@@ -105,13 +97,6 @@ func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *
 	}
 }
 
-// The role claim reaper keeps a claim whose holder's session the session bucket holds, even where
-// the copy of the bucket a direct get reaches has not applied that session's registration: the
-// reaper asks the stream's leader whether the holder is gone (roleHolderMayBeLive,
-// sessionMayBeLive). Before, the copy's "no record" made the reaper release a live holder's role.
-// The claim is aged past the live window and the restart grace, so the holder's session is all
-// that keeps it. Control: the claim of a holder whose session the bucket has no record of is
-// released through the same copy.
 func TestTheRoleReaperKeepsTheClaimOfAHolderACopyBehindAnswersAbsent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -136,8 +121,9 @@ func TestTheRoleReaperKeepsTheClaimOfAHolderACopyBehindAnswersAbsent(t *testing.
 			ageRoleClaim(t, claimant, role, 2*observer.sessions.TTL())
 			behindForSession(t, observer, holder)
 
+			bounds := clocktest.New(time.Now())
 			live := func(sessionID string) bool {
-				return roleHolderMayBeLive(logging.New("test"), clock.Real(), observer.sessions, sessionID)
+				return roleHolderMayBeLive(logging.New("test"), bounds, observer.sessions, sessionID)
 			}
 			sweep, err := observer.registry.ReapRoleClaims(context.Background(), live, observer.sessions.TTL(), observer.sessions.TTL())
 			want := map[bool]int{true: 0, false: 1}[tc.registered]

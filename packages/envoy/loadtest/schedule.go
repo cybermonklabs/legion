@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// scheduleSegment is one segment of a -schedule: a load factor held for a duration. The factor
-// multiplies the step's -events and -requests.
 type scheduleSegment struct {
 	Factor    float64 `json:"factor"`
 	DurationS float64 `json:"duration_s"`
@@ -19,11 +17,8 @@ func (s scheduleSegment) duration() time.Duration {
 	return time.Duration(math.Round(s.DurationS * float64(time.Second)))
 }
 
-// schedule is a parsed -schedule, the segments of the window in order; empty when the step has
-// none, and then the window holds the rates as given.
 type schedule []scheduleSegment
 
-// scheduleError refuses one item of a -schedule.
 type scheduleError struct {
 	Item   string
 	Reason string
@@ -33,8 +28,6 @@ func (e *scheduleError) Error() string {
 	return fmt.Sprintf("-schedule: %q %s; give <factor>x:<duration>,..., such as 1x:60s,5x:60s,1x:120s", e.Item, e.Reason)
 }
 
-// parseSchedule reads "<factor>x:<duration>,...": each factor a number more than 0 followed by
-// x, each duration a Go duration more than 0. An empty string is no schedule.
 func parseSchedule(s string) (schedule, error) {
 	if strings.TrimSpace(s) == "" {
 		return nil, nil
@@ -64,7 +57,6 @@ func parseSchedule(s string) (schedule, error) {
 	return out, nil
 }
 
-// String is the schedule as -schedule takes it, with each duration in seconds.
 func (s schedule) String() string {
 	items := make([]string, len(s))
 	for i, seg := range s {
@@ -73,7 +65,6 @@ func (s schedule) String() string {
 	return strings.Join(items, ",")
 }
 
-// total is the window the schedule fills.
 func (s schedule) total() time.Duration {
 	var t time.Duration
 	for _, seg := range s {
@@ -82,8 +73,6 @@ func (s schedule) total() time.Duration {
 	return t
 }
 
-// lastDrop returns the index of the last segment with a lower factor than its predecessor,
-// or 0 if no factor drops.
 func (s schedule) lastDrop() int {
 	for i := len(s) - 1; i > 0; i-- {
 		if s[i].Factor < s[i-1].Factor {
@@ -93,7 +82,6 @@ func (s schedule) lastDrop() int {
 	return 0
 }
 
-// meanFactor is the time-weighted mean factor over the window; 1 with no schedule.
 func (s schedule) meanFactor() float64 {
 	var sum, total float64
 	for _, seg := range s {
@@ -106,7 +94,6 @@ func (s schedule) meanFactor() float64 {
 	return sum / total
 }
 
-// maxFactor is the highest factor; 1 with no schedule.
 func (s schedule) maxFactor() float64 {
 	if len(s) == 0 {
 		return 1
@@ -118,16 +105,11 @@ func (s schedule) maxFactor() float64 {
 	return m
 }
 
-// rateSegment is one piece of an open loop's rate plan: from `from` until the next segment's
-// from, arrivals come at rate per second. The last segment has no end.
 type rateSegment struct {
 	from time.Time
 	rate float64
 }
 
-// ratePlan is the open loop's rate plan for a base (1x) rate: the warm-up at 1x from start, then
-// each schedule segment from the window start on at its factor. With no schedule it is the base
-// rate from start on, so the generator draws the arrivals it draws without -schedule.
 func ratePlan(base float64, start, winStart time.Time, s schedule) []rateSegment {
 	plan := []rateSegment{{from: start, rate: base}}
 	at := winStart
@@ -138,10 +120,6 @@ func ratePlan(base float64, start, winStart time.Time, s schedule) []rateSegment
 	return plan
 }
 
-// nextArrival is the arrival after t of an inhomogeneous Poisson process whose rate the plan
-// gives, from e, an exponential draw of mean 1: the time at which the plan's integrated rate from
-// t reaches e. In a single segment of rate r it is t + e/r, the homogeneous schedule's step.
-// The second result is false when no arrival comes (every rate from t on is 0).
 func nextArrival(plan []rateSegment, t time.Time, e float64) (time.Time, bool) {
 	i := 0
 	for i+1 < len(plan) && !plan[i+1].from.After(t) {

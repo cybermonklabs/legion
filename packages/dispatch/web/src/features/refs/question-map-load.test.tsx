@@ -3,9 +3,8 @@ import { focusManager, type QueryClient, QueryClientProvider } from "@tanstack/r
 import { act, type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
   MIN_REFETCH_INTERVAL_MS,
@@ -16,21 +15,8 @@ import type { AskRead, DispatchEvent, EventType, ReferenceQuestions } from "../.
 import { appClient } from "../issue-page/window-focus-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
-
-/**
- * What one event costs a page in question-map requests. The page draws 50 texts through
- * `MarkdownBody`: 40 comments of CORE-1 whose text the server binds to document D, each writing
- * `#q2` and `#6224`; 5 comments of CORE-2 bound to document E, whose `copy` block is a copy of D's
- * ask; and 5 comments of CORE-3 bound to document F, which declares no question. Each row
- * refreshes the page for one event as the feed does (`eventRefreshTargets`, then
- * `refreshQueries`), runs the scheduler's timers, and counts the page's calls of
- * `GET /api/v1/references/questions`.
- *
- * The page runs on the app's client (`appClient`: a 30 s `staleTime`, a fetch on window focus
- * once stale), on the fake clock, so the scheduler's one-second interval
- * (`MIN_REFETCH_INTERVAL_MS`) and the app's staleness are moved through and never waited for.
- */
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -41,7 +27,6 @@ beforeEach(() => {
 });
 afterEach(realClock);
 
-/** The ask D's `q2` block names, which E's `copy` block carries as a copy. */
 const SOURCE_ASK = "ask-1";
 const SOURCE_ASK_REFERENCE = `dispatch://CORE-1/ask/${SOURCE_ASK}`;
 
@@ -62,8 +47,6 @@ const BOUND_TO_F: readonly TextSource[] = Array.from({ length: 5 }, (_, n) => ({
 }));
 const TEXTS = [...BOUND_TO_D, ...BOUND_TO_E, ...BOUND_TO_F];
 
-/** The document the server binds each text's source to (`refs.ScopeOf`): its own id for a
- *  document, else the one its comment's issue gives it here. */
 function documentOf(kind: string, id: string): string {
   if (kind === "artifact") {
     return id;
@@ -80,8 +63,6 @@ function documentOf(kind: string, id: string): string {
   throw new Error(`no text of this page has the source ${kind} ${id}`);
 }
 
-/** The page on `client`: each text in a section of its own, the one named by `without` left
- *  out. */
 function PageView({ client, without }: { client: QueryClient; without?: string }): ReactNode {
   return (
     <QueryClientProvider client={client}>
@@ -89,6 +70,7 @@ function PageView({ client, without }: { client: QueryClient; without?: string }
         {TEXTS.filter((source) => source.id !== without).map((source) => (
           <section data-source={source.id} key={source.id}>
             <MarkdownBody
+              taskComments={WHOLE_TEXT}
               markdown={
                 source.issue === "CORE-1" ? "Holding on #q2, see #6224." : "Copied as #copy."
               }
@@ -105,13 +87,11 @@ interface Page {
   readonly client: QueryClient;
   readonly getAsk: Mock<typeof api.getAsk>;
   readonly getReferenceQuestions: Mock<typeof api.getReferenceQuestions>;
-  /** The map the server answers for each document, which a row may change. */
   readonly maps: Record<string, ReferenceQuestions>;
   readonly view: RenderResult;
   close(): void;
 }
 
-/** The `#id` links each text draws, by its source's id: each link's `href`. */
 function linksBySource(container: HTMLElement): Record<string, (string | null)[]> {
   const links: Record<string, (string | null)[]> = {};
   for (const section of container.querySelectorAll<HTMLElement>("section[data-source]")) {
@@ -122,13 +102,9 @@ function linksBySource(container: HTMLElement): Record<string, (string | null)[]
   return links;
 }
 
-/** The order `[kind, id]` pairs are compared in, so a set of reads compares whatever order the
- *  scheduler sent them in. */
 const byKindAndId = (one: readonly string[], other: readonly string[]): number =>
   `${one[0]} ${one[1]}`.localeCompare(`${other[0]} ${other[1]}`);
 
-/** Holds the page's question-map calls since it opened to `expected`, as a set: both sorted
- *  (`byKindAndId`). The message names how many calls there were. */
 function expectCalls(page: Page, expected: readonly string[][]): void {
   const calls = page.getReferenceQuestions.mock.calls
     .map(([kind, id]): string[] => [kind, id])
@@ -138,8 +114,6 @@ function expectCalls(page: Page, expected: readonly string[][]): void {
   );
 }
 
-/** Opens the page, waits until each text has drawn its links from its reads, and clears the
- *  spies, so a row counts only what its own event sends. */
 async function openPage(): Promise<Page> {
   const maps: Record<string, ReferenceQuestions> = {
     "doc-d": {
@@ -161,7 +135,6 @@ async function openPage(): Promise<Page> {
       return structuredClone(map);
     }
   );
-  // The ask an `#id` names, which its link reads to title itself.
   const getAsk = spyOn(api, "getAsk").mockImplementation(
     async (id): Promise<AskRead> => ({
       answers: [],
@@ -197,7 +170,6 @@ async function openPage(): Promise<Page> {
     })
   );
   const client = appClient();
-  // The feed starts the scheduler's record of each fetch as it subscribes (`useEventFeed`).
   trackQueryFetches(client);
   const view = render(<PageView client={client} />);
   const page: Page = {
@@ -215,9 +187,6 @@ async function openPage(): Promise<Page> {
   };
   try {
     await tick(200, 10);
-    // The control of every row: the page drew each text's link from a read of its own source,
-    // so a row that counts no call counts it over 50 mounted reads. Each text of D and E links
-    // its one `#id`, and no text of F anything.
     expect(linksBySource(view.container), "the page drew each text's #id").toEqual(
       Object.fromEntries(
         TEXTS.map((source) => [
@@ -244,8 +213,6 @@ async function openPage(): Promise<Page> {
 
 let sequence = 0;
 
-/** An event of the feed, owned by `issue` (null for a project's own event), with the payload its
- *  rules read; the feed's event union is wider than these rows need. */
 function eventOf(
   type: EventType,
   owner: { readonly artifact?: string; readonly issue: string | null },
@@ -266,7 +233,6 @@ function eventOf(
   } as unknown as DispatchEvent;
 }
 
-/** A new version of `document`, a document of `issue`. */
 function versionOf(document: string, issue: string): DispatchEvent {
   return eventOf(
     "artifact.version",
@@ -275,15 +241,26 @@ function versionOf(document: string, issue: string): DispatchEvent {
   );
 }
 
-/** Refreshes the page for `event` as the feed does, and runs the scheduler's timers past its
- *  interval, so every read the event asks for has been sent and has answered. */
 async function deliver(page: Page, event: DispatchEvent): Promise<void> {
   act(() => refreshQueries(page.client, eventRefreshTargets(event, "alice")));
   await tick(MIN_REFETCH_INTERVAL_MS + 100, 100);
 }
 
-// Each row delivers one event to the page and holds the question-map reads it costs to
-// `expected`, counted over the 50 mounted texts.
+async function failTheAskRead(page: Page): Promise<void> {
+  page.getAsk.mockRejectedValueOnce(
+    new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" })
+  );
+  act(() => {
+    void page.client.invalidateQueries({ exact: true, queryKey: ["ask", SOURCE_ASK] });
+  });
+  await tick(100, 10);
+  expect(page.getAsk, "the ask's refresh was sent").toHaveBeenCalledTimes(1);
+  expect(page.client.getQueryState(["ask", SOURCE_ASK])?.status, "the ask's read failed").toBe(
+    "error"
+  );
+  page.getAsk.mockClear();
+}
+
 for (const row of [
   {
     event: versionOf("doc-x", "CORE-9"),
@@ -313,8 +290,6 @@ for (const row of [
     expected: [["artifact", "doc-d"]],
     title: "an ask that settles into a block of the document reads that document's map once",
   },
-  // An ask anchored to D on no block is in no question map: its events read no map, D's among
-  // them. A copied block's source ask is read through the maps that hold it (the rows below).
   {
     event: eventOf(
       "ask.opened",
@@ -324,8 +299,6 @@ for (const row of [
     expected: [],
     title: "an ask anchored to the document on no block reads no question map",
   },
-  // A block ask's event from a server that writes no `block_artifact` names its document by its
-  // anchor alone: it reads that document's map once.
   {
     event: eventOf(
       "ask.answered",
@@ -388,9 +361,6 @@ for (const row of [
     title:
       "a change of project access reads each question-map read again, the read of each source among them",
   },
-  // A question block added to another issue's spec: the ask.opened its settlement writes names
-  // that spec as the block's document (`block_artifact`), so a page that shows no text bound to
-  // it reads no map for it, and the new ask is in no map the page holds.
   {
     event: eventOf(
       "ask.opened",
@@ -400,8 +370,6 @@ for (const row of [
     expected: [],
     title: "an ask that settles into a block of another issue's document reads no question map",
   },
-  // A hand-on of the block ask of D to another person (ask.asked_of) moves whose list the ask
-  // sits in and no block, so the page reads no question map, D's among them.
   {
     event: eventOf(
       "ask.asked_of",
@@ -450,12 +418,11 @@ test("a version that moves q2 to another ask relinks #q2 after one read", async 
 test("a window focus 31 s after the page loaded reads no question map", async () => {
   const page = await openPage();
   try {
+    await failTheAskRead(page);
     act(() => focusManager.setFocused(false));
     await tick(31_000);
     act(() => focusManager.setFocused(true));
     await tick(100, 10);
-    // The row's control: the ask each link reads keeps the app's staleness, so the focus, 31 s
-    // past it, read it again. The question maps beside it are held.
     expect(page.getAsk, "the focus reached the page's reads").toHaveBeenCalled();
     expectCalls(page, []);
   } finally {
@@ -464,23 +431,20 @@ test("a window focus 31 s after the page loaded reads no question map", async ()
   }
 });
 
-// A text that mounts again 31 s after its map was read, past the app's 30 s staleness
-// (`appClient`): the mount draws its `#id` from the map the page holds and reads no map again.
 test("a text that mounts again over a held map reads none", async () => {
   const page = await openPage();
   try {
     page.view.rerender(<PageView client={page.client} without="c-0" />);
     await tick(100, 10);
     expect(linksBySource(page.view.container)["c-0"]).toBeUndefined();
+    await failTheAskRead(page);
     await tick(31_000);
     page.view.rerender(<PageView client={page.client} />);
     await tick(100, 10);
     expect(linksBySource(page.view.container)["c-0"]).toEqual([
       `/issues/CORE-1/asks/${SOURCE_ASK}`,
     ]);
-    // The row's control: the ask the remounted link reads keeps the app's staleness, so the
-    // remount, 31 s past its read, read it again. The question maps beside it are held.
-    expect(page.getAsk, "the remount reached the page's stale reads").toHaveBeenCalled();
+    expect(page.getAsk, "the remount reached the page's failed reads").toHaveBeenCalled();
     expectCalls(page, []);
   } finally {
     page.close();

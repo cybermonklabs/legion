@@ -12,8 +12,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -89,7 +89,9 @@ type podSessionResponse struct {
 // token that registers it and does nothing else. A token either verifier accepts names the pod.
 // Any other is answered the verdict of the verifier whose audience it carries: an expired token
 // of either audience is 401 POD_TOKEN_EXPIRED, which a registrar retries, and every other, one of
-// neither audience included, 401 POD_TOKEN_INVALID.
+// neither audience included, 401 POD_TOKEN_INVALID. A token whose check reached no verdict,
+// because the issuer's discovery document or key set could not be read, is no refusal: 503
+// ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable).
 //
 // The caller must then be listed for the pod's account: an entry of BROKER_POD_REGISTRARS
 // (Deps.PodRegistrars) pairs the account it logs in as with the account the verified token
@@ -150,6 +152,12 @@ type podSessionResponse struct {
 // registrar included in neither. A write the generation rule refused changed nothing, so it is
 // not logged as registered: it logs a line of its own at Warn, naming the registrar and what it
 // sent beside the row it left as it was.
+//
+// An applied write also keeps the verified pod's account and the URL of the issuer whose token
+// proved it with the name's permanent binding (oauthstore.PodEvidence), which a registered-session
+// delegation holds to the account's current entry. A token whose issuer Deps.Enroll cannot name
+// as a URL (enroll.Service.IssuerURL) may register only on the unrestricted route; its write
+// keeps no evidence and clears any earlier pod's.
 func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) {
 	var body podSessionBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
@@ -160,6 +168,9 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 	case errors.Is(err, oidc.ErrExpired):
 		writeError(w, http.StatusUnauthorized, "POD_TOKEN_EXPIRED", "the pod's ServiceAccount token has expired")
 		return
+	case errors.Is(err, oidc.ErrIssuerUnavailable):
+		refuseIssuerUnavailable(w, "verify the pod's ServiceAccount token", err)
+		return
 	case err != nil:
 		writeError(w, http.StatusUnauthorized, "POD_TOKEN_INVALID", "the pod's ServiceAccount token does not verify")
 		return
@@ -167,6 +178,14 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 	if !s.deps.PodRegistrars.Lists(registrar.Subject, claims.Subject) {
 		writeError(w, http.StatusForbidden, "POD_REGISTRAR_NOT_LISTED",
 			fmt.Sprintf("%s is not listed to register pods of %s (BROKER_POD_REGISTRARS)", registrar.Subject, claims.Subject))
+		return
+	}
+	if err := s.deps.Enroll.AuthorizeRestrictedPod(registrar.Subject, claims.Subject, claims.Issuer); err != nil {
+		code := "POD_REGISTRAR_NOT_LISTED"
+		if errors.Is(err, exchange.ErrIssuerNotNamed) {
+			code = "POD_ISSUER_NOT_LISTED"
+		}
+		writeError(w, http.StatusForbidden, code, err.Error())
 		return
 	}
 	if claims.Subject == registrar.Subject && registrar.PodUID != "" && claims.PodUID == registrar.PodUID {
@@ -184,7 +203,11 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 			fmt.Sprintf("the generation must be 0 or more, not %d", body.Generation))
 		return
 	}
-	stored, err := s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Subject, claims.Subject, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
+	verified := oauthstore.PodEvidence{Account: claims.Subject}
+	if issuer, named := s.deps.Enroll.IssuerURL(claims.Issuer); named {
+		verified.Issuer = issuer
+	}
+	stored, err := s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Subject, verified, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
 	var held *oauthstore.PodSessionHeldError
 	switch {
 	case errors.Is(err, exchange.ErrNoPodBinding):
@@ -230,7 +253,7 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 // oidc.ErrExpired, and the daemon retries it; a token of none of them answers the second
 // verifier's oidc.ErrAudience. registerPodSession is the one caller, so no other route accepts a
 // token of the registration audience.
-func (s *server) podSessionToken(ctx context.Context, raw string) (enroll.AccountClaims, error) {
+func (s *server) podSessionToken(ctx context.Context, raw string) (identity.AccountClaims, error) {
 	claims, err := s.deps.Enroll.Pod.VerifyAccount(ctx, raw)
 	if err == nil || s.deps.PodRegistrationTokens == nil {
 		return claims, err
@@ -240,9 +263,9 @@ func (s *server) podSessionToken(ctx context.Context, raw string) (enroll.Accoun
 	case registrationErr == nil:
 		return registration, nil
 	case errors.Is(err, oidc.ErrAudience):
-		return enroll.AccountClaims{}, registrationErr
+		return identity.AccountClaims{}, registrationErr
 	default:
-		return enroll.AccountClaims{}, err
+		return identity.AccountClaims{}, err
 	}
 }
 
@@ -275,7 +298,6 @@ type podSessionReleaseBody struct {
 // which encoding/json hands this method too, leave Sessions empty, which the handler refuses 400
 // SESSIONS_INVALID with the count.
 func (b *podSessionReleaseBody) UnmarshalJSON(data []byte) error {
-	// It shadows the package type: encoding/json names this type and field in a refusal a client reads.
 	type podSessionReleaseBody struct {
 		Sessions []*string `json:"sessions"`
 	}

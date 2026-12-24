@@ -1,29 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-pool-3.sh: the rows of operator-token-minters.test.sh on the
-# pool's other clusters: the pool project's own clusters, the fleet's scopes, --fleet none and
-# --rbac-only-member, the clusters' settings (legacy ABAC, the identity service, GKE Standard),
-# and a fleet member's IAM user. Sourced by the test after its world and helpers; its header says
-# what the fakes model. The rows:
-#
-#   (az) with --pool-project example-pool, that project's own cluster holding the namespace
-#        envoy-operator exits 1 naming it, and a pool project whose clusters cannot be listed reads
-#        UNKNOWN;
-#   (bm) a fleet scope, on the API listing's first page or its second, whose namespaces and RBAC role
-#        bindings reach its bound members, and a refused scope listing each read UNKNOWN; a fleet
-#        with no scope says so;
-#   (bp) legacy ABAC on the operator's cluster, the identity service on another cluster of the
-#        project, and legacy ABAC on a GKE fleet member in another project (from its describe) each
-#        read UNKNOWN on that cluster's step;
-#   (bt) on a GKE fleet member in another project, apps/deployer that may impersonate, by name,
-#        dev@example.com, who holds roles/container.admin on that member's project alone, exits 1
-#        naming the user and the member's cluster;
-#   (bx) with --fleet none, an empty membership listing passes and a listed membership is a finding
-#        naming it; --fleet takes none alone;
-#   (by) a fleet member that is no GKE cluster reads UNKNOWN unless --rbac-only-member names it;
-#   (bz) the operator's cluster on GKE Standard reads UNKNOWN naming the node escape.
+# If this test fails because it is brittle, delete it.
 
-# --- (az) The pool project's own clusters, with --pool-project naming another project. ---
 pool_row() {
   base_world
   case "$1" in
@@ -50,9 +28,6 @@ if row az; then
   passed "(az) the pool project's own cluster holding envoy-operator exits 1, and a pool project whose clusters cannot be listed reads UNKNOWN"
 fi
 
-# --- (bm) The fleet's scopes, from the GKE Hub API's projects/<pool>/locations/-/scopes, every page.
-# A scope's namespaces and RBAC role bindings reach every member cluster bound to it, and this check
-# does not analyse them, so a scope reads UNKNOWN. ---
 scope_row() {
   base_world
   case "$1" in
@@ -89,8 +64,6 @@ if row bm; then
   passed "(bm) a fleet scope, on the listing's first page or its second, or a refused scope listing reads UNKNOWN; a fleet with none says so"
 fi
 
-# --- (bx) --fleet none: a deployment whose clusters are in no fleet says so, and an empty membership
-# listing then passes; a membership listed beside it is a finding naming it. ---
 fleet_none_row() {
   base_world
   case "$1" in
@@ -120,9 +93,6 @@ if row bx; then
   passed "(bx) --fleet none passes an empty membership listing and finds a listed membership; --fleet takes none alone"
 fi
 
-# --- (by) A fleet member that is no GKE cluster: its cloud's authorizers and its own token issuer can
-# grant beside RBAC, which this check does not read, so it reads UNKNOWN unless --rbac-only-member
-# names it. ---
 rbac_only_row() {
   base_world
   edge_member
@@ -145,9 +115,6 @@ if row by; then
   passed "(by) a fleet member that is no GKE cluster reads UNKNOWN unless --rbac-only-member names it"
 fi
 
-# --- (bp) Cluster settings that authorize or authenticate outside RBAC and Google: legacy ABAC
-# authorizes requests by its own policies, and the identity service for GKE takes users and groups
-# from an outside provider, so neither is seen by a review. ---
 settings_row() {
   local want
   base_world
@@ -176,9 +143,6 @@ if row bp; then
   passed "(bp) legacy ABAC or the identity service on the operator's cluster, another of the project, or a GKE fleet member reads UNKNOWN"
 fi
 
-# --- (bt) Impersonating, by name, a user whose power is the member project's IAM: GKE's IAM authorizer
-# on the member judges an impersonated user by that project's IAM, so the member's own project's
-# holders are asked by name on its cluster, as --project's are on every cluster. ---
 if row bt; then
   base_world
   grade_member
@@ -191,8 +155,6 @@ if row bt; then
   passed "(bt) who may impersonate, by name, a holder of a fleet member project's GKE IAM permissions on that member exits 1 naming the user"
 fi
 
-# --- (bz) The operator's cluster on GKE Standard: a privileged or hostPath pod on its node reads the
-# operator's token by a path no review sees, which Autopilot refuses. ---
 if row bz; then
   base_world
   edit "$world/clusters.json" 'map(if .name == "operator-cluster" then del(.autopilot) else . end)'

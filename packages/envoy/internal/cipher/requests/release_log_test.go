@@ -18,12 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// captureRecords points the default logger at a recorder until t ends, so a test reads the
-// records the broker logs as its handler receives them, attributes and all.
-func captureRecords(t *testing.T) *logtest.Recorder {
-	t.Helper()
+// captureRecords points m's own logger (Machine.Log) at a fresh recorder and answers it, so a
+// test reads the records m logs as its handler receives them, attributes and all, and no other
+// test's: the process's default logger is left as it is.
+func captureRecords(m *Machine) *logtest.Recorder {
 	capture := &logtest.Recorder{}
-	logtest.SetDefault(t, capture)
+	m.Log = slog.New(capture)
 	return capture
 }
 
@@ -95,16 +95,18 @@ func loggedCommandOf(t *testing.T, m *Machine, grantID string) []string {
 }
 
 // TestAReleaseLogsTheGrantsReasonAndItsCommand: a session's release records, in its grant.used
-// row and in one log record, the reason its request gave and the command the session said the
-// release starts. The proxy's release of the same grant records the reason too, and marks itself
-// as the airlock's in place of a command, since it starts none.
+// row and in one log record, the reason its request gave, the command the session said the
+// release starts and the committed policy revision it was released under. The proxy's release of
+// the same grant records the reason and the revision too, and marks itself as the airlock's in
+// place of a command, since it starts none.
 func TestAReleaseLogsTheGrantsReasonAndItsCommand(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
-	capture := captureRecords(t)
+	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
+	capture := captureRecords(m)
 	retag(t, m, policytest.Secret("SECOND_TOKEN", fixtureOperator, policy.TierAgent, "second-v1"))
 	const reason = "publish the docs site"
 	requestID, grantID := grantOf(t, m, enr, key, reason, "AUTO_TOKEN", "SECOND_TOKEN")
+	revision := headOf(t, m).RevisionString()
 
 	if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: []string{"sh", "-c", "true"}}); err != nil {
 		t.Fatalf("Values: %v", err)
@@ -114,16 +116,16 @@ func TestAReleaseLogsTheGrantsReasonAndItsCommand(t *testing.T) {
 	}
 
 	want := []map[string]any{
-		{"names": []any{"AUTO_TOKEN", "SECOND_TOKEN"}, "reason": reason, "command": []any{"sh", "-c", "true"}},
-		{"names": []any{"AUTO_TOKEN"}, "airlock": true, "reason": reason},
+		{"names": []any{"AUTO_TOKEN", "SECOND_TOKEN"}, "reason": reason, "command": []any{"sh", "-c", "true"}, "policy_revision": revision},
+		{"names": []any{"AUTO_TOKEN"}, "airlock": true, "reason": reason, "policy_revision": revision},
 	}
 	if details := grantUsedDetails(t, m, grantID); !reflect.DeepEqual(details, want) {
 		t.Errorf("grant.used details = %v; want %v: each release records its grant's reason, and the session's the command it starts", details, want)
 	}
 	ids := map[string]any{"grant": grantID, "request": requestID, "enrollment": enr}
 	wantRecords := []map[string]any{
-		with(ids, map[string]any{"names": []string{"AUTO_TOKEN", "SECOND_TOKEN"}, "reason": reason, "command": []string{"sh", "-c", "true"}}),
-		with(ids, map[string]any{"names": []string{"AUTO_TOKEN"}, "reason": reason, "airlock": true}),
+		with(ids, map[string]any{"names": []string{"AUTO_TOKEN", "SECOND_TOKEN"}, "reason": reason, "command": []string{"sh", "-c", "true"}, "policy_revision": revision}),
+		with(ids, map[string]any{"names": []string{"AUTO_TOKEN"}, "reason": reason, "airlock": true, "policy_revision": revision}),
 	}
 	if records := releasedRecords(t, capture); !reflect.DeepEqual(records, wantRecords) {
 		t.Errorf("the release records are\n%v\nwant\n%v", records, wantRecords)
@@ -134,19 +136,21 @@ func TestAReleaseLogsTheGrantsReasonAndItsCommand(t *testing.T) {
 // live grant of gets that grant back (reuseLiveGrant), and the reason its own call gave goes into
 // no request row. Its release records that reason as call_reason, beside the reason of the request
 // the grant came of, in the row and the record, when the two differ, and records nothing more when
-// they are the same or the session sent none, as a client from before the field does. The broker
-// holds the call's reason to a request's own rules (record.Sanitize), dropping the runes no reason
-// may carry and cutting it to record.MaxReasonRunes, since nothing refused it before the release.
+// they are the same or the session sent none, as a client from before the field does; each records
+// the committed policy revision it was released under. The broker holds the call's reason to a
+// request's own rules (record.Sanitize), dropping the runes no reason may carry and cutting it to
+// record.MaxReasonRunes, since nothing refused it before the release.
 func TestAReleaseLogsTheReasonItsOwnCallGave(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
-	capture := captureRecords(t)
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
+	capture := captureRecords(m)
 	const reason, again = "publish the docs site", "rebuild the search index"
 	requestID, grantID := grantOf(t, m, enr, key, reason, "AUTO_TOKEN")
 	if _, reused := grantOf(t, m, enr, key, again, "AUTO_TOKEN"); reused != grantID {
 		t.Fatalf("the second ask got grant %s, want the live grant %s back", reused, grantID)
 	}
-	ids := map[string]any{"grant": grantID, "request": requestID, "enrollment": enr}
+	revision := headOf(t, m).RevisionString()
+	ids := map[string]any{"grant": grantID, "request": requestID, "enrollment": enr, "policy_revision": revision}
 	for _, row := range []struct {
 		name       string
 		call       ReleaseCall
@@ -162,7 +166,7 @@ func TestAReleaseLogsTheReasonItsOwnCallGave(t *testing.T) {
 			if _, err := m.Values(t.Context(), grantID, enr, row.call); err != nil {
 				t.Fatalf("Values: %v", err)
 			}
-			wantDetail := map[string]any{"names": []any{"AUTO_TOKEN"}, "reason": reason, "command": asJSON(row.command)}
+			wantDetail := map[string]any{"names": []any{"AUTO_TOKEN"}, "reason": reason, "command": asJSON(row.command), "policy_revision": revision}
 			wantRecord := with(ids, map[string]any{"names": []string{"AUTO_TOKEN"}, "reason": reason, "command": row.command})
 			if row.callReason != "" {
 				wantDetail["call_reason"], wantRecord["call_reason"] = row.callReason, row.callReason
@@ -186,14 +190,10 @@ func TestAReleaseLogsTheReasonItsOwnCallGave(t *testing.T) {
 // The value is redacted before the argument is clipped to its 256 bytes, so a value that crosses
 // the cut leaves no prefix of itself behind. (The values below are fixtures, not credentials.)
 func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
-	// Each value opens with eight bytes no other line of the log or the rows holds, a test's
-	// name included, since what the rows and the log must not hold is those eight bytes.
+	t.Parallel()
 	const storedValue = "v7c1e9a2-stored-0123456789abcdef"
 	const mintedToken = "ghs_m4t9k0123456789abcdefghij"
 
-	// hidden fails t when the grant's rows or the log hold the first eight bytes of probe: the
-	// value, or the part of it that is the secret.
 	hidden := func(t *testing.T, m *Machine, grantID, logged, probe string) {
 		t.Helper()
 		rows, err := json.Marshal(grantUsedDetails(t, m, grantID))
@@ -208,8 +208,8 @@ func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
 	}
 
 	t.Run("a-stored-value", func(t *testing.T) {
-		capture := captureRecords(t)
 		m, enr, key, _ := newFixture(t)
+		capture := captureRecords(m)
 		retag(t, m, policytest.Secret("STORED_KEY", fixtureOperator, policy.TierAgent, storedValue))
 		_, grantID := grantOf(t, m, enr, key, "call the API", "STORED_KEY")
 		command := []string{"curl", "-H", "Authorization: Bearer " + storedValue, "https://api.example.com/v1"}
@@ -227,21 +227,19 @@ func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
 	})
 
 	t.Run("a-token-in-a-minted-document", func(t *testing.T) {
-		capture := captureRecords(t)
 		m, enr, key, _ := newAppFixture(t, "APP_KEY")
+		capture := captureRecords(m)
 		retag(t, m, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
-		m.Minters = map[string]Minter{
-			policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+		m.Minters = map[string]TypeMinter{
+			policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 				return secrets.Minted{Value: `{"installations":{"ada":{"installation_id":7,"token":"` + mintedToken + `","permissions":{"contents":"write"}}}}`}, nil
-			},
+			}},
 		}
 		_, grantID := grantOf(t, m, enr, key, "open a pull request", "APP_KEY")
 		command := []string{"gh", "api", "-H", "Authorization: token " + mintedToken, "-f", "permission=write", "repos/ada/widgets"}
 		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: command}); err != nil {
 			t.Fatalf("Values: %v", err)
 		}
-		// The token is the document's secret; the document's other strings, such as the
-		// permission it grants, are no value of it and are left as written.
 		want := []string{"gh", "api", "-H", "Authorization: token [redacted]", "-f", "permission=write", "repos/ada/widgets"}
 		if got := loggedCommandOf(t, m, grantID); !reflect.DeepEqual(got, want) {
 			t.Errorf("the row's command = %q, want %q", got, want)
@@ -250,16 +248,14 @@ func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
 	})
 
 	t.Run("a-placeholder-the-airlock-handed-out", func(t *testing.T) {
-		capture := captureRecords(t)
 		m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
+		capture := captureRecords(m)
 		_, grantID := grantOf(t, m, enr, key, "call the API", "AUTO_TOKEN")
 		first, err := m.Values(t.Context(), grantID, enr, ReleaseCall{})
 		if err != nil || first.Airlock == nil {
 			t.Fatalf("Values = %+v, %v; want the airlock's placeholder", first, err)
 		}
 		held := first.Airlock.Names["AUTO_TOKEN"].Value
-		// A second release of the grant hands out the same placeholder, which a command written
-		// after the first can hold.
 		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: []string{"curl", "-u", "x:" + held}}); err != nil {
 			t.Fatalf("Values: %v", err)
 		}
@@ -270,11 +266,10 @@ func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
 	})
 
 	t.Run("a-value-across-the-cut", func(t *testing.T) {
-		capture := captureRecords(t)
 		m, enr, key, _ := newFixture(t)
+		capture := captureRecords(m)
 		retag(t, m, policytest.Secret("STORED_KEY", fixtureOperator, policy.TierAgent, storedValue))
 		_, grantID := grantOf(t, m, enr, key, "call the API", "STORED_KEY")
-		// The value starts eight bytes before the 256th: clipping first would keep those eight.
 		argument := strings.Repeat("a", 248) + storedValue
 		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: []string{"echo", argument}}); err != nil {
 			t.Fatalf("Values: %v", err)

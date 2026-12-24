@@ -1,13 +1,11 @@
 package main
 
-// The test helpers the takeover copy's rows share: a role claim and a role's release through the
-// listener's own routes, and what the stream holds on a subject, each message with its envelope.
-
 import (
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -20,6 +18,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/store"
@@ -27,9 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// postRoleClaim is handler's answer to POST /v1/roles/set of role by sessionID, outright or soft,
-// naming instance as its process when it is not empty. It touches no testing.T, so a row may make
-// it on a goroutine of its own.
 func postRoleClaim(handler http.Handler, sessionID, role, instance string, soft bool) *httptest.ResponseRecorder {
 	fields := map[string]any{"session_id": sessionID, "role": role}
 	if soft {
@@ -47,7 +44,6 @@ func postRoleClaim(handler http.Handler, sessionID, role, instance string, soft 
 	return recorder
 }
 
-// grantRoleClaim is postRoleClaim, and fails t unless the claim is granted.
 func grantRoleClaim(t testing.TB, handler http.Handler, sessionID, role, instance string, soft bool) {
 	t.Helper()
 	if recorder := postRoleClaim(handler, sessionID, role, instance, soft); recorder.Code != http.StatusOK {
@@ -55,10 +51,6 @@ func grantRoleClaim(t testing.TB, handler http.Handler, sessionID, role, instanc
 	}
 }
 
-// releaseRoleThrough has sessionID's process instance hand role back through handler's POST
-// /v1/interests/unsubscribe, naming the role's lane topic, which frees a claim naming that
-// process, and fails t unless the route answers 200 and no claim of role stands after it, as
-// registry reads it.
 func releaseRoleThrough(t testing.TB, handler http.Handler, registry *store.Registry, sessionID, role, instance string) {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
@@ -74,9 +66,7 @@ func releaseRoleThrough(t testing.TB, handler http.Handler, registry *store.Regi
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("%s releases %s: status %d %s; want 200", sessionID, role, recorder.Code, recorder.Body.String())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	claim, err := registry.RoleClaim(ctx, role)
+	claim, err := registry.RoleClaim(testwait.Context(t), role)
 	if err != nil {
 		t.Fatalf("read role %s's claim after %s released it: %v", role, sessionID, err)
 	}
@@ -85,21 +75,20 @@ func releaseRoleThrough(t testing.TB, handler http.Handler, registry *store.Regi
 	}
 }
 
-// storedEnvelope is one message the stream holds on a subject: its stream sequence, when the
-// stream stored it, and its envelope.
 type storedEnvelope struct {
 	seq  uint64
 	at   time.Time
 	item contracts.Envelope
 }
 
-// storedEnvelopes is every message the stream holds on subject, in stream order (readStored), with
-// its envelope. A read that fails, and a message no envelope decodes, fail t.
 func storedEnvelopes(t testing.TB, client *bus.Client, subject string) []storedEnvelope {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	messages, err := readStored(ctx, client, subject)
+	return storedEnvelopesFrom(t, testwait.Context(t), client, subject, 1)
+}
+
+func storedEnvelopesFrom(t testing.TB, ctx context.Context, client *bus.Client, subject string, from uint64) []storedEnvelope {
+	t.Helper()
+	messages, err := readStoredFrom(ctx, client, subject, from)
 	if err != nil {
 		t.Fatalf("read what the stream holds on %s: %v", subject, err)
 	}
@@ -114,7 +103,6 @@ func storedEnvelopes(t testing.TB, client *bus.Client, subject string) []storedE
 	return held
 }
 
-// copiesOf is how many messages of held carry eventID.
 func copiesOf(held []storedEnvelope, eventID string) int {
 	copies := 0
 	for _, message := range held {
@@ -125,12 +113,6 @@ func copiesOf(held []storedEnvelope, eventID string) int {
 	return copies
 }
 
-// markedFrame is a message's bytes as a row stores them on a subject, the shape it has, and its
-// mark: a token of letters, digits and hyphens in its payload summary, or in its text where it is
-// no JSON object, which every JSON writer leaves as it is, so a row finds the message by it in the
-// raw bytes of what a session received (hearMarks) and of a role's kept lane (keptMarks), however
-// little of the message a reader of JSON takes. For a role message it also holds the issued_at its
-// sender wrote, which every copy of it must carry.
 type markedFrame struct {
 	shape    string
 	mark     string
@@ -138,42 +120,22 @@ type markedFrame struct {
 	issuedAt int64
 }
 
-// String names the frame in a row's lines by its shape and its mark.
 func (f markedFrame) String() string {
 	return f.shape + " " + f.mark
 }
 
-// frameMark is a new mark (markedFrame).
 func frameMark() string {
 	return "mark-" + id.New()
 }
 
-// nestedDeepDepth is one more level of nesting than encoding/json reads; JSON.parse has no such
-// limit.
 const nestedDeepDepth = 10_001
 
-// nestedDeep is data, a JSON object, with one more field, "nested": an array nested
-// nestedDeepDepth deep around a string that holds an escaped quote and more closing brackets than
-// opening ones, so a reader that counts brackets inside strings ends the field two levels early,
-// and one that ends a string at an escaped quote finds no end to the string after it.
 func nestedDeep(data []byte) []byte {
 	value := strings.Repeat("[", nestedDeepDepth) + `"]]}\"{"` + strings.Repeat("]", nestedDeepDepth)
 	deep := append([]byte{}, bytes.TrimSuffix(data, []byte("}"))...)
 	return append(deep, `,"nested":`+value+"}"...)
 }
 
-// roleFramesOfEveryShape is a role message of role, as the role lane stores a forward to the
-// role's holder, for each shape a reader of JSON can read wrongly. Four the listener's envelope
-// decode refuses (decodeStoredEnvelope) although JSON holds them: a newer build's urgency, source
-// and expects_reply words, and an issued_at written with a fraction of zero. Four that a read of
-// the envelope into a struct refuses or reads as no role message: an event id written as a number,
-// a UTF-8 byte order mark before the JSON, a "TOPIC" key after "topic", which a read that matches
-// keys without case takes as the topic, and a value nested nestedDeepDepth deep, which
-// encoding/json refuses outright. And two that every reader reads alike, a repeated "topic" key
-// whose last value is the role's and a key written top\u0069c, which hold a reader to the plugins'
-// rules: the last value of a repeated key wins, and a key is read with its escapes. The plugins'
-// transport reads each of them as that role message. Each one's topic, read by its exact key past
-// the byte order mark, is role's topic, and t fails for a shape that does not hold so.
 func roleFramesOfEveryShape(t testing.TB, role string) []markedFrame {
 	t.Helper()
 	topic := contracts.RoleTopicPrefix + role
@@ -181,10 +143,7 @@ func roleFramesOfEveryShape(t testing.TB, role string) []markedFrame {
 		shape string
 		edit  func(item *contracts.Envelope, fields map[string]json.RawMessage)
 		bytes func(data []byte) []byte
-		// deep marks the shape encoding/json refuses: its topic is checked before nestedDeep.
-		deep bool
-		// alike marks a shape every reader of JSON reads as role's message; the plain read of
-		// its topic by exact key below holds it to that.
+		deep  bool
 		alike bool
 	}{
 		{shape: "a newer build's urgency", edit: func(item *contracts.Envelope, _ map[string]json.RawMessage) { item.Urgency = "critical" }},
@@ -249,12 +208,6 @@ func roleFramesOfEveryShape(t testing.TB, role string) []markedFrame {
 	return frames
 }
 
-// framesNoReadCanTellTheRoleOf is a message for each way a stored one can be one whose role no
-// read can tell (readRoleFrame): one that is not a JSON object, one whose topic is a number with
-// no role mark, one whose topic is a JSON object with no role mark, and one whose role mark is a
-// number under a topic that names no role. None of them is a role message to that read, so the
-// relay sends each to the session whose subject holds it. t fails for a shape that does not hold
-// so.
 func framesNoReadCanTellTheRoleOf(t testing.TB) []markedFrame {
 	t.Helper()
 	marks := []string{frameMark(), frameMark(), frameMark(), frameMark()}
@@ -295,12 +248,6 @@ func framesNoReadCanTellTheRoleOf(t testing.TB) []markedFrame {
 	return frames
 }
 
-// laterRoleMessage is a role message of role the listener's rules take, for a row to store after
-// the frames it judges on the same subject, so it takes their path behind them: the relay judges a
-// session's frames, and a takeover pass copies them, in stream order; the kept lane's walk forwards
-// its copies in the lane's order; and a session's relay sends the frames of its subject in stream
-// order. A holder that received it has received every copy of those frames that path sent before
-// it, a second copy among them, so a row counts what the holder received once it has.
 func laterRoleMessage(t *testing.T, role string) markedFrame {
 	t.Helper()
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, roleForwardDedupePrefix+"later-"+id.New())
@@ -310,7 +257,6 @@ func laterRoleMessage(t *testing.T, role string) markedFrame {
 	return later
 }
 
-// withFields is item's JSON with each of fields set to its raw value.
 func withFields(t testing.TB, item contracts.Envelope, fields map[string]json.RawMessage) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(item)
@@ -334,9 +280,6 @@ func withFields(t testing.TB, item contracts.Envelope, fields map[string]json.Ra
 	return data
 }
 
-// exactField is the value data's field key holds, read by its exact key past a leading UTF-8 byte
-// order mark: the string it is, or its raw JSON when it is not a string. t fails unless data is a
-// JSON object.
 func exactField(t testing.TB, data []byte, key string) (string, bool) {
 	t.Helper()
 	var fields map[string]json.RawMessage
@@ -350,8 +293,6 @@ func exactField(t testing.TB, data []byte, key string) (string, bool) {
 	return value, true
 }
 
-// eventIDOf is the event id of a message's bytes, read by its exact key, empty where it is not a
-// JSON object or its event id is not a string.
 func eventIDOf(data []byte) string {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), &fields) != nil {
@@ -362,8 +303,6 @@ func eventIDOf(data []byte) string {
 	return eventID
 }
 
-// issuedAtOf is the issued_at of a message's bytes, read by its exact key as a JSON number, and -1
-// where it is not a JSON object or its issued_at is no number.
 func issuedAtOf(data []byte) int64 {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), &fields) != nil {
@@ -380,23 +319,17 @@ func issuedAtOf(data []byte) int64 {
 	return int64(value)
 }
 
-// heardFrame is one frame a session stand-in received: its event id, the text it was read from -
-// the payload summary a stand-in decoded, or the raw frame a process read as bytes (hearMarks) -
-// which holds its mark (markedFrame), and the issued_at it carried (issuedAtOf).
 type heardFrame struct {
 	eventID  string
 	text     string
 	issuedAt int64
 }
 
-// heardFrames is every frame a session stand-in received, in the order it received them, drained
-// from the stand-in as they arrive so a row reads what the session received at any point.
 type heardFrames struct {
 	mu     sync.Mutex
 	frames []heardFrame
 }
 
-// add records frame as the last one the session received.
 func (h *heardFrames) add(frame heardFrame) {
 	h.mu.Lock()
 	h.frames = append(h.frames, frame)
@@ -421,7 +354,6 @@ func hear(t *testing.T, standIn *sessionStandIn) *heardFrames {
 	return heard
 }
 
-// countMark is how many frames holding mark the session received.
 func (h *heardFrames) countMark(mark string) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -434,7 +366,6 @@ func (h *heardFrames) countMark(mark string) int {
 	return n
 }
 
-// allMarks is the start of the text of every frame the session received, enough to show its mark.
 func (h *heardFrames) allMarks() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -449,9 +380,6 @@ func (h *heardFrames) allMarks() []string {
 	return shown
 }
 
-// requireIssuedAt fails the test unless every frame holding frame's mark the session received
-// carries frame's issued_at: the sender's own time, which a copy must keep however the sender wrote
-// it.
 func (h *heardFrames) requireIssuedAt(t *testing.T, who string, frame markedFrame) {
 	t.Helper()
 	h.mu.Lock()
@@ -463,20 +391,22 @@ func (h *heardFrames) requireIssuedAt(t *testing.T, who string, frame markedFram
 	}
 }
 
-// awaitMarks waits up to within for the session to have received a frame of each of frames, by
-// its mark, and reports whether it did.
-func (h *heardFrames) awaitMarks(within time.Duration, frames ...markedFrame) bool {
-	return testwait.Holds(within, 20*time.Millisecond, func() bool {
+func (h *heardFrames) awaitEachMark(t testing.TB, what string, frames ...markedFrame) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		var missing []string
 		for _, frame := range frames {
 			if h.countMark(frame.mark) == 0 {
-				return false
+				missing = append(missing, frame.String())
 			}
 		}
-		return true
+		if len(missing) == 0 {
+			return "", true
+		}
+		return fmt.Sprintf("missing %v; received %v", missing, h.allMarks()), false
 	})
 }
 
-// count is how many frames of eventID the session received.
 func (h *heardFrames) count(eventID string) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -489,7 +419,6 @@ func (h *heardFrames) count(eventID string) int {
 	return n
 }
 
-// all is every event the session received.
 func (h *heardFrames) all() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -500,8 +429,6 @@ func (h *heardFrames) all() []string {
 	return events
 }
 
-// await waits up to within for the session to have received a frame of each of eventIDs, and
-// reports whether it did.
 func (h *heardFrames) await(within time.Duration, eventIDs ...string) bool {
 	return testwait.Holds(within, 20*time.Millisecond, func() bool {
 		for _, eventID := range eventIDs {
@@ -513,7 +440,22 @@ func (h *heardFrames) await(within time.Duration, eventIDs ...string) bool {
 	})
 }
 
-// requireNoneHeard fails the test for each of eventIDs the session received.
+func (h *heardFrames) awaitEach(t testing.TB, what string, eventIDs ...string) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		var missing []string
+		for _, eventID := range eventIDs {
+			if h.count(eventID) == 0 {
+				missing = append(missing, eventID)
+			}
+		}
+		if len(missing) == 0 {
+			return "", true
+		}
+		return fmt.Sprintf("missing %v; received %v", missing, h.all()), false
+	})
+}
+
 func requireNoneHeard(t *testing.T, heard *heardFrames, who string, eventIDs ...string) {
 	t.Helper()
 	for _, eventID := range eventIDs {
@@ -523,11 +465,6 @@ func requireNoneHeard(t *testing.T, heard *heardFrames, who string, eventIDs ...
 	}
 }
 
-// hearMarks is sessionID's process on a connection of its own: it takes each relay frame as bytes,
-// records its event id and its raw text, which holds its mark (markedFrame) however little of it a
-// read of JSON would take, and answers it received and done, as a session that wrote it does; it
-// answers the connection probe (bus.ConnectionProbeHeader) done, as the plugins do. It answers
-// nothing more, and its connection drains, once t ends.
 func hearMarks(t testing.TB, url, sessionID string) *heardFrames {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -543,8 +480,6 @@ func hearMarks(t testing.TB, url, sessionID string) *heardFrames {
 		} else {
 			heard.add(heardFrame{eventID: eventIDOf(msg.Data), text: string(msg.Data), issuedAt: issuedAtOf(msg.Data)})
 		}
-		// A reply that does not reach the relay leaves the frame to the relay's receipt wait,
-		// which a row's own waits see; nothing here reports to t, which may have ended.
 		for _, reply := range replies {
 			_ = conn.Publish(msg.Reply, []byte(reply))
 		}
@@ -557,15 +492,12 @@ func hearMarks(t testing.TB, url, sessionID string) *heardFrames {
 	t.Cleanup(func() {
 		silent.Store(true)
 		if err := conn.Drain(); err == nil {
-			testwait.Holds(5*time.Second, testwait.Poll, conn.IsClosed)
+			testwait.Eventually(t, "the connection of "+sessionID+"'s process to close once drained", conn.IsClosed)
 		}
 	})
 	return heard
 }
 
-// storeFrames stores each of frames on sessionID's own subject, in order, as its bytes, and
-// returns each one's stream sequence: a row stores this way a message no envelope of the
-// listener's would marshal to (roleFramesOfEveryShape, framesNoReadCanTellTheRoleOf).
 func (rig *relayRig) storeFrames(t *testing.T, sessionID string, frames []markedFrame) []uint64 {
 	t.Helper()
 	seqs := make([]uint64, len(frames))
@@ -579,13 +511,9 @@ func (rig *relayRig) storeFrames(t *testing.T, sessionID string, frames []marked
 	return seqs
 }
 
-// keptMarks is how many messages role's kept lane holds whose raw bytes hold mark (markedFrame),
-// and how many it holds in all.
 func keptMarks(t testing.TB, client *bus.Client, role, mark string) (int, int) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	messages, err := readStored(ctx, client, bus.KeptRoleSubject(role))
+	messages, err := readStored(testwait.Context(t), client, bus.KeptRoleSubject(role))
 	if err != nil {
 		t.Fatalf("read role %s's kept lane: %v", role, err)
 	}
@@ -596,4 +524,89 @@ func keptMarks(t testing.TB, client *bus.Client, role, mark string) (int, int) {
 		}
 	}
 	return marked, len(messages)
+}
+
+func holdRouteBounds(d *listenerDeps) *listenerDeps {
+	held := clocktest.WithNow(clocktest.New(time.Unix(0, 0)), time.Now)
+	d.clock = held
+	if d.consumers != nil {
+		d.consumers.clock = held
+	}
+	return d
+}
+
+type heldBounds struct {
+	*clocktest.Fake
+}
+
+var _ clock.Clock = (*heldBounds)(nil)
+
+func newHeldBounds() *heldBounds {
+	return &heldBounds{Fake: clocktest.Held()}
+}
+
+func heldBoundsToTheGiveUp(t testing.TB) *heldBounds {
+	return &heldBounds{Fake: heldToTheGiveUpOn(t, clocktest.Held())}
+}
+
+func (c *heldBounds) Sleep(ctx context.Context, d time.Duration) error {
+	return clock.Real().Sleep(ctx, d)
+}
+
+func (c *heldBounds) After(d time.Duration) <-chan time.Time { return clock.Real().After(d) }
+
+func (c *heldBounds) NewTimer(d time.Duration) clock.Timer { return clock.Real().NewTimer(d) }
+
+func (c *heldBounds) NewTimerAt(at time.Time) clock.Timer {
+	return clock.Real().NewTimer(at.Sub(c.Now()))
+}
+
+func (c *heldBounds) AfterFunc(d time.Duration, f func()) clock.Timer {
+	return clock.Real().AfterFunc(d, f)
+}
+
+func newRelayBounds() *heldBounds {
+	return &heldBounds{Fake: clocktest.New(time.Now())}
+}
+
+func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
+	t.Helper()
+	return append([]bus.ConnectOption{answeredRequests(t)}, options...)
+}
+
+func heldClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
+	t.Helper()
+	return answeredClient(t, append([]bus.ConnectOption{
+		startGuardAtGiveUp(t),
+		bus.WithClock(heldBoundsToTheGiveUp(t)),
+		bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())),
+		bus.WithPullClock(clocktest.New(time.Now())),
+	}, options...)...)
+}
+
+func holdDeliveryBounds(cfg *listenerDeliveryHandlerConfig) *heldBounds {
+	held := newHeldBounds()
+	cfg.clock = held
+	if cfg.client != nil {
+		cfg.forwardRole = startRoleForward(cfg.client, held)
+	}
+	return held
+}
+
+func holdHarnessDeliveryBounds(t *testing.T, harness *listenerDeliveryHarness) *heldBounds {
+	t.Helper()
+	held := holdDeliveryBounds(&harness.config)
+	harness.config = wireTestRoleForwarder(t, harness.config)
+	harness.handler = durableTestHandler(t, harness.config)
+	harness.coreHandler = coreNATSDeliveryHandler(harness.config)
+	return held
+}
+
+func holdRigDeliveryBounds(t *testing.T, rig *sessionConsumerRig) *heldBounds {
+	t.Helper()
+	held := holdHarnessDeliveryBounds(t, &rig.harness)
+	rig.deps.delivery.clock = held
+	rig.deps.delivery.forwardRole = rig.harness.config.forwardRole
+	rig.deps.delivery.roleForwards = rig.harness.config.roleForwards
+	return held
 }

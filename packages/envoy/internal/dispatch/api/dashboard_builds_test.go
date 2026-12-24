@@ -8,12 +8,11 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// getDashboardBuildsAs is GET /api/v1/dashboard/builds as a person ("cookie") or the shared agent
-// token ("bearer"), answering the status, the decoded body and the raw live array.
 func getDashboardBuildsAs(t *testing.T, handler http.Handler, credential string) (int, dashboardBuilds, string) {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/builds", nil)
@@ -40,33 +39,25 @@ func getDashboardBuildsAs(t *testing.T, handler http.Handler, credential string)
 	return response.Code, body, string(raw.Live)
 }
 
-// registerProcess writes a registry row for a process serving build whose last heartbeat was
-// ageSeconds ago by the database's clock. The process is of this build's binary, so the row names
-// its owner lock protocol, as processes.Register writes it.
 func registerProcess(t *testing.T, database *store.Store, build string, ageSeconds float64) string {
 	t.Helper()
 	var instance string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, dashboard_build, signing_keys, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), $1, '{fingerprint}', now() - make_interval(secs => $2), $3)
-		returning instance::text`, build, ageSeconds, store.OwnerLockProtocol).Scan(&instance); err != nil {
+		insert into server_processes (instance, dashboard_build, signing_keys, heartbeat_at, schema_version, schema_creatable, owner_lock_protocol)
+		values (gen_random_uuid(), $1, '{fingerprint}', now() - make_interval(secs => $2), $3, $4, $5)
+		returning instance::text`, build, ageSeconds, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("register a process on build %q: %v", build, err)
 	}
 	return instance
 }
 
-// publishBuild writes the dashboard_builds row a process writes at boot for build, naming entry.
 func publishBuild(t *testing.T, database *store.Store, build, entry string) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `insert into dashboard_builds (build, entry) values ($1, $2)`, build, entry); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, $2, $3)`, build, entry, store.OwnerLockProtocol); err != nil {
 		t.Fatalf("publish build %q: %v", build, err)
 	}
 }
 
-// The route answers this process's entry chunk and the entry chunks of the builds the live
-// processes serve, each once and sorted, for a person and an agent alike. A process whose
-// heartbeat has left the live window, whose build no process published, whose page names no entry
-// or that serves no dashboard adds nothing; once a process ages out, its build leaves the list.
 func TestDashboardBuildsNamesTheEntryChunksOfTheLiveProcesses(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{dashboardEntry: "/assets/index-a.js"})
@@ -89,7 +80,6 @@ func TestDashboardBuildsNamesTheEntryChunksOfTheLiveProcesses(t *testing.T) {
 		}
 	}
 
-	// B's process stops beating: once its heartbeat is older than the live window, only A is live.
 	if _, err := database.Pool.Exec(context.Background(), `
 		update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1::uuid`,
 		b, processes.LiveWindow.Seconds()+1); err != nil {
@@ -100,8 +90,6 @@ func TestDashboardBuildsNamesTheEntryChunksOfTheLiveProcesses(t *testing.T) {
 	}
 }
 
-// With no live process and no dashboard of its own, the route answers an empty serving and an
-// empty live array, never null, and refuses a caller with no credential.
 func TestDashboardBuildsWithNothingLive(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

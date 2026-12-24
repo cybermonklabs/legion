@@ -36,8 +36,8 @@ def split_dsn(dsn):
     scheme, separator, rest = dsn.partition("://")
     if not separator or scheme not in ("postgres", "postgresql"):
         _refuse("it is not a postgres:// or postgresql:// URL")
-    # An @ between the first / and the ? is a password's raw /: libpq's credentials run only to the
-    # first /, so it would read the user as a host, the password's head as a port, and print it.
+
+
     if "@" in rest.partition("?")[0].partition("/")[2]:
         _refuse("an @ sits between the first / and the ?")
     password = None
@@ -50,13 +50,13 @@ def split_dsn(dsn):
         if colon and given:
             password = _decode(given, "its password")
             user = name + "@"
-    # libpq takes the credentials to the first @ and reads a second one as part of a host, whose
-    # error then prints it: a password's @ that is not written %40 leaves its tail there.
+
+
     if "@" in re.split(r"[/?]", location, maxsplit=1)[0]:
         _refuse("a host holds a raw @")
-    # The query string starts at the first ? past the hosts, read as libpq reads them: a host in
-    # [ ] runs to its ], every other host and each port to a :, /, ? or the , before the next host,
-    # and the database to a ?.
+
+
+
     tail = location
     while True:
         if tail.startswith("["):
@@ -92,12 +92,10 @@ def split_dsn(dsn):
 
 
 def _valid(text):
-    """Whether every % of text starts a %XX escape other than %00, which libpq decodes."""
     return re.search(r"%(?![0-9A-Fa-f]{2})|%00", text) is None
 
 
 def _decode(text, what):
-    """text percent-decoded as libpq decodes it, as the str whose fsencode is those bytes."""
     if not _valid(text):
         _refuse(f"{what} holds a % that starts no %XX escape, or %00")
     return os.fsdecode(urllib.parse.unquote_to_bytes(text))

@@ -1,17 +1,19 @@
 package bus
 
 import (
+	"context"
 	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// writingOnDelete stores value under the key as the first delete of it reaches the bucket, and
-// then sends that delete: what a registration landing between DeleteAtRead's read and its delete
-// does. It writes once, and counts the deletes it was handed.
 type writingOnDelete struct {
 	nats.KeyValue
 	value   []byte
@@ -20,17 +22,31 @@ type writingOnDelete struct {
 }
 
 func (kv *writingOnDelete) Delete(key string, opts ...nats.DeleteOpt) error {
+	kv.reached(key)
+	return kv.KeyValue.Delete(key, opts...)
+}
+
+func (kv *writingOnDelete) reached(key string) {
 	kv.deletes++
 	if kv.deletes == 1 {
 		_, kv.err = kv.KeyValue.Put(key, kv.value)
 	}
-	return kv.KeyValue.Delete(key, opts...)
 }
 
-// copyingOnDelete has the server store a copy of source's record under the key as the first delete
-// of it reaches the bucket (testnats.ServerCopiesKey), and then sends that delete: a message the
-// server writes landing between DeleteAtRead's read of a writer's record and its delete. It copies
-// once, keeps the sequence the copy is stored at, and counts the deletes it was handed.
+func (kv *writingOnDelete) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return writingOnDeleteJS{KeyValue: inner, kv: kv}
+}
+
+type writingOnDeleteJS struct {
+	jetstream.KeyValue
+	kv *writingOnDelete
+}
+
+func (j writingOnDeleteJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	j.kv.reached(key)
+	return j.KeyValue.Delete(ctx, key, opts...)
+}
+
 type copyingOnDelete struct {
 	nats.KeyValue
 	t       *testing.T
@@ -42,19 +58,31 @@ type copyingOnDelete struct {
 }
 
 func (kv *copyingOnDelete) Delete(key string, opts ...nats.DeleteOpt) error {
+	kv.reached(key)
+	return kv.KeyValue.Delete(key, opts...)
+}
+
+func (kv *copyingOnDelete) reached(key string) {
 	kv.deletes++
 	if kv.deletes == 1 {
 		kv.copied = testnats.ServerCopiesKey(kv.t, kv.conn, kv.bucket, key, kv.bucket, kv.source)
 	}
-	return kv.KeyValue.Delete(key, opts...)
 }
 
-// A delete fenced on a writer's record that a message the server wrote replaced between the read
-// and the delete is refused at that revision, and DeleteAt's fallback deletes the server's message
-// at the sequence the leader reports it stored at. DeleteAtRead answers that as LeaderServerWritten
-// at that sequence with no value: the writer's record it read is gone, and what it deleted names
-// nothing a caller removes. The control is the same delete with nothing landing in between, which
-// answers the writer's put it read, at its revision and with its value.
+func (kv *copyingOnDelete) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return copyingOnDeleteJS{KeyValue: inner, kv: kv}
+}
+
+type copyingOnDeleteJS struct {
+	jetstream.KeyValue
+	kv *copyingOnDelete
+}
+
+func (j copyingOnDeleteJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	j.kv.reached(key)
+	return j.KeyValue.Delete(ctx, key, opts...)
+}
+
 func TestADeleteAtReadWhoseRecordTheServerReplacedAnswersTheServersMessage(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_delete_at_read_fallback"
@@ -68,7 +96,7 @@ func TestADeleteAtReadWhoseRecordTheServerReplacedAnswersTheServersMessage(t *te
 		t.Fatalf("put ses_replaced: %v", err)
 	}
 	copying := &copyingOnDelete{KeyValue: kv.Legacy(), t: t, conn: conn, bucket: bucket, source: "ses_source"}
-	deleted, err := NewKeyValue(copying, kv.WatchHandle(), kv.Streams()).DeleteAtRead(t.Context(), "ses_replaced")
+	deleted, err := NewKeyValue(copying, copying.watching(kv.WatchHandle()), kv.Streams()).DeleteAtRead(t.Context(), "ses_replaced")
 	if err != nil {
 		t.Fatalf("DeleteAtRead(ses_replaced) under a server copy: %v", err)
 	}
@@ -93,12 +121,6 @@ func TestADeleteAtReadWhoseRecordTheServerReplacedAnswersTheServersMessage(t *te
 	}
 }
 
-// A delete whose read found the key absent sends no delete, so the row a write stores between that
-// read and the delete is kept. A delete at no revision would take it: nats.go sends no
-// expected-last-subject-sequence header for revision 0, so that delete carries no fence at all
-// and the bucket applies it over whatever it holds - a session's live registration, which the
-// delete read none of and judged nothing about. The handle writes the row as any delete reaches
-// it, so a delete at no revision would take that row and the row would fail.
 func TestADeleteAtReadKeepsTheRowWrittenAfterItsReadFoundNone(t *testing.T) {
 	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)})
@@ -106,7 +128,7 @@ func TestADeleteAtReadKeepsTheRowWrittenAfterItsReadFoundNone(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -119,7 +141,7 @@ func TestADeleteAtReadKeepsTheRowWrittenAfterItsReadFoundNone(t *testing.T) {
 
 	const key = "ses_raced"
 	racing := &writingOnDelete{KeyValue: kv.Legacy(), value: []byte("registered")}
-	deleted, err := NewKeyValue(racing, kv.WatchHandle(), kv.Streams()).DeleteAtRead(t.Context(), key)
+	deleted, err := NewKeyValue(racing, racing.watching(kv.WatchHandle()), kv.Streams()).DeleteAtRead(t.Context(), key)
 	revision := deleted.Revision
 	if err != nil {
 		t.Fatalf("delete %s at the revision its read answered: %v", key, err)
@@ -142,10 +164,6 @@ func TestADeleteAtReadKeepsTheRowWrittenAfterItsReadFoundNone(t *testing.T) {
 	}
 }
 
-// absentCopyKV is a bucket whose direct get of key answers that the bucket holds none, as a copy
-// of a replicated bucket that has not applied the key's newest write answers; it counts those
-// reads. Every other call is the bucket's own, and a read from the stream's leader does not go
-// through this handle.
 type absentCopyKV struct {
 	nats.KeyValue
 	key   string
@@ -160,13 +178,8 @@ func (kv *absentCopyKV) Get(key string) (nats.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// A delete takes the record the bucket holds even where a copy of the bucket that has not applied
-// that record answers the key's direct get: its read is the stream leader's. On a three-copy
-// bucket a direct get is answered by any copy near enough to current, and a stop made just after
-// a registration, answered "absent" by such a copy, deleted nothing; the session's record (or its
-// interest) then stayed until it expired. Control: over a key the bucket holds no record for, the
-// same delete deletes nothing and answers revision 0, so the row fails only for the record kept.
 func TestADeleteAtReadTakesTheRecordACopyBehindAnswersAbsent(t *testing.T) {
+	t.Parallel()
 	const bucket = "kv_delete_at_read_behind"
 	_, kv := leaderReadBucket(t, bucket)
 	for _, tc := range []struct {
@@ -193,8 +206,6 @@ func TestADeleteAtReadTakesTheRecordACopyBehindAnswersAbsent(t *testing.T) {
 			if err != nil || deleted.Revision != stored {
 				t.Fatalf("DeleteAtRead(%s) = revision %d, %v; want revision %d", key, deleted.Revision, err, stored)
 			}
-			// A writer's record is answered as a put with its value, which a caller reads to remove
-			// what it names; a key the bucket holds no record for, as the zero entry.
 			want := LeaderEntry{}
 			if tc.held {
 				want = LeaderEntry{Kind: LeaderPut, Revision: stored, Value: []byte("registered")}
@@ -209,13 +220,6 @@ func TestADeleteAtReadTakesTheRecordACopyBehindAnswersAbsent(t *testing.T) {
 	}
 }
 
-// A record the server stored at a key as its answer to a direct get of another key's record
-// carries that record's Nats-Sequence header ahead of its own, so the revision a direct get
-// reports for it is the source's, and a delete fenced there is refused: the control. The delete
-// reads the key from the stream's leader, which reports the sequence the copy is stored at, and
-// deletes it there, and the source keeps its record. A delete refused because a writer stored the
-// key's record between the read and the delete still answers that refusal and keeps that writer's
-// record: the leader's answer is no message the server wrote.
 func TestADeleteAtReadDeletesACopyAtItsTrueSequence(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_delete_at_read_copy"
@@ -246,8 +250,6 @@ func TestADeleteAtReadDeletesACopyAtItsTrueSequence(t *testing.T) {
 		if err != nil || deleted.Revision != copied {
 			t.Fatalf("DeleteAtRead(%s) = revision %d, %v; want the copy deleted at %d, the sequence it is stored at", key, deleted.Revision, err, copied)
 		}
-		// A message the server wrote names nothing a caller removes: it is answered as such, with no
-		// value.
 		if deleted.Kind != LeaderServerWritten || deleted.Value != nil {
 			t.Fatalf("DeleteAtRead(%s) answered %+v, want a message the server wrote with no value", key, deleted)
 		}
@@ -263,10 +265,206 @@ func TestADeleteAtReadDeletesACopyAtItsTrueSequence(t *testing.T) {
 		t.Fatalf("put ses_raced_live: %v", err)
 	}
 	racing := &writingOnDelete{KeyValue: kv.Legacy(), value: []byte("registered since")}
-	if _, err := NewKeyValue(racing, kv.WatchHandle(), kv.Streams()).DeleteAtRead(t.Context(), "ses_raced_live"); !IsCASConflict(err) || racing.err != nil {
+	if _, err := NewKeyValue(racing, racing.watching(kv.WatchHandle()), kv.Streams()).DeleteAtRead(t.Context(), "ses_raced_live"); !IsCASConflict(err) || racing.err != nil {
 		t.Fatalf("DeleteAtRead(ses_raced_live) under a write = %v (the write: %v), want the refusal of a fence a writer moved", err, racing.err)
 	}
 	if entry, err := kv.Get("ses_raced_live"); err != nil || string(entry.Value()) != "registered since" {
 		t.Fatalf("ses_raced_live after the refused delete is %v (%v), want the record written under the delete's read", entry, err)
+	}
+}
+
+type sentCount struct{ count atomic.Int64 }
+
+func (c *sentCount) Inc(...[2]string) { c.count.Add(1) }
+
+// If this test fails because it is brittle, delete it.
+func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		want int64
+	}{
+		{"absent", 0},
+		{"marker", 0},
+		{"read bound refused key", 1},
+		{"fenced delete", 1},
+		{"server written fallback", 2},
+		{"delete bound refused key", 0},
+		{"key alphabet refused", 0},
+		{"direct fenced delete", 1},
+		{"direct server written fallback", 2},
+		{"fenced delete no stream took once", 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const bucket = "delete_sent_counts"
+			url, kv := leaderReadBucket(t, bucket)
+			key := "ses_counted"
+			switch row.name {
+			case "read bound refused key":
+				key = strings.Repeat("r", maxSubjectBytes-getOverhead(bucket)+1)
+				if len(key)+putOverhead(bucket) > maxSubjectBytes {
+					t.Fatal("the read-refused key must still fit the delete's own bound")
+				}
+			case "delete bound refused key":
+				key = strings.Repeat("d", maxSubjectBytes-putOverhead(bucket)+1)
+			case "key alphabet refused":
+				key = "ses:refused"
+			}
+			var revision uint64
+			if row.name != "absent" && row.name != "key alphabet refused" {
+				var err error
+				revision, err = kv.Legacy().Put(key, []byte("the record judged by the delete"))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.name == "marker" {
+				if err := kv.Delete(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			deleting := kv
+			var copying *copyingOnDelete
+			if row.name == "server written fallback" || row.name == "direct server written fallback" {
+				if _, err := kv.Put("ses_source", []byte("the server's source")); err != nil {
+					t.Fatal(err)
+				}
+				copying = &copyingOnDelete{KeyValue: kv.Legacy(), t: t, conn: kv.Streams().Conn(), bucket: bucket, source: "ses_source"}
+				deleting = NewKeyValue(copying, copying.watching(kv.WatchHandle()), kv.Streams())
+			}
+			var noStream *modernOpsNoStream
+			if row.name == "fenced delete no stream took once" {
+				deleting, noStream = modernNoStreamHandle(kv, "Delete")
+			}
+			observer := testnats.Connect(t, url)
+			var received atomic.Int64
+			if _, err := observer.Subscribe("$KV."+bucket+".>", func(message *nats.Msg) {
+				if message.Header.Get("KV-Operation") == "DEL" {
+					received.Add(1)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			sent := &sentCount{}
+			counting := deleting.CountingSends(sent)
+			var err error
+			if strings.HasPrefix(row.name, "direct ") || noStream != nil {
+				_, err = counting.DeleteAt(testwait.Context(t), key, revision)
+			} else {
+				_, err = counting.DeleteAtRead(testwait.Context(t), key)
+			}
+			if refused := row.name == "delete bound refused key" || row.name == "key alphabet refused"; refused != errors.Is(err, ErrRefused) {
+				t.Errorf("delete error = %v, want locally refused %t", err, refused)
+			} else if !refused && err != nil {
+				t.Errorf("delete: %v", err)
+			}
+			if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			delivered := make(chan struct{})
+			if err := observer.Barrier(func() { close(delivered) }); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "the server's delete observations to finish", delivered)
+			var unsent int64
+			if noStream != nil {
+				unsent = 1
+			}
+			testwait.Eventually(t, "the observer to see the deletes that reached the server", func() bool {
+				return received.Load() >= row.want-unsent
+			})
+			if got := received.Load(); got != row.want-unsent {
+				t.Errorf("server received %d deletes, want %d", got, row.want-unsent)
+			}
+			if got := sent.count.Load(); got != row.want || got != received.Load()+unsent {
+				t.Errorf("sent counter = %d, want %d: the deletes received by the server (%d) and the %d sends no stream took", got, row.want, received.Load(), unsent)
+			}
+			if noStream != nil {
+				if noStream.sends != 2 {
+					t.Errorf("the fault was handed %d fenced deletes, want the one no stream took and the one sent again", noStream.sends)
+				}
+				if _, err := kv.Get(key); !errors.Is(err, nats.ErrKeyNotFound) {
+					t.Errorf("Get(%s) after the delete sent again = %v, want %v", key, err, nats.ErrKeyNotFound)
+				}
+			}
+			if copying != nil && copying.deletes != 2 {
+				t.Errorf("fallback made %d delete calls, want a refused fenced delete and its fallback", copying.deletes)
+			}
+		})
+	}
+}
+
+type failingLeaderReadKV struct {
+	nats.KeyValue
+	leaderErr     error
+	deletes       int
+	leaderReads   int
+	deletesAtRead int
+	readKey       string
+}
+
+func (kv *failingLeaderReadKV) Delete(key string, opts ...nats.DeleteOpt) error {
+	kv.deletes++
+	return kv.KeyValue.Delete(key, opts...)
+}
+
+func (kv *failingLeaderReadKV) NewestFromLeader(_ context.Context, key string) (nats.KeyValueEntry, error) {
+	kv.leaderReads++
+	kv.deletesAtRead = kv.deletes
+	kv.readKey = key
+	return nil, kv.leaderErr
+}
+
+func (kv *failingLeaderReadKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return failingLeaderReadJS{KeyValue: inner, kv: kv}
+}
+
+type failingLeaderReadJS struct {
+	jetstream.KeyValue
+	kv *failingLeaderReadKV
+}
+
+func (j failingLeaderReadJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	j.kv.deletes++
+	return j.KeyValue.Delete(ctx, key, opts...)
+}
+
+func TestDeleteAtReturnsItsFailedLeaderReadAndDoesNotDelete(t *testing.T) {
+	t.Parallel()
+	const (
+		bucket = "kv_delete_at_leader_read_err"
+		key    = "ses_fenced"
+	)
+	_, kv := leaderReadBucket(t, bucket)
+	first, err := kv.Put(key, []byte("first"))
+	if err != nil {
+		t.Fatalf("put %s first: %v", key, err)
+	}
+	second, err := kv.Put(key, []byte("second"))
+	if err != nil {
+		t.Fatalf("put %s second: %v", key, err)
+	}
+
+	errLeaderRead := errors.New("leader read failed")
+	wrapped := &failingLeaderReadKV{KeyValue: kv.Legacy(), leaderErr: errLeaderRead}
+	gotRev, err := NewKeyValue(wrapped, wrapped.watching(kv.WatchHandle()), kv.Streams()).DeleteAt(t.Context(), key, first)
+	if wrapped.leaderReads != 1 || wrapped.readKey != key {
+		t.Fatalf("DeleteAt made %d fallback leader reads (last key %q), want 1 for %q", wrapped.leaderReads, wrapped.readKey, key)
+	}
+	if gotRev != first {
+		t.Fatalf("DeleteAt returned revision %d, want %d", gotRev, first)
+	}
+	if !errors.Is(err, errLeaderRead) || IsCASConflict(err) {
+		t.Fatalf("DeleteAt answered %v, want the failed leader read error %v rather than a compare-and-swap conflict", err, errLeaderRead)
+	}
+	if after := wrapped.deletes - wrapped.deletesAtRead; after != 0 || wrapped.deletes != 1 {
+		t.Fatalf("DeleteAt made %d delete calls after the failed leader read (%d total), want 0 after (1 total)", after, wrapped.deletes)
+	}
+	entry, getErr := kv.Get(key)
+	if getErr != nil || entry.Revision() != second || string(entry.Value()) != "second" {
+		t.Fatalf("Get(%s) after the failed leader read = %v (%v), want the record at revision %d (%q) kept", key, entry, getErr, second, "second")
 	}
 }

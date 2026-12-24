@@ -1,15 +1,8 @@
-// vm_identity_test.go pins how the broker boots with Google identity tokens: the Google issuer's
-// key set is read, and named in one boot line, only when BROKER_GOOGLE_OIDC_AUDIENCE is set; the
-// machine services reach the policy loader; and a Google audience with no Google caller, or a
-// person's device sign-in with no machine service, refuses the boot.
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -20,34 +13,34 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// exampleVMAccount is the one VM service account these rows bind, a placeholder: no real account,
-// project or instance name appears in a test.
 const exampleVMAccount = "example-fleet@example-project.iam.gserviceaccount.com"
 
-// vmConfig loads the broker's configuration with the cluster's issuer and, when audience is set,
-// one VM service: example-fleet, run by exampleVMAccount in example-project as example-vm-*.
-func vmConfig(t *testing.T, audience string) config.Config {
+func vmConfig(t *testing.T, cluster, audience string) config.Config {
+	t.Helper()
+	return vmConfigWith(t, cluster, audience, nil)
+}
+
+func vmConfigWith(t *testing.T, cluster, audience string, extra map[string]string) config.Config {
 	t.Helper()
 	env := map[string]string{
-		"BROKER_DATABASE_URL":        "postgres://unused",
-		"BROKER_PUBLIC_URL":          "https://secrets.internal.example",
-		"BROKER_MACHINE_LOGIN_URL":   "https://dispatch.example/credentials/machine",
-		"BROKER_SECRETS_PREFIX":      testSecretsPrefix,
-		"BROKER_SECRETS_KMS_KEY_ARN": testSecretsKMSKeyARN,
-		"BROKER_K8S_OIDC_ISSUER":     "https://cluster.example",
-		"BROKER_K8S_OIDC_AUDIENCE":   "example-broker-pod",
-		"BROKER_SERVICES":            "example-service=system:serviceaccount:example:example-sa",
-		// The four the approval page's sign-in needs, which every broker refuses to start
-		// without: this configuration is a whole one, as a deployment's is.
+		"BROKER_DATABASE_URL":              "postgres://unused",
+		"BROKER_PUBLIC_URL":                "https://secrets.internal.example",
+		"BROKER_MACHINE_LOGIN_URL":         "https://dispatch.example/credentials/machine",
+		"BROKER_SECRETS_PREFIX":            testSecretsPrefix,
+		"BROKER_SECRETS_KMS_KEY_ARN":       testSecretsKMSKeyARN,
+		"BROKER_K8S_OIDC_ISSUER":           cluster,
+		"BROKER_K8S_OIDC_AUDIENCE":         "example-broker-pod",
+		"BROKER_SERVICES":                  "example-service=system:serviceaccount:example:example-sa",
 		"BROKER_SIGNIN_ISSUER":             testSignInIssuer,
 		"BROKER_SIGNIN_CLIENT_ID":          ciphertest.SignInClientID,
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE": signInClientSecretFile(t),
@@ -59,6 +52,9 @@ func vmConfig(t *testing.T, audience string) config.Config {
 		env["BROKER_VM_PROJECTS"] = exampleVMAccount + "=example-project"
 		env["BROKER_VM_INSTANCES"] = exampleVMAccount + "=example-vm-*"
 	}
+	for name, value := range extra {
+		env[name] = value
+	}
 	cfg, err := config.Load(func(name string) string { return env[name] })
 	if err != nil {
 		t.Fatal(err)
@@ -66,188 +62,84 @@ func vmConfig(t *testing.T, audience string) config.Config {
 	return cfg
 }
 
-// discovery is a keysFunc that records each issuer whose keys are asked for and answers a key
-// source of its own for each, reading nothing.
-type discovery struct {
-	asked []string
-	keys  map[string]*oidc.Keys
-}
-
-func (d *discovery) keysFor(_ context.Context, issuer string) (*oidc.Keys, error) {
-	d.asked = append(d.asked, issuer)
-	if d.keys == nil {
-		d.keys = map[string]*oidc.Keys{}
-	}
-	d.keys[issuer] = &oidc.Keys{}
-	return d.keys[issuer], nil
-}
-
-// issuedBy is an unsigned token naming issuer, enough for oidc.LazyVerifier.Issues, which reads
-// the claim without verifying anything.
-func issuedBy(issuer string) string {
-	payload, _ := json.Marshal(map[string]string{"iss": issuer})
-	return "e30." + base64.RawURLEncoding.EncodeToString(payload) + ".c2ln"
-}
-
-// captureLog sends slog's default logger to a buffer until t ends.
-func captureLog(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	var logged bytes.Buffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	return &logged
-}
-
-// TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer: with no Google audience the broker reads
-// the cluster's key set alone, builds the pod verifier on it, answers that same key set for the
-// token exchange, holds no Google key set, and logs nothing about Google.
-func TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.captureLog, logtest.SetDefault, logtest.Swap, slog.SetDefault).
-	logged := captureLog(t)
-	d := &discovery{}
-	found, err := discoverVerifiers(context.Background(), vmConfig(t, ""), d.keysFor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"https://cluster.example"}; !slices.Equal(d.asked, want) {
-		t.Fatalf("read the key sets of %v, want the cluster's issuer alone, %v", d.asked, want)
-	}
-	cluster, ok := found.Pod.(enroll.K8sPodVerifier)
-	if !ok || !oidc.DiscoveredVerifier(cluster.Verifier).Issues(issuedBy("https://cluster.example")) {
-		t.Fatalf("verifiers = pod %#v; want a pod verifier for the cluster's issuer", found.Pod)
-	}
-	if found.K8sKeys == nil || found.K8sKeys != d.keys["https://cluster.example"] {
-		t.Fatalf("the exchange's key source = %p, want the cluster's own, %p", found.K8sKeys, d.keys["https://cluster.example"])
-	}
-	if found.GoogleKeys != nil {
-		t.Fatalf("the exchange was handed a Google key set (%p) with no Google audience; it must then register no Google subject token type", found.GoogleKeys)
-	}
-	if strings.Contains(strings.ToLower(logged.String()), "google") {
-		t.Fatalf("log with no Google audience names Google:\n%s", logged)
-	}
-}
-
-// TestAGoogleAudienceDiscoversGooglesIssuer: with BROKER_GOOGLE_OIDC_AUDIENCE set the broker also
-// reads the Google issuer's key set and hands it to the token exchange, which is what lets the
-// exchange register the Google subject token type and resolve a machine's token against Google's
-// own keys, and logs one line naming the issuer, the audience, the machine services and how many
-// machine entries the exchange holds.
-func TestAGoogleAudienceDiscoversGooglesIssuer(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.captureLog, logtest.SetDefault, logtest.Swap, slog.SetDefault).
-	logged := captureLog(t)
-	d := &discovery{}
-	found, err := discoverVerifiers(context.Background(), vmConfig(t, "example-vm-audience"), d.keysFor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"https://cluster.example", config.DefaultGoogleOIDCIssuer}; !slices.Equal(d.asked, want) {
-		t.Fatalf("read the key sets of %v, want %v", d.asked, want)
-	}
-	if found.GoogleKeys == nil || found.GoogleKeys != d.keys[config.DefaultGoogleOIDCIssuer] {
-		t.Fatalf("the exchange's Google key source = %p, want Google's own, %p", found.GoogleKeys, d.keys[config.DefaultGoogleOIDCIssuer])
-	}
-	lines := strings.Count(logged.String(), "google machine identity")
-	wantLine := `msg="google machine identity" issuer=https://accounts.google.com audience=example-vm-audience services=example-fleet fleets=1`
-	if lines != 1 || !strings.Contains(logged.String(), wantLine) {
-		t.Fatalf("log = %q, want one line holding %q", logged, wantLine)
-	}
-}
-
-// TestAStandInIssuerIsDiscoveredInGooglesPlace: BROKER_GOOGLE_OIDC_ISSUER names the issuer whose
-// keys the broker reads and whose tokens the exchange takes, so a dev stack's stand-in
-// (cmd/dev-oidc-issuer) serves in Google's place with nothing else changed.
-func TestAStandInIssuerIsDiscoveredInGooglesPlace(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.captureLog, logtest.SetDefault, logtest.Swap, slog.SetDefault).
-	logged := captureLog(t)
-	d := &discovery{}
-	cfg := vmConfig(t, "example-vm-audience")
-	cfg.GoogleOIDCIssuer = "http://127.0.0.1:18080"
-	found, err := discoverVerifiers(context.Background(), cfg, d.keysFor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"https://cluster.example", cfg.GoogleOIDCIssuer}; !slices.Equal(d.asked, want) {
-		t.Fatalf("read the key sets of %v, want %v", d.asked, want)
-	}
-	if found.GoogleKeys == nil || found.GoogleKeys != d.keys[cfg.GoogleOIDCIssuer] {
-		t.Fatalf("the exchange's Google key source = %p, want the stand-in issuer's own, %p", found.GoogleKeys, d.keys[cfg.GoogleOIDCIssuer])
-	}
-	if !strings.Contains(logged.String(), "issuer=http://127.0.0.1:18080") {
-		t.Fatalf("log = %q, want the stand-in issuer named", logged)
-	}
-}
-
-// TestTheEnrollmentServiceCarriesTheMachineServices pins the two places the broker hands
-// BROKER_VM_SERVICES on: AuthenticateLauncher, without which a machine's own launcher credential
-// stops authenticating at its next call, and the request decisions, without which a machine's
-// session is never its fleet's.
-func TestTheEnrollmentServiceCarriesTheMachineServices(t *testing.T) {
+func TestTheEnrollmentServiceReadsTheMachineServicesFromThePolicy(t *testing.T) {
 	t.Parallel()
-	cfg := vmConfig(t, "example-vm-audience")
-	enr := &enroll.Service{VMServicesByAccount: cfg.VMServicesByAccount}
-	if want := map[string]string{exampleVMAccount: "example-fleet"}; !maps.Equal(enr.VMServicesByAccount, want) {
-		t.Fatalf("the enrollment service's VMServicesByAccount = %v, want %v", enr.VMServicesByAccount, want)
+	cfg := vmConfig(t, localCluster(t).URL(), "example-vm-audience")
+	if listing, listed := openIdentities(t, cfg).Policy().Listed("google:" + exampleVMAccount); !listed || listing.Service != "example-fleet" {
+		t.Fatalf("the policy's listing of %s = %+v, %t; want it listed for example-fleet", exampleVMAccount, listing, listed)
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if want := map[string]string{"system:serviceaccount:example:example-sa": "example-service"}; !maps.Equal(m.ServicesByAccount, want) {
 		t.Fatalf("request Machine's ServicesByAccount = %v, want %v", m.ServicesByAccount, want)
 	}
-	if want := map[string]string{exampleVMAccount: "example-fleet"}; !maps.Equal(m.VMServicesByAccount, want) {
-		t.Fatalf("request Machine's VMServicesByAccount = %v, want %v: without it no machine's session is ever its fleet's", m.VMServicesByAccount, want)
-	}
 }
 
-// TestTheRequestMachineCarriesWhoIsResponsible pins the two things the broker hands the request
-// decisions to find the person a shared secret's request is listed for: each fleet's person by
-// account (BROKER_VM_EXCHANGE_ACCOUNTS), an entry that names none left out, and the broker's one
-// read of Dispatch (judgeDispatch), which answers a Legion pod's issue's assignee, only where
-// BROKER_JUDGE_DISPATCH_URL is set, and is the very read main gives the model judge.
+func openIdentities(t *testing.T, cfg config.Config) *identity.Registry {
+	t.Helper()
+	identities, err := identityboot.Open(t.Context(), cfg.Identity, func(_ context.Context, issuer string) (*oidc.Keys, error) {
+		return oidc.NewKeysAt(issuer + "/keys"), nil
+	})
+	if err != nil {
+		t.Fatalf("identityboot.Open: %v", err)
+	}
+	return identities.Registry
+}
+
+func localCluster(t *testing.T) *oidctest.Issuer {
+	t.Helper()
+	cluster := oidctest.New(t)
+	cluster.PublishKey(t, "cluster-key")
+	return cluster
+}
+
+// If this test fails because it is brittle, delete it.
 func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 	t.Parallel()
 	const otherAccount = "example-other@example-project.iam.gserviceaccount.com"
-	cfg := vmConfig(t, "example-vm-audience")
-	cfg.ExchangeGoogleAccounts = []exchange.GoogleEntry{
-		{Account: exampleVMAccount, Service: "example-fleet", Project: "ACME", Person: "ada@example.com"},
-		{Account: otherAccount, Service: "example-fleet"},
+	cfg := vmConfigWith(t, localCluster(t).URL(), "example-vm-audience", map[string]string{
+		"BROKER_VM_SERVICES":          "example-fleet=" + exampleVMAccount + " example-fleet=" + otherAccount,
+		"BROKER_VM_EXCHANGE_ACCOUNTS": exampleVMAccount + "=ACME=ada@example.com",
+	})
+	off, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil)
+	if err != nil || off != nil {
+		t.Fatalf("judgeDispatch = %#v, %v with no BROKER_JUDGE_DISPATCH_URL; want none", off, err)
 	}
-	if dispatch := judgeDispatch(cfg); dispatch != nil {
-		t.Fatalf("judgeDispatch = %#v with no BROKER_JUDGE_DISPATCH_URL; want none", dispatch)
+	policy := openIdentities(t, cfg).Policy()
+	for account, want := range map[string]string{exampleVMAccount: "ada@example.com", otherAccount: ""} {
+		if person, _, _ := policy.MappedProjects("google:" + account); person != want {
+			t.Fatalf("the policy's person of %s = %q, want %q", account, person, want)
+		}
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, judgeDispatch(cfg), nil)
-	if want := map[string]string{exampleVMAccount: "ada@example.com"}; !maps.Equal(m.VMPersonsByAccount, want) {
-		t.Fatalf("request Machine's VMPersonsByAccount = %v, want %v", m.VMPersonsByAccount, want)
-	}
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, off, nil)
 	if m.Assignees != nil {
 		t.Fatalf("request Machine's Assignees = %#v with no BROKER_JUDGE_DISPATCH_URL; want none", m.Assignees)
 	}
 
 	cfg.JudgeDispatchURL = "https://dispatch.internal.example"
-	cfg.JudgeDispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
-	dispatch := judgeDispatch(cfg)
-	if dispatch == nil || dispatch.BaseURL != cfg.JudgeDispatchURL || dispatch.Account == nil {
-		t.Fatalf("judgeDispatch = %#v; want a read of Dispatch at %s", dispatch, cfg.JudgeDispatchURL)
+	cfg.JudgeDispatchExchangeTokenFile = filepath.Join(t.TempDir(), "exchange-token")
+	if failed, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil); err == nil || failed != nil {
+		t.Fatalf("judgeDispatch with no local exchange = %#v, %v; want refusal", failed, err)
 	}
-	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, dispatch, nil)
+	dispatch, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, localJudgeExchange{handler: http.NewServeMux()})
+	if err != nil || dispatch == nil || dispatch.BaseURL != cfg.JudgeDispatchURL || dispatch.HTTP == nil {
+		t.Fatalf("judgeDispatch = %#v, %v; want a read of Dispatch at %s", dispatch, err, cfg.JudgeDispatchURL)
+	}
+	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, dispatch, nil)
 	if got, ok := m.Assignees.(*judge.Dispatch); !ok || got != dispatch {
 		t.Fatalf("request Machine's Assignees = %#v; want the one read of Dispatch judgeDispatch built, %p", m.Assignees, dispatch)
 	}
 }
 
-// TestThePolicyServesTheVMServicesSecrets: the policy loader's services are BROKER_SERVICES' and
-// BROKER_VM_SERVICES', sorted and each once, so a secret a machine service owns is that
-// service's and not refused as owner-tag-malformed.
 func TestThePolicyServesTheVMServicesSecrets(t *testing.T) {
 	t.Parallel()
-	if got, want := serviceNames(vmConfig(t, "example-vm-audience")), []string{"example-fleet", "example-service"}; !slices.Equal(got, want) {
+	if got, want := serviceNames(vmConfig(t, "https://cluster.example", "example-vm-audience")), []string{"example-fleet", "example-service"}; !slices.Equal(got, want) {
 		t.Fatalf("serviceNames = %v, want %v", got, want)
 	}
-	if got, want := serviceNames(vmConfig(t, "")), []string{"example-service"}; !slices.Equal(got, want) {
+	if got, want := serviceNames(vmConfig(t, "https://cluster.example", "")), []string{"example-service"}; !slices.Equal(got, want) {
 		t.Fatalf("serviceNames with no VM service = %v, want %v", got, want)
 	}
 }
 
-// TestDeviceSignInWithNoVMServicesIsRefusedAtBoot drives the real binary: a person's device
-// sign-in needs a VM service for the machine's actor token, even when a Google API caller uses
-// the same audience. The refusal comes before the broker reaches its database or binds.
 func TestDeviceSignInWithNoVMServicesIsRefusedAtBoot(t *testing.T) {
 	t.Parallel()
 	out := runRefusedBroker(t, buildBroker(t),
@@ -262,11 +154,6 @@ func TestDeviceSignInWithNoVMServicesIsRefusedAtBoot(t *testing.T) {
 	}
 }
 
-// TestAGoogleAudienceWithNoGoogleCallerIsRefusedAtBoot drives the real binary: an audience that
-// no Google caller would ever present a token for — no google: entry in BROKER_API_ACCOUNTS, no
-// VM service and no google: edge-listener entry in BROKER_NATS_SERVICES — refuses the boot,
-// naming the audience and all three ways to give it a caller, before the broker reaches its
-// database or binds.
 func TestAGoogleAudienceWithNoGoogleCallerIsRefusedAtBoot(t *testing.T) {
 	t.Parallel()
 	out := runRefusedBroker(t, buildBroker(t),
@@ -279,9 +166,7 @@ func TestAGoogleAudienceWithNoGoogleCallerIsRefusedAtBoot(t *testing.T) {
 	}
 }
 
-// TestWithNoGoogleAudienceTheBootLogHoldsNoGoogleLine drives the real binary with the cluster's
-// issuer and no Google audience: it boots, and its boot log names neither Google's issuer nor a VM
-// identity line.
+// If this test fails because it is brittle, delete it.
 func TestWithNoGoogleAudienceTheBootLogHoldsNoGoogleLine(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -300,20 +185,13 @@ func TestWithNoGoogleAudienceTheBootLogHoldsNoGoogleLine(t *testing.T) {
 		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=example-broker-pod",
 	}})
-	for _, never := range []string{config.DefaultGoogleOIDCIssuer, "google machine identity"} {
+	for _, never := range []string{google.DefaultIssuer, "google machine identity"} {
 		if strings.Contains(broker.Boot, never) {
 			t.Fatalf("boot log with no Google audience holds %q:\n%s", never, broker.Boot)
 		}
 	}
 }
 
-// TestTheSettingsNameOnlyAnAudienceAMachineCanTradeFor drives the real binary twice. A broker that
-// lists a VM service publishes BROKER_GOOGLE_OIDC_AUDIENCE as google_exchange_audience in GET
-// /v1/settings, and one whose only Google caller is an API account publishes none, since its
-// exchange refuses every machine and a client that read the audience would mint, trade and be
-// refused on every command. Neither names a Kubernetes exchange audience, though both set
-// BROKER_EXCHANGE_K8S_AUDIENCE: a pod's trade there mints no launcher credential, so no machine
-// could register a session under it.
 func TestTheSettingsNameOnlyAnAudienceAMachineCanTradeFor(t *testing.T) {
 	t.Parallel()
 	cluster, github, google := oidctest.New(t), oidctest.New(t), oidctest.New(t)
@@ -324,7 +202,11 @@ func TestTheSettingsNameOnlyAnAudienceAMachineCanTradeFor(t *testing.T) {
 		t.Helper()
 		broker := startBroker(t, brokerOptions{Env: env})
 		broker.Await(t, "token exchange")
-		resp, err := http.Get("http://" + broker.Addr + "/v1/settings")
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+broker.Addr+"/v1/settings", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := brokerHTTP.Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}

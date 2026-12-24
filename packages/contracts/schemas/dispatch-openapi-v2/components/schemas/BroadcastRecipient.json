@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "message": {
+      "$ref": "#/components/schemas/MessageWithTrees"
+    },
+    "replies": {
+      "items": {
+        "$ref": "#/components/schemas/MessageWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "message",
+    "replies"
+  ],
+  "type": "object"
+}

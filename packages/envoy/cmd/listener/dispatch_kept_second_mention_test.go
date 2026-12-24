@@ -5,22 +5,16 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// outboxFailedRoleComment writes a comment on the issue key names that mentions two sessions,
-// each mention's send having landed and then been recorded failed - a receipt timeout, which is
-// what a listener that answers past Dispatch's send window leaves - so each session's host holds
-// the comment under that mention's own key already. The issue's route resolved to the first of
-// them when the comment was written, so the comment names that route suppressed by it, and a
-// failed mention suppresses nothing: the event's own publish carries the role route. It returns
-// the comment's id, the event, and the dedupe key each mention's send went under.
 func outboxFailedRoleComment(
 	t *testing.T, database *dispatchstore.Store, broker *events.Broker, key, role, first, second string,
 ) (string, model.Event, string, string) {
@@ -67,27 +61,8 @@ func outboxFailedRoleComment(
 	return commentID, event, sendKey(first), sendKey(second)
 }
 
-// A comment that mentions two sessions, both of whose mentions landed and were then recorded
-// failed, is kept for the role nobody holds under one key, and the session that claims the role
-// next may be either of them. The kept copy carries the lowest session's failed mention
-// (roleFallbackKey in internal/dispatch/outbox/role.go), so the drain forwards it to any other
-// holder with contracts.RoleForwardDedupePrefix in front of a key that host never claimed, and
-// the second mentioned session - whose own mention's send landed - is shown the comment twice.
-//
-// That is the defect TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey holds
-// shut for one mentioned session, one door further out: what the holder's host has already seen
-// is decided by which session claims the role, which no writer of the lane knows when the copy
-// is kept. The copy a holder is handed must therefore carry the key of that holder's own failed
-// mention, whichever of the comment's mentioned sessions claims the role.
-//
-// Measured on the real binaries at 5684c712 (two-mention kept-copy scenario, the comment's
-// mentions of ses-a and ses-r both failed on a receipt timeout and ses-r claiming the role
-// afterwards): ses-r was shown each of 4 comments twice, under
-// agent.ses-r.<comment>:session:ses-r:steer and
-// envoy.role.forward.agent.ses-a.<comment>:session:ses-a:steer.
 func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *testing.T) {
-	// Not parallel: it holds a 2 s quiet window on the second holder's agent subject
-	// (time.After(2 * time.Second)) to show that no copy under another key arrives.
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const (
 		role   = "kept-for-two-mentioned-sessions"
@@ -99,16 +74,12 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 	database := migratedDispatchDatabase(t)
 	broker := events.NewBroker()
 	outboxRoleIssue(t, database, key, role)
-	// Each mentioned session's copy is published into the stream on its own agent subject, as a
-	// session's consumer is delivered from, so the outbox's copy of the comment to each of them
-	// is taken and the event publishes; the role itself stays unclaimed, so its route's copy is
-	// kept for its next holder.
 	takenForwards(t, harness, first)
 	secondsFrames := takenForwards(t, harness, second)
 	_, event, firstKey, secondKey := outboxFailedRoleComment(t, database, broker, key, role, first, second)
 	runOutbox(t, harness, database, broker)
 
-	waitFor(t, "Dispatch's outbox to publish the comment of an unheld role", func() bool {
+	testwait.Eventually(t, "Dispatch's outbox to publish the comment of an unheld role", func() bool {
 		return publishedEventAt(t, database, event.ID) != nil
 	})
 	kept := waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", event.ID))
@@ -116,7 +87,6 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", kept.Topic)
 	}
 
-	// The second mentioned session, not the first, is the one that claims the role.
 	lane.register(t, second)
 	lane.claim(t, second, role)
 	handed := lane.await(t, 1)
@@ -136,16 +106,26 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 		t.Fatalf("the forward was made under %q, want %q, so that the outbox's own handover of this copy and the drain's name one message",
 			handed[0].msgID, want)
 	}
-	// The whole of what that session's host is handed: its own mention's copy and this forward
-	// under one key, so the comment is shown once.
-	keys := map[string]struct{}{}
-	for reading := true; reading; {
-		select {
-		case frame := <-secondsFrames:
-			keys[frame.DedupeKey] = struct{}{}
-		case <-time.After(2 * time.Second):
-			reading = false
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the drain to write role "+role+"'s cursor past the copy it handed over", func() (bus.StoredKeptRoleCursor, bool) {
+		drained, err := harness.client.ReadKeptRoleCursor(ctx, role)
+		if err != nil {
+			t.Fatalf("read role %s's drain cursor: %v", role, err)
 		}
+		return drained, drained.Cursor.Kept > 0 && drained.Cursor.Claiming == 0
+	})
+	subject := contracts.LegacyAgentSubject(second)
+	marker := listenerTestEnvelope(subject, "second-holder-marker-"+id.New())
+	if err := harness.client.Conn.Publish(subject, marshalListenerEnvelope(t, marker)); err != nil {
+		t.Fatalf("publish the marker to %s: %v", subject, err)
+	}
+	keys := map[string]struct{}{}
+	for {
+		frame := testwait.Receive(t, "the marker published to "+subject+" after the drain's forward", secondsFrames)
+		if frame.EventID == marker.EventID {
+			break
+		}
+		keys[frame.DedupeKey] = struct{}{}
 	}
 	if _, ok := keys[firstKey]; ok || len(keys) != 1 {
 		t.Fatalf("%s's host was handed the comment under %v, want its own mention's key %q alone", second, keys, secondKey)

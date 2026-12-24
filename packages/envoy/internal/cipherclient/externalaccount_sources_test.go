@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipherclient/externalaccount_sources_test.go
-//
-// Each credential_source an external_account credential file takes its subject token from mints
-// the broker's identity token the same way: the file's own exchange at the security token
-// service, whose federated access token its service_account_impersonation_url spends on the
-// account's access token, which generateIdToken spends. Each row runs the real reader against
-// local stand-ins: the file GOOGLE_APPLICATION_CREDENTIALS names, the security token service its
-// token_url names, the impersonation URL, and the source of its subject token.
-
 package cipherclient
 
 import (
@@ -23,18 +14,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/testexec"
 )
 
-// TestEachCredentialSourceMintsWithTheAccountsAccessToken: a credential file of the url kind (the
-// shape `create-cred-config --azure` writes, with a header and a JSON answer), of the executable
-// kind and of the aws kind (with the AWS credential in the environment) each sends its subject
-// token to the security token service, spends the federated token at its
-// service_account_impersonation_url, and spends the account's access token that answers on
-// generateIdToken. The executable is told the account it acts as
-// (GOOGLE_EXTERNAL_ACCOUNT_IMPERSONATED_EMAIL), and answers no subject token without it. So does
-// one whose impersonation key is spelt in another case, which Go's JSON decoder, and so Google's
-// library, reads as the same key.
 func TestEachCredentialSourceMintsWithTheAccountsAccessToken(t *testing.T) {
+	// Not parallel: t.Setenv of credentialsFileVar, GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES and the `AWS_*` variables
 	impersonationKey := "service_account_impersonation_url"
 	for _, row := range []struct {
 		name        string
@@ -63,7 +47,7 @@ func TestEachCredentialSourceMintsWithTheAccountsAccessToken(t *testing.T) {
 			command := filepath.Join(t.TempDir(), "subject-token")
 			script := "#!/bin/sh\nif [ \"$GOOGLE_EXTERNAL_ACCOUNT_IMPERSONATED_EMAIL\" = robot@example.iam.gserviceaccount.com ]; then\n" +
 				"printf '%s' '" + answer + "'\nelse\nprintf '%s' '" + refusal + "'\nfi\n"
-			if err := os.WriteFile(command, []byte(script), 0o700); err != nil {
+			if err := testexec.WriteFile(command, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			return map[string]any{"executable": map[string]any{"command": command, "timeout_millis": 5000}}
@@ -86,7 +70,6 @@ func TestEachCredentialSourceMintsWithTheAccountsAccessToken(t *testing.T) {
 			return map[string]any{"environment_id": "aws1", "region_url": metadata + "/region", "url": metadata + "/credentials",
 				"regional_cred_verification_url": "https://sts.{region}.amazonaws.com?Action=GetCallerIdentity&Version=2011-06-15"}
 		}, func(t *testing.T, got string) {
-			// The subject token is the signed GetCallerIdentity request, URL-encoded JSON.
 			decoded, err := url.QueryUnescape(got)
 			if err != nil {
 				t.Fatalf("the AWS subject token does not unescape: %v", err)
@@ -158,7 +141,6 @@ func TestEachCredentialSourceMintsWithTheAccountsAccessToken(t *testing.T) {
 	}
 }
 
-// equals is a subject token check that wants want.
 func equals(want string) func(t *testing.T, got string) {
 	return func(t *testing.T, got string) {
 		t.Helper()
@@ -168,10 +150,6 @@ func equals(want string) func(t *testing.T, got string) {
 	}
 }
 
-// iamCredentialsAt is a client that sends a request for Google's IAM Credentials
-// (iamcredentials.googleapis.com) to the stand-in at base, and any other as it stands. The
-// credential names IAM Credentials' own impersonation URL because Google's library tells an
-// executable the account it acts as only where the URL is that one.
 func iamCredentialsAt(t *testing.T, base string) *http.Client {
 	t.Helper()
 	standIn, err := url.Parse(base)
@@ -187,10 +165,8 @@ func iamCredentialsAt(t *testing.T, base string) *http.Client {
 	})}
 }
 
-// TestAnExchangeThatAnswersNoAccessTokenMintsNothing: an exchange whose answer holds an empty
-// access token is refused before generateIdToken, as a workload identity pool's is, rather than
-// spending no credential there and blaming IAM Credentials.
 func TestAnExchangeThatAnswersNoAccessTokenMintsNothing(t *testing.T) {
+	t.Parallel()
 	sts := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"` + accessField + `":"","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":3600}`))
@@ -201,7 +177,7 @@ func TestAnExchangeThatAnswersNoAccessTokenMintsNothing(t *testing.T) {
 		http.Error(w, "no credential", http.StatusUnauthorized)
 	})
 	identity := &ExternalAccountIdentity{CredentialsJSON: externalAccountJSON(t, sts, map[string]any{"file": subjectTokenFile(t, "file-subject-token")}),
-		ServiceAccount: "robot@example.iam.gserviceaccount.com", Audience: testAudience, HTTP: HTTPClient(), IAMCredentialsURL: iam}
+		ServiceAccount: "robot@example.iam.gserviceaccount.com", Audience: testAudience, HTTP: ownHTTPClient(t), IAMCredentialsURL: iam}
 	_, _, err := identity.Token(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "the exchange answered no access token") {
 		t.Fatalf("Token: %v; want the empty access_token named", err)

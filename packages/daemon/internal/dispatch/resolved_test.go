@@ -11,62 +11,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-)
 
-// The files under testdata/resolved are the bodies Dispatch serves for the three reads the daemon
-// takes an issue's priority from (testdata/resolved/README). listing-acme-1549.json and
-// detail-acme-1549.json are real: each is the answer of one GET, read with the
-// deployment's Dispatch token from a Dispatch release that sends `priority` and no
-// `resolved_priority`, <P> being the project's key and <KEY> the issue's in that deployment:
-//
-//	curl -sS -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") "$DISPATCH_URL/api/v1/issues?project=<P>&all=true"
-//	curl -sS -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") "$DISPATCH_URL/api/v1/issues/<KEY>"
-//
-// This repository is public, so each answer went through a filter before it was kept: the
-// listing's through the first below, which keeps the issue's one row, and the detail's through the
-// second. Both keep the issue's key, project, number, parent, status, rank, own priority, labels,
-// sequence, repository, blockers and claim, with the two fields Dispatch's resolved-priority
-// release adds, which this release does not send, and drop every other field, the title a person
-// wrote among them.
-//
-//	jq '[.[] | select(.key == "<KEY>") | with_entries(select(.key | IN("key", "project", "number",
-//	  "parent", "status", "rank", "priority", "resolved_priority", "priority_from", "labels",
-//	  "last_seq", "resolved_repo", "blocked_by", "claim")))]'
-//	jq 'with_entries(select(.key | IN("key", "project", "number", "parent", "status", "rank",
-//	  "priority", "resolved_priority", "priority_from", "labels", "last_seq", "resolved_repo",
-//	  "blocked_by", "claim")))'
-//
-// Then, in every string, the project's key became the neutral ACME, as AGENTS.md asks, so each
-// issue keeps its number, and the repository the issue resolves to became acme/widgets; every
-// other value is as the filter left it, and the files were then formatted with
-// `bunx biome format --write`. patch-acme-1549.json is no capture: it is detail-acme-1549.json with
-// the `advice` key a PATCH answer adds after the issue (patchIssue in
-// packages/envoy/internal/dispatch/api/issue_patch.go answers withAdvice(written.issue,
-// written.advice)).
-//
-// Every file named resolved-<v> was captured on 2026-11-27 from a Dispatch stack of the
-// resolved-priority change, which serves `resolved_priority` and `priority_from` beside `priority`:
-// packages/dispatch's `bun e2e/harness-up.ts`, which seeds nothing, with DISPATCH_URL its server
-// and DISPATCH_TOKEN_FILE holding its shared token. For each <v> the stack's alice, whose
-// browser sign-in holds p0, made two projects, an OTHER-like one and an ACME-like one whose
-// default repository she set to acme/widgets, and filed issues in each, in order, until OTHER-5
-// and ACME-12 existed: OTHER-5 at its own priority <v> (none for null and own), ACME-7 under
-// OTHER-5, ACME-12 under ACME-7 (at its own priority 2 for own), every other issue a root. So
-// OTHER-5 had its priority before ACME-12 was filed. She then moved ACME-12 to todo, and the
-// listing and the detail were read with the two commands above, <P> and <KEY> being the stack's
-// keys. The PATCH body is the answer of the daemon's own status write that came next, under the
-// shared token, fenced on the sequence the detail read:
-//
-//	curl -sS -X PATCH -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") -H 'Content-Type: application/json' \
-//	  --data '{"status":"in_progress","expected_sequence":2,"actor":{"kind":"session","id":"legion-daemon:<P>"}}' "$DISPATCH_URL/api/v1/issues/<KEY>"
-//
-// The listing went through the first filter above, the detail through the second, and the PATCH
-// answer through the second with "advice" added to the keys it keeps. Then, in every string, the
-// stack's two project keys became ACME and OTHER (ACMEP0 and OTHERP0 for resolved-0, ACMEP1 to
-// ACMEP3 and OTHERP1 to OTHERP3 for resolved-1 to resolved-3, ACMENULL and OTHERNULL for
-// resolved-null, ACMEOWN and OTHEROWN for resolved-own), so each issue keeps its number; every
-// other value is as the stack served it, and the files were then formatted with
-// `bunx biome format --write`.
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+)
 
 func resolvedBody(t *testing.T, name string) []byte {
 	t.Helper()
@@ -102,21 +49,11 @@ func servedFields(t *testing.T, body []byte) Issue {
 		Labels: served.Labels, HandedOver: CarriesLegionLabel(served.Labels), LastSeq: served.LastSeq, ResolvedRepo: served.ResolvedRepo, BlockedBy: served.BlockedBy}
 }
 
-// The client reads `resolved_priority` and `priority_from` from each body Dispatch serves for the
-// three reads the daemon takes an issue's priority from: a listing's row, the detail read and the
-// issue a status write's PATCH answers. An older Dispatch's body, which carries no
-// `resolved_priority`, reads as nil; a present null as a present none; a level as that level, with
-// the issue it comes from. A level Dispatch never writes, 9, is kept as the read gave it
-// (resolvedPriority), for intake to read as none (its dispatchResolved); a value that is no integer
-// at all reads as a present none. A `priority_from` that is no issue key reads as no issue, as an
-// empty one does: the state serves it as an issue key. Every row reads the issue's own fields as
-// the body gives them.
 func TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes(t *testing.T) {
 	level := func(n int) *int { return &n }
 	for _, tc := range []struct {
-		name string
-		file string
-		// from and to change the body before it is served, for a value Dispatch writes none of.
+		name     string
+		file     string
 		from, to string
 		want     *ResolvedPriority
 	}{
@@ -155,8 +92,11 @@ func TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes(t *testing.T) 
 					issueBody = rows[0]
 				}
 				served := servedFields(t, issueBody)
-				path := "/api/v1/issues"
-				if read != "listing" {
+				path, query := "/api/v1/issues", ""
+				switch read {
+				case "detail":
+					path, query = "/api/v2/issues/"+served.Key, "exclude=artifacts"
+				case "patch":
 					path += "/" + served.Key
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -165,8 +105,8 @@ func TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes(t *testing.T) 
 					if read == "patch" {
 						method = http.MethodPatch
 					}
-					if r.Method != method || r.URL.Path != path {
-						t.Errorf("request = %s %s, want %s %s", r.Method, r.URL.Path, method, path)
+					if r.Method != method || r.URL.Path != path || query != "" && r.URL.RawQuery != query {
+						t.Errorf("request = %s %s?%s, want %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery, method, path, query)
 						http.NotFound(w, r)
 						return
 					}
@@ -174,7 +114,7 @@ func TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes(t *testing.T) 
 					_, _ = w.Write(body)
 				}))
 				defer server.Close()
-				client := New(server.URL, BearerTransport(dispatchToken, nil))
+				client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 
 				var got Issue
 				var err error
@@ -189,7 +129,7 @@ func TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes(t *testing.T) 
 						got = issues[0].Issue()
 					}
 				case "detail":
-					got, err = client.GetIssue(context.Background(), served.Key)
+					got, err = client.IssueRow(context.Background(), served.Key)
 				case "patch":
 					got, err = client.SetStatusAt(context.Background(), Issue{Key: served.Key, LastSeq: served.LastSeq - 1}, served.Status)
 				}
@@ -217,4 +157,107 @@ func describeResolved(resolved *ResolvedPriority) string {
 	default:
 		return fmt.Sprintf("level %d from %q", *resolved.Priority, resolved.From)
 	}
+}
+
+func TestAnIssueReadWithADueDateDecodesAsWithoutIt(t *testing.T) {
+	for _, file := range []string{"acme-1549", "resolved-0"} {
+		for _, read := range []string{"listing", "detail", "patch"} {
+			t.Run(file+"/"+read, func(t *testing.T) {
+				recorded := resolvedBody(t, read+"-"+file+".json")
+				without := decodedRead(t, read, withDueDate(t, read, recorded, nil))
+				for _, day := range []json.RawMessage{json.RawMessage(`"2026-12-03"`), json.RawMessage(`null`)} {
+					if got := decodedRead(t, read, withDueDate(t, read, recorded, day)); !reflect.DeepEqual(got, without) {
+						t.Errorf("the %s with due_date %s decodes to %+v, want %+v as the %s without the member decodes", read, day, got, without, read)
+					}
+				}
+			})
+		}
+	}
+}
+
+func withDueDate(t *testing.T, read string, body []byte, day json.RawMessage) []byte {
+	t.Helper()
+	set := func(raw []byte) []byte {
+		var issue map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &issue); err != nil {
+			t.Fatalf("read the issue of the %s as an object: %v", read, err)
+		}
+		delete(issue, "due_date")
+		if day != nil {
+			issue["due_date"] = day
+		}
+		written, err := json.Marshal(issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return written
+	}
+	if read != "listing" {
+		return set(body)
+	}
+	listing, err := json.Marshal([]json.RawMessage{set(listingRow(t, body))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return listing
+}
+
+func listingRow(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var rows []json.RawMessage
+	if err := json.Unmarshal(body, &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("the listing body holds %d rows (%v), want one", len(rows), err)
+	}
+	return rows[0]
+}
+
+func decodedRead(t *testing.T, read string, body []byte) any {
+	t.Helper()
+	issueBody := body
+	if read == "listing" {
+		issueBody = listingRow(t, body)
+	}
+	served := servedFields(t, issueBody)
+	method, path, query := http.MethodGet, "/api/v1/issues", ""
+	switch read {
+	case "detail":
+		path, query = "/api/v2/issues/"+served.Key, "exclude=artifacts"
+	case "patch":
+		method, path = http.MethodPatch, path+"/"+served.Key
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		if r.Method != method || r.URL.Path != path || query != "" && r.URL.RawQuery != query {
+			t.Errorf("request = %s %s?%s, want %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery, method, path, query)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+	ctx := context.Background()
+	switch read {
+	case "listing":
+		issues, err := client.ListIssues(ctx, "ACME", nil)
+		if err != nil || len(issues) != 1 || issues[0].Key != served.Key {
+			t.Fatalf("the listing read %+v (%v), want the one row of %s", issues, err, served.Key)
+		}
+		return issues
+	case "detail":
+		issue, err := client.IssueRow(ctx, served.Key)
+		if err != nil || issue.Key != served.Key {
+			t.Fatalf("the detail read %+v (%v), want %s", issue, err, served.Key)
+		}
+		return issue
+	case "patch":
+		issue, err := client.SetStatusAt(ctx, Issue{Key: served.Key, LastSeq: served.LastSeq - 1}, served.Status)
+		if err != nil || issue.Key != served.Key {
+			t.Fatalf("the PATCH answered %+v (%v), want %s", issue, err, served.Key)
+		}
+		return issue
+	}
+	t.Fatalf("no read %q", read)
+	return nil
 }

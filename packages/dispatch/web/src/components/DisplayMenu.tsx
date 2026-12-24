@@ -1,62 +1,82 @@
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useEffect, useId, useRef } from "react";
 
+import { inputMethodKey } from "../hooks/inputMethodKey";
+import { selectedCardBg, textMutedOnCanvas } from "../theme/classes";
 import {
   focusVisibleRing,
-  selectedCardBg,
-  textMutedOnCanvas,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../theme/classes";
+} from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
-import { PanelTrigger } from "./PanelTrigger";
+import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 
-/** One of a section's mutually exclusive choices, as the menu names it. */
 export interface DisplayMenuOption {
+  readonly detail?: ReactNode;
   readonly label: string;
   readonly value: string;
 }
 
-/** One pick the menu offers: a heading and the choices under it. */
 export interface DisplayMenuSection {
-  /** Tells this section's radios apart from the next section's, and is the React `key` of the
-   *  section's `fieldset`; never read by anything else. */
   readonly id: string;
-  readonly label: string;
+  readonly label?: string;
   readonly onChange: (value: string) => void;
+  readonly onChosenPress?: (value: string) => void;
   readonly options: readonly DisplayMenuOption[];
-  /** Which option is taken. A value naming no option leaves the section with none checked. */
   readonly value: string;
 }
 
 export interface DisplayMenuProps {
-  /** The trigger's text and the panel's name: the Inbox's menu is **View**. */
+  readonly appearance?: PanelTriggerAppearance;
+  readonly closeOnChoice?: boolean;
   readonly label: string;
   readonly onOpenChange: (open: boolean) => void;
-  /** The host owns it, so a page keeps one panel open at a time. */
   readonly open: boolean;
+  readonly openOnArrow?: boolean;
+  readonly optionClassName?: string;
+  readonly role?: "menuitem";
   readonly sections: readonly DisplayMenuSection[];
   readonly size?: ControlSize;
+  readonly trigger?: ReactNode;
+  readonly triggerClassName?: string;
 }
 
-/** One of a section's choices: a radio, so the browser reads the section as one pick and the
- *  arrow keys walk it. The whole row is the label, which is what gives it its 44 px target. */
 function Choice({
   chosen,
+  close,
+  detail,
   group,
+  height,
   label,
   onChoose,
+  onChosenPress,
   value,
 }: {
   chosen: boolean;
-  /** The radio group this choice belongs to. */
+  close: (() => void) | undefined;
+  detail: ReactNode;
   group: string;
+  height: string;
   label: string;
   onChoose: (value: string) => void;
+  onChosenPress: ((value: string) => void) | undefined;
   value: string;
 }): ReactNode {
+  const radio = useRef<HTMLInputElement>(null);
+  const opensHere = close !== undefined && chosen;
+  useEffect(() => {
+    if (opensHere) radio.current?.focus();
+  }, [opensHere]);
+  const pressChosen = () => {
+    onChosenPress?.(value);
+    close?.();
+  };
+  const choose = () => {
+    onChoose(value);
+    close?.();
+  };
   return (
     <label
-      className={`flex min-h-11 w-full cursor-pointer items-center gap-2 rounded px-2 text-left text-sm ${
+      className={`flex ${height} w-full cursor-pointer items-center gap-2 rounded px-2 text-left text-sm ${
         chosen ? `font-semibold ${selectedCardBg} ${textSecondaryOnSurface}` : textSecondaryOnCanvas
       }`}
     >
@@ -64,62 +84,85 @@ function Choice({
         checked={chosen}
         className={`size-4 shrink-0 outline-none focus-visible:ring-2 ${focusVisibleRing}`}
         name={group}
-        onChange={() => onChoose(value)}
+        onChange={choose}
+        onClick={chosen ? pressChosen : undefined}
+        onKeyDown={
+          close === undefined
+            ? undefined
+            : (event) => {
+                if (inputMethodKey(event)) return;
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  if (chosen) pressChosen();
+                  else choose();
+                } else if (event.key === " " && chosen) {
+                  event.preventDefault();
+                  pressChosen();
+                }
+              }
+        }
+        ref={radio}
         type="radio"
         value={value}
       />
       {label}
+      {detail === undefined ? null : <> {detail}</>}
     </label>
   );
 }
 
-/**
- * The one display menu: the button that opens a page's list settings - how the list is ordered,
- * how it is banded, which of its lists is showing - and the panel holding them, one `fieldset`
- * with a `legend` per pick so the browser reads each section as one choice rather than as a
- * handful of loose controls.
- *
- * It is one `PanelTrigger` under its own name, so the display menu is dismissed, placed and named
- * by the rules every other panel in Dispatch follows, and a row finds it by `data-control` rather
- * than by a hook of one page's own. A choice leaves the panel open: a reader setting the order
- * usually sets the banding next.
- *
- * A section's value is a plain `string` because a menu holds sections of different value types at
- * once - the Inbox's sort, its banding and its thread order are three unrelated unions - and one
- * type parameter cannot stand for all of them. The caller, which knows each section's own type,
- * narrows the value it is handed back.
- */
 export function DisplayMenu({
+  appearance,
+  closeOnChoice = false,
   label,
   onOpenChange,
   open,
+  openOnArrow,
+  optionClassName = "min-h-11",
+  role,
   sections,
   size,
+  trigger,
+  triggerClassName,
 }: DisplayMenuProps): ReactNode {
   const id = useId();
+  const triggerAppearance: PanelTriggerAppearance | undefined =
+    appearance ??
+    (triggerClassName === undefined ? undefined : { className: triggerClassName, kind: "class" });
   return (
     <PanelTrigger
+      align={role === undefined ? "left" : "right"}
+      appearance={triggerAppearance}
       control={CONTROL.displayMenu}
-      label={label}
+      handOffOnPress={!closeOnChoice}
+      label={trigger ?? label}
       onOpenChange={onOpenChange}
       open={open}
+      openOnArrow={openOnArrow}
+      panelLabel={label}
+      pressClosesToTrigger={closeOnChoice}
+      role={role}
       size={size}
     >
-      {() =>
+      {(close) =>
         sections.map((section) => (
           <fieldset className="py-1" key={section.id}>
-            <legend
-              className={`px-2 pb-1 text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}
-            >
-              {section.label}
-            </legend>
+            {section.label === undefined ? null : (
+              <legend className={`px-2 pb-1 text-xs font-semibold ${textMutedOnCanvas}`}>
+                {section.label}
+              </legend>
+            )}
             {section.options.map((option) => (
               <Choice
                 chosen={option.value === section.value}
+                close={closeOnChoice ? close : undefined}
+                detail={option.detail}
                 group={`${id}-${section.id}`}
+                height={optionClassName}
                 key={option.value}
                 label={option.label}
                 onChoose={section.onChange}
+                onChosenPress={section.onChosenPress}
                 value={option.value}
               />
             ))}

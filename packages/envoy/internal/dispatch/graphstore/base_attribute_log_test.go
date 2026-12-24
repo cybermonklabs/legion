@@ -13,30 +13,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A node row is the projection of its own tuples (R1 of this change, and this
-// package's own doc): every fact is appended, an attribute that changes is a second tuple
-// carrying the new value, and a tuple holds the write that caused it. The two base attributes
-// every node carries, `visibility` and `state`, are attribute tuples under that rule (R8), so
-// the log and the row have to answer the same thing about them.
-//
-// The half below reads the store the way a reader does - through CurrentValue and History,
-// which answer the tuples alone - and compares that with the row, which is what the visibility
-// predicate and the census read. A build where the two disagree has a row no appended fact
-// explains, and the log cannot be corrected afterwards, because nothing may update a tuple.
-//
-// The other half, that every base attribute tuple carries the write that caused it, is
-// TestEveryBaseAttributeTupleCarriesTheWriteThatCausedIt in internal/dispatch/api: the cause a
-// base attribute carries is decided by the order a request writes its node, its projection row
-// and its event in, so that half drives the real comment create path and reads the event out of
-// `events`.
+const authorOnlyTestKind = "graphstore_author_only_test"
+
+func init() { AdmitAuthorOnly(authorOnlyTestKind) }
+
+type authorOnlyTestAttributes struct{}
+
+func (authorOnlyTestAttributes) HasSupertag(name string) bool {
+	return name == authorOnlyTestKind || NoAttributes{}.HasSupertag(name)
+}
 
 func TestABaseAttributeThatMovesIsStatedInTheLog(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
+	seedSupertags(t, ctx, database, authorOnlyTestKind)
 	at := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
 	who := model.Actor{Kind: "user", ID: "alice"}
 	node := Node{
-		Kind: KindPerson, ID: "base-attribute-move", Supertag: "person",
+		Kind: authorOnlyTestKind, ID: "base-attribute-move", Supertag: authorOnlyTestKind,
 		Visibility: VisibilityProject, State: StateLive,
 		MadeAt: at, MadeBy: who, SourceEvent: NoEvent,
 	}
@@ -73,13 +67,6 @@ func TestABaseAttributeThatMovesIsStatedInTheLog(t *testing.T) {
 	}
 }
 
-// TestAWriteThatWaitedOnANodeStatesTheStateItMoved interleaves two writers of one node's state.
-// The first writes it gone and stays open; the second writes it live and queues behind the first's
-// row; the first commits, and then the second. The second moved the row from the gone the first
-// committed back to live, so the row reads live and the newest state tuple must read live too. A
-// write that compared against the row as its statement's snapshot held it - live, from before the
-// first writer committed - saw nothing move and stated nothing, and left the row live under a log
-// whose newest state is gone.
 func TestAWriteThatWaitedOnANodeStatesTheStateItMoved(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

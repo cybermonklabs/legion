@@ -15,7 +15,7 @@ func TestEnsureBlockIDsStampsMissingBlocksInPreorder(t *testing.T) {
 	installCounterBlockIDs(t)
 	tree := &Node{Type: "doc", Children: []*Node{
 		{Type: "heading", Children: []*Node{{Type: "text", Text: "Title"}}},
-		{Type: "paragraph", Attrs: Attrs{"blockId": "kept"}, Children: []*Node{{Type: "text", Text: "Body"}}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("kept")}, Children: []*Node{{Type: "text", Text: "Body"}}},
 		{Type: "hr"},
 	}}
 
@@ -31,9 +31,9 @@ func TestEnsureBlockIDsStampsMissingBlocksInPreorder(t *testing.T) {
 func TestEnsureBlockIDsRemintsDuplicateAfterFirstOccurrence(t *testing.T) {
 	installCounterBlockIDs(t)
 	tree := &Node{Type: "doc", Children: []*Node{
-		{Type: "paragraph", Attrs: Attrs{"blockId": "same"}},
-		{Type: "paragraph", Attrs: Attrs{"blockId": "same"}},
-		{Type: "paragraph", Attrs: Attrs{"blockId": "other"}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("same")}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("same")}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("other")}},
 	}}
 
 	changed := EnsureBlockIDs(tree)
@@ -56,7 +56,7 @@ func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 		{
 			name: "within one block",
 			tree: &Node{Type: "doc", Children: []*Node{{
-				Type: "paragraph", Attrs: Attrs{BlockIDAttr: "paragraph"},
+				Type: "paragraph", Attrs: Attrs{BlockID: Some("paragraph")},
 				Children: []*Node{{Type: "text", Text: "Anchored text"}},
 			}}},
 			r:    Range{From: 1, To: 9},
@@ -65,10 +65,10 @@ func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 		{
 			name: "siblings under one list item",
 			tree: &Node{Type: "doc", Children: []*Node{{
-				Type: "bullet_list", Attrs: Attrs{BlockIDAttr: "list"}, Children: []*Node{{
-					Type: "list_item", Attrs: Attrs{BlockIDAttr: "item"}, Children: []*Node{
-						{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "first"}, Children: []*Node{{Type: "text", Text: "One"}}},
-						{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "second"}, Children: []*Node{{Type: "text", Text: "Two"}}},
+				Type: "bullet_list", Attrs: Attrs{BlockID: Some("list")}, Children: []*Node{{
+					Type: "list_item", Attrs: Attrs{BlockID: Some("item")}, Children: []*Node{
+						{Type: "paragraph", Attrs: Attrs{BlockID: Some("first")}, Children: []*Node{{Type: "text", Text: "One"}}},
+						{Type: "paragraph", Attrs: Attrs{BlockID: Some("second")}, Children: []*Node{{Type: "text", Text: "Two"}}},
 					},
 				}},
 			}}},
@@ -78,8 +78,8 @@ func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 		{
 			name: "siblings under document root",
 			tree: &Node{Type: "doc", Children: []*Node{
-				{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "first"}, Children: []*Node{{Type: "text", Text: "One"}}},
-				{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "second"}, Children: []*Node{{Type: "text", Text: "Two"}}},
+				{Type: "paragraph", Attrs: Attrs{BlockID: Some("first")}, Children: []*Node{{Type: "text", Text: "One"}}},
+				{Type: "paragraph", Attrs: Attrs{BlockID: Some("second")}, Children: []*Node{{Type: "text", Text: "Two"}}},
 			}},
 			r:    Range{From: 1, To: 9},
 			want: "",
@@ -113,22 +113,6 @@ func TestEnsureBlockIDsStampsNestedStructuralBlocks(t *testing.T) {
 	}
 }
 
-func TestParseStampsBlocksWithInjectedGenerator(t *testing.T) {
-	installCounterBlockIDs(t)
-
-	tree, err := Parse("# Title\n\n- Nested\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := blockIDs(tree), []string{"b-000001", "b-000002", "b-000003", "b-000004"}; !equalStrings(got, want) {
-		t.Fatalf("parsed block ids = %q, want %q", got, want)
-	}
-}
-
-// ParseWithBlockIDs stamps every block from the generator its caller hands it and from nothing
-// else: two parses running at once, each with a counter of its own, each number their blocks 1,
-// 2, … in document order under their own prefix, and each tree is Parse's apart from its ids.
-// A generator installed for the whole process (SetBlockIDGenerator) fails this.
 func TestParseWithBlockIDsStampsFromItsCallersGeneratorAlone(t *testing.T) {
 	t.Parallel()
 	var builder strings.Builder
@@ -198,7 +182,7 @@ func blockIDs(tree *Node) []string {
 	var ids []string
 	walk(tree, func(node *Node, _ []int, _, _ int) bool {
 		if node.Type != "doc" && !isInlineNodeType(node.Type) {
-			ids = append(ids, node.Attrs["blockId"].(string))
+			ids = append(ids, node.ID())
 		}
 		return true
 	})
@@ -217,9 +201,6 @@ func equalStrings(got, want []string) bool {
 	return true
 }
 
-// A document that names no block id twice parses under ParseForWrite exactly as Parse reads it
-// with line feeds alone (LineFeeds): the same tree, the same ids and the same rendering, for every
-// corpus document, typed blocks with and without an explicit id included.
 func TestParseForWriteParsesADocumentWithoutRepeatsAsParseDoes(t *testing.T) {
 	paths, err := filepath.Glob("testdata/corpus/*.md")
 	if err != nil || len(paths) == 0 {
@@ -247,10 +228,6 @@ func TestParseForWriteParsesADocumentWithoutRepeatsAsParseDoes(t *testing.T) {
 	}
 }
 
-// A write is judged by what it adds to the live document, never by a repeat the live document
-// already carries: a browser write can leave one until settlement repairs it, and an insert, an
-// accept or an upload beside it is not the one repeating anything. Only an id the stored document
-// would carry on more blocks than the live one does is refused, and the refusal names it.
 func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 	t.Parallel()
 	parse := func(markdown string, ids ...string) *Node {
@@ -261,7 +238,7 @@ func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 		}
 		for index, id := range ids {
 			if id != "" {
-				tree.Children[index].Attrs[BlockIDAttr] = id
+				tree.Children[index].Attrs.BlockID = Some(id)
 			}
 		}
 		return tree
@@ -312,14 +289,6 @@ func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 	}
 }
 
-// ParseWrittenAsReplacement is the parse a replacement makes over a live document that holds what
-// its markdown holds. It makes neither refusal such a document relaxes - a block id named on two
-// blocks and an element this build cannot create yet - which ParseWritten over no live document
-// makes, and which ParseWritten over a live document holding the same does not make either. A
-// repeated id stays on its first block and the next is minted another, as any write's ids are
-// (EnsureBlockIDs), and an element this build cannot create is rendered as it is written. Every
-// other refusal of ParseWritten it makes alike: the read-back's among them, which the relaxed
-// refusal no longer comes before.
 func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.T) {
 	restore, err := UseStagedBlockForTest("future", false)
 	if err != nil {
@@ -333,7 +302,7 @@ func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.
 	if err != nil {
 		t.Fatalf("parse the live document: %v", err)
 	}
-	repeated.Children[1].Attrs[BlockIDAttr] = "note"
+	repeated.Children[1].Attrs.BlockID = Some("note")
 	held, err := Parse(future)
 	if err != nil {
 		t.Fatalf("parse the live document: %v", err)

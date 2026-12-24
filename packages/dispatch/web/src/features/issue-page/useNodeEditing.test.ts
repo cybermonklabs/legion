@@ -7,12 +7,8 @@ import type { DocumentAdmissions } from "./document-admission";
 import { documentOfNode } from "./issue-artifacts";
 import { nodeEditable } from "./useNodeEditing";
 
-// Which rows of the outline take typing, and so draw the cue that they do: Enter's own rule, a
-// block of one of the issue's documents (`documentOfNode`), on an issue that is open, unless that
-// document's room admitted the page read-only.
-
 const ARTIFACTS: ReadonlyMap<string, Artifact> = new Map(
-  ["spec", "verification", "decisions"].map((slug) => [
+  ["spec", "verification", "plan"].map((slug) => [
     slug,
     artifact(`artifact-${slug}`, slug, slug === "spec"),
   ])
@@ -21,8 +17,6 @@ const ARTIFACTS: ReadonlyMap<string, Artifact> = new Map(
 const OPEN = false;
 const CLOSED = true;
 
-/** Whether the row of `nodeId` takes typing (`nodeEditable`), where `admissions` is what each
- *  document's room admitted the page to: by default no room has answered. */
 function editable(
   nodeId: string,
   isClosed: boolean,
@@ -34,7 +28,7 @@ function editable(
 test("a block of one of the issue's documents takes typing: a statement, a check, a decision", () => {
   expect(editable("spec#b-r1", OPEN), "a statement").toBe(true);
   expect(editable("verification#b-c1", OPEN), "a check").toBe(true);
-  expect(editable("decisions#b-d1", OPEN), "a decision").toBe(true);
+  expect(editable("spec#b-d1", OPEN), "a decision").toBe(true);
 });
 
 test("a comment, a message, an ask, a result, a child issue and the issue take no typing", () => {
@@ -53,7 +47,7 @@ test("a block of a document this issue does not hold, such as an issue above's, 
 test("on a closed issue no block takes typing: its documents are read-only", () => {
   expect(editable("spec#b-r1", CLOSED), "a statement").toBe(false);
   expect(editable("verification#b-c1", CLOSED), "a check").toBe(false);
-  expect(editable("decisions#b-d1", CLOSED), "a decision").toBe(false);
+  expect(editable("spec#b-d1", CLOSED), "a decision").toBe(false);
 });
 
 test("a block of a document its room admitted read-only takes no typing, and another document's still does", () => {
@@ -70,7 +64,7 @@ test("a block of a document its room admitted read-only takes no typing, and ano
     "a check of a document its room admitted to write"
   ).toBe(true);
   expect(
-    editable("decisions#b-d1", OPEN, admissions),
+    editable("plan#b-d1", OPEN, admissions),
     "a decision of a document no room has answered for"
   ).toBe(true);
 });

@@ -1,9 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
 import type { LegionRole, LegionStepRole } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../api/types";
 import { CollaboratorsTab, collaboratorSections } from "./CollaboratorsTab";
@@ -57,40 +58,38 @@ function live(sessionId: string): Agent {
   };
 }
 
-function renderTab(collaborators: IssueCollaborators, agents: readonly Agent[] = []) {
+function renderTab(
+  collaborators: IssueCollaborators,
+  agents: readonly Agent[] = [],
+  { inMain = false }: { inMain?: boolean } = {}
+) {
   const read = spyOn(api, "getIssueCollaborators").mockResolvedValue(collaborators);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([...agents]);
+  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([...agents]));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const tab = <CollaboratorsTab issueKey="CORE-1" />;
   const view = render(
     <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <CollaboratorsTab issueKey="CORE-1" />
-      </QueryClientProvider>
+      <QueryClientProvider client={client}>{inMain ? <main>{tab}</main> : tab}</QueryClientProvider>
     </MemoryRouter>
   );
   return {
+    client,
     read,
     view,
     restore: () => {
       view.unmount();
       read.mockRestore();
-      listAgents.mockRestore();
+      states.mockRestore();
     },
   };
 }
 
-/** Each row's own agent, in order: the name `Row` marks `data-collaborator`, never the one a
- *  "replaced by" line names inside the same row. */
 function sessionsIn(container: HTMLElement): string[] {
   return [...container.querySelectorAll("[data-collaborator] [data-agent-name]")].map(
     (node) => node.getAttribute("data-agent-name") ?? ""
   );
 }
 
-// What the page makes of one answer in the order the server sends it (the contract's: the
-// registry's agents by role in workflow order and then newest first, the rest newest first):
-// Legion's agents split into a section per role, a replaced one naming its successor; then every
-// other agent; then people with their reasons.
 test("the Collaborators tab splits Legion agents into role sections and keeps the server's order", async () => {
   const tab = renderTab(
     {
@@ -124,7 +123,6 @@ test("the Collaborators tab splits Legion agents into role sections and keeps th
     const replaced = legion.querySelector('[data-replaced-by="new-reviewer"]');
     expect(replaced?.textContent).toBe("replaced by Legion reviewer · new-reviewer");
     expect(replaced?.querySelector("a")?.getAttribute("href")).toBe("/agents/new-reviewer/live");
-    // Each agent is the live link, with the registry's state: the tester runs, the rest do not.
     expect(
       within(legion)
         .getByRole("link", { name: "Legion reviewer · old-reviewer" })
@@ -184,8 +182,47 @@ test("the Collaborators tab says when Legion's record could not be read, and whe
   }
 });
 
-// The grouping itself, without a DOM: each section holds the server's list in the order it sent
-// it, and a role nobody worked has no section at all.
+test("a collaborator's row a refetch takes away from under the focus hands it to no other row", async () => {
+  const agents = [
+    otherAgent("newer", "2026-10-26T02:00:00Z"),
+    otherAgent("older", "2026-10-26T01:00:00Z"),
+    otherAgent("quiet", null),
+  ];
+  const collaborators: IssueCollaborators = {
+    agents,
+    issue_key: "CORE-1",
+    legion_registry: "ok",
+    people: [],
+  };
+  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  const tab = renderTab(collaborators, [], { inMain: true });
+  try {
+    const others = await screen.findByRole("region", { name: "Other agents" });
+    const name = within(others).getByRole("link", { name: "older" });
+    act(() => name.focus());
+
+    tab.read.mockResolvedValue({
+      ...collaborators,
+      agents: agents.filter((agent) => agent.session_id !== "older"),
+    });
+    await act(async () => {
+      await tab.client.refetchQueries();
+    });
+    await waitFor(() => expect(name).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+
+    expect(sessionsIn(others)).toEqual(["newer", "quiet"]);
+    const focused = document.activeElement;
+    for (const row of within(others).getAllByRole("listitem")) {
+      expect(row.contains(focused)).toBe(false);
+    }
+    expect(scrolls).not.toHaveBeenCalled();
+  } finally {
+    tab.restore();
+    scrolls.mockRestore();
+  }
+});
+
 test("collaboratorSections groups the server's list into the three sections the tab draws", () => {
   const sections = collaboratorSections({
     agents: [
@@ -210,10 +247,7 @@ test("collaboratorSections groups the server's list into the three sections the 
   expect(sections.people.map((person) => person.login)).toEqual(["alice"]);
 });
 
-// A role the deployment defines is a Legion role too: its agents get a section of their own, after
-// the six in the order of the default steps, each such role by name, which is the order the server lists them in.
-// None is left among the other agents.
-test("collaboratorSections puts a deployment role's agents in a Legion section after the six", async () => {
+test("collaboratorSections puts a plan role's agents in a Legion section after the six", async () => {
   const collaborators: IssueCollaborators = {
     agents: [
       legionAgent("checker", "checker", "2026-10-26T03:00:00Z"),
@@ -246,9 +280,6 @@ test("collaboratorSections puts a deployment role's agents in a Legion section a
   }
 });
 
-// What the page does with a registry this build does not understand: a role it has no section
-// for, and a start time no reader here parses. Both come from the Legion daemon through the
-// listener, so neither is this app's to guarantee, and neither may lose a row.
 test("collaboratorSections keeps an agent whose role or timestamps it cannot read", () => {
   const skewed = {
     ...legionAgent("future-role", "tester", "2026-10-26T00:00:00Z"),
@@ -271,8 +302,6 @@ test("collaboratorSections keeps an agent whose role or timestamps it cannot rea
     people: [],
   });
 
-  // The unknown role is listed rather than dropped, and the session whose start this build
-  // cannot read keeps the place the server gave it.
   expect(sections.others.map((agent) => agent.session_id)).toEqual(["future-role"]);
   expect(
     sections.legion.map(({ agents, role }) => [role, agents.map((a) => a.session_id)])

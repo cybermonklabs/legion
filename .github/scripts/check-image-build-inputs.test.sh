@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-image-build-inputs.sh`: every file a Bun build of an image stage reads must be
-# put in place by a COPY of that stage above the build, and the check must say what it read.
-#
-# Each fixture is a repository of its own: a package whose entry imports a file of another
-# directory, a Dockerfile whose stage builds it, and an image_build_entries.py that names the
-# step. Its check and path model are this tree's, linked in.
-#
-# Run from anywhere: .github/scripts/check-image-build-inputs.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -43,7 +34,6 @@ PY
   echo "$root"
 }
 
-# A stage that copies the package and the file it imports, then builds.
 write_dockerfile() {
   local root=$1
   cat > "$root/docker/app.Dockerfile" <<'DOCKERFILE'
@@ -83,8 +73,6 @@ check "names the step's line, the file and where it belongs" \
   "$(contains "$out" 'app.Dockerfile:5: .*which reads data/pages.json, and no COPY above line 5 puts it at /repo/data/pages.json')"
 
 echo "case: a COPY below the step counts for nothing"
-# The late COPY puts the file where the build reads it, so only its place below the step can make
-# it count for nothing.
 root=$(fixture copied-too-late)
 write_dockerfile "$root"
 sed -i '/data\/pages.json/d' "$root/docker/app.Dockerfile"
@@ -224,9 +212,12 @@ echo "case: a build script that reports what it read"
 root=$(fixture reported)
 write_dockerfile "$root"
 cat > "$root/packages/app/build.ts" <<'TS'
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 export async function build(_outdir: string): Promise<string[]> {
-  return [join(import.meta.dir, "src/main.ts"), join(import.meta.dir, "../../data/pages.json")];
+  const schema = join(import.meta.dir, "../../data/pages.json");
+  JSON.parse(readFileSync(schema, "utf8"));
+  return [join(import.meta.dir, "src/main.ts"), schema];
 }
 TS
 cat > "$root/.github/scripts/image_build_entries.py" <<'PY'
@@ -238,6 +229,11 @@ PY
 run_check "$root"
 check "exits 0 while the stage copies both files" "$(is "$status" 0)"
 check "names the function" "$(contains "$out" 'build of packages/app/build.ts: 2 files read, 2 copied above the step')"
+printf 'data/pages.json\n' > "$root/.dockerignore"
+run_check "$root"
+check "exits 1 when a schema the build reads is excluded from the context" "$(is "$status" 1)"
+check "names the excluded schema" "$(contains "$out" 'which reads data/pages.json')"
+printf '' > "$root/.dockerignore"
 sed -i '/data\/pages.json/d' "$root/docker/app.Dockerfile"
 run_check "$root"
 check "exits 1 once the reported file is not copied" "$(is "$status" 1)"

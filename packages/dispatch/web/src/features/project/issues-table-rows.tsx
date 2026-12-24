@@ -1,5 +1,5 @@
 import type { Row } from "@tanstack/react-table";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useContext, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { IssueSummary } from "../../api/types";
 import { DataTableCells, DataTableGroupRow } from "../../components/DataTable";
@@ -8,27 +8,32 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import {
-  borderDefault,
-  focusVisibleRing,
   issueStatusScale,
-  linkHoverText,
-  linkText,
   selectedCardBg,
-  surfaceBg,
-  surfaceMutedBg,
   surfaceMutedHoverBg,
   textMutedOnCanvas,
+} from "../../theme/classes";
+import {
+  borderDefault,
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
+  surfaceBg,
+  surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
-import { buildIssuePath } from "../refs/routes";
+} from "../../theme/shell-classes";
+import { buildIssuePath } from "../refs/page-routes";
 import { issueStatuses, statusLabel } from "./board-model";
+import { AllInContext } from "./issues-table-columns";
 import { columnFilterSpec, type Item } from "./issues-table-model";
 
 /** One issue's row: its cells, and the Start next the reader reaches by hovering it, which is
  *  held while a table action is out (`busy`, `heldPress`) as a `StepButton` is, and for the same
  *  reason: from its own press until the list read again moves its issue up the queue and takes
- *  it away, so it keeps the focus while its write is out and its going is the press's doing. */
+ *  it away, so it keeps the focus while its write is out and its going is the press's doing. A
+ *  row draws Start next only behind the head of Legion's queue, and waits for every issue of the
+ *  listing (`AllInContext`). */
 export function IssueRow({
   busy,
   index,
@@ -49,6 +54,7 @@ export function IssueRow({
   row: Row<Item>;
 }): ReactNode {
   const { issue, queue } = row.original;
+  const allIn = useContext(AllInContext);
   const changed = moved.has(issue.key);
   return (
     <tr
@@ -67,7 +73,7 @@ export function IssueRow({
         row={row}
         // A table that offers no Start next (`onStartNext`) draws no cell after its columns.
         trailing={
-          onStartNext === undefined ? undefined : queue !== undefined && queue > 1 ? (
+          onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
             <button
               className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
               {...heldPress(busy, () => onStartNext(issue.key))}
@@ -215,9 +221,10 @@ export function GroupRow({
  *  these actions are drawn in as well (`onMerge`, `IssuesTable`), and the action's hold keeps that
  *  press live through the merge (`holdHandOff`), so the heading line's going reads as the reader's
  *  own (`causedByReader`). The table counts its heading line as a row for its hand-off
- *  (`DataTable`, `HAND_OFF_CONTAINER`), which then walks the focus back over the main content from
- *  where the trigger stood, to the nearest control before it that the reader can see, rather than
- *  leave it on the body. */
+ *  (`DataTable`, `HAND_OFF_CONTAINER`), which then hands the focus to the Epic actions of the
+ *  heading line now at that line's place - the target's, once its line moves up into the place -
+ *  else of the one before it, each only while the reader can see it, else to the table's own
+ *  stop, rather than leave it on the body (`DataTable`'s `headingAtPlace`). */
 function EpicActions({
   busy,
   epicKey,

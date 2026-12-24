@@ -1,9 +1,15 @@
 import { expect, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 
 import { keptTab, keyMinted } from "../../__tests__/kept-sends-harness";
 import { ApiError, type WriteMethod } from "../../api/client";
-import { SendExpiredError, SendInterruptedError, SendStoppedError } from "./keyed-write";
+import {
+  notConfirmedRowNote,
+  retriesUnderItsKey,
+  SendExpiredError,
+  SendInterruptedError,
+  SendStoppedError,
+} from "./keyed-write";
 import {
   KEPT_SEND_RESUME_MS,
   type KeptWrite,
@@ -15,15 +21,11 @@ import {
   WriteStorage,
 } from "./write-storage";
 
-/** `PRESSED_AT` is when this file's writes were pressed, and `KEY` the key of one pressed then. */
 const PRESSED_AT = 1_700_000_000_000;
 const KEY = keyMinted(PRESSED_AT);
 
-/** What a kept write's key carried, where it carried anything: a `PATCH` goes under the write's
- *  key, and a `PUT` or a `DELETE` sends none. */
 const KEYED_METHOD: WriteMethod = "PATCH";
 
-/** One write as the store keeps it, with every field an entry carries. */
 const kept = (key: string, fields: Partial<KeptWrite> = {}): KeptWrite => ({
   carried: KEYED_METHOD,
   detail: null,
@@ -32,6 +34,7 @@ const kept = (key: string, fields: Partial<KeptWrite> = {}): KeptWrite => ({
   kind: "write",
   label: "CORE-1 set to done",
   login: "alice",
+  made: "saved",
   presentation: "indicator",
   pressedAt: 1_700_000_000_000,
   request: { body: { status: "done" }, method: "PATCH", path: "/api/v1/issues/CORE-1" },
@@ -41,11 +44,6 @@ const kept = (key: string, fields: Partial<KeptWrite> = {}): KeptWrite => ({
   ...fields,
 });
 
-// Every write is kept in one format, one entry per key, versioned and stamped with the login of
-// the person who pressed it, and a page takes up only that person's. An entry the page cannot
-// read - another version's, damaged JSON, one filed under another key, one another person kept,
-// a method no write goes as - is dropped as the page loads, never read. Every write method a page
-// write goes as is one the format accepts, a PUT and a DELETE included (W29).
 test("one versioned format, every write method kept, and an entry that does not parse dropped", () => {
   const tab = keptTab();
   const page = tab.page();
@@ -90,12 +88,6 @@ test("one versioned format, every write method kept, and an entry that does not 
   }
 });
 
-// What a key has carried is written with every write this release keeps, as a method or as the
-// `null` of a key nothing went out under, and the entries the release before this one wrote hold
-// no such field. `load` is the one place those two shapes meet: a missing record is read as that
-// release read it - the kept request where `sent` says one went out under the key, nothing
-// otherwise - and a record that is there is read as written, so nothing after `load` has to tell
-// a key that carried nothing from an entry written before the field existed.
 test("a missing carried is read as what the entry sent, and one that is written is read as written", () => {
   const tab = keptTab();
   const entry = (key: string, fields: Record<string, unknown>) =>
@@ -104,14 +96,8 @@ test("a missing carried is read as what the entry sent, and one that is written 
       JSON.stringify({ ...kept(key), version: 1, carried: undefined, ...fields })
     );
   try {
-    // Two of the older shape, `carried` left out: one that sent its PATCH under its key, one
-    // still waiting its turn, which holds only the request it would go out as.
     entry("older-sent", { sent: true });
     entry("older-unsent", { sent: false, state: { status: "queued" } });
-    // Two this release wrote. The first is the write re-pressed under the key of the one it
-    // replaces: nothing sent and no request of its own, while its key carried that earlier
-    // press. The second is a key nothing has gone out under, kept beside a `sent` that says
-    // otherwise - what is written is the record, and the reading above is never reached for it.
     entry("kept-carried", { carried: "POST", request: null, sent: false });
     entry("kept-nothing", { carried: null, sent: true });
 
@@ -128,11 +114,6 @@ test("a missing carried is read as what the entry sent, and one that is written 
   }
 });
 
-// Whether a write goes under its key is kept with it (`KeptWrite.keyed`); an entry of an older
-// shape holds no such field, and `load` reads one from what the entry holds: the method of its
-// kept request, else what its key carried. One with neither - a write its kind makes from its
-// own record, kept before anything went out - is read as the release that kept it read every
-// write, as one whose Retry asks again under its key. A field that is there is read as written.
 test("a missing keyed is read from the entry's request or carried method, and one written as written", () => {
   const tab = keptTab();
   const entry = (key: string, fields: Record<string, unknown>) =>
@@ -162,8 +143,29 @@ test("a missing keyed is read from the entry's request or carried method, and on
   }
 });
 
-// An upload's form is kept by its fields, its file's place among them, and made whole again with
-// the file a reload found - or not at all without one.
+test("unknown outcome: what a write does once it lands is read back, and a missing one as saved", () => {
+  const tab = keptTab();
+  const entry = (key: string, fields: Record<string, unknown>) =>
+    tab.storage.setItem(
+      `dispatch.write:${key}`,
+      JSON.stringify({ ...kept(key), version: 1, made: undefined, ...fields })
+    );
+  try {
+    entry("older", {});
+    entry("posted", { made: "posted" });
+    entry("recorded", { made: "recorded" });
+
+    const loaded = tab.page().load("alice");
+    expect(Object.fromEntries(loaded.map((write) => [write.key, write.made]))).toEqual({
+      older: "saved",
+      posted: "posted",
+      recorded: "recorded",
+    });
+  } finally {
+    tab.close();
+  }
+});
+
 test("an upload's request is kept by its fields and made whole with its file", () => {
   const file = new File(["spec"], "spec.md");
   const body = new FormData();
@@ -184,8 +186,6 @@ test("an upload's request is kept by its fields and made whole with its file", (
   expect((whole.get("file") as File).name).toBe("spec.md");
 });
 
-// A refusal comes back as the error it was: the reader's stop, a reload that interrupted the write
-// too long ago, Dispatch's verdict with its status and code, or another error by its message.
 test("a kept refusal is rebuilt as the error it was", () => {
   const verdict = new ApiError(422, { code: "KEY_REUSED", error: "the key is used" });
   const rebuilt = refusalFrom(keptRefusal(verdict), KEY, KEYED_METHOD, PRESSED_AT);
@@ -195,17 +195,10 @@ test("a kept refusal is rebuilt as the error it was", () => {
   expect(
     refusalFrom(keptRefusal(new SendStoppedError()), KEY, KEYED_METHOD, PRESSED_AT)
   ).toBeInstanceOf(SendStoppedError);
-  const interrupted = refusalFrom(
-    keptRefusal(new SendInterruptedError()),
-    KEY,
-    KEYED_METHOD,
-    PRESSED_AT
-  );
+  const interrupted = refusalFrom(keptRefusal(new SendInterruptedError()), KEY, null, PRESSED_AT);
   expect(interrupted).toBeInstanceOf(SendInterruptedError);
-  // A Retry under the same key is made once only while Dispatch still knows the key: one later
-  // than its 24 hours is a new write, and the text says so.
   expect(interrupted.message).toBe(
-    "Not sent: this page was closed before Dispatch confirmed it. Retry asks again under the same key, so it is delivered at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be delivered twice."
+    "Not sent: this page was closed before your message went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be delivered twice."
   );
   expect(
     refusalFrom(keptRefusal(new Error("no route")), KEY, KEYED_METHOD, PRESSED_AT)
@@ -214,11 +207,64 @@ test("a kept refusal is rebuilt as the error it was", () => {
   });
 });
 
-// The key's lifetime runs while a refusal is kept: a write the reader stopped at hour 1, or one a
-// reload interrupted then, and a page loads at hour 25 comes back expired, since Dispatch has
-// forgotten its key meanwhile and a Retry of it is a new write. Nothing of that is in the entry -
-// the kind kept is still `stopped` or `interrupted`, so an older release reads every entry this
-// one writes - it is read from the key.
+const READ_BACK_AT = PRESSED_AT + KEPT_SEND_RESUME_MS + 1;
+
+test("unknown outcome: a write a reload interrupted after its keyed request went out may have been made", () => {
+  const refusal = refusalFrom(keptRefusal(new SendInterruptedError()), KEY, "POST", READ_BACK_AT);
+  expect(refusal).toBeInstanceOf(SendStoppedError);
+  expect(refusal).not.toBeInstanceOf(SendInterruptedError);
+  expect(refusal).not.toBeInstanceOf(SendExpiredError);
+  expect(retriesUnderItsKey(refusal)).toBe(true);
+  expect(
+    notConfirmedRowNote(
+      { keyed: true, label: "Answer to “Ship it?”", made: "saved" },
+      refusal as SendStoppedError
+    )
+  ).toBe(
+    "Not confirmed: Answer to “Ship it?” — it may have been saved. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice."
+  );
+});
+
+test("unknown outcome: a write a reload interrupted before anything went out under its key was not sent", () => {
+  const refusal = refusalFrom(keptRefusal(new SendInterruptedError()), KEY, null, READ_BACK_AT);
+  expect(refusal).toBeInstanceOf(SendInterruptedError);
+  expect(
+    refusal.message.startsWith("Not sent: this page was closed before your message went out.")
+  ).toBe(true);
+});
+
+test("unknown outcome: a write a reload interrupted after its PUT went out may have been made, and promises no same-key Retry", () => {
+  const refusal = refusalFrom(keptRefusal(new SendInterruptedError()), KEY, "PUT", READ_BACK_AT);
+  expect(refusal).toBeInstanceOf(SendStoppedError);
+  expect(refusal).not.toBeInstanceOf(SendInterruptedError);
+  expect(refusal).not.toBeInstanceOf(SendExpiredError);
+  expect(refusal.message).toBe(
+    "Dispatch has not confirmed this change: it may have been made. A Retry sends the same change again, which is the same however often it is made."
+  );
+  const words = notConfirmedRowNote(
+    { keyed: false, label: "Ask handed to bob", made: "made" },
+    refusal as SendStoppedError
+  );
+  expect(words).toBe(
+    "Not confirmed: Ask handed to bob — it may have been made. A Retry sends the same change again, which is the same however often it is made."
+  );
+});
+
+test("unknown outcome: a write a reload interrupted after its request went out comes back expired once its key is spent", () => {
+  const spent = PRESSED_AT + IDEMPOTENCY_KEY_TTL_MS;
+  const refusal = refusalFrom(keptRefusal(new SendInterruptedError()), KEY, "POST", spent);
+  expect(refusal).toBeInstanceOf(SendExpiredError);
+  expect(retriesUnderItsKey(refusal)).toBe(false);
+  expect(
+    notConfirmedRowNote(
+      { keyed: true, label: "Reply on “Ship it?”", made: "posted" },
+      refusal as SendExpiredError
+    )
+  ).toBe(
+    "Not confirmed: Reply on “Ship it?” — it may have been posted. The first try is 24 hours old or more, so a Retry is a new write. It can be posted a second time if the first try was."
+  );
+});
+
 test("a write kept without a verdict comes back expired once its key has run out", () => {
   for (const kept of [
     keptRefusal(new SendStoppedError()),
@@ -227,7 +273,7 @@ test("a write kept without a verdict comes back expired once its key has run out
     const spent = refusalFrom(kept, KEY, KEYED_METHOD, PRESSED_AT + IDEMPOTENCY_KEY_TTL_MS);
     expect(spent).toBeInstanceOf(SendExpiredError);
     expect(spent.message).toBe(
-      "Dispatch has not confirmed this message. Its key is 24 hours old or more, so Dispatch no longer holds it: a Retry is a new write, which can be delivered a second time if the first one was."
+      "Dispatch has not confirmed your message: it may have been delivered. The first try is 24 hours old or more, so a Retry is a new write. It can be delivered a second time if the first try was."
     );
     expect(
       refusalFrom(kept, KEY, KEYED_METHOD, PRESSED_AT + IDEMPOTENCY_KEY_TTL_MS - 1)
@@ -235,25 +281,23 @@ test("a write kept without a verdict comes back expired once its key has run out
   }
 });
 
-// A `PUT` or a `DELETE` sends no key, so Dispatch keeps nothing under one for it and making it
-// again is the same change: its kept refusal comes back as it ended, however old the key is. So
-// does one whose key carried nothing at all - a write pressed and never sent, or one re-pressed
-// under a key of its own - since nothing of it ever reached Dispatch under that key.
 test("a kept refusal of a write that sends no key never comes back expired", () => {
   const spent = PRESSED_AT + IDEMPOTENCY_KEY_TTL_MS;
   const unkeyed: (WriteMethod | null)[] = ["PUT", "DELETE", null];
   for (const carried of unkeyed) {
-    expect(refusalFrom(keptRefusal(new SendStoppedError()), KEY, carried, spent).name).toBe(
-      "SendStoppedError"
-    );
-    expect(refusalFrom(keptRefusal(new SendInterruptedError()), KEY, carried, spent).name).toBe(
-      "SendInterruptedError"
-    );
+    const stopped = refusalFrom(keptRefusal(new SendStoppedError()), KEY, carried, spent);
+    expect(stopped.name).toBe("SendStoppedError");
+    const interrupted = refusalFrom(keptRefusal(new SendInterruptedError()), KEY, carried, spent);
+    expect(interrupted.name).toBe(carried === null ? "SendInterruptedError" : "SendStoppedError");
+    if (carried !== null) {
+      expect(stopped.message).toBe(
+        "Dispatch has not confirmed this change: it may have been made. A Retry sends the same change again, which is the same however often it is made."
+      );
+      expect(interrupted.message).toBe(stopped.message);
+    }
   }
 });
 
-// W7. A write kept for longer than five minutes is not made again on its own: the reader who made
-// it may no longer mean it, and the page asks them instead.
 test("a write resumes on its own only within five minutes of its press", () => {
   const now = Date.parse("2026-10-25T12:00:00Z");
   expect(resumesOnItsOwn(now, now)).toBe(true);
@@ -262,8 +306,6 @@ test("a write resumes on its own only within five minutes of its press", () => {
   expect(KEPT_SEND_RESUME_MS).toBe(5 * 60_000);
 });
 
-// Signing out ends the kept writes with the session that made them: nothing of the person who has
-// gone is left for the next one to resume, and the page stops asking to confirm leaving.
 test("clearing drops every kept write and the leave prompt with it", () => {
   const tab = keptTab();
   const unload = new EventTarget();
@@ -284,8 +326,6 @@ test("clearing drops every kept write and the leave prompt with it", () => {
   }
 });
 
-// W33. A write the reader never sees - a read mark - is kept across a reload as any write is, but
-// never has the browser ask before the tab is closed: nothing on screen would be lost with it.
 test("a quiet write is kept and never raises the leave prompt", () => {
   const tab = keptTab();
   const unload = new EventTarget();
@@ -309,9 +349,29 @@ test("a quiet write is kept and never raises the leave prompt", () => {
   }
 });
 
-// A write the storage refuses - it is full, or the browser refuses the page a quota - must never
-// leave an older state standing for the write: the entry goes instead, so a reload resumes nothing
-// rather than resuming a write the reader has since stopped.
+test("the storage says it holds an unconfirmed write exactly while leaving would ask", () => {
+  const tab = keptTab();
+  const page = new WriteStorage(tab.storage, new EventTarget());
+  try {
+    page.keep(kept("mark", { presentation: "quiet" }));
+    const quiet = page.holdsUnconfirmed();
+    page.keep(kept("status"));
+    const out = page.holdsUnconfirmed();
+    page.keep(kept("status", { state: { status: "refused", refusal: { kind: "stopped" } } }));
+    const refused = page.holdsUnconfirmed();
+    page.keep(kept("title"));
+    page.forget("title");
+    expect({ quiet, out, refused, landed: page.holdsUnconfirmed() }).toEqual({
+      quiet: false,
+      out: true,
+      refused: false,
+      landed: false,
+    });
+  } finally {
+    tab.close();
+  }
+});
+
 test("a write the storage refuses removes what was kept under that key", () => {
   const tab = keptTab();
   const refusing: Storage = {
@@ -338,8 +398,6 @@ test("a write the storage refuses removes what was kept under that key", () => {
   }
 });
 
-// A page with no storage at all - a browser that refuses the tab one - keeps nothing and still
-// asks to confirm leaving while a write is unconfirmed: the write itself is unaffected.
 test("a page with no storage keeps nothing and still asks before the tab is closed", () => {
   const unload = new EventTarget();
   const page = new WriteStorage(undefined, unload);

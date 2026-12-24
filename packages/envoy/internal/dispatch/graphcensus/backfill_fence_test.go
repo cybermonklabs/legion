@@ -17,16 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// preStoreDocument is one document as a build before the node and tuple store left it: its id,
-// its address, and one document_blocks row per block that names no node.
 type preStoreDocument struct {
 	artifactID, refKey string
 }
 
-// seedPreStoreDocument writes issue CORE-1 with one document at version 1 and a document_blocks
-// row for each of blockIDs, each naming no node, which is what the backfill reads. The version
-// carries markdown, so migration 0122's trigger gives the document its document_block_versions
-// row, as a version gives one in production.
 func seedPreStoreDocument(t *testing.T, database *store.Store, blockIDs ...string) preStoreDocument {
 	t.Helper()
 	ctx := context.Background()
@@ -68,18 +62,23 @@ func seedPreStoreDocument(t *testing.T, database *store.Store, blockIDs ...strin
 	return document
 }
 
-// backfillAnswer is what one run of Backfill answered.
 type backfillAnswer struct {
 	report BackfillReport
 	err    error
 }
 
-// startBackfill runs Backfill on a pool of one connection, off the test's goroutine, and answers
-// that connection's backend process id and the channel the run's answer arrives on. One
-// connection is what lets the test watch the run's own backend: every statement of the run
-// goes through it, and a session queued on the same lock with anything else is never taken for
-// it.
+type backfillRun func(ctx context.Context, database *store.Store) (BackfillReport, error)
+
+func wholeBackfill(ctx context.Context, database *store.Store) (BackfillReport, error) {
+	return Backfill(ctx, database, io.Discard)
+}
+
 func startBackfill(t *testing.T, database *store.Store) (uint32, <-chan backfillAnswer) {
+	t.Helper()
+	return startRun(t, database, wholeBackfill)
+}
+
+func startRun(t *testing.T, database *store.Store, run backfillRun) (uint32, <-chan backfillAnswer) {
 	t.Helper()
 	backfiller := storetest.SingleConnection(t, database)
 	var pid uint32
@@ -88,14 +87,12 @@ func startBackfill(t *testing.T, database *store.Store) (uint32, <-chan backfill
 	}
 	answered := make(chan backfillAnswer, 1)
 	go func() {
-		report, err := Backfill(context.Background(), backfiller, io.Discard)
+		report, err := run(context.Background(), backfiller)
 		answered <- backfillAnswer{report, err}
 	}()
 	return pid, answered
 }
 
-// awaitBackfill waits for the run's answer once the lock it waited on is released, and fails the
-// test if the run failed or did not finish.
 func awaitBackfill(t *testing.T, answered <-chan backfillAnswer) BackfillReport {
 	t.Helper()
 	answer := testwait.Receive(t, "the backfill to finish once the lock it waited on was released", answered)
@@ -105,7 +102,6 @@ func awaitBackfill(t *testing.T, answered <-chan backfillAnswer) BackfillReport 
 	return answer.report
 }
 
-// blockKind is the block kind's line of a backfill report.
 func blockKind(t *testing.T, report BackfillReport) KindBackfill {
 	t.Helper()
 	for _, done := range report.Kinds {
@@ -117,18 +113,6 @@ func blockKind(t *testing.T, report BackfillReport) KindBackfill {
 	return KindBackfill{}
 }
 
-// R23: the backfill is one of the three writers that obey the revision fence, so it takes a
-// document's owner lock, then its document_block_versions row, before it writes a node for any
-// block of that document, and it writes only the rows still there once it holds them.
-//
-// The run builds the race rather than waiting for it. A second transaction stands for a version
-// write that deletes a block written before the store existed: it takes the document's owner
-// lock and its owed row, as every version write does (docs' lockArtifactOwner, then the fence in
-// its write phase), and deletes the block's row. The backfill starts while that transaction is
-// open, so its read of the batch sees the block, since the delete has not committed. The test
-// reads the backfill waiting at the owner lock, and only then lets the delete commit. A backfill
-// that wrote from its first read would bring the deleted block back as a live node with an
-// in_document tuple and no projection row.
 func TestTheBackfillWritesNoNodeForABlockAVersionDeletedWhileItWaited(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -197,26 +181,16 @@ func TestTheBackfillWritesNoNodeForABlockAVersionDeletedWhileItWaited(t *testing
 			state, memberships, nodeKind, nodeAddress, refs.BlockNodeKind, kept)
 	}
 
-	// The report counts what the run wrote: one row, one node, its in_document tuple and the
-	// three base attributes its insert stated - visibility, state and the document's project -
-	// and one document owed a block index.
 	if blocks := blockKind(t, report); blocks.Rows != 1 || blocks.Nodes != 1 || blocks.Tuples != 4 ||
 		blocks.Owed != 1 || !blocks.Complete {
 		t.Errorf("the backfill reports %#v for blocks, want 1 row, 1 node, 4 tuples, 1 document owed and the cutover complete", blocks)
 	}
 
-	// The lock it waited at is the owner lock, the first of the two R23 names, which is the one
-	// the version write took first.
 	if !strings.HasPrefix(strings.ToLower(waited), lockstep.OwnerLockStatement) {
 		t.Errorf("the backfill waited behind the version write at %q, want the document's owner lock (%q)", waited, lockstep.OwnerLockStatement)
 	}
 }
 
-// R23's order: the backfill takes the owner lock, then the owed row. A second transaction holds
-// the owed row alone, and while the backfill waits at it the test tries the owner lock without
-// waiting: a backfill that took the two in that order already holds the owner lock, so the try
-// is refused. One that took the owed row first, or not the owner lock at all, leaves the owner
-// free, and two writers could then each hold the lock the other waits for.
 func TestTheBackfillHoldsTheOwnerRowWhileItWaitsForTheOwedRow(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -253,19 +227,6 @@ func TestTheBackfillHoldsTheOwnerRowWhileItWaitsForTheOwedRow(t *testing.T) {
 	}
 }
 
-// R23 for the block references: a version write that drops a mention deletes its block_refs row
-// and states the mention's tuple retracted (refs' queueBlockRefs and planBlockRefs), holding the
-// document's owner row and its owed row. The backfill reads its batch of references before it
-// takes any lock, so it can read a row such a write is deleting. A tuple it then asserted for that
-// row would be appended after the retraction, and the store's current read takes the newest tuple
-// of a link: it would answer a mention no row holds.
-//
-// The run builds that race. The block pass has run, so the block has its node, and the block holds
-// two references naming no node. A second transaction stands for the version write: it takes the
-// owner row and the owed row, deletes one reference's row and appends that mention's retraction.
-// The backfill starts while that transaction is open, so it reads both rows. The test reads the
-// backfill waiting at the owner row, lets the version write commit, and then reads the block's
-// current mentions, which must be the kept reference's alone.
 func TestTheBackfillStatesNoMentionAVersionDeletedWhileItWaited(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -341,12 +302,9 @@ func TestTheBackfillStatesNoMentionAVersionDeletedWhileItWaited(t *testing.T) {
 	if nodeKind == nil || *nodeKind != refs.BlockNodeKind || nodeAddress == nil || *nodeAddress != block {
 		t.Errorf("the kept reference names (%v, %v), want (%s, %s)", nodeKind, nodeAddress, refs.BlockNodeKind, block)
 	}
-	// The report counts what the run wrote: the kept reference and its one tuple.
 	if done := reportedKind(t, report, "block_ref"); done.Rows != 1 || done.Tuples != 1 || !done.Complete {
 		t.Errorf("the backfill reports %#v for block references, want 1 row, 1 tuple and the cutover complete", done)
 	}
-	// The lock it waited at is the owner lock, the first of the two R23 names, which is the one the
-	// version write took first.
 	if !strings.HasPrefix(strings.ToLower(waited), lockstep.OwnerLockStatement) {
 		t.Errorf("the backfill waited behind the version write at %q, want the document's owner lock (%q)", waited, lockstep.OwnerLockStatement)
 	}

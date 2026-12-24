@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/secretfile_test.go
 //go:build linux
 
 package helper
@@ -21,10 +20,10 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// wantNamedNotPrinted fails t unless text names each of named and holds none of secrets.
 func wantNamedNotPrinted(t *testing.T, what, text string, named []string, secrets ...string) {
 	t.Helper()
 	for _, secret := range secrets {
@@ -39,8 +38,6 @@ func wantNamedNotPrinted(t *testing.T, what, text string, named []string, secret
 	}
 }
 
-// underAFile is a path whose parent directory is a regular file, so every call on it fails
-// "not a directory".
 func underAFile(t *testing.T, dir, name string) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -53,10 +50,6 @@ func underAFile(t *testing.T, dir, name string) string {
 	return filepath.Join(file, name)
 }
 
-// TestTheMachineFileIsNamedBySettingNeverByPath: AGENT_SECRETS_MACHINE_FILE is where a person who
-// pasted a secret in place of a path put it, so no error about the machine file holds its path,
-// and none holds the parser's words about its content either (a time error quotes the value it
-// could not read). Each names the setting instead, and still says what went wrong and the fix.
 func TestTheMachineFileIsNamedBySettingNeverByPath(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2pw-mfile-Q7x3"
@@ -162,8 +155,6 @@ func TestTheMachineFileIsNamedBySettingNeverByPath(t *testing.T) {
 		wantNamedNotPrinted(t, "the start error", err.Error(), named, secret)
 	})
 
-	// The control: a file that is not there is still os.ErrNotExist, and a whole login still
-	// loads, from the same directory.
 	if _, err := LoadMachineFile(filepath.Join(dir, "absent.json")); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "no such file or directory") {
 		t.Errorf("LoadMachineFile of a file that is not there = %v; want os.ErrNotExist, saying so", err)
 	}
@@ -172,22 +163,18 @@ func TestTheMachineFileIsNamedBySettingNeverByPath(t *testing.T) {
 	}
 }
 
-// TestTheBrokersMachineFileLogLinesNameTheSettingNeverThePath: the lines the helper logs about
-// its machine file (the resume, a save it could not make, a file it could not remove, temporary
-// files it could not clean up) name the file by AGENT_SECRETS_MACHINE_FILE, and neither their
-// machine_file field nor their error holds the path. A login resumed from a directory the helper
-// can read but not write fails each of those, and each line still says why.
 func TestTheBrokersMachineFileLogLinesNameTheSettingNeverThePath(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2pw-mlog-R4c9"
 	f := newFakeBroker(t)
 	dir := filepath.Join(t.TempDir(), secret)
 	path := filepath.Join(dir, "machine.json")
-	first := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: path, HTTP: f.srv.Client()}
+	first := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: path, HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(first.Close)
 	if _, err := first.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatalf("login: %v", err)
 	}
+	fireFirstPoll(t, first)
 	waitFor(t, func() bool { return first.LoginStatus().State == "issued" })
 	if err := os.WriteFile(filepath.Join(dir, ".machine-1.json.tmp"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -213,7 +200,6 @@ func TestTheBrokersMachineFileLogLinesNameTheSettingNeverThePath(t *testing.T) {
 			t.Errorf("%s's machine_file is %q; want the setting that names it", what, field)
 		}
 	}
-	// The control: the errors still say what the system answered.
 	for what, rec := range map[string]map[string]any{"the stuck save": stuck, "the temp cleanup": cleanup} {
 		if text, _ := rec["error"].(string); !strings.Contains(text, "permission denied") {
 			t.Errorf("%s's error %q does not say why", what, text)
@@ -222,9 +208,6 @@ func TestTheBrokersMachineFileLogLinesNameTheSettingNeverThePath(t *testing.T) {
 	wantNamedNotPrinted(t, "the whole log", out.String(), nil, secret)
 }
 
-// TestTheOperatorFileIsNamedBySettingNeverByPath: a machine login reads the operator file for
-// its login_hint, and an error reading it names AGENT_SECRETS_OPERATOR_FILE and the system's
-// reason, never the path. That error is what the login op answers on the socket.
 func TestTheOperatorFileIsNamedBySettingNeverByPath(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2pw-opfile-K2m8"
@@ -242,7 +225,7 @@ func TestTheOperatorFileIsNamedBySettingNeverByPath(t *testing.T) {
 		"an empty file":            {empty, "is empty"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: c.file, MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
+			b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: c.file, MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 			t.Cleanup(b.Close)
 			_, err := b.Login(context.Background(), "helper-host")
 			if err == nil {
@@ -251,8 +234,7 @@ func TestTheOperatorFileIsNamedBySettingNeverByPath(t *testing.T) {
 			wantNamedNotPrinted(t, "the login error", err.Error(), []string{"AGENT_SECRETS_OPERATOR_FILE", c.reason}, secret)
 		})
 	}
-	// The control: an operator file with a login in it, in the same directory, lets the login start.
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: filepath.Join(dir, "operator"), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: filepath.Join(dir, "operator"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 	if err := os.WriteFile(b.OperatorFile, []byte("ada@example.com\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -262,9 +244,6 @@ func TestTheOperatorFileIsNamedBySettingNeverByPath(t *testing.T) {
 	}
 }
 
-// TestTheIdentityKeyIsNamedNeverByPath: the helper's identity key lives under HOME, and no
-// error about it holds its path, nor the key parser's words: each names the identity key and
-// still says what went wrong and the fix.
 func TestTheIdentityKeyIsNamedNeverByPath(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2pw-idkey-P5r1"
@@ -317,17 +296,12 @@ func TestTheIdentityKeyIsNamedNeverByPath(t *testing.T) {
 			wantNamedNotPrinted(t, "the error", err.Error(), append(named, c.reason), secret, "x509:", "asn1:")
 		})
 	}
-	// The control: the key it kept loads back, unmade.
 	again, made, err := LoadOrMakeIdentityKey(path)
 	if err != nil || made || !again.Equal(key) {
 		t.Fatalf("the second LoadOrMakeIdentityKey = made %v, %v; want the key the first kept", made, err)
 	}
 }
 
-// TestTheSessionRecordsAreNamedBySettingNeverByPath: the records file holds named sessions'
-// signing keys, so no error about it holds its path, and none holds the decoder's words about
-// its content (a time error quotes the value it could not read). The read error Recover logs and
-// the error Save returns, which the helper logs, name AGENT_SECRETS_STATE_FILE instead.
 func TestTheSessionRecordsAreNamedBySettingNeverByPath(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2pw-records-W3n6"
@@ -375,7 +349,6 @@ func TestTheSessionRecordsAreNamedBySettingNeverByPath(t *testing.T) {
 	}
 	wantNamedNotPrinted(t, "the save error", err.Error(), append(named, "not a directory"), secret)
 
-	// The control: records saved in the same directory load back.
 	good := filepath.Join(dir, "good.json")
 	reg = NewRegistry(good)
 	reg.Add(sess)
@@ -387,9 +360,6 @@ func TestTheSessionRecordsAreNamedBySettingNeverByPath(t *testing.T) {
 	}
 }
 
-// TestARecordedKeyThatDoesNotParseIsFixedText: a record's key is the records file's content, so
-// the error for one that does not decode is the helper's own words, not the base64 or x509
-// parser's.
 func TestARecordedKeyThatDoesNotParseIsFixedText(t *testing.T) {
 	t.Parallel()
 	for name, encoded := range map[string]string{
@@ -404,7 +374,6 @@ func TestARecordedKeyThatDoesNotParseIsFixedText(t *testing.T) {
 			wantNamedNotPrinted(t, "the key error", err.Error(), []string{"rt-1", "key"}, "hunter2pw", "illegal base64", "x509:", "asn1:")
 		})
 	}
-	// The control: a recorded key reads back.
 	key, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -418,12 +387,6 @@ func TestARecordedKeyThatDoesNotParseIsFixedText(t *testing.T) {
 	}
 }
 
-// TestABrokerAnswerTheHelperCannotDecodePrintsThroughWords: a 2xx answer whose body the helper
-// cannot decode is the broker's text, and the decoder repeats it (a time error quotes the value
-// it could not read). Beside an address that carries a credential, the broker, or whoever
-// answers for it, can repeat that credential there, so the error prints the decoder's text as
-// the address lets it (cipheraddr.Address.Words): withheld beside that address, whole beside a
-// clean one, for the enrolment and the renew alike.
 func TestABrokerAnswerTheHelperCannotDecodePrintsThroughWords(t *testing.T) {
 	t.Parallel()
 	var lease string

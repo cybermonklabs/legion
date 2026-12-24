@@ -1,4 +1,5 @@
-/** The row seeds an issue and its comment threads through the API and reads
+/** @stack real
+ *  The row seeds an issue and its comment threads through the API and reads
  *  `/issues/<key>/conversation` with the new issue page on: the server decides the threads and the
  *  rows of the tree drawn from its answer, on which the row drives a thread row's Copy reference
  *  and the command palette. */
@@ -14,8 +15,6 @@ import {
 } from "./issue-page-g";
 import { expect, test } from "./test";
 
-// Decision 396 (3): from an act of a focused row, Copy reference, Ctrl+K and then Escape give the
-// focus back to the row that held the act, which went with the focus when the palette took it.
 // SLOW(>=2s): it seeds a whole issue, loads the page, unfolds every branch and drives the palette.
 test("a dialog opened from a row's act gives the focus back to the row", async ({ browser }) => {
   await phase(browser, seedWholeIssue, async (page, seeded) => {

@@ -1,75 +1,44 @@
 package ompsessions
 
-// Kind is what the client does about one entry of LeftSettings: one of four.
 type Kind string
 
 const (
-	// SetInOpening is an entry OpenRead and OpenWrite set, by SET LOCAL or by their last
-	// statement, set_config, which is SET LOCAL's function form.
-	SetInOpening Kind = "set in the opening message"
-	// SetByBegin is an entry the openings' BEGIN clause sets.
-	SetByBegin Kind = "set by the BEGIN clause"
-	// NoLongerADependency is an entry a statement of the client once depended on, and none does now.
+	SetInOpening        Kind = "set in the opening message"
+	SetByBegin          Kind = "set by the BEGIN clause"
 	NoLongerADependency Kind = "a dependency the code no longer has"
-	// Exempt is an entry that cannot change a result, an error or the durability of a statement of
-	// the client, or that acts only while no transaction of the client runs on the connection.
-	Exempt Kind = "exempt"
+	Exempt              Kind = "exempt"
 )
 
-// Form is how the openings set a SetInOpening entry.
 type Form string
 
 const (
-	// SetLocal is a statement SET LOCAL <name> <value> of its own.
-	SetLocal Form = "SET LOCAL"
-	// SetConfig is a name in the IN list of the openings' last statement, SELECT
-	// pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s WHERE s.name
-	// IN (…), which sets each parameter the server has as SET LOCAL … TO DEFAULT does, and sets
-	// nothing for one it lacks.
+	SetLocal  Form = "SET LOCAL"
 	SetConfig Form = "set_config"
 )
 
-// Servers names the supported servers that have a parameter, where not every one does.
 type Servers string
 
-// The kinds of supported server that have a parameter not every supported server has: Cloud SQL for
-// PostgreSQL 16 alone, or PostgreSQL 17 or 18 and every later release.
 const (
 	CloudSQLOnly         Servers = "Cloud SQL only"
 	PostgreSQL17AndLater Servers = "PostgreSQL 17 and later"
 	PostgreSQL18AndLater Servers = "PostgreSQL 18 and later"
 )
 
-// LeftSetting is one entry of LeftSettings.
 type LeftSetting struct {
-	// Name is the parameter's name as pg_settings spells it, "role" for the current role, or
-	// "temporary table <table>" for a temporary table at the name of a store table.
-	Name string
-	// Kind is what the client does about the entry.
-	Kind Kind
-	// Form is how the openings set a SetInOpening entry, and "" for an entry of another kind.
-	Form Form
-	// ReadValue and WriteValue are the text after SET LOCAL <Name> in OpenRead and in OpenWrite:
-	// "TO DEFAULT" for a SetConfig entry, whose statement sets the parameter's reset value, and ""
-	// for an entry the openings do not set.
+	Name                  string
+	Kind                  Kind
+	Form                  Form
 	ReadValue, WriteValue string
-	// Reason is why the entry has its kind. An Exempt entry's starts with one of the two reasons
-	// an entry may be exempt for, and says why it holds for the package's statements.
-	Reason string
-	// Left is the session-level statement that leaves the entry on a server connection.
-	Left string
-	// Servers names the supported servers that have the parameter, "" where every one does.
-	Servers Servers
+	Reason                string
+	Left                  string
+	Servers               Servers
 }
 
-// The two reasons an entry may be Exempt for. Each exempt entry's Reason is one of them followed
-// by why it holds for the package's own statements.
 const (
 	cannotChange = "It cannot change a result, an error or the durability of a statement of the client: "
 	actsBetween  = "It acts only while no transaction of the client runs on the connection: "
 )
 
-// The reasons several entries share.
 const (
 	planReason = "It changes how the server plans a statement of the client, and so how long the statement runs " +
 		"though not what it returns: a write holds its SELECT … FOR UPDATE row lock while its statements run, and a " +
@@ -107,111 +76,49 @@ const (
 		"writes a temporary table at a store table's name."
 )
 
-// temporaryTable is how an entry names a temporary table at a store table's name.
 const temporaryTable = "temporary table "
 
-// leftBy is the left statement SET <name> = <value>, which lasts for the session.
 func leftBy(name, value string) string { return "SET " + name + " = " + value }
 
-// setLocal is an entry both openings set by SET LOCAL <name> <value>, left by SET <name> = <left>.
 func setLocal(name, value, reason, left string) LeftSetting {
 	return LeftSetting{Name: name, Kind: SetInOpening, Form: SetLocal, ReadValue: value, WriteValue: value, Reason: reason, Left: leftBy(name, left)}
 }
 
-// toDefault is an entry both openings set by SET LOCAL <name> TO DEFAULT, which keeps a default of
-// the login or the database.
 func toDefault(name, reason, left string) LeftSetting {
 	return setLocal(name, "TO DEFAULT", reason, left)
 }
 
-// setConfig is an entry some supported server lacks, which the openings' set_config statement sets
-// to its reset value on a server that has it.
 func setConfig(name, reason, left string, servers Servers) LeftSetting {
 	s := toDefault(name, reason, left).on(servers)
 	s.Form = SetConfig
 	return s
 }
 
-// byBegin is an entry the openings' BEGIN clause sets, left by the statement left.
 func byBegin(name, reason, left string) LeftSetting {
 	return LeftSetting{Name: name, Kind: SetByBegin, Reason: reason, Left: left}
 }
 
-// noLonger is an entry no statement of the client depends on now, left by the statement left.
 func noLonger(name, reason, left string) LeftSetting {
 	return LeftSetting{Name: name, Kind: NoLongerADependency, Reason: reason, Left: left}
 }
 
-// exempt is an entry that cannot change a result, an error or the durability of a statement of the
-// client, for the reason why.
 func exempt(name, why, left string) LeftSetting {
 	return LeftSetting{Name: name, Kind: Exempt, Reason: cannotChange + why, Left: leftBy(name, left)}
 }
 
-// exemptBetween is an entry that acts only while no transaction of the client runs, for the reason why.
 func exemptBetween(name, why, left string) LeftSetting {
 	return LeftSetting{Name: name, Kind: Exempt, Reason: actsBetween + why, Left: leftBy(name, left)}
 }
 
-// on is setting on the supported servers servers alone.
 func (s LeftSetting) on(servers Servers) LeftSetting {
 	s.Servers = servers
 	return s
 }
 
-// temporary is the entry of a temporary table at the store table table's name.
 func temporary(table string) LeftSetting {
 	return noLonger(temporaryTable+table, temporaryReason, "CREATE TEMPORARY TABLE "+table+" (path text)")
 }
 
-// LeftSettings is the package's list of the class of settings another client can leave: each
-// setting of context user that a login without superuser can leave on a server connection of a
-// session database's pool, on PostgreSQL 16, on Cloud SQL for PostgreSQL 16 and on PostgreSQL 18,
-// the current role, and a temporary table at the name of each of the five tables of Oh My Pi's
-// session store. A client of a pool in transaction mode can send SET, SET ROLE or CREATE TEMPORARY
-// TABLE and go, and the next client of the same server connection gets what it left. The list holds
-// the names of Oh My Pi's own list for its store,
-// packages/coding-agent/src/session/sql-session-postgres-settings.ts at
-// v18.18.6-sami.20261122-091943, in its order: PostgreSQL 16's names, then the names Cloud SQL adds,
-// then the names PostgreSQL 18 adds, then role and the temporary tables. The parameters are those of
-// testdata/settings, the captures that build holds in
-// packages/coding-agent/test/session/fixtures/postgres-settings, copied byte for byte. Each kind
-// starts from Oh My Pi's list, and each reason is written for this package's own statements.
-//
-// Each entry is one of four kinds:
-//
-//   - SetInOpening: OpenRead and OpenWrite set it, by SET LOCAL with its ReadValue or WriteValue,
-//     or, for a parameter some supported server lacks, by their last statement,
-//     set_config(s.name, s.reset_val, true), which sets it as SET LOCAL … TO DEFAULT does where
-//     the server has it and sets nothing where it does not. A SET LOCAL of a parameter the server
-//     lacks would fail the whole opening. The value ends with the transaction, so the next client
-//     of the connection does not get it, and TO DEFAULT keeps a default of the login or the
-//     database.
-//   - SetByBegin: the openings' BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY (READ WRITE in a
-//     write) sets it.
-//   - NoLongerADependency: a statement of the client once depended on it, and none does now.
-//   - Exempt: it cannot change a result, an error or the durability of a statement of the client,
-//     or it acts only while no transaction of the client runs on the connection. Its Reason starts
-//     with one of the two and says why it holds for the package's statements: notTables joins
-//     pg_class and pg_namespace, Read runs UNION ALL … ORDER BY, Titles runs UNION ALL of a JOIN
-//     of omp_session_files_parts with omp_session_files, with substr() and ORDER BY, FindByID runs
-//     right() and ORDER BY … LIMIT 1, the writes run INSERT … ON CONFLICT, SELECT … FOR UPDATE,
-//     UPDATE and DELETE, and CreateTables runs CREATE TABLE IF NOT EXISTS.
-//
-// A setting that changes how the server plans a statement of the client, how much memory it may
-// use and where it spills what does not fit, or how fast it reads, writes, flushes or compresses
-// pages, is set TO DEFAULT, never exempt: it returns the same rows, but a slower statement of a write
-// holds its SELECT … FOR UPDATE row lock longer, and a sort or a hash that spills to temporary files
-// can be refused by temp_file_limit or written to a tablespace a left value names. A planner setting
-// that acts only on a shape no statement of the client has (a cursor, WITH RECURSIVE, DISTINCT, GROUP
-// BY, a join of a table with itself) changes no plan of the client's, and is exempt.
-//
-// Each entry's Left is the session-level statement that TestTheClientHoldsUnderEveryLeftSetting
-// sends to leave the entry on the server connection the client then gets: Oh My Pi's left value for
-// the name where its list has one and the test needs no other (statement_timeout, lock_timeout and
-// idle_in_transaction_session_timeout leave 50ms, which a held row lock or a pause outlasts;
-// application_name leaves 'left' and search_path 'pg_catalog'), else a value a login without
-// superuser may set that differs from the default.
 var LeftSettings = []LeftSetting{
 	setLocal("application_name", "= 'legion-session-client'", "It names each statement of the client in the "+
 		"server's log and in pg_stat_activity, a refused one included; the name ends with the transaction.", "'left'"),
@@ -356,7 +263,7 @@ var LeftSettings = []LeftSetting{
 		"clause.", "0.001"),
 	setLocal("restrict_nonsystem_relation_kind", "= 'view, foreign-table'", "It refuses each statement that would "+
 		"read or write a view or a foreign table, so a view another login made at a store table's name runs none of "+
-		"its code; PostgreSQL has it from 16.4 on, the oldest server the client supports.", "''"),
+		"its code; 16.4 is the first 16 release with it, and the opening for a server below 17 sets two settings that 16 added, so the oldest server the client supports is 16.4.", "''"),
 	{
 		Name: "row_security", Kind: SetInOpening, Form: SetLocal, ReadValue: "= off", WriteValue: "TO DEFAULT",
 		Reason: "Off in a read, a statement on a table with a row-security policy fails rather than run the policy's " +
@@ -466,8 +373,10 @@ var LeftSettings = []LeftSetting{
 	exempt("md5_password_warnings", "it only adds a warning when CREATE ROLE or ALTER ROLE sets an MD5 password, and "+
 		"no statement of the client sets a password.", "off").on(PostgreSQL18AndLater),
 	setConfig("transaction_timeout", "It ends the session when a transaction of the client runs longer than this. "+
-		"BEGIN starts its timer with the session's value, and a new value stops a running timer only at 0, so the "+
-		"openings set it to 0 just before the set_config statement sets it back.", "'100ms'", PostgreSQL17AndLater),
+		"The capable openings stop the inherited timer with SET LOCAL transaction_timeout = 0 as their first "+
+		"SQL statement, before BEGIN or any pin executes; the final set_config restores its local reset value. "+
+		"The timer starts before the Query is parsed, so SQL cannot prevent a pre-execution timeout.",
+		"'100ms'", PostgreSQL17AndLater),
 	exempt("vacuum_max_eager_freeze_failure_rate", vacuumOnly, "0").on(PostgreSQL18AndLater),
 	exempt("vacuum_truncate", vacuumOnly, "off").on(PostgreSQL18AndLater),
 

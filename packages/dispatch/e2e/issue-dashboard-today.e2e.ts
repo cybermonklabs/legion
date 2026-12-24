@@ -1,4 +1,5 @@
-/** Dashboard on today's issue page, with the new page's setting off: what the server decides for
+/** @stack real
+ *  Dashboard on today's issue page, with the new page's setting off: what the server decides for
  *  each of its parts is what these rows read - the issue's Legion phase and claims from the rows
  *  the sampler writes, the rounds from the handoffs, which open asks wait on the reader and whose
  *  turn each is, which decisions wait for a review, which approval a later version made stale,
@@ -6,7 +7,7 @@
  *  page names, and what each act in place writes. The tiles row turns the setting on at its end,
  *  to read the new page's Verification view by the rule its tiles count by (R6). */
 
-// The DOM contract these rows read, which the Dashboard tasks build (dispatch://INFRA-5702):
+// The DOM contract these rows read, which the Dashboard tasks build:
 //
 // - The tab is the `tab` "Dashboard", the first of the tablist "Issue detail". Its panel is
 //   `#issue-dashboard-panel`, role `tabpanel`, and no element of the page carries
@@ -17,8 +18,10 @@
 //   Reviewing, Accepting, Retro and Merging, each its name and, on Planning, Implementing,
 //   Testing and Reviewing, its count of rounds as a number where it has one. The marked step
 //   carries `aria-current="step"`. The phase's words ("Waiting on a person", "Waiting on
-//   children", "Integrating", "Held", "In another phase") stand in the region. The region holds
-//   no `button` and no `link`.
+//   children", "Integrating", "Held", "In another phase") stand in the region. Each of Planning,
+//   Implementing, Testing and Reviewing that counts a round is a `link` to its newest handoff's
+//   address (`/issues/<KEY>/handoffs/<id>`); every other step is its name alone, and no step is a
+//   `button`.
 // - Waiting on you: the count, `data-testid="dashboard-waiting-count"`, whose text is the
 //   number of items. Each item is one element with `data-testid="dashboard-item-<kind>-<id>"`,
 //   in the order drawn: kind `question` or `approval` with the ask's id, `stale` with the
@@ -41,6 +44,7 @@
 //   word in `span[data-statement-state]`; each check under it a `[data-verification-check]` with
 //   `data-node-id` and `data-node-state`.
 
+import { conversationItemId } from "../web/src/features/issue/pins";
 import {
   DECLARED_WORDS,
   VERIFICATION_WORDS,
@@ -51,6 +55,7 @@ import {
   checkStanding,
   namedCommit,
 } from "../web/src/features/issue-page/statement-rules";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import {
   getArtifact,
   getAsk,
@@ -86,17 +91,23 @@ import {
   drawnItems,
   itemOf,
   itemsOf,
+  LINKED_STEPS,
   literal,
   mainOfThisRun,
   namedByR8,
+  newestOf,
   nextFive,
+  olderOf,
+  phaseLink,
   ROLE_WORDS,
   STEP_ROWS,
   STEPS,
+  type Step,
   shellPollsOf,
   shellRoutesOf,
   TILES,
   testIdOf,
+  trackBeforePress,
   waitingOf,
 } from "./dashboard-support";
 import { focusThePage } from "./issue-page-g";
@@ -104,10 +115,10 @@ import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
 import { verificationCard } from "./issue-page-v";
 import { expect, type Locator, type Page, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, watchLoad } from "./traffic";
 
 /** Today's ten tabs, by the names and in the order `features/issue/issue-tab-list.ts` gives them
- *  at the merge-base `ac1c9a33`; Artifacts carries its count where the issue holds one. */
+ *  after Dashboard; Artifacts carries its count where the issue holds one. */
 const TODAYS_TABS: readonly (string | RegExp)[] = [
   "Spec",
   "Verification",
@@ -159,17 +170,18 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
       chunks.push(path);
     }
   });
-  const reads = watchApiRequests(page);
+  const reads = await watchLoad(page);
 
   // The bare address still opens Spec, with Dashboard first and today's ten tabs after it.
   await page.goto(`/issues/${key}`);
   const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
   await expect(tabs).toHaveText(["Dashboard", ...TODAYS_TABS]);
-  await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
-    "aria-selected",
-    "true"
+  await expectNothingLater(page, reads, () =>
+    expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    )
   );
-  await expectLoadSettled(reads);
   expect(chunks, "today's page fetched Dashboard's chunk before the tab opened").toEqual([]);
 
   // Opening the tab fetches its chunk and writes its address.
@@ -212,15 +224,20 @@ function phaseState(phase: LegionStateSeed["phase"], configured = true): LegionS
   return { configured, phase, roles: [{ role: "architect", state: "working" }] };
 }
 
-/** The track's region, failing the row where Dashboard draws none. */
-async function trackOf(panel: Locator): Promise<Locator> {
+/** The track's region, failing the row where Dashboard draws none, where its steps are not the
+ *  eight, where it holds a button, or where its links are other than the steps `links` names, in
+ *  the track's order, each read by its text. */
+async function trackOf(panel: Locator, links: readonly Step[] = []): Promise<Locator> {
   const track = panel.getByRole("region", { exact: true, name: "Phase" });
   await expect(track, "Dashboard draws no phase track").toBeVisible();
   await expect(track.getByRole("listitem")).toHaveText(
     STEPS.map((step) => new RegExp(`^${step}\\b`))
   );
   await expect(track.getByRole("button")).toHaveCount(0);
-  await expect(track.getByRole("link")).toHaveCount(0);
+  await expect(
+    track.getByRole("link"),
+    "the phase track's links are not the steps the row names"
+  ).toHaveText(links.map((step) => new RegExp(`^${step}\\b`)));
   return track;
 }
 
@@ -228,7 +245,7 @@ async function trackOf(panel: Locator): Promise<Locator> {
  *  words (none where null). */
 async function expectPhase(
   track: Locator,
-  marked: (typeof STEPS)[number] | null,
+  marked: Step | null,
   words: (typeof PHASE_LINES)[number] | null
 ): Promise<void> {
   const current = track.locator('[aria-current="step"]');
@@ -248,7 +265,7 @@ test.describe("the phase track reads each phase the issue's Legion state gives",
   test("the phase track reads planning", async ({ page }) => {
     const key = await seedPhaseIssue(phaseState("planning"));
     await writeRounds(key);
-    const track = await trackOf(await openDashboard(page, key));
+    const track = await trackOf(await openDashboard(page, key), LINKED_STEPS);
     await expectPhase(track, "Planning", null);
     // Each step that takes a handoff carries the seed's rounds of it; a step with none, and the
     // four steps that take no handoff, carry no count.
@@ -310,6 +327,84 @@ test.describe("the phase track reads each phase the issue's Legion state gives",
       );
     });
   }
+});
+
+/** Fails unless today's Conversation tab is open at handoff `newest` of a phase: its card marked,
+ *  its fields open and the card in view; and unless each card of `older`, the phase's older
+ *  handoffs, is drawn neither marked nor open. `what` names the press. */
+async function expectCardOpened(
+  page: Page,
+  newest: string,
+  older: readonly string[],
+  what: string
+): Promise<void> {
+  const card = (id: string) => page.locator(`li[data-turn="${conversationItemId("handoff", id)}"]`);
+  await expect(
+    page.getByRole("tab", { exact: true, name: "Conversation" }),
+    `${what} did not open Conversation`
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(card(newest), `${what} did not mark its handoff's card`).toHaveAttribute(
+    "aria-current",
+    "true"
+  );
+  await expect(
+    card(newest).getByRole("button", { name: "Hide fields" }),
+    `${what} left its handoff's card shut`
+  ).toHaveAttribute("aria-expanded", "true");
+  await expect(card(newest), `${what} did not bring its handoff's card into view`).toBeInViewport();
+  for (const id of older) {
+    await expect(card(id), `${what}: Conversation draws no card of the older ${id}`).toHaveCount(1);
+    await expect(card(id), `${what} marked the older ${id}`).not.toHaveAttribute("aria-current");
+    await expect(
+      card(id).getByRole("button", { name: "Show fields" }),
+      `${what} opened the older ${id}`
+    ).toHaveAttribute("aria-expanded", "false");
+  }
+}
+
+// A press on the track, on today's page with the setting off. Before any press, Dashboard sends
+// each read of the issue once and shows the handoffs only as the track's counts and links; then
+// Planning, Implementing and Testing are each a link to its phase's newest handoff, and Reviewing,
+// which has no round, and the four steps that take no handoff are neither a link nor a button. A
+// press on Implementing opens that handoff's address in Conversation, its card marked, open and in
+// view, and the phase's older cards neither; Back finds Dashboard, and a press on Planning does
+// the same for its phase.
+// SLOW(>=2s): six handoffs written, one load of Dashboard read until nothing has been in flight
+// for 1.5 s, and two presses, each followed into Conversation, with a move back between.
+test("pressing a counted phase opens its newest handoff in Conversation", async ({ page }) => {
+  const key = await seedPhaseIssue(SEEDED_LEGION);
+  const rounds = await writeRounds(key);
+  const reads = await watchLoad(page);
+  const panel = await openDashboard(page, key);
+  const track = await trackBeforePress(panel, reads, key, rounds);
+
+  const implementing = newestOf(rounds, "Implementing");
+  await phaseLink(track, "Implementing").click();
+  await expect(page, "pressing Implementing did not open its newest handoff's address").toHaveURL(
+    new RegExp(`${literal(buildIssuePath({ handoffId: implementing, key, kind: "handoff" }))}$`)
+  );
+  await expectCardOpened(
+    page,
+    implementing,
+    olderOf(rounds, "Implementing"),
+    "pressing Implementing"
+  );
+
+  await page.goBack();
+  await expect(page, "Back did not return to Dashboard's address").toHaveURL(
+    new RegExp(`/issues/${key}/dashboard$`)
+  );
+  await expect(
+    page.getByRole("tab", { exact: true, name: "Dashboard" }),
+    "Back did not select Dashboard"
+  ).toHaveAttribute("aria-selected", "true");
+
+  const planning = newestOf(rounds, "Planning");
+  await phaseLink(track, "Planning").click();
+  await expect(page, "pressing Planning did not open its newest handoff's address").toHaveURL(
+    new RegExp(`${literal(buildIssuePath({ handoffId: planning, key, kind: "handoff" }))}$`)
+  );
+  await expectCardOpened(page, planning, olderOf(rounds, "Planning"), "pressing Planning");
 });
 
 test("an issue Legion does not run draws no track, no agents and the nothing-waits line", async ({
@@ -612,6 +707,18 @@ test("the four tiles count what the reads hold and open their lists", async ({ p
       expect(linking(hrefs, id), `the ${name} list does not link ${id} once`).toHaveLength(1);
     }
     linked[tile] = hrefs;
+    if (tile === "questions") {
+      // Each open question is named by its own words, never by its citation, which reads the
+      // same for every question one asker asked.
+      const questions = new Map(
+        (await listIssueAsks(seed.key)).map((ask) => [ask.id, ask.question])
+      );
+      await expect
+        .poll(async () => (await links.allTextContents()).sort(), {
+          message: `the ${name} list does not name each ask by its question`,
+        })
+        .toEqual(ids.map((id) => questions.get(id)).sort());
+    }
   }
 
   // R6: the statement whose two checks passed at different commits. Its older check reads Passed
@@ -695,20 +802,23 @@ test("the agents at work are the roles that hold a claim, in the role words", as
 });
 
 // SLOW(>=2s): the whole Dashboard seed, two loads of today's page and a press of the tab, each
-// read until nothing has been in flight for 1.5 s.
+// read once the page has nothing left to do.
 test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   const seed = await seedDashboard(thisMain());
-  const reads = watchApiRequests(page);
+  const reads = await watchLoad(page);
   await page.goto(`/issues/${seed.key}`);
-  await expectLoadSettled(reads);
+  const tab = page.getByRole("tab", { exact: true, name: "Dashboard" });
+  await expectNothingLater(page, reads, () =>
+    expect(tab, "today's page draws no Dashboard tab").toBeVisible()
+  );
   // Today's page with no Dashboard, over the same time: what it sends is the shell's own.
   const control = await context.newPage();
-  const shell = watchApiRequests(control);
+  const shell = await watchLoad(control);
   await control.goto(`/issues/${seed.key}`);
-  await expectLoadSettled(shell);
+  await expectNothingLater(control, shell, () =>
+    expect(control.getByRole("tab", { exact: true, name: "Dashboard" })).toBeVisible()
+  );
 
-  const tab = page.getByRole("tab", { exact: true, name: "Dashboard" });
-  await expect(tab, "today's page draws no Dashboard tab").toBeVisible();
   // The shell's own polls repeat on their own clock, on either page (`shellPollsOf`).
   const shellPolls = shellPollsOf(shell);
   reads.reset();
@@ -716,8 +826,7 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   await tab.click();
   const waiting = waitingOf(page.locator("#issue-dashboard-panel"));
   await expect(waiting, "Dashboard draws no list of what waits").toBeVisible();
-  await expect(itemsOf(waiting)).toHaveCount(5);
-  await expectLoadSettled(reads);
+  await expectNothingLater(page, reads, () => expect(itemsOf(waiting)).toHaveCount(5));
   const shellRoutes = shellRoutesOf(shell);
   const dashboards = beyondShell(reads.requests, shellRoutes, shellPolls);
   expect(
@@ -735,21 +844,28 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
     "Dashboard read more than five threads"
   ).toBeLessThanOrEqual(5);
 
-  // The reply control reads the agents only once the reader reaches it.
   reads.reset();
   await itemOf(waiting, { id: seed.threads.comment, kind: "thread" })
     .getByRole("textbox", { name: "Reply" })
     .focus();
-  await expectLoadSettled(reads);
+  await expectNothingLater(page, reads, () =>
+    expect(
+      itemOf(waiting, { id: seed.threads.comment, kind: "thread" }).getByRole("textbox", {
+        name: "Reply",
+      })
+    ).toBeFocused()
+  );
   expect(
     beyondShell(reads.requests, shellRoutes, shellPolls)
-      .filter(
-        (sent) =>
-          !(sent.method === "GET" && sent.path === "/api/v1/agents") &&
-          !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard"))
-      )
+      .filter((sent) => {
+        const url = new URL(sent.path, "http://dashboard");
+        return (
+          !(sent.method === "GET" && url.pathname === "/api/v1/agents/states") &&
+          !namedByR8(seed, sent.method, url)
+        );
+      })
       .map((sent) => `${sent.method} ${sent.path}`),
-    "reaching the reply control sent a read other than the agents"
+    "reaching the reply control sent a read other than the agents' states"
   ).toEqual([]);
   await control.close();
 });

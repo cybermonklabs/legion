@@ -6,10 +6,10 @@ import (
 	"time"
 )
 
-// Titles reads the header of a session laid out as Oh My Pi writes it: Replace leaves the row's
-// content empty and stores the session bytes in omp_session_files_parts.
 func TestTitlesReadsTheHeaderOfAnOhMyPiWrittenRow(t *testing.T) {
-	conn := connect(t)
+	t.Parallel()
+	conn, dsn := connect(t)
+	fixture := connectFor(t, dsn)
 	ctx := context.Background()
 	if err := CreateTables(ctx, conn); err != nil {
 		t.Fatal(err)
@@ -17,11 +17,11 @@ func TestTitlesReadsTheHeaderOfAnOhMyPiWrittenRow(t *testing.T) {
 	if err := Replace(ctx, conn, "/s/omp.jsonl", Absent, []byte(describedSession), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.c.Exec(ctx, "UPDATE omp_session_files SET title = 'Legion tester · INFRA-204', title_source = 'auto' WHERE path = '/s/omp.jsonl'"); err != nil {
+	if _, err := fixture.Exec(ctx, "UPDATE omp_session_files SET title = 'Legion tester · INFRA-204', title_source = 'auto' WHERE path = '/s/omp.jsonl'"); err != nil {
 		t.Fatal(err)
 	}
 	var contentLen, byteLen int64
-	if err := conn.c.QueryRow(ctx, "SELECT length(content), byte_len FROM omp_session_files WHERE path = '/s/omp.jsonl'").Scan(&contentLen, &byteLen); err != nil {
+	if err := fixture.QueryRow(ctx, "SELECT length(content), byte_len FROM omp_session_files WHERE path = '/s/omp.jsonl'").Scan(&contentLen, &byteLen); err != nil {
 		t.Fatal(err)
 	}
 	if want := int64(len(describedSession)); contentLen != 0 || byteLen != want {

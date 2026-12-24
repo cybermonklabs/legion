@@ -40,13 +40,81 @@ const (
 // deploys a listener that would refuse its value.
 const MaxSenderMessagesPerMinute = 60000
 
+// ListenerRoleEnvVar is envoy-listener's role, and ListenerRoleHost the one value it takes beside
+// unset: the listener of a host, connecting as the NATS user that host's sessions share
+// (natsgrant.Host). Such a listener runs fixed consumer names for good: the host user holds no read
+// or write of the selection bucket and no fresh name's create, natsgrant.Host is retiring (plan
+// E's t-e-59 deletes it), and the cutover's window has the precondition that no host listener runs
+// at or after it. So it reads no cutover marker and refuses the fresh mode (cmd/listener,
+// guardFixedNaming). The host user holds no stream's create or update either, so such a listener
+// owns no stream: its start reads the notification stream (cmd/listener's connectListenerBus). It
+// lives here because the listener's parse (internal/config) and envoy-infra's rendering
+// (github.com/sjawhar/envoy/infra/core), which may not compile a listener package, name the same
+// variable.
+const (
+	ListenerRoleEnvVar = "ENVOY_LISTENER_ROLE"
+	ListenerRoleHost   = "host"
+)
+
+// ParseListenerRole reads ListenerRoleEnvVar exactly, as consumernames.ParseMode reads the naming
+// mode: unset (or empty) is no role (false), ListenerRoleHost a host's listener (true), and anything
+// else, a padded value or one of spaces alone among it, is refused naming the variable and the value.
+func ParseListenerRole(value string) (bool, error) {
+	switch value {
+	case "":
+		return false, nil
+	case ListenerRoleHost:
+		return true, nil
+	default:
+		return false, fmt.Errorf("invalid %s %q: want %s, or leave it unset", ListenerRoleEnvVar, value, ListenerRoleHost)
+	}
+}
+
+// NotificationsRetentionEnvVar is envoy-listener's setting for WithInterestRetention, and
+// NotificationsRetentionLimits and NotificationsRetentionInterest the two values it takes. The
+// listener's parse (internal/config) and envoy-infra's listener settings
+// (github.com/sjawhar/envoy/infra/core), which may not compile internal/config, both name them.
+const (
+	NotificationsRetentionEnvVar   = "ENVOY_NOTIFICATIONS_RETENTION"
+	NotificationsRetentionLimits   = "limits"
+	NotificationsRetentionInterest = "interest"
+)
+
+// ParseNotificationsRetention reads NotificationsRetentionEnvVar: unset, blank or limits leaves
+// the deployed retention (false), interest asks for interest retention (true), and anything else
+// is refused naming the variable and the value.
+func ParseNotificationsRetention(raw string) (bool, error) {
+	switch value := strings.TrimSpace(raw); value {
+	case "", NotificationsRetentionLimits:
+		return false, nil
+	case NotificationsRetentionInterest:
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be %s or %s, got %q", NotificationsRetentionEnvVar,
+			NotificationsRetentionLimits, NotificationsRetentionInterest, value)
+	}
+}
+
+const NotificationsAllowMsgTTLEnvVar = "ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL"
+
+func ParseNotificationsAllowMsgTTL(value string) (bool, error) {
+	switch value {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be true or false, got %q", NotificationsAllowMsgTTLEnvVar, value)
+	}
+}
+
 // ParseNATSReplicas reads ReplicasEnvVar, the deployment's replica count: unset or blank is 1,
 // and otherwise a whole number from 1 to MaxReplicas. Anything else (0, a negative number, more
 // than NATS keeps, a word) is refused naming the variable and the value, at load rather than as a
-// server's refusal at the stream. envoy-listener (config.Load in
-// github.com/sjawhar/envoy/internal/config) and envoy-dispatch read the setting through it. Every
-// program of a deployment carries the same value: one with a lower value can lower the stream
-// until the others' keepers raise it back (ConnectOwningStream).
+// server's refusal. envoy-listener (config.Load) uses it for the notification stream and its
+// buckets; envoy-dispatch uses it only for the webhook redelivery bucket. Give each shared
+// listener the same count: a concurrent ensure can write back the count it read before another
+// listener raised it, until the next keeper pass restores it (ConnectOwningStream).
 func ParseNATSReplicas(raw string) (int, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
@@ -62,8 +130,8 @@ func ParseNATSReplicas(raw string) (int, error) {
 // ParseStreamMaxBytes reads StreamMaxBytesEnvVar, the stream's byte limit: unset or blank is 0,
 // which sets no limit (a deployed stream keeps the one it has), and otherwise a positive whole
 // number of bytes. 0, a negative number or a word is refused naming the variable and the value.
-// envoy-listener (config.Load) and envoy-dispatch read the setting through it. A deployed limit is
-// never lowered (WithStreamMaxBytes), so programs with different limits leave the largest.
+// Only envoy-listener (config.Load) reads it. A deployed limit is never lowered
+// (WithStreamMaxBytes), so listeners with different limits leave the largest.
 func ParseStreamMaxBytes(raw string) (int64, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
@@ -83,9 +151,9 @@ func ParseStreamMaxBytes(raw string) (int64, error) {
 // bucket. envoy-listener (config.Load) reads the setting through it.
 //
 // A deployment sets it because the bucket's age is the backstop a record is dropped at, and a
-// record dropped before the gone horizon leaves an unresponsive session reading gone. A bucket that
-// the listener creates with the setting unset keeps a record for 2 hours (session.BucketMaxAge, a
-// constant: the default 1-hour gone horizon plus one hour). That age does not follow
+// record dropped before the gone horizon leaves an unresponsive session reading gone. A bucket
+// `envoy-infra buckets` creates keeps a record for 2 hours (SessionBucketMaxAge,
+// session.BucketMaxAge: the default 1-hour gone horizon plus one hour). That age does not follow
 // ENVOY_SESSION_GONE_HORIZON, so a deployment that raises the horizon to 2 hours or more raises
 // this setting past it too. A bucket an older build created keeps its 5 minutes until this setting
 // raises it, and there a session stalled for six minutes loses the record that says it is only

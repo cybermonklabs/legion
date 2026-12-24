@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Stale git lock notes now name lock paths that contain line breaks.
+  They also name jj-reported lock paths that contain `The lockfile at '`.
+time: 2026-12-09T06:53:46Z
+custom:
+  Issue: pr8362

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -23,25 +24,18 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The durable consumer the admin gives the notification stream, and the subject of the one message
-// it stores there, which the JetStream reader's reads name.
 const (
 	jsreadDurable = "example-durable"
 	jsreadSubject = "notifications.example.stored"
 )
 
-// jsreadHub is a lone hub with JetStream behind the auth service, on which an admin static user
-// made ENVOY_NOTIFICATIONS (subjects notifications.>), stored one message on it and gave it one
-// durable consumer, as the listener and Dispatch give it theirs. The auth service admits the
-// services its settings list, reads every platform token without verifying it
-// (readUnsignedToken), and counts its decisions in registry.
 type jsreadHub struct {
 	server   *testnats.Server
 	url      string
+	js       nats.JetStreamContext
 	registry *metrics.Registry
 }
 
-// startJSReadHub starts a jsreadHub whose auth service admits services.
 func startJSReadHub(t *testing.T, services []config.NATSService) jsreadHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
@@ -51,7 +45,7 @@ func startJSReadHub(t *testing.T, services []config.NATSService) jsreadHub {
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
 	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
-	js, err := admin.JetStream()
+	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	_, err = js.Publish(jsreadSubject, []byte("stored"))
 	require.NoError(t, err)
@@ -61,13 +55,31 @@ func startJSReadHub(t *testing.T, services []config.NATSService) jsreadHub {
 	settings := serviceSettings(t, url, keys)
 	settings.Services = services
 	startServiceWith(t, settings, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(registry)}, Decide)
-	return jsreadHub{server: server, url: url, registry: registry}
+	return jsreadHub{server: server, url: url, js: js, registry: registry}
 }
 
-// authorizedUser is the user server authorized its open client connection cid as, which for a
-// connection the auth service admitted is the name its decision gave: nats-server sets the
-// connection's user to the callout's user name, and /connz?auth=1 reports it (natscred's test of
-// the same name reads it so).
+func (h jsreadHub) connectsAs(t *testing.T, account, inbox, name string) *operatorConn {
+	t.Helper()
+	conn := connectService(t, h.url, hourLong(account), inbox)
+	cid, err := conn.GetClientID()
+	require.NoError(t, err)
+	require.Equal(t, name, authorizedUser(t, h.server, cid))
+	return conn
+}
+
+func (h jsreadHub) refusesUnlisted(t *testing.T, account, inbox string) {
+	t.Helper()
+	option, _ := natscred.Service(hourLong(account))
+	nc, err := nats.Connect(h.url, option, nats.CustomInboxPrefix(inbox), nats.NoReconnect(), nats.Timeout(5*time.Second))
+	if err == nil {
+		nc.Close()
+	}
+	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted %s with no entry of its kind listed", account)
+	testwait.Eventually(t, account+"'s refusal counted "+labelServiceNotListed, func() bool {
+		return refusedFor(t, h.registry, labelServiceNotListed) == 1
+	})
+}
+
 func authorizedUser(t *testing.T, server *testnats.Server, cid uint64) string {
 	t.Helper()
 	response, err := http.Get(server.MonitorURL() + "/connz?auth=1&cid=" + strconv.FormatUint(cid, 10))
@@ -86,27 +98,14 @@ func authorizedUser(t *testing.T, server *testnats.Server, cid uint64) string {
 	return connz.Connections[0].AuthorizedUser
 }
 
-// TestAJSReadServiceReadsStreamStateThroughTheHub: on a hub behind the auth service, the JetStream
-// reader's connection, presenting the platform token of the account its jsread entry lists, with
-// its inbox prefix set to natsgrant.JSReadInbox, is admitted as jsread/<account> (/connz), and each
-// read it makes through nats.go's jetstream is answered: the stream names, the stream list of the
-// streams that capture notifications.>, the stream's info, and asked with a subject filter the
-// count of its one stored message by subject, its consumers' infos, its consumer names and its
-// durable's info. A stream update it publishes and a subscribe to notifications.> are each refused
-// by the server, by name. The same token on a connection with nats.go's own inbox prefix is
-// admitted and asks the stream names, and no answer reaches it: the server refuses its request
-// mux's subscribe to _INBOX.<nuid>.*. The control is the same hub with the jsread entry left out of
-// BROKER_NATS_SERVICES, which refuses the reader's connection service_not_listed.
 func TestAJSReadServiceReadsStreamStateThroughTheHub(t *testing.T) {
-	listed, err := config.ParseNATSServices("jsread/-/*=" + jsreadAccount)
+	t.Parallel()
+	listed, err := config.ParseNATSServices("jsread/-/*="+jsreadAccount, boot.Settings{})
 	require.NoError(t, err)
 
 	t.Run("listed", func(t *testing.T) {
 		hub := startJSReadHub(t, listed)
-		reader := connectService(t, hub.url, hourLong(jsreadAccount), natsgrant.JSReadInbox)
-		cid, err := reader.GetClientID()
-		require.NoError(t, err)
-		require.Equal(t, "jsread/"+jsreadAccount, authorizedUser(t, hub.server, cid))
+		reader := hub.connectsAs(t, jsreadAccount, natsgrant.JSReadInbox, "jsread/"+jsreadAccount)
 
 		js, err := jetstream.New(reader.Conn)
 		require.NoError(t, err)
@@ -182,31 +181,39 @@ func TestAJSReadServiceReadsStreamStateThroughTheHub(t *testing.T) {
 			plain := connectService(t, hub.url, hourLong(jsreadAccount), "")
 			plainJS, err := jetstream.New(plain.Conn)
 			require.NoError(t, err)
-			// The request's own bound: no answer comes, so the call ends at it.
-			short, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
-			lister := plainJS.StreamNames(short)
-			var names []string
-			for name := range lister.Name() {
-				names = append(names, name)
-			}
-			require.Empty(t, names, "the stream names reached a reader whose replies come under nats.go's own inbox")
-			require.ErrorIs(t, lister.Err(), context.DeadlineExceeded)
+			lister := plainJS.StreamNames(ctx)
+			arrived := make(chan string, 16)
+			collected := make(chan []string, 1)
+			go func() {
+				var names []string
+				for name := range lister.Name() {
+					names = append(names, name)
+					select {
+					case arrived <- name:
+					default:
+					}
+				}
+				collected <- names
+			}()
 			want := `Permissions Violation for Subscription to "` + nats.InboxPrefix
-			testwait.Eventually(t, want, func() bool { return plain.errs.seen(want) })
+			testwait.Until(t, want, func() (string, bool) {
+				select {
+				case name := <-arrived:
+					t.Fatalf("the stream name %q reached a reader whose replies come under nats.go's own inbox", name)
+				default:
+				}
+				return plain.errs.String(), plain.errs.seen(want)
+			})
+			cancel()
+			names := testwait.Receive(t, "the stream names' lister to end once its context is cancelled", collected)
+			require.Empty(t, names, "the stream names reached a reader whose replies come under nats.go's own inbox")
+			require.ErrorIs(t, lister.Err(), context.Canceled)
 		})
 	})
 
 	t.Run("control: the jsread entry left out of BROKER_NATS_SERVICES", func(t *testing.T) {
-		hub := startJSReadHub(t, nil)
-		option, _ := natscred.Service(hourLong(jsreadAccount))
-		nc, err := nats.Connect(hub.url, option, nats.CustomInboxPrefix(natsgrant.JSReadInbox), nats.NoReconnect(), nats.Timeout(5*time.Second))
-		if err == nil {
-			nc.Close()
-		}
-		require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted the reader with no jsread entry listed")
-		testwait.Eventually(t, "the reader's refusal counted "+labelServiceNotListed, func() bool {
-			return refusedFor(t, hub.registry, labelServiceNotListed) == 1
-		})
+		startJSReadHub(t, nil).refusesUnlisted(t, jsreadAccount, natsgrant.JSReadInbox)
 	})
 }

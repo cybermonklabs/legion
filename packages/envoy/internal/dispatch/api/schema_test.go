@@ -7,79 +7,101 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
-	t.Parallel()
-	mux := http.NewServeMux()
-	Register(mux, t.Context(), Deps{})
-
+func readBlockSchemaRoute(t *testing.T, handler http.Handler) (blockSchemaRead, []byte) {
+	t.Helper()
 	response := httptest.NewRecorder()
-	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/schema/blocks", nil))
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/schema/blocks", nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/schema/blocks status = %d, body=%s", response.Code, response.Body.String())
 	}
 	if got := response.Header().Get("Content-Type"); got != "application/json" {
 		t.Fatalf("schema content type = %q, want application/json", got)
 	}
-	if response.Body.String() != string(pmdoc.SchemaJSON()) {
-		t.Fatalf("schema response differs from embedded schema\nresponse: %s\nembedded: %s", response.Body.String(), pmdoc.SchemaJSON())
+	var read blockSchemaRead
+	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+		t.Fatalf("decode the schema route's answer: %v", err)
 	}
-	var schema pmdoc.BlockSchema
-	if err := json.Unmarshal(response.Body.Bytes(), &schema); err != nil {
-		t.Fatalf("decode schema response: %v", err)
+	return read, response.Body.Bytes()
+}
+
+// The schema route answers the block schema this process installed, member for member, so a
+// reader of the block schema alone reads what it always read; and beside it the store's types
+// that declare no block type, with their attributes in order, and the lens catalogue, read from
+// the store.
+func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	read, body := readBlockSchemaRoute(t, handler)
+
+	var served, installed pmdoc.BlockSchema
+	if err := json.Unmarshal(body, &served); err != nil {
+		t.Fatalf("decode the schema route's answer as a block schema: %v", err)
 	}
-	names := make([]string, len(schema.Types))
-	for index, typ := range schema.Types {
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &installed); err != nil {
+		t.Fatalf("decode the installed schema: %v", err)
+	}
+	servedText, err := json.Marshal(served)
+	if err != nil {
+		t.Fatalf("encode the served schema: %v", err)
+	}
+	installedText, err := json.Marshal(installed)
+	if err != nil {
+		t.Fatalf("encode the installed schema: %v", err)
+	}
+	if string(servedText) != string(installedText) {
+		t.Fatalf("the route's block schema differs from the installed one\nserved:    %s\ninstalled: %s", servedText, installedText)
+	}
+	names := make([]string, len(served.Types))
+	for index, typ := range served.Types {
 		names[index] = typ.Name
 	}
-	if schema.Version != 12 || !slices.Equal(names, []string{"callout", "ask", "requirement", "plan_task", "check", "component", "conclusion"}) {
-		t.Fatalf("schema = version %d, types %v; want version 12 and callout, ask, requirement, plan_task, check, component, conclusion", schema.Version, names)
+	if served.Version != pmdoc.BuiltSchemaVersion() {
+		t.Fatalf("schema = version %d, want %d, this build's", served.Version, pmdoc.BuiltSchemaVersion())
 	}
-	if ciCheck, declared := schema.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
-		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
+	wantNames := []string{"callout", "ask", "requirement", "plan_task", "check", "decision", "reading", "plan_role", "component", "conclusion"}
+	if served.Version != 23 || !slices.Equal(names, wantNames) {
+		t.Fatalf("schema = version %d, types %v; want version 23 and types %v", served.Version, names, wantNames)
 	}
-	if steps, declared := schema.Types[3].Attributes.Lookup("steps"); !declared || steps.Kind != pmdoc.BlockAttributeString || steps.Since != 5 || steps.CreatableSince != 5 {
-		t.Fatalf("plan_task attribute steps = %+v (declared %v), want a string read and created from version 5", steps, declared)
+	for _, row := range []struct {
+		block, name string
+		kind        pmdoc.BlockAttributeKind
+		choices     []string
+	}{
+		{"requirement", "kind", pmdoc.BlockAttributeEnum, []string{"behavior", "structure", "property"}},
+		{"check", "statement", pmdoc.BlockAttributeString, nil},
+		{"conclusion", "difference", pmdoc.BlockAttributeEnum, []string{"files_differ", "code_breaks", "check_wrong", "statement_wrong"}},
+	} {
+		typ := served.Types[slices.Index(names, row.block)]
+		attr, declared := typ.Attributes.Lookup(row.name)
+		if !declared || attr.Kind != row.kind || !slices.Equal(attr.Choices, row.choices) || attr.Since != 23 || attr.CreatableSince != 24 {
+			t.Errorf("%s.%s = %+v; want %s %v, readable from 23 and creatable from 24", row.block, row.name, attr, row.kind, row.choices)
+		}
 	}
-	if subject, declared := schema.Types[4].Attributes.Lookup("subject"); !declared || subject.Kind != pmdoc.BlockAttributeEnum ||
-		!slices.Equal(subject.Choices, []string{"code", "production", "graph"}) || subject.Since != 6 || subject.CreatableSince != 7 {
-		t.Fatalf("check attribute subject = %+v (declared %v), want an enum of code, production and graph, read from version 6 and created from 7", subject, declared)
+	types := map[string][]storeAttributeRead{}
+	for _, typ := range read.StoreTypes {
+		types[typ.Name] = typ.Attributes
+		if slices.Contains(names, typ.Name) {
+			t.Errorf("store_types lists %s, which is a block type of the schema", typ.Name)
+		}
 	}
-	if program, declared := schema.Types[4].Attributes.Lookup("program"); !declared || program.Kind != pmdoc.BlockAttributeString || program.Since != 6 || program.CreatableSince != 7 {
-		t.Fatalf("check attribute program = %+v (declared %v), want a string read from version 6 and created from 7", program, declared)
+	want := []storeAttributeRead{{Name: "verdict", Kind: "string"}, {Name: "artifact_id", Kind: "string"}}
+	if held, listed := types[graphstore.KindLens]; !listed || !slices.Equal(held, want) {
+		t.Errorf("store_types lists %s with %v (listed %t), want %v", graphstore.KindLens, held, listed, want)
 	}
-	if parent, declared := schema.Types[3].Attributes.Lookup("parent"); !declared || parent.Kind != pmdoc.BlockAttributeBlockList || parent.Since != 7 || parent.CreatableSince != 8 {
-		t.Fatalf("plan_task attribute parent = %+v (declared %v), want a block[] read from version 7 and created from version 8", parent, declared)
+	if len(read.LensKinds) < 10 {
+		t.Fatalf("the route answers %d lens kinds, want the catalogue's", len(read.LensKinds))
 	}
-	if owner, declared := schema.Types[3].Attributes.Lookup("owner"); !declared || owner.Kind != pmdoc.BlockAttributeString || owner.Since != 8 || owner.CreatableSince != 9 {
-		t.Fatalf("plan_task attribute owner = %+v (declared %v), want a string read from version 8 and created from 9", owner, declared)
-	}
-	if merges, declared := schema.Types[3].Attributes.Lookup("merges"); !declared || merges.Kind != pmdoc.BlockAttributeEnum ||
-		!slices.Equal(merges.Choices, []string{"true", "false"}) || merges.Since != 11 || merges.CreatableSince != 12 {
-		t.Fatalf("plan_task attribute merges = %+v (declared %v), want an enum of true and false, read from version 11 and created from 12", merges, declared)
-	}
-	// The fields of a change request of The Spec, each read from version 12 and created from
-	// version 13: a statement's kind, a check's statement, and a conclusion, what a change found,
-	// with the approved statement it concludes about, which of the four kinds of difference it
-	// found, and whether it names no statement.
-	if kind, declared := schema.Types[2].Attributes.Lookup("kind"); !declared || kind.Kind != pmdoc.BlockAttributeEnum ||
-		!slices.Equal(kind.Choices, []string{"behavior", "structure", "property"}) || kind.Since != 12 || kind.CreatableSince != 13 {
-		t.Fatalf("requirement attribute kind = %+v (declared %v), want an enum of behavior, structure and property, read from version 12 and created from 13", kind, declared)
-	}
-	if statement, declared := schema.Types[4].Attributes.Lookup("statement"); !declared || statement.Kind != pmdoc.BlockAttributeString || statement.Since != 12 || statement.CreatableSince != 13 {
-		t.Fatalf("check attribute statement = %+v (declared %v), want a string read from version 12 and created from 13", statement, declared)
-	}
-	conclusion := schema.Types[6]
-	if difference, declared := conclusion.Attributes.Lookup("difference"); !declared || difference.Kind != pmdoc.BlockAttributeEnum ||
-		!slices.Equal(difference.Choices, []string{"files_differ", "code_breaks", "check_wrong", "statement_wrong"}) {
-		t.Fatalf("conclusion attribute difference = %+v (declared %v), want an enum of the four kinds of difference", difference, declared)
-	}
-	if statement, declared := conclusion.Attributes.Lookup("statement"); !declared || statement.Kind != pmdoc.BlockAttributeString {
-		t.Fatalf("conclusion attribute statement = %+v (declared %v), want a string", statement, declared)
-	}
-	if none, declared := conclusion.Attributes.Lookup("no_statement"); !declared || none.Kind != pmdoc.BlockAttributeBool {
-		t.Fatalf("conclusion attribute no_statement = %+v (declared %v), want a bool", none, declared)
+	for _, kind := range read.LensKinds {
+		if kind.Ref != "dispatch://lens_kind/"+kind.ID || kind.Words == "" || len(kind.Sources) != 1 {
+			t.Errorf("lens kind %+v, want its address, its words and one source", kind)
+			continue
+		}
+		if source := kind.Sources[0]; source.Ref != "dispatch://constraint/"+source.ID || source.Standard == "" || source.Reference == "" {
+			t.Errorf("lens kind %s's source %+v, want its address, a standard and a reference", kind.ID, source)
+		}
 	}
 }

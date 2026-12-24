@@ -19,22 +19,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// wireHandoffBodies is GET /api/v1/issues/{key}/handoffs/bodies's answer as a client decodes it.
 type wireHandoffBodies struct {
 	Bodies []wireHandoffBody `json:"bodies"`
 	Left   []string          `json:"left"`
 }
 
-// wireHandoffBody is one entry of the answer, its trees kept as the bytes they were sent as.
 type wireHandoffBody struct {
 	ID         string                     `json:"id"`
 	Body       *string                    `json:"body"`
 	FieldTrees map[string]json.RawMessage `json:"field_trees"`
 }
 
-// sentSize is how many bytes the entry's body and its trees take in the answer: the body as a
-// JSON string as Go's encoder writes it, HTML escaping included, and the trees where the entry
-// carries them. It is the size the route counts against contracts.HandoffBodiesMaxBytes.
 func (entry wireHandoffBody) sentSize(t *testing.T) int {
 	t.Helper()
 	size := len(encodedForTest(t, entry.Body))
@@ -44,7 +39,6 @@ func (entry wireHandoffBody) sentSize(t *testing.T) int {
 	return size
 }
 
-// encodedForTest is value as json.Marshal writes it, failing the test where it cannot.
 func encodedForTest(t *testing.T, value any) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(value)
@@ -54,8 +48,6 @@ func encodedForTest(t *testing.T, value any) []byte {
 	return encoded
 }
 
-// decodeHandoffBodies requires a 200 answer that holds both members, `left` as a list even when
-// it is empty, and decodes it.
 func decodeHandoffBodies(t *testing.T, response *httptest.ResponseRecorder) wireHandoffBodies {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -71,8 +63,6 @@ func decodeHandoffBodies(t *testing.T, response *httptest.ResponseRecorder) wire
 	return decodeBody[wireHandoffBodies](t, response)
 }
 
-// requireBodies fails unless the answer holds an entry for each of want's ids, in that order,
-// each with the body want gives it (nil for null), and leaves exactly left, in that order.
 func requireBodies(t *testing.T, answer wireHandoffBodies, want []wireHandoffBody, left []string) {
 	t.Helper()
 	got := make([]string, len(answer.Bodies))
@@ -102,9 +92,6 @@ func requireBodies(t *testing.T, answer wireHandoffBodies, want []wireHandoffBod
 	}
 }
 
-// handoffBodySentAs is a handoff body, one JSON object with a `label` and a `text` of filler, that
-// the answer sends as exactly size bytes: len(json.Marshal(body)) is size. label tells bodies of
-// one size apart, and every label of one length gives a body of one size.
 func handoffBodySentAs(t *testing.T, label string, size int) string {
 	t.Helper()
 	shell := func(filler int) string {
@@ -117,14 +104,8 @@ func handoffBodySentAs(t *testing.T, label string, size int) string {
 	return body
 }
 
-// denseMarkdownHandoff is a handoff body of exactly contracts.DispatchHandoffBodyMax bytes, one
-// JSON object with one string field, `text`, of markdown as dense as a handoff holds it: list
-// items, each a link and a code span. Its tree is many times the size of its text, which is the
-// worst single entry for the route, since it builds the trees to learn whether they pass the
-// limit.
 func denseMarkdownHandoff(t *testing.T) (body, markdown string) {
 	t.Helper()
-	// The body's size is its shell's and each line's as a JSON string, the quotes left out.
 	size := len(`{"text":""}`)
 	var text strings.Builder
 	for line := 0; ; line++ {
@@ -145,10 +126,6 @@ func denseMarkdownHandoff(t *testing.T) (body, markdown string) {
 	return body, markdown
 }
 
-// TestAnIssuesHandoffBodiesRead is b-c-bodies (dispatch://INFRA-4870's Verification document): GET
-// /api/v1/issues/{key}/handoffs/bodies answers the body of each handoff of the issue it is asked
-// for, in the order asked, up to contracts.HandoffBodiesMaxBytes of bodies and their trees as the
-// answer sends them, always the first id asked, and names each id it left (the plan's D4 and D5).
 func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -220,9 +197,7 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 		if limit := strconv.Itoa(contracts.HandoffBodiesMaxIDs); !strings.Contains(refused.Body.String(), limit) {
 			t.Errorf("the refusal of %d ids does not name the limit %s: %s", len(ids), limit, refused.Body.String())
 		}
-		// The count is refused before the form of each id is read.
 		requireRefused(t, read(append(ids[1:], "not-a-uuid")...), http.StatusBadRequest, "INVALID_QUERY")
-		// The limit itself is answered: every id is no handoff of the issue, so each is null.
 		answer := decodeHandoffBodies(t, read(ids[1:]...))
 		want := make([]wireHandoffBody, len(ids)-1)
 		for index, id := range ids[1:] {
@@ -290,7 +265,6 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 			t.Fatalf("the bodies of %s: status=%d body=%s, want 404 with GET /api/v1/issues/%s's refusal %+v",
 				missing, routed.Code, routed.Body.String(), missing, want)
 		}
-		// The ids are held to their rules before the key is read.
 		requireRefused(t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+missing+"/handoffs/bodies", nil, "alice"),
 			http.StatusBadRequest, "INVALID_QUERY")
 	})
@@ -324,10 +298,6 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 			}
 		}
 
-		// The five bodies that answer four without the header answer fewer with it: each entry's
-		// trees count beside its body, and the answer stops before the entry that would pass the
-		// limit. Every one of the five is sent as the same size, so the next would have taken the
-		// size of each answered one.
 		counted := decodeHandoffBodies(t, treesRequest(t, handler, asking(largeIDs...), true))
 		answered := len(counted.Bodies)
 		if answered >= 4 {
@@ -347,7 +317,7 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 		}
 	})
 
-	t.Run("with the trees header a first body whose trees pass the limit is sent without them", func(t *testing.T) {
+	t.Run("with the trees header a first body whose trees pass the limit is sent with them, and the rest are left", func(t *testing.T) {
 		body, markdown := denseMarkdownHandoff(t)
 		sent := len(encodedForTest(t, body))
 		if trees := len(pmdoc.DisplayJSON(markdown, pmdoc.DisplayLatest)); sent > contracts.HandoffBodiesMaxBytes || sent+trees <= contracts.HandoffBodiesMaxBytes {
@@ -356,13 +326,9 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 		}
 		dense := recordedHandoff(t, handler, issue.Key, "dense", body)
 		answer := decodeHandoffBodies(t, treesRequest(t, handler, asking(dense.ID, planned.ID), true))
-		// The first entry counts its body alone, so the small one after it still fits, trees and all.
-		requireBodies(t, answer, []wireHandoffBody{stored(dense.ID, body), stored(planned.ID, plannedBody)}, []string{})
-		if trees := answer.Bodies[0].FieldTrees; trees != nil {
-			t.Errorf("the first body is sent with the trees %v, want none: they pass the limit", slices.Sorted(maps.Keys(trees)))
-		}
-		if trees := answer.Bodies[1].FieldTrees; len(trees) != 1 {
-			t.Errorf("the entry after it carries the trees %v, want its one string's", slices.Sorted(maps.Keys(trees)))
+		requireBodies(t, answer, []wireHandoffBody{stored(dense.ID, body)}, []string{planned.ID})
+		if trees := answer.Bodies[0].FieldTrees; len(trees) == 0 {
+			t.Errorf("the first body is sent with no trees, want them: the first entry is answered whole, whatever its size")
 		}
 	})
 }

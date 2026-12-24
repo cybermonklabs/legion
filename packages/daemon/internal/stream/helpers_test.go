@@ -18,18 +18,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
-// testClaim is the claim the default resolver hands out for testToken.
 const (
 	testClaim      claim.Token = "legion-acme-LEGION-1-tester"
 	testToken                  = "boot-token-1"
 	testGeneration uint64      = 3
-	// wait bounds every test's wait for a real socket to do something; nothing here takes
-	// more than milliseconds when it works.
-	wait = 5 * time.Second
+	wait                       = 5 * time.Second
 )
 
-// logRecorder is a slog handler that keeps every line the listener logs, message and
-// attributes, so a test can assert the exact text an operator would read, and the level of each.
 type logRecorder struct {
 	mu     sync.Mutex
 	lines  []string
@@ -51,8 +46,6 @@ func (r *logRecorder) Handle(_ context.Context, record slog.Record) error {
 	return nil
 }
 
-// The listener logs through the logger it is given and never derives one; a handler that
-// dropped attributes here would hide them from the assertions, so it refuses to be derived.
 func (r *logRecorder) WithAttrs([]slog.Attr) slog.Handler { panic("stream derived a logger") }
 func (r *logRecorder) WithGroup(string) slog.Handler      { panic("stream derived a logger") }
 
@@ -62,15 +55,12 @@ func (r *logRecorder) Lines() []string {
 	return slices.Clone(r.lines)
 }
 
-// Levels is the level of each line Lines holds, in the same order.
 func (r *logRecorder) Levels() []slog.Level {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.levels)
 }
 
-// resolver counts its calls, so a test can assert a rejected hello resolved its token at most
-// once and a malformed one never.
 type resolver struct {
 	calls atomic.Int32
 	fn    HelloResolver
@@ -90,7 +80,6 @@ func defaultResolver() *resolver {
 	}}
 }
 
-// harness is one listener under test and the context that bounds it.
 type harness struct {
 	t        *testing.T
 	listener *Listener
@@ -99,15 +88,15 @@ type harness struct {
 	cancel   context.CancelFunc
 	drained  []Event
 	done     bool
+	pipe     *pipeListener
 }
 
 type harnessOptions struct {
-	addr       string
-	resolver   *resolver
-	rpcTimeout time.Duration
-	// launcherWait is Options.LauncherWait, for the tests that measure how long a launcher's
-	// hello waits for an acceptor; zero leaves the listener's own default.
+	addr         string
+	resolver     *resolver
+	rpcTimeout   time.Duration
 	launcherWait time.Duration
+	pipe         bool
 }
 
 func startListener(t *testing.T, options harnessOptions) *harness {
@@ -122,22 +111,69 @@ func startListener(t *testing.T, options harnessOptions) *harness {
 		options.rpcTimeout = wait
 	}
 	logs := &logRecorder{}
+	var pipe *pipeListener
+	var listen func(network, address string) (net.Listener, error)
+	if options.pipe {
+		pipe = newPipeListener()
+		listen = func(string, string) (net.Listener, error) { return pipe, nil }
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	listener, err := Listen(ctx, options.addr, options.resolver.resolve, Options{
 		RPCTimeout:   options.rpcTimeout,
 		LauncherWait: options.launcherWait,
 		Log:          slog.New(logs),
+		Listen:       listen,
 	})
 	if err != nil {
 		cancel()
 		t.Fatalf("Listen(%q): %v", options.addr, err)
 	}
-	h := &harness{t: t, listener: listener, logs: logs, resolver: options.resolver, cancel: cancel}
+	h := &harness{t: t, listener: listener, logs: logs, resolver: options.resolver, cancel: cancel, pipe: pipe}
 	t.Cleanup(func() { h.stop() })
 	return h
 }
 
-// next is the listener's next event, failing the test when none arrives.
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	close  sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.close.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+func (l *pipeListener) dial() (net.Conn, error) {
+	listened, dialed := net.Pipe()
+	select {
+	case l.conns <- listened:
+		return dialed, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
 func (h *harness) next() Event {
 	h.t.Helper()
 	select {
@@ -152,8 +188,6 @@ func (h *harness) next() Event {
 	}
 }
 
-// stop ends the listener and returns every event it had not yet handed to next, through the
-// channel's close — which is the only way to prove an event was never emitted.
 func (h *harness) stop() []Event {
 	h.t.Helper()
 	if h.done {
@@ -176,14 +210,21 @@ func (h *harness) stop() []Event {
 	}
 }
 
-// peer is a shim stand-in on the far side of one real connection: it writes raw lines and
-// reads the daemon's frames back.
 type peer struct {
 	t      *testing.T
 	conn   net.Conn
 	frames chan shimwire.Frame
 	closed chan struct{}
 	writer *shimwire.Writer
+
+	mu  sync.Mutex
+	raw []string
+}
+
+func (p *peer) lines() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.raw)
 }
 
 func dial(t *testing.T, addr string) *peer {
@@ -196,6 +237,11 @@ func dial(t *testing.T, addr string) *peer {
 	if err != nil {
 		t.Fatalf("dial %s: %v", addr, err)
 	}
+	return newPeer(t, conn)
+}
+
+func newPeer(t *testing.T, conn net.Conn) *peer {
+	t.Helper()
 	p := &peer{
 		t:      t,
 		conn:   conn,
@@ -216,6 +262,9 @@ func dial(t *testing.T, addr string) *peer {
 				t.Errorf("the daemon wrote a line that is not a frame: %v", err)
 				return
 			}
+			p.mu.Lock()
+			p.raw = append(p.raw, string(line))
+			p.mu.Unlock()
 			p.frames <- frame
 		}
 	}()
@@ -242,7 +291,6 @@ func (p *peer) hello(bootToken string) {
 	p.send(shimwire.Hello2{BootToken: bootToken})
 }
 
-// expect is the daemon's next frame, which must be of the given type.
 func (p *peer) expect(frameType string) shimwire.Frame {
 	p.t.Helper()
 	select {
@@ -259,7 +307,6 @@ func (p *peer) expect(frameType string) shimwire.Frame {
 	return nil
 }
 
-// awaitClosed is the daemon hanging up, with nothing sent first.
 func (p *peer) awaitClosed() {
 	p.t.Helper()
 	select {
@@ -274,17 +321,14 @@ func (p *peer) awaitClosed() {
 	}
 }
 
-// connect is a peer whose hello the listener accepted: hello sent, hello_ack read, and the
-// Hello event consumed.
 func (h *harness) connect(bootToken string) *peer {
 	h.t.Helper()
 	return h.connectWith(shimwire.Hello2{BootToken: bootToken})
 }
 
-// connectWith is connect with hello as the peer's hello.
 func (h *harness) connectWith(hello shimwire.Hello2) *peer {
 	h.t.Helper()
-	p := dial(h.t, h.listener.Addr())
+	p := h.dial()
 	p.send(hello)
 	p.expect(shimwire.TypeHelloAck)
 	if event, ok := h.next().(Hello); !ok {
@@ -293,7 +337,18 @@ func (h *harness) connectWith(hello shimwire.Hello2) *peer {
 	return p
 }
 
-// negotiate answers the negotiation the connection sends ahead of its first agent request.
+func (h *harness) dial() *peer {
+	h.t.Helper()
+	if h.pipe == nil {
+		return dial(h.t, h.listener.Addr())
+	}
+	conn, err := h.pipe.dial()
+	if err != nil {
+		h.t.Fatalf("dial the in-memory listener: %v", err)
+	}
+	return newPeer(h.t, conn)
+}
+
 func (p *peer) negotiate() {
 	p.t.Helper()
 	request := p.expect(shimwire.TypeNegotiateProtocol).(shimwire.NegotiateProtocol)
@@ -303,8 +358,6 @@ func (p *peer) negotiate() {
 	p.send(shimwire.Response{ID: request.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 }
 
-// conn is the listener's connection for testClaim as the concrete type, which is what carries
-// Negotiate.
 func (h *harness) conn() *Conn {
 	h.t.Helper()
 	found, ok := h.listener.Conn(testClaim)
@@ -314,8 +367,6 @@ func (h *harness) conn() *Conn {
 	return found.(*Conn)
 }
 
-// async runs call on its own goroutine — every Conn request blocks until the peer answers,
-// and the peer is driven from the test goroutine.
 func async(call func() error) <-chan error {
 	result := make(chan error, 1)
 	go func() { result <- call() }()
@@ -327,8 +378,6 @@ func awaitResult(t *testing.T, result <-chan error) error {
 	return awaitReturn(t, result, "the call did not return within the wait")
 }
 
-// awaitReturn is what a call returned. The wait only ends a test that hangs, and failing says
-// what did not happen.
 func awaitReturn(t *testing.T, result <-chan error, failure string) error {
 	t.Helper()
 	select {
@@ -340,10 +389,6 @@ func awaitReturn(t *testing.T, result <-chan error, failure string) error {
 	}
 }
 
-// shortSocketPath is this package's socket path: a socket named worker-stream.sock in a
-// directory of the test's own, placed by TMPDIR and falling back to /tmp for the socket path's
-// length alone, so that the bind holds within the 107 bytes a unix socket path takes
-// (docs/testing.md).
 func shortSocketPath(t *testing.T) string {
 	t.Helper()
 	return testtmp.Socket(t, "worker-stream.sock")

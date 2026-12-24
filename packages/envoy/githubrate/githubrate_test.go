@@ -2,6 +2,7 @@ package githubrate
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,17 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// limitServer is a GitHub stand-in that answers every request 200 with the X-RateLimit-Resource
-// and X-RateLimit-Reset headers answer names for it, the X-RateLimit-Used and -Limit headers
-// beside them, and, at a path ending /rate_limit, a body whose resources.graphql holds graphql. A
-// request that carries If-None-Match is answered 304 Not Modified with the same headers, as
-// GitHub answers a conditional read of an unchanged answer.
 type limitServer struct {
 	mu     sync.Mutex
 	answer func(*http.Request) (resource string, reset time.Time)
 }
 
-// graphql is what the stand-in's GET /rate_limit answers as resources.graphql.
 var graphql = struct {
 	Used, Limit int
 	Reset       time.Time
@@ -63,14 +58,10 @@ func newLimitServer(t *testing.T, answer func(*http.Request) (string, time.Time)
 	return limits, server
 }
 
-// answering answers every request with resource and reset.
 func answering(resource string, reset time.Time) func(*http.Request) (string, time.Time) {
 	return func(*http.Request) (string, time.Time) { return resource, reset }
 }
 
-// byPath answers a request to a path holding "graphql" as the graphql counter, one holding
-// "search" as the search counter, which no count takes, and every other request as core, each
-// with reset.
 func byPath(reset time.Time) func(*http.Request) (string, time.Time) {
 	return func(r *http.Request) (string, time.Time) {
 		if strings.Contains(r.URL.Path, "graphql") {
@@ -83,20 +74,27 @@ func byPath(reset time.Time) func(*http.Request) (string, time.Time) {
 	}
 }
 
-// call sends GET url through client with authorization as its Authorization header, under
-// caller when it is not empty, and reads the answer whole.
 func call(t *testing.T, client *http.Client, url, authorization, caller string) http.Header {
 	t.Helper()
 	return send(t, client, url, http.Header{"Authorization": {authorization}}, caller)
 }
 
-// send is call with every header of header, for a request that carries more than a credential.
 func send(t *testing.T, client *http.Client, url string, header http.Header, caller string) http.Header {
 	t.Helper()
 	ctx := context.Background()
 	if caller != "" {
 		ctx = WithCaller(ctx, caller)
 	}
+	return sendIn(t, client, ctx, url, header)
+}
+
+func callIn(t *testing.T, client *http.Client, ctx context.Context, url, authorization string) http.Header {
+	t.Helper()
+	return sendIn(t, client, ctx, url, http.Header{"Authorization": {authorization}})
+}
+
+func sendIn(t *testing.T, client *http.Client, ctx context.Context, url string, header http.Header) http.Header {
+	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +131,7 @@ func TestTransportCountsByInstallationCounterAndCaller(t *testing.T) {
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
 	counter.Register("ghs_second", "202")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
 	call(t, client, server.URL+"/repos/acme/widgets/pulls", "Bearer ghs_first", "outbox")
 	call(t, client, server.URL+"/repos/acme/widgets/pulls/1", "token ghs_first", "outbox")
@@ -153,15 +151,15 @@ func TestTransportCountsByInstallationCounterAndCaller(t *testing.T) {
 	wantCounts(t, "installation 303's graphql", graphql, map[string]int{})
 }
 
-// testCountsStartAgainAtANewReset is one installation's hour through a second's drift either way,
-// the next hour, a late answer from the hour before, and an hour that ends with no call after it.
 func testCountsStartAgainAtANewReset(t *testing.T) {
 	first := time.Now().Add(30 * time.Minute).Truncate(time.Second)
 	second := first.Add(time.Hour)
 	limits, server := newLimitServer(t, answering("core", first))
 	counter := NewCounter()
+	now := first.Add(-30 * time.Minute)
+	counter.now = func() time.Time { return now }
 	counter.Register("ghs_first", "101")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
 	for _, row := range []struct {
 		name   string
@@ -175,6 +173,9 @@ func testCountsStartAgainAtANewReset(t *testing.T) {
 		{"the next hour", second, "outbox", map[string]int{"outbox": 1}},
 		{"a late answer from the previous hour", first, "default_branch", map[string]int{"outbox": 1}},
 	} {
+		if row.reset.Equal(second) {
+			now = first.Add(time.Second)
+		}
 		limits.mu.Lock()
 		limits.answer = answering("core", row.reset)
 		limits.mu.Unlock()
@@ -185,7 +186,7 @@ func testCountsStartAgainAtANewReset(t *testing.T) {
 			counter.now = func() time.Time { return first.Add(500 * time.Millisecond) }
 			core, _ = counter.Own("101")
 			wantCounts(t, "the window keeps the latest drifted expiry", core, row.want)
-			counter.now = time.Now
+			counter.now = func() time.Time { return now }
 		}
 	}
 
@@ -194,48 +195,145 @@ func testCountsStartAgainAtANewReset(t *testing.T) {
 	wantCounts(t, "a window that expired without another call", core, map[string]int{})
 }
 
-// measuredReset is a reset GitHub answered, and measuredDrift the second by which its next answer
-// for the same installation and counter named it later, within one hour.
 const (
 	measuredReset = 1795202520
 	measuredDrift = 1795202521 - measuredReset
 )
 
-// Both sides of resetDrift's edge, for one installation and counter: a reset named later by
-// GitHub's measured drift of a second, by 4 min 59 s or by exactly 5 minutes keeps the counts as
-// the same hour, and one 5 min 1 s later starts them again. An answer naming a reset 4 min 59 s
-// or exactly 5 minutes earlier than the one held is counted in the held hour, and one 5 min 1 s
-// earlier is a late answer from the hour before, which is not counted.
+// Resets within five minutes of the window's first reset retain its calls. A non-idle answer
+// outside that range conflicts until expiry; an idle answer moves no window at all.
 func TestCountsStartAgainAtANewReset(t *testing.T) {
 	t.Run("an hour's drift and the next hour", testCountsStartAgainAtANewReset)
 	first := time.Unix(measuredReset, 0).UTC()
 	for _, row := range []struct {
 		name  string
 		shift time.Duration
+		idle  bool
 		want  map[string]int
 	}{
-		{"a reset GitHub's measured second later", time.Duration(measuredDrift) * time.Second, map[string]int{"outbox": 2}},
-		{"a reset 4 min 59 s later", 4*time.Minute + 59*time.Second, map[string]int{"outbox": 2}},
-		{"a reset exactly 5 min later", 5 * time.Minute, map[string]int{"outbox": 2}},
-		{"a reset 5 min 1 s later", 5*time.Minute + time.Second, map[string]int{"outbox": 1}},
-		{"a reset 4 min 59 s earlier", -(4*time.Minute + 59*time.Second), map[string]int{"outbox": 2}},
-		{"a reset exactly 5 min earlier", -5 * time.Minute, map[string]int{"outbox": 2}},
-		{"a reset 5 min 1 s earlier", -(5*time.Minute + time.Second), map[string]int{"outbox": 1}},
+		{"a reset GitHub's measured second later", time.Duration(measuredDrift) * time.Second, false, map[string]int{"outbox": 2}},
+		{"a reset 4 min 59 s later", 4*time.Minute + 59*time.Second, false, map[string]int{"outbox": 2}},
+		{"a reset exactly 5 min later", 5 * time.Minute, false, map[string]int{"outbox": 2}},
+		{"a reset 5 min 1 s later conflicts before expiry and keeps the window", 5*time.Minute + time.Second, false, map[string]int{"outbox": 1}},
+		{"a reset 4 min 59 s earlier", -(4*time.Minute + 59*time.Second), false, map[string]int{"outbox": 2}},
+		{"a reset exactly 5 min earlier", -5 * time.Minute, false, map[string]int{"outbox": 2}},
+		{"a reset 5 min 1 s earlier conflicts before expiry and keeps the window", -(5*time.Minute + time.Second), false, map[string]int{"outbox": 1}},
+		{"an idle answer moves no window before expiry", time.Hour, true, map[string]int{"outbox": 2}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			limits, server := newLimitServer(t, answering("core", first))
+			limits, path := newWindowServer(t)
+			limits.set(first, 4213)
 			counter := NewCounter()
-			// Half an hour before the first reset, so neither window has expired when read.
 			counter.now = func() time.Time { return first.Add(-30 * time.Minute) }
 			counter.Register("ghs_first", "101")
-			client := &http.Client{Transport: counter.Transport(nil)}
-			call(t, client, server.URL+"/repos/acme/widgets/pulls", "Bearer ghs_first", "outbox")
-			limits.mu.Lock()
-			limits.answer = answering("core", first.Add(row.shift))
-			limits.mu.Unlock()
-			call(t, client, server.URL+"/repos/acme/widgets/pulls", "Bearer ghs_first", "outbox")
+			client := &http.Client{Transport: counter.Transport("", nil)}
+			call(t, client, path, "Bearer ghs_first", "outbox")
+			used := 4213
+			if row.idle {
+				used = 0
+			}
+			limits.set(first.Add(row.shift), used)
+			headers := call(t, client, path, "Bearer ghs_first", "outbox")
 			core, _ := counter.Own("101")
 			wantCounts(t, row.name, core, row.want)
+			bucket, err := CoreBucket(headers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, conflict := counter.Observe("101", Core, bucket)
+			wantConflict := !row.idle && (row.shift > resetDrift || row.shift < -resetDrift)
+			if wantConflict != (conflict != nil) {
+				t.Fatalf("conflict = %v, want conflict %t", conflict, wantConflict)
+			}
+			limits.set(first, 4213)
+			call(t, client, path, "Bearer ghs_first", "outbox")
+			core, _ = counter.Own("101")
+			wantCounts(t, "the third call is still in the first window", core, map[string]int{"outbox": row.want["outbox"] + 1})
+		})
+	}
+}
+
+// Idle answers neither establish nor move a window, and still count calls in a live window.
+func TestIdleAnswersKeepTheEstablishedWindow(t *testing.T) {
+	at := func(value string) time.Time {
+		t.Helper()
+		parsed, err := time.Parse(time.RFC3339, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed
+	}
+	for _, sequence := range []struct {
+		name, initial, reset, conflictAt, conflictReset, next string
+		used                                                  int
+	}{
+		{"15:05 zero", "2026-11-30T14:55:03Z", "2026-11-30T15:35:25Z", "2026-11-30T15:05:08Z", "2026-11-30T16:05:07Z", "2026-11-30T16:35:25Z", 5076},
+		{"16:12 zero", "2026-11-30T16:02:54Z", "2026-11-30T16:35:27Z", "2026-11-30T16:12:51Z", "2026-11-30T17:12:51Z", "2026-11-30T17:35:27Z", 3769},
+		{"16:18 zero", "2026-11-30T16:02:54Z", "2026-11-30T16:35:27Z", "2026-11-30T16:18:37Z", "2026-11-30T17:18:36Z", "2026-11-30T17:35:27Z", 3769},
+	} {
+		t.Run(sequence.name, func(t *testing.T) {
+			now, reset := at(sequence.initial), at(sequence.reset)
+			var mu sync.Mutex
+			responseReset, used := reset, sequence.used
+			server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				w.Header().Set("X-RateLimit-Resource", Core)
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(responseReset.Unix(), 10))
+				w.Header().Set("X-RateLimit-Used", strconv.Itoa(used))
+				w.Header().Set("X-RateLimit-Limit", "15000")
+				fmt.Fprint(w, `{}`)
+			}})
+			counter := NewCounter()
+			counter.now = func() time.Time { return now }
+			counter.Register("ghs_first", "101")
+			client := &http.Client{Transport: counter.Transport(server.URL, nil)}
+			path := server.URL + "/repos/acme/widgets/actions/workflows?per_page=1"
+			call(t, client, path, "Bearer ghs_first", "rate_reading")
+			core, _ := counter.Own("101")
+			wantCounts(t, "the established window", core, map[string]int{"rate_reading": 1})
+
+			now = at(sequence.conflictAt)
+			mu.Lock()
+			responseReset, used = at(sequence.conflictReset), 0
+			mu.Unlock()
+			headers := call(t, client, path, "Bearer ghs_first", "idle_read")
+			conflict, err := CoreBucket(headers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held, err := counter.Observe("101", Core, conflict)
+			if err != nil {
+				t.Fatalf("an idle answer is not a conflict: %v", err)
+			}
+			if !held.Reset.Equal(reset) || held.Used != sequence.used {
+				t.Fatalf("conflict replaced the established counter: %+v", held)
+			}
+			core, _ = counter.Own("101")
+			wantCounts(t, "the idle call remains in the established window", core, map[string]int{"rate_reading": 1, "idle_read": 1})
+
+			mu.Lock()
+			responseReset, used = reset, sequence.used+1
+			mu.Unlock()
+			call(t, client, path, "Bearer ghs_first", "api")
+			held, err = counter.Observe("101", Core, Bucket{Used: 1, Limit: 15000, Reset: reset})
+			if err != nil || held.Used != sequence.used+1 {
+				t.Fatalf("the window lost its largest used count: %+v, %v", held, err)
+			}
+			core, _ = counter.Own("101")
+			wantCounts(t, "the real window still counts", core, map[string]int{"rate_reading": 1, "idle_read": 1, "api": 1})
+
+			now = reset
+			mu.Lock()
+			responseReset, used = at(sequence.next), 1
+			mu.Unlock()
+			call(t, client, path, "Bearer ghs_first", "outbox")
+			held, err = counter.Observe("101", Core, Bucket{Used: 1, Limit: 15000, Reset: at(sequence.next)})
+			if err != nil || held.Used != 1 || !held.Reset.Equal(at(sequence.next)) {
+				t.Fatalf("the next real hour: %+v, %v", held, err)
+			}
+			core, _ = counter.Own("101")
+			wantCounts(t, "the next real hour", core, map[string]int{"outbox": 1})
 		})
 	}
 }
@@ -245,15 +343,12 @@ func TestAnUnregisteredTokenIsNotCounted(t *testing.T) {
 	_, server := newLimitServer(t, answering("core", reset))
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
-	// The App's JWT, a token nobody registered, no credential at all, and a registered token
-	// under a scheme GitHub reads no token from.
 	call(t, client, server.URL+"/app/installations", "Bearer app-jwt", "rate_reading")
 	call(t, client, server.URL+"/repos/acme/widgets", "Bearer ghs_someone_else", "outbox")
 	call(t, client, server.URL+"/repos/acme/widgets", "", "outbox")
 	call(t, client, server.URL+"/repos/acme/widgets", "Basic ghs_first", "outbox")
-	// GET /rate_limit costs nothing, so it is no call against the counter.
 	call(t, client, server.URL+"/rate_limit", "Bearer ghs_first", "rate_reading")
 
 	core, graphql := counter.Own("101")
@@ -271,7 +366,7 @@ func TestARegistrationLapsesWithNoLaterRegister(t *testing.T) {
 	counter := NewCounter()
 	counter.now = func() time.Time { return registered }
 	counter.Register("ghs_first", "101")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
 	counter.now = func() time.Time { return registered.Add(time.Hour) }
 	call(t, client, server.URL+"/repos/acme/widgets", "Bearer ghs_first", "outbox")
@@ -290,7 +385,7 @@ func TestANotModifiedAnswerIsNotCounted(t *testing.T) {
 	_, server := newLimitServer(t, answering("core", time.Now().Add(time.Hour)))
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
 	call(t, client, server.URL+"/repos/acme/widgets/pulls/1", "Bearer ghs_first", "ci_reconcile")
 	send(t, client, server.URL+"/repos/acme/widgets/pulls/1", http.Header{
@@ -300,37 +395,45 @@ func TestANotModifiedAnswerIsNotCounted(t *testing.T) {
 	wantCounts(t, "a 200 and a 304", core, map[string]int{"ci_reconcile": 1})
 }
 
-// GET /rate_limit costs nothing, at GitHub's API root or at a GitHub Enterprise Server's /api/v3
-// root, so neither is counted. A repository named rate_limit is a repository like any other: a read
-// of it is charged and counted at either root, as is a read of a path under it.
+// GET /rate_limit costs nothing, under GitHub's API base or under a GitHub Enterprise Server's
+// /api/v3 base, written with or without a slash at its end, so it is counted by no client at that
+// base. A repository named rate_limit is a repository like any other: a read of it is charged and
+// counted under either base, as is a read of a path under it, and so is the other base's
+// endpoint, which is no endpoint of this client's.
 func TestOnlyGitHubsRateLimitEndpointIsNotCounted(t *testing.T) {
 	_, server := newLimitServer(t, answering("core", time.Now().Add(time.Hour)))
-	counter := NewCounter()
-	counter.Register("ghs_first", "101")
-	client := &http.Client{Transport: counter.Transport(nil)}
-
-	counted := 0
-	for _, row := range []struct {
-		path    string
-		counted bool
-	}{
-		{"/rate_limit", false},
-		{"/api/v3/rate_limit", false},
-		{"/repos/acme/rate_limit", true},
-		{"/api/v3/repos/acme/rate_limit", true},
-		{"/repos/acme/widgets/contents/rate_limit", true},
-		{"/api/v3/repos/acme/widgets", true},
-	} {
-		call(t, client, server.URL+row.path, "Bearer ghs_first", "rate_reading")
-		if row.counted {
-			counted++
-		}
-		want := map[string]int{}
-		if counted > 0 {
-			want["rate_reading"] = counted
-		}
-		core, _ := counter.Own("101")
-		wantCounts(t, "after GET "+row.path, core, want)
+	for _, base := range []struct {
+		path       string
+		enterprise bool
+	}{{"", false}, {"/", false}, {"/api/v3", true}, {"/api/v3/", true}} {
+		t.Run("the API base "+base.path, func(t *testing.T) {
+			counter := NewCounter()
+			counter.Register("ghs_first", "101")
+			client := &http.Client{Transport: counter.Transport(server.URL+base.path, nil)}
+			counted := 0
+			for _, row := range []struct {
+				path    string
+				counted bool
+			}{
+				{"/rate_limit", base.enterprise},
+				{"/api/v3/rate_limit", !base.enterprise},
+				{"/repos/acme/rate_limit", true},
+				{"/api/v3/repos/acme/rate_limit", true},
+				{"/repos/acme/widgets/contents/rate_limit", true},
+				{"/api/v3/repos/acme/widgets", true},
+			} {
+				call(t, client, server.URL+row.path, "Bearer ghs_first", "rate_reading")
+				if row.counted {
+					counted++
+				}
+				want := map[string]int{}
+				if counted > 0 {
+					want["rate_reading"] = counted
+				}
+				core, _ := counter.Own("101")
+				wantCounts(t, "after GET "+row.path, core, want)
+			}
+		})
 	}
 }
 
@@ -340,7 +443,7 @@ func TestOnlyGitHubsRateLimitEndpointIsNotCounted(t *testing.T) {
 func TestTheCoreAndGraphQLWindowsOfTwoInstallationsRollApart(t *testing.T) {
 	coreReset := time.Now().Add(20 * time.Minute).Truncate(time.Second)
 	graphQLReset := coreReset.Add(25 * time.Minute)
-	next := map[string]time.Time{}
+	next := map[string]time.Time{"Bearer ghs_second": coreReset.Add(10 * time.Minute)}
 	limits, server := newLimitServer(t, nil)
 	limits.answer = func(r *http.Request) (string, time.Time) {
 		installation := r.Header.Get("Authorization")
@@ -353,9 +456,11 @@ func TestTheCoreAndGraphQLWindowsOfTwoInstallationsRollApart(t *testing.T) {
 		return "core", coreReset
 	}
 	counter := NewCounter()
+	now := coreReset.Add(-20 * time.Minute)
+	counter.now = func() time.Time { return now }
 	counter.Register("ghs_first", "101")
 	counter.Register("ghs_second", "202")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 	for _, token := range []string{"Bearer ghs_first", "Bearer ghs_second"} {
 		call(t, client, server.URL+"/repos/acme/widgets", token, "ci_reconcile")
 		call(t, client, server.URL+"/graphql", token, "ci_reconcile")
@@ -364,6 +469,7 @@ func TestTheCoreAndGraphQLWindowsOfTwoInstallationsRollApart(t *testing.T) {
 	limits.mu.Lock()
 	next["Bearer ghs_first"] = coreReset.Add(time.Hour)
 	limits.mu.Unlock()
+	now = coreReset
 	call(t, client, server.URL+"/repos/acme/widgets", "Bearer ghs_first", "api")
 	call(t, client, server.URL+"/graphql", "Bearer ghs_first", "api")
 	call(t, client, server.URL+"/repos/acme/widgets", "Bearer ghs_second", "api")
@@ -383,7 +489,7 @@ func TestCallsCountedAtOnceAddUpExactly(t *testing.T) {
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
 	counter.Register("ghs_second", "202")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 	const goroutines, calls = 8, 25
 	var running sync.WaitGroup
 	for worker := range goroutines {
@@ -441,21 +547,31 @@ func TestNextReadsInTheLastMinuteBeforeAReset(t *testing.T) {
 		resets      []time.Time
 		at          time.Time
 		beforeReset bool
+		lead        time.Duration
 	}{
-		{"a reset inside the interval", []time.Time{now.Add(40 * time.Minute), core.Reset, {}}, soon.Add(-BeforeReset), true},
-		{"no reset inside the interval", []time.Time{now.Add(40 * time.Minute)}, now.Add(Interval), false},
-		{"a reset just outside the last minute", []time.Time{now.Add(70 * time.Second)}, now.Add(25 * time.Second), true},
-		{"a reset in its last minute, not yet read in it", []time.Time{now.Add(30 * time.Second)}, now, true},
-		{"a reset at the last minute's boundary", []time.Time{now.Add(LastMinute)}, now, true},
-		{"a reset in its last minute beside a later one", []time.Time{now.Add(5 * time.Minute), now.Add(20 * time.Second)}, now, true},
-		{"a reset at now", []time.Time{now}, now.Add(Interval), false},
-		{"a reset that passed", []time.Time{now.Add(-time.Second)}, now.Add(Interval), false},
-		{"no reset the caller has not read in its last minute", nil, now.Add(Interval), false},
+		{"a reset inside the interval", []time.Time{now.Add(40 * time.Minute), core.Reset, {}}, soon.Add(-BeforeReset), true, 0},
+		{"no reset inside the interval", []time.Time{now.Add(40 * time.Minute)}, now.Add(Interval), false, 0},
+		{"a reset just outside the last minute", []time.Time{now.Add(70 * time.Second)}, now.Add(25 * time.Second), true, 0},
+		{"a reset in its last minute, not yet read in it", []time.Time{now.Add(30 * time.Second)}, now, true, 0},
+		{"a reset at the last minute's boundary", []time.Time{now.Add(LastMinute)}, now, true, 0},
+		{"a reset in its last minute beside a later one", []time.Time{now.Add(5 * time.Minute), now.Add(20 * time.Second)}, now, true, 0},
+		{"a reset at now", []time.Time{now}, now.Add(Interval), false, 0},
+		{"a reset that passed", []time.Time{now.Add(-time.Second)}, now.Add(Interval), false, 0},
+		{"no reset the caller has not read in its last minute", nil, now.Add(Interval), false, 0},
+		{"a reset with a one-minute lead", []time.Time{now.Add(62 * time.Second)}, now.Add(2 * time.Second), true, time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			at, beforeReset := Next(now, tc.resets)
+			var at time.Time
+			var beforeReset bool
+			function := "Next"
+			if tc.lead == 0 {
+				at, beforeReset = Next(now, tc.resets)
+			} else {
+				function = "NextWithin"
+				at, beforeReset = NextWithin(now, tc.resets, tc.lead)
+			}
 			if !at.Equal(tc.at) || beforeReset != tc.beforeReset {
-				t.Fatalf("Next = %v, %v; want %v, %v", at, beforeReset, tc.at, tc.beforeReset)
+				t.Fatalf("%s = %v, %v; want %v, %v", function, at, beforeReset, tc.at, tc.beforeReset)
 			}
 		})
 	}
@@ -498,7 +614,7 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 	_, server := newLimitServer(t, answering("core", reset))
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 	call(t, client, server.URL+"/repos/acme/widgets/pulls", "Bearer ghs_first", "outbox")
 	core, err := CoreBucket(call(t, client, server.URL+"/repos/acme/widgets/actions/workflows?per_page=1", "Bearer ghs_first", "rate_reading"))
 	if err != nil {
@@ -552,7 +668,7 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 	read, failed, unlisted := lines[0], lines[1], lines[2]
 	want := map[string]any{
 		"msg": "github_rate_reading", "level": "INFO",
-		"program": "daemon", "process": "legion-acme-daemon-0", "project": "ACME",
+		"program": "daemon", "process": "legion-acme-daemon-0", "process_started_at": processStartedAt, "project": "ACME",
 		"app_id": "4242", "app_slug": "example-app",
 		"owner": "acme", "installation_id": "101", "installations": float64(3),
 		"permissions":  map[string]any{"contents": "read", "checks": "write", "metadata": "read"},
@@ -565,12 +681,10 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 	delete(read, "time")
 	assertRecord(t, read, want)
 
-	// A failed reading of a listed installation names its permissions too, as an empty object
-	// where the list named none.
 	delete(failed, "time")
 	assertRecord(t, failed, map[string]any{
 		"msg": "github_rate_reading", "level": "INFO",
-		"program": "dispatch", "process": "dispatch-0", "project": "",
+		"program": "dispatch", "process": "dispatch-0", "process_started_at": processStartedAt, "project": "",
 		"app_id": "4242", "app_slug": "example-app",
 		"owner": "widgets-inc", "installation_id": "202", "installations": float64(3),
 		"permissions":  map[string]any{},
@@ -578,11 +692,10 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 		"error":        "mint a token for installation 202: GitHub answered 403",
 	})
 
-	// A line that names no installation, a failed list's, has no permissions to name.
 	delete(unlisted, "time")
 	assertRecord(t, unlisted, map[string]any{
 		"msg": "github_rate_reading", "level": "INFO",
-		"program": "dispatch", "process": "dispatch-0", "project": "",
+		"program": "dispatch", "process": "dispatch-0", "process_started_at": processStartedAt, "project": "",
 		"app_id": "4242", "app_slug": "example-app",
 		"owner": "", "installation_id": "", "installations": float64(0),
 		"before_reset": false,
@@ -652,8 +765,6 @@ func TestGraphQLBucketRefusesAnAbsentOrNegativeUsedCount(t *testing.T) {
 	}
 }
 
-// refusingServer answers every request with status, header and body, as GitHub answers a request
-// it refuses.
 func refusingServer(t *testing.T, status int, header http.Header, body string) string {
 	t.Helper()
 	return githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -668,11 +779,11 @@ func refusingServer(t *testing.T, status int, header http.Header, body string) s
 // A secondary limit GitHub answers a registered token with is noted for that token's installation
 // until the end GitHub asked for, from the answer alone: a 403 or 429 whose message names the
 // secondary limit, whatever X-RateLimit-Remaining says, or, with requests remaining, one that
-// carries Retry-After, is a 429, or whose message names a rate limit. The wait is Retry-After's
-// seconds, else a minute. A primary limit, no requests remaining and no secondary wording, is not
-// noted, since its refusal still names the spent counter; neither is a 403 that is a refusal and
-// no limit, nor an answer to a token nobody registered. A body the noting read is still the
-// caller's to read whole.
+// carries Retry-After, is a 429, or whose message names a rate limit. The wait is Retry-After,
+// else the reset when no requests remain, else a minute. A primary limit, no requests remaining
+// and no secondary wording, is not noted, since its refusal still names the spent counter;
+// neither is a 403 that is a refusal and no limit, nor an answer to a token nobody registered.
+// A body the noting read is still the caller's to read whole.
 func TestASecondaryLimitIsNotedForItsInstallationFromGitHubsAnswer(t *testing.T) {
 	now := time.Unix(measuredReset, 0).UTC().Add(-30 * time.Minute)
 	secondary := `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
@@ -701,7 +812,7 @@ func TestASecondaryLimitIsNotedForItsInstallationFromGitHubsAnswer(t *testing.T)
 			counter := NewCounter()
 			counter.now = func() time.Time { return now }
 			counter.Register("ghs_first", "101")
-			client := &http.Client{Transport: counter.Transport(nil)}
+			client := &http.Client{Transport: counter.Transport(url, nil)}
 			request, err := http.NewRequest(http.MethodGet, url+"/repos/acme/widgets/actions/workflows?per_page=1", nil)
 			if err != nil {
 				t.Fatal(err)
@@ -733,6 +844,75 @@ func TestASecondaryLimitIsNotedForItsInstallationFromGitHubsAnswer(t *testing.T)
 	}
 }
 
+func TestCorruptGzipDoesNotStartASecondaryHold(t *testing.T) {
+	t.Parallel()
+	var compressed bytes.Buffer
+	writer, err := gzip.NewWriterLevel(&compressed, gzip.NoCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const message = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
+	if _, err := io.WriteString(writer, message); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	valid := compressed.String()
+	compressed.Bytes()[compressed.Len()-8] ^= 1
+	corrupt := compressed.String()
+	for _, row := range []struct {
+		name, retry string
+		automatic   bool
+		wait        time.Duration
+	}{
+		{name: "corrupt body alone"},
+		{name: "real retry header", retry: "120", wait: 2 * time.Minute},
+		{name: "valid gzip decoded by transport", automatic: true, wait: time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			header := http.Header{"Content-Encoding": {"gzip"}, "X-Ratelimit-Remaining": {"4000"}}
+			if row.retry != "" {
+				header.Set("Retry-After", row.retry)
+			}
+			wire, wantBody := corrupt, corrupt
+			if row.automatic {
+				wire, wantBody = valid, message
+			}
+			url := refusingServer(t, http.StatusForbidden, header, wire)
+			counter := NewCounter()
+			now := time.Unix(measuredReset, 0).UTC().Add(-30 * time.Minute)
+			counter.now = func() time.Time { return now }
+			counter.Register("ghs_first", "101")
+			client := &http.Client{Transport: counter.Transport(url, nil)}
+			request, err := http.NewRequest(http.MethodGet, url+"/repos/acme/widgets", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Authorization", "Bearer ghs_first")
+			if !row.automatic {
+				request.Header.Set("Accept-Encoding", "gzip")
+			}
+			response, err := client.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(response.Body)
+			response.Body.Close()
+			if err != nil || string(body) != wantBody {
+				t.Fatalf("caller did not receive the expected body: %v", err)
+			}
+			var want time.Time
+			if row.wait != 0 {
+				want = now.Add(row.wait)
+			}
+			if got := counter.SecondaryUntil("101"); !got.Equal(want) {
+				t.Errorf("SecondaryUntil = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 // A later secondary limit that asks for less never shortens one already noted: the end noted is
 // the latest any answer asked for.
 func TestASecondaryLimitNotedIsNeverShortened(t *testing.T) {
@@ -742,7 +922,7 @@ func TestASecondaryLimitNotedIsNeverShortened(t *testing.T) {
 	counter := NewCounter()
 	counter.now = func() time.Time { return now }
 	counter.Register("ghs_first", "101")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport("", nil)}
 	call(t, client, long+"/repos/acme/widgets", "Bearer ghs_first", "api")
 	call(t, client, short+"/repos/acme/widgets", "Bearer ghs_first", "api")
 	if until, want := counter.SecondaryUntil("101"), now.Add(5*time.Minute); !until.Equal(want) {

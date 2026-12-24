@@ -1,7 +1,3 @@
-// private_secret_test.go is dispatch://INFRA-3862's R11 through the two real binaries: the broker
-// this package builds, with its project-access client pointed at a Dispatch stand-in, and the
-// agent-secrets client, asking for a private project's secret as the sessions and the pod that
-// name the project and the session that does not.
 package main
 
 import (
@@ -24,31 +20,18 @@ import (
 )
 
 const (
-	// privSecret is PRIV's deploy key: shared and agent tier, so owner and tier alone would give
-	// it to every session at once, and only its dispatch-project tag keeps it to PRIV's.
-	privSecret = "PRIV_DEPLOY_KEY"
-	privValue  = "priv-deploy-value"
-	// plainSecret is the same secret with no tag, the control: every session gets it as today.
+	privSecret  = "PRIV_DEPLOY_KEY"
+	privValue   = "priv-deploy-value"
 	plainSecret = "PLAIN_SHARED_KEY"
 	plainValue  = "plain-shared-value"
-	// lateSecret is a secret of LATE, a public project the run asks Dispatch about only while
-	// Dispatch is down.
 	lateSecret  = "LATE_KEY"
 	lateProject = "LATE"
 
-	// The pod of PRIV's service: the service it is registered as, the account its pods run as
-	// (which BROKER_EXCHANGE_ACCOUNTS maps to PRIV for its owner), and the account its daemon
-	// logs in as to enrol them.
 	privService      = "priv-daemon"
 	privPodAccount   = "system:serviceaccount:priv:priv-worker"
 	privLoginAccount = "system:serviceaccount:priv:priv-daemon"
 )
 
-// TestThePrivateSecretGoesOnlyToTheSessionThatNamesIt: PRIV's owner enrols two sessions on her
-// own machine, one naming PRIV and one naming no project, and a pod of PRIV's service enrols under
-// the exchange entry that maps it to PRIV. The session naming PRIV and the pod read PRIV's secret;
-// the session naming none is denied project-not-named, told how to name the project, and its
-// command never runs; every one of them reads the untagged secret as before.
 func TestThePrivateSecretGoesOnlyToTheSessionThatNamesIt(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -91,7 +74,6 @@ func TestThePrivateSecretGoesOnlyToTheSessionThatNamesIt(t *testing.T) {
 		"BROKER_API_ACCOUNTS=" + dispatchCaller + "=" + apiAccount,
 		"BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
 		"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + tokenFile,
-		"BROKER_DRAIN_SECONDS=0",
 	}})
 	base := "http://" + broker.Addr
 	requireHealthy(t, broker.Addr)
@@ -138,13 +120,8 @@ func TestThePrivateSecretGoesOnlyToTheSessionThatNamesIt(t *testing.T) {
 	}
 
 	t.Run("while Dispatch cannot answer for a project a tagged secret is refused 503 and an untagged one is served", func(t *testing.T) {
-		// The project route alone goes down: the person route goes on answering, so carol's
-		// member kind is read as ever, and no answer the broker's client cached under
-		// projectaccess.CacheTTL decides this row.
 		dispatch.SetProjectsDown(true)
 		defer dispatch.SetProjectsDown(false)
-		// LATE_KEY's project was never asked about, so no answer the broker's client still holds
-		// (projectaccess.CacheTTL) stands in for Dispatch.
 		code, stdout, stderr := named.run(t, cli, base, lateSecret, "--", "sh", "-c", "echo ran")
 		if code == 0 || strings.Contains(stdout, "ran") || !strings.Contains(stderr, "PROJECT_ACCESS_UNAVAILABLE") {
 			t.Fatalf("agent-secrets %s while Dispatch is down exited %d with stdout %q, want a failure naming PROJECT_ACCESS_UNAVAILABLE and nothing run\nstderr: %s",
@@ -154,9 +131,6 @@ func TestThePrivateSecretGoesOnlyToTheSessionThatNamesIt(t *testing.T) {
 	})
 }
 
-// enrolProjectSession is enrolCLISession for a session naming projects: the real client's keygen
-// writes the key, by's launcher credential enrols its thumbprint as person's session naming
-// projects, and the enrollment id is written beside the key.
 func enrolProjectSession(t *testing.T, cli, base string, by launcher, person, runtimeID, sessionName string, projects ...string) requesterSession {
 	t.Helper()
 	keyDir := filepath.Join(t.TempDir(), runtimeID)
@@ -184,7 +158,6 @@ func enrolProjectSession(t *testing.T, cli, base string, by launcher, person, ru
 	return requesterSession{keyDir: keyDir, enrollmentID: enrolled.EnrollmentID, name: sessionName, runtimeID: runtimeID, person: person}
 }
 
-// runKeygen runs the real client's keygen into keyDir and answers the thumbprint it printed.
 func runKeygen(t *testing.T, cli, base, keyDir string) string {
 	t.Helper()
 	cmd := exec.Command(cli, "keygen", "--out", keyDir)

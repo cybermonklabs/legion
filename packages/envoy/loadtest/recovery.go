@@ -4,64 +4,41 @@ import (
 	"time"
 )
 
-// recoveryWindow is the length of a recovery window, and the thresholds of a recovered one: at
-// least recoveryMinSuccess of its requests 2xx, at least recoveryMinCommitted of its offered
-// events committed, and its request p99 at most recoveryMaxP99Ratio times the reference.
 const (
 	recoveryWindow       = 10 * time.Second
 	recoveryMinSuccess   = 0.99
 	recoveryMinCommitted = 0.95
 	recoveryMaxP99Ratio  = 2.0
-	// recoveryRefWindows is how many of the last windows give the reference p99 when
-	// -recovery-ref-p99 is not given.
-	recoveryRefWindows = 3
+	recoveryRefWindows   = 3
 )
 
-// The sources of a recovery's reference p99.
 const (
 	recoveryRefFlag = "-recovery-ref-p99"
 	recoveryRefLast = "last 3 windows"
 )
 
-// recoverySummary is how the step recovered within the segment that starts at the schedule's
-// last drop in factor.
 type recoverySummary struct {
-	Schedule string `json:"schedule"`
-	// DropS is the drop's offset into the window, in seconds. FactorBefore and FactorAfter are
-	// the factors on either side of the drop.
-	DropS        float64 `json:"drop_s"`
-	FactorBefore float64 `json:"factor_before"`
-	FactorAfter  float64 `json:"factor_after"`
-	WindowS      float64 `json:"window_s"`
-	// RefP99Ms is the reference request p99. RefSource is -recovery-ref-p99 or the last three
-	// recovery windows. RefP99Ms is null if those windows hold no request and no flag was set.
-	RefP99Ms  *float64 `json:"ref_p99_ms"`
-	RefSource string   `json:"ref_source"`
-	// RecoverySeconds is the time from the drop to the start of the first window from which every
-	// recovery window is recovered. It is null if the last window is not recovered or there are no windows.
+	Schedule        string         `json:"schedule"`
+	DropS           float64        `json:"drop_s"`
+	FactorBefore    float64        `json:"factor_before"`
+	FactorAfter     float64        `json:"factor_after"`
+	WindowS         float64        `json:"window_s"`
+	RefP99Ms        *float64       `json:"ref_p99_ms"`
+	RefSource       string         `json:"ref_source"`
 	RecoverySeconds *float64       `json:"recovery_seconds"`
 	Windows         []recoveryStep `json:"windows"`
 }
 
-// recoveryStep is one whole 10 s window within the segment that starts at the drop. Requests
-// count by their start, writes by their scheduled arrival.
 type recoveryStep struct {
-	StartS     float64 `json:"start_s"` // after the drop
+	StartS     float64 `json:"start_s"`
 	Requests   int     `json:"requests"`
 	RequestsOK int     `json:"requests_2xx"`
-	ReqMs      stat    `json:"req_ms"` // request latency, failures included
+	ReqMs      stat    `json:"req_ms"`
 	Offered    int     `json:"offered"`
 	Committed  int     `json:"committed"`
-	// Recovered is set when the window meets every criterion; a criterion with nothing to measure
-	// (no request, no offered event, no reference p99) is met.
-	Recovered bool `json:"recovered"`
+	Recovered  bool    `json:"recovered"`
 }
 
-// computeRecovery measures from the start of the last segment whose factor is lower than the
-// preceding segment's factor. It returns nil if no factor drops. It uses only whole 10 s
-// windows within that segment. reqs are the requests sent in the step's window, writes are the
-// step's writes, and commits are the run's commit rows (joinDelivery's committed rule).
-// refP99 is -recovery-ref-p99, nil to use the last three recovery windows.
 func computeRecovery(s schedule, winStart, winEnd time.Time, reqs []reqRec, writes []writeRec, commits []commitRow, refP99 *float64) *recoverySummary {
 	dropIndex := s.lastDrop()
 	if dropIndex == 0 {

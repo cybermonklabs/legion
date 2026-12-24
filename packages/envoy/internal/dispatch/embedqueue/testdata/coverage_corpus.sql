@@ -40,11 +40,13 @@
 -- TOAST that no reading of them touches.
 --
 -- Speed. The triggers of the four tables the load fills (issues, artifacts, artifact_versions,
--- embeddings) are off for the load (`disable trigger user`; the test's login is no superuser,
--- so session_replication_role is not open to it) and on again before the commit, inside the
--- one transaction, so no other session sees them off. Every index of embeddings that backs no
--- constraint is dropped before the load: the HNSW index embeddings_cosine is not built again,
--- since no coverage statement reads it, and every other one is built again after the load
+-- embeddings) are off for the load (`disable trigger user`, which needs only ownership
+-- of the four tables, where session_replication_role needs a superuser or a login
+-- granted SET on that parameter) and on again before the commit, inside the one
+-- transaction, so no other session sees them off. Every index of embeddings that backs no
+-- constraint is dropped before the load: the HNSW indexes (the three of one kind's vectors each,
+-- and the retired all-kind graph on a database that still holds it) are not built again, since no coverage statement reads them, and
+-- every other one is built again after the load
 -- from its own definition as the migrations left it (the two the coverage statement reads,
 -- embeddings_window_embedded_since and embeddings_window_unembedded_since, among them), which is faster than
 -- keeping each up to date row by row. VACUUM and ANALYZE are the caller's, since VACUUM cannot
@@ -133,7 +135,8 @@ create temp table coverage_corpus_vector on commit drop as
 select array_fill(0::real, array[1536])::vector(1536) as v;
 
 create temp table coverage_corpus_indexes on commit drop as
-select x.indexrelid::regclass::text as name, pg_get_indexdef(x.indexrelid) as definition
+select x.indexrelid::regclass::text as name, pg_get_indexdef(x.indexrelid) as definition,
+       (select am.amname from pg_class c join pg_am am on am.oid = c.relam where c.oid = x.indexrelid) as method
 from pg_index x
 where x.indrelid = 'embeddings'::regclass
   and not exists (select 1 from pg_constraint k where k.conindid = x.indexrelid);
@@ -220,6 +223,12 @@ from coverage_corpus_plan c
 cross join generate_series(1, greatest(c.versions - 5 * c.issues, 0)) g
 join coverage_corpus_pool pool on pool.p = (g * 13) % 20000;
 
+-- Each document's count of versions, which the triggers of artifact_versions store where they are
+-- on (artifact_version_counts, migration 20261203071000).
+insert into artifact_version_counts (artifact_id, version_count)
+select a.id, (select count(*) from artifact_versions v where v.artifact_id = a.id)
+from artifacts a;
+
 -- The issue rows, as embeddings_enqueue_issue writes them, embedded at their current text.
 insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding,
                         next_attempt_at, embedded_at, created_at, pending_since, project_key)
@@ -284,7 +293,7 @@ do $$
 declare
   built record;
 begin
-  for built in select definition from coverage_corpus_indexes where name <> 'embeddings_cosine' order by name loop
+  for built in select definition from coverage_corpus_indexes where method <> 'hnsw' order by name loop
     execute built.definition;
   end loop;
 end

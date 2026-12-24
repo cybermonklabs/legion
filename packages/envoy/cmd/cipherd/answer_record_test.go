@@ -12,16 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheBinaryRecordsARefusalAndCountsEveryAnswer drives the REAL compiled binary, whose API port
-// main puts behind the answer recorder. A reread of a name no secret can carry (a public route)
-// answers 400 SECRET_NAME_INVALID carrying one answer id in its X-Broker-Answer-Id header and
-// as its body's answer_id, writes exactly one record under answer.RefusalMessage at WARNING
-// naming that id, the code, the name the request named and the caller's class, and is counted on
-// the metrics port. A reread of a well-formed name the store does not hold, sent with no proof,
-// is no refusal: it answers 202 with accepted and the fixed reason, the answer every such reread
-// gets whatever it names, writes no record and is counted served.
 func TestTheBinaryRecordsARefusalAndCountsEveryAnswer(t *testing.T) {
 	t.Parallel()
 	broker := startBroker(t, brokerOptions{Env: refusedSecretEnv(t, storetest.URL(t))})
@@ -61,8 +54,6 @@ func TestTheBinaryRecordsARefusalAndCountsEveryAnswer(t *testing.T) {
 	if status != http.StatusAccepted || body["accepted"] != true || body["reason"] != api.RereadAcceptedReason || len(body) != 2 || len(absent) != 32 {
 		t.Fatalf("POST /v1/secrets/NO_SUCH_SECRET/reread = %d %v with answer id %q; want 202, accepted and the fixed reason and nothing else, and an id", status, body, absent)
 	}
-	// A refusal sent after it is recorded after it, so once that record is in the log a record
-	// of the absent reread would be too.
 	_, after, _ := post(t, "http://"+broker.Addr+"/v1/nowhere")
 	broker.AwaitRecord(t, answer.RefusalMessage, map[string]any{"answer_id": after.Get(answer.Header), "code": "HTTP_404"})
 	if found := recordsWith(broker.Log(), answer.RefusalMessage, map[string]any{"answer_id": absent}); len(found) != 0 {
@@ -76,14 +67,6 @@ func TestTheBinaryRecordsARefusalAndCountsEveryAnswer(t *testing.T) {
 	}
 }
 
-// TestTheBinaryKeepsARefusalsNameThatHoldsAByteItEscapes drives the REAL compiled binary with an
-// unauthenticated reread of "%1Agent-secrets-placeholder-": a name that is the control byte 0x1A
-// and "gent-secrets-placeholder-", which is no placeholder. The broker's handler writes the name
-// as "\u001agent-secrets-placeholder-", and a mask that read that escaped text, not the name it
-// spells, would see a placeholder from the escape's last digit on and break the escape, and
-// slog, or a reader of the line, would then lose the whole value. The refusal's record names the
-// one secret its request named, as it named it, and every line of the broker's log is one JSON
-// object.
 func TestTheBinaryKeepsARefusalsNameThatHoldsAByteItEscapes(t *testing.T) {
 	t.Parallel()
 	broker := startBroker(t, brokerOptions{Env: refusedSecretEnv(t, storetest.URL(t))})
@@ -103,11 +86,14 @@ func TestTheBinaryKeepsARefusalsNameThatHoldsAByteItEscapes(t *testing.T) {
 	}
 }
 
-// post POSTs nothing to target and answers the status, the headers and the body as a JSON object
-// (nil for a body that is not one).
 func post(t *testing.T, target string) (int, http.Header, map[string]any) {
 	t.Helper()
-	resp, err := http.Post(target, "application/json", nil)
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := brokerHTTP.Do(req)
 	if err != nil {
 		t.Fatalf("POST %s: %v", target, err)
 	}
@@ -121,8 +107,6 @@ func post(t *testing.T, target string) (int, http.Header, map[string]any) {
 	return resp.StatusCode, resp.Header, body
 }
 
-// recordQuotes reports whether any string field of record holds text, at any depth: each field
-// as the record's JSON decoded it, so no escaping of the encoding can hide the text.
 func recordQuotes(record any, text string) bool {
 	switch field := record.(type) {
 	case string:

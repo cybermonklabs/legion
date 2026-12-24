@@ -1,10 +1,9 @@
+/** @stack real grouping and the window's counts are the server's aggregation */
 import { seedSessionGroupsFixture } from "./delivery-seed";
 import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** The Parent agent column filter's option names, as it labels them (`<value>, <n> PR(s)`).
- *  The narrowing is that column's own, so it hangs off the funnel in its header. */
 async function parentAgentOptions(page: Page): Promise<string[]> {
   await page.getByRole("button", { name: /^Filter Parent agent/ }).click();
   const options = page.getByRole("listbox", { name: "Parent agent options" }).getByRole("option");
@@ -16,13 +15,11 @@ async function parentAgentOptions(page: Page): Promise<string[]> {
   return names;
 }
 
-/** A `YYYY-MM-DD` date input's value for `daysAgo` days before now, in UTC. */
 function utcDaysAgo(daysAgo: number): string {
   return new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
-// @pr: Live delivery: a session group is one Parent agent on the delivery page, which no other row reads.
-test("grouping two sessions makes them one Parent agent @pr", async ({ browser }) => {
+test("grouping two sessions makes them one Parent agent", async ({ browser }) => {
   await seedSessionGroupsFixture();
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
@@ -34,12 +31,10 @@ test("grouping two sessions makes them one Parent agent @pr", async ({ browser }
     "Reviewer, 1 PR",
   ]);
 
-  // **Edit groups** is in the panel the row's one **Filter** trigger opens.
   await openFilterPanel(page);
   await page.getByRole("button", { name: "Edit groups" }).click();
   const editor = page.getByRole("dialog", { name: "Session groups" });
 
-  // Each session is an agent: its checkbox's label keeps the name, its live link sits beside it.
   await editor.getByRole("checkbox", { name: "Planner, first run", exact: true }).check();
   await editor.getByRole("checkbox", { name: "Planner, second run", exact: true }).check();
   await expect(
@@ -59,7 +54,6 @@ test("grouping two sessions makes them one Parent agent @pr", async ({ browser }
     .toEqual(["Release crew, 2 PRs", "Reviewer, 1 PR"]);
   const rows = page.getByRole("row", { name: /plan the (widgets|gadgets)/ });
   await expect(rows).toHaveCount(2);
-  // The count of two above waited for the widgets and gadgets rows, so one read lists them.
   for (const row of await rows.all()) await expect(row).toContainText("Release crew");
 
   await context.close();
@@ -83,7 +77,6 @@ test("the window control changes what the page counts", async ({ browser }) => {
   await expect(page).toHaveURL(/[?&]from=.*&to=/);
   await expect(page.getByText("1 PR in current filter/window")).toBeVisible();
 
-  // 120 days ago through 19 days ago spans 102 days, past the server's 84.
   await page.getByRole("textbox", { name: "From", exact: true }).fill(utcDaysAgo(120));
   await page.getByRole("button", { name: "Apply" }).click();
   await expect(page.getByRole("alert")).toHaveText(

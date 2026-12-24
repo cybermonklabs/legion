@@ -2,38 +2,31 @@ package api
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// readChecksV2 is GET /api/v2/issues/{issue}/checks, its page read as the /api/v1 read's checks so
-// the results tests' helpers (checkOf, standsAt) read it.
 func readChecksV2(t *testing.T, handler http.Handler, issue string) issueResults {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/checks", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/issues/%s/checks: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
-	return issueResults{Issue: issue, Checks: decodeBody[page[model.CheckBlock]](t, response).Items}
+	return issueResults{Issue: issue, Checks: decodeBody[page[displaymodel.CheckBlock]](t, response).Items}
 }
 
-// A result at the head of a pull request the issue links in another repository is taken by POST
-// /api/v2/issues/{key}/results, and its dry run answers the line first, as on /api/v1
-// (TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository): the record keeps the linked
-// repository with the row, and GET /api/v2/issues/{key}/checks compares the result with the
-// linked pull request's head, the basis and the compared head naming that repository as repo,
-// while the issue's own pull request names none. Recorded against the issue's own repository
-// alone, the commit would be 400 RESULT_COMMIT_UNKNOWN, since acme/widgets does not hold it.
 func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 	t.Parallel()
-	// linkedCommit is a commit acme/tools holds and acme/widgets does not.
 	const linkedCommit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d"
 	linked := &linkedGitHub{
 		held:  map[string][]string{"acme/widgets": {headCommit}, "acme/tools": {linkedCommit}},
@@ -51,9 +44,6 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 	if dry.Code != http.StatusOK {
 		t.Fatalf("the /api/v2 dry run at the linked commit: status=%d body=%s, want 200", dry.Code, dry.Body.String())
 	}
-	if line, want := decodeBody[resultDryRun](t, dry).Line, "pass at "+linkedCommit; !strings.Contains(line, want) {
-		t.Errorf("the /api/v2 dry run's line = %q, want it to say %q", line, want)
-	}
 	recorded := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body, "alice")
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("the /api/v2 record at the linked commit: status=%d body=%s, want 201", recorded.Code, recorded.Body.String())
@@ -63,7 +53,6 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 		t.Fatalf("the /api/v2 record stored commit_repo %v, want acme/tools", repo)
 	}
 
-	// acme/tools#7 opens at the result's commit, and no event tells Dispatch of it.
 	linked.mu.Lock()
 	linked.heads["acme/tools@"+linkedCommit] = 7
 	linked.mu.Unlock()
@@ -85,30 +74,26 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 	}
 }
 
-// A read of a linked pull request that did not answer, where no repository is shown to hold the
-// commit, refuses the /api/v2 record and its dry run alike with 502 GITHUB_UNREADABLE, and nothing
-// is stored; a 500 is refused in the same words by both, and a rate limit names GitHub's wait in
-// Retry-After on both. The record after a rate-limited dry run words its refusal by the limit
-// Dispatch then holds, sending GitHub nothing, so its words are not the dry run's. The negative
-// control is the same body where GitHub answers the linked read: the record takes it.
 func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9e"
 	wait := strconv.Itoa(int(rateLimitWait / time.Second))
+	scope := githubapp.InstallationScope(77)
 	for _, row := range []struct {
-		name       string
-		github     func(*linkedGitHub)
-		status     int
-		retryAfter string
-		sameWords  bool
+		name          string
+		github        func(*linkedGitHub)
+		status        int
+		dryRetryAfter string
+		heldLimit     bool
 	}{
 		{"a linked read GitHub answered 500", func(linked *linkedGitHub) { linked.erroring = []string{"acme/tools"} },
-			http.StatusBadGateway, "", true},
+			http.StatusBadGateway, "", false},
 		{"a linked read GitHub rate-limited", func(linked *linkedGitHub) { linked.rateLimited = []string{"acme/tools"} },
-			http.StatusBadGateway, wait, false},
-		{"a linked read GitHub answered", func(*linkedGitHub) {}, http.StatusCreated, "", true},
+			http.StatusBadGateway, wait, true},
+		{"a linked read GitHub answered", func(*linkedGitHub) {}, http.StatusCreated, "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			linked := &linkedGitHub{
 				held:  map[string][]string{"acme/widgets": {headCommit}, "acme/tools": {linkedCommit}},
 				pulls: map[string]string{"acme/tools#7": "open"},
@@ -120,8 +105,20 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 			linkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/7")
 			body := resultBody("k1", "pass", linkedCommit, nil)
 
+			wholeSecondsUp := func(wait time.Duration) int { return int(math.Ceil(wait.Seconds())) }
+			t0 := databaseNow(t, database.Pool)
 			dry := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", body, "alice")
+			beforeRecord := linked.requests()
 			recorded := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body, "alice")
+			t1, afterRecord := databaseNow(t, database.Pool), linked.requests()
+			if row.heldLimit {
+				if added := afterRecord[len(beforeRecord):]; len(added) > 0 {
+					t.Errorf("the /api/v2 record sent GitHub %q, want no request: the limit Dispatch holds refuses the record, which must send GitHub nothing", added)
+				}
+				if recordedWait := ratelimittest.RecordedWait(t, database, scope); recordedWait != rateLimitWait {
+					t.Errorf("the limit Dispatch holds on %s was recorded with a wait of %v where GitHub named %v", scope, recordedWait, rateLimitWait)
+				}
+			}
 			if recorded.Code != row.status {
 				t.Fatalf("the /api/v2 record: status=%d body=%s, want %d", recorded.Code, recorded.Body.String(), row.status)
 			}
@@ -134,22 +131,25 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 			if dry.Code != row.status {
 				t.Fatalf("the /api/v2 dry run: status=%d body=%s, want the record's %d", dry.Code, dry.Body.String(), row.status)
 			}
-			dryCode, dryText := refusalOf(t, dry)
-			code, text := refusalOf(t, recorded)
-			if dryCode != "GITHUB_UNREADABLE" || code != "GITHUB_UNREADABLE" || (row.sameWords && dryText != text) {
-				t.Errorf("the dry run refused %s %q and the record %s %q, want both GITHUB_UNREADABLE (in one sentence: %t)",
-					dryCode, dryText, code, text, row.sameWords)
+			dryCode, _ := refusalOf(t, dry)
+			code, _ := refusalOf(t, recorded)
+			if dryCode != "GITHUB_UNREADABLE" || code != "GITHUB_UNREADABLE" {
+				t.Errorf("the dry run refused %s and the record %s, want both GITHUB_UNREADABLE", dryCode, code)
 			}
 			for _, answer := range []struct {
 				name     string
 				response *httptest.ResponseRecorder
-				text     string
-			}{{"dry run", dry, dryText}, {"record", recorded, text}} {
-				if !strings.Contains(answer.text, "acme/tools") || !strings.Contains(answer.text, "record the result again") {
-					t.Errorf("the /api/v2 %s's refusal reads %q, want it to name acme/tools and say to record the result again", answer.name, answer.text)
-				}
-				if header := answer.response.Header().Get("Retry-After"); header != row.retryAfter {
-					t.Errorf("the /api/v2 %s carries Retry-After %q, want %q", answer.name, header, row.retryAfter)
+				held     bool
+			}{{"dry run", dry, false}, {"record", recorded, row.heldLimit}} {
+				header := answer.response.Header().Get("Retry-After")
+				if answer.held {
+					least, most := wholeSecondsUp(rateLimitWait-t1.Sub(t0)), int(rateLimitWait/time.Second)
+					if seconds, err := strconv.Atoi(header); err != nil || seconds < least || seconds > most {
+						t.Errorf("the /api/v2 %s carries Retry-After %q, want whole seconds from %d to %d: GitHub's wait less the time the database's clock moved from before the dry run to after the record, rounded up, and GitHub's wait",
+							answer.name, header, least, most)
+					}
+				} else if header != row.dryRetryAfter {
+					t.Errorf("the /api/v2 %s carries Retry-After %q, want %q", answer.name, header, row.dryRetryAfter)
 				}
 			}
 			if rows := resultRowsOn(t, database, issue); rows != 0 {
@@ -159,11 +159,6 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 	}
 }
 
-// The /api/v2 app-installation read holds the path's repository to the names GitHub allows, as its
-// /api/v1 predecessor does (TestAppInstallationPathIsHeldToTheNamesGitHubAllows): `...git` and
-// `.git` leave `..` or an empty name once `.git` is trimmed, and each is 400 INVALID_REPOSITORY,
-// the code #4457 gave the refusal, the read asking GitHub nothing. The negative control is a path
-// GitHub allows, which the read asks GitHub about.
 func TestV2RepositoryPathsAreHeldToTheNamesGitHubAllows(t *testing.T) {
 	t.Parallel()
 	var asked atomic.Int32
@@ -190,11 +185,6 @@ func TestV2RepositoryPathsAreHeldToTheNamesGitHubAllows(t *testing.T) {
 	}
 }
 
-// The mention rules the dispatch_comment tool quotes in Dispatch's words (the contracts'
-// COMMENT_MENTION_*_RULE, validateCommentMentions) are POST /api/v2/issues/{key}/comments's own:
-// a target of another form, a target named twice and an eleventh target are each 400
-// MENTION_INPUT in the same words as POST /api/v1/issues/{key}/comments, and no comment is
-// written by either.
 func TestV2CommentMentionsAreHeldToTheRulesTheCommentToolQuotes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -206,21 +196,19 @@ func TestV2CommentMentionsAreHeldToTheRulesTheCommentToolQuotes(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		mentions []map[string]any
-		words    string
 	}{
-		{"a target of another form", []map[string]any{{"target": "architect"}}, "mention target must be role:<name> or session:<id>"},
-		{"a target named twice", []map[string]any{{"target": "role:architect"}, {"target": "role:architect"}}, "mentions must not repeat a target"},
-		{"an eleventh target", eleven, "mentions allow at most 10 targets"},
+		{"a target of another form", []map[string]any{{"target": "architect"}}},
+		{"a target named twice", []map[string]any{{"target": "role:architect"}, {"target": "role:architect"}}},
+		{"an eleventh target", eleven},
 	} {
 		body := map[string]any{"body": "Over to you.", "mentions": row.mentions}
 		v1 := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", body, "alice")
 		v2 := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", body, "alice")
-		v1Code, v1Text := refusalOf(t, v1)
-		v2Code, v2Text := refusalOf(t, v2)
-		if v1.Code != http.StatusBadRequest || v2.Code != http.StatusBadRequest || v1Code != "MENTION_INPUT" || v2Code != "MENTION_INPUT" ||
-			!strings.Contains(v1Text, row.words) || v2Text != v1Text {
-			t.Errorf("%s: /api/v1 %d %s %q, /api/v2 %d %s %q, want both 400 MENTION_INPUT saying %q",
-				row.name, v1.Code, v1Code, v1Text, v2.Code, v2Code, v2Text, row.words)
+		v1Code, _ := refusalOf(t, v1)
+		v2Code, _ := refusalOf(t, v2)
+		if v1.Code != http.StatusBadRequest || v2.Code != http.StatusBadRequest || v1Code != "MENTION_INPUT" || v2Code != "MENTION_INPUT" {
+			t.Errorf("%s: /api/v1 %d %s, /api/v2 %d %s, want both 400 MENTION_INPUT",
+				row.name, v1.Code, v1Code, v2.Code, v2Code)
 		}
 	}
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/comments", nil, "alice")

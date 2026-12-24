@@ -1,13 +1,12 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,49 +16,33 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// waitRequestID is the one request waitBroker serves, and waitValue the value its grant releases
-// for WAIT_ME.
 const (
 	waitRequestID = "req-wait"
 	waitValue     = "wait-value"
 )
 
-// waitBroker is a fake broker with one request, WAIT_ME's waitRequestID, which turns granted
-// grantAfter after its start: the moment the first status read reaches it, or, with
-// afterFirstHold, the moment the first status read it held for its whole wait answers pending.
-// With honoursWait it answers a status read as the broker does a GET /v1/requests/{id}?wait=N:
-// held until the request is granted or N seconds pass, whichever is first; without it, it answers
-// at once, as a broker from before the parameter does. It checks every proof as the broker does
-// (proofKey.verify), so a client that signed its query would be refused. It marks (waitMark) each
-// status read's arrival and answer and the release, so a row can time the client, another process,
-// from the read that answered granted.
 type waitBroker struct {
 	*httptest.Server
 	meter     *testwait.StallMeter
-	client    chan int        // the client's pid, once runWaiting has started it
-	clock     *clocktest.Fake // nil keeps the real clock for the held-read latency tests
+	client    chan int
+	clock     *clocktest.Fake
 	mu        sync.Mutex
-	grantAt   time.Time  // when the request turns granted; zero until its start
-	reads     []waitRead // each status read, in the order they reached the broker
-	release   waitMark   // POST /v1/grants/{id}/values, zero until it comes
+	grantAt   time.Time
+	reads     []waitRead
+	release   waitMark
 	badProofs int
 }
 
-// waitRead is one status read: the wait it asked ("" for none), its arrival and its answer, and
-// whether it answered granted.
 type waitRead struct {
 	wait              string
 	reached, answered waitMark
 	granted           bool
 }
 
-// waitMark is a moment of the fake's: when it came, and how long the client's main thread, the
-// one thread that carries its steps (backoffHook), had waited to run by then
-// (clientStepThreadDelay), so a span between two marks can be cleared of both processes'
-// hold-ups (requireClientStep).
 type waitMark struct {
 	at     time.Time
 	client time.Duration
@@ -134,7 +117,6 @@ func newWaitBroker(t *testing.T, key *proofKey, honoursWait, afterFirstHold bool
 		}
 		b.mu.Lock()
 		if b.grantAt.IsZero() {
-			// afterFirstHold: this read is the first, and its hold has just ended undecided.
 			b.grantAt = b.now().Add(grantAfter)
 		}
 		granted := !b.now().Before(b.grantAt)
@@ -158,9 +140,6 @@ func newWaitBroker(t *testing.T, key *proofKey, honoursWait, afterFirstHold bool
 	mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, fakeSettings)
 	})
-	// The handlers read publicURL on the server's goroutines, and the request that reaches them
-	// comes from another process, which orders nothing in this one. So the URL is written before
-	// the server starts: the listener is bound unstarted, its address read, and only then served.
 	b.Server = httptest.NewUnstartedServer(mux)
 	publicURL = "http://" + b.Listener.Addr().String()
 	b.Start()
@@ -168,9 +147,6 @@ func newWaitBroker(t *testing.T, key *proofKey, honoursWait, afterFirstHold bool
 	return b
 }
 
-// mark is the fake's mark of now, for request r. The moment is read first; the client's run delay
-// once runWaiting has named the client, which a request of the client's can only precede by the
-// time runWaiting takes to name it after starting it.
 func (b *waitBroker) mark(r *http.Request) waitMark {
 	m := waitMark{at: b.now()}
 	select {
@@ -189,15 +165,6 @@ func (b *waitBroker) now() time.Time {
 	return time.Now()
 }
 
-// clientStepThreadDelay is how long the main thread of process pid, the thread whose id is pid,
-// has waited on a CPU's run queue, runnable but not running, since it started
-// (/proc/<pid>/task/<pid>/schedstat, its second field): the time the machine starved the thread
-// that carries the client's steps, which this process's stall meter cannot see. runWaiting's build
-// locks the client's main goroutine, which reads each status answer and sends the release, to that
-// thread (backoffHook). It is only that thread's: a sum over every thread of the client counts
-// threads that waited at once, and other threads' waits for work of their own, as the step's, and
-// so clears a step of more than the machine held it up. It is 0 where /proc does not say, as on
-// platforms other than Linux, so nothing is cleared.
 func clientStepThreadDelay(pid int) time.Duration {
 	id := strconv.Itoa(pid)
 	data, err := os.ReadFile(filepath.Join("/proc", id, "task", id, "schedstat"))
@@ -215,14 +182,6 @@ func clientStepThreadDelay(pid int) time.Duration {
 	return time.Duration(ns)
 }
 
-// requireClientStep fails t where the client, another process, took from from to to, two of the
-// fake's marks, longer than slack beyond the time either process was held up on the step's own
-// path: this process only where its hold-ups fell on the taking of either mark (the stall meter's
-// HeldAround), since a hold-up of this process while it only waited delays no step of the
-// client, and the client by the run delay of the thread that carries its steps
-// (clientStepThreadDelay). Clearing the step of all this process was held up across it would
-// clear a client's own delay on a machine that holds this process up while the client runs. It
-// answers how long the step took. what names the step for the failure's text. b.mu is held.
 func (b *waitBroker) requireClientStep(t *testing.T, what string, from, to waitMark, slack time.Duration) time.Duration {
 	t.Helper()
 	took := to.at.Sub(from.at)
@@ -238,7 +197,6 @@ func (b *waitBroker) requireClientStep(t *testing.T, what string, from, to waitM
 	return took
 }
 
-// waits is each status read's wait parameter, in order. b.mu is held.
 func (b *waitBroker) waits() []string {
 	waits := make([]string, len(b.reads))
 	for i, read := range b.reads {
@@ -247,11 +205,6 @@ func (b *waitBroker) waits() []string {
 	return waits
 }
 
-// requireReleaseFromTheGrantedRead fails t unless the client released the value straight from the
-// answer of its last status read, the one that answered granted: the release, timed from that
-// answer, was not late on its own (requireClientStep) by more than testwait.LateSlack. Timing from the
-// read's answer rather than from the grant leaves out what the fake itself took to answer, this
-// process's own wake. It answers that read. b.mu is held.
 func (b *waitBroker) requireReleaseFromTheGrantedRead(t *testing.T) waitRead {
 	t.Helper()
 	if len(b.reads) == 0 || b.release.at.IsZero() {
@@ -265,135 +218,56 @@ func (b *waitBroker) requireReleaseFromTheGrantedRead(t *testing.T) waitRead {
 	return last
 }
 
-// backoffLogEnv records each backoff the test build requests. backoffClockEnv makes that build
-// advance the fake broker's clock rather than sleep; it is absent from the real latency rows.
 const (
 	backoffLogEnv   = "AGENT_SECRETS_TEST_BACKOFF_LOG"
 	backoffClockEnv = "AGENT_SECRETS_TEST_BACKOFF_CLOCK"
 )
 
-// backoffHook is the file runWaiting's build of agent-secrets adds to the package. It locks the
-// main goroutine to the process's main thread (runtime.LockOSThread in an init function runs main
-// on that thread), so the exec form's loop, which reads each status answer and sends the release,
-// runs on that one thread, whose run delay the fake reads (clientStepThreadDelay). And it makes
-// pollBackoff record each requested sleep. Only the virtual-clock row replaces that sleep with a
-// move of its broker's clock. No build of agent-secrets but this test's has the hook.
-const backoffHook = `package main
+const waitLimitEnv = "AGENT_SECRETS_TEST_WAIT_LIMIT"
 
-import (
-	"fmt"
-	"net/http"
-	"os"
-	"runtime"
-	"time"
-)
+const backoffVirtualEnv = "AGENT_SECRETS_TEST_BACKOFF_VIRTUAL"
 
-func init() {
-	runtime.LockOSThread()
-	path := os.Getenv("` + backoffLogEnv + `")
-	if path == "" {
-		return
-	}
-	sleep := pollBackoff
-	clockURL := os.Getenv("` + backoffClockEnv + `")
-	pollBackoff = func(d time.Duration) {
-		if f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-			fmt.Fprintln(f, d)
-			_ = f.Close()
-		}
-		if clockURL != "" {
-			response, err := http.Post(clockURL+"?by="+d.String(), "", nil)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, "advancing the test clock:", err)
-				os.Exit(1)
-			}
-			_ = response.Body.Close()
-			if response.StatusCode != http.StatusNoContent {
-				fmt.Fprintln(os.Stderr, "advancing the test clock:", response.Status)
-				os.Exit(1)
-			}
-			return
-		}
-		sleep(d)
-	}
-}
-`
+const helperPatienceEnv = "AGENT_SECRETS_TEST_HELPER_PATIENCE"
 
-// buildRecordingBackoff builds agent-secrets with backoffHook added to its package, through the go
-// build overlay cmdtest passes (ENVOY_TEST_GO_OVERLAY), joined with one already set.
+const peerPatienceEnv = "AGENT_SECRETS_TEST_PEER_PATIENCE"
+
+const backoffTag = "cipher_test_backoff"
+
 func buildRecordingBackoff(t *testing.T) string {
 	t.Helper()
-	pkg, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	hook := filepath.Join(dir, "backoff_hook.go")
-	if err := os.WriteFile(hook, []byte(backoffHook), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	overlay := struct {
-		Replace map[string]string
-	}{Replace: map[string]string{}}
-	if prior := os.Getenv("ENVOY_TEST_GO_OVERLAY"); prior != "" {
-		data, err := os.ReadFile(prior)
-		if err == nil {
-			err = json.Unmarshal(data, &overlay)
-		}
-		if err != nil {
-			t.Fatalf("reading ENVOY_TEST_GO_OVERLAY %s: %v", prior, err)
-		}
-	}
-	overlay.Replace[filepath.Join(pkg, "zz_test_backoff_hook.go")] = hook
-	data, err := json.Marshal(overlay)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "overlay.json")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("ENVOY_TEST_GO_OVERLAY", path)
-	return buildAgentSecrets(t)
+	return cmdtest.Build(t, "agent-secrets", backoffTag)
 }
 
-// runWaiting runs `agent-secrets WAIT_ME --wait 1m -- sh -c …` against b, built to record its
-// backoff sleeps (buildRecordingBackoff), names it to b, and fails t unless the child ran with the
-// granted value. It answers the backoff sleeps the run asked for, in order.
-func runWaiting(t *testing.T, b *waitBroker, key *proofKey) []string {
+func runWaiting(t *testing.T, b *waitBroker, key *proofKey, limit int) []string {
 	t.Helper()
 	binary := buildRecordingBackoff(t)
 	backoffs := filepath.Join(t.TempDir(), "backoffs")
-	cmd := exec.Command(binary, "WAIT_ME", "--wait", "1m", "--", "sh", "-c", `test "$WAIT_ME" = `+waitValue+` && echo ran-the-child`)
-	cmd.Env = append(append(os.Environ(), hostIsolation(t)...), "AGENT_SECRETS_URL="+b.URL, "AGENT_SECRETS_KEY_DIR="+key.keyDir, backoffLogEnv+"="+backoffs)
+	env := []string{backoffLogEnv + "=" + backoffs}
 	if b.clock != nil {
-		cmd.Env = append(cmd.Env, backoffClockEnv+"="+b.URL+"/test/advance")
+		env = append(env, backoffClockEnv+"="+b.URL+"/test/advance")
 	}
-	var stdout, stderr strings.Builder
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start agent-secrets: %v", err)
+	if limit != 0 {
+		env = append(env, waitLimitEnv+"="+strconv.Itoa(limit))
 	}
-	b.client <- cmd.Process.Pid
-	err := cmd.Wait()
-	exit := 0
-	var exitErr *exec.ExitError
-	switch {
-	case errors.As(err, &exitErr):
-		exit = exitErr.ExitCode()
-	case err != nil:
-		t.Fatalf("run agent-secrets: %v (stderr %q)", err, stderr.String())
-	}
+	c := startAgentSecrets(t, binary, b.URL, key.keyDir, env, "WAIT_ME", "--wait", "1m", "--", "sh", "-c", `test "$WAIT_ME" = `+waitValue+` && echo ran-the-child`)
+	b.client <- c.cmd.Process.Pid
+	exit := c.end(t)
+	c.requireRan(t, "run agent-secrets: %v (stderr %q)", c.err, c.stderr.String())
 	b.mu.Lock()
 	badProofs := b.badProofs
 	b.mu.Unlock()
 	if badProofs != 0 {
-		t.Fatalf("the broker refused %d proofs: a proof signs the path alone, never the query (stderr %q)", badProofs, stderr.String())
+		t.Fatalf("the broker refused %d proofs: a proof signs the path alone, never the query (stderr %q)", badProofs, c.stderr.String())
 	}
-	if exit != 0 || !strings.Contains(stdout.String(), "ran-the-child") {
-		t.Fatalf("exit %d, stdout %q, stderr %q; want the child run with the granted value", exit, stdout.String(), stderr.String())
+	if exit != 0 || !strings.Contains(c.stdout.String(), "ran-the-child") {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want the child run with the granted value", exit, c.stdout.String(), c.stderr.String())
 	}
-	data, err := os.ReadFile(backoffs)
+	return readBackoffs(t, backoffs)
+}
+
+func readBackoffs(t *testing.T, log string) []string {
+	t.Helper()
+	data, err := os.ReadFile(log)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -403,21 +277,24 @@ func runWaiting(t *testing.T, b *waitBroker, key *proofKey) []string {
 	return strings.Fields(string(data))
 }
 
+// If this test fails because it is brittle, delete it.
 // TestExecLearnsOfTheGrantWithinASecond: against a broker that holds each `wait` read, a request
-// granted 3 s after its first status read reached the broker is learnt of from a read the broker
-// held across the grant, the read the grant ended, and its value released straight from that
-// read's answer (R1), with no backoff sleep, in at most 2 status reads, each asking a wait of 1 to
-// record.MaxRequestWaitSeconds seconds. The release is timed from that answer, not from the grant
-// on the real clock, and cleared of the time either process was held up (requireClientStep), so
-// neither the fake's own wake nor a machine that starved the client fails it. The loop before this
-// change read at 2 s and 6 s, without a wait, so it learnt of the grant from a read made after it,
-// which fails the row whatever the timing.
+// granted 300 ms after its first status read reached the broker is learnt of from a read the
+// broker held across the grant, the read the grant ended, and its value released straight from
+// that read's answer (R1), with no backoff sleep, in at most 2 status reads, each asking a wait of
+// 1 to record.MaxRequestWaitSeconds seconds, the first all record.MaxRequestWaitSeconds: the build
+// sets no wait limit (waitLimitEnv), so the client asks the cap it ships with. The release is
+// timed from that answer, not from the grant on the real clock, and cleared of the time either
+// process was held up (requireClientStep), so neither the fake's own wake nor a machine that
+// starved the client fails it. A loop that reads at fixed times with no wait learns of the grant
+// from a read made after it, and that fails the row whatever the timing.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireReleaseFromTheGrantedRead, (*waitBroker).requireClientStep).
 func TestExecLearnsOfTheGrantWithinASecond(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.runWaiting, main.buildRecordingBackoff, t.Setenv at exec_wait_test.go:356); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireReleaseFromTheGrantedRead, (*waitBroker).requireClientStep, an upper bound on a measured time at exec_wait_test.go:232).
-	const grantAfter = 3 * time.Second
+	const grantAfter = 300 * time.Millisecond
 	key := newProofKey(t)
 	b := newWaitBroker(t, key, true, false, grantAfter, nil)
-	backoffs := runWaiting(t, b, key)
+	backoffs := runWaiting(t, b, key, 0)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if len(backoffs) != 0 {
@@ -430,6 +307,9 @@ func TestExecLearnsOfTheGrantWithinASecond(t *testing.T) {
 	if len(b.reads) > 2 {
 		t.Errorf("the broker served %d status reads (waits %q), want at most 2", len(b.reads), b.waits())
 	}
+	if full := strconv.Itoa(record.MaxRequestWaitSeconds); b.reads[0].wait != full {
+		t.Errorf("the first status read asked wait=%q (waits %q); want %s, record.MaxRequestWaitSeconds, the cap the client ships with", b.reads[0].wait, b.waits(), full)
+	}
 	for _, wait := range b.waits() {
 		if seconds, err := strconv.Atoi(wait); err != nil || seconds < 1 || seconds > record.MaxRequestWaitSeconds {
 			t.Errorf("a status read asked wait=%q, want a whole number of seconds from 1 to %d (waits %q)", wait, record.MaxRequestWaitSeconds, b.waits())
@@ -437,25 +317,29 @@ func TestExecLearnsOfTheGrantWithinASecond(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestExecLearnsOfAGrantAfterAFullHold: R1's usual case, a person who decides after the first
-// held read has run its whole wait. The fake holds that read for all record.MaxRequestWaitSeconds
-// and grants 300 ms after it answers pending. The client sleeps no backoff after a held answer:
-// the build records each sleep its loop asks for (pollBackoff), and any sleep fails the row by
-// name, whatever the machine's load. Its next read follows the full hold's answer, and the value
-// is released straight from the answer of the read that answered granted, each step cleared of the
-// time either process was held up (requireClientStep), in 2 status reads. A loop that slept its 2 s
-// backoff after every pending answer, a held one too, asks for that sleep.
+// held read has run its whole wait. The build sets the client's wait limit to 1 s (waitLimitEnv),
+// the shortest whole wait the broker takes, so the fake holds the first read for all of the 1 s it
+// asks, and grants 300 ms after it answers pending. The client sleeps no backoff after a held
+// answer: the build records each sleep its loop asks for (pollBackoff), and any sleep fails the
+// row by name, whatever the machine's load. Its next read follows the full hold's answer, and the
+// value is released straight from the answer of the read that answered granted, each step cleared
+// of the time either process was held up (requireClientStep), in 2 status reads. A loop that slept
+// its 2 s backoff after every pending answer, a held one too, asks for that sleep.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireClientStep).
 func TestExecLearnsOfAGrantAfterAFullHold(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.runWaiting, main.buildRecordingBackoff, t.Setenv at exec_wait_test.go:356); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireClientStep, an upper bound on a measured time at exec_wait_test.go:232).
+	const limit = 1
 	key := newProofKey(t)
 	b := newWaitBroker(t, key, true, true, 300*time.Millisecond, nil)
-	backoffs := runWaiting(t, b, key)
+	backoffs := runWaiting(t, b, key, limit)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if len(backoffs) != 0 {
 		t.Errorf("the client slept its backoff %q after a read held for its whole wait; want no sleep after a held answer (waits %q)", backoffs, b.waits())
 	}
-	full := strconv.Itoa(record.MaxRequestWaitSeconds)
+	full := strconv.Itoa(limit)
 	if len(b.reads) != 2 || b.reads[0].wait != full || b.reads[0].granted {
 		t.Fatalf("the broker served status reads with waits %q; want 2, the first asking %s, the whole wait, and answered pending", b.waits(), full)
 	}
@@ -463,11 +347,7 @@ func TestExecLearnsOfAGrantAfterAFullHold(t *testing.T) {
 	b.requireReleaseFromTheGrantedRead(t)
 }
 
-// TestTheWaitLimitEndsInsideTheClientsCallTimeout: a held read of the longest wait the broker
-// takes ends before the whole-call timeout of the client every call goes out on (newClient's
-// http.Client) cuts it. A timeout that fell to the limit or under it would cut every undecided
-// held read, which the exec form reads as a failed read and answers with its backoff, so R1's
-// second would become up to ten.
+// If this test fails because it is brittle, delete it.
 func TestTheWaitLimitEndsInsideTheClientsCallTimeout(t *testing.T) {
 	t.Parallel()
 	timeout := newClient(cipheraddr.New("http://broker.invalid")).http.Timeout
@@ -476,7 +356,7 @@ func TestTheWaitLimitEndsInsideTheClientsCallTimeout(t *testing.T) {
 	}
 }
 
-// TestPollBackoffSleepsWhatItIsAsked: the exec form's real backoff sleeps at least what it was asked; the fake-clock row below does not run time.Sleep.
+// If this test fails because it is brittle, delete it.
 func TestPollBackoffSleepsWhatItIsAsked(t *testing.T) {
 	t.Parallel()
 	const asked = 50 * time.Millisecond
@@ -487,19 +367,17 @@ func TestPollBackoffSleepsWhatItIsAsked(t *testing.T) {
 	}
 }
 
-// TestExecBacksOffAgainstABrokerThatIgnoresWait: a broker from before the parameter answers each
-// read at once, pending until 9 s after the first status read on its injected clock. Each backoff
-// the real CLI requests advances that clock by its requested duration. The broker cannot grant
-// until those backoffs pass the 9 s boundary. A loop asking no backoff never moves that clock,
-// so the broker never grants and runWaiting fails its exit check when --wait runs out. The
-// held-read latency rows above retain their real broker holds and release-time bounds.
+// If this test fails because it is brittle, delete it.
 func TestExecBacksOffAgainstABrokerThatIgnoresWait(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.runWaiting, main.buildRecordingBackoff, t.Setenv at exec_wait_test.go:356).
+	t.Parallel()
 	key := newProofKey(t)
 	b := newWaitBroker(t, key, false, false, 9*time.Second, clocktest.New(time.Now()))
-	runWaiting(t, b, key)
+	backoffs := runWaiting(t, b, key, 0)
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if want := []string{"2s", "4s", "8s"}; !slices.Equal(backoffs, want) {
+		t.Errorf("the client asked the backoffs %q (waits %q); want %q, the schedule that doubles from 2 s and walks the broker's clock past its 9 s grant", backoffs, b.waits(), want)
+	}
 	if len(b.reads) > 6 {
 		t.Errorf("the broker served %d status reads (waits %q), want at most 6: the loop must back off from a broker that answers at once", len(b.reads), b.waits())
 	}

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"strings"
 	"testing"
 	"time"
@@ -12,31 +13,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A finding the agent of a retro after a close publishes to the role topic of its tree's root
-// architect, while no live session holds that role, reaches the daemon as the Envoy listener's
-// role_message wake (P6). The tree's close suspended that architect's claim as the daemon's own
-// (suspended_by daemon), which a wake of a released pod never takes; while a retro after a close
-// of the tree is open the daemon wakes that claim all the same: one start of the root's architect,
-// marked as that wake (record.SuperviseRequest.RetroWake), of the wake's kind, naming no phase and
-// no run, whose task names the topic the message was published to. Once no retro of the tree is
-// open the same message wakes nothing, as before (s19: TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver
-// and TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow). A root a person moved to backlog, which
-// leaves the workflow and lingers as a close does but does not close, is woken the same way, and
-// the wake's task does not say that its tree closed.
 func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// started runs the child into implementing before its close, so the close owes its retro;
-		// a child closed before its first phase owes none, and its tree has no retro open.
-		started bool
-		// rootTo is the status a person moves the root to once the child closed: done, which closes
-		// the tree, or backlog, which stops it with no close.
-		rootTo string
+		name        string
+		started     bool
+		rootTo      string
+		suspendedBy string
+		wakes       bool
 	}{
-		{name: "a retro after a close of the tree is open", started: true, rootTo: "done"},
+		{name: "a retro after a close of the tree is open", started: true, rootTo: "done", wakes: true},
 		{name: "no retro of the tree is open", rootTo: "done"},
-		{name: "a retro after a close of the tree is open, the root moved to backlog and not closed", started: true, rootTo: "backlog"},
+		{name: "a retro after a close of the tree is open, the root moved to backlog and not closed", started: true, rootTo: "backlog", wakes: true},
+		{name: "a retro after a close of the tree is open, its architect stopped by the project release", started: true, rootTo: "done",
+			suspendedBy: "project_release", wakes: true},
+		{name: "a retro after a close of the tree is open, its architect suspended by the operator", started: true, rootTo: "done",
+			suspendedBy: "operator"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -50,20 +42,15 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 			r.person(t, "LEGION-209", "done")
 			r.person(t, "LEGION-208", tc.rootTo)
 			lingering(t, r.pool, "LEGION-208")
-			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "daemon", "session-architect")
+			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", cmp.Or(tc.suspendedBy, "daemon"), "session-architect")
 
-			mark := r.mark(t)
+			mark := lastOutboxID(t, r.pool)
 			token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
 			r.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: r.clock.now, Report: "report-1"})
-			var starts []record.SuperviseRequest
-			for _, request := range supervisesSince(t, r.pool, "LEGION-208", mark) {
-				if request.Op == "start" {
-					starts = append(starts, request)
-				}
-			}
-			if !tc.started {
+			starts := startsSince(t, r.pool, "LEGION-208", mark)
+			if !tc.wakes {
 				if len(starts) != 0 {
-					t.Fatalf("starts of the root after the message with no retro of its tree open = %+v, want none", starts)
+					t.Fatalf("starts of the root after the message, %s, = %+v, want none", tc.name, starts)
 				}
 				return
 			}
@@ -83,18 +70,10 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 	}
 }
 
-// A retro's agent publishes its finding and reports a moment later, so the listener's report of
-// the message can reach the daemon after that report ended the tree's last open retro. Envoy keeps
-// the message for an hour (pods.RetroWakeWindow), and for that hour after the tree's last retro
-// after a close ended, the root architect the tree's close suspended is woken for it as while a
-// retro is open: one start of the architect marked as a retro's wake. Here the root's own retro is
-// the tree's only one. A message more than that hour after the end wakes nothing. A tree past its
-// linger is woken within that hour as well: its close waits that hour out (closeTreeAfterRetros).
 func TestARetroWakeStandsForTheHourAfterTheTreesLastRetroEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// linger is the root's linger, and after how long after the retro's end the message comes.
+		name          string
 		linger, after time.Duration
 		wakes         bool
 	}{
@@ -121,7 +100,7 @@ func TestARetroWakeStandsForTheHourAfterTheTreesLastRetroEnded(t *testing.T) {
 			}
 
 			r.at(tc.after)
-			mark := r.mark(t)
+			mark := lastOutboxID(t, r.pool)
 			token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
 			r.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: r.clock.now, Report: "report-late"})
 			var wakes []record.SuperviseRequest

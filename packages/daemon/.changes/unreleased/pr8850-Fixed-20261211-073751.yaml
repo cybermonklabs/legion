@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The daemon merger instruction reads all check runs before choosing the newest permitted merge-window check.
+  Required-App filtering and pagination remain unchanged.
+time: 2026-12-11T07:37:51Z
+custom:
+  Issue: pr8850

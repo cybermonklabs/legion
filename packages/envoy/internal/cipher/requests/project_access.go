@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipher/requests/project_access.go
-// project_access.go is the request machine's half of a private project's secrets
-// (dispatch://INFRA-3862, R11): what a credential names, and what Dispatch holds of each project a
-// requested secret is tagged with, resolved on the pool before any transaction begins and handed
-// to policy.Set.Evaluate as plain data. No call to Dispatch is made inside a transaction, under a
-// row lock or under an advisory lock, and none at all for a request, release or airlock
-// connection that holds no tagged secret.
 package requests
 
 import (
@@ -19,10 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // ErrProjectAccessUnavailable is a request, release, decision or airlock connection that holds a
@@ -130,32 +125,48 @@ func anyProjectTagged(set *policy.Set, granted []requestedSecret) bool {
 	return slices.ContainsFunc(granted, func(g requestedSecret) bool { return set.Secrets[g.name].Project != "" })
 }
 
-// credentialProjects is the person a credential acts for and the projects it names: a person's
-// session names the projects its enrollment recorded, and so does a person's pod while
-// BROKER_POD_OPERATORS still maps its account to its person (personPodGrant, unmappedPersonPod),
-// since it named them when it enrolled as that session does and was checked against that person
-// (enroll.Service.Create); a pod of no person names the one project its operator's entry maps its
-// service account to (exchange.Set.MappedProjects), checked against that entry's person, and so
-// does a person's pod the setting no longer maps, which acts for no person; a machine's own
-// session the one its fleet's Google account maps to; anything else names none. A job entry
-// (BROKER_EXCHANGE_JOB_ACCOUNTS for a pod, BROKER_VM_EXCHANGE_JOB_ACCOUNTS for a machine) maps
-// its identity to its whole list and no person: a named list's one project, or a public list's
-// private projects, the list its token carries. Such a credential acts for no person, so it sees
-// no private project of its list (collectProjectFacts).
-func (m *Machine) credentialProjects(e enrollmentRow) (person string, projects []string) {
+// credentialProjects is the person a credential acts for and the projects it names. principal is
+// enrollment e as the policy reads it (principalOf, or the principal Create was handed), and its
+// person decides, as it decides requester's: a session that acts for a person names the projects
+// its enrollment recorded, and so does a person's pod while it acts for its person (operatorOf:
+// BROKER_POD_OPERATORS still maps its account to them, or its role namespace's roster group still
+// admits them), since it named them when it enrolled as that session does and was checked against
+// that person (enroll.Service.Create). A credential that acts for no person names what e's account
+// maps to: a pod of no person the one project its operator's entry maps its service account to
+// (exchange.Set.MappedProjects), checked against that entry's person, and so does a person's pod
+// that acts for no person now — but only while that entry names the issuer whose token enrolled
+// the pod (exchange.Set.Listed, oidc.NamesIssuer), since the same account name in another cluster
+// is another ServiceAccount, whose token the exchange refuses too. The enrollment records that
+// issuer's URL, read as its name in BROKER_K8S_OIDC_ISSUER (Issuers, oidc.IssuerName): one
+// recording none was enrolled before enrollments recorded one, under the first issuer, and a URL
+// the setting no longer holds is no issuer's, so such a pod names no project. A machine's own
+// session names the one its fleet's Google account maps to; anything else names none. A job entry
+// (BROKER_EXCHANGE_JOB_ACCOUNTS for a pod, BROKER_VM_EXCHANGE_JOB_ACCOUNTS for a machine) maps its
+// identity to its whole list and no person: a named list's one project, or a public list's private
+// projects, the list its token carries. A pod's job entry gives that list only while it names the
+// issuer whose token enrolled the pod, as every pod's entry does. Such a credential acts for no
+// person, so it sees no private project of its list (collectProjectFacts).
+func (m *Machine) credentialProjects(principal SessionPrincipal, e enrollmentRow) (person string, projects []string) {
+	if principal.Person != "" {
+		return principal.Person, principal.Projects
+	}
 	switch {
-	case e.Kind == "session" && e.Operator != nil:
-		return *e.Operator, e.Projects
-	case personPodGrant(e) && !m.unmappedPersonPod(e):
-		return *e.Operator, e.Projects
 	case m.Exchange == nil || e.Subject == nil:
 		return "", nil
 	case e.Kind == "pod":
-		person, projects, _ := m.Exchange.MappedProjects(exchange.AccountPrincipal(*e.Subject))
+		issuer, known := oidc.IssuerName(m.Issuers, e.Issuer)
+		if !known {
+			return "", nil
+		}
+		principal := m.Subjects.PodPrincipal(*e.Subject)
+		if listing, listed := m.Exchange.Listed(principal); !listed || !oidc.NamesIssuer(listing.Issuers, issuer) {
+			return "", nil
+		}
+		person, projects, _ := m.Exchange.MappedProjects(principal)
 		return person, projects
 	case e.Kind == "session":
-		if read := exchange.ReadSubject(*e.Subject); read.Kind == exchange.SubjectMachine {
-			person, projects, _ := m.Exchange.MappedProjects(exchange.GooglePrincipal(read.Account))
+		if read := m.Subjects.ReadSubject(*e.Subject); read.Kind == identity.SubjectMachine {
+			person, projects, _ := m.Exchange.MappedProjects(read.Principal)
 			return person, projects
 		}
 	}
@@ -163,26 +174,34 @@ func (m *Machine) credentialProjects(e enrollmentRow) (person string, projects [
 }
 
 // projectFacts resolves, on the pool and before any transaction, what Evaluate needs of Dispatch
-// for e asking for names under set: one state per distinct project tag among names
-// (projectaccess.Access.States: present, private or public; Missing, missing), and the projects
-// the credential names that its person may still see, of those tags alone, since Evaluate reads
-// the credential's list for a tagged private secret and for nothing else. Where a requested name
-// carries a project-channels tag, the states of the credential's own named projects are resolved
-// too, because that rule reads them whatever project the secret belongs to
-// (policy.Requester.ListsPrivate). A request holding neither tag asks Dispatch nothing at all. A
-// failure to ask is ErrProjectAccessUnavailable.
+// for e asking for names under set, e read as the policy reads it (principalOf): projectFactsFor.
+func (m *Machine) projectFacts(ctx context.Context, e enrollmentRow, names []string, set *policy.Set) (projectFacts, error) {
+	return m.projectFactsFor(ctx, m.principalOf(e), e, names, set)
+}
+
+// projectFactsFor resolves, on the pool and before any transaction, what Evaluate needs of
+// Dispatch for principal, enrollment e as the policy reads it, asking for names under set: one
+// state per distinct project tag among names (projectaccess.Access.States: present, private or
+// public; Missing, missing), and the projects the credential names (credentialProjects) that its
+// person may still see, of those tags alone, since Evaluate reads the credential's list for a
+// tagged private secret and for nothing else. Where a requested name carries a project-channels
+// tag, the states of the credential's own named projects are resolved too, because that rule reads
+// them whatever project the secret belongs to (policy.Requester.ListsPrivate). A request holding
+// neither tag asks Dispatch nothing at all. A failure to ask is ErrProjectAccessUnavailable.
+// Create reads it for the principal the authentication adapter proved, and every other caller
+// through projectFacts.
 //
-// Every answer the facts rest on is younger than projectaccess.CacheTTL when projectFacts returns
-// (atDecision), and the caller decides on them then: a release (checkRelease) reads the
+// Every answer the facts rest on is younger than projectaccess.CacheTTL when projectFactsFor
+// returns (atDecision), and the caller decides on them then: a release (checkRelease) reads the
 // requester's own rows first and evaluates the names with nothing between, as JudgePolicy and the
 // airlock's connection check (airlockProjectRule) do. A request (Create) and a decision
 // (applyDecisionAttempt) evaluate the names again inside their transaction, where Dispatch is
 // never asked; they release no value, and every grant of a name these facts are read for is
 // checked again on facts of its own at each release (checkRelease's anyProjectTagged and
 // anyChannelLimited).
-func (m *Machine) projectFacts(ctx context.Context, e enrollmentRow, names []string, set *policy.Set) (projectFacts, error) {
+func (m *Machine) projectFactsFor(ctx context.Context, principal SessionPrincipal, e enrollmentRow, names []string, set *policy.Set) (projectFacts, error) {
 	return atDecision(ctx, m.Projects, func(ctx context.Context, _ bool) (projectFacts, time.Time, error) {
-		facts, err := m.collectProjectFacts(ctx, e, names, set)
+		facts, err := m.collectProjectFactsFor(ctx, principal, e, names, set)
 		return facts, facts.asked, err
 	})
 }
@@ -191,19 +210,18 @@ func (m *Machine) projectFacts(ctx context.Context, e enrollmentRow, names []str
 // reads Dispatch further before it decides and so checks the age of everything it read at once
 // (atDecision): the approval's decision, the judge's project check and the listings.
 func (m *Machine) collectProjectFacts(ctx context.Context, e enrollmentRow, names []string, set *policy.Set) (projectFacts, error) {
+	return m.collectProjectFactsFor(ctx, m.principalOf(e), e, names, set)
+}
+
+// collectProjectFactsFor is projectFactsFor without the bound on its answers' age.
+func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionPrincipal, e enrollmentRow, names []string, set *policy.Set) (projectFacts, error) {
+	person, named := m.credentialProjects(principal, e)
 	tagged := taggedProjects(set, names)
-	person, named := m.credentialProjects(e)
 	limited := anyChannelLimited(set, names)
-	// A project-channels name read by a credential that names no project is unlimited, and so is
-	// decided without asking Dispatch anything, as an untagged name is.
 	if len(tagged) == 0 && (!limited || len(named) == 0) {
 		return projectFacts{}, nil
 	}
 	if m.Projects == nil {
-		// A broker with no project-access client loads no dispatch-project secret (the loader
-		// refuses one project-unchecked) and cannot know any project is private, so a
-		// project-channels name is unlimited here, as at the merge base (R9), whatever projects
-		// the credential names. A tagged name cannot reach this point, and fails closed if it does.
 		if len(tagged) == 0 {
 			return projectFacts{}, nil
 		}
@@ -226,8 +244,6 @@ func (m *Machine) collectProjectFacts(ctx context.Context, e enrollmentRow, name
 	for _, project := range asking {
 		answer, held := answers[project]
 		facts.asked = projectaccess.Oldest(facts.asked, answer.AskedAt)
-		// Only a project Dispatch answered "public" is public: any other visibility, an empty one
-		// included, is no state, and the facts fail closed as when Dispatch cannot be asked.
 		switch {
 		case !held || answer.Missing:
 			facts.states[project] = policy.ProjectMissing
@@ -239,10 +255,6 @@ func (m *Machine) collectProjectFacts(ctx context.Context, e enrollmentRow, name
 			return projectFacts{}, fmt.Errorf("%w: %w: %q for %s", ErrProjectAccessUnavailable, projectaccess.ErrUnknownVisibility, answer.Visibility, project)
 		}
 	}
-	// A credential that names no person, a job entry's pod or machine among them, sees no private
-	// project, so none of its list joins the facts and Dispatch is asked nothing on its behalf:
-	// whether nobody may see a private project has one answer, and asking it would add a question
-	// and nothing else.
 	if person == "" {
 		return facts, nil
 	}
@@ -250,8 +262,6 @@ func (m *Machine) collectProjectFacts(ctx context.Context, e enrollmentRow, name
 		if facts.states[project] != policy.ProjectPrivate {
 			continue
 		}
-		// A project the person may not see is left out of the facts, which refuses whatever its
-		// answer's age; one they may see is kept, aged from its own question.
 		asked, err := projectaccess.VisibleAsOf(ctx, m.Projects, person, []string{project})
 		switch {
 		case err == nil:
@@ -265,9 +275,9 @@ func (m *Machine) collectProjectFacts(ctx context.Context, e enrollmentRow, name
 }
 
 // ChannelsMissingMessage is the log line for a private project whose Dispatch answered no
-// slack_channels key at all, a Dispatch from before dispatch://INFRA-3862's #t-a-31: the broker
-// limits that project's credentials to no channel rather than read the missing key as no limit,
-// so Dispatch and the broker deploy in either order safely.
+// slack_channels key at all, a Dispatch that does not send the key: the broker limits that
+// project's credentials to no channel rather than read the missing key as no limit, so Dispatch
+// and the broker deploy in either order safely.
 const ChannelsMissingMessage = "a private project's access answer carries no slack_channels; its credentials post to no channel until Dispatch has dispatch://INFRA-3862's #t-a-31"
 
 // logThrottle is when each key's log line was last written, so a line a release or a listing
@@ -300,6 +310,20 @@ func (l *logThrottle) due(key string) bool {
 	return true
 }
 
+// channelReadReserve is what the airlock's release (AirlockValues) keeps of its grant read's bound,
+// wire.ReleaseDeadline (25 seconds, the proxy's grantReads), after channelLimit's reads of
+// Dispatch: the project facts it reads again afresh (collectProjectFacts) and each private
+// project's channels (channelsOf). They come after the release's checks, its store reads and its
+// mints, and end that long before the read's deadline (projectaccess.ReadContext), with no limit of
+// their own, since nothing reads Dispatch after them; a context with no deadline gets no limit
+// here, only the client's own. A read it ends is one Dispatch did not answer, which limits the
+// token to no channel, as during an outage, and what is left is the one transaction that records
+// the release (auditGrantUsed): it takes the grant's row for share, which can wait on a revoke or
+// an adoption committing, reads that the grant and its enrollment are still live, and writes the
+// grant.used row, without which no value leaves the broker. It takes milliseconds on a database
+// that answers, and the reserve holds it on one that is slow.
+const channelReadReserve = 2 * time.Second
+
 // channelLimit is the channels a grant's credential may post to, and whether it is limited at
 // all. It is limited when the grant holds a project-channels name and one of the projects its
 // credential names is private (policy.Requester.ListsPrivate, read from the unfiltered list). The
@@ -314,7 +338,10 @@ func (l *logThrottle) due(key string) bool {
 // It decides on the release's own facts, which the values' reads since checkRelease have aged,
 // and on its own reads of the channels, so the decision is held to atDecision's bound like any
 // other: facts that aged past it are read again, afresh, and decided on as read, and a limit whose
-// answers aged past it again is the limit to no channel.
+// answers aged past it again is the limit to no channel. Its reads of Dispatch end
+// channelReadReserve before ctx's deadline (projectaccess.ReadContext), and one they cut short is
+// one Dispatch did not answer, the limit to no channel, so the release has its time to record its
+// use.
 func (m *Machine) channelLimit(ctx context.Context, checked grantRelease) ([]string, bool) {
 	names := make([]string, len(checked.granted))
 	for i, g := range checked.granted {
@@ -323,7 +350,9 @@ func (m *Machine) channelLimit(ctx context.Context, checked grantRelease) ([]str
 	if !anyChannelLimited(checked.set, names) {
 		return nil, false
 	}
-	limit, err := atDecision(ctx, m.Projects, func(ctx context.Context, again bool) (channelGrant, time.Time, error) {
+	read, cancel := projectaccess.ReadContext(ctx, 0, channelReadReserve)
+	defer cancel()
+	limit, err := atDecision(read, m.Projects, func(ctx context.Context, again bool) (channelGrant, time.Time, error) {
 		facts := checked.facts
 		if again {
 			var err error
@@ -388,7 +417,7 @@ func (m *Machine) channelsOf(ctx context.Context, facts projectFacts) (channelGr
 // logChannelsMissing writes ChannelsMissingMessage for project once per projectaccess.CacheTTL.
 func (m *Machine) logChannelsMissing(project string) {
 	if m.channelsMissingLogged.due(project) {
-		slog.Warn(ChannelsMissingMessage, "project", project)
+		m.logger().Warn(ChannelsMissingMessage, "project", project)
 	}
 }
 
@@ -404,7 +433,7 @@ const rowUnansweredMessage = "an approver's list leaves out a row whose project 
 // poll of every open Inbox tab, and one line per row says all an operator needs.
 func (m *Machine) logRowUnanswered(key string, err error, attrs ...any) {
 	if m.rowsUnansweredLogged.due(key) {
-		slog.Warn(rowUnansweredMessage, append(attrs, "error", err)...)
+		m.logger().Warn(rowUnansweredMessage, append(attrs, "error", err)...)
 	}
 }
 
@@ -421,7 +450,7 @@ const fallbackUnreadMessage = "an approver's list leaves out a row whose respons
 // often its list is read, as logRowUnanswered does.
 func (m *Machine) logFallbackUnread(recordID, responsible string, err error) {
 	if m.rowsUnansweredLogged.due("fallback " + recordID) {
-		slog.Warn(fallbackUnreadMessage, "list", "pending", "record", recordID, "responsible", responsible, "error", err)
+		m.logger().Warn(fallbackUnreadMessage, "list", "pending", "record", recordID, "responsible", responsible, "error", err)
 	}
 }
 
@@ -438,7 +467,7 @@ const fallbackCutMessage = "an approver's list leaves out, unread, rows whose re
 // slow every one of them runs out of the clock.
 func (m *Machine) logFallbackCut(reader string, rows int, err error) {
 	if m.rowsUnansweredLogged.due("cut " + reader) {
-		slog.Warn(fallbackCutMessage, "list", "pending", "reader", reader, "rows", rows, "bound", listFallbackBound, "error", err)
+		m.logger().Warn(fallbackCutMessage, "list", "pending", "reader", reader, "rows", rows, "bound", listFallbackBound, "error", err)
 	}
 }
 
@@ -494,23 +523,22 @@ func (m *Machine) secretProjects(ctx context.Context, names []string) ([]SecretP
 // project, and deciding such a request would grant in the name of an approver a private project's
 // rule may hide it from. The decision checks the same rule again (applyDecisionAttempt).
 //
-// Its reads of Dispatch run under JudgeDispatch, whatever ctx the caller passed: the judge's own
-// Dispatch phase when the judge asks. A request a broker with this check creates names no more
-// projects than record.CheckReasonProjects allows, so the judge, which runs as the request is
-// created, meets no reason past that bound.
+// Its reads of Dispatch run under the judge's bound on Dispatch on the machine's clock
+// (judgeDispatch), whatever ctx the caller passed: the judge's own Dispatch phase when the judge
+// asks. A request a broker with this check creates names no more projects than
+// record.CheckReasonProjects allows, so the judge, which runs as the request is created, meets no
+// reason past that bound.
 //
-// A broker with no project-access client answers false for an untagged secret, exactly as the
-// merge base decides (R9): such a broker loads no tagged secret (project-unchecked) and cannot know
-// any project is private, so referring a request only because its credential or its reason names
-// a project would change a deployment with nothing private and protect nothing. A request whose
-// secret carries no tag, whose credential names no project and whose reason names no issue key
-// answers false and asks Dispatch nothing (judge.Requests).
+// A broker with no project-access client answers false for an untagged secret: such a broker
+// loads no tagged secret (project-unchecked) and cannot know any project is private, so referring
+// a request only because its credential or its reason names a project would change a deployment
+// with nothing private and protect nothing. A request whose secret carries no tag, whose
+// credential names no project and whose reason names no issue key answers false and asks Dispatch
+// nothing (judge.Requests).
 func (m *Machine) JudgeProject(ctx context.Context, enrollmentID, name, reason string) (bool, error) {
-	ctx, cancel := JudgeDispatch(ctx)
+	ctx, cancel := m.judgeDispatch(ctx)
 	defer cancel()
 	set := m.Policy.Get()
-	// The secret's projects, the enrollment and the person rule's reads are one decision, held to
-	// atDecision's bound together: a state read first ages while the rest are read.
 	may, err := atDecision(ctx, m.Projects, func(ctx context.Context, _ bool) (bool, time.Time, error) {
 		facts, err := m.collectProjectFacts(ctx, enrollmentRow{}, []string{name}, set)
 		if err != nil || m.Projects == nil {
@@ -543,38 +571,61 @@ func privateProjects(secrets []SecretProject) []string {
 // JudgeDispatchBound is how long the model judge may wait on Dispatch at one point of a run: its
 // reads before the ask together — the policy check's (JudgePolicy), the project check's
 // (JudgeProject) and the issue read's two GETs, which package judge's Dispatch phase holds under
-// one JudgeDispatch — and, at the decision, the reads its approval makes before its transaction
-// (applyDecisionAttempt). The ask read the reason may cite has a bound of its own of the same
-// length (judge's dispatchBound), on the run's context. A read it cuts short hands the request to
-// its person.
+// one JudgeDispatchOn, on the judge's clock — and, at the decision, the reads its approval makes
+// before its transaction (applyDecisionAttempt). The ask read the reason may cite has a bound of
+// its own of the same length (judge's dispatchBound), on the run's context. A read it cuts short
+// hands the request to its person.
 const JudgeDispatchBound = 5 * time.Second
 
-// JudgeRowReserve is the part of a judge run's time no read of Dispatch may spend: JudgeDispatch
-// ends that long before its context does, so a read Dispatch is slow to answer fails while there
-// is still time to write the run's request.judged row (judge.Runner.write).
+// JudgeRowReserve is the part of a judge run's time no read of Dispatch may spend: JudgeDispatchOn
+// ends that long before the run's end, so a read Dispatch is slow to answer fails while there is
+// still time to write the run's request.judged row (judge.Runner.write).
 const JudgeRowReserve = time.Second
 
-// judgeDispatchKey marks a context JudgeDispatch made.
+// judgeDispatchKey marks a context JudgeDispatchOn made.
 type judgeDispatchKey struct{}
 
-// JudgeDispatch is the one bound every read of Dispatch on the model judge's path runs under: ctx,
-// ended JudgeDispatchBound from now or JudgeRowReserve before ctx's own end, whichever comes first,
-// and marked so a test can tell each read of a run made under it (UnderJudgeDispatch) from one that
-// bypassed it. A context it already made is answered as it is, so a read inside the judge's phase
-// shares the phase's bound rather than starting one of its own.
-func JudgeDispatch(ctx context.Context) (context.Context, context.CancelFunc) {
+// judgeDispatch is the judge's bound on Dispatch (JudgeDispatchOn) on the machine's clock
+// (Machine.Clock), the wall clock when it is nil, for the run's end judgeRunEnd reads, so a test
+// that hands the machine a clocktest.Fake moves the fake past the bound.
+func (m *Machine) judgeDispatch(ctx context.Context) (context.Context, context.CancelFunc) {
+	end, _ := judgeRunEnd(ctx)
+	return JudgeDispatchOn(ctx, m.clock(), end)
+}
+
+// JudgeDispatchOn is the one bound the model judge's Dispatch phase and its decision's reads of
+// Dispatch run under (the ask read has a bound of its own: judge's dispatchBound), armed on c for
+// a run that ends at end on c: ctx, ended JudgeDispatchBound from c's now or JudgeRowReserve
+// before end, whichever comes first, and marked so a test can tell each read of a run made under
+// it (UnderJudgeDispatch) from one that bypassed it; a zero end is a run with no end of its own. A
+// context already under the bound is answered as it is, so a read inside the judge's phase shares
+// the phase's bound rather than starting one of its own. The run's end is given rather than read
+// from ctx, because a context a clock other than the wall clock made need not report its deadline
+// (a clocktest.Fake's does not). The judge's Dispatch phase is made here, on the judge's clock,
+// and the machine's own reads for the judge on the machine's clock (Machine.judgeDispatch).
+func JudgeDispatchOn(ctx context.Context, c clock.Clock, end time.Time) (context.Context, context.CancelFunc) {
 	if UnderJudgeDispatch(ctx) {
 		return ctx, func() {}
 	}
-	deadline := time.Now().Add(JudgeDispatchBound)
-	if end, ok := ctx.Deadline(); ok && end.Add(-JudgeRowReserve).Before(deadline) {
+	deadline := c.Now().Add(JudgeDispatchBound)
+	if !end.IsZero() && end.Add(-JudgeRowReserve).Before(deadline) {
 		deadline = end.Add(-JudgeRowReserve)
 	}
-	bounded, cancel := context.WithDeadline(ctx, deadline)
+	bounded, cancel := c.WithDeadline(ctx, deadline)
 	return context.WithValue(bounded, judgeDispatchKey{}, true), cancel
 }
 
-// UnderJudgeDispatch reports whether ctx is one JudgeDispatch made, or derived from one.
+// judgeRunEnd is the end of the judge's run ctx belongs to: ctx's deadline, which the run's caller
+// sets (package judge's Consider, on the run's clock, the wall clock in a broker). It is read from
+// the context and not from the machine's clock because a clock holds no end: the clock only
+// measures how much of the run is left. A clocktest.Fake's deadline context, too, reports its
+// parent's deadline, never its own.
+func judgeRunEnd(ctx context.Context) (time.Time, bool) {
+	return ctx.Deadline()
+}
+
+// UnderJudgeDispatch reports whether ctx is one JudgeDispatchOn made, the machine's judgeDispatch
+// included, or derived from one.
 func UnderJudgeDispatch(ctx context.Context) bool {
 	marked, _ := ctx.Value(judgeDispatchKey{}).(bool)
 	return marked
@@ -641,7 +692,7 @@ func (m *Machine) maySee(ctx context.Context, login string, projects []string, r
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			defer recoverRead(&seens[i].err)
+			defer recoverRead(m.logger(), &seens[i].err)
 			answer, err := m.access(ctx, project, person)
 			var missing *projectaccess.ProjectNotFoundError
 			switch {
@@ -775,10 +826,8 @@ func (m *Machine) access(ctx context.Context, project, person string) (projectac
 			entry = &accessMemoEntry{done: make(chan struct{})}
 			memo.entries[question] = entry
 			memo.mu.Unlock()
-			if !memo.start(ctx, m.Projects, question, entry) {
-				// ctx or the list's clock ended before the question took a slot: the read asks
-				// Dispatch nothing, and answers only from the client's cache, or fails at once.
-				entry.settle(func() (projectaccess.Answer, error) { return m.Projects.Access(ended(ctx), project, person) }, func(err error) bool { return err != nil })
+			if !memo.start(ctx, m.logger(), m.Projects, question, entry) {
+				entry.settle(m.logger(), func() (projectaccess.Answer, error) { return m.Projects.Access(ended(ctx), project, person) }, func(err error) bool { return err != nil })
 				return entry.answer, entry.err
 			}
 			if !entry.wait(ctx) {
@@ -805,15 +854,15 @@ func (m *Machine) access(ctx context.Context, project, person string) (projectac
 }
 
 // start asks question, once it holds one of the list's MaySeeAtOnce slots, in a goroutine of its
-// own that gives the slot back once the answer is in, and answers whether it did. The question
-// carries ctx's values, projectaccess.Fresh's mark among them, and ends with the list's clock
-// (memo.list), at its deadline or when the list's caller goes away, and never with ctx alone. It
-// starts nothing once ctx or the list's clock has ended, before or while it waits for a slot. The
-// list's own end is read apart from ctx's: a list's clock cancels the contexts derived from it one
-// after another, so a row's ctx can still read as live just after the clock has ended, and the
-// question it would start then would reach Dispatch before onList's cancel, which runs on a
-// goroutine of its own, ends it.
-func (memo *accessMemo) start(ctx context.Context, a projectaccess.Access, question accessMemoQuestion, entry *accessMemoEntry) bool {
+// own that gives the slot back once the answer is in, and answers whether it did; a panic in the
+// question is logged on log (settle). The question carries ctx's values, projectaccess.Fresh's
+// mark among them, and ends with the list's clock (memo.list), at its deadline or when the list's
+// caller goes away, and never with ctx alone. It starts nothing once ctx or the list's clock has
+// ended, before or while it waits for a slot. The list's own end is read apart from ctx's: a
+// list's clock cancels the contexts derived from it one after another, so a row's ctx can still
+// read as live just after the clock has ended, and the question it would start then would reach
+// Dispatch before onList's cancel, which runs on a goroutine of its own, ends it.
+func (memo *accessMemo) start(ctx context.Context, log *slog.Logger, a projectaccess.Access, question accessMemoQuestion, entry *accessMemoEntry) bool {
 	if ctx.Err() != nil || memo.list.Err() != nil {
 		return false
 	}
@@ -832,7 +881,7 @@ func (memo *accessMemo) start(ctx context.Context, a projectaccess.Access, quest
 	go func() {
 		defer func() { <-memo.slots }()
 		defer cancel()
-		entry.settle(func() (projectaccess.Answer, error) { return a.Access(asking, question.project, question.person) }, func(err error) bool { return err != nil && asking.Err() != nil })
+		entry.settle(log, func() (projectaccess.Answer, error) { return a.Access(asking, question.project, question.person) }, func(err error) bool { return err != nil && asking.Err() != nil })
 	}()
 	return true
 }
@@ -859,11 +908,11 @@ func ended(ctx context.Context) context.Context {
 }
 
 // settle writes entry's answer from ask, cut when cut says its error is, and closes done however
-// ask ends: a panic in ask is the entry's error (recoverRead), so every row waiting on it fails
-// closed at once rather than waiting out its clock.
-func (entry *accessMemoEntry) settle(ask func() (projectaccess.Answer, error), cut func(error) bool) {
+// ask ends: a panic in ask is the entry's error, logged on log (recoverRead), so every row waiting
+// on it fails closed at once rather than waiting out its clock.
+func (entry *accessMemoEntry) settle(log *slog.Logger, ask func() (projectaccess.Answer, error), cut func(error) bool) {
 	defer close(entry.done)
-	defer recoverRead(&entry.err)
+	defer recoverRead(log, &entry.err)
 	entry.answer, entry.err = ask()
 	entry.cut = cut(entry.err)
 }
@@ -944,7 +993,7 @@ func (m *Machine) judgeMayDecide(ctx context.Context, states map[string]policy.P
 // a service's pod's enrollment row names no project of its own, and reading that column alone
 // showed a private project's pod requests to everyone.
 func (m *Machine) namedProjects(e enrollmentRow) []string {
-	_, named := m.credentialProjects(e)
+	_, named := m.credentialProjects(m.principalOf(e), e)
 	return named
 }
 
@@ -989,17 +1038,18 @@ func (m *Machine) mayDecide(ctx context.Context, login string, facts projectFact
 // credentials: the one the request hangs off now, which an adoption rewrites, and the one that
 // asked, which the append-only record names and the pending lists and the approval page read, so a
 // request either of them would hide from a reader is one that reader does not decide. For the
-// judge every read is under JudgeDispatch, so a slow Dispatch leaves the run the time its row
-// needs, and asked of Dispatch afresh (projectaccess.Fresh): the run's own check filled the cache
-// well inside projectaccess.CacheTTL, and an answer read back from it could not show a change made
-// since. The facts and the rule's own reads are one decision, held to atDecision's bound together.
+// judge every read is under the judge's bound on Dispatch (judgeDispatch), so a slow Dispatch
+// leaves the run the time its row needs, and asked of Dispatch afresh (projectaccess.Fresh): the
+// run's own check filled the cache well inside projectaccess.CacheTTL, and an answer read back
+// from it could not show a change made since. The facts and the rule's own reads are one
+// decision, held to atDecision's bound together.
 // A refusal of the judge is record.ErrNotApprover. A person's, for a record they may not see, is
 // pgx.ErrNoRows alone, the answer every read of the record gives them (HideUnseen) and an id no
 // record has gives anyone: so the page that decides tells them "no such record"
 // (approval.Page.decide) whatever order its checks are in, and adds no refusal code to the address
 // it sends them to, which would say the record exists.
 func (m *Machine) decisionFacts(ctx context.Context, recordID string, who decider, pre rowFacts, set *policy.Set) (projectFacts, error) {
-	ctx, cancel := decisionReads(ctx, who)
+	ctx, cancel := m.decisionReads(ctx, who)
 	defer cancel()
 	type decided struct {
 		facts projectFacts
@@ -1036,15 +1086,15 @@ func (m *Machine) decisionFacts(ctx context.Context, recordID string, who decide
 }
 
 // decisionReads is the context a decision reads Dispatch on before its transaction: for the model
-// judge, under JudgeDispatch's one bound and asked afresh (projectaccess.Fresh), since its run's
-// own check filled the cache well inside projectaccess.CacheTTL; for a person, ctx itself. A
-// context already under JudgeDispatch keeps its bound (JudgeDispatch), so applyDecisionAttempt's
-// reads and decisionFacts' share one.
-func decisionReads(ctx context.Context, who decider) (context.Context, context.CancelFunc) {
+// judge, under the judge's one bound on Dispatch on the machine's clock (judgeDispatch) and asked
+// afresh (projectaccess.Fresh), since its run's own check filled the cache well inside
+// projectaccess.CacheTTL; for a person, ctx itself. A context already under that bound keeps it
+// (UnderJudgeDispatch), so applyDecisionAttempt's reads and decisionFacts' share one.
+func (m *Machine) decisionReads(ctx context.Context, who decider) (context.Context, context.CancelFunc) {
 	if !who.isJudge() {
 		return ctx, func() {}
 	}
-	bounded, cancel := JudgeDispatch(ctx)
+	bounded, cancel := m.judgeDispatch(ctx)
 	return projectaccess.Fresh(bounded), cancel
 }
 

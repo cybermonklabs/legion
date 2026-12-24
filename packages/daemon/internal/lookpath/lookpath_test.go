@@ -1,17 +1,18 @@
 package lookpath
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"syscall"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
-// On resolves an executable on the PATH it is given, skipping a relative element (as
-// exec.LookPath refuses the result it would give), an empty one, a directory sharing the name,
-// and a file without an execute bit; among several matches the first element wins; a name on no
-// element answers false.
 func TestOnReadsThePATHItIsGiven(t *testing.T) {
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -31,7 +32,14 @@ func TestOnReadsThePATHItIsGiven(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workdir, "relative", "bin", "tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	searchPath := "relative/bin:" + bin
+	fifos := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(fifos, "tool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(fifos, "tool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	searchPath := "relative/bin:" + fifos + ":" + bin
 	if got, ok := On(searchPath, "tool"); !ok || got != filepath.Join(bin, "tool") {
 		t.Errorf("On(tool) = %q, %t, want %s", got, ok, filepath.Join(bin, "tool"))
 	}
@@ -52,7 +60,6 @@ func TestOnReadsThePATHItIsGiven(t *testing.T) {
 	}
 }
 
-// Among two elements both carrying the name, the first wins.
 func TestOnPrefersTheFirstMatchingElement(t *testing.T) {
 	first, second := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(first, "tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -67,10 +74,6 @@ func TestOnPrefersTheFirstMatchingElement(t *testing.T) {
 	}
 }
 
-// Others lists every executable of the name in PATH order with its entry's index, leaving out
-// every entry that is the directory own, a symbolic link to it included, and answers own's first
-// index. An empty entry, a file with no execute bit and a directory of the name are left out, and a
-// relative entry is kept.
 func TestOthersListsEveryExecutableOutsideOneDirectory(t *testing.T) {
 	own, first, second, plain := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	for _, dir := range []string{own, first, second} {
@@ -107,8 +110,6 @@ func TestOthersListsEveryExecutableOutsideOneDirectory(t *testing.T) {
 	}
 }
 
-// Kind reads a `#!` script, an ELF program, a file that is neither, and a file shorter than either
-// mark, and refuses a file it cannot open.
 func TestKindReadsTheFirstBytes(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {
@@ -133,5 +134,75 @@ func TestKindReadsTheFirstBytes(t *testing.T) {
 	}
 	if _, _, err := Kind(filepath.Join(dir, "missing")); err == nil {
 		t.Error("Kind of a missing file answered no error")
+	}
+}
+
+const ompWrapper = `#!/bin/sh
+# agent-session omp wrapper: installed entry point
+real="$(dirname -- "$(readlink -f -- "$0")")/omp.real"
+exec "$real" "$@"
+`
+
+func TestResolveSessionAgentReportsAnUnreadableOMPEntry(t *testing.T) {
+	entry := filepath.Join(t.TempDir(), "omp")
+	if err := testexec.WriteFile(entry, []byte(ompWrapper), 0o111); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(entry)
+	if err == nil {
+		f.Close()
+		t.Skip("this process can read files without read permission")
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("setting up an unreadable entry: %v", err)
+	}
+	if path, err := ResolveSessionAgent(entry); path != "" || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("ResolveSessionAgent = (%q, %v); want a permission error and no executable", path, err)
+	}
+}
+
+func TestResolveSessionAgentRejectsAnUnsafeOMPWrapperInstallation(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		entryMode   fs.FileMode
+		backingMode fs.FileMode
+		backingLink bool
+	}{
+		{name: "missing backing file", entryMode: 0o755},
+		{name: "symlink backing file", entryMode: 0o755, backingMode: 0o755, backingLink: true},
+		{name: "group-writable backing file", entryMode: 0o755, backingMode: 0o775},
+		{name: "nonexecutable backing file", entryMode: 0o755, backingMode: 0o644},
+		{name: "world-writable entry", entryMode: 0o757, backingMode: 0o755},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := filepath.Join(t.TempDir(), "omp")
+			if err := testexec.WriteFile(entry, []byte(ompWrapper), tc.entryMode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(entry, tc.entryMode); err != nil {
+				t.Fatal(err)
+			}
+			backing := entry + ".real"
+			if tc.backingMode != 0 {
+				file := backing
+				if tc.backingLink {
+					file += ".target"
+				}
+				if err := testexec.WriteFile(file, nil, tc.backingMode); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(file, tc.backingMode); err != nil {
+					t.Fatal(err)
+				}
+				if tc.backingLink {
+					if err := os.Symlink(file, backing); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if path, err := ResolveSessionAgent(entry); path != "" || err == nil {
+				t.Fatalf("ResolveSessionAgent = (%q, %v); want a refusal and no executable", path, err)
+			}
+		})
 	}
 }

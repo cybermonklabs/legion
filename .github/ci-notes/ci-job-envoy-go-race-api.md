@@ -1,8 +1,9 @@
-# Notes for the envoy-go-race-api job's steps
+# Notes for the API's race test shards
 
-The derivations and the history of `.github/workflows/ci-job-envoy-go-race-api.yaml`, which points
-into this file. Each `# why:` line of that workflow names the section below that holds the
-derivation or the record its job or step rests on. A value's own arithmetic stays beside the value.
+The envoy-go-race-api job and its workflow are gone: the API's race tests are Bazel targets, which
+the test legs of `.github/workflows/ci.yaml` run wherever a change reaches them
+([graph selection](ci-job-targets.md#graph-selection-and-partitioning)). The section below keeps
+the record of the three legs the job ran.
 
 ## Why the API's tests run in three legs
 
@@ -35,27 +36,29 @@ times, or that over 8 where it runs beside others, and the three groups model 35
 that runs alone is still the floor of its leg, and the longest is now that one at 95 s, so three
 legs are far from it.
 
-The groups are `.github/go-legs/packages/envoy/internal/dispatch/api.yaml`, one group per leg, and
-the rules they keep are in
-[ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs): each test
-in exactly one group, held by `.github/scripts/go_legs.py` before the leg runs; an anchored
-`-run`; a leg that runs a group runs that package alone; and the old check-run name on a job that
-waits for the legs.
+The groups were `packages/envoy/internal/dispatch/api/test_groups.bzl`'s GROUPS, one
+`go_test_part` per earlier group, each compiling the 1,837-file package again, and their hand-kept
+lists of test names made the package's `BUILD.bazel` the file the most queue entries changed. They
+are gone. The 48 shards (`api_test` and `api_test_shard_2` through `api_test_shard_48`) run one race
+binary that Bazel compiles and links once. Each is a test target of its own, so the partition of
+its class places each in a leg as it places any test. `bazel/go/wrapper.sh --shard` hands rules_go's
+test main its shard (`TEST_SHARD_INDEX`, `TEST_TOTAL_SHARDS`), and the main runs the tests whose
+place in the binary's list falls to it. Bazel's own `shard_count` would run every shard of one
+target in one leg. A test added, renamed or removed lands in a shard with no edit of `BUILD.bazel`,
+whose `srcs` is a glob, and `api_test_shards_test` holds each test the binary lists to exactly one
+shard (`bazel/go/shard-partition-check.sh`). The race parts that run apart (the access-plan check,
+the dispatch command's test, the tests that open no database) run the same binary (`shared`), and
+the plain parts run one plain binary, `api_norace_test`'s. Each part's anchored `-test.run` and
+`api_test`'s `-test.skip` of those lists are held by `.github/scripts/go_name_lists.py` (rules 1, 4
+and 5): each test in one target of its build.
 
-What is new here, beside the daemon's: the step runs through
-`packages/envoy/scripts/database-skips.sh`, which counts the run's skips. A leg runs a share of the
-package, so that script takes the leg's `-run=^(…)$` as its own argument. An `EXPECTED_SKIPS` line
-whose test the package still has and the pattern leaves out is another leg's and is not held in
-this one; without that, every leg would report `database_skips=UNKNOWN` for the expected skips its
-group does not hold. A line whose test the package no longer has is held in every leg, so a deleted
-or renamed test's line still reads `UNKNOWN` (`packages/envoy/scripts/database-skips.test.sh`,
-control 7).
+The package's `EXPECTED_SKIPS` lines name tests of every shard. Each shard runs the database-skip
+count over its own log after its tests pass, as its `check` (bazel/go/defs.bzl):
+packages/envoy/scripts/database-skips-check.sh feeds the shard's own `test.log` to
+`packages/envoy/scripts/database-skips.sh --report` with its `-test.skip` and the shard's two
+lists (`--shard`), so a database skip that `EXPECTED_SKIPS` does not name fails it, and a line of
+another shard's test is not held to this shard's log.
 
-The `packages/envoy` entry of `.github/go-legs.yaml` lists every package of the module in one place:
-a leg of envoy-go, envoy-go-race, envoy-go-race-api or envoy-go-race-docs, or `elsewhere` with the
-job that runs it; and it names under `unlisted` the plain job, envoy-go, whose last leg runs a
-package no place names. So a pull request that adds an envoy package and no line here does not
-fail these legs: every leg warns, and envoy-go's last leg runs the package, once. A pull request
-that removes or renames a package the entry still names does fail them: `go_legs.py` refuses a
-name `go list ./...` no longer prints, in every leg of every job that reads the entry, until the
-line goes with the package.
+Every `packages/envoy` package lands in a test target, and `bazel/test-inventory.sh` holds every
+test file to one, so a package added later runs where its class and the partition place it with
+no hand edit.

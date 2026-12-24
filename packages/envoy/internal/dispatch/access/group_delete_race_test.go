@@ -3,7 +3,6 @@ package access
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,15 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// awaitGroupLockWaiter waits up to ten seconds for a backend of database to wait on a group's
-// name lock (LockGroupName's statement), and fails the test if the call under test answers on
-// answered first: that call never waited for the lock the test holds.
 func awaitGroupLockWaiter(t *testing.T, database *store.Store, what string, answered <-chan error) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testwait.Until(t, what+" to wait on its group's name lock (the waiters last read)", func() (int, bool) {
 		select {
 		case err := <-answered:
 			t.Fatalf("%s finished (%v) while a write naming its group held the group's name lock; want it to wait", what, err)
@@ -29,24 +25,12 @@ func awaitGroupLockWaiter(t *testing.T, database *store.Store, what string, answ
 		if err != nil {
 			t.Fatalf("count the waiters on a group's name lock: %v", err)
 		}
-		if waiting > 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s never waited on its group's name lock within 10s", what)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return waiting, waiting > 0
+	})
 }
 
-// listWrite is one write of a project's list as the routes run it: LockForAccessWrite, then the
-// write, in the one transaction tx.
 type listWrite func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error)
 
-// raceAgainstDelete opens a write of project's list naming group crew, takes its locks, starts a
-// delete of crew in another transaction, and only then writes and commits, so the delete reaches
-// every lock it can before the write does. Both must commit (no deadlock), and no row may name
-// crew once they have.
 func raceAgainstDelete(t *testing.T, project string, write listWrite) {
 	t.Helper()
 	ctx := context.Background()
@@ -84,13 +68,8 @@ func raceAgainstDelete(t *testing.T, project string, write listWrite) {
 	if err := open.Commit(ctx); err != nil {
 		t.Fatalf("commit the list write: %v", err)
 	}
-	select {
-	case err := <-deleted:
-		if err != nil {
-			t.Fatalf("delete crew after the list write committed: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the delete of crew never finished after the list write committed")
+	if err := testwait.Receive(t, "the delete of crew to finish after the list write committed", deleted); err != nil {
+		t.Fatalf("delete crew after the list write committed: %v", err)
 	}
 
 	var rows int
@@ -104,29 +83,14 @@ func raceAgainstDelete(t *testing.T, project string, write listWrite) {
 	}
 }
 
-// TestAGroupDeletedWhileAListNamesItLeavesNoRow: a group named on a list by a write still open
-// when the group is deleted is off that list once both commit; otherwise the list keeps a row
-// naming a group that no longer exists, and a later group of the same name inherits the project.
 func TestAGroupDeletedWhileAListNamesItLeavesNoRow(t *testing.T) {
 	raceAgainstDelete(t, "PUB", AddPrincipal)
 }
 
-// TestAGroupDeletedWhileItIsTakenOffAListDeadlocksNothing: a delete of a group racing a write
-// that takes the group off a list already naming it both commit. The write holds the project and
-// the list row; the delete, unordered against it, would hold the group and sweep that row, then
-// wait for the project the write holds, while the write waits for the row.
 func TestAGroupDeletedWhileItIsTakenOffAListDeadlocksNothing(t *testing.T) {
 	raceAgainstDelete(t, "OTHER", RemovePrincipal)
 }
 
-// TestAGroupsDeleteReadsEachProjectAfterItsLock: a delete of a group reads each project it takes
-// the group off only once it holds that project's owner lock, so the record of the change it
-// writes there (recordProjectChanges: the project's owner and visibility, which a caller's lost
-// and gained sight is read from) carries every write the project's lock ordered before it. The
-// project.access_changed event itself names only the project and the change, so the record is
-// where a read before the lock would show: an owner written on OTHER by a write that holds OTHER's
-// lock while the delete of crew waits is the owner the delete records; read before the lock, it
-// would record OTHER's owner as it was, and a caller's sight would be judged against it.
 func TestAGroupsDeleteReadsEachProjectAfterItsLock(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -169,12 +133,7 @@ func TestAGroupsDeleteReadsEachProjectAfterItsLock(t *testing.T) {
 	if err := open.Commit(ctx); err != nil {
 		t.Fatalf("commit the list write: %v", err)
 	}
-	var got result
-	select {
-	case got = <-deleted:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the delete of crew never finished after the list write committed")
-	}
+	got := testwait.Receive(t, "the delete of crew to finish after the list write committed", deleted)
 	if got.err != nil {
 		t.Fatalf("delete crew after the list write committed: %v", got.err)
 	}

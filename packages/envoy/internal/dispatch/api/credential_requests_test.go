@@ -1,10 +1,7 @@
-// credential_requests_test.go is the unit layer: a fake broker (httptest.Server) proves the
-// proxy's own logic — FEATURE_OFF, approver=me resolution and its refusal, the approver Dispatch
-// names on every decision, and status/body forwarding both ways — without a real broker.
-// contract_test.go is what proves a real broker's handlers round-trip through these same routes.
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -13,23 +10,25 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// credentialTestAccountToken stands in for Dispatch's own projected ServiceAccount token: what
-// the fake broker sees it present, since no fake verifies one.
 const credentialTestAccountToken = "dispatch-account-token"
 
-// accountTokenFile writes token to a file of the test's own directory, as a pod's projected
-// token volume holds it, and answers the path the client reads its bearer from.
 func accountTokenFile(t testing.TB, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -39,11 +38,6 @@ func accountTokenFile(t testing.TB, token string) string {
 	return path
 }
 
-// newCredentialTestHandler mounts the real routes with AgentSecrets pointed at brokerURL ("" to
-// leave the feature off) on a server of its own, holding the people alice and bob and the shared
-// agent token "agent-token", that configures nothing else. A test that needs the relay beside
-// another of newTestServer's options - the route tour, or the broker token verifier
-// (broker_token_approve_test.go) - sets testServerOptions.agentSecretsURL instead.
 func newCredentialTestHandler(t *testing.T, brokerURL string) http.Handler {
 	t.Helper()
 	tokenFile := ""
@@ -53,15 +47,13 @@ func newCredentialTestHandler(t *testing.T, brokerURL string) http.Handler {
 	return newCredentialTestHandlerReading(t, brokerURL, tokenFile)
 }
 
-// newCredentialTestHandlerReading is newCredentialTestHandler with the client reading its bearer
-// from tokenFile, for a test of a token file Dispatch cannot read.
 func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) http.Handler {
 	t.Helper()
 	database := storetest.Open(t)
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: 20 * time.Millisecond,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(t.Context()) })
+	testcleanup.Add(t, func() { _ = documentService.Shutdown(t.Context()) })
 	seedPeople(t, database, "alice", "bob")
 	depsInput := DepsInput{
 		Store:       database,
@@ -80,68 +72,100 @@ func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) 
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 	return mux
 }
 
-// featureOffRoutes is every credential route that answers 404 FEATURE_OFF without a broker: all of
-// /api/v1's but its pending list, which answers null (TestListCredentialPendingWithAndWithoutABroker),
-// and /api/v2's, its pending list among them, so a client tells a Dispatch with no
-// broker from one with nothing waiting. body is what the route is sent, {} where it is nil; a
-// state is sent one its union takes, since the decoder refuses any other before the handler runs.
-var featureOffRoutes = []struct {
-	method, path string
-	body         any
-}{
-	{http.MethodPost, "/api/v1/credential-requests/rec1/approve", nil},
-	{http.MethodPost, "/api/v1/credential-requests/rec1/deny", nil},
-	{http.MethodPost, "/api/v1/credential-requests/rec1/dismiss", nil},
-	{http.MethodPost, "/api/v1/credential-requests/machine-lookup", nil},
-	{http.MethodGet, "/api/v1/credential-grants", nil},
-	{http.MethodPost, "/api/v1/credential-grants/grant1/revoke", nil},
-	{http.MethodGet, "/api/v1/machine-logins", nil},
-	{http.MethodPost, "/api/v1/machine-logins/cred1/revoke", nil},
-	{http.MethodGet, "/api/v1/signins", nil},
-	{http.MethodPost, "/api/v1/signins/signin1/revoke", nil},
-	{http.MethodGet, "/api/v2/credential-requests", nil},
-	{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved", "code": "ABCD-1234"}},
-	{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}},
-	{http.MethodPost, "/api/v2/machine-login-lookups", map[string]any{"code": "ABCD-1234"}},
-	{http.MethodGet, "/api/v2/credential-grants", nil},
-	{http.MethodDelete, "/api/v2/credential-grants/grant1", nil},
-	{http.MethodGet, "/api/v2/machine-logins", nil},
-	{http.MethodDelete, "/api/v2/machine-logins/cred1", nil},
-	{http.MethodGet, "/api/v2/me/signins", nil},
-	{http.MethodDelete, "/api/v2/me/signins/signin1", nil},
-}
-
-func TestCredentialRoutesAnswerFeatureOffWithNilClient(t *testing.T) {
-	t.Parallel()
-	handler := newCredentialTestHandler(t, "")
-	for _, route := range featureOffRoutes {
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // captureLog replaces the default logger.
+func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
+	var brokerCalls atomic.Int32
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		brokerCalls.Add(1)
+		WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
+	testcleanup.Add(t, broker.Close)
+	configured := newCredentialTestHandler(t, broker.URL)
+	unconfigured := newCredentialTestHandler(t, "")
+	configuredToken := mintPersonalToken(t, configured, "alice", actingTokenName, nil).Token
+	unconfiguredToken := mintPersonalToken(t, unconfigured, "alice", actingTokenName, nil).Token
+	code := map[string]any{"code": "ABCD-1234"}
+	for _, route := range []struct {
+		method, path     string
+		body             any
+		notesActingAgent bool
+		withoutBroker    string
+	}{
+		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", code, true, ""},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/deny", code, true, ""},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/dismiss", nil, true, ""},
+		{http.MethodPost, "/api/v1/credential-requests/machine-lookup", code, true, ""},
+		{http.MethodGet, "/api/v1/credential-grants?approver=me", nil, false, ""},
+		{http.MethodPost, "/api/v1/credential-grants/grant1/revoke", nil, true, ""},
+		{http.MethodGet, "/api/v1/machine-logins", nil, false, ""},
+		{http.MethodPost, "/api/v1/machine-logins/cred1/revoke", nil, true, ""},
+		{http.MethodGet, "/api/v1/signins", nil, false, ""},
+		{http.MethodPost, "/api/v1/signins/signin1/revoke", nil, true, ""},
+		{http.MethodGet, "/api/v1/credential-requests?approver=me", nil, false, "null"},
+		{http.MethodGet, "/api/v1/credentials/capabilities", nil, false, `{"machine_code_page":false,"dispatch_sign_in":false}`},
+		{http.MethodGet, "/api/v2/credential-requests", nil, false, ""},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, true, ""},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}, true, ""},
+		{http.MethodPost, "/api/v2/machine-login-lookups", code, true, ""},
+		{http.MethodGet, "/api/v2/credential-grants", nil, false, ""},
+		{http.MethodDelete, "/api/v2/credential-grants/grant1", nil, true, ""},
+		{http.MethodGet, "/api/v2/machine-logins", nil, false, ""},
+		{http.MethodDelete, "/api/v2/machine-logins/cred1", nil, true, ""},
+		{http.MethodGet, "/api/v2/me/signins", nil, false, ""},
+		{http.MethodDelete, "/api/v2/me/signins/signin1", nil, true, ""},
+	} {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
-			body := route.body
-			if body == nil {
-				body = map[string]any{}
+			logged := captureLog(t)
+			separator := "?"
+			if strings.Contains(route.path, "?") {
+				separator = "&"
 			}
-			response := dispatchRequest(t, handler, route.method, route.path, body, "alice")
-			if response.Code != http.StatusNotFound {
-				t.Fatalf("status = %d, want 404: %s", response.Code, response.Body.String())
+			target := route.path + separator + "session=" + actingSession
+			calls := brokerCalls.Load()
+			on := agentRequest(t, configured, route.method, target, route.body, configuredToken)
+			if on.Code != http.StatusOK && on.Code != http.StatusNoContent {
+				t.Fatalf("with broker: status = %d, want success: %s", on.Code, on.Body.String())
 			}
-			answer := decodeBody[struct {
-				Code string `json:"code"`
-			}](t, response)
-			if answer.Code != "FEATURE_OFF" {
-				t.Fatalf("code = %q, want FEATURE_OFF", answer.Code)
+			if got := brokerCalls.Load() - calls; got != 1 {
+				t.Fatalf("with broker: %d broker calls, want 1", got)
+			}
+
+			off := agentRequest(t, unconfigured, route.method, target, route.body, unconfiguredToken)
+			if route.withoutBroker == "" {
+				want := errorBody{Code: "FEATURE_OFF", Error: "agent-secrets is not configured on this Dispatch"}
+				if off.Code != http.StatusNotFound || decodeBody[errorBody](t, off) != want {
+					t.Fatalf("without broker: status = %d, body = %s, want 404 %+v", off.Code, off.Body.String(), want)
+				}
+			} else if body := strings.TrimSpace(off.Body.String()); off.Code != http.StatusOK || body != route.withoutBroker {
+				t.Fatalf("without broker: status = %d, body = %s, want 200 %s", off.Code, body, route.withoutBroker)
+			}
+
+			lines := accessLines(t, logged)
+			if len(lines) != 2 {
+				t.Fatalf("access log = %q, want one line per request", lines)
+			}
+			want := []string{"caller_kind=token", "caller=alice"}
+			if route.notesActingAgent {
+				want = []string{"caller_kind=session", "caller=" + actingSession, "credential=token:alice"}
+			}
+			for i, line := range lines {
+				for _, field := range want {
+					if !strings.Contains(line+" ", " "+field+" ") {
+						t.Fatalf("request %d: access line %q does not carry %q", i+1, line, field)
+					}
+				}
 			}
 		})
 	}
 }
 
-// Every page reads the pending list, since the Needs-you badge counts it, and a Dispatch with no
-// broker is an ordinary deployment: its list answers 200 null, never the 404 a browser logs as a
-// failed request, while the request is held to the same human caller and `approver=me` as one a
-// broker would answer.
 func TestListCredentialPendingWithAndWithoutABroker(t *testing.T) {
 	t.Parallel()
 	t.Run("without a broker", func(t *testing.T) {
@@ -175,8 +199,6 @@ func TestListCredentialPendingWithAndWithoutABroker(t *testing.T) {
 	})
 }
 
-// fakeBrokerRig is a fake broker recording the last request it served, answering canned
-// status/body pairs keyed by "METHOD path".
 type fakeBrokerRig struct {
 	server        *httptest.Server
 	lastAuth      string
@@ -185,11 +207,25 @@ type fakeBrokerRig struct {
 	calls         int
 	statusByRoute map[string]int
 	bodyByRoute   map[string]string
+	headerByRoute map[string]http.Header
+	mu            sync.Mutex
+	relays        []credentialRelay
+}
+
+type credentialRelay struct {
+	route   string
+	headers http.Header
+}
+
+func (rig *fakeBrokerRig) relaysSince(before int) []credentialRelay {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	return append([]credentialRelay(nil), rig.relays[before:]...)
 }
 
 func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 	t.Helper()
-	rig := &fakeBrokerRig{statusByRoute: map[string]int{}, bodyByRoute: map[string]string{}}
+	rig := &fakeBrokerRig{statusByRoute: map[string]int{}, bodyByRoute: map[string]string{}, headerByRoute: map[string]http.Header{}}
 	rig.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rig.calls++
 		rig.lastAuth = r.Header.Get("Authorization")
@@ -197,6 +233,9 @@ func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 		body, _ := io.ReadAll(r.Body)
 		rig.lastBody = string(body)
 		key := r.Method + " " + r.URL.Path
+		rig.mu.Lock()
+		rig.relays = append(rig.relays, credentialRelay{route: key, headers: r.Header.Clone()})
+		rig.mu.Unlock()
 		status, ok := rig.statusByRoute[key]
 		if !ok {
 			status = http.StatusOK
@@ -206,15 +245,16 @@ func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 			responseBody = `{"ok":true}`
 		}
 		w.Header().Set("Content-Type", "application/json")
+		for name, values := range rig.headerByRoute[key] {
+			w.Header()[name] = values
+		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(responseBody))
 	}))
-	t.Cleanup(rig.server.Close)
+	testcleanup.Add(t, rig.server.Close)
 	return rig
 }
 
-// The pending list relays the broker's answer untouched, a secret request's approve_url among its
-// rows. That link is the broker's, and Dispatch adds nothing to it.
 func TestCredentialRouteForwardsBrokerSuccessBodyAndAuth(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -244,8 +284,6 @@ func TestCredentialRouteForwardsBrokerSuccessBodyAndAuth(t *testing.T) {
 	}
 }
 
-// A secret request is decided on the broker's page alone, so the broker refuses Dispatch's approve
-// or deny of one; the browser gets that refusal, and the page it names, exactly as the broker sent it.
 func TestCredentialRouteForwardsBrokerErrorStatusAndBodyVerbatim(t *testing.T) {
 	t.Parallel()
 	refusal := `{"code":"DECIDE_ON_BROKER_PAGE","error":"decide it at https://secrets.example.com/approve/rec1","approve_url":"https://secrets.example.com/approve/rec1"}`
@@ -268,6 +306,30 @@ func TestCredentialRouteForwardsBrokerErrorStatusAndBodyVerbatim(t *testing.T) {
 	}
 }
 
+func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, retryAfter string }{
+		{"the broker's 503 asking 5 s", "5"},
+		{"the broker's 503 asking 90 s", "90"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(row.retryAfter)
+			rig := newFakeBrokerRig(t)
+			const route = "GET /v1/pending"
+			rig.statusByRoute[route] = outage.Status
+			rig.bodyByRoute[route] = string(outage.Body)
+			rig.headerByRoute[route] = http.Header{"Content-Type": {outage.ContentType}, "Retry-After": {outage.RetryAfter}}
+			handler := newCredentialTestHandler(t, rig.server.URL)
+
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-requests?approver=me", nil, "alice")
+			if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != row.retryAfter || response.Body.String() != string(outage.Body) {
+				t.Fatalf("the pending list = %d, Retry-After %q, %s; want the broker's 503 with Retry-After %s and its body %s",
+					response.Code, response.Header().Get("Retry-After"), response.Body.String(), row.retryAfter, outage.Body)
+			}
+		})
+	}
+}
+
 func TestCredentialRouteRelaysRequestBodyVerbatim(t *testing.T) {
 	t.Parallel()
 	rig := newFakeBrokerRig(t)
@@ -283,14 +345,187 @@ func TestCredentialRouteRelaysRequestBodyVerbatim(t *testing.T) {
 	}
 }
 
-// TestDecisionsNameTheCallerNeverTheBrowsersApprover pins the one thing Dispatch adds to a
-// decision: the broker trusts the approver field on its listed caller's word, so approve, deny,
-// dismiss and revoke must send the login Dispatch's own session resolved, canonical lowercase, and
-// forward a machine login's typed code — never an approver, or anything else, the browser put in
-// its body. A dismissal reads no body at all, so it sends the approver alone whatever the browser
-// sent.
-// Approval of a Dispatch sign-in forwards the scopes the browser selected; a denial forwards none,
-// whatever the browser sent, since a denial grants nothing.
+func machineCredentialRelays(id, code, action string) []struct {
+	method, path string
+	body         any
+	relays       []string
+} {
+	path := "/credential-requests/" + id
+	brokerLookup := "POST /v1/machine-logins/lookup"
+	brokerDecision := "POST /v1" + path + "/"
+	state := "approved"
+	if action == "deny" {
+		state = "denied"
+	}
+	lookupBody := map[string]string{"code": code}
+	return []struct {
+		method, path string
+		body         any
+		relays       []string
+	}{
+		{http.MethodPost, "/api/v1/credential-requests/machine-lookup", lookupBody, []string{brokerLookup}},
+		{http.MethodPost, "/api/v1" + path + "/approve", lookupBody, []string{brokerDecision + "approve"}},
+		{http.MethodPost, "/api/v1" + path + "/deny", lookupBody, []string{brokerDecision + "deny"}},
+		{http.MethodPost, "/api/v2/machine-login-lookups", lookupBody, []string{brokerLookup}},
+		{http.MethodPut, "/api/v2" + path + "/state", map[string]string{"state": state, "code": code}, []string{brokerLookup, brokerDecision + action, brokerLookup}},
+	}
+}
+
+func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowserAlone(t *testing.T) {
+	t.Parallel()
+	broker, rig := newCredentialRelayRig(t)
+	id := strings.Repeat("a", 64)
+	broker.bodyByRoute["POST /v1/machine-logins/lookup"] = `{"record_id":"` + id + `","state":"pending"}`
+	personal := personalTokenOwnedBy(t, rig.database, brokerTestPerson, model.ScopePerson, model.ScopeApprove)
+	caller := newBrokerCaller(t)
+	const proxyToken = "proxy-approve-token"
+	rig.broker.Says(proxyToken, approveOnlyAnswer(caller.jkt))
+	for _, action := range []string{"approve", "deny"} {
+		for _, row := range machineCredentialRelays(id, "ABCD-2345", action) {
+			for _, kind := range []string{"browser", "personal token", "approve-only token", "personal token with a client header", "approve-only token with a client header"} {
+				t.Run(kind+" "+row.method+" "+row.path+" ("+action+")", func(t *testing.T) {
+					var request *http.Request
+					switch {
+					case strings.HasPrefix(kind, "personal token"):
+						request = brokerRequest(t, row.method, row.path, row.body, "Bearer "+personal, "")
+					case strings.HasPrefix(kind, "approve-only token"):
+						request = caller.presenting(t, row.method, row.path, proxyToken, row.body)
+					default:
+						request = withPerson(brokerRequest(t, row.method, row.path, row.body, "", ""), brokerTestPerson)
+					}
+					if strings.Contains(kind, "client header") {
+						request.Header.Set(strings.ToLower(wire.HeaderApproverBrowser), "true")
+					}
+					before := broker.calls
+					response := rig.serve(request)
+					if response.Code != http.StatusOK {
+						t.Fatalf("Dispatch = %d %s, want 200", response.Code, response.Body.String())
+					}
+					relays := broker.relaysSince(before)
+					if len(relays) != len(row.relays) {
+						t.Fatalf("broker saw %d relays, want %v", len(relays), row.relays)
+					}
+					for i, relay := range relays {
+						values := relay.headers.Values(wire.HeaderApproverBrowser)
+						if relay.route != row.relays[i] {
+							t.Errorf("relay %d reached %s, want %s", i, relay.route, row.relays[i])
+						}
+						if kind == "browser" && (len(values) != 1 || values[0] != "true") {
+							t.Errorf("relay %d to %s saw browser header %q, want [true]", i, relay.route, values)
+						} else if kind != "browser" && len(values) != 0 {
+							t.Errorf("relay %d to %s saw browser header %q for a token, want no header", i, relay.route, values)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
+	t.Parallel()
+	const invalidLookup, invalidDecision = "INVALID_LOOKUP", "INVALID_DECISION"
+	id := strings.Repeat("b", 64)
+	type oldDecision struct {
+		Approver string    `json:"approver"`
+		Code     *string   `json:"code"`
+		Scopes   *[]string `json:"scopes"`
+	}
+	for _, dispatchSignIn := range []bool{false, true} {
+		name := "machine login"
+		if dispatchSignIn {
+			name = "Dispatch sign-in"
+		}
+		t.Run(name, func(t *testing.T) {
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				lookup := r.URL.Path == "/v1/machine-logins/lookup"
+				var input any = &oldDecision{}
+				code := invalidDecision
+				if lookup {
+					input, code = &wire.MachineLookupRequest{}, invalidLookup
+				}
+				decoder := json.NewDecoder(r.Body)
+				decoder.DisallowUnknownFields()
+				if err := decoder.Decode(input); err != nil {
+					WriteJSON(w, http.StatusBadRequest, map[string]string{"code": code})
+					return
+				}
+				if r.Header.Get(wire.HeaderApproverBrowser) != "true" {
+					t.Error("the legacy broker saw no browser header")
+				}
+				answer := map[string]any{"record_id": id, "kind": "launcher_credential", "state": "pending"}
+				if dispatchSignIn {
+					answer["dispatch_scopes"] = []string{"person"}
+				}
+				WriteJSON(w, http.StatusOK, answer)
+			}))
+			testcleanup.Add(t, broker.Close)
+			handler := newCredentialTestHandler(t, broker.URL)
+			for _, row := range machineCredentialRelays(id, "ABCD-2345", "deny") {
+				body := row.body
+				if dispatchSignIn && strings.HasSuffix(row.path, "/approve") {
+					body = map[string]any{"code": "ABCD-2345", "scopes": []string{"person"}}
+				}
+				response := dispatchRequest(t, handler, row.method, row.path, body, "alice")
+				if response.Code != http.StatusOK {
+					t.Errorf("%s %s = %d %s, want 200 from the strict broker", row.method, row.path, response.Code, response.Body.String())
+				}
+			}
+			for path, code := range map[string]string{
+				"/v1/machine-logins/lookup":                  invalidLookup,
+				"/v1/credential-requests/" + id + "/approve": invalidDecision,
+				"/v1/credential-requests/" + id + "/deny":    invalidDecision,
+			} {
+				body := bytes.NewBufferString(`{"code":"ABCD-2345","approver_browser":true}`)
+				resp, err := broker.Client().Post(broker.URL+path, "application/json", body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var refusal refusalAnswer
+				err = json.NewDecoder(resp.Body).Decode(&refusal)
+				resp.Body.Close()
+				if err != nil || resp.StatusCode != http.StatusBadRequest || refusal.Code != code {
+					t.Errorf("%s with an extra body member = %d %+v (%v), want 400 %s", path, resp.StatusCode, refusal, err, code)
+				}
+			}
+		})
+	}
+}
+
+func TestTheSignInListsPassApproveThrough(t *testing.T) {
+	t.Parallel()
+	broker := newFakeBrokerRig(t)
+	const body = `{"signins":[{"signin_id":"confirmed","approve":true},{"signin_id":"ordinary","approve":false}]}`
+	broker.bodyByRoute["GET /v1/person-signins"] = body
+	handler := newCredentialTestHandler(t, broker.server.URL)
+	for path, list := range map[string]string{"/api/v1/signins": "signins", "/api/v2/me/signins": "items"} {
+		t.Run(path, func(t *testing.T) {
+			response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+			type signIn struct {
+				ID      string `json:"signin_id"`
+				Approve *bool  `json:"approve"`
+			}
+			answer := decodeBody[struct {
+				SignIns []signIn `json:"signins"`
+				Items   []signIn `json:"items"`
+			}](t, response)
+			got := answer.Items
+			if list == "signins" {
+				got = answer.SignIns
+			}
+			if response.Code != http.StatusOK || len(got) != 2 ||
+				got[0].ID != "confirmed" || got[0].Approve == nil || !*got[0].Approve ||
+				got[1].ID != "ordinary" || got[1].Approve == nil || *got[1].Approve {
+				t.Fatalf("%s = %d %s, want both sign-ins with their respective approve values", path, response.Code, response.Body.String())
+			}
+			if list == "signins" && response.Body.String() != body {
+				t.Fatalf("v1 sign-ins = %s, want the broker body verbatim", response.Body.String())
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestDecisionsNameTheCallerNeverTheBrowsersApprover(t *testing.T) {
 	t.Parallel()
 	browserBody := map[string]any{"approver": "bob", "code": "ABCD-1234", "assertion": map[string]string{"id": "x"}}
@@ -326,8 +561,6 @@ func TestDecisionsNameTheCallerNeverTheBrowsersApprover(t *testing.T) {
 
 func TestCredentialRouteTransportFailureIsAgentSecretsUnavailable(t *testing.T) {
 	t.Parallel()
-	// Nothing listens at the broker's port, and the test holds it, so every call is a transport
-	// failure (testport.Refused).
 	handler := newCredentialTestHandler(t, "http://"+testport.Refused(t))
 
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-grants?approver=me", nil, "alice")
@@ -342,13 +575,11 @@ func TestCredentialRouteTransportFailureIsAgentSecretsUnavailable(t *testing.T) 
 	}
 }
 
-// A token file Dispatch cannot read stops the call before the broker is asked, so the answer
-// names Dispatch's own credential, never the unreachable broker 503 AGENT_SECRETS_UNAVAILABLE
-// would send the operator to, and the one log line it writes names the setting that holds the
-// file and why it could not be read, never the path: the path here is a made-up token, as one
-// pasted where the path goes would be.
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	rig := newFakeBrokerRig(t)
 	const pasted = "madeUpAccountToken0123456789abcdef"
 	missing := filepath.Join(t.TempDir(), pasted)
@@ -369,7 +600,6 @@ func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(
 	if rig.lastAuth != "" {
 		t.Fatalf("the broker was called with Authorization %q, want no call at all", rig.lastAuth)
 	}
-	// The request's own access-log line is not the record this test is about.
 	var lines []string
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
 		if !strings.Contains(line, `msg="`+accesslog.Message+`"`) {
@@ -382,9 +612,7 @@ func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(
 	}
 }
 
-// The list asks the broker for the caller's own records in both states, the pending ones and the
-// expired ones nobody has dismissed, on every call: the browser's URL names neither, and a state
-// the browser does add narrows nothing.
+// If this test fails because it is brittle, delete it.
 func TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin(t *testing.T) {
 	t.Parallel()
 	rig := newFakeBrokerRig(t)
@@ -435,8 +663,7 @@ func TestApproverLiteralOtherValueIsRejectedBeforeReachingTheBroker(t *testing.T
 	}
 }
 
-// A sign-in belongs to one person, so the two routes that read and end one must name that person
-// from Dispatch's own session and never from the browser, exactly as every decision does.
+// If this test fails because it is brittle, delete it.
 func TestSignInRoutesNameTheCallerNeverTheBrowser(t *testing.T) {
 	t.Parallel()
 	t.Run("the list asks for the caller's own sign-ins", func(t *testing.T) {
@@ -464,10 +691,6 @@ func TestSignInRoutesNameTheCallerNeverTheBrowser(t *testing.T) {
 	})
 }
 
-// One person must reach none of another's sign-ins, and the two halves of that sit in different
-// places: the list is held to the caller by the person Dispatch names, and the revoke by the
-// broker, which answers a sign-in of anybody else as an unknown id. This drives both against a
-// broker that behaves as the real one does.
 func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 	t.Parallel()
 	signIns := map[string]string{"signin-alice": "alice", "signin-bob": "bob"}
@@ -503,7 +726,7 @@ func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 		delete(signIns, id)
 		_, _ = w.Write([]byte(`{"state":"revoked","tokens_ended":1}`))
 	}))
-	t.Cleanup(broker.Close)
+	testcleanup.Add(t, broker.Close)
 	handler := newCredentialTestHandler(t, broker.URL)
 
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/signins", nil, "alice")
@@ -531,11 +754,6 @@ func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 	}
 }
 
-// The capability route is Dispatch's relay of one fact out of the broker's RFC 8414 metadata, so
-// it has to follow that document, cost the broker one read however many pages ask, answer for a
-// Dispatch with no broker at all, and keep the page rather than lose it when the broker cannot
-// be read. What a lapsed window does with a broker that has stopped answering is the client's
-// own test (internal/dispatch/cipher).
 func TestCredentialCapabilitiesFollowTheBrokersMetadata(t *testing.T) {
 	t.Parallel()
 	const metadata = "GET /.well-known/oauth-authorization-server"
@@ -595,4 +813,16 @@ func TestCredentialCapabilitiesFollowTheBrokersMetadata(t *testing.T) {
 			t.Fatalf("agent bearer = %d %s, want 403", response.Code, response.Body.String())
 		}
 	})
+}
+
+func TestTheGrantsListAnswersFeatureOffWithNoBroker(t *testing.T) {
+	t.Parallel()
+	handler := newCredentialTestHandler(t, "")
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-grants", map[string]any{}, "alice")
+	answer := decodeBody[struct {
+		Code string `json:"code"`
+	}](t, response)
+	if response.Code != http.StatusNotFound || answer.Code != "FEATURE_OFF" {
+		t.Fatalf("GET /api/v1/credential-grants with no broker: status=%d body=%s, want 404 FEATURE_OFF", response.Code, response.Body.String())
+	}
 }

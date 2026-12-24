@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -24,8 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// wakeRuntime is the smallest workflowRuntime the wake pass and the release gate read: the
-// project, the store and a log a test can read back.
 func wakeRuntime(t *testing.T) (*workflowRuntime, *store.Pool, *bytes.Buffer) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -36,9 +35,6 @@ func wakeRuntime(t *testing.T) (*workflowRuntime, *store.Pool, *bytes.Buffer) {
 	return w, pool, logged
 }
 
-// recordPodWake writes one resume row as a wake's own transaction does (store.RecordPodWakeTx),
-// which is what these tests seed: the whole wake (store.TakePodWake) also marks the wake and
-// cancels a backstop, and neither is what the pass under test reads.
 func recordPodWake(t *testing.T, st *store.Store, res store.PodResume) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -53,7 +49,6 @@ func recordPodWake(t *testing.T, st *store.Store, res store.PodResume) int64 {
 	return id
 }
 
-// recordListenerReady stamps the listener's liveness report at at, as the wake fact does.
 func recordListenerReady(t *testing.T, pool *store.Pool, at time.Time) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into listener_reports (project, ready_at) values ('legion', $1)
@@ -62,9 +57,6 @@ func recordListenerReady(t *testing.T, pool *store.Pool, at time.Time) {
 	}
 }
 
-// R7: the daemon releases nothing unless the Envoy listener has reported itself ready within
-// fifteen minutes. The gate runs before the pass reads a single pod, so a daemon that has heard
-// nothing releases nothing at all rather than deciding each pod and then declining.
 func TestTheDaemonReleasesNothingWithoutAFreshListenerReport(t *testing.T) {
 	t.Parallel()
 	t.Run("no report at all", func(t *testing.T) {
@@ -94,18 +86,14 @@ func TestTheDaemonReleasesNothingWithoutAFreshListenerReport(t *testing.T) {
 	})
 }
 
-// R5: a resume with no first turn ten minutes after its wake writes one warning naming the
-// issue, the role and the step it waits on, and is marked, so it warns once however many passes
-// read it. The clock is the test's: every time comes from the pass's own now.
 func TestAStuckResumeIsWarnedAboutOnceAtTenMinutes(t *testing.T) {
 	t.Parallel()
 	w, pool, logged := wakeRuntime(t)
 	ctx := context.Background()
 	woke := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	id := recordPodWake(t, w.idleStore, store.PodResume{Project: "legion", Issue: "LEGION-208",
-		Role: string(claim.RoleImplementer), Kind: pods.WakeBackstop, At: woke})
+		Role: string(claim.RoleImplementer), Claim: "legion-legion-legion-208-implementer", Kind: pods.WakeBackstop, At: woke})
 
-	// Nine minutes after the wake nothing is stuck yet.
 	w.warnStuckResumes(ctx, woke.Add(workflow.StrandedReleaseWake-time.Minute))
 	if strings.Contains(logged.String(), "has had no first turn") {
 		t.Fatalf("the daemon's log = %q, want no warning before ten minutes", logged)
@@ -114,7 +102,6 @@ func TestAStuckResumeIsWarnedAboutOnceAtTenMinutes(t *testing.T) {
 		t.Fatalf("the resume is marked stuck before ten minutes")
 	}
 
-	// Ten minutes after it, one warning naming the issue, the role and the step.
 	w.warnStuckResumes(ctx, woke.Add(workflow.StrandedReleaseWake))
 	line := logged.String()
 	for _, want := range []string{"has had no first turn", "LEGION-208", string(claim.RoleImplementer), "the replacement pod to be ready"} {
@@ -126,16 +113,14 @@ func TestAStuckResumeIsWarnedAboutOnceAtTenMinutes(t *testing.T) {
 		t.Fatalf("the resume is not marked stuck at ten minutes")
 	}
 
-	// A later pass warns about it no second time: the mark is what takes it out of the read.
 	logged.Reset()
 	w.warnStuckResumes(ctx, woke.Add(time.Hour))
 	if strings.Contains(logged.String(), "has had no first turn") {
 		t.Fatalf("the daemon's log = %q, want the stuck resume warned about once", logged)
 	}
 
-	// A resume whose pod came up but whose role has taken no turn waits on the first turn.
 	later := recordPodWake(t, w.idleStore, store.PodResume{Project: "legion", Issue: "LEGION-208",
-		Role: string(claim.RoleTester), Kind: pods.WakeChecks, At: woke})
+		Role: string(claim.RoleTester), Claim: "legion-legion-legion-208-tester", Kind: pods.WakeChecks, At: woke})
 	if err := w.idleStore.MarkPodResumeReady(ctx, later, woke.Add(time.Minute)); err != nil {
 		t.Fatalf("stamp the pod ready: %v", err)
 	}
@@ -155,21 +140,16 @@ func stuckMark(t *testing.T, pool *store.Pool, id int64) bool {
 	return stuck
 }
 
-// R5 and R9: a backstop that came due while the daemon was down fires at the first pass after it
-// starts. The row is read from the database the restarted daemon opens, and the pass applies one
-// fact per row under the row's own id, so the backstop fires once.
 func TestABackstopThatCameDueWhileTheDaemonWasDownFiresAfterItStarts(t *testing.T) {
 	t.Parallel()
-	w, pool, _ := wakeRuntime(t)
+	_, pool, _ := wakeRuntime(t)
 	ctx := context.Background()
 	due := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-	if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: "LEGION-208",
-		Role: claim.RoleImplementer, ArmedAt: due.Add(-10 * time.Minute), DueAt: due}); err != nil {
-		t.Fatalf("arm the backstop: %v", err)
+	if _, err := pool.Exec(ctx, `insert into pod_wake_backstops (project, issue, role, release_id, armed_at, due_at)
+		values ('legion', 'LEGION-208', 'implementer', 0, $1, $2) on conflict do nothing`, due.Add(-10*time.Minute), due); err != nil {
+		t.Fatalf("arm the backstop with the previous release's insert: %v", err)
 	}
 
-	// The daemon stops and starts again: a new runtime over the same database, holding nothing
-	// of the first one. The armed backstop is still due.
 	restarted := &workflowRuntime{pool: pool, projectID: "legion", idleStore: outboxTreeStore(t, pool),
 		idlePeriod: 10 * time.Minute, log: quietLogger()}
 	records, err := restarted.idleStore.PodRecordsOf("legion")
@@ -182,19 +162,15 @@ func TestABackstopThatCameDueWhileTheDaemonWasDownFiresAfterItStarts(t *testing.
 	if applied.facts != 1 {
 		t.Fatalf("facts applied after the restart = %d, want the one backstop", applied.facts)
 	}
+	if want := mustClaimToken(t, "LEGION-208", claim.RoleImplementer); applied.token != want {
+		t.Fatalf("the due fact named %q, want the implementer's full token %q", applied.token, want)
+	}
 	restarted.fireDueBackstops(ctx, time.Now().UTC())
 	if applied.facts != 1 {
 		t.Fatalf("facts applied by a second pass = %d, want the backstop fired once", applied.facts)
 	}
 }
 
-// A backstop that comes due wakes its pod's lifecycle lane once, whether its fact's commit reply
-// came back or was lost and the store said it committed: the fact's wake queues the role's start
-// row through the project's records, which wake that row's lane once the fact commits
-// (projectRecords.wakeOnCommit), so the pass wakes nothing beside it. The wake's two lines — the
-// close of the resume a pod that went away left open, and the pod coming back — say what the
-// fact's transaction wrote, so each is a hook of its commit: a fact whose commit never landed
-// writes neither, and the pass's retry, which fires the backstop, writes each once.
 func TestADueBackstopWakesItsPodsLifecycleLaneOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -214,18 +190,16 @@ func TestADueBackstopWakesItsPodsLifecycleLaneOnce(t *testing.T) {
 				State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Session: "ses-implementer"}); err != nil {
 				t.Fatalf("store the released implementer: %v", err)
 			}
-			// An earlier wake's resume, open when the pod went away again: the release recorded
-			// after it stands above it, so this wake closes it before it takes its own.
 			woke := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 			recordPodWake(t, w.idleStore, store.PodResume{Project: "legion", Issue: pauseIssue,
-				Role: string(claim.RoleImplementer), Kind: pods.WakeBackstop, At: woke})
+				Role: string(claim.RoleImplementer), Claim: string(mustClaimToken(t, pauseIssue, claim.RoleImplementer)), Kind: pods.WakeBackstop, At: woke})
 			if _, _, err := w.idleStore.RecordPodRelease(ctx, store.PodRelease{Project: "legion", Issue: pauseIssue, Generation: 1,
 				Roles: []string{string(claim.RoleImplementer)}, At: woke.Add(time.Minute)}); err != nil {
 				t.Fatalf("record the pod's release: %v", err)
 			}
-			// The release armed the backstop (ArmPodBackstop refuses a backstop with no arm time).
 			if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: pauseIssue,
-				Role: claim.RoleImplementer, ArmedAt: woke.Add(time.Minute), DueAt: time.Now().UTC().Add(-time.Minute)}); err != nil {
+				Claim: mustClaimToken(t, pauseIssue, claim.RoleImplementer),
+				Role:  claim.RoleImplementer, ArmedAt: woke.Add(time.Minute), DueAt: time.Now().UTC().Add(-time.Minute)}); err != nil {
 				t.Fatalf("arm the backstop: %v", err)
 			}
 			podRecords, err := w.idleStore.PodRecordsOf("LEGION")
@@ -235,7 +209,7 @@ func TestADueBackstopWakesItsPodsLifecycleLaneOnce(t *testing.T) {
 			logs := &syncBuffer{}
 			records := projectRecords{Store: record.NewStore(), project: "LEGION", wake: w.wakeOutbox, log: quietLogger()}
 			w.handlers = []intake.Handler{workflow.New(records, workflow.Config{Project: "LEGION", Pods: podRecords, Linger: time.Hour},
-				slog.New(slog.NewTextHandler(logs, nil)))}
+				slog.New(slog.NewTextHandler(logs, nil)), workflowtest.Core)}
 			wakes := recordLaneWakes(w, pauseIssue)
 			starts := func() int {
 				t.Helper()
@@ -278,12 +252,10 @@ func TestADueBackstopWakesItsPodsLifecycleLaneOnce(t *testing.T) {
 	}
 }
 
-// backstopHandler is the workflow engine's backstop arm as this test needs it: it counts the
-// facts it is handed and fires the row conditionally, as the engine does, so a backstop two
-// passes read is seen to fire once.
 type backstopHandler struct {
 	records *store.PodRecords
 	facts   int
+	token   claim.Token
 }
 
 func (h *backstopHandler) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -296,10 +268,10 @@ func (h *backstopHandler) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact
 		return intake.Result{}, err
 	}
 	h.facts++
+	h.token = due.Claim
 	return intake.Result{}, nil
 }
 
-// terminalHandler counts the workflow facts a claim's durable states applied, by their kind.
 type terminalHandler struct {
 	mu    sync.Mutex
 	facts []string
@@ -323,18 +295,6 @@ func (h *terminalHandler) applied() []string {
 	return append([]string(nil), h.facts...)
 }
 
-// A supervisor keeps one durable-state callback (supervisor.OnDurableState assigns it), so the
-// daemon's two readers of those states are one callback: the workflow facts a claim's ready and
-// failure are, and the stamps a released pod's resume is measured by. Registering them as two
-// callbacks left only the second, which dropped every ClaimReady and ClaimFailed the workflow
-// runs on.
-//
-// The callback is taken from the supervisor the boot's attach installed it on, never called as a
-// method: a second registration in attach would be the same defect again, and only the hook the
-// supervisor ends up holding shows it.
-//
-// R5: the first turn is stamped from the woken claim reaching working, not from a delivery's
-// confirmation, because a wake for a notice or a hook prompt carries no delivery.
 func TestTheDaemonsOneDurableStateCallbackCarriesTheFactsAndTheResumeStamps(t *testing.T) {
 	t.Parallel()
 	w, pool, _ := wakeRuntime(t)
@@ -342,13 +302,13 @@ func TestTheDaemonsOneDurableStateCallbackCarriesTheFactsAndTheResumeStamps(t *t
 	w.handlers = []intake.Handler{facts}
 	woke := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	id := recordPodWake(t, w.idleStore, store.PodResume{Project: "legion", Issue: "LEGION-208",
-		Role: string(claim.RoleImplementer), Kind: pods.WakeRoleMessage, At: woke})
+		Role: string(claim.RoleImplementer), Claim: "legion-legion-208-implementer", Kind: pods.WakeRoleMessage, At: woke})
 	held := supervise.Claim{Token: "legion-legion-208-implementer", Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	sup := newSupervisor(ctx, w.idleStore, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, w.idleStore, "legion", "LEGION", t.TempDir(), quietLogger())
 	w.attach(&supervision{supervisor: sup, log: quietLogger(), refreshGate: supervise.NewRefreshGate(0)})
 	hook := sup.durableState
 	if hook == nil {
@@ -370,8 +330,6 @@ func TestTheDaemonsOneDurableStateCallbackCarriesTheFactsAndTheResumeStamps(t *t
 	}
 }
 
-// awaitResume waits for the resume's column to be stamped: the stamps are written off the
-// machine's goroutine, so the callback returns before the write lands.
 func awaitResume(t *testing.T, pool *store.Pool, id int64, column string) {
 	t.Helper()
 	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
