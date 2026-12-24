@@ -1204,6 +1204,9 @@ serialized = serialized
   .replaceAll("{{MERGEABLE}}", pushed?.mergeable ? "MERGEABLE" : "CONFLICTING")
   .replaceAll("{{MERGE_STATE}}", pushed?.mergeable ? "CLEAN" : "DIRTY");
 output = JSON.parse(serialized);
+const runResponse =
+  as === "gh" && args[0] === "run" && args[1] === "view" ? recordOf(output) : undefined;
+const receipt = runResponse && { status: runResponse.status, conclusion: runResponse.conclusion };
 const jsonIndex = args.indexOf("--json");
 if (jsonIndex >= 0 && typeof output === "object" && output !== null) {
   const wanted = (args[jsonIndex + 1] ?? "").split(",");
@@ -1257,4 +1260,4 @@ if (routeExit === 0 && mergedHead === undefined && (prMerge || queued !== undefi
   const expected = prMerge ? matchHead : named("expectedHeadOid", enqueueArgs ?? "");
   mergedHead = expected ?? pushed?.head ?? initialHead();
 }
-exit(routeExit);
+exit(routeExit, receipt === undefined ? {} : { receipt });

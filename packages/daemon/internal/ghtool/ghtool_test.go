@@ -538,7 +538,7 @@ func TestAnAPIEndpointIsReadAsThePathGitHubServes(t *testing.T) {
 			}
 		}
 	}
-	if r := read("graphql", []string{"-f", mutation}); !strings.Contains(r.refusal, "a GraphQL mutation cannot carry the agent's footer") {
+	if r := read("graphql", []string{"-f", mutation}); !strings.Contains(r.refusal, "repos/<owner>/<repo>/issues/<number>/comments") {
 		t.Errorf("a GraphQL mutation is refused with %q, want the mutation's refusal", r.refusal)
 	}
 	if r := read("graphql", []string{"-f", "query={ viewer { login } }"}); r.writes {
@@ -585,22 +585,22 @@ func TestRefusedFormsNeverRun(t *testing.T) {
 		{argv: []string{"co", "5"}, want: `"co" is refused`},
 		{argv: []string{"help", "pr"}, want: `"help" is refused`},
 		{argv: []string{"--version"}, want: `"--version" is refused`},
-		{argv: []string{}, want: "names no gh command"},
+		{argv: []string{}, want: allowedList},
 		{argv: []string{"pr", "view", "5", "-R", "acme/widgets", "--web"}, want: `"--web" opens a web browser`},
 		{argv: []string{"pr", "view", "5", "-R", "acme/widgets", "-w"}, want: `"-w" opens a web browser`},
 		{argv: []string{"run", "view", "7", "-R", "acme/widgets", "--web=true"}, want: "opens a web browser"},
-		{argv: []string{"api", "--hostname", "ghe.example.com", "repos/acme/widgets"}, want: "--hostname sends the request to another host"},
-		{argv: []string{"pr", "comment", "5", "-R", "acme/widgets", "--body-file", "body.md"}, want: "use --body||pass the text itself with --body"},
-		{argv: []string{"pr", "comment", "5", "-R", "acme/widgets", "-F", "body.md"}, want: "pass the text itself with --body"},
-		{argv: []string{"issue", "comment", "3", "-R", "acme/widgets", "-Fbody.md"}, want: "pass the text itself with --body"},
-		{argv: []string{"pr", "review", "5", "-R", "acme/widgets", "--approve", "-F", "-"}, want: "pass the text itself with --body"},
+		{argv: []string{"api", "--hostname", "ghe.example.com", "repos/acme/widgets"}, want: "--hostname"},
+		{argv: []string{"pr", "comment", "5", "-R", "acme/widgets", "--body-file", "body.md"}, want: "`--body`"},
+		{argv: []string{"pr", "comment", "5", "-R", "acme/widgets", "-F", "body.md"}, want: "`--body`"},
+		{argv: []string{"issue", "comment", "3", "-R", "acme/widgets", "-Fbody.md"}, want: "`--body`"},
+		{argv: []string{"pr", "review", "5", "-R", "acme/widgets", "--approve", "-F", "-"}, want: "`--body`"},
 		{argv: []string{"pr", "comment", "5", "-R", "acme/widgets", "--editor"}, want: "--editor opens an editor"},
 		{argv: []string{"pr", "comment", "5", "-R", "acme/widgets", "-e"}, want: "--editor opens an editor"},
-		{argv: []string{"api", "repos/acme/widgets/issues/5/comments", "-F", "body=@body.md"}, want: `"body=@body.md" reads a field's value from a file`},
-		{argv: []string{"api", "repos/acme/widgets/issues/5/comments", "--input", "body.json"}, want: "--input reads the request's body from a file"},
-		{argv: []string{"api", "graphql", "-f", "query=mutation { addComment(input: {subjectId: \"x\", body: \"y\"}) { clientMutationId } }"}, want: "make the write through its REST endpoint"},
-		{argv: []string{"workflow", "run", "ci.yml", "-R", "acme/widgets", "-F", "token=@/etc/passwd"}, want: "reads a field's value from a file"},
-		{argv: []string{"pr", "create", "-R", "acme/widgets", "--recover", "state.json"}, want: "reads a file on the daemon's host"},
+		{argv: []string{"api", "repos/acme/widgets/issues/5/comments", "-F", "body=@body.md"}, want: `"body=@body.md"`},
+		{argv: []string{"api", "repos/acme/widgets/issues/5/comments", "--input", "body.json"}, want: "`-f`"},
+		{argv: []string{"api", "graphql", "-f", "query=mutation { addComment(input: {subjectId: \"x\", body: \"y\"}) { clientMutationId } }"}, want: "repos/<owner>/<repo>/issues/<number>/comments"},
+		{argv: []string{"workflow", "run", "ci.yml", "-R", "acme/widgets", "-F", "token=@/etc/passwd"}, want: "`-f`"},
+		{argv: []string{"pr", "create", "-R", "acme/widgets", "--recover", "state.json"}, want: "`--title`"},
 		{raw: `pr view 5`, want: "takes gh's arguments as a JSON array of strings"},
 		{raw: `["pr", 5]`, want: "takes gh's arguments as a JSON array of strings"},
 		{argv: []string{"api", "-X", "POST", "repos/other/thing/issues/5/comments", "-f", "body=Done."}, want: `the role's GitHub App is not installed on "other"`, readHelp: true},
@@ -617,8 +617,7 @@ func TestRefusedFormsNeverRun(t *testing.T) {
 			raw = args(tc.argv...)
 		}
 		got := Run(context.Background(), Call{Answer: f.answer, Seq: seq, N: seq, Args: raw, Bounds: bounds})
-		ok := slices.ContainsFunc(strings.Split(tc.want, "||"), func(want string) bool { return strings.Contains(got.Output, want) })
-		if got.Ran || got.Exit != -1 || !strings.HasPrefix(got.Output, "refused: ") || !ok {
+		if got.Ran || got.Exit != -1 || !strings.HasPrefix(got.Output, store.RefusedPrefix) || !strings.Contains(got.Output, tc.want) {
 			t.Errorf("gh %s = %+v; want a refusal containing %q, gh never run", raw, got, tc.want)
 		}
 		if ran := f.invocations(false); len(ran) != 0 {
@@ -641,14 +640,14 @@ func missingUsage(agent Agent, output string) []string {
 	}
 	var missing []string
 	for _, want := range []string{
-		"no checkout of any repository", "-R <owner>/<repo>", "a github.com URL", "repos/<owner>/<repo>/… endpoint",
+		"There is no checkout.", "-R <owner>/<repo>", "a GitHub URL", "repos/<owner>/<repo>/pulls",
 		"Your issue's repository is acme/widgets", allowedList, string(example),
 	} {
 		if !strings.Contains(output, want) {
 			missing = append(missing, want)
 		}
 	}
-	switch named := fmt.Sprintf("its pull request is #%d", agent.PullRequest); {
+	switch named := fmt.Sprintf("pull request #%d", agent.PullRequest); {
 	case agent.PullRequest > 0 && !strings.Contains(output, named):
 		missing = append(missing, named)
 	case agent.PullRequest == 0 && strings.Contains(output, "pull request"):
@@ -1098,8 +1097,8 @@ func TestABodyBeginningWithAHyphenIsTextAndTheCallRuns(t *testing.T) {
 	}{
 		{append([]string{"pr", "comment", "5", "--web"}, repo...), "opens a web browser"},
 		{append([]string{"pr", "comment", "5", "-w"}, repo...), "opens a web browser"},
-		{append([]string{"pr", "comment", "5", "--body-file", "body.md"}, repo...), "pass the text itself with --body"},
-		{append([]string{"pr", "review", "5", "--approve", "-F", "body.md"}, repo...), "pass the text itself with --body"},
+		{append([]string{"pr", "comment", "5", "--body-file", "body.md"}, repo...), "`--body`"},
+		{append([]string{"pr", "review", "5", "--approve", "-F", "body.md"}, repo...), "`--body`"},
 	} {
 		seq++
 		f.clearInvocations()
@@ -1196,8 +1195,9 @@ func TestAReviewWithNoRecordedHeadIsRefusedBeforeAnythingRuns(t *testing.T) {
 		seq := i + 1
 		f.clearInvocations()
 		got := f.run(seq, argv...)
-		if got.Ran || got.Exit != -1 || !strings.HasPrefix(got.Output, "refused: your record names no head your round read") ||
-			!strings.Contains(got.Output, "The round waits for the reviewer itself") {
+		if got.Ran || got.Exit != -1 || !strings.HasPrefix(got.Output, store.RefusedPrefix) ||
+			!strings.Contains(got.Output, "no commit recorded for your review round") ||
+			!strings.Contains(got.Output, "the reviewer must run the round") {
 			t.Errorf("gh %q = %+v; want it refused for the head the record does not name", argv, got)
 		}
 		if ran := f.invocations(true); len(ran) != 0 {
@@ -1237,10 +1237,10 @@ func TestAReviewNamingNoPullRequestIsRefusedBeforeAnythingRuns(t *testing.T) {
 		want string
 	}{
 		{[]string{"pr", "review", "5", "--approve"}, "it names no repository"},
-		{[]string{"pr", "review", "-R", "acme/widgets", "--approve"}, "it names no pull request"},
-		{[]string{"pr", "review", "feature-x", "-R", "acme/widgets", "--approve"}, `its selector "feature-x" is no pull request number`},
+		{[]string{"pr", "review", "-R", "acme/widgets", "--approve"}, "-R <owner>/<repo>"},
+		{[]string{"pr", "review", "feature-x", "-R", "acme/widgets", "--approve"}, `"feature-x"`},
 		{[]string{"api", "repos/{owner}/{repo}/pulls/5/reviews", "-f", "event=APPROVE"}, "its endpoint's repository"},
-		{[]string{"api", "repos/acme/widgets/pulls/latest/reviews", "-f", "event=APPROVE"}, `its endpoint's pull request "latest" is no number`},
+		{[]string{"api", "repos/acme/widgets/pulls/latest/reviews", "-f", "event=APPROVE"}, `"latest"`},
 		{[]string{"api", "-X", "PUT", "repos/{owner}/{repo}/pulls/5/reviews/9", "-f", "body=Edited."}, "its endpoint's repository"},
 	} {
 		f.clearInvocations()
@@ -1337,17 +1337,17 @@ func TestNoValueOfAnAllowedCommandIsReadAsAnOption(t *testing.T) {
 	}{
 		{[]string{"pr", "create", "-R", "acme/widgets", "--web"}, "opens a web browser"},
 		{[]string{"pr", "create", "-R", "acme/widgets", "--fill", "-w"}, "opens a web browser"},
-		{[]string{"pr", "create", "-R", "acme/widgets", "--body-file", "body.md"}, "pass the text itself with --body"},
-		{[]string{"pr", "create", "-R", "acme/widgets", "-F", "body.md"}, "pass the text itself with --body"},
-		{[]string{"pr", "create", "-R", "acme/widgets", "--recover", "state.json"}, "reads a file on the daemon's host"},
-		{[]string{"pr", "edit", "5", "-R", "acme/widgets", "--body-file", "body.md"}, "pass the text itself with --body"},
-		{[]string{"pr", "edit", "5", "-R", "acme/widgets", "-Fbody.md"}, "pass the text itself with --body"},
-		{[]string{"pr", "merge", "5", "-R", "acme/widgets", "--squash", "-F", "body.md"}, "pass the text itself with --body"},
-		{[]string{"pr", "revert", "5", "-R", "acme/widgets", "--body-file", "body.md"}, "pass the text itself with --body"},
+		{[]string{"pr", "create", "-R", "acme/widgets", "--body-file", "body.md"}, "`--body`"},
+		{[]string{"pr", "create", "-R", "acme/widgets", "-F", "body.md"}, "`--body`"},
+		{[]string{"pr", "create", "-R", "acme/widgets", "--recover", "state.json"}, "`--title`"},
+		{[]string{"pr", "edit", "5", "-R", "acme/widgets", "--body-file", "body.md"}, "`--body`"},
+		{[]string{"pr", "edit", "5", "-R", "acme/widgets", "-Fbody.md"}, "`--body`"},
+		{[]string{"pr", "merge", "5", "-R", "acme/widgets", "--squash", "-F", "body.md"}, "`--body`"},
+		{[]string{"pr", "revert", "5", "-R", "acme/widgets", "--body-file", "body.md"}, "`--body`"},
 		{[]string{"pr", "list", "-R", "acme/widgets", "--web"}, "opens a web browser"},
 		{[]string{"search", "issues", "-w", "repo:acme/widgets"}, "opens a web browser"},
-		{[]string{"workflow", "run", "ci.yml", "-R", "acme/widgets", "-F", "token=@/etc/passwd"}, "reads a field's value from a file"},
-		{[]string{"pr", "create", "-R", "acme/widgets", "--brand-new", "x", "-w"}, "opens a web browser"},
+		{[]string{"workflow", "run", "ci.yml", "-R", "acme/widgets", "-F", "token=@/etc/passwd"}, "`-f`"},
+		{[]string{"pr", "create", "-R", "acme/widgets", "--brand-new", "x", "-w"}, "`--web`"},
 	} {
 		if why := refusal(tc.argv, commandWords(tc.argv), ""); !strings.Contains(why, tc.want) {
 			t.Errorf("gh %q is refused with %q; want a refusal containing %q", tc.argv, why, tc.want)

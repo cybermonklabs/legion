@@ -1,18 +1,12 @@
 package plainwords
 
-import (
-	_ "embed"
-	"strings"
-)
+import "strings"
 
-//go:embed skill/SKILL.md
-var skillFile string
+//go:generate go run generate.go ../../../../../../skills/plain-words
 
-//go:embed skill/references/patterns.md
-var Patterns string
+const Patterns = patternReferences
 
-//go:embed skill/references/terminology.md
-var Terminology string
+const Terminology = terminologyReference
 
 var Skill = withoutFrontmatter(skillFile)
 

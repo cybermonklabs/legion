@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 var podUpdateAnswer = PodUpdateResponse{
@@ -31,8 +32,12 @@ func podUpdateHarness(t *testing.T, open func(issue string) (PodUpdateResponse, 
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(),
 		Releaser: h.runtime, Trees: h.store, Log: slog.New(slog.NewJSONHandler(logs, nil)),
-		RequestPodUpdate: func(_ context.Context, issue string) (PodUpdateResponse, error) {
-			*asked = append(*asked, issue)
+		RequestPodUpdate: func(_ context.Context, issue string, architect claim.Token) (PodUpdateResponse, error) {
+			if architect != "" {
+				*asked = append(*asked, issue+" by "+string(architect))
+			} else {
+				*asked = append(*asked, issue)
+			}
 			return open(issue)
 		},
 	}).Handler
@@ -44,7 +49,7 @@ func askPodUpdate(h *harness, grant, issue string) *httptest.ResponseRecorder {
 	return h.request(http.MethodPost, "/legion/v1/issues/pod-update", PodUpdateRequest{GrantID: grant, Issue: issue}, nil)
 }
 
-func TestThePodUpdateNeedsAControllerGrantAnIssueKeyAndAnIssueOfTheDaemonsProject(t *testing.T) {
+func TestThePodUpdateNeedsAControllerOrOwnerGrantAnIssueKeyAndAnIssueOfTheDaemonsProject(t *testing.T) {
 	t.Parallel()
 	h, asked, _ := podUpdateHarness(t, func(string) (PodUpdateResponse, error) { return podUpdateAnswer, nil })
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
@@ -58,7 +63,7 @@ func TestThePodUpdateNeedsAControllerGrantAnIssueKeyAndAnIssueOfTheDaemonsProjec
 	}
 	decodeInto(t, minted, &worker)
 
-	refused(t, askPodUpdate(h, worker.GrantID, "LEGION-209"), http.StatusForbidden, "CONTROLLER_REQUIRED")
+	refused(t, askPodUpdate(h, worker.GrantID, "LEGION-209"), http.StatusForbidden, "CONTROLLER_OR_ARCHITECT_REQUIRED")
 	controller := controllerGrant(t, h).GrantID
 	refused(t, askPodUpdate(h, controller, "legion-209"), http.StatusBadRequest, "INVALID_ISSUE")
 	refused(t, askPodUpdate(h, controller, "OTHER-209"), http.StatusNotFound, "NO_CLAIM")
@@ -71,6 +76,48 @@ func TestThePodUpdateNeedsAControllerGrantAnIssueKeyAndAnIssueOfTheDaemonsProjec
 	}
 	if !slices.Equal(*asked, []string{"LEGION-209"}) {
 		t.Fatalf("the daemon was asked for %v, want LEGION-209 alone", *asked)
+	}
+}
+
+func TestThePodUpdateTakesTheGrantOfTheArchitectThatOwnsTheIssue(t *testing.T) {
+	h, asked, _ := podUpdateHarness(t, func(string) (PodUpdateResponse, error) { return podUpdateAnswer, nil })
+	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	seedTree(t, h, "LEGION-208", "LEGION-209")
+	child := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
+	foreign := newLiveClaim(t, h, "LEGION-999", claim.RoleArchitect)
+
+	if recorder := askPodUpdate(h, root.grant(t), "LEGION-208"); recorder.Code != http.StatusOK {
+		t.Fatalf("the root architect's pod update of LEGION-208 = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if recorder := askPodUpdate(h, child.grant(t), "LEGION-209"); recorder.Code != http.StatusOK {
+		t.Fatalf("the child architect's pod update of LEGION-209 = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if text := refused(t, askPodUpdate(h, root.grant(t), "LEGION-209"), http.StatusForbidden, "ISSUE_NOT_OWNED"); !strings.Contains(text, string(child.token)) {
+		t.Errorf("the refusal of the root architect's request for LEGION-209 says %q, want it to name the owner %s", text, child.token)
+	}
+	refused(t, askPodUpdate(h, child.grant(t), "LEGION-208"), http.StatusForbidden, "ISSUE_NOT_OWNED")
+	refused(t, askPodUpdate(h, foreign.grant(t), "LEGION-208"), http.StatusForbidden, "ISSUE_NOT_OWNED")
+	refused(t, askPodUpdate(h, root.grant(t), "LEGION-404"), http.StatusNotFound, "ISSUE_NOT_FOUND")
+	bySelf := []string{"LEGION-208 by " + string(root.token), "LEGION-209 by " + string(child.token)}
+	if !slices.Equal(*asked, bySelf) {
+		t.Fatalf("the daemon was asked for %v, want %v: LEGION-208 and LEGION-209, each by its owner", *asked, bySelf)
+	}
+
+	machine, supervised := h.supervisor.Machine(child.token)
+	if !supervised {
+		t.Fatalf("no machine for %s", child.token)
+	}
+	if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: child.token}); err != nil {
+		t.Fatalf("end the turn of %s: %v", child.token, err)
+	}
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(child.token)+"/suspend", nil); recorder.Code != http.StatusOK {
+		t.Fatalf("the operator's suspension of %s = %d, want 200; body %s", child.token, recorder.Code, recorder.Body)
+	}
+	if recorder := askPodUpdate(h, root.grant(t), "LEGION-209"); recorder.Code != http.StatusOK {
+		t.Fatalf("the root architect's pod update of LEGION-209 after the suspension of its own architect = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if want := append(bySelf, "LEGION-209 by "+string(root.token)); !slices.Equal(*asked, want) {
+		t.Fatalf("the daemon was asked for %v, want %v: LEGION-209 again, by the root architect", *asked, want)
 	}
 }
 

@@ -460,7 +460,7 @@
 ["TestMigrationTimeoutSendsPostgresCancelRequest"]	300
 ["TestMigrationWaitedStarts"]	300
 ["TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites"]	300
-["TestNoReaderObservationQueuesEachRecipientAtomically"]	300
+["TestNoReaderObservationQueuesTheArchitectsNoticeAlone"]	300
 ["TestOldAndNewBackstopWritersShareTheMigratedTable"]	300
 ["TestOnCommitPanicsOutsideATransaction"]	300
 ["TestOnlyTheRunWhoseLeaseAQueueMarkedMakesTheRowDueAgain"]	300

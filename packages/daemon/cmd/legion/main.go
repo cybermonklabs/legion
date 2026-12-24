@@ -83,7 +83,7 @@ func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
 }
 
 func stopLegion(configPath string, stdout, stderr io.Writer) int {
-	cfg, err := config.LoadForLookup(configPath, nil)
+	cfg, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
 		redact.PrintRefusal(stderr, "legion stop", err)
 		return 1
@@ -914,7 +914,7 @@ func stateAddress(configPath string, port int) (string, *config.Config, error) {
 	if configPath == "" {
 		configPath = clicmd.DefaultConfigPath
 	}
-	cfg, err := config.LoadForLookup(configPath, nil)
+	cfg, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
 		return "", nil, err
 	}

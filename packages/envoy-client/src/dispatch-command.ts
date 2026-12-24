@@ -57,14 +57,11 @@ const PREFIXED_FLAGS = [
     value: "<name>",
     names: "a role's name",
     text:
-      "A role the comment mentions, by its name alone, with no role: before it: sends " +
-      "role:<name> in mentions, in the order given among the --mention values. Dispatch " +
-      "delivers the comment to the session that holds the role, whichever session that is, " +
-      "retries a send that does not go through, and records every attempt on the comment. One " +
-      "role per flag, repeated; an empty name is refused before anything is sent. The result " +
-      "reports each attempt's recorded state, holder and kept copy. Its audience is a write-time " +
-      "snapshot, not a delivery receipt. Claims and routes can change before publication. " +
-      "Unknown never means nobody. An older server sends no recipient field and prints no recipient line.",
+      "Pass one nonempty role name per flag, without role:. Mix with --mention to set the order. " +
+      "Dispatch can retry temporary delivery failures. Read the result for the recorded attempts and role holder. " +
+      "An attempt marked kept was queued by Envoy. The audience shows who matches when Dispatch answers, including on replay. " +
+      "Treat it as a snapshot, not a receipt. An unknown audience does not mean nobody. " +
+      "Older servers omit the audience.",
   },
   {
     tool: "dispatch_comment",
@@ -119,8 +116,7 @@ const STDIN_PATHS: ReadonlySet<string> = new Set([
   "/dev/fd/0",
   "/proc/self/fd/0",
 ]);
-const FILE_BYTES_RULE =
-  "Bytes that are not UTF-8 are refused in Dispatch's own words, and nothing is sent.";
+const FILE_BYTES_RULE = "Use UTF-8. Invalid UTF-8 prevents the Dispatch request.";
 const BARE_WORD = /^[A-Za-z0-9_./:@%+=,-]+$/;
 const OPTION_SEPARATOR = ": ";
 
@@ -350,7 +346,7 @@ function placeholder(info: FieldInfo): string {
 }
 
 export const DRY_RUN_HELP =
-  "Checks the arguments as the call would, then prints them as JSON and sends nothing.";
+  "Check the arguments and print them as JSON without sending the request.";
 
 function flagTable(
   spec: DispatchToolSpec,
@@ -376,27 +372,28 @@ function flagTable(
           field,
           action: "file",
           value: "<path>",
-          text: `--${name} read from a file; - reads stdin. ${FILE_BYTES_RULE}`,
+          text: `Read --${name} from a file. Use - for stdin. ${FILE_BYTES_RULE}`,
         });
     } else if (kind === "number") {
       add(`--${name}`, { field, action: "set", value: "<n>", text: about });
     } else if (kind === "boolean") {
       add(`--${name}`, { field, action: "true", text: about });
-      add(`--no-${name}`, { field, action: "false", text: `Sends ${field} as false.` });
+      add(`--no-${name}`, { field, action: "false", text: `Send false for --${name}.` });
     } else if (kind === "options") {
       add(`--${singular(name)}`, {
         field,
         action: "append",
         value: '"<label>: <description>"',
-        text: `${about} One option per flag, repeated; split at the first ": " (without one, the whole value is the label). A label that holds ": " goes in --${name}-json.`.trim(),
+        text: `${about} Repeat the flag for each option. The first ": " separates the label from the description. Omit it for a label alone. Use --${name}-json if a label contains ": ".`.trim(),
       });
       add(`--${name}-json`, {
         field,
         action: "json",
         value: "<json>",
-        text: [`Every option as a JSON list, in place of --${singular(name)}.`, ...info.shape].join(
-          "\n"
-        ),
+        text: [
+          `Pass all options as a JSON list instead of --${singular(name)}.`,
+          ...info.shape,
+        ].join("\n"),
       });
     } else if (kind === "json") {
       add(`--${name}-json`, {
@@ -409,15 +406,15 @@ function flagTable(
         field,
         action: "json-file",
         value: "<path>",
-        text: `--${name}-json read from a file; - reads stdin. ${FILE_BYTES_RULE}`,
+        text: `Read --${name}-json from a file. Use - for stdin. ${FILE_BYTES_RULE}`,
       });
     } else {
-      const none = kind.array === "number-or-null" ? " none is null." : "";
+      const none = kind.array === "number-or-null" ? " Use none or null for a null item." : "";
       add(`--${singular(name)}`, {
         field,
         action: "append",
         value: placeholder(info),
-        text: `${about} One item per flag, repeated.${none}`.trim(),
+        text: `${about} Repeat the flag for each item.${none}`.trim(),
       });
       for (const prefixed of PREFIXED_FLAGS) {
         if (prefixed.tool !== spec.name || prefixed.field !== field) continue;
@@ -435,10 +432,14 @@ function flagTable(
     }
     if (info.clears !== undefined) {
       const sent = info.clears === "null" ? "null" : "an empty list";
-      add(`--clear-${name}`, { field, action: "clear", text: `Sends ${field} as ${sent}.` });
+      add(`--clear-${name}`, {
+        field,
+        action: "clear",
+        text: `Clear the value by sending ${sent}.`,
+      });
     }
   }
-  add("--help", { action: "help", text: "Prints this help." });
+  add("--help", { action: "help", text: "" });
   add("--dry-run", {
     action: "dry-run",
     text: spec.dryRunHelp ?? DRY_RUN_HELP,

@@ -175,25 +175,14 @@ go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/mai
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 
-In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
-every role. `packages/daemon/internal/prompts/roles/pod.md` keeps in the pod the tests and files a role
-added or changed, run by name, such as
-`go -C packages/daemon test ./internal/api -run '^TestName$'`,
-`(cd packages/<package> && bun test <file> -t '<test name>')` and `bun test scripts/<file>`. It
-also lets a role compile what it touched there, as one package's `bun run typecheck` does, and
-vet the packages it touched, such as
-`go -C packages/daemon vet -tags e2e ./internal/<package>/`. It sends a whole module's test run,
-vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy test ./...`,
-`go -C packages/daemon vet -tags e2e ./...` and `go -C packages/daemon build ./...`, and a whole
-Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
-set, to a build Job.
-For heavy runs, use the deployment's runner: `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"`.
-Set `commit` to the full pushed commit ID and `label` to the Bazel test label.
-Run `"$LEGION_REMOTE_TEST" --help` for other modes.
-If the path is unset or is not executable, ask the deployment operator for the runner.
+Roles in a Legion issue pod share a memory limit.
+Run targeted tests by name, and use the [Bazel pod bounds](docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod).
+Leave whole-module builds, vet and tests to a build Job.
+For heavy checks outside CI, run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
+Use `"$LEGION_REMOTE_TEST" --help` for other modes. If the path is unset or not executable, ask the deployment operator for the runner.
 Pull requests build affected targets and run their small tests.
 On a push to main, continuous integration runs the full suite on native x86-64 and Arm runners.
-Follow the project's deployment instructions if they specify a different place for heavy runs.
+Use the deployment's prescribed runner if its instructions put a check or build outside the pod.
 
 In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
 of `$LEGION_TEST_PG_DSN`, the pod's own server.

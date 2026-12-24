@@ -212,8 +212,9 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 	if err := runner.deliverHeld(ctx, row, held); err != nil {
 		t.Fatalf("delivery after launch: %v", err)
 	}
-	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != message || delivered[0].holder != "ses-reviewer" {
-		t.Fatalf("delivered = %+v, want the held message once", delivered)
+	want := message + machine.Claim().ReviewContract(false)
+	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != want || delivered[0].holder != "ses-reviewer" {
+		t.Fatalf("delivered = %+v, want the held message once, ending with the reviewer's contract: %q", delivered, want)
 	}
 }
 

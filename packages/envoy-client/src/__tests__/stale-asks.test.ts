@@ -95,7 +95,7 @@ function promptOf(asks: readonly OpenAsk[], fields: Partial<StaleAskOptions> = {
   return prompt;
 }
 
-const REPLY_INSTRUCTION = "Answer that reply in the same thread first";
+const REPLY_INSTRUCTION = "\n\n[REPLY] ";
 
 const UNPAIRED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
@@ -270,10 +270,9 @@ describe("the instructions follow each due ask's case", () => {
     ],
   ];
   for (const [name, fields] of movedRows) {
-    test(`a moved approval with ${name} is handed back by request-approval, not by a reply`, () => {
+    test(`an approval waiting on the agent after ${name} has no reply instruction`, () => {
       const prompt = promptOf([approval(1, 25, fields)]);
       expect(prompt).toContain("[MOVED, APPROVAL]");
-      expect(prompt).toContain("A reply in its thread does not hand it back");
       expect(prompt).toContain("dispatch request-approval");
       expect(prompt).not.toContain("[REPLY]");
       expect(prompt).not.toContain(REPLY_INSTRUCTION);
@@ -294,6 +293,7 @@ describe("the instructions follow each due ask's case", () => {
     const prompt = promptOf([approval(1, 25, personReplied)]);
     expect(prompt).toContain("[REPLY, APPROVAL]");
     expect(prompt).toContain(REPLY_INSTRUCTION);
+    expect(prompt).toContain("`--turn agent`");
     expect(prompt).not.toContain("[MOVED]");
   });
 
@@ -305,10 +305,11 @@ describe("the instructions follow each due ask's case", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("the closing names the threshold's age and the session's own asks", () => {
+  test("the prompt reports the configured threshold and the session's own asks", () => {
     const prompt = promptOf([ask(1, 3)], { thresholdSeconds: 2 * HOUR_SECONDS });
-    expect(prompt).toContain("named here again only after another 2h");
-    expect(prompt).toContain("only the asks this session authored");
+    expect(prompt).toContain("Of the 1 open ask this session authored");
+    expect(prompt).toContain("at least 2h old");
+    expect(prompt).toContain("due again after the interval set by `ENVOY_STALE_ASK_HOURS`");
   });
 });
 
@@ -368,7 +369,7 @@ describe("the bounds", () => {
     expect(result.displayedDue.length).toBeLessThan(20);
     for (const id of result.displayedDue) expect(prompt).toContain(`ask ${id}`);
     expect(prompt).toContain(`${linkBase}issues/DSP-1/asks/${askId(25)}`);
-    expect(prompt).toContain("[QUESTION] A question: check whether the facts it rests on");
+    expect(prompt).toContain("dispatch edit-ask --ask <id>");
     expect(prompt).toContain("dispatch resolve-ask --ask <id> --kind resolved|retracted");
     expect(prompt).not.toContain("second line");
     const left = 25 - result.displayedDue.length;

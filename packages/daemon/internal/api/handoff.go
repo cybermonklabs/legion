@@ -669,6 +669,9 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 				issue.GitHubRepo, branch)
 		} else {
 			message = fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
+			if recorded == nil {
+				message += noCommitAheadRemedy(issue.Key, s.workingCopyArg(*issue, branch))
+			}
 		}
 		if recorded != nil && recorded.State == record.PullRequestClosed {
 			message += fmt.Sprintf(" pull request #%d is closed; your architect was told and decides this issue's phase.", recorded.Number)
@@ -697,6 +700,12 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		return false, false
 	}
 	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), false
+}
+
+func noCommitAheadRemedy(issue, working string) string {
+	return fmt.Sprintf(" GitHub opens none for a branch with no commit ahead of its base, such as the branch of a root whose code all lands through its children: "+
+		"give it one empty commit first (`jj -R %s new @- -m '%s: the root of its children; no code of its own'`, then `jj -R %s new`), then push.",
+		working, issue, working)
 }
 
 func taskPullRequest(pulls []githubrest.PullRequest, base string) githubrest.PullRequest {

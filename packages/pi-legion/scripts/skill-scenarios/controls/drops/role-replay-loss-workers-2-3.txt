@@ -1,0 +1,1 @@
+- **The memory is shared.** One large run can end the turn of every role. Build and test only what the change touches. CI runs the full suites, and other heavy runs go where the deployment's instructions send them. Tell each subagent these limits, because it runs in the same pod.

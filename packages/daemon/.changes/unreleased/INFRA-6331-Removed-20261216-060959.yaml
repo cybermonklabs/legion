@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The controller's prompt no longer tells it to recover an issue's architect and relay a `workspace-kept` or `workspace-taken` notice to it.
+time: 2026-12-16T06:09:59Z
+custom:
+    Issue: INFRA-6331

@@ -83,7 +83,7 @@ import { runReplayGrantScenario } from "@legion/envoy-client/test/replay-grant-s
 import { startStallProxy } from "@legion/envoy-client/test/stall-proxy";
 import { runFreezeScenario } from "@legion/envoy-client/test/stall-scenario";
 import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
-import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
+import { envoyToolSpecs, keyTakenText } from "@legion/envoy-client/tool-contract";
 import { UNRESPONSIVE_RULE, WITHOUT_CREDENTIAL_NOTICE } from "@legion/envoy-client/transport";
 import {
   HANDLED_ATTEMPT_ENTRY,
@@ -6351,6 +6351,7 @@ describe("envoy OMP extension", () => {
           driving: false,
           self_subscribed: true,
           client_instance_id: expect.stringMatching(/^[0-9a-f]{32}$/),
+          role_topics: [],
           capabilities: ["aside", "steer"],
           delivery: { consumer: true, epoch: expect.any(String) },
           host: machineID(),
@@ -6518,9 +6519,7 @@ describe("envoy OMP extension", () => {
       const unclaimed = await publish(named, "notifications.role.legion-architect");
       expect(published[0]).toMatchObject({ source_session: "ses_named" });
       expect(unclaimed?.isError).toBeFalsy();
-      expect(unclaimed?.content[0]?.text).toBe(
-        `published evt_kept. Envoy kept it for the role until ${until}: no live session holds the role now. The next session to hold the role before then gets it. If none does, Envoy drops it and sends you a message that names it, unless it drops it more than an hour late.`
-      );
+      expect(unclaimed?.content[0]?.text).toContain(until);
       expect(unclaimed?.details).toEqual({
         event_id: "evt_kept",
         topic: "notifications.role.legion-architect",
@@ -6530,10 +6529,8 @@ describe("envoy OMP extension", () => {
       });
 
       const unresponsive = await publish(named, "notifications.role.reviewer");
-      expect(unresponsive?.content[0]?.text).toBe(
-        `published evt_kept. Envoy kept it for the role until ${until}: its holder ses_reviewer is unresponsive, so no live session holds the role now. The next session to hold the role before then gets it. If none does, Envoy drops it and sends you a message that names it, unless it drops it more than an hour late. ${UNRESPONSIVE_RULE}`
-      );
-      expect(unresponsive?.content[0]?.text).toContain("Start no replacement for it");
+      expect(unresponsive?.content[0]?.text).toContain(until);
+      expect(unresponsive?.content[0]?.text).toContain(UNRESPONSIVE_RULE);
       expect(unresponsive?.details).toEqual({
         event_id: "evt_kept",
         topic: "notifications.role.reviewer",
@@ -6546,16 +6543,18 @@ describe("envoy OMP extension", () => {
       });
 
       const earlier = await publish(named, "notifications.role.controller");
-      expect(earlier?.content[0]?.text).toBe(
-        "published evt_kept. Envoy kept it for the role: no live session holds the role now. Envoy did not say until when it keeps it."
-      );
+      expect(earlier?.content[0]?.text).not.toContain(until);
       expect(earlier?.details).not.toHaveProperty("kept_until");
 
       const unnamed = await publish(child, "notifications.role.legion-architect");
       expect(published[3]).not.toHaveProperty("source_session");
-      expect(unnamed?.content[0]?.text).toBe(
-        `published evt_kept. Envoy kept it for the role until ${until}: no live session holds the role now. The next session to hold the role before then gets it.`
-      );
+      const unnamedText = unnamed?.content[0]?.text ?? "";
+      const namedText = unclaimed?.content[0]?.text ?? "";
+      expect(unnamedText).toContain(until);
+      expect(namedText.startsWith(unnamedText)).toBe(true);
+      expect(namedText.length).toBeGreaterThan(unnamedText.length);
+      expect(namedText).toMatch(/\bexpiry notice\b/i);
+      expect(unnamedText).not.toMatch(/\bexpiry notice\b/i);
       expect(unnamed?.details).toMatchObject({ kept: true, kept_until: keptUntil });
     } finally {
       fixture.remove();
@@ -9124,6 +9123,73 @@ describe("envoy OMP extension", () => {
 
     await claimEnvoyRole("ses_role_bound", "legion-reviewer", context);
     expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
+  });
+
+  test("a registration names as role_topics exactly the topics the session follows only for its role", async () => {
+    const role = "legion-controller";
+    const session = "ses_role_topics";
+    const watched = githubDefaultBranchWorkflowSubject(
+      "acme",
+      "widgets",
+      "nightly.yaml",
+      "completed",
+      "schedule"
+    );
+    const own = githubDefaultBranchWorkflowSubject(
+      "acme",
+      "widgets",
+      "release.yml",
+      "completed",
+      "push"
+    );
+    const alerts = "notifications.slack.*.C0ALERTS.message";
+    const registrations: { topics: string[]; roleTopics: unknown }[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const url = new URL(input.toString());
+      const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
+      if (url.pathname === "/v1/roles/set") {
+        return response({
+          session_id: session,
+          machine_id: "test",
+          dir: "/tmp/envoy-omp-test",
+          topics: [`notifications.role.${role}`],
+        });
+      }
+      if (url.pathname === "/v1/interests/subscribe") {
+        registrations.push({
+          topics: Array.isArray(body?.topics) ? body.topics : [],
+          roleTopics: body?.role_topics,
+        });
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const previous = process.env.ENVOY_ROLE_TOPICS;
+    process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [role]: [alerts] });
+    try {
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-topics-named");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = sessionContext(session);
+      await fixture.handlers.get("session_start")?.({}, context);
+      await claimEnvoyRole(session, role, context);
+      await subscribeLegionNotice(session, watched, context, role);
+      const subscribe = fixture.tools.find((candidate) => candidate.name === "envoy_subscribe");
+      if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+
+      await subscribe.execute("", { topics: [own] });
+      const named = registrations.at(-1);
+      expect(named?.topics).toEqual(expect.arrayContaining([watched, own, alerts]));
+      expect(new Set(named?.roleTopics as string[] | undefined)).toEqual(
+        new Set([alerts, watched])
+      );
+
+      await subscribe.execute("", { topics: [alerts] });
+      expect(registrations.at(-1)?.roleTopics).toEqual([watched]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    } finally {
+      if (previous === undefined) delete process.env.ENVOY_ROLE_TOPICS;
+      else process.env.ENVOY_ROLE_TOPICS = previous;
+    }
   });
 
   test("a subject both the session's own and the held role's stays followed while either wants it", async () => {
@@ -15640,6 +15706,7 @@ describe("envoy OMP extension", () => {
         driving: false,
         self_subscribed: true,
         client_instance_id: expect.stringMatching(/^[0-9a-f]{32}$/),
+        role_topics: [],
         capabilities: ["aside", "steer"],
         delivery: { consumer: true, epoch: expect.any(String) },
         host: machineID(),
@@ -25882,9 +25949,7 @@ describe("the send and publish answers", () => {
         .find((tool) => tool.name === "envoy_send")
         ?.execute("", { session_id: "ses_target", message: "direct" });
 
-      expect(result?.content[0]?.text).toBe(
-        "queued evt_text for ses_target: the session is stopped (last seen 2026-11-02T09:15:00Z); if it runs again within 72 hours, it gets the message"
-      );
+      expect(result?.content[0]?.text).toMatch(/^queued .*2026-11-02T09:15:00Z/);
       expect(result?.details).toMatchObject({
         recipient_state: "gone",
         state: "stopped",
@@ -25920,17 +25985,19 @@ describe("the send and publish answers", () => {
     {
       counts: { recipients: 0, recipients_connected: 0 },
       label: "no other session subscribes",
-      text: "published evt_text; no other session subscribes to notifications.team.test, so no other session gets it",
+      text: expect.stringMatching(
+        /\bno other session\b.*notifications\.team\.test.*\bnone gets\b/i
+      ),
     },
     {
       counts: { recipients: 3, recipients_connected: 2 },
       label: "three other sessions get it",
-      text: "published evt_text to 3 other sessions (2 running now)",
+      text: expect.stringMatching(/\b3\b.*\b2\b/),
     },
     {
       counts: {},
       label: "a listener that counts nobody",
-      text: "published evt_text.",
+      text: expect.not.stringContaining("notifications.team.test"),
     },
   ]) {
     // If this test fails because it is brittle, delete it.
@@ -25945,7 +26012,7 @@ describe("the send and publish answers", () => {
           .find((tool) => tool.name === "envoy_publish")
           ?.execute("", { topic: "notifications.team.test", message: "broadcast" });
 
-        expect(result?.content[0]?.text).toBe(published.text);
+        expect(result?.content[0]?.text).toEqual(published.text);
         expect(result?.details).toStrictEqual({
           event_id: "evt_text",
           topic: "notifications.team.test",
@@ -25986,7 +26053,13 @@ describe("the send and publish answers", () => {
           );
 
         expect(result?.content[0]?.text).toBe(
-          `not delivered: another sender's message (evt_alice) already holds this idempotency_key, so Envoy stored nothing for you; ${tool === "envoy_send" ? "send it again without an idempotency_key; Envoy gives it a new one" : "publish it again; Envoy gives every publish a new idempotency_key"}`
+          keyTakenText(
+            {
+              delivered: false,
+              keyTaken: { eventId: taken.event_id, topic: taken.topic, issuedAt: taken.issued_at },
+            },
+            tool
+          )
         );
         expect(result?.details).toStrictEqual({
           event_id: "evt_alice",

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Each task the reviewer is sent, and each message the daemon holds for it, carries the rules of a deciding round: each review submitted with the `legion` tool's `submit_review`, then one `handoff_complete` whose `report` is the review handoff naming the head the reviewer's process was launched at. Under the project's `review_on_github: comment` the rules ask for `COMMENT` reviews and the verdict and `commit` at the completion; this release refuses `comment` at load because the reviewer's completion does not yet carry its verdict (INFRA-4192), so no review would decide a round, and only the `approve` rules run. So a repository role file in `mode: replace` no longer drops the round rules.
+  A reviewer holding no task that the daemon launches at another head of its own pull request, after a restart or a wake, gets those rules for that head with its relaunch record.
+  Each task of a merger in merging or of no phase, and each message the daemon holds for it in merging, carries its completion before a merge, the head it is bound to and the `Dispatch:` line of a `PR_BODY` squash. Under `review_on_github: comment`, which this release refuses, the completion names the pull request and the head alone.
+  The refusal of an implementer's completion with no recorded pull request names the empty commit that a root with no code of its own needs.
+  A new root architect's start task asks for the work divided into tasks or necessary independent children, and says that each child's release comes once its work is ready.
+time: 2026-12-13T01:53:47Z
+custom:
+  Issue: pr9118

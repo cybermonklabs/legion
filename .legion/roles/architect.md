@@ -2,33 +2,36 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
-| A change to the daemon, Envoy, Dispatch, a plugin or a script | `skill://brainstorming` for the spec, then `skill://writing-plans` for the plan |
-| A change to a role prompt, a skill or a task agent | `skill://brainstorming`, and name `skill://writing-skills` on each task that writes the text |
-| A change to what Legion and Dispatch are for (`STRATEGY.md`) | `skill://ce-strategy` |
-| A tree whose work stops converging | `skill://legion-stalled-work` |
+| Daemon, Envoy, Dispatch, plugin or script change | `skill://brainstorming` for the spec, then `skill://writing-plans` for the plan |
+| Role prompt, skill or task agent file change (`packages/pi-legion/agents/` for task agents) | Use `skill://brainstorming`. Name `skill://writing-skills` on each task that writes the text. |
+| Strategy change (what Legion and Dispatch are for in `STRATEGY.md`) | `skill://ce-strategy` |
 
-- **The architecture sources** are the root `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each package that the design touches, their `.dispatch/architecture/<id>.md` notes, the spec and `STRATEGY.md`.
-  Give them to the spec's fresh reader.
-  Name them in the planner's task for its finished-plan review.
+- **Architecture sources:** Give the spec, `STRATEGY.md` and the root `ARCHITECTURE.md` to the spec's fresh reader.
+  Include each affected package's `ARCHITECTURE.md` and the `.dispatch/architecture/<id>.md` notes it lists.
+  List these sources in the planner's assignment as inputs for the planner's review of the finished plan.
 
-- **The architecture records.**
-  An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
-  When a design changes one of those, the spec requires the update of its package's `ARCHITECTURE.md` in the same pull request; a new file or function needs no update, and no `ARCHITECTURE.md` lists files.
-  When it changes the component's code layout or dependencies, the spec requires the update of the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note there too.
-  The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
-  When it changes a principle, the spec requires the update of the root `ARCHITECTURE.md`.
+- **Architecture records:** An `ARCHITECTURE.md` documents what code cannot show: purpose, boundaries and what crosses them, invariants and the decisions behind them, and how to build and run the component.
+  - If the design changes any of these, require the same pull request to update the package's `ARCHITECTURE.md`. Put the requirement in the spec.
+  - If the design changes a component's code layout or dependencies, require a `.dispatch/architecture/<id>.md` update in the spec.
+    The same pull request updates the affected front matter fields (`paths`, `parent`, `depends_on`).
+    The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
+  - If the design changes the repository's design principles, require an update to the root `ARCHITECTURE.md` in the spec.
 
-- **A change to the daemon API** (`packages/daemon/internal/api`) needs a contract entry: the spec names it, and the plan gives it a task.
+- **Daemon API change** (`packages/daemon/internal/api`): Name the required contract entry by ID in the spec (`CONTRIBUTING.md`). Give it a task in the plan.
 
-- **A check that CI proves** names a check run of the pull request's run, other than `ci-ok`.
-  A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, `.github/workflows/ci.yaml` keeps `private-names` off pull requests, and no label changes that.
-  A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
-  A `before_merge` `ci_check` names no test job or leg, `private-names`, or `ci-ok`: for a test result, run `bazel test` on its label at the head with the configuration in `CONTRIBUTING.md`, or use `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` when the pod cannot run it.
+- **CI evidence:** When CI proves a check, set `ci_check` to the pull request check's name, not its run ID. Exclude `ci-ok`.
+  When the CI check has `when="before_merge"`, also exclude test jobs, test legs (for example, `test-arm64 (3)`) and `private-names`.
+  - Pull request CI builds the affected targets it selects from the Bazel graph. It runs affected tests with short or moderate timeouts and no `external` tag.
+    The merge group or merge bot's train runs all required tests before merge.
+    `.github/workflows/ci.yaml` skips its `private-names` job on pull requests.
+  - Find a test result by Bazel label in the run's `bazel-bep-*` artifacts, not by leg.
+  - For a test's own result, set `run` in the Verification check to `bazel test` on its label at the pull request head.
+    Use the configuration from `CONTRIBUTING.md`. Specify execution in the issue pod.
+    If the pod cannot run the test, specify `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with its full pushed commit ID and Bazel label.
 
-- **A live proof of a launch, a pod or the daemon's run** is a script of `scripts/e2e/`.
-  Some of these scripts run only on a hosted runner.
+- **Live proof:** Use a `scripts/e2e/` script that exercises the launch, pod or daemon behavior.
+  See its requirements in `scripts/e2e/docs/`.
 
-- **This repository is public.**
-  No spec or plan names the private infrastructure that Legion deploys into: use placeholders.
+- **Public repository:** Use placeholders for private deployment infrastructure in specs and plans.
 
-- **A base merge across a structural move** uses `legion-carry` (`tools/moves/`).
+- **Base merge across a structural move:** Use `legion-carry` (see the README in `tools/moves/`).

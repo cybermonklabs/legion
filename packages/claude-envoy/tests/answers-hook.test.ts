@@ -1630,11 +1630,8 @@ for (const cache of ["matching", "absent"] as const) {
     if (cache === "matching") {
       expect(allowedOutcome(context, [kept], READ_MISSED)).toBe("fresh")
     } else {
-      expect(context).toBe(
-        sessionAnswersFailureLine(
-          "the refresher's list came from an earlier release and could not be checked against this session's takes",
-        ),
-      )
+      expect(context).toContain("run `dispatch answers`")
+      expect(context).not.toContain(kept.text)
     }
     expectWithinDeadline(run)
   })

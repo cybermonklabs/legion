@@ -73,6 +73,6 @@
 ["TestParseFallbackChainsKeepsEveryRoleValue"]	300
 ["TestParseFallbackChainsRefusesInvalidModelRolesObjects"]	300
 ["TestParseFallbackChainsRefusesInvalidObjects"]	300
+["TestRestartPromptsIncludeEarlierRecordsOnlyWhenPresent"]	300
 ["TestTheJudgesCallsCountSinceTheAnswerStarted"]	300
 ["TestTheLeafIsTheSessionsNewestEntry"]	300
-["TestTheListOfRecordsSpeaksOfTheThreeToolsThatRecord"]	300

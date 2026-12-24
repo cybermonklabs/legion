@@ -71,37 +71,21 @@ refusal_error() {
 }
 
 fetch() {
-  local cache out work seed seeded status=0
+  local cache out work status=0
   cache=${1:?usage: proof-sdk-offline.sh fetch <out>}/cache
   out=$1/proxy.log
   work=$(mktemp -d)
   mkdir -p "$cache"
-  seed="$work/seed"
-  mkdir -p "$seed"
-  SEED_MANIFEST="$seed/package.json" bun -e '
+  bun -e '
     const deps = (await Bun.file("packages/pi-legion/package.json").json()).dependencies ?? {};
-    const superpowers = deps.superpowers, compound = deps["compound-engineering"];
-    if (!String(superpowers).startsWith("github:obra/superpowers#")
-      || !String(compound).startsWith("github:EveryInc/compound-engineering-plugin#")) {
-      console.error("::error file=packages/pi-legion/package.json::superpowers and compound-engineering are not the github: dependencies this proof seeds");
-      process.exit(1);
-    }
-    await Bun.write(process.env.SEED_MANIFEST, JSON.stringify({
-      name: "role-skill-cache", private: true,
-      dependencies: { superpowers, "compound-engineering": compound },
-    }));'
-  BUN_INSTALL_CACHE_DIR="$work/seed-cache" bun install --cwd "$seed" --ignore-scripts
-  seeded=0
-  for dir in "$work/seed-cache"/@GH@*@@@1; do
-    [ -d "$dir" ] || continue
-    cp -R "$dir" "$cache/"
-    seeded=$((seeded + 1))
-  done
-  if [ "$seeded" != 2 ]; then
-    echo "::error::the seed left $seeded GitHub package directories (@GH@*@@@1) in its cache, not the 2 it installs, so this script does not know where Bun keeps them"
-    ls -la "$work/seed-cache" >&2
-    exit 1
-  fi
+    for (const name of ["superpowers", "compound-engineering"]) {
+      const spec = String(deps[name]);
+      const archive = /^file:\.\/([^/]+\.tgz)$/.exec(spec)?.[1];
+      if (archive === undefined || !(await Bun.file(`packages/pi-legion/${archive}`).exists())) {
+        console.error(`::error file=packages/pi-legion/package.json::${name} is ${spec}, not an archive committed beside the pi-legion manifest, which this proof installs from`);
+        process.exit(1);
+      }
+    }'
   export BUN_INSTALL_CACHE_DIR=$cache
 
   start_proxy "$work"

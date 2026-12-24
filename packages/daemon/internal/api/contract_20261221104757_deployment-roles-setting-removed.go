@@ -19,7 +19,7 @@ package api
 // the issue's plan`, where it ended `, or a role of this deployment`. `VERDICT_ROLE_FORBIDDEN`
 // reads `only a tester or a role of the issue's plan reports a verdict`, where it read `only a
 // tester, a role of the deployment or a role of the issue's plan reports a verdict`. The
-// `lastError` of a start that waits on its pod and the controller's `pod-wait-held` notice say
+// `lastError` of a start that waits on its pod and the architect's `pod-wait-held` notice say
 // the pod was made or built `before the issue's plan named <role>`, where they said `before the
 // deployment defined <role>`. `POST /legion/v1/claims/compact` and
 // `POST /legion/v1/operator/claims/{token}/compact` no longer answer 500 `RECORD_UNAVAILABLE` for

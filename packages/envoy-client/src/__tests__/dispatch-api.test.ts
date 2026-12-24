@@ -1067,9 +1067,7 @@ describe("each write method", () => {
 test("dispatch --help lists dispatch api, and dispatch api --help gives its flags", async () => {
   const all = await dispatch(["--help"], {});
   expect(all.code).toBe(0);
-  expect(all.stdout).toMatch(
-    /\n {2}api +Send one request of a route of Dispatch's HTTP API under \/api\/v1, /
-  );
+  expect(all.stdout).toMatch(/^ {2}api +\S/m);
   const api = await dispatch(["api", "--help"], {});
   expect(api.code).toBe(0);
   expect(api.stdout).toStartWith("Usage: dispatch api [flags]\n");

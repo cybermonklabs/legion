@@ -351,7 +351,7 @@ func TestAMergeQueueRemovalHeldThroughAProjectReleaseWaitsForTheBootsStart(t *te
 	rig.publisher.setAbsent(topic)
 	rig.enqueue(t, removal)
 	id := noticeRowID(t, rig.pool)
-	key := publishKey(t, rig.pool, id)
+	keyOf := publishKey(t, rig.pool, id)
 
 	rig.waits(t, "before the boot's start of the claim has run")
 	rig.start(t, machine, stored)
@@ -364,9 +364,10 @@ func TestAMergeQueueRemovalHeldThroughAProjectReleaseWaitsForTheBootsStart(t *te
 	rig.publisher.holdBy(func() string { return machine.View().Claim.Session })
 	rig.run(t)
 	attempts, delivered := rig.publisher.snapshot()
+	message := supervise.MergingTask(removal.Message(issue.Key, pull.Repo), issue.Key, false)
 	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].keep ||
-		delivered[0].key != key || delivered[0].message != removal.Message(issue.Key, pull.Repo) {
-		t.Fatalf("once the claim holds its role: %d publish attempts delivered %+v, want one removal notice to %s under its row's key, unkept",
+		delivered[0].key != keyOf(message) || delivered[0].message != message {
+		t.Fatalf("once the claim holds its role: %d publish attempts delivered %+v, want one removal notice with the merger's rules to %s under its row's key for that text, unkept",
 			attempts, delivered, topic)
 	}
 	if left := outboxRows(t, rig.pool); left != 0 {

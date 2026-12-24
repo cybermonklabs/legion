@@ -289,6 +289,7 @@ type SubscribeRequest struct {
 	Dir               string             `json:"dir,omitempty"`
 	RegistrationProof string             `json:"registration_proof,omitempty"`
 	Topics            []string           `json:"topics"`
+	RoleTopics        []string           `json:"role_topics"`
 	Port              int                `json:"port,omitempty"`
 	Title             string             `json:"title,omitempty"`
 	Capabilities      []string           `json:"capabilities"`

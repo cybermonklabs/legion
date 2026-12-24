@@ -302,9 +302,17 @@ func seedKeyedPlanRole(t *testing.T, runner *outbox, issue record.Issue) {
 
 func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []string {
 	t.Helper()
+	var controller int
+	if err := runner.pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+		issue, string(record.OutboxKindControllerNotice), string(record.PodWaitHeldNotice)).Scan(&controller); err != nil {
+		t.Fatal(err)
+	}
+	if controller != 0 {
+		t.Fatalf("the start's fence queued %d controller notices of kind pod-wait-held, want none: the issue's architect is told", controller)
+	}
 	rows, err := runner.pool.Query(context.Background(), `select coalesce(payload->>'reason', '') from outbox
 		where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
-		issue, string(record.OutboxKindControllerNotice), string(record.PodWaitHeldNotice))
+		issue, string(record.OutboxKindNotice), string(record.PodWaitHeldNotice))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -603,12 +611,12 @@ func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 				t.Fatalf("the first try queued %d pod-wait-held notices (%q), want one", len(notices), notices)
 			}
 			var role string
-			if err := runner.pool.QueryRow(ctx, `select coalesce(payload->>'role', '') from outbox where issue = $1 and kind = $2`,
-				issue.Key, string(record.OutboxKindControllerNotice)).Scan(&role); err != nil || role != "checker" {
-				t.Errorf("the controller notice is of the role %q (%v), want the checker", role, err)
+			if err := runner.pool.QueryRow(ctx, `select coalesce(payload->>'role', '') from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+				issue.Key, string(record.OutboxKindNotice), string(record.PodWaitHeldNotice)).Scan(&role); err != nil || role != "checker" {
+				t.Errorf("the architect's notice is of the role %q (%v), want the checker", role, err)
 			}
 			for _, want := range []string{"checker", issue.Key, "pod-1", "work that no branch or tag on origin holds", "starts or runs a turn",
-				"opens no update round", "legion claims resume"} {
+				"opens no update round", "resume one yourself with the `legion` tool's `resume_agent`. Give it issue " + issue.Key + " and that role"} {
 				if !strings.Contains(notices[0], want) {
 					t.Errorf("the notice %q does not name %q", notices[0], want)
 				}
@@ -633,7 +641,7 @@ func refusePodWaitHeld(t *testing.T, pool *store.Pool) (lift func()) {
 	for _, statement := range []string{
 		`create function refuse_pod_wait_held() returns trigger language plpgsql as $$
 		begin
-			if new.kind = '` + string(record.OutboxKindControllerNotice) + `' and (new.payload::jsonb)->>'kind' = '` + string(record.PodWaitHeldNotice) + `' then
+			if new.kind in ('` + string(record.OutboxKindNotice) + `', '` + string(record.OutboxKindControllerNotice) + `') and (new.payload::jsonb)->>'kind' = '` + string(record.PodWaitHeldNotice) + `' then
 				raise exception 'the store refuses the pod-wait-held notice';
 			end if;
 			return new;

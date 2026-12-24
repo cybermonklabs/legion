@@ -75,7 +75,8 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 	retriedIntoAFreshSession(t, runner, machine)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", removal, time.Now().Add(-time.Minute)))
 	drainAt(t, runner, 0, "the removal's attempt while launch 2 comes up")
-	if told := freshSessionTold(t, runner, publisher, machine, "ses-fresh-merger", removal.Message("LEGION-208", "acme/widgets")); told != 1 {
+	want := supervise.MergingTask(removal.Message("LEGION-208", "acme/widgets"), "LEGION-208", false)
+	if told := freshSessionTold(t, runner, publisher, machine, "ses-fresh-merger", want); told != 1 {
 		_, delivered := publisher.snapshot()
 		t.Errorf("the fresh session of the merger's launch 2 was told the removal %d times (every delivery: %+v), want once", told, delivered)
 	}

@@ -1,0 +1,3 @@
+   - On a `parked-decision`, read its `ref` and the root's state. A labelled root in `backlog` or `icebox` at phase `done` can move to `todo` with `set_status` in either case:
+     - You moved it there, and the decision gives it a next step.
+     - A person asks Legion to start it.

@@ -389,6 +389,13 @@ func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
 		return false
 	}
 	for _, held := range claims {
+		if held.HasProcess {
+			switch held.State {
+			case supervise.StateReady, supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed, supervise.StateRetired:
+			default:
+				return false
+			}
+		}
 		if held.LastStartRow > c.StartedRow || held.LastTurnStart.After(c.TurnStart) {
 			return false
 		}
@@ -403,7 +410,7 @@ type IdleDecline struct {
 	StartedRow     int64
 	PodUID         string
 	Work           bool
-	ControllerTold bool
+	LaunchWaitTold bool
 	Confirmation   ReleaseConfirmation
 }
 

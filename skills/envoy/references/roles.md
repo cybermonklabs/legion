@@ -1,14 +1,31 @@
 # How a role claim lives
 
-Read this when a role you held is gone after a resume, fork or restart, or when `envoy_role_set` is refused.
+## Recover a claim
 
-- A claim belongs to the session, not the process. `omp --resume` claims again the role its transcript records, also after the reaper removed the old session's row.
-- `/fork`, `/branch`, `/handoff` and any other switch that carries the transcript move the previous session's role to the new id. `/new` and `/resume` install an unrelated transcript and carry no role.
-- A holder past the live window reads `unresponsive` and keeps its role. It is not dead: start no replacement for that session and take nothing from it.
-  The role-claim reaper releases a claim once the holder is `gone`.
-- An automatic reclaim is a soft claim and never steals. The listener grants it when the role is unheld, when its holder is not `live`, or when the holder is the session this one continues (a fork's parent) and either no other client instance runs it live or one of the two carries no client instance id.
-  Any other `live` holder keeps the role: the listener refuses, names that holder, and the resumed session logs a warning and holds nothing.
-- A refused session keeps running and stays registered, without the role, and does not claim again at each heartbeat.
-  The Oh My Pi plugin takes the role at its next session event once the holder is no longer live; the Claude Code channel takes it at an explicit claim. `envoy_role_get` names the holder now.
-- Only an explicit `envoy_role_set` is last-claim-wins. Running it again for a role this session holds is harmless.
-- `envoy_role_set` to another role is refused while another plugin holds subscriptions that depend on your current role; the refusal names them.
+- **Resume from the shell.** A claim belongs to the session, not the process.
+  `omp --resume` attempts to reclaim the role its transcript records, even after the reaper removes the old session's row.
+- **Switch transcripts.** `/fork`, `/branch`, `/handoff` and other switches that carry the transcript attempt to move the role to the new ID.
+  `/new` and `/resume` load an unrelated transcript and carry no role.
+- **Read the holder state.** A holder past the live window is `unresponsive`. That alone does not release its role or prevent a soft claim under the rules below.
+  For claim-release rules, see **Whether a session is live** in `skill://envoy`.
+- **Automatic reclaim.** The listener grants a soft claim only in these cases:
+  - The role is unheld or its holder is not `live`.
+  - The holder is the session this one continues, such as a fork's parent. Their client instance IDs name the same process, or either session has no client instance ID.
+
+  Any other `live` holder keeps the role.
+  The listener refuses the claim and names the holder. The resumed session logs a warning and holds no role.
+- **After a soft-claim refusal.** The session keeps running and stays registered without the role. It does not claim again at each heartbeat.
+  Once the holder is no longer live, the Oh My Pi plugin tries to reclaim at the next session event, such as a switch or branch. The Claude Code channel tries again on an explicit `envoy_role_set` claim.
+- **Explicit claim.** Only `envoy_role_set` is last-claim-wins. Running it again for a role this session holds is harmless.
+
+## Read a holder from a shell
+
+Without Envoy tools, use this Bash command if the shell has `ENVOY_URL` and `ENVOY_TOKEN_FILE` set.
+The `<(...)` keeps the token out of `curl`'s arguments.
+
+```sh
+curl -sS -H @<(printf 'Authorization: Bearer %s' "$(< "$ENVOY_TOKEN_FILE")") "$ENVOY_URL/v1/roles/<role>" | jq -c '{holder, holder_state, reason, error}'
+```
+
+A Legion pod's shell has that file only if its daemon gives its pods the listener's bearer token.
+Without the file, the listener refuses the shell request. Use `envoy_role_get` in a session with Envoy tools.

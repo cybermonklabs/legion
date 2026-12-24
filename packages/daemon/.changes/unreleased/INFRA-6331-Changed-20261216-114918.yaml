@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  In the one pass after the third round, the implementer, the tester and the reviewer keep their turns short, coordinate access to the working copy they share on Envoy, and, to wait for another's answer, declare a wait that names whose answer they wait for and end the turn with no subagent or background job of their own running.
+  Every text that sent a task on its own branch to the issue's working copy or branch now names the branch and the directory of the task's `Working copy:` line: the first-commit procedure, the reviewer's working copy, cleanup push and head check, the merge-forward ask and its holds, the phase-ended message, the pod-keep, replaced-pod and update-round messages, and the repository-correction sentence.
+time: 2026-12-16T11:49:18Z
+custom:
+    Issue: INFRA-6331

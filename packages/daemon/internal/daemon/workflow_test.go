@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -24,6 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
@@ -69,17 +72,15 @@ func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 				for each, composer := range composers {
 					texts[each] = composedText(t, composer, role)
 				}
-				if texts[prompts.ReviewApprove] == texts[prompts.ReviewComment] {
-					t.Fatalf("the %s's compositions for approve and comment are the same, so this test cannot tell which one boot composed", role)
+				if role == claim.RoleReviewer && texts[prompts.ReviewApprove] != texts[prompts.ReviewComment] {
+					t.Fatal("the reviewer’s startup prompt contains mode-specific guidance")
 				}
-				booted, matched := composedText(t, p.prompts, role), "neither review"
-				for each, text := range texts {
-					if booted == text {
-						matched = string(each)
-					}
+				want := texts[review]
+				if want == "" {
+					t.Fatalf("the %s's composition for %q is empty", role, review)
 				}
-				if matched != string(review) {
-					t.Errorf("the %s's prompt boot composed is the composition for %s, want %q", role, matched, review)
+				if got := composedText(t, p.prompts, role); got != want {
+					t.Errorf("the %s's prompt at boot does not match its composition for %q", role, review)
 				}
 			}
 		})
@@ -413,4 +414,33 @@ func (c *setClock) Now() time.Time { return c.now }
 
 func (c *setClock) Sleep(context.Context, time.Duration) error {
 	panic("setClock: nothing sleeps on a clock set by hand")
+}
+
+func TestTheProjectsReviewOnGitHubReachesTheMergeQueueRemoval(t *testing.T) {
+	t.Parallel()
+	const launched = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
+	if reviewround.Contract(launched, true) == reviewround.Contract(launched, false) {
+		t.Fatal("the round rules are the same under comment and approve, so this test cannot tell them apart")
+	}
+	if supervise.MergingTask("task", "LEGION-1", true) == supervise.MergingTask("task", "LEGION-1", false) {
+		t.Fatal("the merging tasks are the same under comment and approve, so this test cannot tell them apart")
+	}
+	for _, comment := range []bool{false, true} {
+		t.Run(fmt.Sprintf("comment=%t", comment), func(t *testing.T) {
+			t.Parallel()
+			project := config.Project{CommentReviews: comment}
+			sup := newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
+			sup.deps = supervise.Deps{CommentReviews: project.CommentReviews}
+			runner := &outbox{supervisor: sup}
+			if got := runner.commentReviews(); got != comment {
+				t.Errorf("outbox.commentReviews() = %t from config CommentReviews %t, want %t", got, comment, comment)
+			}
+		})
+	}
+	t.Run("no supervisor", func(t *testing.T) {
+		t.Parallel()
+		if (&outbox{}).commentReviews() {
+			t.Error("outbox with no supervisor returned true, want false")
+		}
+	})
 }

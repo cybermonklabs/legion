@@ -192,10 +192,13 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 		if reads := ready(t, pool, claim.RoleReviewer); reads != 1 {
 			t.Fatalf("the reviewer's ready read the phases rows %d times, want once", reads)
 		}
+		const want = "Working copy: branch legion/LEGION-208.\n" +
+			"Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: sjawhar/legion#42. Resume the existing phase work." +
+			reviewCleanupTask + " Last reviewed commit: reviewed."
 		starts := superviseRowsOf(t, pool, "LEGION-208", "start")
 		if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != 2 || !starts[0].RoundNamed ||
-			!strings.HasSuffix(starts[0].Task, " Resume the existing phase work."+reviewedPartOf("reviewed")) {
-			t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task at entry 2, naming the round from its row", starts)
+			starts[0].Task != want {
+			t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task at entry 2, naming the round from its row: %q", starts, want)
 		}
 	})
 	for _, tc := range []struct {

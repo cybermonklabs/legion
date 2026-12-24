@@ -59,6 +59,7 @@ import {
   type LegionRegistration,
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
+  LegionResumeAgentRequest,
   LegionReviewAssignRequest,
   LegionReviewSubmitRequest,
   LegionReviewSubmitResponse,
@@ -195,7 +196,7 @@ export interface LegionDaemonClient {
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
   readonly resumeAgent: (
-    input: z.input<typeof LegionClaimRequest>
+    input: z.input<typeof LegionResumeAgentRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
   readonly issuePodUpdate: (
     input: z.input<typeof LegionPodUpdateRequest>
@@ -843,7 +844,7 @@ export function createLegionDaemonClient(
     suspendAgent: (input) =>
       post("/legion/v1/agents/suspend", LegionClaimRequest, LegionAgentActionResponse, input),
     resumeAgent: (input) =>
-      post("/legion/v1/agents/resume", LegionClaimRequest, LegionAgentActionResponse, input),
+      post("/legion/v1/agents/resume", LegionResumeAgentRequest, LegionAgentActionResponse, input),
     issuePodUpdate: (input) =>
       post("/legion/v1/issues/pod-update", LegionPodUpdateRequest, LegionPodUpdateResponse, input),
     controllerNotice: (input) =>

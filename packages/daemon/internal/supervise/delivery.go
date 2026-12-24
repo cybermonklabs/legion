@@ -199,7 +199,7 @@ func (d Delivery) SupersededByPlanTask(request RequestDeliver) bool {
 
 type sentences struct{ abandoned, ended bool }
 
-func (d Delivery) message(c Claim) (string, sentences) {
+func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 	text, carried := d.Task, sentences{}
 	relaunch := d.Relaunch()
 	if relaunch && c.EndedWork.Tells() {
@@ -208,14 +208,26 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
 		text += reviewround.RoundSentence("")
 	}
-	if reviewround.IsHead(c.ReviewLaunchHead) {
+	guidance := d.stepGuidance()
+	switch {
+	case c.Role == claim.RoleReviewer && relaunch:
+		text += c.ReviewContract(comment)
+	case c.Role == claim.RoleReviewer:
+		body, round, _ := reviewround.Split(text)
+		text = body + guidance + c.ReviewContract(comment) + round
+	case reviewround.IsHead(c.ReviewLaunchHead):
 		recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
 		if relaunch {
 			text += recorded
 		} else {
 			body, round, _ := reviewround.Split(text)
-			text = body + recorded + round
+			text = body + guidance + recorded + round
 		}
+	default:
+		text += guidance
+	}
+	if !relaunch && MergerRulesApply(c.Role, d.Phase) {
+		text = MergingTask(text, c.Issue, comment)
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
@@ -243,6 +255,63 @@ func (d Delivery) message(c Claim) (string, sentences) {
 		prefix = workingCopyLine(d) + prefix
 	}
 	return prefix + text, carried
+}
+
+func (c Claim) ReviewContract(comment bool) string {
+	var head, recorded string
+	if reviewround.IsHead(c.ReviewLaunchHead) {
+		head = c.ReviewLaunchHead
+		recorded = "\n\n" + reviewround.LaunchHeadLabel + ": " + head + "."
+	}
+	return reviewround.Contract(head, comment) + recorded
+}
+
+func MergingTask(task, issue string, comment bool) string {
+	names := "the pull request, the head and any review that a base merge of yours asked for"
+	if comment {
+		names = "the pull request and the head"
+	}
+	return task + "\n\nRead GitHub for each assigned pull request. " +
+		"Read it in the same turn after a direct merge or when asked to check a possibly missed merge. " +
+		"If GitHub confirms the merge, use the `merged_pull_request` form of `handoff_complete`.\n\n" +
+		"If Legion says the merge report's run is not current or the completion was already recorded, read the task record. " +
+		"End the turn if it records that pull request merged at the reported head or shows the run ended. Otherwise tell the architect. " +
+		"If Legion cannot verify the merge on a current run, read GitHub again. " +
+		"Retry the same report once only if GitHub still shows that exact merge. Tell the architect if you cannot confirm it or the retry fails.\n\n" +
+		"For an open pull request, read its head, base rules, checks and queue. " +
+		"Tell the architect if the change cannot build or run without another change.\n\n" +
+		"If the base requires `merge-window`, read its newest run from the required App, or any App if none is named. " +
+		"Wait if the read fails or the check has not passed. An advisory check adds no gate. " +
+		"Leave queued entries in place. If an entry stays `UNMERGEABLE`, tell the architect once with its pull request, head, base commit and state. " +
+		"Declare a wait on that entry. Confirm a reported base conflict with `git merge-tree` before treating it as a conflict.\n\n" +
+		"If the base requires `merge-bot`, let Dispatch's merge bot merge it. For a GitHub stack, read the rule on its trunk. " +
+		"Do not merge, enqueue or submit it through another route. Wait for GitHub to report the head merged, not for a `merge-bot` run. " +
+		"End that wait if another required check fails or the bot removes the head from staging for a failure of that head. " +
+		"Read the bot's issue comment or the failed check. Diagnose the failure.\n\n" +
+		"If no deployment route applies and this is a GitHub stack, merge one pull request at a time. Let each lower pull request merge through its owner first. " +
+		"If a lower pull request has no active owner, ask the architect to resume that work or take yours off the stack. " +
+		"When none below is open, use GitHub's `unstack`. Tell the architect which pull requests it removed, then read the pull request again.\n\n" +
+		"Before each merge, enqueue or submission to a deployment merge route, call `handoff_complete` with a summary that names " + names + ". " +
+		"Send no `report` or `merged_pull_request` on that call. The call moves nothing. " +
+		"If `HANDOFF_ALREADY_RECORDED` is followed by another phase reminder, tell the architect that the completion was refused.\n\n" +
+		"Use the deployment's route for this repository and base if it names one. Bind the submission to the exact head. " +
+		"Do not fall back to a native call if that route refuses. Declare a wait on the route and head until GitHub confirms the merge. " +
+		"On a base with a native merge queue, call `enqueuePullRequest` with `expectedHeadOid` set to that head. " +
+		"If `squash_merge_commit_message` is `PR_BODY`, first put `Dispatch: " + issue + "` in the pull request body. " +
+		"An enqueue is not a merge. Declare a wait on the queue entry.\n\n" +
+		"For a direct merge, use `gh pr merge --match-head-commit <head>` with the head you read. Do not enable auto-merge or bypass a rule. " +
+		"Use the pull request title and number as the subject and an empty body. " +
+		"Read the repository's allowed methods and the base's `allowed_merge_methods`. Exclude merge commits under `required_linear_history`. " +
+		"On the default branch, prefer squash, then merge commit, then rebase. " +
+		"On other bases, prefer a merge commit first to preserve ancestry. If no method is allowed, tell the architect.\n\n" +
+		"Before pushing a base merge, check the merged tree. " +
+		"If a required check also fails on the base, fix it in a separate pull request against the base from a branch of your tree. " +
+		"Link that pull request to no issue. Send its link to the architect to merge. Wait for the architect to confirm the merge. " +
+		"If a job fails outside the repository after the one allowed retry, send both logs to the architect."
+}
+
+func MergerRulesApply(role claim.Role, at phase.Phase) bool {
+	return role == claim.RoleMerger && (at == phase.Merging || at == "")
 }
 
 func HashBootToken(token string) []byte {
@@ -1175,7 +1244,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 }
 
 func (m *Machine) composePrompt(d Delivery) string {
-	prompt, carried := d.message(m.claim)
+	prompt, carried := d.message(m.claim, m.deps.CommentReviews)
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
 	return prompt

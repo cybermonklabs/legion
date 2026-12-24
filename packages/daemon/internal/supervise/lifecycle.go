@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
+var ErrClaimAdmissionRefused = errors.New("the claim's admission was not authorized")
+
 type StartObligation struct {
 	Project    string `json:"project,omitempty"`
 	Issue      string `json:"issue,omitempty"`
@@ -60,6 +62,10 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 }
 
 func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, newSession string, admitted func()) error {
+	return m.reviveAtAdmission(ctx, request, exempt, requested, place, start, newSession, admitted, nil)
+}
+
+func (m *Machine) reviveAtAdmission(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, newSession string, admitted func(), admissionContext func(context.Context) context.Context) error {
 	another := m.claim.SessionOfAnotherAgent(start.Agent)
 	leave := another || newSession != ""
 	if leave {
@@ -68,7 +74,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		}
 	}
 	if until, waits := m.writesWait(); waits {
-		m.reviveAfterWindow(until, request, exempt, requested, start, newSession, admitted)
+		m.reviveAfterWindow(until, request, exempt, requested, start, newSession, admitted, admissionContext)
 		return nil
 	}
 	if err := m.writeCarried(ctx); err != nil {
@@ -95,11 +101,15 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	}
 	bound, err := Claim{}, m.withheld()
 	if err == nil {
-		bound, err = m.deps.Store.AdmitClaim(ctx, c)
+		admission := ctx
+		if admissionContext != nil {
+			admission = admissionContext(ctx)
+		}
+		bound, err = m.deps.Store.AdmitClaim(admission, c)
 	}
 	switch {
 	case errors.Is(err, treelifecycle.ErrCleanupReserved), errors.Is(err, treelifecycle.ErrLifecycleAbsent),
-		errors.Is(err, treelifecycle.ErrLifecycleClosed):
+		errors.Is(err, treelifecycle.ErrLifecycleClosed), errors.Is(err, ErrClaimAdmissionRefused):
 		return err
 	case err != nil:
 		m.recorded(ctx, err)
@@ -141,12 +151,17 @@ func otherAgent(held, agent plan.AgentID) bool {
 	return agent != "" && held != "" && held != agent
 }
 
-func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, requested bool, start StartWork, newSession string, admitted func()) {
+func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, requested bool, start StartWork, newSession string, admitted func(), admissionContext func(context.Context) context.Context) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
 		"request", request, "state", found, "writesWaitUntil", until)
 	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
 		m.claim.State = found
+		if admissionContext != nil {
+			if err := m.architectResumeHold(); err != nil {
+				return err
+			}
+		}
 		switch err := m.startHolds(ctx, start); {
 		case errors.Is(err, ErrStartLeft):
 			m.log.Info("supervise: the start whose launch waited out the window is of work its issue has left; the claim stays as the request found it, with no process started",
@@ -155,10 +170,10 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, req
 		case err != nil:
 			m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
 				"state", found, "error", err)
-			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, admitted)
+			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, admitted, admissionContext)
 			return nil
 		}
-		return m.revive(ctx, request, exempt, requested, nil, start, newSession, admitted)
+		return m.reviveAtAdmission(ctx, request, exempt, requested, nil, start, newSession, admitted, admissionContext)
 	})
 }
 

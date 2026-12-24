@@ -4952,6 +4952,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           plugin: { name: packageName, version: packageVersion },
           delivery,
           ...(place === undefined ? {} : { place }),
+          roleTopics: topics.filter(registrationState.isRoleBound),
           fenced: sent.fenced,
         });
       },

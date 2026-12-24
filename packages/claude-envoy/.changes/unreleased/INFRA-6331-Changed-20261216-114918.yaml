@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The Legion plugin ships `skill://legion-retro` with the task-branch wording: a task on its own branch reads the branch and the directory of its `Working copy:` line.
+time: 2026-12-16T11:49:18Z
+custom:
+    Issue: INFRA-6331

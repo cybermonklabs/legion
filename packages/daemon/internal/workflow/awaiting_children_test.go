@@ -254,7 +254,7 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 				"open child under it: " + cwChild + " (todo), LEGION-210 (backlog).",
 				ChildCycleReason(cwChild, cwParent) + ".",
 				"The wait ends when no child under " + cwParent + " is open",
-				"goes back to the start it held by itself",
+				"resumes automatically",
 				"(" + waitingOnChildren + ")",
 				"A child you released and a child you did not release leave by the same status write. " + record.EndChildRule,
 			}, tc.carries...) {

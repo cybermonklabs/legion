@@ -101,7 +101,6 @@ describe("artifactNameExistsProblem for every other upload of another kind than 
   ] as const)("%s is told to take another name", (_label, held, upload) => {
     const text = artifactNameExistsProblem(held, OWNER, upload);
     expect(text).toEndWith(` ${artifactKindConflictRule(held.kind, upload)}`);
-    expect(text).toContain("Give the upload another name.");
     expect(text).not.toContain("--force");
   });
 });

@@ -131,7 +131,7 @@ test("one helper names a scored run's scenario and refuses any other name", () =
     "owner-cases-head-1",
   ])
     expect(() => scoredRunScenario(name)).toThrow(
-      `${name} is no scored run's name: a scored run is <scenario>-<case>-<label>-<n>, its scenario one of owner-walk, owner-cases, separate-pod, controller-p0`
+      `${name} is no scored run's name: a scored run is <scenario>-<case>-<label>-<n>, its scenario one of owner-walk, owner-cases, controller-p0, forward-only, forward-owner, role-replay and its case one of that scenario's`
     );
   expect(cli("scenario", "owner-cases-infra5690-h-claude-head-2")).toEqual({
     code: 0,

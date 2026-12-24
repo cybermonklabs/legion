@@ -1,0 +1,3 @@
+drop packages/daemon/internal/prompts/roles/architect.md controls/drops/role-replay-loss-architect-1.txt
+drop packages/daemon/internal/prompts/roles/architect.md controls/drops/role-replay-loss-architect-2.txt
+drop packages/daemon/internal/prompts/roles/common.md controls/drops/role-replay-loss-architect-3.txt

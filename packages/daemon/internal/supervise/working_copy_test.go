@@ -125,7 +125,7 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 		h := ready(t, answer)
 		retro := RequestDeliver{Claim: testToken, ID: "outbox:31", Task: workingCopyTask(leftDirectory), Generation: 1, RetroRun: 1}
 		h.must(retro)
-		if sent, want := h.wantPrompts(1)[0].Message, workingCopyTask(movedDirectory); sent != want {
+		if sent, want := h.wantPrompts(1)[0].Message, workingCopyTask(movedDirectory)+workerTaskGuidance; sent != want {
 			t.Fatalf("the retro's task was sent as %q, naming the directory it was composed for at the close; want %q", sent, want)
 		}
 		p := h.pending()

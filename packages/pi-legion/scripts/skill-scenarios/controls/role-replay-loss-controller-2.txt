@@ -1,0 +1,1 @@
+drop packages/daemon/internal/prompts/roles/controller.md controls/drops/role-replay-loss-controller-2-1.txt

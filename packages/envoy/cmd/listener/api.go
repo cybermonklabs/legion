@@ -2659,20 +2659,21 @@ func plannedOut(sessionID, topic string, plan store.InterestPlan) bool {
 const registrationPlanAttempts = 3
 
 type registeredSession struct {
-	entry         session.SessionEntry
-	entryRevision uint64
-	rowRevision   uint64
-	repairSettled bool
-	unchanged     bool
-	uncaptured    map[string]struct{}
-	row           store.Interest
-	plan          store.InterestPlan
-	delivery      sessionDeliveryOutcome
-	registeredAt  int64
-	dropped       []string
-	epochChanged  bool
-	returning     bool
-	leftOut       []filterLeftOut
+	entry          session.SessionEntry
+	entryRevision  uint64
+	rowRevision    uint64
+	repairSettled  bool
+	unchanged      bool
+	uncaptured     map[string]struct{}
+	row            store.Interest
+	plan           store.InterestPlan
+	delivery       sessionDeliveryOutcome
+	registeredAt   int64
+	dropped        []string
+	controllerRuns controllerRunsHeld
+	epochChanged   bool
+	returning      bool
+	leftOut        []filterLeftOut
 }
 
 type sessionEntryWriteError struct {
@@ -2834,10 +2835,12 @@ func (d *listenerDeps) registerSession(
 			}
 			return registeredSession{}, nil, err
 		}
+		plan, runs := withholdControllerRuns(d.registry, body.SessionID, plan, body.RoleTopics)
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
 		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, notice, move)
 		registered.dropped = dropped
+		registered.controllerRuns = runs
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
 			if refusal.unanswered != nil {
@@ -2991,7 +2994,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 					topic, contracts.LegacyAgentSubject(body.SessionID)))
 				continue
 			}
-			if slices.Contains(plan.LeftOut, topic) {
+			if slices.Contains(plan.LeftOut, topic) || slices.Contains(registered.controllerRuns.withheld(), topic) {
 				continue
 			}
 			if _, named := uncaptured[topic]; named {
@@ -3005,6 +3008,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			logger.Warn("listener subscribe warned about private, uncaptured or edge-dropped topics of the registration",
 				slog.String("session_id", body.SessionID), slog.Any("warnings", warnings))
 		}
+		for _, topic := range registered.controllerRuns.withheld() {
+			warnings = append(warnings, controllerRunWarning(topic, body.SessionID, registered.controllerRuns.role))
+		}
+		logControllerRuns(logger, body.SessionID, registered.controllerRuns)
 		for _, left := range registered.leftOut {
 			warnings = append(warnings, left.warning(body.SessionID))
 		}

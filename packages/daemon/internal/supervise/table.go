@@ -193,9 +193,9 @@ If every role answers, the round can end before that moment. It then ends once e
 
 This message can arrive while you are in a turn. Do these five steps, in this order:
 
-1. Push every commit that you want to keep to this issue's branch.
+1. Push every commit that you want to keep to the branch of the working copy that holds it.
 2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Then commit and push what it made.
-3. Put code and scripts on this issue's branch. Attach every other file that you want to keep to this issue in Dispatch. Put text that someone must find by search in a Markdown document, because search reads no other file. Put a file larger than 25 MiB in the storage that the deployment names, because Dispatch keeps no file of that size. Then link it from Dispatch.
+3. Put code and scripts on your task's branch. Attach every other file that you want to keep to this issue in Dispatch. Put text that someone must find by search in a Markdown document, because search reads no other file. Put a file larger than 25 MiB in the storage that the deployment names, because Dispatch keeps no file of that size. Then link it from Dispatch.
 4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
 5. End your turn.
 
@@ -275,8 +275,10 @@ func SuspendSessionNotHeld(token claim.Token, reason string) RequestSuspend {
 }
 
 type RequestResume struct {
-	Claim claim.Token
-	By    SuspendSource
+	Claim            claim.Token
+	By               SuspendSource
+	Architect        claim.Token
+	AdmissionContext func(context.Context) context.Context
 }
 
 type ResumePause struct {
@@ -1535,6 +1537,9 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 	if _, open := m.claim.OpenTurn(); m.compacting == nil && open {
 		if m.turnStartRead && ev.(StreamTurnStart).DeliveryID == "" {
 			m.logRunInOpenTurn()
+			m.clearTurnUndo()
+			m.claim.LastTurnStart = m.deps.Clock.Now()
+			return m.persist(ctx)
 		}
 		m.turnStartRead = true
 		return nil
@@ -2029,7 +2034,8 @@ func reready(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func resume(m *Machine, ctx context.Context, ev Event) error {
-	by := ev.(RequestResume).By
+	request := ev.(RequestResume)
+	by := request.By
 	if err := askedBy(m, "resume", by); err != nil {
 		return err
 	}
@@ -2039,7 +2045,13 @@ func resume(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.resumeRefusal(ctx, "resume", StartWork{}); err != nil {
 		return err
 	}
-	return m.revive(ctx, "resume", exemptWake(ev), true, nil, StartWork{}, "", nil)
+	if request.Architect == "" {
+		return m.revive(ctx, "resume", exemptWake(ev), true, nil, StartWork{}, "", nil)
+	}
+	if request.AdmissionContext == nil {
+		return errors.New("supervise: an architect's resume needs an ownership check at admission")
+	}
+	return m.reviveAtAdmission(ctx, "resume", exemptWake(ev), true, nil, StartWork{}, "", nil, request.AdmissionContext)
 }
 
 func (m *Machine) resumeRefusal(ctx context.Context, request string, start StartWork) error {

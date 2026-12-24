@@ -76,9 +76,6 @@ import {
   ownerWalkCells,
   runEvidenceDir,
   scoreControllerP0Run,
-  separatePod,
-  separatePodCaseCell,
-  separatePodCells,
   transcriptModels,
   WRITTEN_TEXT,
 } from "./scored-runs";
@@ -101,7 +98,6 @@ import {
   scoredFacts,
   scoredScenario,
 } from "./scored-scenarios";
-import { separatePodRun } from "./separate-pod";
 import {
   AT_COMMAND,
   COMMAND_REST,
@@ -2586,13 +2582,20 @@ type CaseCell = (
 ) => string;
 
 type CellScenario = {
-  [S in ScoredScenario]: (typeof SCORED)[S]["cell"] extends null ? never : S;
+  [S in ScoredScenario]: S extends "role-replay"
+    ? never
+    : (typeof SCORED)[S]["cell"] extends null
+      ? never
+      : S;
 }[ScoredScenario];
 function hasCell(scenario: ScoredScenario): scenario is CellScenario {
-  return SCORED[scenario].cell !== null;
+  return scenario !== "role-replay" && SCORED[scenario].cell !== null;
 }
 function cellScenario(value: string): CellScenario {
   const scenario = scoredScenario(value);
+  if (scenario === "role-replay") {
+    throw new Error("role-replay is judged separately: use role-replay.ts report <work> <group>");
+  }
   if (!hasCell(scenario))
     throw new Error(`${scenario}'s cells are decided by score.ts forward-cell`);
   return scenario;
@@ -2631,16 +2634,6 @@ const SCORED_SCORERS: { readonly [S in CellScenario]: ScoredScorer<S> } = {
     },
     score: ownerCases,
     cells: (runsDir, counts) => ownerCasesCells(runsDir, counts, sourceFeaturesNamed()),
-  },
-  "separate-pod": {
-    directory: "separate-pod-<kind>-<label>-<n>",
-    named(name) {
-      const run = separatePodRun(name);
-      return run && { label: run.label, case: run.kind };
-    },
-    score: separatePod,
-    cells: separatePodCells,
-    caseCell: separatePodCaseCell,
   },
   "controller-p0": {
     directory: "controller-p0-<family>-<label>-<n>",

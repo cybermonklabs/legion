@@ -255,7 +255,7 @@
 ["TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns"]	120
 ["TestAHeldCloseReadStaysUnleasedAndAReadAskKeepsItsRow"]	120
 ["TestAHeldDeliveryToALiveReviewRoleOutdatesAnOlderDecline"]	120
-["TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold"]	120
+["TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheArchitectIsTold"]	120
 ["TestAHeldProductionLookRechecksBeforeItsBound"]	120
 ["TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered"]	120
 ["TestAHeldTaskIsNotToldItsPullRequestIsMissing"]	120
@@ -328,9 +328,9 @@
 ["TestALaunchsReadingOfTheStopsKeepsThePodForASiblingInADecisionWhilePaused"]	120
 ["TestALaunchsRecordOfTheRoundsReplacementReadsAStopThatCommittedAfterItsLastReading"]	120
 ["TestALaunchsRunOfTheGateEndsAtItsOwnBound"]	120
-["TestALaunchsSilentKeepOfTheToldWorkAfterItsSilentFailedReadLeavesTheControllerToldOfIt"]	120
-["TestALaunchsSilentKeepOfTheWorkTheControllerWasToldOfTellsTheControllerNothingMore"]	120
-["TestALaunchsSilentKeepOverTheControllersRowOfAFailedReadTakesTheRowBack"]	120
+["TestALaunchsSilentKeepOfTheToldWorkAfterItsSilentFailedReadKeepsTheNoticeRecord"]	120
+["TestALaunchsSilentKeepOfTheToldWorkDoesNotRepeatTheNotice"]	120
+["TestALaunchsSilentKeepOverAToldFailedReadTakesTheRowBack"]	120
 ["TestALaunchsVolumeActOverTheLivePodOfARoundsRecordTellsTheArchitectOnce"]	120
 ["TestALaunchsVolumeRecordIsToldOnlyOnceItsSandboxIsGone"]	120
 ["TestALaunchsWordIsTakenAtOnceAndQueuedUntilItLands"]	120
@@ -417,7 +417,7 @@
 ["TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug"]	120
 ["TestANoticeItsArchitectsSessionDidNotConfirmIsQueuedAgainOnTheReholdSchedule"]	120
 ["TestANoticeOfAChildMovedUnderAnotherTreesSubArchitectStaysWithItsOwnTree"]	120
-["TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient"]	120
+["TestANoticeOfAPodNoPathCanReadGoesToTheArchitectAlone"]	120
 ["TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad"]	120
 ["TestANoticeOfATreeWhoseRootIsNotRecordedFinishesUndelivered"]	120
 ["TestANoticeOfAnotherKindPublishesWithNoIssueRead"]	120
@@ -714,8 +714,8 @@
 ["TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateRound"]	120
 ["TestARoundReplacesAPodAPauseStoppedARoleInOnTheSquashMergedHeadOverTheReadOfEveryHead"]	120
 ["TestARoundReplacesAPodAPauseStoppedARoleInOnlyOverACleanReadOfEveryHead"]	120
-["TestARoundsFailedReadAfterALaunchsSilentFailedReadTellsTheControllerOfIt"]	120
-["TestARoundsReadOfTheToldWorkAfterALaunchsSilentFailedReadTellsTheControllerNothingMore"]	120
+["TestARoundsFailedReadAfterALaunchsSilentFailedReadTellsTheArchitect"]	120
+["TestARoundsReadOfTheToldWorkAfterALaunchsSilentFailedReadIsSilent"]	120
 ["TestARoundsRecordOfAReplacementByIssueReadsAStopThatCommittedAfterItsLastReading"]	120
 ["TestARouteWritesEventTakesItsAskerAgainstScratchDispatch"]	120
 ["TestARowCopyIsQueuedOnceAndAnUnreadableReportIsRefused"]	120
@@ -1119,9 +1119,9 @@
 ["TestNoReaderConfirmationOfAnAlreadyPauseStoppedReleaseStaysUnused"]	120
 ["TestNoReaderConfirmationPreservesPauseAndAllHeadsFences"]	120
 ["TestNoReaderConfirmationStillClosesAPauseStoppedLeftPod"]	120
-["TestNoReaderIdleReleaseNotifiesBothOnce"]	120
-["TestNoReaderLeftPodCloseNotifiesBothOnce"]	120
-["TestNoReaderNonbreakingRoundNotifiesBothOnce"]	120
+["TestNoReaderIdleReleaseNotifiesTheArchitectOnce"]	120
+["TestNoReaderLeftPodCloseNotifiesTheArchitectOnce"]	120
+["TestNoReaderNonbreakingRoundNotifiesTheArchitectOnce"]	120
 ["TestNoReaderNoticeWaitsForItsRecipient"]	120
 ["TestNoSuchCommitForTheFileAtAHeadReadsCommitIsAFailedRead"]	120
 ["TestNonbreakingRoundDeletesAfterCompatibleFallback"]	120
@@ -1219,8 +1219,8 @@
 ["TestPodUpdateSendsTheSameMessageToEveryRole"]	120
 ["TestPodUpdateSuspensionHoldsThePodPastTheBoundUntilTheOperatorResumes"]	120
 ["TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped"]	120
-["TestPodUpdateTellsTheControllerAloneOfItsOwnOrTheOperatorsHold"]	120
-["TestPodUpdateTellsTheControllerWhenABusyMachineHoldsTheRoundPastItsBound"]	120
+["TestPodUpdateTellsTheArchitectAloneOfTheControllersOrTheOperatorsHold"]	120
+["TestPodUpdateTellsTheArchitectWhenABusyMachineHoldsTheRoundPastItsBound"]	120
 ["TestPodUpdateTellsTheIssueNothingWhenTheReplacementTimesOutAfterItsSuspensionLanded"]	120
 ["TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondLostWorkMessage"]	120
 ["TestPodUpdateTheControllerAsksForIsHeldByTheProjectsLimits"]	120

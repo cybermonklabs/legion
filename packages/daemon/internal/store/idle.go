@@ -363,6 +363,8 @@ type IdleReleaseDecline struct {
 	NoReader *WorkspaceNoReader
 }
 
+const LaunchWaitKeepRole = claim.RoleController
+
 func (d IdleReleaseDecline) check(issue string) error {
 	if d.At.IsZero() || d.Role == "" || (d.Reason != pods.DeclineUnpushedWork && d.Reason != pods.DeclineWorkspaceUnread &&
 		d.Reason != pods.DeclineWorkspaceNoReader) || d.Commits < 0 {
@@ -450,11 +452,11 @@ func readIdleDecline(ctx context.Context, tx pgx.Tx, project, issue string) (pod
 	var confirmation, confirmedRow *int64
 	var confirmedTurn *time.Time
 	err := tx.QueryRow(ctx, `select d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
-		`+declineControllerTold+`, dc.id, dc.started_row, dc.turn_start
+		`+declineLaunchWaitTold+`, dc.id, dc.started_row, dc.turn_start
 		from idle_release_declines d `+declineConfirmation+`
 		where d.project = $1 and d.issue = $2`, project, issue).Scan(&declined.At,
 		&declined.CheckedAt, &declined.Reason, &declined.StartedRow, &declined.PodUID, &declined.Work,
-		&declined.ControllerTold, &confirmation, &confirmedRow, &confirmedTurn)
+		&declined.LaunchWaitTold, &confirmation, &confirmedRow, &confirmedTurn)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return pods.IdleDecline{}, err
 	}
@@ -462,7 +464,7 @@ func readIdleDecline(ctx context.Context, tx pgx.Tx, project, issue string) (pod
 	return declined, nil
 }
 
-const declineControllerTold = `d.role = '` + string(claim.RoleController) + `' and d.told_pod is not null
+const declineLaunchWaitTold = `d.role = '` + string(LaunchWaitKeepRole) + `' and d.told_pod is not null
 	and (d.told_pod = '' or d.pod_uid = '' or d.told_pod = d.pod_uid)`
 
 const declineConfirmation = `left join lateral (select c.id, c.started_row, c.turn_start
@@ -505,7 +507,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 		err := tx.QueryRow(ctx, `select told_pod is not null and (told_pod = $3 or told_pod = '' or $3 = '')
 			and case when $4 then role = $5 and told_reason is not distinct from $6 else role <> $5 end
 			from idle_release_declines where project = $1 and issue = $2 for update`,
-			project, issue, decline.PodUID, decline.Role == claim.RoleController, string(claim.RoleController),
+			project, issue, decline.PodUID, decline.Role == LaunchWaitKeepRole, string(LaunchWaitKeepRole),
 			decline.Reason).Scan(&told)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, fmt.Errorf("read the decline of %s's release: %w", issue, err)
@@ -519,7 +521,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 			or $8 and pod_uid = $9 and (role <> $11 or told_reason is not distinct from $10))
 			from idle_release_declines where project = $1 and issue = $2 for update`,
 			project, issue, decline.Head, decline.Commits, decline.Changed, string(decline.Role), string(named),
-			decline.Kept && decline.Message == nil, decline.PodUID, decline.Reason, string(claim.RoleController)).Scan(&same)
+			decline.Kept && decline.Message == nil, decline.PodUID, decline.Reason, string(LaunchWaitKeepRole)).Scan(&same)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, fmt.Errorf("read the decline of %s's release: %w", issue, err)
 		}
@@ -580,7 +582,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 			set told_pod = case when $3 then $4 when told_pod = '' and $4 <> '' then $4 else told_pod end,
 				told_reason = case when $5 then $6 else told_reason end
 			where project = $1 and issue = $2`, project, issue, tells, decline.PodUID,
-			tells && decline.Role == claim.RoleController, decline.Reason); err != nil {
+			tells && decline.Role == LaunchWaitKeepRole, decline.Reason); err != nil {
 			return false, fmt.Errorf("record whom the decline of %s's release told: %w", issue, err)
 		}
 	}

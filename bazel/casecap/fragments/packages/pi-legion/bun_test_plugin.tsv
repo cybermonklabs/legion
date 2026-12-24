@@ -1207,7 +1207,6 @@
 ["packages/pi-legion/src/tools.test.ts","declare_wait tells the host of no wait while the daemon has not answered, then of the wait the daemon recorded"]	300
 ["packages/pi-legion/src/tools.test.ts","declare_wait that the daemon refuses tells the host of no wait, and the agent reads the daemon's code and sentence"]	300
 ["packages/pi-legion/src/tools.test.ts","discard_give_up without a reason is refused before any call"]	300
-["packages/pi-legion/src/tools.test.ts","every phase worker is given the same description of the legion tool"]	300
 ["packages/pi-legion/src/tools.test.ts","handoff_complete posts the report it is given and the head it names, with a fresh grant"]	300
 ["packages/pi-legion/src/tools.test.ts","pause and resume are offered to no architect and no phase worker"]	300
 ["packages/pi-legion/src/tools.test.ts","pull_request takes assign_review's number and submit_review's object, each operation holding it to its own form"]	300

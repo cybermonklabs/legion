@@ -16,6 +16,7 @@ import {
   COMMUNITY_PACKAGES,
   everyRowSkills,
   modelInvoked,
+  type RoleSkillRow,
   type RoleSkills,
   roleSkills,
   SKILL_SOURCES,
@@ -33,15 +34,28 @@ function legionOnly(legion: readonly string[]): RoleSkills {
   return { legion, ...none } as RoleSkills;
 }
 
+const STEP_TYPE_ROWS: Readonly<Record<string, RoleSkillRow>> = {
+  planning: "planner",
+  implementation: "implementer",
+  testing: "tester",
+  review: "reviewer",
+};
+
 export function sessionSkills(kind: LegionSessionKind): SessionSkills {
   switch (kind.kind) {
     case "controller":
       return { key: "controller", skills: roleSkills("controller") };
     case "root-architect":
       return { key: "architect", skills: roleSkills("architect") };
-    case "phase-worker":
+    case "phase-worker": {
       if (isLegionRole(kind.role)) return { key: kind.role, skills: roleSkills(kind.role) };
-      return { key: "deployment", skills: legionOnly(roleSkills("implementer").legion) };
+      const typed =
+        kind.type !== undefined && Object.hasOwn(STEP_TYPE_ROWS, kind.type)
+          ? STEP_TYPE_ROWS[kind.type]
+          : undefined;
+      if (typed !== undefined) return { key: typed, skills: roleSkills(typed) };
+      return { key: "generic-step", skills: legionOnly(roleSkills("implementer").legion) };
+    }
     case "not-legion":
       return { key: "session", skills: legionOnly(everyRowSkills().legion) };
   }

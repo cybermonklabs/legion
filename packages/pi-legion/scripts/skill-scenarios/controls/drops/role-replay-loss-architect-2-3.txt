@@ -1,0 +1,1 @@
+- **Each change to what the work delivers goes up.** Send proposed changes to approved requirements or verification through the architect above you. A person's later request that changes what your issue must deliver goes up the same way, as a changed requirement. Your spec follows the approved decision.

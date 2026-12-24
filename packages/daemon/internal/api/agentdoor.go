@@ -29,19 +29,33 @@ type agentAction struct {
 	controllerPassesHold bool
 	checksStepStanding   bool
 	startsTheAgent       bool
+	architectOwns        bool
+	ownAct               string
 	cutsTheTurn          string
 	reaches              string
 	liveStates           string
 }
 
 type claimTarget struct {
-	machine *supervise.Machine
-	release func()
-	token   claim.Token
-	issue   string
-	role    claim.Role
-	by      supervise.SuspendSource
-	request *http.Request
+	machine   *supervise.Machine
+	release   func()
+	token     claim.Token
+	issue     string
+	role      claim.Role
+	by        supervise.SuspendSource
+	architect claim.Token
+	request   *http.Request
+}
+
+func (t claimTarget) caller() string {
+	return callerWords(t.by, t.architect)
+}
+
+func callerWords(by supervise.SuspendSource, architect claim.Token) string {
+	if architect != "" {
+		return "the architect " + string(architect)
+	}
+	return callerName(by)
 }
 
 func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentAction) (claimTarget, bool) {
@@ -59,9 +73,18 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	if !ok {
 		return claimTarget{}, false
 	}
+	var architect claim.Token
 	if !grant.Controller {
-		s.writeFailure(w, r, http.StatusForbidden, "CONTROLLER_REQUIRED", op.name+" requires a controller grant")
-		return claimTarget{}, false
+		if !op.architectOwns {
+			s.writeFailure(w, r, http.StatusForbidden, "CONTROLLER_REQUIRED", op.name+" requires a controller grant")
+			return claimTarget{}, false
+		}
+		actor, ok := s.actorOfGrant(w, r, grant, op.name+" requires a controller grant or the grant of the architect that owns the issue")
+		if !ok || (claimOnly && !s.validateLegacyAgentRequest(w, r, op, req, role)) ||
+			!s.podOwner(w, r, actor, req.Issue, op.ownAct, " Nothing of the claim changed.") {
+			return claimTarget{}, false
+		}
+		architect = actor.architect
 	}
 	token := claim.Token(req.Claim)
 	request := r
@@ -126,13 +149,13 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		}
 		if !op.controllerPassesHold {
 			if err := view.HeldAgainst(by); err != nil {
-				s.refuseHold(w, r, token, op, by, err, nothingChanged)
+				s.refuseHoldOf(w, r, token, op, callerWords(by, architect), err, nothingChanged)
 				release()
 				return claimTarget{}, false
 			}
 		}
 	}
-	return claimTarget{machine: m, release: release, token: token, issue: req.Issue, role: role, by: by, request: request}, true
+	return claimTarget{machine: m, release: release, token: token, issue: req.Issue, role: role, by: by, architect: architect, request: request}, true
 }
 
 func (s *server) validateLegacyAgentRequest(w http.ResponseWriter, r *http.Request, op agentAction, req ClaimRequest, role claim.Role) bool {

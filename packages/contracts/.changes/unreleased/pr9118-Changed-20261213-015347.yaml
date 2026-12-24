@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `dispatch_plan_approve` description no longer says that a later plan version makes the approval stale and the review runs again.
+  The approval is still pinned to the version it names; the role texts decide when a later version gets a new review.
+time: 2026-12-13T01:53:47Z
+custom:
+  Issue: pr9118

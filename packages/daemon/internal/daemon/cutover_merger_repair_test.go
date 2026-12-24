@@ -244,7 +244,7 @@ func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 	if relaunches := rig.relaunchPrompts(rig.a.merger); len(relaunches) != 1 || !strings.HasPrefix(relaunches[0], cutoverStalePluginEnd) {
 		t.Fatalf("A's merger was sent the relaunch prompts %q, want one that opens %q", relaunches, cutoverStalePluginEnd)
 	}
-	want := resumeTaskOf(t, rig.pool, rig.engine, rig.a.key)
+	want := supervise.MergingTask(resumeTaskOf(t, rig.pool, rig.engine, rig.a.key)+rig.mergingGuidance, rig.a.key, false)
 	told := rig.tasks(rig.a.merger)
 	if len(told) != 1 {
 		t.Fatalf("A's merger was given the tasks %q, want its merging task %q once", told, want)
@@ -258,6 +258,7 @@ func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 }
 
 type cutoverRig struct {
+	mergingGuidance                string
 	cfg                            config.Config
 	project                        string
 	pool                           *store.Pool
@@ -342,6 +343,7 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	rig := &cutoverRig{cfg: cfg, project: project, pool: st.Pool(), records: record.NewStore(), built: &built{},
 		engine: workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core),
 		board:  newLiveDispatch(t, cfg.Project), agents: map[claim.Token][]*cutoverAgent{}, upgraded: map[string]cutoverMergerRow{}}
+	rig.mergingGuidance = stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Merging, 6)
 	rig.board.lists = true
 	front := httptest.NewServer(http.HandlerFunc(rig.serveDispatch))
 	t.Cleanup(front.Close)
@@ -727,7 +729,7 @@ func (r *cutoverRig) settled(t *testing.T, issue cutoverIssue) {
 
 func (r *cutoverRig) toldOnce(t *testing.T, issue cutoverIssue) {
 	t.Helper()
-	want := resumeTaskOf(t, r.pool, r.engine, issue.key)
+	want := supervise.MergingTask(resumeTaskOf(t, r.pool, r.engine, issue.key)+r.mergingGuidance, issue.key, false)
 	if told := r.tasks(issue.merger); len(told) != 1 || told[0] != want {
 		t.Fatalf("%s's merger was given the tasks %q, want once with its merging task %q", issue.key, told, want)
 	}
@@ -735,7 +737,7 @@ func (r *cutoverRig) toldOnce(t *testing.T, issue cutoverIssue) {
 
 func (r *cutoverRig) toldOnceWithNews(t *testing.T, issue cutoverIssue, version int) {
 	t.Helper()
-	task := resumeTaskOf(t, r.pool, r.engine, issue.key)
+	task := supervise.MergingTask(resumeTaskOf(t, r.pool, r.engine, issue.key)+r.mergingGuidance, issue.key, false)
 	read := fmt.Sprintf("dispatch doc-read --issue %s --artifact spec-%s --version %d", issue.key, issue.key, version)
 	told := r.tasks(issue.merger)
 	merging, news := 0, 0
@@ -754,7 +756,7 @@ func (r *cutoverRig) toldOnceWithNews(t *testing.T, issue cutoverIssue, version 
 
 func (r *cutoverRig) toldTheQueuedTask(t *testing.T, issue cutoverIssue) {
 	t.Helper()
-	want := cutoverSlotRepairTask(issue.key)
+	want := supervise.MergingTask(cutoverSlotRepairTask(issue.key), issue.key, false)
 	if told := r.tasks(issue.merger); len(told) != 1 || told[0] != want {
 		t.Fatalf("%s's merger was given the tasks %q, want once with the task of the start the old record queued for it, %q: no other start gives it a second task",
 			issue.key, told, want)

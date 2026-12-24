@@ -235,6 +235,9 @@ func TestAPlanReviewRoleLaunchesWithTheCommitsItReviews(t *testing.T) {
 					}
 				}
 			}
+			if got, told := spec.Env[runtime.RoleTypeVariable]; !told || got != string(tc.planned) {
+				t.Errorf("the critic is told %s=%q (told %t), want its type %q", runtime.RoleTypeVariable, got, told, tc.planned)
+			}
 			requirePlanCriticLaunch(t, "the plan's critic", spec, marker)
 		})
 	}

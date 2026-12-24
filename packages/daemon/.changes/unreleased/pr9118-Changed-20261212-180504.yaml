@@ -1,0 +1,42 @@
+kind: Changed
+body: |-
+  The role texts keep a decision for an agent in its task's thread: a reply on the task's plan
+  block, or an issue comment that mentions the agent's role. Each role reads those decisions when
+  it starts its task, and the architect writes a plan version only when what Legion reads from the
+  plan changes. A fresh reader reads a later plan, spec or Verification version only when it
+  changes a task's steps or scope, a requirement or a check, and reads only its change since the
+  last version that a reader passed. The plan-review skill and its agent say the same, the planner
+  still records each pass with `dispatch plan-approve`, and a blocker that a planner disputes with
+  evidence goes to the issue's architect. A parent architect reviews a child's spec and
+  Verification versions until it approves one, then only a version that changes a requirement,
+  the verification or the scope, an added or stronger check included. A new or changed requirement
+  or check needs the person's approval, a stronger check as well as a weaker one; any other
+  version of an approved document also closes the design gate, so the root architect makes one
+  only when it cannot wait, and says in the request that it changes no requirement and no check.
+  A person's later request that changes what an issue delivers goes into its spec as a
+  changed requirement, and becomes a new issue only when it is work that a person must see or
+  decide on its own. A proof delivery merges in rounds, each naming what it delivers and what is
+  left, and once its last step has passed the architect records what is left with `report_defect`,
+  so the issue's next change carries it and the issue does not close while it is open. A required
+  check that also fails on the base is the merger's to fix in a separate pull request against the
+  base, linked on no issue, which the architect takes to its merge, and no other role waits for
+  it. If the base requires an approval that the tree's reviewer cannot give, the architect asks
+  a person whose approval GitHub counts. A `ci_check` whose job no
+  required check covers is the implementer's. After the third round of testing or review that
+  sends the work back, no round starts again: the planner, the tester and the reviewer write one
+  new plan at the root cause, and the implementer, the tester and the reviewer work through it in
+  one pass. The reviewer sends the architect one message of comment links, only in a round that
+  needs its decision or act. Every role takes a merge queue entry out only right before it pushes
+  a new head that the host refuses while the pull request is queued, or to close the pull
+  request: a change in Dispatch takes no entry out, and no role takes an entry out to move it.
+  The controller's own prompt holds the project's intake rule.
+  A tester's or reviewer's cleanup keeps out each hunk whose
+  neutrality is uncertain, and that uncertainty returns no work: a reviewer's deletion the
+  procedure is unsure of or finds not neutral stays in and goes to the implementer as a smaller
+  finding, unless the line shows a correctness, security or structural defect. The implementer's
+  pull request body names under "Proven by" only a run that has happened, its diff read before the
+  handoff reads each merge of the base as its remerge diff, and every role's brief to a subagent
+  states as fact only what it checked.
+time: 2026-12-12T18:05:04Z
+custom:
+  Issue: pr9118

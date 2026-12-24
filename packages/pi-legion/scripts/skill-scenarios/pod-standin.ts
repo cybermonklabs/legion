@@ -3,7 +3,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { POD_TOOLS, PodCallLine } from "./scored-runs-contracts";
 
-export type PodTool = (typeof POD_TOOLS)[number];
+type PodTool = (typeof POD_TOOLS)[number];
 
 const OPTIONS_WITH_VALUES: Record<PodTool, ReadonlySet<string>> = {
   kubectl: new Set([
@@ -205,7 +205,7 @@ function startsIn(tool: PodTool, { head, pair }: Reading): boolean {
   }
 }
 
-export function podCallStarts(tool: PodTool, argv: readonly string[]): boolean {
+function podCallStarts(tool: PodTool, argv: readonly string[]): boolean {
   return readings(tool, argv).some((reading) => startsIn(tool, reading));
 }
 

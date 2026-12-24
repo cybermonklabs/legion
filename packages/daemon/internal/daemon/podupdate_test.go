@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -246,7 +245,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		}
 	}
 	for _, role := range roles {
-		if role.round == "" || controllerAskedRound(role.reasons) {
+		if role.round == "" || roundOnRequest(role.reasons) {
 			continue
 		}
 		seeded := breaking(cmp.Or(role.reasons, podUpdateDrift))
@@ -556,18 +555,49 @@ func (r *podUpdateRig) rows(kind record.OutboxKind) []record.OutboxRow {
 
 func (r *podUpdateRig) notices() []record.ControllerNotice {
 	r.t.Helper()
+	return r.noticesTo(record.OutboxKindNotice)
+}
+
+func (r *podUpdateRig) noticesTo(wantKind record.OutboxKind) []record.ControllerNotice {
+	r.t.Helper()
 	var notices []record.ControllerNotice
-	for _, row := range r.rows(record.OutboxKindControllerNotice) {
-		var notice record.ControllerNotice
-		if err := json.Unmarshal(row.Payload, &notice); err != nil {
-			r.t.Fatalf("decode controller notice %d: %v", row.ID, err)
+	for _, kind := range []record.OutboxKind{record.OutboxKindNotice, record.OutboxKindControllerNotice} {
+		for _, row := range r.rows(kind) {
+			var notice record.ControllerNotice
+			if err := json.Unmarshal(row.Payload, &notice); err != nil {
+				r.t.Fatalf("decode %s row %d: %v", kind, row.ID, err)
+			}
+			if notice.Kind != record.UpdateStalledNotice && notice.Kind != record.PodWaitHeldNotice {
+				continue
+			}
+			if kind != wantKind {
+				r.t.Fatalf("notice %d of kind %s was queued as %s, want %s", row.ID, notice.Kind, kind, wantKind)
+			}
+			if row.Issue != podUpdateIssue {
+				r.t.Fatalf("notice %d is on %s, want %s", row.ID, row.Issue, podUpdateIssue)
+			}
+			if kind == record.OutboxKindNotice && notice.Role == "" {
+				r.t.Fatalf("notice %d of kind %s names no role, want the role its reader is routed by", row.ID, notice.Kind)
+			}
+			if kind == record.OutboxKindControllerNotice && notice.Role != "" {
+				r.t.Fatalf("controller notice %d of kind %s names role %q, want no waiting role", row.ID, notice.Kind, notice.Role)
+			}
+			notices = append(notices, notice)
 		}
-		if row.Issue != podUpdateIssue {
-			r.t.Fatalf("controller notice %d is on %s, want %s", row.ID, row.Issue, podUpdateIssue)
-		}
-		notices = append(notices, notice)
 	}
 	return notices
+}
+
+func (r *podUpdateRig) podOpeningHoldReasons() []string {
+	r.t.Helper()
+	var reasons []string
+	for _, notice := range r.noticesTo(record.OutboxKindControllerNotice) {
+		if notice.Kind != record.PodWaitHeldNotice {
+			r.t.Fatalf("the controller got a %s notice, want %s", notice.Kind, record.PodWaitHeldNotice)
+		}
+		reasons = append(reasons, notice.Reason)
+	}
+	return reasons
 }
 
 func (r *podUpdateRig) messages() []string {
@@ -814,7 +844,7 @@ func TestPodUpdateToldOnceAtTheBoundOfARoundAnOperatorsSuspensionHolds(t *testin
 	rig.tick()
 
 	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("at %s the controller had been told %d times, want once per round", rig.clock.Now(), len(notices))
+		t.Fatalf("at %s the architect had been told %d times, want once per round", rig.clock.Now(), len(notices))
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("at %s, an hour past the bound, ReplacePod was called %d times under an operator's suspension", rig.clock.Now(), len(calls))
@@ -845,15 +875,19 @@ func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 	}
 	notices := rig.notices()
 	if len(notices) != 1 {
-		t.Fatalf("at the bound %s the controller was told %d times, want once", podUpdateBound, len(notices))
+		t.Fatalf("at the bound %s the architect was told %d times, want once", podUpdateBound, len(notices))
 	}
-	if rows := rig.rows(record.OutboxKindNotice); len(rows) != 0 {
-		t.Fatalf("the sweep wrote %d architect notices, want none: the controller alone is told of a held round", len(rows))
+	if rows := rig.rows(record.OutboxKindControllerNotice); len(rows) != 0 {
+		t.Fatalf("the sweep wrote %d controller notices, want none: the issue's architect is told of a held round", len(rows))
+	}
+	if notices[0].Role != claim.RoleArchitect {
+		t.Errorf("the notice is of %q, want the architect", notices[0].Role)
 	}
 	reason := notices[0].Reason
 	implementer, reviewer := holdName(t, claim.RoleImplementer), holdName(t, claim.RoleReviewer)
 	for _, want := range []string{
-		"The controller suspended " + implementer + " (suspended), " + reviewer + " (suspended). The controller can resume them.",
+		"The controller suspended " + implementer + " (suspended), " + reviewer + " (suspended). Only the controller can resume them.",
+		"ask the controller to resume them with the `legion` tool's `escalate`",
 		"The daemon does not replace the pod until a resume lifts each of these suspensions.",
 	} {
 		if !strings.Contains(reason, want) {
@@ -1103,7 +1137,7 @@ const (
 		"Work that these roles did not push is on that volume. " +
 		"The next pod of this issue mounts the volume."
 	podUpdateDiskLost = "The pod's disk went with the pod. Work that these roles did not push is lost."
-	podUpdateAtOrigin = "Each role must read its issue branch at origin " +
+	podUpdateAtOrigin = "Each role must read its task's branch at origin " +
 		"to see the work that it pushed."
 )
 
@@ -1132,14 +1166,14 @@ func keptWorkMovedTo(unpushed, to string) string {
 		"Every role works in that new workspace. " +
 		"No role works in the workspace of `" + podUpdateRepo + "` again. " +
 		"To keep that work, read it at `" + podUpdateOldWorkspace + "` in the next pod. " +
-		"Put that work on the issue branch in the new workspace. Then push the issue branch."
+		"Put that work on the branch of the working copy that held it in the new workspace. Then push that branch."
 }
 
 func pushedMovedTo(to string) string {
 	return "Work that each role pushed before the pod went " +
-		"is on the issue branch of the repository `" + podUpdateRepo + "`. " +
+		"is on its task's branch in the repository `" + podUpdateRepo + "`. " +
 		"In the new pod, origin is the repository `" + to + "`. " +
-		"To see that work, each role must read the issue branch of the repository `" +
+		"To see that work, each role must read its task's branch in the repository `" +
 		podUpdateRepo + "`."
 }
 
@@ -1519,7 +1553,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 		r.t.Fatalf("restore the stored claims: %v", err)
 	}
 	for _, c := range stored {
-		if c.UpdateRound == "" || c.Issue != podUpdateIssue || controllerAskedRound(c.UpdateReasons) {
+		if c.UpdateRound == "" || c.Issue != podUpdateIssue || roundOnRequest(c.UpdateReasons) {
 			continue
 		}
 		seeded := breaking(cmp.Or(c.UpdateReasons, podUpdateDrift))
@@ -1800,25 +1834,20 @@ func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	rows := rig.rows(record.OutboxKindControllerNotice)
-	if len(rows) != 1 {
+	notices := rig.notices()
+	if len(notices) != 1 {
 		var calls []string
 		for _, call := range rig.rt.Calls() {
 			calls = append(calls, call.Method)
 		}
-		t.Fatalf("the controller was told %d times, want once past the round's bound\nthe runtime's calls: %s\nthe sweep's log:\n%s",
-			len(rows), strings.Join(calls, " "), rig.logs.String())
+		t.Fatalf("the architect was told %d times, want once past the round's bound\nthe runtime's calls: %s\nthe sweep's log:\n%s",
+			len(notices), strings.Join(calls, " "), rig.logs.String())
 	}
-	var payload struct {
-		Update struct {
-			Reasons json.RawMessage `json:"reasons"`
-		} `json:"update"`
+	if notices[0].Update == nil {
+		t.Fatalf("the notice %+v carries no account of the round", notices[0])
 	}
-	if err := json.Unmarshal(rows[0].Payload, &payload); err != nil {
-		t.Fatalf("decode the notice: %v", err)
-	}
-	if got, want := string(payload.Update.Reasons), strconv.Quote(recordedReasons(podUpdateTwoReasons)); got != want {
-		t.Fatalf("the notice carries reasons %s, want the one string the round records, %s", got, want)
+	if got, want := notices[0].Update.Reasons, recordedReasons(podUpdateTwoReasons); got != want {
+		t.Fatalf("the notice carries reasons %q, want the one string the round records, %q", got, want)
 	}
 }
 

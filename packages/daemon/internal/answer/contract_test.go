@@ -52,7 +52,7 @@ func TestAnswerContractOnEachAPI(t *testing.T) {
 				t.Fatalf("the stand-in got %d model requests for the answer; want 2 (the gh call's, then the replies')", len(requests))
 			}
 			first, second := requests[0].body, requests[1].body
-			for _, text := range []string{"Legion resumed your conversation for one message to you", "head 4f2a9c1", r.request().Question.Text, "the code word is plum"} {
+			for _, text := range []string{questionMark(r.request().Question.ID), "head 4f2a9c1", r.request().Question.Text, "the code word is plum"} {
 				if !holds(first, text) {
 					t.Errorf("the answer's first request does not hold %q:\n%.3000s", text, first)
 				}
