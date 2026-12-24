@@ -169,7 +169,7 @@
   },
   {
     "pattern": "notifications.envoy.refused_message_end.>",
-    "writers": ["listener"],
+    "writers": ["listener", "edge-listener"],
     "except": [],
     "class": "no-crossing",
     "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
