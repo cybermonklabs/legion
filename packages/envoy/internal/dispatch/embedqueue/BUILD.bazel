@@ -76,6 +76,7 @@ go_test(
         "queue_test.go",
         "sqlstate_sites_test.go",
         "vector_versions_test.go",
+        "write_counts_test.go",
     ],
     args = [
         "-test.skip",
