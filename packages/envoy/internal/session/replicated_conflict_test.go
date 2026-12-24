@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -18,7 +19,7 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 	t.Cleanup(conn.Close)
 	// No row here judges an age: the registry fixture has no TTL, which would let a registration a
 	// row deletes expire first.
-	reg, err := OpenSessionRegistry(t.Context(), conn, append(givenUpRegistryOptions(t), WithSessionReplicas(3))...)
+	reg, err := OpenSessionRegistry(t.Context(), conn, append(givenUpRegistryOptions(t), WithSessionReplicas(3), WithSessionTTL(10*time.Second))...)
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)
 	}
