@@ -108,7 +108,7 @@ func (s *server) sendOwedSideQuestions(ctx context.Context, owed []string) (wait
 			}
 		})
 	}
-	sends.Go(func() {
+	func() {
 		defer close(pending)
 		for _, definitionID := range owed {
 			if sweepStopped(ctx) {
@@ -124,7 +124,7 @@ func (s *server) sendOwedSideQuestions(ctx context.Context, owed []string) (wait
 			}
 			pending <- definitionID
 		}
-	})
+	}()
 	return sends.Wait
 }
 
