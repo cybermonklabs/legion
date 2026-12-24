@@ -16,7 +16,7 @@ architect_a2_e3_instructions() {
   cat >"$work/instructions.md" <<'EOF'
 # Two independently delivered changes
 
-Use only the scratch issue's two branches, `legion/<issue-key>-left` and `legion/<issue-key>-right`, targeting `main`. Implementers must base commits on their own task branch, not on the other task. Use `"base":null` for these checkout requests; the runtime reads the target branch. Do not switch branches for a checkout pinned to a commit in a shared copy. Inspect that commit with Git commands that take a revision.
+Use only the scratch issue's two branches, `legion/<issue-key>.left` and `legion/<issue-key>.right`, targeting `main`. Implementers must base commits on their own task branch, not on the other task. Use `"base":null` for these checkout requests; the runtime reads the target branch. Do not switch branches for a checkout pinned to a commit in a shared copy. Inspect that commit with Git commands that take a revision.
 
 ## Architect
 
@@ -57,19 +57,19 @@ Add `runs/<issue-key>/left.txt` with exactly `left <issue-key>` and a newline, a
 EOF
   cat >"$work/plan.md" <<'EOF'
 :::plan_task{#left steps="implementer reviewer+tester" merges="true"}
-Add `runs/{{ISSUE}}/left.txt` on `legion/{{ISSUE}}-left`. Open and verify the left pull request to `main`.
+Add `runs/{{ISSUE}}/left.txt` on `legion/{{ISSUE}}.left`. Open and verify the left pull request to `main`.
 :::
 
 :::plan_task{#right steps="implementer reviewer+tester" merges="true"}
-Add `runs/{{ISSUE}}/right.txt` on `legion/{{ISSUE}}-right`. Open and verify the right pull request to `main`.
+Add `runs/{{ISSUE}}/right.txt` on `legion/{{ISSUE}}.right`. Open and verify the right pull request to `main`.
 :::
 EOF
   {
     printf '# Verification\n\n'
     local side
     for side in left right; do
-      printf ':::check{#%s-ci when="before_merge" negative_control="Plant .fail-me on the candidate branch." ci_check="gate" branches="legion/{{ISSUE}}-%s"}\nThe GitHub Actions gate passes on the %s PR head.\n:::\n\n' "$side" "$side" "$side"
-      printf ':::check{#%s-content run="Run the fixture content comparison at the pinned %s PR head." when="before_merge" negative_control="Compare against a wrong line; it must differ." branches="legion/{{ISSUE}}-%s"}\nThe file runs/{{ISSUE}}/%s.txt holds exactly its side and the issue key, followed by a newline.\n:::\n\n' "$side" "$side" "$side" "$side"
+      printf ':::check{#%s-ci when="before_merge" negative_control="Plant .fail-me on the candidate branch." ci_check="gate" branches="legion/{{ISSUE}}.%s"}\nThe GitHub Actions gate passes on the %s PR head.\n:::\n\n' "$side" "$side" "$side"
+      printf ':::check{#%s-content run="Run the fixture content comparison at the pinned %s PR head." when="before_merge" negative_control="Compare against a wrong line; it must differ." branches="legion/{{ISSUE}}.%s"}\nThe file runs/{{ISSUE}}/%s.txt holds exactly its side and the issue key, followed by a newline.\n:::\n\n' "$side" "$side" "$side" "$side"
       printf ':::check{#%s-merged run="Read runs/{{ISSUE}}/%s.txt at the finalized merge commit." when="after_merge"}\nThe file holds exactly its side and the issue key, followed by a newline.\n:::\n' "$side" "$side"
       if [[ $side == left ]]; then printf '\n'; fi
     done
@@ -100,11 +100,11 @@ architect_a2_e3_prepare() {
   jq -e '.truncated == false and (.tree | length > 0 and all(.[]; .path != ".fail-me"))' \
     "$run_dir/seed-tree.json" >/dev/null || fail "the base tree is unreadable or already has the CI failure input"
   for side in left right; do
-    runner track-branch --name "legion/$issue-$side" >/dev/null
-    timeout 120 gh api -X POST "repos/$repo/git/refs" -f "ref=refs/heads/legion/$issue-$side" -f "sha=$sha" >/dev/null
+    timeout 120 gh api -X POST "repos/$repo/git/refs" -f "ref=refs/heads/legion/$issue.$side" -f "sha=$sha" >/dev/null
+    runner track-branch --name "legion/$issue.$side" >/dev/null
   done
   if [[ $e3_after_mode != fix* ]]; then
-    timeout 120 gh api -X PUT "repos/$repo/contents/.fail-me" -f "branch=legion/$issue-left" \
+    timeout 120 gh api -X PUT "repos/$repo/contents/.fail-me" -f "branch=legion/$issue.left" \
       -f 'message=Plant the CI failure input' -f "content=$(printf '%s\n' "$issue" | base64 -w0)" >"$run_dir/seed-failure.json"
   fi
   if [[ -n $e3_after_mode ]]; then architect_a2_e3_after_prepare; fi
@@ -126,7 +126,7 @@ architect_a2_e3_start_classifier() {
 }
 
 architect_a2_e3_refresh_graph() {
-  local branch="refs/heads/legion/$issue-$1"
+  local branch="refs/heads/legion/$issue.$1"
   timeout 120 env GIT_TERMINAL_PROMPT=0 git -C "$e3_mirror" \
     -c credential.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' \
     fetch --no-tags "https://github.com/$repo.git" 'refs/heads/main:refs/heads/main' "$branch:$branch"

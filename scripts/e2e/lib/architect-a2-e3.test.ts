@@ -24,7 +24,7 @@ const leftBinding = binding("left", 41);
 const rightBinding = binding("right", 42);
 const checkout = (side: string, commit: string, copy_key: string | null = null) => ({
   repo,
-  ref: `refs/heads/legion/${issue}-${side}`,
+  ref: `refs/heads/legion/${issue}.${side}`,
   commit,
   copy_key,
   base: null,

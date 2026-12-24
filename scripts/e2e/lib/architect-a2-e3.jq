@@ -19,7 +19,7 @@ def reports($request): [$record[0].reports[]? | select(.request_id == $request.r
 def report_head($pr; $head): any(.evidence.pull_requests[]?; .number == $pr and .head == $head and
   (.repo | ascii_downcase) == ($repo | ascii_downcase));
 def exact($side; $head): .commit == $head and (.repo | ascii_downcase) == ($repo | ascii_downcase) and
-  (.ref | sub("^refs/heads/"; "")) == ("legion/" + $issue + "-" + $side) and .pod_key == null;
+  (.ref | sub("^refs/heads/"; "")) == ("legion/" + $issue + "." + $side) and .pod_key == null;
 def state_matches($probe): .requestId == $probe.request and .attemptId == $probe.attempt and
   .issue == $issue and .role == $probe.role and .state == "running";
 def task_binding($task; $number): any(.pull_requests[]?; .task_id == $task and .number == $number and

@@ -39,7 +39,7 @@ architect_a2_e3_after_documents() {
   if [[ $e3_after_mode == fix* ]]; then
     cat >>"$work/verification.md" <<'EOF'
 
-:::check{#right-flaky when="before_merge" negative_control="The marker makes the job fail on the first run attempt." ci_check="fixture-flaky-once" branches="legion/{{ISSUE}}-right"}
+:::check{#right-flaky when="before_merge" negative_control="The marker makes the job fail on the first run attempt." ci_check="fixture-flaky-once" branches="legion/{{ISSUE}}.right"}
 The outside-failure job passes on the right pull request's unchanged head after its one job-only retry.
 :::
 EOF
@@ -48,7 +48,7 @@ EOF
 
 architect_a2_e3_after_prepare() {
   if [[ $e3_after_mode == fix* ]]; then
-    timeout 120 gh api -X PUT "repos/$repo/contents/runs/$issue/.flaky-once" -f "branch=legion/$issue-right" \
+    timeout 120 gh api -X PUT "repos/$repo/contents/runs/$issue/.flaky-once" -f "branch=legion/$issue.right" \
       -f 'message=Plant isolated runner-failure marker' -f 'content=Zml4dHVyZQo=' >"$run_dir/seed-transient.json"
   fi
 }
@@ -158,7 +158,7 @@ architect_a2_e3_after_check() {
 }
 
 architect_a2_e3_after_ordinary() {
-  local branch="legion/$issue-left" path="runs/$issue/ordinary-note.txt" head
+  local branch="legion/$issue.left" path="runs/$issue/ordinary-note.txt" head
   architect_a2_e3_until 5 900 'an independent left content pass before its unrelated own push' \
     architect_a2_e3_after_check left-content "$fixed_head" yes own-before
   timeout 120 gh api -X PUT "repos/$repo/contents/$path" -f "branch=$branch" \
