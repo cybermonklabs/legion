@@ -16,7 +16,7 @@ var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
 			"needs, blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, "+
-			"assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo, "+
+			"assignee (the email of a person who has signed in, or null), external_links, repo, "+
 			"due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other "+
 			"value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue and 400 STATUS_CHANGE_INPUT beside "+
 			"status-change options) or "+
@@ -34,6 +34,7 @@ var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 			"named twice, "+
 			"or an empty artifact_id, and refuse_open_foreign_children beside any other status, are "+
 			"400 INVALID_ISSUE. "+
+			limitedAssigneeDescription+
 			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+
 			"non-null needs or blocked_by, and a key in both, or a write that would leave the issue more than %d links, is 400 "+
@@ -84,7 +85,8 @@ var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 			"own priority (priority null) needs the p0 scope when the issue goes from non-P0 to inherited P0, unless "+
 			"the written project's registered controller uses its own broker credential. Non-P0 means a resolved "+
 			"priority of 1 to 3 or none. Each descendant that takes its priority through the issue also becomes "+
-			"P0. The controller's credential must prove the registered session. Without either authority, Dispatch "+
+			"P0. The controller's credential must prove the registered session, and Dispatch binds a controller for P0 "+
+			"only when its project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it. Without either authority, Dispatch "+
 			"refuses such a move or clear at the same step as setting priority 0. It returns 403 OAUTH_SCOPE_REQUIRED "+
 			"with a WWW-Authenticate challenge for p0 and writes no issue field or event. The check reads the whole "+
 			"chain above the issue as the write leaves it, its issues of projects the credential cannot see included. "+
@@ -109,12 +111,7 @@ var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 				{Status: http.StatusConflict, Body: foreignChildOpenError{}},
 				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
 				{Status: http.StatusConflict, Body: statusChangeConflict{}},
-				// The status-change form's refusals carry changed at the statuses the keyed layer
 				// or the status change itself answers one at (refuseStatusChangeKey,
-				// writeStatusChangeRefusal): the keyed layer resolves the caller of a keyed
-				// request, so a credential that does not resolve is refused there, and a close's or
-				// a reopen's document work refuses at 503. patchIssueV2's
-				// own refusals before it reads the options carry none.
 				{Status: http.StatusConflict, Body: statusChangeRefusal{}},
 				{Status: http.StatusBadRequest, Body: statusChangeRefusal{}},
 				{Status: http.StatusUnauthorized, Body: statusChangeRefusal{}},
@@ -128,7 +125,6 @@ var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		KeyedFor: s.patchIssueKeyedFor(),
-		// A close or a reopen writes the state of its asks into their blocks (docs.WriteIssueAskStates).
 		Refusals: documentRefusals(issueFieldRefusals(
 			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal,
 			apicode.Refusal{Condition: apicode.OpenForeignChild, Code: apicode.ForeignChildOpen},

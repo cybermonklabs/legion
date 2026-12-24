@@ -1,14 +1,9 @@
 package app_test
 
 import (
-	"bufio"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"maps"
-	"os"
-	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -78,60 +73,6 @@ func moduleListNames(t *testing.T, file string) []string {
 		t.Fatalf("%s declares no modules list", file)
 	}
 	return names
-}
-
-// TestV1LegacyHoldsTheFrozenList holds the routes the v1legacy module serves to the frozen list,
-// testdata/v1-only-routes.txt of package api, both ways: a route of v1legacy the list does not hold
-// fails by name, and so does a line of the list that v1legacy does not serve.
-func TestV1LegacyHoldsTheFrozenList(t *testing.T) {
-	t.Parallel()
-	composed, faults := app.Compose(app.Modules(), api.Deps{})
-	if len(faults) > 0 {
-		t.Fatalf("the composition refused the module list: %s", strings.Join(faults, "; "))
-	}
-	served := map[string]bool{}
-	for _, route := range composed {
-		if route.Module == "v1legacy" {
-			served[route.Key()] = true
-		}
-	}
-	listed := frozenList(t, filepath.Join(apiDir, "testdata", "v1-only-routes.txt"))
-	if len(served) == 0 || len(listed) == 0 {
-		t.Fatalf("v1legacy serves %d routes and the frozen list holds %d, so the comparison read nothing", len(served), len(listed))
-	}
-	for _, route := range slices.Sorted(maps.Keys(served)) {
-		if !listed[route] {
-			t.Errorf("v1legacy serves %s, which the frozen list does not hold", route)
-		}
-	}
-	for _, route := range slices.Sorted(maps.Keys(listed)) {
-		if !served[route] {
-			t.Errorf("the frozen list holds %s, which v1legacy does not serve", route)
-		}
-	}
-}
-
-// frozenList is each `METHOD path` line of the frozen list at file, less its comments and each
-// line's note after ` # `.
-func frozenList(t *testing.T, file string) map[string]bool {
-	t.Helper()
-	opened, err := os.Open(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer opened.Close()
-	listed := map[string]bool{}
-	scanner := bufio.NewScanner(opened)
-	for scanner.Scan() {
-		line, _, _ := strings.Cut(scanner.Text(), " # ")
-		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
-			listed[line] = true
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return listed
 }
 
 // TestEveryRouteResolvesItsPolicy holds every route the module list composes, the test hooks

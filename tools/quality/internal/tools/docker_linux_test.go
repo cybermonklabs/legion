@@ -55,7 +55,6 @@ func startDockerContainer(t *testing.T, parent context.Context, root, image stri
 	t.Cleanup(func() {
 		cancel()
 		c.wait(t)
-		// Exact owned name only, including a failure before readiness could record its ID.
 		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
 		out, err := command(cleanup, root, nil, "docker", "rm", "-f", "-v", c.name)
@@ -109,10 +108,6 @@ func waitDockerContainer(t *testing.T, parent context.Context, root, name string
 	return ""
 }
 
-// requireDockerContainerRemoved waits for Docker to report the container absent. A cancellation's
-// `docker rm -f` can outlast the cleanup's allowance (dockerCleanupWait) on a loaded machine, and
-// the daemon finishes the removal it began after the client gave up, so a single read right after
-// the run returns finds a container that is on its way out.
 func requireDockerContainerRemoved(t *testing.T, parent context.Context, root, id string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
@@ -126,8 +121,6 @@ func requireDockerContainerRemoved(t *testing.T, parent context.Context, root, i
 		if dockerInspectReportsContainerAbsent(out, err, id) {
 			return
 		}
-		// An inspect the bound cut off says nothing of the container, so the failure below names
-		// the last one that finished.
 		if ctx.Err() == nil {
 			last, lastErr = out, err
 		}
@@ -141,9 +134,6 @@ func requireDockerContainerRemoved(t *testing.T, parent context.Context, root, i
 		id, strings.TrimSpace(string(state.Stdout)), strings.TrimSpace(string(state.Stderr)), stateErr, last, lastErr)
 }
 
-// dockerInspectReportsContainerAbsent reports whether a failed inspect printed Docker's not-found
-// diagnostic for exactly id on a line of its own: plain, after "Error: ", or after
-// "Error response from daemon: ", in any letter case.
 func dockerInspectReportsContainerAbsent(out output, err error, id string) bool {
 	if err != nil || out.Exit == 0 {
 		return false

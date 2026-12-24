@@ -14,6 +14,7 @@ var _ = declareRoute(routeDecl{
 	Sight:       sightUntilPrivate,
 	Description: "Snooze an inbox row for the caller until snoozed_until.",
 	Handler:     (*server).putAskSnooze,
+	GoingExempt: goingWriteNoToolYet,
 	Successor:   successorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=ask"),
 	WriteClass:  scopeSession,
 	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},

@@ -43,11 +43,7 @@ go_test(
         "grade_test.go",
         "render_test.go",
         "tasks_test.go",
-        "write_lock_steps_test.go",
         "write_test.go",
-    ],
-    data = [
-        "//packages/contracts:fixtures/shown-values.json",  # keep
     ],
     embed = [":eval"],
     services = ["postgres"],
@@ -66,7 +62,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

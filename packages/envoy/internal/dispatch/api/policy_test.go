@@ -29,10 +29,10 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Method": true, "Pattern": true, "Auth": true, "VariesOnAsks": true, "Versions": true,
 		"OfINFRA979": true, "Resource": true, "Kind": true, "Key": true, "TimeFields": true,
 		"Position": true, "CrossProject": true, "Query": true, "Body": true, "Refusals": true,
-		"List": true, "OAuthScopes": true, "Authorities": true, "CreatesCredential": true,
+		"List": true, "OAuthScopes": true, "OAuthAlternative": true, "AdminsReach": true, "AccessAccountsReach": true, "Authorities": true, "CreatesCredential": true,
 		"CreatesCredentialStates": true, "Scope": true, "ProjectOf": true, "SessionPath": true,
 		"IDs": true, "Read": true, "CallerIntrospection": true, "CLI": true, "NoCommand": true,
-		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true,
+		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true, "NoSession": true,
 		"Resumes": true, "AnswerHoldsSecret": true, "DocumentOwner": true, "StatusChangeForm": true,
 		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
@@ -57,6 +57,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"ref":                  "the declaration's reference",
 		"handlerKey":           "the declaration's handler key, which binds its handler",
 		"DecisionBlockExempt":  "the reason the route leaves an ask block unrefused, which the decisionblock code rule reads off the declaration and no layer reads",
+		"GoingExempt":          "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
 		"ProjectScopedCallers": "that every caller holds a project-scoped credential, which the route tour reads and no layer reads",
 	}
 	var undecided []string

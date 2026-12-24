@@ -9,9 +9,9 @@ import (
 )
 
 // The modules whose routes package api declares. v1legacy holds the frozen /api/v1 route files,
-// exactly the routes testdata/v1-only-routes.txt lists, and api every other declaration: the
-// /api/v2 rows, the rows of both versions and the test hooks. Both are registries of package
-// api rather than packages of their own, so no route file moves before a carry moves it.
+// each declareRoute declaration but a test hook, and api every other declaration: the /api/v2
+// rows, the rows of both versions and the test hooks. Both are registries of package api rather
+// than packages of their own, so no route file moves before a carry moves it.
 const (
 	moduleAPI      = "api"
 	moduleV1Legacy = "v1legacy"
