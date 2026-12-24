@@ -1,0 +1,15 @@
+# nats-hub-refusal-names-the-user: the hub's protected-subject refusal of a user names it by its name in place of its index users[<i>].
+# package: ./infra/gcp/
+# must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/vm/missing-hold-barrier
+# must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/clustered/missing-hold-barrier
+--- a/packages/envoy/infra/gcp/natshub.go
++++ b/packages/envoy/infra/gcp/natshub.go
+@@ -752,7 +752,7 @@
+ 		if len(admitted) == 0 {
+ 			continue
+ 		}
+-		input, where := "users", fmt.Sprintf("users[%d]", i)
++		input, where := "users", fmt.Sprintf("%s (user %d)", u.Name, i)
+ 		switch u.Label {
+ 		case "listener":
+ 			input, where = l.path, l.path

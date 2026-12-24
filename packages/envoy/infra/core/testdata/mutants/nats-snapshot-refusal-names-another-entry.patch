@@ -1,0 +1,15 @@
+# nats-snapshot-refusal-names-another-entry: the snapshot comparison's refusal of an entry that admits a protected subject names the next auth.conf entry's index.
+# package: ./infra/core/
+# must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/admits-hold-barrier
+# must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/hand-written-judged-as-deployed
+--- a/packages/envoy/infra/core/layout_helpers_test.go
++++ b/packages/envoy/infra/core/layout_helpers_test.go
+@@ -224,7 +224,7 @@
+ 			publish = rendered
+ 		}
+ 		if admitted := core.AdmittedRequiredDenySubjects(publish); len(admitted) > 0 {
+-			refusals = append(refusals, snapshotFinding{Stack: index, Fault: snapshotAdmitsRequired, Entry: k, Subjects: admitted})
++			refusals = append(refusals, snapshotFinding{Stack: index, Fault: snapshotAdmitsRequired, Entry: k + 1, Subjects: admitted})
+ 		}
+ 		if admitted := core.AdmittedSubjects(u.Publish, natsgrant.RoleLeaseKeys()); len(admitted) > 0 {
+ 			reports = append(reports, snapshotFinding{Stack: index, Fault: snapshotAdmitsRoleLeaseKey, Entry: k, Subjects: admitted})

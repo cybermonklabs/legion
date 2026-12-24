@@ -1,0 +1,16 @@
+# nats-verify-coverage-wildcard-unchecked: family-coverage takes a wildcard capture that holds a row without judging the family at its first wildcard token, so deadletter.> passes through its two forms.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/deadletter-captured-whole
+--- a/packages/envoy/natslayout/verify/coverage.go
++++ b/packages/envoy/natslayout/verify/coverage.go
+@@ -96,9 +96,7 @@
+ 		if rowTokens := strings.Split(row.Pattern, "."); len(rowTokens) > last+1 {
+ 			family = strings.Join(append(slices.Clone(rowTokens[:last+1]), ">"), ".")
+ 		}
+-		if _, ok := covered(rows, family); !ok {
+-			return false
+-		}
++		_ = family
+ 	}
+ 	return holds
+ }

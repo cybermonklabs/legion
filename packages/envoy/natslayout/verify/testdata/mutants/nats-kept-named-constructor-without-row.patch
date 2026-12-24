@@ -1,0 +1,15 @@
+# nats-kept-named-constructor-without-row: bus gains a named kept-lane prefix, KeptTopicPrefix + "zz.", that no family row covers.
+# package: ./natslayout/verify/
+# must fail: TestEveryConstantSubjectUnderACaptureLiesUnderARow/head-positive
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -587,6 +587,9 @@
+ func KeptRoleCursorSubject(role string) string {
+ 	return KeptCursorPrefix + role
+ }
++
++// KeptZZPrefix begins a kept lane no family row names.
++const KeptZZPrefix = KeptTopicPrefix + "zz."
+ 
+ // KeptRoleForPrefix begins the keep-time lanes and their cursors. The notification stream already
+ // carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no consumer

@@ -82,7 +82,10 @@ import {
   CATCHUP_SLOT_RECORD_VERSION,
   CATCHUP_SLOTS_MAX,
   CATCHUP_STORED_READ_KINDS,
+  CATCHUP_TAIL_CHALLENGE_MAX_BYTES,
   CATCHUP_TAIL_REGISTRATION_MAX_BYTES,
+  CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES,
+  CATCHUP_TEXTS_DIGESTS_MAX,
   CATCHUP_TOPIC_REFUSALS,
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
   CATCHUP_VERBS,
@@ -221,6 +224,7 @@ const LIMIT_NAMES = {
 /** The Go identifier of each field kind of catchup.go. */
 const KINDS: Record<CatchupFieldType["of"], string> = {
   random_id: "catchupRandomID",
+  nonce64: "catchupNonce64",
   digest: "catchupDigest",
   session: "catchupSession",
   dispatch_session: "catchupDispatchSession",
@@ -228,6 +232,7 @@ const KINDS: Record<CatchupFieldType["of"], string> = {
   stream_id: "catchupStreamID",
   recovery_id: "catchupRecoveryID",
   count: "catchupCount",
+  integer: "catchupInteger",
   bool: "catchupBool",
   time: "catchupTime",
   text: "catchupText",
@@ -367,8 +372,12 @@ const shapes = CATCHUP_SHAPES as Record<string, CatchupShape>;
 // the time rule refuses the zero time, which then names no value.
 function goType(type: CatchupFieldType, optional: boolean, nullable = false): string {
   switch (type.of) {
+    case "random_id":
+      return optional && type.allowEmpty ? "*string" : "string";
     case "count":
       return optional ? "*uint64" : "uint64";
+    case "integer":
+      return optional ? "*int64" : "int64";
     case "bool":
       return optional ? "*bool" : "bool";
     case "time":
@@ -426,7 +435,7 @@ function renderStruct(name: string, shape: CatchupShape): string {
     .join("\n");
   return `${doc}
 type ${name} struct {
-${fields}
+${shape.base === "context_challenge" ? "\tnative.ContextChallenge\n" : ""}${fields}
 }`;
 }
 
@@ -437,11 +446,15 @@ function lowerFirst(text: string): string {
 function renderFieldType(type: CatchupFieldType): string {
   const parts = [`kind: ${KINDS[type.of]}`];
   switch (type.of) {
+    case "random_id":
     case "stream_id":
       if (type.allowEmpty) parts.push("allowEmpty: true");
       break;
     case "count":
       parts.push(`min: ${type.min}`, `max: ${type.max}`);
+      break;
+    case "integer":
+      parts.push(`signedMin: ${type.min}`, `signedMax: ${type.max}`);
       break;
     case "text":
     case "word":
@@ -478,6 +491,7 @@ function renderShapeTable(name: string, shape: CatchupShape): string {
     return `\t${JSON.stringify(name)}: {${head.join(", ")}},`;
   }
   if (shape.protocol !== undefined) head.push(`protocol: ${shape.protocol}`);
+  if (shape.base !== undefined) head.push(`base: ${JSON.stringify(shape.base)}`);
   if (shape.answer) head.push("answer: true");
   if (shape.maxBytes !== undefined) head.push(`maxBytes: ${shape.maxBytes}`);
   if (shape.refusalMaxBytes !== undefined) {
@@ -528,6 +542,16 @@ export function renderEnvoyCatchupGo(): string {
   for (const [name, shape] of Object.entries(shapes)) {
     checkFlatPieces(name, shape);
     checkZeroWhenAbsent(name, shape);
+    if (
+      shape.base !== undefined &&
+      (shape.base !== "context_challenge" ||
+        shape.kind !== "body" ||
+        shape.fields.some((field) =>
+          ["v", "change", "challenge", "generation_seen"].includes(field.name)
+        ))
+    ) {
+      throw new Error(`${name} has an invalid context challenge base`);
+    }
     for (const field of shape.fields) {
       const type = field.type.of === "list" ? field.type.item : field.type;
       if (type.of === "object" && shapes[type.shape] === undefined) {
@@ -758,6 +782,12 @@ const (
 // it, its key included. Generated from CATCHUP_TAIL_REGISTRATION_MAX_BYTES, whose comment gives the
 // size of its largest legal value; catchup_live_test.go measures it.
 const CatchupTailRegistrationMaxBytes = ${CATCHUP_TAIL_REGISTRATION_MAX_BYTES}
+
+// CatchupTailRegistrationSetMaxBytes bounds a tail registration including its requested set and
+// session activation latch. CatchupTextsDigestsMax bounds one texts request and answer.
+const CatchupTailRegistrationSetMaxBytes = ${CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES}
+const CatchupTailChallengeMaxBytes = ${CATCHUP_TAIL_CHALLENGE_MAX_BYTES}
+const CatchupTextsDigestsMax = ${CATCHUP_TEXTS_DIGESTS_MAX}
 
 // CatchupRequestMaxBytes is the encoding of a registration whose topics are at their bounds,
 // CatchupTopicsMax topics of CatchupTopicMaxBytes each, with its token answer's fields at the size

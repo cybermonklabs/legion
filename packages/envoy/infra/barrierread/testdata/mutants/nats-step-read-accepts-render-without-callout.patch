@@ -1,0 +1,17 @@
+# nats-step-read-accepts-render-without-callout: the step's read accepts an expected render whose authorization block holds no auth_callout, which is no step's render.
+# package: ./infra/barrierread/
+# must fail: TestTheStepReadChecksTheExpectedRender/no-auth-callout
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -453,10 +453,7 @@
+ 	if err != nil {
+ 		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s does not parse: %v", path, err)}
+ 	}
+-	if !callout {
+-		return &Refusal{Rule: RuleExpectedRenderNoCallout, Object: path,
+-			message: fmt.Sprintf("the expected render %s has no authorization block holding a callout, auth_callout or auth_hook, as a step's render does", path)}
+-	}
++	_ = callout
+ 	if len(users) == 0 {
+ 		return &Refusal{Rule: RuleExpectedRenderNoUser, Object: path,
+ 			message: fmt.Sprintf("the expected render %s declares no user, in its authorization block or in any account", path)}

@@ -1,0 +1,26 @@
+# nats-render-check-alias-under-import-allowed: the render's check passes an alias that lies under another service import of its account.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/alias-under-another-import
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -493,7 +493,7 @@
+ 	if !a.jetStream {
+ 		return
+ 	}
+-	for k, i := range a.services {
++	for _, i := range a.services {
+ 		if i.From == a.name || !strings.HasPrefix(i.Subject, jsAPIPrefix) || slices.ContainsFunc(serverDropped, func(d string) bool { return server.SubjectMatchesFilter(i.Subject, d) }) {
+ 			continue
+ 		}
+@@ -521,11 +521,6 @@
+ 		if !literal(alias) {
+ 			refuse(clauseAliasLiteral, "its alias %s is no literal subject", alias)
+ 		}
+-		for m, other := range a.services {
+-			if m != k && server.SubjectMatchesFilter(alias, other.LocalSubject()) {
+-				refuse(clauseAliasUnderImport, "its alias %s lies under the import %s", alias, other.LocalSubject())
+-			}
+-		}
+ 		for _, s := range a.streams {
+ 			if s.err == nil && server.SubjectMatchesFilter(alias, s.arrives) {
+ 				refuse(clauseAliasUnderStream, "its alias %s lies under the stream import %s", alias, s.arrives)

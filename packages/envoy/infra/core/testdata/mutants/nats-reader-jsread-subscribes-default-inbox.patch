@@ -1,0 +1,15 @@
+# nats-reader-jsread-subscribes-default-inbox: the JetStream reader's grant (natsgrant.JSRead) subscribes nats.go's _INBOX.> in place of its own inbox prefix, so the reader, which connects with that prefix, receives no answer to its reads.
+# package: ./infra/core/
+# must fail: TestEachReaderAccountReadsItsStoreAccountOnly/jetstream/reads
+# must fail: TestEachReaderAccountReadsItsStoreAccountOnly/mailboxes/reads
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -1047,7 +1047,7 @@
+ 			jsAPI + "CONSUMER.LIST.*",
+ 			jsAPI + "CONSUMER.INFO.*.*",
+ 		},
+-		Subscribe: []string{JSReadInbox + ".>"},
++		Subscribe: []string{"_INBOX.>"},
+ 	})
+ }
+ 

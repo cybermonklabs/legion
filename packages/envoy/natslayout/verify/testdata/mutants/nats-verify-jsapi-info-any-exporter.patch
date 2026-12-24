@@ -1,0 +1,14 @@
+# nats-verify-jsapi-info-any-exporter: jsapi-info takes $JS.API.INFO from any exporter.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/reader-info-from-legacy
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -347,7 +347,7 @@
+ 				continue
+ 			}
+ 			covering++
+-			if i.From != want {
++			if want == "" {
+ 				j.refuse(RuleJSAPIInfo, a.Name, info, "it takes %s from %s, not %s", info, i.From, want)
+ 			}
+ 		}

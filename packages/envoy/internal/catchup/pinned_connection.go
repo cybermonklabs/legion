@@ -24,7 +24,7 @@ func (s *Service) startPinned(ctx context.Context) error {
 		if err != nil {
 			return
 		}
-		keepCtx, cancel := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
+		keepCtx, cancel := serviceboot.FromStop(context.WithoutCancel(ctx), s.pinnedStop)
 		defer cancel()
 		close(first)
 		s.keepPinned(keepCtx, client, presented)
@@ -46,14 +46,14 @@ func (s *Service) dialPinned(ctx context.Context) (*bus.Client, func() string, e
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		if s.stopped() {
+		if s.pinnedEnded() {
 			return nil, nil, context.Canceled
 		}
 		client, presented, err := s.connectPinned(urls)
 		if err == nil {
 			s.mu.Lock()
 			ended := ctx.Err()
-			if ended == nil && s.stopping {
+			if ended == nil && s.pinnedEnded() {
 				ended = context.Canceled
 			}
 			if ended == nil {
@@ -66,7 +66,10 @@ func (s *Service) dialPinned(ctx context.Context) (*bus.Client, func() string, e
 			}
 			return client, presented, nil
 		}
-		if ctx.Err() != nil || s.stopped() {
+		if bus.AuthorizationRefused(err) {
+			s.confirmationPinnedEnded(pinnedEndAuthRefused)
+		}
+		if ctx.Err() != nil || s.pinnedEnded() {
 			return nil, nil, context.Canceled
 		}
 		s.logger.Warn("catch-up waits for the pinned connection to NATS", "error", err)
@@ -114,17 +117,23 @@ func (s *Service) pinnedEnd(token string) (time.Time, error) {
 }
 
 // keepPinned replaces client, the pinned client, with a client of its own dial each time it ends:
-// when its connection drops, and at its end (pinnedEnd). The hub check runs once the ended client
-// leaves it and once the new dial stands, so the new connection is checked whatever server it
-// reaches (checkHub). It returns once ctx ends, leaving the client to Stop.
+// when its connection drops, and at its end (pinnedEnd). Each end's cause goes to the confirmation's
+// writer (confirmationPinnedEnded). The hub check runs once the ended client leaves it and once the
+// new dial stands, so the new connection is checked whatever server it reaches (checkHub). It
+// returns once ctx ends, leaving the client to Stop.
 func (s *Service) keepPinned(ctx context.Context, client *bus.Client, presented func() string) {
 	for {
-		if !s.pinnedStands(ctx, client, presented()) {
+		cause := s.pinnedStands(ctx, client, presented())
+		if cause == "" {
 			return
 		}
+		s.confirmationPinnedEnded(cause)
 		s.mu.Lock()
 		if s.pinnedClient == client {
 			s.pinnedClient = nil
+		}
+		if cause == pinnedEndPlanned {
+			s.pinnedPlanned = client
 		}
 		s.mu.Unlock()
 		client.Close()
@@ -138,29 +147,29 @@ func (s *Service) keepPinned(ctx context.Context, client *bus.Client, presented 
 	}
 }
 
-// pinnedStands waits while client stands, and reports whether it ended before ctx did: its
-// connection drops, or the end of token, the token it presented, comes. connectPinned dials only
-// with a token whose end is to come and whose expiry it read; a token that the file took between
-// that read and the CONNECT and whose expiry cannot be read has no end to wait for, so its
-// connection ends at once.
-func (s *Service) pinnedStands(ctx context.Context, client *bus.Client, token string) bool {
+// pinnedStands waits while client stands, and answers the cause of its end, "" where ctx ended
+// first: its connection drops (pinnedEndConnection), or the end of token, the token it presented,
+// comes (pinnedEndPlanned). connectPinned dials only with a token whose end is to come and whose
+// expiry it read; a token that the file took between that read and the CONNECT and whose expiry
+// cannot be read has no end to wait for, so its connection ends at once, as no planned end.
+func (s *Service) pinnedStands(ctx context.Context, client *bus.Client, token string) string {
 	end, err := s.pinnedEnd(token)
 	if err != nil {
-		return true
+		return pinnedEndUnreadableToken
 	}
 	due := time.NewTimer(time.Until(end))
 	defer due.Stop()
 	for {
 		changed := client.ConnectionChanged()
 		if !client.Connected() {
-			return true
+			return pinnedEndConnection
 		}
 		select {
 		case <-changed:
 		case <-due.C:
-			return true
+			return pinnedEndPlanned
 		case <-ctx.Done():
-			return false
+			return ""
 		}
 	}
 }
@@ -172,4 +181,20 @@ func (s *Service) pinned() (*bus.Client, error) {
 		return s.pinnedClient, nil
 	}
 	return nil, refusedWith(listenerwire.CatchupRefusalUnavailable)
+}
+
+func (s *Service) pinnedEnded() bool {
+	select {
+	case <-s.pinnedStop:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) endPinned() *bus.Client {
+	s.pinnedStopOnce.Do(func() { close(s.pinnedStop) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pinnedClient
 }

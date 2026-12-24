@@ -1,0 +1,13 @@
+# nats-today-nested-stream-info-dropped: at the containment cut CLIENTS imports no stream info of a store, which a nested request's responder sends before it answers.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/nested-request
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -432,7 +432,6 @@
+ func clientsStreamCalls(st store) []call {
+ 	stream := st.stream
+ 	calls := []call{
+-		{jsAPI + "STREAM.INFO." + stream, Response{}},
+ 		{jsAPI + "STREAM.MSG.GET." + stream, Response{}},
+ 		{jsAPI + "DIRECT.GET." + stream + ".>", Response{}},
+ 	}

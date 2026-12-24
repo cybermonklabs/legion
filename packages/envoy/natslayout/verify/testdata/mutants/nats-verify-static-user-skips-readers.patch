@@ -1,0 +1,14 @@
+# nats-verify-static-user-skips-readers: static-user-account skips the reader accounts.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/static-user-in-reader
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -117,7 +117,7 @@
+ 
+ func staticUserAccount(j *judge) {
+ 	for _, o := range j.occupants() {
+-		if o.Kind == natslayout.KindStatic && o.account != natslayout.ClientsAccount {
++		if o.Kind == natslayout.KindStatic && o.account != natslayout.ClientsAccount && !strings.HasPrefix(o.account, "READER_") {
+ 			j.refuse(RuleStaticUserAccount, o.account, occupantName(o.Occupant), "a static user sits only in %s", natslayout.ClientsAccount)
+ 		}
+ 	}

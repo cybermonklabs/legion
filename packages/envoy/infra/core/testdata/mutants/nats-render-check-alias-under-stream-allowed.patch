@@ -1,0 +1,17 @@
+# nats-render-check-alias-under-stream-allowed: the render's check passes an alias that lies under a stream import of its account.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/alias-under-stream-import
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -526,11 +526,6 @@
+ 				refuse(clauseAliasUnderImport, "its alias %s lies under the import %s", alias, other.LocalSubject())
+ 			}
+ 		}
+-		for _, s := range a.streams {
+-			if s.err == nil && server.SubjectMatchesFilter(alias, s.arrives) {
+-				refuse(clauseAliasUnderStream, "its alias %s lies under the stream import %s", alias, s.arrives)
+-			}
+-		}
+ 		for _, f := range c.in.Families {
+ 			if server.SubjectMatchesFilter(alias, f.Pattern) {
+ 				refuse(clauseAliasFamily, "its alias %s lies in the protected family %s", alias, f.Pattern)

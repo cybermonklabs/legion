@@ -29,6 +29,8 @@ const (
 	kindRateSlot     writeKind = "rate-slot"
 	kindWitness      writeKind = "witness"
 	kindServed       writeKind = "served"
+	kindHoldFirst    writeKind = "hold-first"
+	kindBudgetFirst  writeKind = "byte-budget-first"
 )
 
 // expectEmptyKinds is every expect-empty write of catch-up. A transfer's binding is none of its
@@ -37,12 +39,13 @@ const (
 var expectEmptyKinds = []writeKind{
 	kindCreation, kindSlotFirst, kindBudget, kindProgress, kindGeneration, kindFallbackSync,
 	kindStagedPart, kindReadFence, kindDeadLetter, kindNotice, kindRateSlot, kindWitness, kindServed,
+	kindHoldFirst, kindBudgetFirst,
 }
 
 // guardedStreams are the streams whose series of envoy_unreadable_subject_total the start declares
 // at 0, so an alert on a series' increase sees its first unreadable record: those the guard reads,
 // and ENVOY_MAILBOXES, where a claim's check counts too (settleClaim).
-var guardedStreams = []string{contextRecordsStream, budgetStream, positionsStream, bus.Stream, native.MailboxStream}
+var guardedStreams = []string{contextRecordsStream, budgetStream, positionsStream, bus.Stream, native.MailboxStream, native.ControlStream}
 
 // guardAPI is the JetStream API on conn that every guard read of catch-up goes through.
 func (s *Service) guardAPI(conn *bus.Client) bus.JetStreamAPI {

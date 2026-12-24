@@ -1,0 +1,14 @@
+# nats-barrier-deny-dropped-natsgrant: the listener grant drops its deny of both stream barriers, so every grant built on it may publish them.
+# package: ./natsgrant/
+# must fail: TestEveryOtherGrantIsDeniedTheBarriers
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -150,7 +150,7 @@
+ 			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
+ 			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
+ 		},
+-		PublishDeny:   []string{dispatchLane, githubLane, ciLane, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier},
++		PublishDeny:   []string{dispatchLane, githubLane, ciLane},
+ 		SubscribeDeny: []string{ciLane},
+ 	}
+ }

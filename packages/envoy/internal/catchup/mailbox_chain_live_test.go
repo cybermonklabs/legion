@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -123,7 +124,17 @@ type linkContext struct {
 // context registers a fresh context of session sid and connects it.
 func (lr *linkRig) context(sid string) *linkContext {
 	lr.t.Helper()
-	return lr.contextOf(sid, newContext())
+	project := "Z" + strings.ToUpper(newRequestID()[:8])
+	projects := []string{catchuptest.CopyProject, project}
+	n := catchuptest.ContextID(lr.t, sid, projects...)
+	lr.r.writer.ContextRecord(listenerwire.CatchupContextRecord{
+		SessionID: sid, ContextID: n, Kind: listenerwire.CatchupContextRegistration,
+		Change: newChangeID(), Scope: native.ProjectScopePerson, Projects: projects, Topics: []string{},
+		MailboxStreamID: lr.r.writer.MailboxIdentity(), TailSeq: lr.r.writer.MailboxTail(), TailAt: time.Now(),
+	})
+	mailbox := must(native.SessionMailboxSubject(sid, n))
+	lr.r.writer.Position(sid, n, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), AccountedSeq: lr.r.writer.MailboxTail(), AccountedAt: time.Now()})
+	return &linkContext{lr: lr, sid: sid, n: n, mailbox: mailbox, c: lr.r.clientOf(1, sid, n)}
 }
 
 // scopedContext registers session sid's context whose id is the hash of its scope, as a read that

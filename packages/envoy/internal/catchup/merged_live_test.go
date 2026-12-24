@@ -1476,3 +1476,75 @@ func TestTheMergedViewCutIsTheResolvedPairAfterARestore(t *testing.T) {
 		t.Errorf("the fresh replica's merged read handled %v, want the copy of new37 %d alone", got, before)
 	}
 }
+
+func TestEachLaneIsDirectMailInTheMergedView(t *testing.T) {
+	for _, sid := range []string{rigSession, "ci", "stream", "pr"} {
+		t.Run(sid, func(t *testing.T) {
+			var sessions []string
+			if sid != rigSession {
+				sessions = []string{sid}
+			}
+			r := newRig(t, rigConfig{sessions: sessions})
+			r.start("a", 0, replicaConfig{})
+			n := r.publicContext(sid, closingListed)
+			c := r.clientOf(1, sid, n)
+			x := newContext()
+			r.writer.AuthorityRecord("acme", "a.b.c", listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{
+				{Owner: "acme", Repo: "a.b.c", Projects: []string{closingListed}},
+				{Owner: "acme", Repo: "a.b_c", Projects: []string{closingP}},
+			}})
+			r.writer.AuthorityRecord("acme", "wonly", listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{
+				{Owner: "acme", Repo: "wonly", Projects: []string{"PROJW"}},
+			}})
+			r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+				line(closingListed, native.ProjectVisibilityPublic, 1), line(closingP, native.ProjectVisibilityPrivate, 1),
+				{Project: "PROJW", Outcome: listenerwire.CatchupPassFailed},
+			}})
+			put := func(subject, repo string, floor bool, stamped ...string) uint64 {
+				contexts := append([]string{x}, stamped...)
+				data := []byte("lane body")
+				if repo != "" {
+					data = repositoryEvent(t, subject, repo)
+				}
+				seq := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: sid, ContextID: x, OriginSubject: subject, Data: data, SessionContexts: contexts})
+				if floor {
+					r.writer.Position(sid, x, native.NativePosition{MailboxStreamID: r.writer.MailboxIdentity(), MailboxSeq: seq})
+				}
+				return seq
+			}
+			put(must(native.NoticeSubject(closingListed, sid)), "", true)
+			var want []uint64
+			for _, project := range []string{closingListed, "_"} {
+				want = append(want, put(must(native.NoticeSubject(project, sid)), "", false))
+			}
+			want = append(want, put(must(native.BrokerWakeSubject(sid)), "", false))
+			merge := must(native.MergeStateSubject("acme", "a.b.c", "7", sid))
+			want = append(want, put(merge, "acme/a.b.c", false))
+			for _, subject := range []string{must(native.NoticeSubject(closingListed, "ses_other")), must(native.BrokerWakeSubject("ses_other")), must(native.MergeStateSubject("acme", "a.b.c", "7", "ses_other"))} {
+				put(subject, "acme/a.b.c", false, n)
+			}
+			put(must(native.NoticeSubject(closingP, sid)), "", false)
+			put(merge, "acme/a.b_c", false)
+			put(merge, "acme/a_b_c", false)
+			put("notifications.team.PROJA."+sid, "", false)
+			t.Run("ordinary_github", func(t *testing.T) {
+				put(contracts.GithubSubject("acme", "a.b.c", "push.branch.main"), "acme/a.b.c", false, n)
+				put(contracts.GithubSubject("acme", "wonly", "push.branch.main"), "acme/wonly", false, n)
+				id := newRequestID()
+				c.send(merged(id, r.writer.MailboxIdentity(), 0))
+				answer, at := c.answerOf(id)
+				resultOf(t, "lane merged read", id, answer)
+				var got []uint64
+				for _, d := range c.framesOf(id, at) {
+					got = append(got, d.frame.Sequence)
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("merged lanes sent %v, want %v", got, want)
+				}
+				if letters := r.messagesOn(must(native.DeadLetterSubject(sid, n))); len(letters) != 0 {
+					t.Fatalf("lane read stored %d dead letters", len(letters))
+				}
+			})
+		})
+	}
+}

@@ -139,7 +139,8 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  * (`decodeCatchupTopicText`), its follower and pattern index values (`decodeCatchupFollowerIndex`,
  * `decodeCatchupPatternIndex`) and the authority parts (`decodeCatchupAuthorityParts`). A message of
  * an authority subject or of the pass subject, a record or a validation record, is read with its
- * sequence and header by `decodeCatchupChained`.
+ * sequence and header by `decodeCatchupChained`, and a texts answer against the request it answers
+ * by `decodeCatchupTextsAnswer`.
  */
 
 /** A refusal: its code and the fields its code carries. */
@@ -159,6 +160,7 @@ export type CatchupAnswer<Result> =
 export interface CatchupTailRequest {
   readonly request_id: string;
   readonly progress?: ProgressReport;
+  readonly registration_set?: boolean;
 }
 
 /** The identity, tail and time a read captures together. */
@@ -177,7 +179,7 @@ export interface CatchupTailResult extends CatchupCapture {
 /** A tail check's answer: its result, the native challenge answer, or one refusal. */
 export type CatchupTailAnswer =
   | CatchupAnswer<CatchupTailResult>
-  | { readonly request_id: string; readonly challenge: EnvoyContextChallenge };
+  | { readonly request_id: string; readonly challenge: CatchupTailChallenge };
 
 /** The registration in force a registered tail check names: its change id, its resolved pair
  *  (native's pair, held flat), its captured triple and the first watermark. */
@@ -186,6 +188,20 @@ export interface CatchupTailRegistration extends EnvoyContextRetirementPair {
   readonly watermark: CatchupHeadWatermark;
   readonly accounted_seq: number;
   readonly accounted_at?: string;
+  readonly registration_set?: true;
+  readonly newest_change?: string;
+  readonly transfer?: CatchupHeadTransfer;
+  readonly accepted?: readonly string[];
+  readonly session_transfer?: string;
+  readonly follows?: readonly string[];
+}
+
+export interface CatchupTailChallenge extends EnvoyContextChallenge {
+  readonly registration_set?: true;
+  readonly session_transfer?: string;
+  readonly transfer?: CatchupHeadTransfer;
+  readonly accepted?: readonly string[];
+  readonly transfer_topics?: readonly string[];
 }
 
 export type CatchupInheritedRequest = InheritedReadRequest;
@@ -217,6 +233,7 @@ export interface CatchupRegisterRequest extends CatchupAuthority {
   readonly change: string;
   readonly topics: readonly string[];
   readonly start?: number;
+  readonly expects_change?: string;
   readonly acknowledges?: EnvoyContextBinding;
 }
 
@@ -228,6 +245,7 @@ export interface CatchupRegisterResult {
   readonly accounted_seq: number;
   readonly accounted_at?: string;
   readonly transfer?: CatchupHeadTransfer;
+  readonly accepted?: readonly string[];
 }
 
 export interface CatchupRecordResult {
@@ -295,6 +313,20 @@ export type CatchupStoredReadRequest = {
 } & CatchupReadStart;
 
 export type CatchupStoredReadAnswer = CatchupAnswer<StoredReadPage>;
+
+export interface CatchupTextsRequest {
+  readonly request_id: string;
+  readonly digests: readonly string[];
+}
+
+/** A texts read's answer to each requested digest: the texts the store holds and the digests whose
+ *  texts are gone, each in request order and absent when empty, at least one of them present. */
+export interface CatchupTextsResult {
+  readonly texts?: readonly string[];
+  readonly missing?: readonly string[];
+}
+
+export type CatchupTextsAnswer = CatchupAnswer<CatchupTextsResult>;
 
 export type CatchupDaemonReadRequest = {
   readonly request_id: string;
@@ -597,6 +629,17 @@ export interface CatchupWitness {
   readonly attempt: number;
 }
 
+export interface CatchupContextHold {
+  readonly r: string;
+  readonly a: string;
+}
+
+export interface CatchupContextByteBudget {
+  readonly b: number;
+  readonly t: number;
+  readonly n: string;
+}
+
 export interface CatchupOwnerRetirementRequest {
   readonly sid: string;
   readonly ctx: string;
@@ -694,6 +737,8 @@ export interface CatchupWireTypes {
   CatchupSettleAnswer: CatchupSettleAnswer;
   CatchupStoredReadRequest: CatchupStoredReadRequest;
   CatchupStoredReadAnswer: CatchupStoredReadAnswer;
+  CatchupTextsRequest: CatchupTextsRequest;
+  CatchupTextsAnswer: CatchupTextsAnswer;
   CatchupDaemonReadRequest: CatchupDaemonReadRequest;
   CatchupDaemonReadAnswer: CatchupDaemonReadAnswer;
   CatchupReplayRequest: CatchupReplayRequest;
@@ -723,6 +768,8 @@ export interface CatchupWireTypes {
   CatchupVisibilityConfirmation: CatchupVisibilityConfirmation;
   CatchupWitness: CatchupWitness;
   CatchupSlotRecord: CatchupSlotRecord;
+  CatchupContextHold: CatchupContextHold;
+  CatchupContextByteBudget: CatchupContextByteBudget;
 }
 
 /** The words of each closed list a field names. */
@@ -809,7 +856,15 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown, raw?:
   };
   switch (type.of) {
     case "random_id":
-      return text(isRandomId, "128 random bits as 32 lowercase hexadecimal characters");
+      return text(
+        (t) => (type.allowEmpty && t === "") || isRandomId(t),
+        "128 random bits as 32 lowercase hexadecimal characters, or empty where allowed"
+      );
+    case "nonce64":
+      return text(
+        (t) => /^[0-9a-f]{16}$/.test(t),
+        "64 random bits as 16 lowercase hexadecimal characters"
+      );
     case "digest":
       return text(isDigestHex, "a digest of 64 lowercase hexadecimal characters");
     case "session":
@@ -830,6 +885,24 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown, raw?:
         fail(what, `not a whole number from ${type.min} to ${type.max}`);
       }
       return value;
+    case "integer": {
+      const token = raw?.trim();
+      const number =
+        token === undefined
+          ? value
+          : /^-?(0|[1-9][0-9]*)$/.test(token) && token !== "-0"
+            ? Number(token)
+            : Number.NaN;
+      if (
+        typeof number !== "number" ||
+        !Number.isSafeInteger(number) ||
+        number < type.min ||
+        number > type.max
+      ) {
+        fail(what, `not an integer from ${type.min} to ${type.max}`);
+      }
+      return number;
+    }
     case "bool":
       if (typeof value !== "boolean") fail(what, "not true or false");
       return value;
@@ -1005,6 +1078,13 @@ function decodeShape(what: string, shapeName: string, value: unknown, raw?: stri
     }
   }
   const fields = asObject(what, value);
+  if (
+    shape.base === "context_challenge" &&
+    shape.maxBytes !== undefined &&
+    utf8Bytes(raw ?? JSON.stringify(value)) > shape.maxBytes
+  ) {
+    fail(what, `an encoding longer than ${shape.maxBytes} bytes`);
+  }
   const members =
     raw === undefined
       ? undefined
@@ -1019,7 +1099,21 @@ function decodeShape(what: string, shapeName: string, value: unknown, raw?: stri
       if (!known.has(key)) fail(what, `unknown field ${key}`);
     }
   }
-  const out: Fields = {};
+  const out: Fields =
+    shape.base === "context_challenge"
+      ? {
+          ...decodeEnvoyContextChallenge(
+            "registration_set" in fields
+              ? `{${jsonMembers(raw ?? JSON.stringify(fields))
+                  .filter(({ name }) =>
+                    ["v", "change", "challenge", "generation_seen"].includes(name)
+                  )
+                  .map(({ name, value: text }) => `${JSON.stringify(name)}:${text}`)
+                  .join(",")}}`
+              : (raw ?? JSON.stringify(fields))
+          ),
+        }
+      : {};
   for (const field of shape.fields) {
     // The existing recovery reader treats an omitted or null previous identity as empty.
     // Encoders still write the explicit empty string in the four-field form.
@@ -1183,7 +1277,45 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
       }
     }
   },
-  CatchupTailRegistration: firstWatermarkRule,
+  CatchupTextsResult(what, out) {
+    if (form(out, "texts", "missing") === 0) fail(what, "a result with neither texts nor missing");
+  },
+  CatchupTailRegistration(what, out) {
+    firstWatermarkRule(what, out);
+    if ("registration_set" in out && out.registration_set !== true) {
+      fail(what, "registration_set is not true");
+    }
+    if (form(out, "transfer", "accepted") === "partial") {
+      fail(what, "transfer and accepted come together");
+    }
+    if (("transfer" in out || "accepted" in out) && out.registration_set !== true) {
+      fail(what, "an activation set requires registration_set:true");
+    }
+    if ("session_transfer" in out && out.registration_set !== true) {
+      fail(what, "session_transfer requires registration_set:true");
+    }
+    const flagged = out.registration_set === true;
+    onlyWhen(what, out, "newest_change", flagged, flagged);
+    const transferred = "transfer" in out || "session_transfer" in out;
+    onlyWhen(what, out, "follows", transferred, transferred);
+  },
+  CatchupTailChallenge(what, out) {
+    if ("registration_set" in out && out.registration_set !== true) {
+      fail(what, "registration_set is not true");
+    }
+    if (form(out, "transfer", "accepted") === "partial") {
+      fail(what, "transfer and accepted come together");
+    }
+    for (const key of ["session_transfer", "transfer", "accepted", "transfer_topics"]) {
+      onlyWhen(what, out, key, out.registration_set === true, false);
+    }
+    if ("transfer_topics" in out && "transfer" in out) {
+      fail(what, "transfer_topics and transfer cannot come together");
+    }
+    if ("transfer_topics" in out && !("session_transfer" in out)) {
+      fail(what, "transfer_topics requires session_transfer");
+    }
+  },
   CatchupResolutionResult(what, out) {
     const pair = (out as Named<"outcome">).outcome === "pair";
     onlyWhen(what, out, "pair", pair, pair);
@@ -1195,6 +1327,9 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
       fail(what, "the commit answer's seq is not its registration_seq");
     }
     firstWatermarkRule(what, out);
+    if (form(out, "transfer", "accepted") === "partial") {
+      fail(what, "transfer and accepted come together");
+    }
   },
   CatchupContextRecord(what, out) {
     const { kind } = out as Named<"kind">;
@@ -1354,6 +1489,16 @@ function encodeValue(type: CatchupFieldType, value: unknown): string {
   switch (type.of) {
     case "count":
       return jsonNumber(value);
+    case "integer":
+      if (
+        typeof value !== "number" ||
+        !Number.isSafeInteger(value) ||
+        value < type.min ||
+        value > type.max
+      ) {
+        throw new RangeError(`not an integer from ${type.min} to ${type.max}`);
+      }
+      return String(value);
     case "bool":
       if (typeof value !== "boolean") throw new TypeError("not true or false");
       return String(value);
@@ -1390,6 +1535,11 @@ function encodeShape(shapeName: string, value: unknown): string {
   const fields = value as Fields;
   const version = versionOf(shape);
   const parts = version === undefined ? [] : [`${jsonText(version[0])}:${version[1]}`];
+  if (shape.base === "context_challenge") {
+    parts.push(
+      encodeEnvoyContextChallenge(fields as unknown as EnvoyContextChallenge).slice(1, -1)
+    );
+  }
   for (const field of shape.fields as readonly CatchupField[]) {
     const item = fields[field.name];
     if (item === undefined) {
@@ -1415,6 +1565,70 @@ export function encodeCatchup<K extends CatchupWireTypeName>(
   const text = encodeShape(type, value);
   decodeCatchup(type, text);
   return text;
+}
+
+/**
+ * The texts answer to `request` that `body` holds, as `decodeCatchup` reads it, checked against
+ * `request` as `decodeRoleCatchupAnswer` is checked against its own: it also refuses an answer
+ * naming another request id, a digest in `missing` that the request did not name, a result that
+ * does not answer each requested digest exactly once, and a text or a missing digest that is not
+ * the requested digest at its place in request order, so each text's digest (`envoyTopicDigest`)
+ * is the digest it answers. The Go twin is listenerwire.DecodeCatchupTextsAnswer, and both run the
+ * request-paired rows of testdata/catchup/CatchupTextsAnswer.json.
+ */
+export function decodeCatchupTextsAnswer(
+  body: string | Uint8Array,
+  request: CatchupTextsRequest
+): CatchupTextsAnswer {
+  const what = "CatchupTextsAnswer";
+  const answer = decodeCatchup(what, body);
+  if (answer.request_id !== request.request_id) {
+    fail(what, `request_id is not the request's id ${request.request_id}`);
+  }
+  if ("result" in answer) answersEachDigest(what, answer.result, request.digests);
+  return answer;
+}
+
+/** Refuses `result` unless it answers each of `digests` exactly once, each list in their order. */
+function answersEachDigest(
+  what: string,
+  result: CatchupTextsResult,
+  digests: readonly string[]
+): void {
+  const answers = new Map(digests.map((digest): [string, number] => [digest, 0]));
+  const missing = result.missing ?? [];
+  for (const [i, digest] of missing.entries()) {
+    const n = answers.get(digest);
+    if (n === undefined) fail(what, `missing[${i}] names a digest the request did not name`);
+    answers.set(digest, n + 1);
+  }
+  const named = (result.texts ?? []).map(envoyTopicDigest);
+  for (const digest of named) {
+    const n = answers.get(digest);
+    if (n !== undefined) answers.set(digest, n + 1);
+  }
+  if ([...answers.values()].some((n) => n !== 1)) {
+    fail(what, "the result does not answer each requested digest exactly once");
+  }
+  const gone = new Set(missing);
+  let t = 0;
+  let m = 0;
+  for (const digest of digests) {
+    if (gone.has(digest)) {
+      if (missing[m] !== digest) {
+        fail(what, `missing[${m}] is not the requested digest at its place`);
+      }
+      m++;
+      continue;
+    }
+    if (named[t] !== digest) {
+      fail(what, `texts[${t}] is not the text of the requested digest at its place`);
+    }
+    t++;
+  }
+  if (t < named.length) {
+    fail(what, `texts[${t}] is not the text of the requested digest at its place`);
+  }
 }
 
 /** The records fan-out's owner of partition 0 chains on their subjects, each naming the message

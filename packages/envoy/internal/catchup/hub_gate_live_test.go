@@ -548,9 +548,10 @@ func TestNoCollectionPassRunsWhileTheCheckRefuses(t *testing.T) {
 	base := time.Now()
 	held := func() time.Time { return base.Add(time.Duration(clock.offset.Load())) }
 	timers := newPassTimers()
-	h := r.launchHub(t, heldRule(), all(announced(listedBuild)), replicaConfig{now: held, passEvery: time.Millisecond, hooks: catchup.Hooks{PassTimer: timers.hook}})
+	const every = time.Millisecond
+	h := r.launchHub(t, heldRule(), all(announced(listedBuild)), replicaConfig{now: held, passEvery: every, hooks: catchup.Hooks{PassTimer: timers.hook}})
 	h.requireServes(t, r)
-	timers.take(t, "the first pass's hour mark")
+	timers.firstPassMark(t, every)
 	wait := timers.take(t, "the wait after the first pass")
 
 	cid := contextIDOf(t, rigSession, 0)

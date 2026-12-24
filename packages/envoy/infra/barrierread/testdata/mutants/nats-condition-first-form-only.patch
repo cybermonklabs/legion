@@ -1,0 +1,18 @@
+# nats-condition-first-form-only: condition 1 judges the barriers and the first flow-control form, and not the second.
+# package: ./infra/core/
+# must fail: TestAdmittedRequiredDenySubjects/missing-second-form-deny
+# must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/missing-underscore-form
+# package: ./infra/barrierread/
+# must fail: TestABroadCustomAllowPassesOnlyWithCompleteDenies/missing-second-form-deny
+# must fail: TestTheStepReadChecksTheExpectedRender/missing-second-form-deny
+--- a/packages/envoy/infra/core/protected.go
++++ b/packages/envoy/infra/core/protected.go
+@@ -19,7 +19,7 @@
+ // AdmittedRequiredDenySubjects is each required subject (RequiredDenySubjects) that publish admits,
+ // in that order, and nil when it admits none (AdmittedSubjects).
+ func AdmittedRequiredDenySubjects(publish *Rules) []string {
+-	return AdmittedSubjects(publish, RequiredDenySubjects())
++	return AdmittedSubjects(publish, RequiredDenySubjects()[:3])
+ }
+ 
+ // AdmittedSubjects is each of subjects that publish admits, in that order, and nil when it admits

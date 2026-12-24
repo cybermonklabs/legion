@@ -1,0 +1,15 @@
+# nats-fanout-direct-single-response: the export of the stream-level direct get of envoy_fanout to FANOUT has the singleton response type, so a batch's later messages and its end are dropped.
+# package: ./infra/core/
+# must fail: TestTheFanoutTakeoverReadKeepsEveryReply/first-hold
+# must fail: TestTheFanoutTakeoverReadKeepsEveryReply/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -280,7 +280,7 @@
+ 	}
+ 	liveness := kvStream + topology.FanoutLivenessBucket
+ 	b.service(holder(liveness), FanoutAccount, jsAPI+"STREAM.MSG.GET."+liveness, Response{})
+-	b.service(holder(fanoutStream), FanoutAccount, jsAPI+"DIRECT.GET."+fanoutStream, streamedResponse)
++	b.service(holder(fanoutStream), FanoutAccount, jsAPI+"DIRECT.GET."+fanoutStream, singleResponse)
+ 	b.service(holder(native.MailboxStream), FanoutAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
+ 	b.service(holder(bus.Stream), FanoutAccount, contracts.LegionWakeSubject("*"), Response{})
+ 	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})

@@ -124,15 +124,37 @@ func imageInterest(t testing.TB, monitor, account, subject string) (bool, error)
 	}
 	for _, route := range routez.Routes {
 		for _, sub := range route.Subs {
-			// A route of every account names a subscription's account at the head of its sid; a
-			// route pinned to one account names that account on the route.
-			ofAccount := route.Account == account || strings.HasPrefix(sub.Sid, account+" ")
+			ofAccount := routeSubscriptionAccount(route.Account, sub.Sid) == account
 			if ofAccount && subjectMatches(subject, sub.Subject) {
 				return true, nil
 			}
 		}
 	}
 	return false, nil
+}
+
+// nats-server keys routed interest as `R account subject [queue]`, `L origin account subject
+// [queue]` or, on a route without that marker, `account subject [queue]`; a pinned route omits the
+// account from the key and reports it on the route instead.
+func routeSubscriptionAccount(pinned, sid string) string {
+	if pinned != "" {
+		return pinned
+	}
+	account, rest, ok := strings.Cut(sid, " ")
+	switch account {
+	case "R":
+		account, rest, ok = strings.Cut(rest, " ")
+	case "L":
+		_, rest, ok = strings.Cut(rest, " ")
+		if !ok {
+			return ""
+		}
+		account, rest, ok = strings.Cut(rest, " ")
+	}
+	if !ok || account == "" || rest == "" {
+		return ""
+	}
+	return account
 }
 
 // subjectMatches reports whether literal, a publish subject, matches filter, a subscription's

@@ -46,16 +46,6 @@ func (s *Service) storedReadRefusal(kind listenerwire.CatchupStoredReadKind, rea
 	return &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry}
 }
 
-// uncovered is the refusal, for reason rate, of a stored read of kind that reached the replica
-// while it covers no rate slot, nil while it covers one: a read its draining subscription had
-// already taken, or one a server routed to it before it learnt of the drain.
-func (s *Service) uncovered(kind listenerwire.CatchupStoredReadKind) *listenerwire.CatchupRefusal {
-	if s.slots.covers(s.slots.clock.Now()) {
-		return nil
-	}
-	return s.storedReadRefusal(kind, storedReadRefusalRate)
-}
-
 // storedReadSubjects are the subjects of the stored reads, by the name a failed answer's log gives
 // each: the session's stored read through the session account's import, the Legion daemon's trusted
 // read, and the read of any other caller kind, which no account imports and which the stored read

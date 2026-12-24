@@ -13,8 +13,9 @@ section can use the words without stopping to explain them.
 - **The Legion daemon** is one process an operator runs with `legion start`. It reads Dispatch's
   issue events and GitHub's pull request, review and CI events, decides which phase each issue is
   in, and starts and stops the agents that do the work. It keeps its own record in Postgres, so a
-  restart picks up where it left off. It never writes code; the merge is the merger agent's request
-  under the repository's rules.
+  restart picks up where it left off. Workers prepare and push branches for tasks with implementation steps.
+  The merger merges pull requests under the repository's rules and closes obsolete pull requests once their work reaches the issue's base.
+  The daemon does not open pull requests.
 - **Agents** are [Oh My Pi](https://github.com/cybermonklabs/oh-my-pi) sessions. Under the Kubernetes
   runtime each issue runs in one pod of its own, from one published worker image: every agent of
   the issue runs in that pod, each in Linux namespaces of its own, and talks to the daemon over a
@@ -33,13 +34,11 @@ section can use the words without stopping to explain them.
   role Apps are installed there ([The project's repositories](/legion/legion/running-legion/#the-projects-repositories)),
   and a configured rename's pass writes the new name (`repository_renames`) over the old one.
   Legion acts there through two GitHub Apps, so the account that reviews a change is never the one
-  that wrote it. The daemon creates a root's branch at the recorded default branch (`main`,
-  `develop` or `release/v7.1` alike) when it admits the root, before its architect starts, and a
-  child's when the child starts its first step in its tree, so no agent's push is the one that
-  creates a branch: GitHub can refuse that push on a large repository. An issue's workspace with
-  no branch to start from starts at that default branch too. A pull request or push on the issue's
-  branch names its repository, and counts for an issue only in the issue's own, which under `repository_renames`
-  is either name of a configured pair. A pull request's head branch must live in the repository
+  that wrote it. To start an implementation task, the worker follows the branch instructions in its brief.
+  `legion working-copy --branch X --from <revision>` creates a missing branch through the GitHub REST API.
+  The start revision is the first input commit in the brief, or the default branch tip if there are no inputs.
+  A pull request or push on the issue's branch counts only in the issue's repository, which under
+  `repository_renames` is either name of a configured pair. A pull request's head branch must live in the repository
   its event names, as GitHub names both at the time. So a fork's pull request on a branch named as
   the issue's counts for no issue, a fork the organization owns included, and neither does a
   pull-request event that names no head repository. After a transfer under `repository_renames`,
@@ -207,10 +206,10 @@ after origin rewrote or deleted its branch may not be kept.
 | `awaiting_person` | none | The root keeps its admission slot while its live architect waits for and reads a person's answer to a question on the root. | none |
 | `awaiting_children` | none | A parent whose phases started waits here while Dispatch shows an open child under it. It holds no admission slot, Dispatch shows it `in_progress`, and no role of it works. It goes back to the phase it held once no child is open, a held test, review or acceptance as the first step of its plan after the implementer's (`testing` on the default steps) unless its pull request merged during the wait. | none |
 | `planning` | planner | Writes the implementation plan into the issue's `plan.md` document. | review App |
-| `implementing` | implementer | Writes the change, proves it works, pushes `legion/<KEY>` and opens the pull request. | implement App |
+| `implementing` | implementer | Writes the change, proves it works, pushes its task branch and opens the pull request. | implement App |
 | `testing` | tester | Runs the changed surface for real, tries to break it, judges whether the tests would catch what breaks, and reads CI for everything static; reports `pass` or `fail`. | review App |
 | `reviewing` | reviewer | Reviews the task's own pull request and each open linked pull request that is not a draft on GitHub, and submits on each an approval of its head, or changes requested. | review App |
-| `step` | the role of the issue's plan the step names | Runs each step of a role the issue's plan defines (a `plan_role` block, or a role file of the issue's repository, below). Its agent does what the role's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit its workspace stands on. The issue's Dispatch status is `in_progress`. | the implement App for the type implementation, the review App for another type or for none |
+| `step` | the role of the issue's plan the step names | Runs each step of a role the issue's plan defines (a `plan_role` block, or a role file of the issue's repository, below). Its agent does what the role's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit it checked. The issue's Dispatch status is `in_progress`. | the implement App for the type implementation, the review App for another type or for none |
 | `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval where those steps come before the acceptance, and accepts the issue (on to the task's next step, or, where the acceptance is its last step, to the merge and the retro, which start together) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow and not in `verifying`, and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
 | `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing, moves no work back and holds neither the merge nor the close: the pass of the task's last step gives it to the implementer as a task with no phase, beside the merger's start, and where the task has no acceptance step it reports a requirement it finds unmet as a defect. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | implement App |
 | `merging` | merger | Reads each pull request of the issue and merges the task's own and each ready linked one whose approval stands, under the base branch's own rules. A draft linked pull request does not merge in this round, but still holds the move to `verifying` and the close while open. | implement App |
@@ -241,12 +240,10 @@ GitHub enforces the base branch's required checks at the merge.
 The table is the line of the **default steps**.
 Each architect of a tree, the root's or a sub-architect's, owns each issue that stands in that tree.
 The owner can give an issue a **plan** that picks its steps and their order.
-Its task names some of `planner implementer tester reviewer acceptance:owner` and roles the plan defines, each named once,
-with `implementer` among them and before each `tester`, `reviewer` and `acceptance:owner` step,
-since each of those reads the pull request the implementer opens,
-and after each other step of the type implementation,
-since Legion's retro is done by the implementer,
-where `acceptance:owner` is the architect's own acceptance in `accepting`.
+Its task names some of `planner implementer tester reviewer acceptance:owner` and roles the plan or the repository defines, each named once.
+Each `tester`, `reviewer` and `acceptance:owner` step follows `implementer`, which opens the pull request those steps read.
+Any other step of the type implementation comes before `implementer`, whose agent does the task's retro.
+`acceptance:owner` is the architect's own acceptance in `accepting`.
 The plan defines each of its roles in a `plan_role` block such as `:::plan_role{#prober type="testing" model="<a listed model>"}`, whose text is the role's prompt.
 Dispatch writes such a block from the block schema version that its manifest names as `plan_role`'s `creatable_since` and refuses one before that; Legion reads and runs each role a stored plan's blocks define.
 A step may also name a role the issue's repository defines with a role file, `.legion/roles/<role>.md`, which Legion adds to the roles the plan defines when it takes the plan (below).
@@ -265,9 +262,23 @@ Otherwise it uses the step role's own claim.
 The shared key records identity, but does not implement arbitrary cross-role session reuse.
 This release refuses every join written with `+`, through the same plan check used by the
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
-A plan can name several tasks and their `needs`. A task starts after the tasks it needs pass their
-steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
-and review, and its attestation of their joined work gates the merge.
+A plan can name several tasks and their `needs`. A task starts after its inputs pass their own
+steps. The implementation brief lists the input commits. The implementer merges them into the
+task's branch, pushes the result, and opens the pull request. Use the repository's default branch
+unless the task text names another base.
+The task that merges and any task that joins several inputs need an `implementer`, even when their
+other steps are custom pass/fail checks.
+A task with one input that does not merge the issue can run a custom check without a pull request.
+The check inspects the input in the issue's working copy. In `handoff_complete`, give `report`
+as JSON text with `head` set to the commit you checked. The tool sends only that commit, even if a
+pull request opens during the check. If the brief gives you a prepared task copy instead, omit
+`report`; the tool reads the commit from that copy.
+When a task needs its own pull request but makes no repository change of its own, the architect puts
+the built-in `implementer` step (type `implementation`) before the first step that needs that pull request. For example,
+a review-only task uses `steps="implementer reviewer"`. The implementer follows the workflow brief's
+exact branch and input commands, pushes the prepared branch, opens the pull request as the Implement App,
+and reports it before the steps that read the pull request start. The reviewer keeps the Review App and submits through
+[`submit_review`](#review-signalling).
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
@@ -671,9 +682,9 @@ body as the worker sent it; a reader reads the record again with
 `dispatch handoff-read --version <n>`. A handoff is the copy that survives: when a worker
 comes back after a restart, or a memory disagrees with a record, the record wins. The issue's
 Conversation in Dispatch lists every version, and opens each to its fields. The merger writes
-none, and nor does the architect. A step of a role of the issue's plan writes none either: it
-reports the verdict `pass` or `fail` and the commit its workspace stands on. The task of each
-later step of its task names `Step <i> (<role>) reported: <verdict>.` with its summary, at that
+none, and nor does the architect. A step of a role of the issue's plan reports `pass` or `fail`
+and the commit it checked, but writes no handoff. The task of each later step of its task names
+`Step <i> (<role>) reported: <verdict>.` with its summary, at that
 step's start and at a resume, and so does the task of the step its fail sends the work back to.
 
 A handoff's body is `head`, the commit the phase ended at, and, where the role has one, a `note`
@@ -732,8 +743,8 @@ Legion uses GitHub's own review mechanisms rather than labels:
   and clearing the older decisions it is newer than. A later review can decide the round again.
   While the step waits for attestation, a dismissed approval goes at once, so the task does not go
   on to its merge on it; a dismissed request for changes stays so the reviewer can still hand off
-  the request that sent the inputs back, and is cleared when the step leaves that wait: at its next
-  join's end, at a stop, or at a move to verifying.
+  the request that sent the inputs back, and is cleared when the step starts a new round, stops,
+  or moves to verifying.
   A review submitted while no round is open (the work is being implemented or tested) decides no
   later round if its webhook arrives before that round opens. One it first hears of later can
   still decide it, as a webhook delivered late can. A review the review App submitted is the reviewer's
@@ -901,9 +912,9 @@ waits for, merge again at the head it re-reads, or tell the architect what no wo
 repository setting or an App permission only a person can change.
 
 The merge of a task's own pull request counts as its merge regardless of the destination branch.
-The architect is responsible for checking where the change went. The merge of an issue's task
-that merges closes the other tasks' open pull requests with `Merged in #<n>.` and supplies the
-merge record for the issue's production check where one is configured.
+The architect checks where the change went. The merge supplies the record for the issue's production check, if configured.
+The merger closes only sibling pull requests whose changes it confirms reached the issue's base.
+It leaves unconfirmed pull requests open and tells the architect. It lists the pull requests it closed in its merge report and in a Dispatch comment.
 
 A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
@@ -1056,10 +1067,10 @@ The restart raises the pass of a task whose work ran, not the issue generation.
 A replacement task starts at pass zero.
 That generation's merge resolves only the reports it carries, leaving unrelated reports open for later work.
 
-A next change for repository work opens a new pull request of the same issue, on the same branch `legion/<KEY>`.
-Legion starts from the newest merge of the run in the issue's own repository. Where the run merged
-nothing there, Legion does not move the branch, and makes it at the default branch only where GitHub
-has none. The conditions for moving an existing branch are below.
+For a next change that edits the repository, the worker opens a new pull request for the same
+issue on `legion/<KEY>`. The change starts from the newest merge of the run in the issue's own
+repository. If the run merged nothing there, the worker keeps any existing branch and creates
+a missing branch at the default branch tip.
 It runs the default steps, or the steps of a plan that its owning architect gives before its first step.
 It asks no person to approve the design again.
 Its own pull request needs its own pass of each `before_merge` check.
@@ -1076,26 +1087,20 @@ request for approval in flight stand, and the notice `next-change` tells it of t
 The next change is no deferral, because the issue stays open and Legion starts the work by itself.
 
 **A next change's branch.**
-Before a next change's first task, the daemon moves the issue's branch to the head of the base its last pull request merged into, as the implement App.
-It moves the branch only where it stands at the final head of that pull request, or at a commit that head holds, such as the head of another task that the task that merges joined.
-A branch that holds commits after the merge is left as it stands, and the owning architect is told by a `next-change-workspace` notice.
-For the move, the daemon reads the repository's node id over REST and moves the branch with GitHub's GraphQL mutation `updateRefs`, at `https://api.github.com/graphql`.
-Where GitHub refuses that call in a way a retry meets again, the `issue_branch` row ends rather than running again: the App's GraphQL access, a repository read that names no node id, and a coded 4xx are such refusals (`ghbranch.PermanentRefusal`).
-The row logs the ERROR line `outbox issue branch refused for good and dropped, and its architect is told once a generation`, with the write, the refusal's kind and GitHub's answer.
-It records the refusal in `branch_refusals`, and the owning architect is told by a `branch-refused` notice, once for each issue and generation.
-`legion state` shows the refusal on the issue as `branchRefused`, until a later write of that branch succeeds.
-The change's roles then start on the branch as it stands, which is behind the base.
-A rate limit, a 5xx, a 401 or a GitHub that answers nothing is no such refusal: the row runs again on its backoff, and the roles wait for it.
-To fix a refusal, let the daemon reach GitHub's GraphQL endpoint, and give the implement App `Contents: Read and write` on the repository, which its write set already asks for.
-
-Each other task of a next change takes a branch name that no earlier generation of the issue gave, so its branch starts at the head of its base now, and not where an earlier generation left a branch of that name.
-
-Each phase task of a next change that works on the issue's own branch, `legion/<KEY>`, tells its role to start its working copy at that branch before it changes a file, with `legion working-copy --branch legion/<KEY> --base <base> --merged-head <head>`, where `<head>` is the final head the last pull request merged, which the start of the role reads from the record, or from GitHub where the record names none.
-The delivery of the task changes no working copy, and the command refuses to move a working copy that holds work origin does not hold.
+The worker runs `legion working-copy --branch legion/<KEY> --base <base> --merged-head <head>`
+from its brief. The command creates a missing branch at the tip of `<base>`. If the branch still
+points to `<head>` or one of its ancestors, the command moves the branch and working copy to
+that tip. It leaves a branch tip outside that ancestry in place. It refuses a checkout that would leave work behind.
+The `jj` fallback in the brief can only check out a branch that needs no change on origin.
+If origin needs a new branch or a reset, use a Legion binary that supports the command above.
+`<head>` is the final head of the pull request that merged. Legion reads it from the record or
+from GitHub when the record has none.
 Where neither the record nor GitHub gives that head, the start waits: Legion starts no role and queues no task, and the owning architect is told once, by a `next-change-workspace` notice, which head is missing.
 The start runs again on its backoff, logging `outbox row waits` at INFO on its first attempt and at DEBUG after, and starts the role once the issue's merge is recorded with its head or GitHub answers one.
 `legion state --json` shows the wait in the issue's `why`, as `waiting`, until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot).
-A task of the change on a branch of its own, `legion/<KEY>.<part>`, is not told to start its working copy at `legion/<KEY>`: its task offers `legion working-copy --branch legion/<KEY>.<part>`, which makes that task's own working copy, as the task of any change on a branch of its own does.
+An implementing task on its own branch uses
+`legion working-copy --branch legion/<KEY>.<part> --from <revision>` instead.
+For a missing branch, the first input commit in the brief supplies `<revision>`. With no inputs, use the default branch tip.
 
 #### A next change without a pull request
 

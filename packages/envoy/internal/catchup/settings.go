@@ -54,6 +54,7 @@ const (
 	// LandingWaitSetting is landing_wait, the longest a write waits for the record of a head value
 	// to land in ENVOY_NOTIFICATIONS.
 	LandingWaitSetting = "ENVOY_CATCHUP_LANDING_WAIT"
+	RequestTimeSetting = "ENVOY_CATCHUP_REQUEST_TIME"
 	// DispatchHealthURLSetting is the /healthz address of the stack's Dispatch, whose report of the
 	// native removal step the start check reads (dispatchHealthStep).
 	DispatchHealthURLSetting = "ENVOY_CATCHUP_DISPATCH_HEALTH_URL"
@@ -73,17 +74,21 @@ const (
 	// defaultResponseThreshold is the export list's own default of R.
 	defaultResponseThreshold = time.Duration(listenerwire.CatchupResponseThresholdDefaultMs) * time.Millisecond
 	minResponseThreshold     = time.Second
-	// defaultDrainLimit is the stored read's longest wait (native.StoredReadMaxWaitMs): a stop ends
-	// every wait and hands every held request back at once, so its bound covers answering the
-	// requests in flight.
-	defaultDrainLimit = 30 * time.Second
-	minDrainLimit     = time.Second
+	// A stop ends every wait and every context change at once and hands every held request back,
+	// but a stored read admitted before it keeps its caller's bounds (storedReadCaller), which end
+	// at the read's request_time at the latest (readBounds). drainPastRequestTime is
+	// what the drain limit keeps past request_time to answer such a read and close the connections
+	// after it, and defaultDrainLimit is the least drain limit beside request_time's default.
+	defaultDrainLimit    = defaultRequestTime + drainPastRequestTime
+	drainPastRequestTime = 5 * time.Second
+	minDrainLimit        = time.Second
 	// answerMinute is the minute after a request's reads end in which its replica publishes its
 	// answer or gives it up, the last term of the bound Q + 2S + D + answerMinute on an answer's age.
 	answerMinute       = time.Minute
 	defaultLandingWait = 10 * time.Second
 	minLandingWait     = time.Millisecond
 	defaultFollowsRate = 40
+	defaultRequestTime = 40 * time.Second
 )
 
 // Settings is envoy-catchup's settings table: every setting the program reads, each with its type,
@@ -103,10 +108,11 @@ func Settings() []serviceboot.Setting {
 		{Name: MaxQueueAgeSetting, Type: "duration", Default: defaultMaxQueueAge.String(), RuleText: duration(minMaxQueueAge), Description: "Q, the oldest a queued request may be when a replica takes it and still runs it"},
 		{Name: ResponseThresholdSetting, Type: "duration", Default: defaultResponseThreshold.String(), RuleText: fmt.Sprintf("%s, and above %s + 2 × %s + %s + %s", duration(minResponseThreshold), MaxQueueAgeSetting, contracts.ClockSkewBound, ReadBoundSetting, answerMinute), Description: "R, the response threshold of the session export the store account renders"},
 		{Name: PageBytesSetting, Type: "bytes", Default: "the stored-read page budget of one source at ENVOY_NOTIFICATIONS's source limit, read at start", RuleText: "positive whole number of bytes, at least that budget", Description: "the byte bound of one stored-read page"},
-		{Name: DrainLimitSetting, Type: "duration", Default: defaultDrainLimit.String(), RuleText: duration(minDrainLimit), Description: "how long a stop may take to answer the requests in flight"},
+		{Name: DrainLimitSetting, Type: "duration", Default: defaultDrainLimit.String(), RuleText: fmt.Sprintf("Go duration such as 45s, at least %s + %s", RequestTimeSetting, drainPastRequestTime), Description: "how long a stop may take to answer the requests in flight"},
 		{Name: bus.SenderMessagesPerMinuteEnvVar, Type: "integer", Default: "unset, no limit", RuleText: fmt.Sprintf("whole number from 0 to %d; 0 or blank is no limit; above %d only beside a burst", bus.MaxSenderMessagesPerMinute, senderbudget.MaxBurst), Description: "the messages each sending session sends a minute"},
 		{Name: bus.SenderMessageBurstEnvVar, Type: "integer", Default: "the rate", RuleText: fmt.Sprintf("whole number from 1 to %d, and only beside a rate above 0; unset, the rate must be at most %d", senderbudget.MaxBurst, senderbudget.MaxBurst), Description: "the messages each sending session sends at once"},
 		{Name: LandingWaitSetting, Type: "duration", Default: defaultLandingWait.String(), RuleText: duration(minLandingWait), Description: "landing_wait, the longest a write waits for a head value's record to land in ENVOY_NOTIFICATIONS before it answers unavailable"},
+		{Name: RequestTimeSetting, Type: "duration", Default: defaultRequestTime.String(), RuleText: "at least the stored read's 30s wait bound plus landing_wait, and at most 60s", Description: "request_time, the bound on a context request's head-subject writes, including waits and resends"},
 		{Name: DispatchHealthURLSetting, Type: "URL", Default: "unset, which the start check reads as the step off", RuleText: "http or https URL with a host and no user", Description: "the /healthz of the stack's Dispatch, whose native_removal.step the start check reads before the replica serves"},
 		{Name: FollowsRateSetting, Type: "integer", Default: strconv.Itoa(defaultFollowsRate), RuleText: "whole number of at least 1", Description: "followers page requests per second per replica, and the largest burst"},
 	}
@@ -143,6 +149,7 @@ type Values struct {
 	SenderMessageBurst      int
 	// LandingWait is landing_wait.
 	LandingWait time.Duration
+	RequestTime time.Duration
 	// DispatchHealthURL is the /healthz address of the stack's Dispatch, "" where the setting is
 	// unset, which the start check reads as the step off.
 	DispatchHealthURL string
@@ -174,6 +181,7 @@ func ReadSettings(environ []string) (Values, error) {
 		DrainLimit:        defaultDrainLimit,
 		LandingWait:       defaultLandingWait,
 		FollowsRate:       defaultFollowsRate,
+		RequestTime:       defaultRequestTime,
 	}
 	var err error
 	if v.NATSURLs, err = readNATSURLs(set); err != nil {
@@ -217,6 +225,7 @@ func ReadSettings(environ []string) (Values, error) {
 		{ResponseThresholdSetting, minResponseThreshold, &v.ResponseThreshold},
 		{DrainLimitSetting, minDrainLimit, &v.DrainLimit},
 		{LandingWaitSetting, minLandingWait, &v.LandingWait},
+		{RequestTimeSetting, time.Duration(native.StoredReadMaxWaitMs) * time.Millisecond, &v.RequestTime},
 	} {
 		if raw, ok := set[d.name]; ok {
 			if *d.into, err = serviceboot.ParseDuration(d.name, raw, d.minimum); err != nil {
@@ -295,6 +304,15 @@ func (v Values) check() error {
 		if d.value < d.minimum {
 			return fmt.Errorf("invalid %s %s: want at least %s", d.name, d.value, d.minimum)
 		}
+	}
+	// A stored read that waits its whole wait_ms and then sends its read fence, which may wait up to
+	// landing_wait, stays inside request_time only where both together fit (readBounds).
+	if maxWait := time.Duration(native.StoredReadMaxWaitMs) * time.Millisecond; v.RequestTime > 60*time.Second || maxWait+v.LandingWait > v.RequestTime {
+		return fmt.Errorf("invalid %s %s: want at least the stored read's %s wait bound plus %s (%s), and at most 60s", RequestTimeSetting, v.RequestTime, maxWait, LandingWaitSetting, v.LandingWait)
+	}
+	if least := v.RequestTime + drainPastRequestTime; v.DrainLimit < least {
+		return fmt.Errorf("invalid %s %s: want at least request_time (%s) + %s, %s, so the drain outlasts a stored read admitted before the stop",
+			DrainLimitSetting, v.DrainLimit, v.RequestTime, drainPastRequestTime, least)
 	}
 	// The age, from the endpoint's receipt, of the answer to a request a replica runs within these
 	// bounds: its wait in the queue, judged on two clocks each within S of the servers', its reads,

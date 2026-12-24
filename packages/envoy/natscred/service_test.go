@@ -450,3 +450,41 @@ func TestIdentityNamesTheTokensAccount(t *testing.T) {
 	_, err = natscred.Identity("not-a-jwt")
 	require.Error(t, err)
 }
+
+// The CONNECT user check takes the users a service presents beside its platform token: service,
+// stepdown and capture-read, the hold's census user, and an operator user, operator- and one
+// account word of lower-case letters, digits and '_'. It takes no other name, ClickHouse's user
+// among them, so a client naming another user never reaches the service entries. Which entry and
+// which account admit a user is the auth service's to decide: a well-formed operator user that no
+// step declares is refused there.
+func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
+	t.Parallel()
+	for user, want := range map[string]bool{
+		"service":                 true,
+		"stepdown":                true,
+		"capture-read":            true,
+		"Capture-read":            false,
+		"hold-census":             true,
+		"operator-notifications":  true,
+		"operator-rolesuccession": true,
+		"operator-catchup_store":  true,
+		"operator-nosuch":         true,
+		"":                        false,
+		"clickhouse":              false,
+		"session":                 false,
+		"operator":                false,
+		"operator-":               false,
+		"operator-Notifications":  false,
+		"operator-a.b":            false,
+		"operator-*":              false,
+		"operator->":              false,
+		"operator-a b":            false,
+		"Operator-notifications":  false,
+		"hold-census-2":           false,
+		"Service":                 false,
+		" service":                false,
+		"stepdown ":               false,
+	} {
+		require.Equal(t, want, natscred.IsServiceUser(user), "IsServiceUser(%q)", user)
+	}
+}

@@ -36,6 +36,10 @@ var ErrBatchConflict = errors.New("bus: an expectation of the batch refused it")
 // Nothing was stored, and the caller reads again and sends again within its time.
 var ErrBatchBusy = errors.New("bus: the stream refused the batch while other writes are in flight")
 
+// ErrBatchUnsent is wrapped by the error of a batch whose sending ended before its commit went out
+// (PublishBatchSentWithin): the stream stores none of it.
+var ErrBatchUnsent = errors.New("bus: the batch's sending ended before its commit was sent")
+
 // maxOpenBatches is how many atomic batches one client holds open at once; a third waits. A replica
 // writes through one client, so twenty replicas hold at most 40 open on a stream, below the 50 that
 // nats-server v2.15.4 allows each stream (streamDefaultMaxAtomicBatchInflightPerStream).
@@ -72,6 +76,15 @@ type batchAnswer struct {
 // one of them to end, or for ctx's end. A batch a message of which the client's WithSendCheck
 // refuses is that check's error, and no message of it is sent.
 func (c *Client) PublishBatch(ctx context.Context, stream string, msgs []BatchMessage) ([]uint64, error) {
+	return c.PublishBatchSentWithin(ctx, ctx, stream, msgs)
+}
+
+// PublishBatchSentWithin is PublishBatch whose messages go out only while sending lives: once it
+// ends it sends no further message and answers ErrBatchUnsent, since a batch whose commit was not
+// sent stores nothing, while ctx alone bounds the wait for each answer, the commit's among them. So
+// a write whose answer may outlive the request that made it sends nothing after that request's end
+// and still learns the fate of a commit it sent.
+func (c *Client) PublishBatchSentWithin(ctx, sending context.Context, stream string, msgs []BatchMessage) ([]uint64, error) {
 	id := nuid.Next()
 	named := func(err error) error {
 		return fmt.Errorf("bus: store a batch of %d messages in stream %s under the batch id %s: %w", len(msgs), stream, id, err)
@@ -121,6 +134,9 @@ func (c *Client) PublishBatch(ctx context.Context, stream string, msgs []BatchMe
 		return nil, named(err)
 	}
 	send := func(msg *nats.Msg) (*nats.Msg, bool, error) {
+		if err := sending.Err(); err != nil {
+			return nil, false, fmt.Errorf("%w: %w", ErrBatchUnsent, err)
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}

@@ -1,0 +1,13 @@
+# nats-clickhouse-imports-containment-reply-roots: at the containment cut CLICKHOUSE imports JETSTREAM's reply roots under the notification account's word beside CLIENTS, so a push delivery to another client's inbox reaches ClickHouse's reader.
+# package: ./infra/core/
+# must fail: TestClickHouseReceivesOnlyItsOwnRepliesAtTheContainmentCut/declared
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -289,6 +289,7 @@
+ 			b.stream(JetStreamAccount, ClientsAccount, root+".>")
+ 		} else {
+ 			b.stream(JetStreamAccount, ClientsAccount, root+"."+AccountWord(JetStreamAccount)+".>")
++			b.stream(JetStreamAccount, ClickHouseAccount, root+"."+AccountWord(JetStreamAccount)+".>")
+ 		}
+ 	}
+ 	if step == StepContainment {

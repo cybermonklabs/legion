@@ -95,7 +95,7 @@ func firstSequenceAboveOne(t *testing.T, r *rig) {
 	}
 }
 
-func TestARegistrationRetryWhoseRecordAnswersNoMessageIsUnavailable(t *testing.T) {
+func TestARegistrationRetryWhoseRecordAnswersNoMessageAnswersRegistrationMoved(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
@@ -131,15 +131,20 @@ func TestARegistrationRetryWhoseRecordAnswersNoMessageIsUnavailable(t *testing.T
 		}
 		return leader()
 	})
-	again := admitted(t, "the retry once the stream's first sequence passed its records", c.registerWith(retryOf(request)))
+	revision, before = r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	again := c.registerWith(retryOf(request))
 	if !purged.Load() {
 		t.Fatal("the retry read none of its records by sequence")
 	}
 	if err := <-purgeErr; err != nil {
 		t.Fatal(err)
 	}
-	if h := r.writer.Head(c.sid, c.ctx); again.Commit.Change != request.Change || h.Value == nil || h.Value.Registration.ID != request.Change {
-		t.Fatalf("the retry whose records left the stream answered %+v and left the head %+v, want %s applied again", again.Commit, h, request.Change)
+	// The retried registration acknowledged its challenge, and once its records have left the stream
+	// step 2 finds its change nowhere, over a context that the later registration keeps registered.
+	registrationMoved(t, "the retry once the stream's first sequence passed its records", request.Change, again)
+	committedNothing(t, r, c, "the retry once the stream's first sequence passed its records", revision, before)
+	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Registration.ID != replaced.Commit.Change {
+		t.Fatalf("the head after the retry whose records left the stream is %+v, want the registration %s that replaced the retried one", h, replaced.Commit.Change)
 	}
 }
 
@@ -192,13 +197,24 @@ func TestAChangeRetryWhoseRecordAnswersNoMessageIsUnavailable(t *testing.T) {
 }
 
 // fencedStoreFollow registers a context of the rig's session to alpha and answers the rig, its
-// replica, the context and the seam's count of the reads it answered "no message": from the
-// follow's second read of the head key, the fenced store's (its first decides the follow has a
-// registration), up to misses of them.
-func fencedStoreFollow(t *testing.T, misses int64) (*rig, *replica, *contextClient, *atomic.Int64) {
+// replica, the context, the seam's count of the reads it answered "no message" and whether the
+// replica refused the follow's first send of beta's batch. A fenced store sends its first batch
+// under the head its step read, with no read of the head of its own, so the replica refuses that
+// send once as a write in flight on the head subject would (bus.ErrSubjectInFlight): the store then
+// reads the head key before it sends again (fencedHead), the follow's second read of the key, after
+// the one that decides the follow has a registration. The seam answers that read and the ones after
+// it "no message", up to misses of them.
+func fencedStoreFollow(t *testing.T, misses int64) (*rig, *replica, *contextClient, *atomic.Int64, *atomic.Bool) {
 	t.Helper()
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{})
+	text := "$KV." + native.ContextRecordsBucket + "." + collectionTopic(t, contextIDOf(t, rigSession, 0), betaTopic)
+	refused := &atomic.Bool{}
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketSending: func(_ context.Context, subject string, batch bool) error {
+		if batch && subject == text && refused.CompareAndSwap(false, true) {
+			return bus.ErrSubjectInFlight
+		}
+		return nil
+	}}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	missed := &atomic.Int64{}
@@ -209,18 +225,21 @@ func fencedStoreFollow(t *testing.T, misses int64) (*rig, *replica, *contextClie
 		missed.Add(1)
 		return bus.SubjectMessage{}, bus.ErrNoMessage
 	})
-	return r, a, c, missed
+	return r, a, c, missed, refused
 }
 
 // A fenced store whose read of the head key, which the leader's index lists, answers "no message"
 // once reads it again: it finds the head, stores the text once, and the follow commits, counting a
 // healed miss.
 func TestAFencedStoreWhoseHeadReadMissesOnceReadsItAgainAndStores(t *testing.T) {
-	r, a, c, missed := fencedStoreFollow(t, 1)
+	r, a, c, missed, refused := fencedStoreFollow(t, 1)
 	healed, persisting := keyMisses(t, a.service)
 	textStores := publishesOn(t, r, "$KV."+native.ContextRecordsBucket+"."+collectionTopic(t, c.ctx, betaTopic))
 	result, refusal := c.followAs(newChangeID(), betaTopic)
 	nowHealed, nowPersisting := keyMisses(t, a.service)
+	if !refused.Load() {
+		t.Fatal("the replica never refused the fenced store's first send, so the store read no head of its own")
+	}
 	if missed.Load() != 1 || nowHealed-healed != 1 || nowPersisting != persisting {
 		t.Fatalf("the seam answered %d of the fenced store's reads of the head key, counting %d healed and %d persisting misses; want 1, read again and counted healed", missed.Load(), nowHealed-healed, nowPersisting-persisting)
 	}
@@ -232,20 +251,40 @@ func TestAFencedStoreWhoseHeadReadMissesOnceReadsItAgainAndStores(t *testing.T) 
 
 // A fenced store whose read of the head key, which the leader's index lists, answers "no message"
 // on both of its reads stores nothing: the follow answers unavailable and commits nothing, counting
-// a persisting miss.
+// a persisting miss. It charged beta's text and index key to the context's byte budget before the
+// store, and gives that charge back once, after its answer.
 func TestAFencedStoreWhoseHeadReadAnswersNoMessageStoresNothing(t *testing.T) {
-	r, a, c, missed := fencedStoreFollow(t, 2)
+	r, a, c, missed, refused := fencedStoreFollow(t, 2)
 	_, persisting := keyMisses(t, a.service)
+	refundsEnded := func() {
+		testwait.Until(t, "the replica's pending refunds to end", func() (int, bool) {
+			n := catchup.PendingContextRefundsForTest(a.service)
+			return n, n == 0
+		})
+	}
+	const refundedSeries = `envoy_catchup_budget_faults_total{kind="refunded"}`
+	refundsEnded()
+	refunded := counter(t, a.service, refundedSeries)
 	revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	result, refusal := c.followAs(newChangeID(), betaTopic)
 	contextRefusedAs(t, "the follow whose fenced store's head read missed twice", native.ContextRefusalUnavailable, result, refusal)
+	if !refused.Load() {
+		t.Fatal("the replica never refused the fenced store's first send, so the store read no head of its own")
+	}
 	if _, now := keyMisses(t, a.service); missed.Load() != 2 || now-persisting != 1 {
 		t.Errorf("the seam answered %d of the fenced store's reads of the head key, counting %d persisting misses; want 2, counting 1", missed.Load(), now-persisting)
 	}
 	if msg, held := collectionKey(t, r, collectionTopic(t, c.ctx, betaTopic)); held {
 		t.Fatalf("the fenced store whose head read answered no message twice stored the text: %+v", msg)
 	}
-	committedNothing(t, r, c, "the follow whose fenced store's head read missed twice", revision, before)
+	refundsEnded()
+	if n := counter(t, a.service, refundedSeries) - refunded; n != 1 {
+		t.Errorf("the follow whose fenced store's head read missed twice gave back %d charges, want its one charge", n)
+	}
+	if got := headRevision(t, r, c); got != revision {
+		t.Errorf("the follow whose fenced store's head read missed twice moved the head from %d to %d", revision, got)
+	}
+	onlyLandingSyncs(t, r, "the follow whose fenced store's head read missed twice", before, "$KV."+native.ContextRecordsBucket+"."+budgetKey(t, c))
 }
 
 func TestAnOwnerRetirementWhoseHeadReadsNoMessageOrALowerRevisionIsRetried(t *testing.T) {
@@ -485,7 +524,7 @@ func TestARetirementWhoseRecordAnswersNoMessageIsDatedOnlyByItsHeadKey(t *testin
 		}
 		return leader()
 	})
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 	// Just past the refresh age, the youngest age at which a pass's scan meets the context's keys.
 	young := written.Time.Add(48*time.Hour + time.Second)
 	clock.held.Store(&young)
@@ -545,7 +584,7 @@ func TestAYoungRetirementWhoseRecordReadAnswersNoMessageKeepsItsHead(t *testing.
 	// old, the retirement's record less.
 	at := written.Time.Add(72*time.Hour + record.Time.Sub(written.Time)/2)
 	clock.held.Store(&at)
-	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
+	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}), c.ctx)
 	missed, _ := missPinnedReads(t, a, func(read bus.StreamRead) bool {
 		return read.Stream == bus.Stream && read.Subject == subject && (read.Seq == 0 || read.Seq > before && read.Seq <= own)
 	})
@@ -575,7 +614,7 @@ func TestATouchedReadThatStopsBelowTheLastRecordKeepsTheText(t *testing.T) {
 	missed, _ := missPinnedReads(t, a, func(read bus.StreamRead) bool {
 		return read.Stream == bus.Stream && read.Subject == subject && read.Seq > followed
 	})
-	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
+	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}), c.ctx)
 	err := attempt.Collect(testnats.Context(t))
 	if missed.Load() == 0 {
 		t.Fatalf("the pass read none of the head subject past the follow's record at %d: %v", followed, err)
@@ -602,7 +641,7 @@ func TestAHeadDeleteWhoseKeyReadAnswersNoMessageKeepsTheHead(t *testing.T) {
 			c.registered("notifications.test.absence.retired")
 			c.retired()
 			clock.advance(73 * time.Hour)
-			attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
+			attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}), c.ctx)
 			if err := attempt.Collect(testnats.Context(t)); err != nil {
 				t.Fatal(err)
 			}

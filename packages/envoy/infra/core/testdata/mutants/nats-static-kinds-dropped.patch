@@ -1,0 +1,13 @@
+# nats-static-kinds-dropped: renderLayout gives the verifier no static user's kind, so a static Dispatch user whose allow reaches the control store's direct get renders.
+# package: ./infra/core/
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/static-dispatch-direct-get
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -52,7 +52,6 @@
+ // verifier that passes a faulty declaration and show the render's own check still refuses its text.
+ func judgedLayout(a Authorization, l natslayout.Layout, judge func(verify.Input) []verify.Refusal) (string, error) {
+ 	in := verify.InputFor(l, staticGrants(a))
+-	in.StaticKinds = staticKinds(a)
+ 	if refusals := judge(in); len(refusals) > 0 {
+ 		errs := make([]error, len(refusals))
+ 		for i, r := range refusals {

@@ -1,0 +1,26 @@
+kind: Added
+body: |-
+  The auth service admits catch-up's two kinds. `BROKER_NATS_SERVICES` takes a `catchup-store`
+  entry (`catchup-store/-/*=<account>`) and a `catchup-answer` entry whose machine id is the
+  catch-up identity its grant names (`catchup-answer/<identity>/*=<account>`), one NATS subject
+  token; each admits only its own ServiceAccount, by the CONNECT user `catchup-store` or
+  `catchup-answer` beside the platform token. `natsgrant.CatchupStore` and
+  `natsgrant.CatchupAnswer(identity)` are their grants: the storage kind publishes its queue, its
+  keys, the session form of the dead letter, the notice lane and the witness and confirmation
+  record on their ENVOY_CONTROL subjects, reads its stores at the leader, pulls its two durables and
+  its mailbox readers, and reads `envoy_fanout` only by the direct get of its `readiness` key; the
+  answering kind answers on `_R_.>` and `_INBOX_envoy.>` less every store account's reply prefix,
+  sends catch-up's frames, its replicas' ping, its `$SYS.REQ.USER.INFO` and its request to the role
+  service's catch-up endpoint, and takes its endpoints and its own replies. A `catchup-store` user
+  expires with its token. A `catchup-answer` user expires at the earlier of its token's expiry and
+  the authorization request's `iat` plus `contracts.CatchupSendingLife`, on the hub's clock; a
+  request with no `iat` is refused `no_issued_at`, and one whose `iat` lies more than 3 s from the
+  auth service's clock is counted in `cipher_callout_iat_offset_exceeded_total`, which a fresh
+  broker serves at 0 with no labels, and logged with its server. The layout places the two kinds
+  under their own CONNECT users, and the legacy-subjects gate's list classifies `catchup-store` as
+  publishing a notification subject and `catchup-answer` as publishing none. A broker older than
+  this release refuses to start on either entry, as an entry of an unknown kind, so the broker takes
+  this release before the deployment lists one.
+time: 2026-12-23T23:00:00Z
+custom:
+  Issue: INFRA-8632

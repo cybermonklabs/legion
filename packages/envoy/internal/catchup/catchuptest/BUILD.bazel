@@ -8,6 +8,7 @@ go_library(
         "commithold.go",
         "heads.go",
         "rateclock.go",
+        "start.go",
         "startcheck.go",
         "stored_size.go",
         "watermarks.go",

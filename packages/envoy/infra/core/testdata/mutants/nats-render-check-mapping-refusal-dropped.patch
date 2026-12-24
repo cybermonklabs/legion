@@ -1,0 +1,13 @@
+# nats-render-check-mapping-refusal-dropped: the render's check drops a stream import whose mapping the server refuses without refusing it.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/stream-mapping-refused
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -552,7 +552,6 @@
+ 	families := c.in.capturedFamilies(a.name)
+ 	for _, s := range a.streams {
+ 		if s.err != nil {
+-			c.fault(clauseImportMapping, verify.RuleImportMapping, a.name, s.LocalSubject(), "the stream import of %s from %s: %v", s.Subject, s.From, s.err)
+ 			continue
+ 		}
+ 		for _, f := range families {
