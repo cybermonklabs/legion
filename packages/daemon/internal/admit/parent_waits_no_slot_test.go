@@ -1448,8 +1448,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	})
 }
 
-// withoutBranchCreation is a held task once the issue's own pull request merged: the merge keeps
-// the issue branch deleted, so the task no longer offers to create it.
 func withoutBranchCreation(task string) string {
 	lines := strings.Split(task, "\n")
 	return strings.Join(slices.DeleteFunc(lines, func(line string) bool {

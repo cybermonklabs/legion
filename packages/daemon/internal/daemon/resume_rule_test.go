@@ -111,8 +111,6 @@ func resumeTaskOf(t testing.TB, pool *store.Pool, engine *workflow.Engine, key s
 	return task
 }
 
-// implementerStartHolds: an implementer's start opens with the resume task's working copy line,
-// then its branch preparation, then the rest of the resume task.
 func implementerStartHolds(task, resume, branch string) bool {
 	line, rest, ok := strings.Cut(resume, "\n")
 	return ok && strings.HasPrefix(task, line+"\n") && strings.HasSuffix(task, rest) &&
