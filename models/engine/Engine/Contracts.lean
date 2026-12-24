@@ -2218,6 +2218,22 @@ def GrantHandoverAt {rules : Rules} (r : Runner rules) (n issue id old new : Nat
     (t.native.drain.rows issue).effects (.admissionGrant new, id) =
       some ⟨id, .admissionGrant new, NativeDrain.issueMode x, new⟩
 
+/-- R70: "Restart resumes or aborts the drain." A drain of an existing issue
+whose process crashed is booted by Dispatch (the native boot, or the
+attached mode's boot), and at that boot it resumes the same drain: live
+again, with the phase and epoch it had when it crashed. Only a later
+conclusion moves it on; an abort always takes a newer epoch
+(`OpaqueModeDrain.Step.abortSwitch`, `NativeDrain.Step.abortSwitch`). -/
+def DrainRestart {rules : Rules} (r : Runner rules) : Prop :=
+  ∀ n issue row, (world (r.state n)).dispatch.issues issue = some row →
+    ((r.state n).native.drain.ledger (timed (r.state n)) issue).process = .crashed →
+    ∃ m ≥ n, (r.event m = .drain (.boot issue) ∨
+        (r.event m = .mode .boot ∧ (r.state m).modeIssue = some issue)) ∧
+      let before := (r.state m).native.drain.ledger (timed (r.state m)) issue
+      let after := (r.state (m + 1)).native.drain.ledger (timed (r.state (m + 1))) issue
+      before.process = .crashed ∧
+        after.process ≠ .crashed ∧ after.phase = before.phase ∧ after.epoch = before.epoch
+
 def ModeFence {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n effect, r.event n = .mode (.commit effect) → effect.kind ≠ .mergeAuthorization →
     ∃ issue x, (r.state n).modeIssue = some issue ∧ (world (r.state n)).dispatch.issues issue = some x ∧
