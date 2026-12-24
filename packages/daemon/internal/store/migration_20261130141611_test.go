@@ -7,21 +7,10 @@ import (
 	"time"
 )
 
-// observedStepRoleVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const observedStepRoleVersion = 20261130141611
 
-// observedStepRoleRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const observedStepRoleRelease = "the release whose writes of an issue record the role of the step it stands at"
 
-// 20261130141611 adds issues.observed_step_role, the role of the step an issue stands at as its
-// last write left it, and fills it as the issue's next write would: an issue at step takes the
-// role of its task's running step, and so does an issue held from step, whose task keeps its
-// place. An issue at a phase of Legion's own takes none whatever its plan rows say runs there, and
-// so does an issue at step whose plan rows are of another generation. Its way back, the last
-// paragraph of the migration's header, drops the column and deletes the migration's version row,
-// and the roll-forward fills the same values again.
 func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -41,12 +30,6 @@ func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing
 			t.Fatalf("seed the release before's issues: %v", err)
 		}
 	}
-	// Each plan is `implementer <role>`, its one task at step 2: the checker's for LEGION-1, LEGION-2
-	// (stopped there, as a hold from step keeps it) and LEGION-4 (at generation 1, which LEGION-4 has
-	// left), the tester's for the issue in testing. Each is written with plain SQL in the columns the plan tables
-	// hold below this migration, as the release before's PutPlan writes them, and not through
-	// today's record.Store.PutPlan, which names columns later migrations add (plan_steps.together
-	// among them).
 	given := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	for _, plan := range []struct {
 		key   string

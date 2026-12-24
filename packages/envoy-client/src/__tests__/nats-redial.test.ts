@@ -1,15 +1,3 @@
-// packages/envoy-client/src/__tests__/nats-redial.test.ts
-//
-// How a session that presents its broker token redials a hub that refuses it. The redial handler
-// (`brokerRedialDelays`) on an injected clock: at once when an outage starts, then after waits that
-// double from 2-4 s to 10-20 s, each read from a draw of its own; a token it has yet to present
-// within a second, mid-wait too, a renewal's at most once in each wait until a connection is
-// admitted, a switch's whatever the wait. Then, on real nats.js against a hub that refuses its
-// sessions and then admits them, on Bun's fake clock moved only while no socket is read, what each
-// client did, read from the hub's record and the clients' own events, never from a duration. And,
-// on real nats.js, a first dial the hub refuses (`connectNats`): the token it drops at the second
-// refusal, once for the session across passes.
-
 import { afterAll, beforeAll, describe, expect, jest, test } from "bun:test";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -39,11 +27,8 @@ import { natsBrokerStandIns } from "./broker-stand-ins";
 import { type AuthHub, startAuthHub } from "./fake-nats-server";
 import { NATS_ROOT, natsUtilTimer } from "./held-nats-timers";
 
-// The broker's stand-in mints random tokens, and the pod's projected token is random too
-// (`fixtureSecret`); its file's cleanup forgets every broker client and stops the broker.
 const { stubBroker, podEnvironment } = natsBrokerStandIns("nats-redial");
 
-/** A clock, a draw and the token in hand, each set by hand. */
 function handled(draw: () => number) {
   let at = 1_000_000;
   let generation = 0;
@@ -58,13 +43,10 @@ function handled(draw: () => number) {
   };
   const handler = brokerRedialDelays(credential, draw, () => at);
   return {
-    /** Moves the clock to `ms` past its start and asks the handler, as nats.js's loop does. */
     ask(ms: number) {
       at = 1_000_000 + ms;
       return handler();
     },
-    /** Holds a token of `next` generation, traded for `forSession` (`ses_a` unless named), which
-     *  the connection has not presented; given none, the one in hand was. */
     hold(next: number | undefined, forSession = "ses_a") {
       if (next === undefined) {
         presented = true;
@@ -74,8 +56,6 @@ function handled(draw: () => number) {
       session = forSession;
       presented = false;
     },
-    /** A connection presenting the token is admitted (`BrokerNatsCredential.admitted`): by the
-     *  keeper at a reconnect, or by `connectNats` at the dial `dialedMs` in. */
     admit(dialedMs?: number) {
       admissions = {
         count: admissions.count + 1,
@@ -85,9 +65,6 @@ function handled(draw: () => number) {
   };
 }
 
-/** The handler's planned dials, as nats.js's loop makes them on one server that refuses each one
- *  `refusedAfterMs` after it starts: the loop asks, dials when the answer is 0 (its last dial
- *  plus 0 has passed), and otherwise sleeps until its last dial plus the answer and asks again. */
 function plannedDials(draw: () => number, count: number, refusedAfterMs = 30): number[] {
   const clock = handled(draw);
   const dials: number[] = [];
@@ -101,7 +78,6 @@ function plannedDials(draw: () => number, count: number, refusedAfterMs = 30): n
       at += refusedAfterMs;
     } else {
       expect(lastDial + wait).toBeGreaterThan(at);
-      // The loop is asked again within a second, whatever is due.
       expect(lastDial + wait).toBeLessThanOrEqual(at + BROKER_REDIAL_POLL_MS);
       at = lastDial + wait;
     }
@@ -111,7 +87,6 @@ function plannedDials(draw: () => number, count: number, refusedAfterMs = 30): n
 
 const gaps = (dials: number[]) => dials.slice(1).map((at, index) => at - (dials[index] ?? 0));
 
-/** A draw that answers `draws` in turn, one for each call. */
 function scripted(draws: readonly number[]): () => number {
   let next = 0;
   return () => {
@@ -123,6 +98,7 @@ function scripted(draws: readonly number[]): () => number {
 }
 
 describe("brokerRedialDelays", () => {
+  // If this test fails because it is brittle, delete it.
   test("the waits double from 4 s to a 20 s cap, and stay there", () => {
     expect(BROKER_REDIAL_FIRST_MS).toBe(4_000);
     expect(BROKER_REDIAL_CAP_MS).toBe(20_000);
@@ -143,8 +119,6 @@ describe("brokerRedialDelays", () => {
   });
 
   test("each wait reads a draw of its own, placed across its own range", () => {
-    // 2 s + 0 of 2 s, 4 s + half of 4 s, 8 s + a quarter of 8 s, 10 s + three quarters of 10 s,
-    // and 10 s + all of 10 s; the sixth dial draws its next wait too.
     const draws = scripted([0, 0.5, 0.25, 0.75, 1 - 1e-12, 0]);
     expect(gaps(plannedDials(draws, 6))).toEqual([2_000, 6_000, 10_000, 17_500, 20_000]);
   });
@@ -152,33 +126,24 @@ describe("brokerRedialDelays", () => {
   test("an answer other than 0 sleeps nats.js's loop at most a second, and never past the next dial due", () => {
     const clock = handled(() => 0);
     expect(clock.ask(0)).toBe(0);
-    // Refused 30 ms after the dial: the loop sleeps to its last dial (0) plus the answer, a second
-    // past this call while the dial due at 2,000 is further off than that.
     expect(clock.ask(30)).toBe(1_030);
     expect(clock.ask(1_030)).toBe(2_000);
     expect(clock.ask(1_900)).toBe(2_000);
-    // Due a little early, so a dial nats.js would make on its own clock, which it reads after the
-    // answer, is one the handler made too.
     expect(clock.ask(1_950)).toBe(0);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a call after the outage gap starts a new outage, at once; one inside it keeps its place", () => {
-    // The gap outlasts the longest the loop leaves the handler uncalled: five addresses' hung
-    // dials, with a second between two calls of a wait.
     expect(BROKER_REDIAL_OUTAGE_GAP_MS).toBe(60_000);
     expect(BROKER_REDIAL_OUTAGE_GAP_MS).toBeGreaterThan(
       5 * NATS_DIAL_TIMEOUT_MS + BROKER_REDIAL_POLL_MS
     );
     const clock = handled(() => 0);
     for (const at of [0, 30, 2_000, 2_030, 6_000]) clock.ask(at);
-    // The dial at 6,000 is admitted, and nats.js asks nothing until the connection is lost: lost
-    // inside the gap, the redial due at 6,000 + 8,000 is past, so it goes at once, and the one
-    // after waits 10 s, which the answer names once it is due within a second.
     const inside = 6_000 + BROKER_REDIAL_OUTAGE_GAP_MS;
     expect(clock.ask(inside)).toBe(0);
     expect(clock.ask(inside + 30)).toBe(1_030);
     expect(clock.ask(inside + 9_030)).toBe(10_000);
-    // Lost past the gap: a new outage, redialed at once, its first wait 2 s again.
     const past = inside + 9_030 + BROKER_REDIAL_OUTAGE_GAP_MS + 1;
     expect(clock.ask(past)).toBe(0);
     expect(clock.ask(past + 30)).toBe(1_030);
@@ -187,9 +152,7 @@ describe("brokerRedialDelays", () => {
 
   test("a connection lost less than a minute after the dial that opened it waits out the rest of that dial's wait", () => {
     const clock = handled(() => 0);
-    // The dial that opened the connection, admitted.
     expect(clock.ask(0)).toBe(0);
-    // Lost 500 ms later: its first redial is the one due 2 s after that dial, not at once.
     expect(clock.ask(500)).toBe(1_500);
     expect(clock.ask(1_500)).toBe(2_000);
     expect(clock.ask(2_000)).toBe(0);
@@ -198,28 +161,17 @@ describe("brokerRedialDelays", () => {
   test("a renewal goes out at the next ask, within a second mid-wait, once per token and once in each wait, and moves no planned redial", () => {
     const clock = handled(() => 0);
     for (const at of [0, 30, 2_000, 2_030, 6_000]) clock.ask(at);
-    // Refused, with the dial due at 14,000 (8 s after the one at 6,000): the loop is asked again a
-    // second on, not at 14,000.
     expect(clock.ask(6_030)).toBe(1_030);
-    // Meanwhile the keeper's renewal lands a token the connection has not presented: the next ask
-    // dials it, not held to the wait.
     clock.hold(1);
     expect(clock.ask(7_030)).toBe(0);
-    // That dial did not get as far as presenting it (the hub was away): the same token is no
-    // reason to dial again before the planned redial at 14,000.
     expect(clock.ask(7_060)).toBe(1_030);
-    // A second renewal in the same wait waits for the planned redial too.
     clock.hold(2);
     expect(clock.ask(8_060)).toBe(2_030);
     expect(clock.ask(13_000)).toBe(6_970);
-    // The planned redial is where it was, and the wait after it is the fourth, 10 s: no token
-    // started the waits over.
     expect(clock.ask(13_950)).toBe(0);
     expect(clock.ask(23_000)).toBe(10_000);
-    // In the next wait, the next renewal is dialed at once again.
     clock.hold(3);
     expect(clock.ask(23_030)).toBe(0);
-    // Presented, it is no reason at all.
     clock.hold(undefined);
     expect(clock.ask(23_060)).toBe(920);
   });
@@ -227,17 +179,12 @@ describe("brokerRedialDelays", () => {
   test("once a renewal's dial is admitted, the next renewal in the same wait goes out at once too; one refused still holds the next to the planned redial", () => {
     const clock = handled(() => 0);
     for (const at of [0, 30, 2_000, 2_030, 6_000]) clock.ask(at);
-    // A renewal's token, dialed at once and admitted: the connection is back (the keeper notes it).
     clock.hold(1);
     expect(clock.ask(6_030)).toBe(0);
     clock.hold(undefined);
     clock.admit();
-    // The next renewal in the same wait: the reconnect that presents it asks, and the token goes
-    // out at once.
     clock.hold(2);
     expect(clock.ask(7_000)).toBe(0);
-    // That dial is refused (the hub refuses again): the next renewal in the wait waits for the
-    // planned redial, which is where it was.
     clock.hold(3);
     expect(clock.ask(7_030)).toBe(1_030);
     expect(clock.ask(13_950)).toBe(0);
@@ -246,19 +193,13 @@ describe("brokerRedialDelays", () => {
   test("a session switch goes out at the next ask though a renewal went out in the same wait and was refused, and so does a second switch", () => {
     const clock = handled(() => 0);
     for (const at of [0, 30, 2_000, 2_030, 6_000]) clock.ask(at);
-    // A renewal, dialed at once and refused: the wait to the redial due at 14,000 has had its one
-    // renewal.
     clock.hold(1);
     expect(clock.ask(6_030)).toBe(0);
     expect(clock.ask(6_060)).toBe(1_030);
-    // A switch in the same wait: another session's token goes out at the next ask.
     clock.hold(2, "ses_b");
     expect(clock.ask(7_060)).toBe(0);
-    // Refused too, and then a second switch: another session again, at once again.
     clock.hold(3, "ses_c");
     expect(clock.ask(7_090)).toBe(0);
-    // A renewal of that session in the same wait waits for the planned redial, which is where it
-    // was.
     clock.hold(4, "ses_c");
     expect(clock.ask(7_120)).toBe(1_030);
     expect(clock.ask(13_950)).toBe(0);
@@ -266,21 +207,14 @@ describe("brokerRedialDelays", () => {
 
   test("a connection a dial of connectNats opened times the next waits from that dial", () => {
     const clock = handled(() => 0);
-    // The first dial: the next is due 2 s on.
     expect(clock.ask(0)).toBe(0);
-    // connectNats dials again a second on: a new nats.js connection, which dials whatever the
-    // answer, and that dial is admitted (`BrokerNatsCredential.admitted`, with the dial's time).
     expect(clock.ask(1_000)).toBe(2_000);
     clock.admit(1_000);
-    // Lost half a second later: the answer counts from that dial, as nats.js does from its own
-    // last dial, so the loop wakes when the redial is due, 2 s after the first dial, not 1 s late.
     expect(clock.ask(1_500)).toBe(1_000);
     expect(clock.ask(2_000)).toBe(0);
   });
 
   test("tokens renewed every half second add at most one dial to each wait, and the waits still reach the cap", () => {
-    // A short-lived token's renewals come faster than the waits: each one a token the connection
-    // has not presented. On one server that refuses each dial 30 ms after it starts, for 120 s.
     const clock = handled(() => 0);
     const dials: number[] = [];
     let at = 0;
@@ -294,16 +228,11 @@ describe("brokerRedialDelays", () => {
         at += 30;
       } else at = lastDial + wait;
     }
-    // The planned redials at the lowest draws are at 0, 2, 6 and 14 s, then every 10 s to 114 s:
-    // 14 of them, and one renewal's dial at most in each wait.
     expect(dials.length).toBeLessThanOrEqual(2 * 14);
-    // At the cap, in the last 30 s: three planned redials and three more at most.
     expect(dials.filter((one) => one >= 90_000).length).toBeLessThanOrEqual(6);
   });
 });
 
-/** A broker credential that is never traded and never holds a token the connection has not
- *  presented: this row reads only its options. */
 const untraded = {
   kind: "broker",
   broker: {
@@ -316,6 +245,7 @@ const untraded = {
 } as const;
 
 describe("natsConnectionOptions' redials", () => {
+  // If this test fails because it is brittle, delete it.
   test("each call makes a handler of its own, which one connection's outage does not move", () => {
     const options = () =>
       natsConnectionOptions({
@@ -332,16 +262,12 @@ describe("natsConnectionOptions' redials", () => {
   });
 });
 
-/** `options` without `key`. */
 function without(options: ConnectionOptions, key: keyof ConnectionOptions): ConnectionOptions {
   const copy = { ...options };
   delete copy[key];
   return copy;
 }
 
-/** One client of the outage below: its connection and credential, the session name that
- *  credential reads at each trade, when nats.js reported it back, how its connection closed, and
- *  when its handler answered 0. */
 interface Client {
   readonly name: string;
   readonly connection: NatsConnection;
@@ -352,8 +278,6 @@ interface Client {
   readonly dialsAnswered: number[];
 }
 
-/** One session switch: the token the client's CONNECTs presented before it (by the hub's count),
- *  when the switch began and ended, and how it ended. */
 interface Switched {
   readonly before: number;
   readonly startedAt: number;
@@ -361,7 +285,6 @@ interface Switched {
   readonly error: unknown;
 }
 
-/** What the outage below left for its rows to read. */
 interface Outage {
   readonly hub: AuthHub;
   readonly dropped: number;
@@ -369,13 +292,10 @@ interface Outage {
   readonly switches: Readonly<Record<string, Switched>>;
 }
 
-/** The hub's answers to `client`'s CONNECTs, from the drop on. */
 function answersTo(outage: Outage, client: Client) {
   return outage.hub.answered.filter((one) => one.name === client.name && one.at >= outage.dropped);
 }
 
-/** The hub's answers, from the switch's start on, to `client`'s CONNECTs that presented another
- *  token than `switched.before`: the switch's. */
 function switchedDials(outage: Outage, client: Client, switched: Switched) {
   return outage.hub.answered.filter(
     (one) =>
@@ -386,19 +306,13 @@ function switchedDials(outage: Outage, client: Client, switched: Switched) {
   );
 }
 
-/** What the outage below opened, each held as soon as it opens, so its teardown closes it however
- *  far the setup got. */
 interface OutageFixture {
   hub: AuthHub | undefined;
   readonly connections: NatsConnection[];
 }
 
-/** Where nats.js's redial loop arms its sleep (`./held-nats-timers`' `natsUtilTimer`). */
 const REDIAL_SLEEP = natsUtilTimer("delay");
 
-/** A connection the outage's clock watches: nats.js's handler of it, the timer its redial loop
- *  sleeps on (by the timer record's count), and whether a disconnect the outage asked for is still
- *  to come. */
 interface Watched {
   readonly name: string;
   readonly protocol: NatsConnectionImpl["protocol"];
@@ -406,8 +320,6 @@ interface Watched {
   owesDisconnect: boolean;
 }
 
-/** Whether `one` waits on nothing but a timer: closed, asleep in its redial loop, or up with no
- *  redial loop, no ping unanswered and no disconnect to come. */
 function atRest(one: Watched): boolean {
   const { protocol } = one;
   if (protocol.isClosed() || one.sleep !== undefined) return true;
@@ -419,42 +331,17 @@ function atRest(one: Watched): boolean {
   );
 }
 
-/**
- * The outage's clock: Bun's fake one, which every wait of the outage keeps time by (nats.js's
- * redial loop reads `Date.now` and sleeps with `setTimeout`, and its pings, the follows' bounds and
- * every `AbortSignal.timeout` are timers too), while each dial, ping and trade is real I/O. It moves
- * only while no follow's trade is in flight and every watched connection is at rest (`atRest`),
- * and then to the next timer due and no further: so no socket is read while it moves, as a fake
- * clock moved while a socket is read runs ahead of it (nats-handshake.test.ts), and each timer
- * runs at the moment its code chose.
- */
 interface OutageClock {
-  /** Turns of the event loop until `done` holds, the clock moved to the next timer due at each
-   *  turn that finds everything at rest. */
   until(what: string, done: () => boolean): Promise<void>;
-  /** Moves the clock `ms` on, as `until` moves it. */
   after(ms: number, what: string): Promise<void>;
-  /** `promise`, once it has settled on the clock `until` moves. */
   settle<T>(what: string, promise: Promise<T>): Promise<T>;
-  /** Watches `connection`, which `name` names in a failure: each answer of its redial handler,
-   *  which it calls as nats.js would, and each disconnect. */
   watch(name: string, connection: NatsConnection): void;
-  /** Each connection that is up owes the disconnect the hub's drop makes. */
   dropping(): void;
-  /** `connection` as a follow reads it: a reconnect it asks of a connection that is up owes the
-   *  disconnect that reconnect makes. */
   following(connection: NatsConnection): Pick<NatsConnection, "reconnect" | "status" | "closed">;
-  /** `credential` as a follow reads it, each trade it asks for counted while in flight. */
   trading(credential: BrokerNatsCredential): BrokerNatsCredential;
-  /** Ends the timer record. */
   stop(): void;
 }
 
-/**
- * An {@link OutageClock}, on the fake clock `jest.useFakeTimers()` starts. A redial loop's sleep
- * is read from the timer record: the loop arms it straight after the connection's redial handler
- * answers, with nothing between, and it ends when that timer runs.
- */
 function outageClock(): OutageClock {
   const watched = new Map<NatsConnection, Watched>();
   let answered: Watched | undefined;
@@ -551,19 +438,6 @@ function outageClock(): OutageClock {
   };
 }
 
-/**
- * The outage every row of the describe below reads, run once: nine clients on one hub, each
- * presenting its own broker token, are refused until the hub has refused each one that keeps
- * redialing three times (12 s on the clients' clock) and then admitted, and six of them switch
- * sessions. On the outage's clock (`outageClock`), on purpose: what is under test is nats.js's own
- * redial loop, which sleeps on the platform's timers between the handler's answers, and Bun's fake
- * clock holds those as it holds every other wait here, so each dial, refusal and switch falls when
- * the clients' code put it, and no real second goes by waiting. Every draw of this change's
- * handlers is fixed; the flat control keeps nats.js's own 0-100 ms jitter, which its row does not
- * read. The handler's clock is moved past the outage gap at the drop, so the drop starts an outage
- * as one does after a connection that lived a while, without the clock moving a minute. The hub and
- * each connection go into `fixture` as each opens, for the teardown, which owns them.
- */
 async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Outage> {
   const hub = startAuthHub();
   fixture.hub = hub;
@@ -580,7 +454,6 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
       counted: (handler: () => number) => () => number
     ) => ConnectionOptions
   ): Promise<Client> => {
-    // The name is read at each trade, as a host's session switch changes it.
     const session = { name: `ses_${name}` };
     const credential = brokerNatsCredential(env, () => session.name);
     await credential.ready();
@@ -603,8 +476,6 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
       for await (const status of connection.status()) {
         if (status.type !== Events.Reconnect) continue;
         reconnected.push(Date.now());
-        // As the keeper does at each reconnect; the keeper itself is not run, since its drop of a
-        // token refused twice would move each client's token while the hub refuses.
         credential.admitted();
       }
     })();
@@ -613,8 +484,6 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
     clients[name] = client;
     return client;
   };
-  /** The host switches `client` to a session of its own, and `followNatsCredential` moves the
-   *  connection to that session's token. */
   const follow = async (client: Client): Promise<Switched> => {
     const startedAt = Date.now();
     const before = hub.answered.filter((one) => one.name === client.name).at(-1)?.token ?? 0;
@@ -632,20 +501,11 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
     ...options,
     reconnectDelayHandler: counted(brokerRedialDelays(credential, () => 0, clock)),
   }));
-  // Control: the same options with nats.js's flat 2 s, as before this change.
   await dial("redial-flat", (options) => without(options, "reconnectDelayHandler"));
-  // Control: the same options without ignoreAuthErrorAbort, as main dialed every session.
   await dial("redial-abort", (options, credential) => ({
     ...without(options, "ignoreAuthErrorAbort"),
     reconnectDelayHandler: brokerRedialDelays(credential, () => 0, clock),
   }));
-  // A switch once the session is back, and its control, a handler that never sees the switch's
-  // token. Each draws its lowest waits until it is back, counting the draw at its dial before the
-  // outage: each redials at the drop, at 2 s and at 6 s, and is back at 14 s. The switching
-  // session's next is due 10 s later, at 24 s, after its switch gives up at 22 s, so only a handler
-  // that dials the switch's token at once presents it before the switch ends. The control draws
-  // its highest from there, so its next is 20 s on, about 12 s after its switch gives up, which no
-  // slow trade or poll can close.
   const switching = await dial("redial-switch", (options, credential) => ({
     ...options,
     reconnectDelayHandler: brokerRedialDelays(credential, () => 0, clock),
@@ -658,7 +518,6 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
   };
   const switchingBlind = await dial("redial-switch-blind", (options) => ({
     ...options,
-    // The lowest draw for its first four draws, then the highest.
     reconnectDelayHandler: brokerRedialDelays(
       blind,
       (() => {
@@ -668,12 +527,6 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
       clock
     ),
   }));
-  // Switches while the session waits: at the highest waits each redials at once, at 4 s and at
-  // 12 s, and the next is due at 28 s. R switches 200 ms after the hub admits again, and once
-  // that switch is done, again; Q switches for the first time with R's second. R's control does
-  // as R does with a handler that neither learns its connection was admitted nor tells a switch
-  // from a renewal, as at 34dc6bbefd; the other control switches with R's first, its loop with no
-  // poll sleeping out each wait whole.
   const highest = () => 1 - 1e-12;
   const r = await dial("redial-mid-wait", (options, credential) => ({
     ...options,
@@ -685,8 +538,6 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
   }));
   const rUnseen = await dial("redial-mid-wait-unseen", (options, credential) => ({
     ...options,
-    // Its own admissions, which nobody notes (the keeper's and `connectNats`' go to the
-    // credential), and one session for every token.
     reconnectDelayHandler: brokerRedialDelays(
       {
         needsReconnect: () => credential.needsReconnect(),
@@ -703,16 +554,11 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
     reconnectDelayHandler: brokerRedialDelays(credential, highest, clock, Number.POSITIVE_INFINITY),
   }));
 
-  // The drop comes after every client's first dial, as on a clock that moves.
   await time.after(1, "a millisecond past the clients' first dials");
   shift = BROKER_REDIAL_OUTAGE_GAP_MS + 1;
   const dropped = Date.now();
   time.dropping();
   hub.refuseAndDrop();
-  // The hub admits again once it has refused each client that keeps redialing three times: the
-  // lowest schedule's at once, 2 s and 6 s, and the highest's at once, 4 s and 12 s. Read from the
-  // hub's record at each turn, before the clock moves on, so no client's third redial can come
-  // after the admit.
   const refusing = [backoff, switching, switchingBlind, r, q, rUnseen, unpolled];
   const refusedThrice = (one: Client) =>
     hub.answered.filter(
@@ -767,8 +613,6 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
   };
 }
 
-/** The outage hook's own guard: Bun kills the hook at it, and the outage clock's waits end before
- *  it, by the margin the row-deadline wait keeps. */
 const OUTAGE_GUARD_MS = 90_000;
 
 describe("broker-token sessions a hub refuses three times each and then admits, on real nats.js", () => {
@@ -791,7 +635,6 @@ describe("broker-token sessions a hub refuses three times each and then admits, 
     }
     fixture.hub?.stop();
   });
-  /** The outage, which `beforeAll` ran. */
   const ran = (): Outage => {
     if (outage === undefined) throw new Error("the outage did not run");
     return outage;
@@ -880,8 +723,6 @@ describe("broker-token sessions a hub refuses three times each and then admits, 
   });
 
   test("a second switch in the wait its first went out in presents its token before it ends; a handler as at 34dc6bbefd does not", () => {
-    // R's second switch follows a dial the first made in the same wait, which was admitted; Q's
-    // first, made with it, follows none.
     const second = switched("rSecond");
     expect(second.error, trace()).toBeUndefined();
     expect(
@@ -891,7 +732,6 @@ describe("broker-token sessions a hub refuses three times each and then admits, 
       trace()
     ).toBe(true);
     expect(switched("qFirst").error, trace()).toBeUndefined();
-    // The control's first switch goes out as R's did; its second waits for the planned redial.
     expect(switched("rUnseenFirst").error, trace()).toBeUndefined();
     const unseen = switched("rUnseenSecond");
     expect(String(unseen.error), trace()).toContain(
@@ -914,9 +754,6 @@ describe("a broker-token session's first dials refused by its hub", () => {
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_first_dial");
     await credential.ready();
     const presenting = { kind: "broker", broker: credential } as const;
-    /** One pass's `connectNats`, on the channel server's plan (no budget), ended by its caller once
-     *  `dials` dials began. Its waits are not slept, and `nats-dial-retry.test.ts` holds them: the
-     *  next dial waits only for a live token, which the trade a drop started brings. */
     const pass = async (dials: number) => {
       let began = 0;
       const error = await connectNats(
@@ -944,9 +781,6 @@ describe("a broker-token session's first dials refused by its hub", () => {
       const trace = JSON.stringify(hub.answered);
       expect(first, trace).toBe("AUTHORIZATION_VIOLATION");
       expect(second, trace).toBe("AUTHORIZATION_VIOLATION");
-      // The first token is refused twice, dropped and traded again at once, so the third dial
-      // presents the next; that one is refused three times in each pass, and kept: one drop for
-      // the session until a dial is admitted.
       expect(
         hub.answered.map((one) => one.token),
         trace

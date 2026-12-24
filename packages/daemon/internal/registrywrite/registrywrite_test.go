@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// listener answers every write with the status and body the test sets for its path, and records
-// each write it took.
 type listener struct {
 	mu      sync.Mutex
 	status  map[string]int
@@ -62,7 +60,6 @@ func (l *listener) writes() []written {
 	return append([]written(nil), l.written...)
 }
 
-// logged is a Writer's log, one line per record.
 type logged struct{ testlog.Buffer }
 
 func (l *logged) lines(containing ...string) []string {
@@ -84,8 +81,6 @@ func newWriter(server *httptest.Server, token string) (*Writer, *logged) {
 	return New(server.URL+"/", token, nil, slog.New(slog.NewTextHandler(log, nil))), log
 }
 
-// Each write is a PUT of its listenerwire body, as JSON, to its route, with the listener's bearer
-// when the daemon has one and none when it has not.
 func TestEachWriteIsAPutOfItsBodyToItsRoute(t *testing.T) {
 	l, server := newListener(t)
 	writer, _ := newWriter(server, "envoy-bearer")
@@ -127,11 +122,6 @@ func TestEachWriteIsAPutOfItsBodyToItsRoute(t *testing.T) {
 	}
 }
 
-// What a write comes to is its answer's status: a 2xx is Sent; a 404, a listener that predates
-// the route, is NotFound, logged once for each route however often it answers so; a 400 or 409 is
-// Refused, logged with the status and the listener's answer, bounded to 4096 bytes and with every
-// URL's credentials taken out (redact.Read); any other status is Failed, logged the same way; and a
-// write no listener answered is Failed, logged unless its own context ended.
 func TestAWritesOutcomeIsItsAnswersStatus(t *testing.T) {
 	l, server := newListener(t)
 	writer, log := newWriter(server, "envoy-bearer")
@@ -159,7 +149,6 @@ func TestAWritesOutcomeIsItsAnswersStatus(t *testing.T) {
 		}
 	}
 
-	// A route's 404 is logged once, however often it answers so; another route's is its own.
 	l.set("/v1/legion/agents", http.StatusNotFound, "404 page not found")
 	l.set("/v1/legion/projects/acme", http.StatusNotFound, "404 page not found")
 	for range 3 {
@@ -180,7 +169,6 @@ func TestAWritesOutcomeIsItsAnswersStatus(t *testing.T) {
 		}
 	}
 
-	// A refusal names the status and the listener's answer, cut at 4096 bytes.
 	long := "refused: " + strings.Repeat("x", 5000)
 	l.set("/v1/legion/agents/sessions/ses-long", http.StatusConflict, long)
 	if got := writer.Entry(ctx, entry("ses-long")); got != Refused {
@@ -191,8 +179,6 @@ func TestAWritesOutcomeIsItsAnswersStatus(t *testing.T) {
 		t.Errorf("the 409 was logged as %q, want one line naming its answer's first 4096 bytes", refusals)
 	}
 
-	// An answer naming a URL with a password is logged with that URL's authority taken out. The URL
-	// is built at run time, so the source holds no credential-shaped URL for a push's leak check.
 	withPassword := (&url.URL{Scheme: "https", User: url.UserPassword("legion", "hunter2"), Host: "listener.example", Path: "/v1"}).String()
 	l.set("/v1/legion/agents/sessions/ses-url", http.StatusBadRequest, `{"error":"bad entry for `+withPassword+`"}`)
 	if got := writer.Entry(ctx, entry("ses-url")); got != Refused {
@@ -205,7 +191,6 @@ func TestAWritesOutcomeIsItsAnswersStatus(t *testing.T) {
 		t.Errorf("the 500 was logged %d times, want once:\n%s", len(lines), strings.Join(log.lines(), "\n"))
 	}
 
-	// No listener answers: Failed, and logged unless the write's own context ended.
 	server.Close()
 	if got := writer.Entry(ctx, entry("ses-gone")); got != Failed {
 		t.Fatalf("a write no listener answered came to %v, want Failed", got)
@@ -223,18 +208,6 @@ func TestAWritesOutcomeIsItsAnswersStatus(t *testing.T) {
 	}
 }
 
-// The listener's 500 for a stored entry it cannot decode carries the code
-// listenerwire.CodeMalformedRecord, and a write it answers so is Refused, so the mirror drops that
-// one entry and goes on with the rest. A session's own write, one PUT of its entry or a batch of
-// that entry alone, is logged at ERROR the first time, naming the session's key, the listener's
-// cause and the count, the daemon's only count of them, and is counted once however often the
-// listener refuses it; another session is a line and a count of its own. A batch of several
-// entries is Refused and logged as a 400 or 409 is, and counted never: the mirror sends each of its
-// entries alone, and the bad one is counted there. The controls are each other answer, a 500 with
-// no code, with another code or with a body that is not JSON, and a 503 with no code or this one:
-// each is Failed, logged as a write to try again, and counted never, so the batch's bad entry sent
-// alone after them is the third. A writer that read no code fails the first half; one that refused
-// every 500, or read the code on any status, fails the controls.
 func TestAStoredEntryTheListenerCannotDecodeIsRefusedLoggedOnceAndCounted(t *testing.T) {
 	l, server := newListener(t)
 	writer, log := newWriter(server, "envoy-bearer")
@@ -255,8 +228,6 @@ func TestAStoredEntryTheListenerCannotDecodeIsRefusedLoggedOnceAndCounted(t *tes
 		return log.lines("level=ERROR", "the Envoy listener holds an agent registry entry it cannot decode", "session="+id+" ", "key=session."+id+" ")
 	}
 
-	// ses-bad's write as a batch of itself alone, as the mirror sends a refused batch's entries,
-	// then twice as its own PUT: Refused each time, logged and counted the first.
 	l.set("/v1/legion/agents", listenerwire.FaultStatus, answer(listenerwire.CodeMalformedRecord, head+"wrote 0 of 1 legion agents, then entries[0]: "+cause("ses-bad")))
 	if got := writer.Batch(ctx, listenerwire.LegionAgentBatch{Entries: []listenerwire.LegionAgentEntry{entry("ses-bad")}}); got != Refused {
 		t.Fatalf("a batch of ses-bad alone answered 500 %s came to %v, want Refused", listenerwire.CodeMalformedRecord, got)
@@ -271,7 +242,6 @@ func TestAStoredEntryTheListenerCannotDecodeIsRefusedLoggedOnceAndCounted(t *tes
 		t.Errorf("ses-bad was logged at ERROR as %q, want one line naming its key, the count 1 and the listener's cause:\n%s", lines, strings.Join(log.lines(), "\n"))
 	}
 
-	// Another session is its own line and its own count.
 	l.set("/v1/legion/agents/sessions/ses-worse", listenerwire.FaultStatus, answer(listenerwire.CodeMalformedRecord, head+cause("ses-worse")))
 	if got := writer.Entry(ctx, entry("ses-worse")); got != Refused {
 		t.Fatalf("ses-worse's write answered 500 %s came to %v, want Refused", listenerwire.CodeMalformedRecord, got)
@@ -280,7 +250,6 @@ func TestAStoredEntryTheListenerCannotDecodeIsRefusedLoggedOnceAndCounted(t *tes
 		t.Errorf("ses-worse was logged at ERROR as %q, want one line naming its key, the count 2 and the listener's cause:\n%s", lines, strings.Join(log.lines(), "\n"))
 	}
 
-	// A batch of several: Refused, logged as a refusal, counted never.
 	l.set("/v1/legion/agents", listenerwire.FaultStatus, answer(listenerwire.CodeMalformedRecord, head+"wrote 0 of 2 legion agents, then entries[1]: "+cause("ses-third")))
 	if got := writer.Batch(ctx, listenerwire.LegionAgentBatch{Entries: []listenerwire.LegionAgentEntry{entry("ses-ok"), entry("ses-third")}}); got != Refused {
 		t.Fatalf("a batch of two answered 500 %s came to %v, want Refused, so the mirror sends each alone", listenerwire.CodeMalformedRecord, got)
@@ -292,7 +261,6 @@ func TestAStoredEntryTheListenerCannotDecodeIsRefusedLoggedOnceAndCounted(t *tes
 		t.Errorf("ERROR lines after the batch of two = %d, want ses-bad's and ses-worse's alone:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 
-	// The controls: every other 500, and a 503 whatever its code, is Failed.
 	for _, tc := range []struct {
 		id, answer string
 		status     int
@@ -316,8 +284,6 @@ func TestAStoredEntryTheListenerCannotDecodeIsRefusedLoggedOnceAndCounted(t *tes
 		}
 	}
 
-	// The batch's bad entry sent alone: its line counts it third, after ses-bad and ses-worse, so
-	// neither the batch of two nor any control was counted.
 	l.set("/v1/legion/agents/sessions/ses-third", listenerwire.FaultStatus, answer(listenerwire.CodeMalformedRecord, head+cause("ses-third")))
 	if got := writer.Entry(ctx, entry("ses-third")); got != Refused {
 		t.Fatalf("ses-third's write answered 500 %s came to %v, want Refused", listenerwire.CodeMalformedRecord, got)
@@ -327,11 +293,6 @@ func TestAStoredEntryTheListenerCannotDecodeIsRefusedLoggedOnceAndCounted(t *tes
 	}
 }
 
-// An envoy_url whose made-up password holds an unencoded "@" leaves the password's tail where the
-// host goes, and the resolver's error names that host: the line a write no listener answered is
-// logged with holds no part of the tail, in its ASCII form or in the `xn--` form a tail that is not
-// ASCII is dialed by. A password holding a "/" ends the authority there, so url.Parse reads its
-// head as the port and no write is built: that line holds no part of the password either.
 func TestAWritesLoggedErrorHoldsNoPartOfThePassword(t *testing.T) {
 	t.Parallel()
 	passwordAt := "legion:p" + "@"

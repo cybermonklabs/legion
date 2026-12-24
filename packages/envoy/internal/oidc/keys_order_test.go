@@ -1,9 +1,5 @@
 package oidc
 
-// keys_order_test.go holds Keys to the order its reads end in, under testing/synctest, whose fake
-// clock does not move while a read runs: a read that succeeds and the read after it that fails end
-// at the same instant, so nothing that compares their times can tell which came first.
-
 import (
 	"context"
 	"crypto/ecdsa"
@@ -22,8 +18,6 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 )
 
-// scriptedKeySet is a key-set endpoint inside the synctest bubble: it answers at once, with the
-// set it holds or a 503 while it fails, and counts the reads it gets.
 type scriptedKeySet struct {
 	mu      sync.Mutex
 	body    string
@@ -62,7 +56,6 @@ func (s *scriptedKeySet) readCount() int {
 	return s.reads
 }
 
-// keySetBody is a key set holding one ES256 key named kid.
 func keySetBody(t *testing.T, kids ...string) string {
 	t.Helper()
 	set := jose.JSONWebKeySet{}
@@ -80,17 +73,12 @@ func keySetBody(t *testing.T, kids ...string) string {
 	return string(body)
 }
 
-// scriptedKeys is a key source reading endpoint, with the package's defaults.
 func scriptedKeys(endpoint *scriptedKeySet) *Keys {
 	keys := NewKeysAt("https://keys.example/keys")
 	keys.HTTPClient = &http.Client{Transport: endpoint}
 	return keys
 }
 
-// A rotation read that fails at the very instant the last good read ended is still the later
-// read: a token naming the key it was looking for is ErrKeySet, the issuer being unavailable,
-// never ErrNoKey; no other read starts within FailureSpacing; and once FailureSpacing has passed,
-// to the nanosecond, the key is looked for again and found.
 func TestAFailedReadAtTheInstantOfTheLastGoodOneIsTheLater(t *testing.T) {
 	first, rotated := keySetBody(t, "key-a"), keySetBody(t, "key-a", "key-b")
 	synctest.Test(t, func(t *testing.T) {
@@ -121,9 +109,6 @@ func TestAFailedReadAtTheInstantOfTheLastGoodOneIsTheLater(t *testing.T) {
 	})
 }
 
-// With no Lifetime, every Key reads the key set first. A read that fails at the very instant the
-// last good read ended still starts FailureSpacing: the callers after it are answered from the
-// cached set with no read of their own.
 func TestAFailedReadAtTheInstantOfTheLastGoodOneStartsTheSpacing(t *testing.T) {
 	body := keySetBody(t, "key-a")
 	synctest.Test(t, func(t *testing.T) {

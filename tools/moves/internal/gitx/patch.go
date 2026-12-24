@@ -11,26 +11,17 @@ import (
 	"strings"
 )
 
-// PatchApplyFailure is a native apply rejection with no unmerged stages. A caller that has
-// validated a deletion against its declared base may use Git's tree merge to represent its
-// modify/delete conflict; Git applies deletion entries directly even with --3way.
 type PatchApplyFailure struct{ Cause error }
 
 func (e *PatchApplyFailure) Error() string { return e.Cause.Error() }
 func (e *PatchApplyFailure) Unwrap() error { return e.Cause }
 
-// gitHeaderLines are the extended header lines git diff writes after a "diff --git" line
-// (git-diff(1), "Generating patch text with -p"). Any other line ends that section's header.
 var gitHeaderLines = [][]byte{
 	[]byte("old mode "), []byte("new mode "), []byte("deleted file mode "), []byte("new file mode "),
 	[]byte("copy from "), []byte("copy to "), []byte("rename from "), []byte("rename to "),
 	[]byte("similarity index "), []byte("dissimilarity index "), []byte("index "),
 }
 
-// PatchRenames lists each rename a patch's diff --git sections declare, source then destination,
-// in patch order. git apply follows a declared rename at any similarity, so this reads the
-// section headers' "rename from" and "rename to" paths, which git apply takes as written at its
-// default -p1. It reads nothing else of the patch.
 func PatchRenames(patch []byte) ([][2]string, error) {
 	var renames [][2]string
 	var from, to string
@@ -80,8 +71,6 @@ func PatchRenames(patch []byte) ([][2]string, error) {
 	return renames, nil
 }
 
-// headerPath reads a path as git diff writes it in a header line: as it is, or, where it starts
-// with a double quote, in the C-style quoting that Git's unquote_c_style (quote.c) reverses.
 func headerPath(s []byte) (string, error) {
 	if len(s) == 0 || s[0] != '"' {
 		return string(s), nil
@@ -130,10 +119,6 @@ func headerPath(s []byte) (string, error) {
 	return "", fmt.Errorf("%+q is not a path Git quoted", s)
 }
 
-// ApplyPatch applies a full-index diff with Git's native three-way application in a temporary
-// index. On a conflict, Stages holds Git's unmerged entries and Tree is a marker-free probe
-// view that favors input conflict hunks while retaining clean hunks. Neither the checkout nor
-// its index is read or written.
 func (r *Repo) ApplyPatch(ctx context.Context, tree string, patch []byte) (MergeResult, error) {
 	scratch, err := os.MkdirTemp("", "legion-carry-patch-")
 	if err != nil {
@@ -175,8 +160,6 @@ func (r *Repo) ApplyPatch(ctx context.Context, tree string, patch []byte) (Merge
 		return MergeResult{}, &PatchApplyFailure{Cause: applyErr}
 	}
 	if len(result.Stages) > 0 {
-		// Resolve only the probe index, never the conflict metadata. Later patches need
-		// the applied clean hunks as well as valid source, not Git's marker text.
 		var info bytes.Buffer
 		null := strings.Repeat("0", len(result.Stages[0].OID))
 		for _, p := range result.Conflicted {
@@ -205,8 +188,6 @@ func (r *Repo) ApplyPatch(ctx context.Context, tree string, patch []byte) (Merge
 	return result, err
 }
 
-// patchProbe retains clean text hunks with Git's input-favoring file merge, without changing
-// the actual conflict stages. Missing or non-regular sides retain the native input entry.
 func (r *Repo) patchProbe(ctx context.Context, stages []Stage) (Stage, error) {
 	var sides [3]Stage
 	for _, s := range stages {
@@ -228,9 +209,6 @@ func (r *Repo) patchProbe(ctx context.Context, stages []Stage) (Stage, error) {
 	return probe, nil
 }
 
-// MergeFile returns the blob from a clean native file merge, or an empty ID for a text
-// conflict or a binary blob. favor is empty, "--ours" or "--theirs"; a favored intermediate
-// is not a conflict stage. Every other native failure is returned to the caller.
 func (r *Repo) MergeFile(ctx context.Context, ours, base, theirs, favor string) (string, error) {
 	args := make([]string, 0, 6)
 	args = append(args, "merge-file", "--object-id")
@@ -248,8 +226,6 @@ func (r *Repo) MergeFile(ctx context.Context, ours, base, theirs, favor string) 
 	if code != 255 {
 		return "", err
 	}
-	// merge-file rejects binary blobs even with a favor flag. Confirm with Git's
-	// numstat before retaining the input; propagate any other native failure.
 	for _, other := range []string{base, theirs} {
 		stat, statErr := r.Run(ctx, nil, "diff", "--no-ext-diff", "--no-textconv", "--numstat", ours, other)
 		if statErr != nil {

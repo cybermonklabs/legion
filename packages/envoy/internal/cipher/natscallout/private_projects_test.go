@@ -14,33 +14,24 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// dispatchAnswer is the grant this service answers Dispatch's entry for machineID with:
-// natsgrant.Dispatch, then the private-projects bucket's writes (natsgrant.PrivateProjectsWrite).
 func dispatchAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.Dispatch(machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsWrite()...)
 	return grant
 }
 
-// listenerAnswer is the grant this service answers a listener's entry for machineID with:
-// natsgrant.Listener, then the private-projects bucket's reads (natsgrant.PrivateProjectsRead).
 func listenerAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.Listener(machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
 	return grant
 }
 
-// webhookListenerAnswer is the grant this service answers a webhook listener's entry for machineID
-// with: natsgrant.WebhookListener, then the private-projects bucket's reads.
 func webhookListenerAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.WebhookListener(machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
 	return grant
 }
 
-// privateProjectsSubjects are a call of each kind on the private-projects bucket, written out:
-// its stream's info, create and update, a leader read and a direct get of a key, a write of a
-// key, a watch's consumer create and delete, and a flow-control reply.
 var privateProjectsSubjects = []string{
 	"$JS.API.STREAM.INFO.KV_envoy_private_projects",
 	"$JS.API.STREAM.CREATE.KV_envoy_private_projects",
@@ -53,8 +44,6 @@ var privateProjectsSubjects = []string{
 	"$JS.FC.KV_envoy_private_projects.watch.1",
 }
 
-// reachedPrivateProjectsSubjects are the subjects of privateProjectsSubjects that a publish entry of
-// grant collides with, by nats-server's rule for two subjects one literal subject could both match.
 func reachedPrivateProjectsSubjects(grant natsgrant.Permissions) []string {
 	var reached []string
 	for _, subject := range privateProjectsSubjects {
@@ -65,8 +54,6 @@ func reachedPrivateProjectsSubjects(grant natsgrant.Permissions) []string {
 	return reached
 }
 
-// Dispatch gets the bucket's key writes and reads, listeners get its reads, and the topology
-// service gets its stream configuration calls. Static serving grants reach none of them.
 func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

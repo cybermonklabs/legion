@@ -3,8 +3,7 @@
 # must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/census-in-callout-account
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -451,7 +451,7 @@
- // it.
+@@ -299,6 +299,6 @@
  func guard(account string, d Decision) *Refusal {
  	census, system := natsgrant.IsHoldCensus(d.Grant), account == natslayout.SystemAccount
 -	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {

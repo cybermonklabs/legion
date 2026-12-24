@@ -3,7 +3,7 @@
 # must fail: TestSubjectsOverlapIsTheServersRelation/intersections
 --- a/packages/envoy/internal/bus/stream.go
 +++ b/packages/envoy/internal/bus/stream.go
-@@ -1228,7 +1228,7 @@
+@@ -1333,7 +1333,7 @@
  		case aToken == ">":
  			return strings.Join(append(meet, bTokens[index:]...), "."), true
  		case bToken == ">":

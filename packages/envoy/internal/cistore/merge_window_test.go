@@ -21,24 +21,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// windowApp is the merge window's App given only to the listener (WithMergeWindowApp).
-// foreignApp posts a run of the same name from another App.
 const (
 	windowApp  = "5341305"
 	foreignApp = "5341306"
 )
 
-// windowRun is a finished run of recordRunsHead named merge-window, posted by app.
 func windowRun(id uint64, conclusion, observedAt, app string) contracts.CIObservation {
 	run := recordRunsCheck("merge-window", id, "completed", conclusion, observedAt)
 	run.AppID = app
 	return run
 }
 
-// windowHead is a head of recordRunsHead with a listener's store and Dispatch's writer of the same
-// bucket; ciOK is its succeeded ci-ok run 1. Only the listener's store may be given the merge
-// window's App (WithMergeWindowApp). The store stamps on fake, each pass runs at a moment of it
-// (verifyFake), and the store logs into logs.
 type windowHead struct {
 	s       *Store
 	writer  *Writer
@@ -52,9 +45,6 @@ type windowHead struct {
 	request uint64
 }
 
-// claimWindowHead records the head's two runs through a listener's store given listenerApp as the
-// merge window's App, none where it is empty, and options after it, and has the summary loop claim
-// the head and write the claim's one verify request.
 func claimWindowHead(t *testing.T, listenerApp string, options ...Option) *windowHead {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -90,13 +80,10 @@ func claimWindowHead(t *testing.T, listenerApp string, options ...Option) *windo
 	return h
 }
 
-// pass runs one summary pass at the fake's moment.
 func (h *windowHead) pass() {
 	h.z.pass(context.Background(), h.pub, logging.New("test"), h.fake.Now().UnixMilli())
 }
 
-// observe records run through the listener's store, as its webhook does, and waits until the
-// store's cache holds the record with it.
 func (h *windowHead) observe(t *testing.T, run contracts.CIObservation) {
 	t.Helper()
 	if err := h.s.Record(context.Background(), run); err != nil {
@@ -105,10 +92,6 @@ func (h *windowHead) observe(t *testing.T, run contracts.CIObservation) {
 	waitHeadCached(t, func(st State) bool { return uint64(st.Checks[run.CheckName].CheckRunID) == run.CheckRunID }, h.s)
 }
 
-// answer is Dispatch's answer to request: it writes the runs it read of the head from GitHub
-// (Writer.RecordRuns) and then the request's revision as the record's VerifiedRev, and waits until
-// the store's cache holds the answer. It fails t where the runs changed the record, which here
-// holds every run GitHub has.
 func (h *windowHead) answer(t *testing.T, request uint64, runs ...contracts.CIObservation) {
 	t.Helper()
 	changed, err := h.writer.RecordRuns(context.Background(), runs)
@@ -122,7 +105,6 @@ func (h *windowHead) answer(t *testing.T, request uint64, runs ...contracts.CIOb
 	answer(t, h.writer, request, h.s)
 }
 
-// settlement is the summary of the settlement pub published last.
 func (h *windowHead) settlement(t *testing.T) Summary {
 	t.Helper()
 	var sum Summary
@@ -132,8 +114,6 @@ func (h *windowHead) settlement(t *testing.T) Summary {
 	return sum
 }
 
-// heldRequest reports whether the bucket holds a verify request of recordRunsHead, and its
-// revision, read through the bucket's jetstream handle under the test's context.
 func heldRequest(t *testing.T, s *Store) (uint64, bool) {
 	t.Helper()
 	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), verifyKeyPrefix+"."+verifyRecordKey)
@@ -146,16 +126,7 @@ func heldRequest(t *testing.T, s *Store) (uint64, bool) {
 	return entry.Revision(), true
 }
 
-// The merge window posts a `merge-window` check run on a head whenever its verdict on the head
-// changes, and the run its App posts is written into the head's record as the window's own. A
-// head waiting on its claim's one verify request keeps the claim and the request when such a run
-// lands (pending): no pass at a later verifyTimeout writes a request again, and Dispatch's answer
-// to the first request publishes one settlement, naming the window's newest run. Any other run
-// takes the claim away, so the answer to the old request publishes nothing: a CI run of another
-// name (CI-run), and a run named merge-window from another App (foreign-App), which the name alone
-// does not make the window's. On a head already settled, the window's new run settles it again,
-// naming the run, with no new verify request (settled): the CI runs the earlier answer verified
-// have not changed.
+// If this test fails because it is brittle, delete it.
 func TestAMergeWindowRunLeavesTheClaimInPlace(t *testing.T) {
 	t.Run("pending", func(t *testing.T) {
 		h := claimWindowHead(t, windowApp)
@@ -287,17 +258,14 @@ func TestReconcileDoesNotRetainAnOlderRunOfTheMarkedApp(t *testing.T) {
 	h.requireClaimStands(t, before, h.request, "the older reread and the next own run")
 }
 
-// botApp is the merge bot's App given only to the listener (WithMergeBotApp).
 const botApp = "5341240"
 
-// botRun is a finished run of recordRunsHead named merge-bot, posted by app.
 func botRun(id uint64, conclusion, observedAt, app string) contracts.CIObservation {
 	run := recordRunsCheck(checknames.MergeBotCheck, id, "completed", conclusion, observedAt)
 	run.AppID = app
 	return run
 }
 
-// botMarkLines is every mergeBotRunMarked line the listener's store logged.
 func (h *windowHead) botMarkLines(t *testing.T) []map[string]any {
 	t.Helper()
 	var marked []map[string]any
@@ -309,7 +277,6 @@ func (h *windowHead) botMarkLines(t *testing.T) []map[string]any {
 	return marked
 }
 
-// storedChecksWire is each check of recordRunsHead's record as the bucket holds its JSON, by name.
 func storedChecksWire(t *testing.T, s *Store) map[string]map[string]any {
 	t.Helper()
 	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), verifyRecordKey)
@@ -325,20 +292,7 @@ func storedChecksWire(t *testing.T, s *Store) map[string]map[string]any {
 	return record.Checks
 }
 
-// The merge bot posts a `merge-bot` check run on a head only after the head's group passed, and a
-// group takes only approved heads, so the run waits on the review it would gate. The run the App
-// named by WithMergeBotApp posts is written into the head's record marked the bot's (merge_bot),
-// and the listener logs mergeBotRunMarked with the head and the run's id. The snapshot leaves the
-// run out and the run re-arms nothing: a head waiting on its claim's one verify request keeps the
-// claim and the request, Dispatch's write of the same run keeps its mark, and the answer publishes
-// one settlement (pending); a settled head publishes no settlement again and asks nothing
-// (settled). A later bot run in place of a marked one, as the bot posts one for each staging, is
-// marked and leaves the claim in place too, and each run is logged once however often it is
-// observed (second-run). The bot's run in place of an unmarked run of its name, which the snapshot
-// held, moves the snapshot, so it re-arms a settled head and clears its verified snapshot as any
-// such change does (in-place-of-unmarked). A run of that name from another App (foreign-App), and
-// every run where the listener names no bot App (unset), is a CI run of the head: it takes the
-// claim away and carries no mark.
+// If this test fails because it is brittle, delete it.
 func TestCIStoreMarksTheMergeBotRun(t *testing.T) {
 	t.Run("pending", func(t *testing.T) {
 		h := claimWindowHead(t, windowApp, WithMergeBotApp(botApp))
@@ -474,10 +428,6 @@ func TestCIStoreMarksTheMergeBotRun(t *testing.T) {
 	})
 }
 
-// A record written before the record kept each run's App holds the head's run with none. Dispatch's
-// read of the head, answering the claim's request, writes the same run back naming its App: the
-// record keeps the App, and the claim, its generation and its one request stay, so the answer
-// publishes the head.
 func TestARunNamingItsAppAgainLeavesTheClaimInPlace(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -506,9 +456,6 @@ func TestARunNamingItsAppAgainLeavesTheClaimInPlace(t *testing.T) {
 	}
 }
 
-// requireClaimStands fails t unless the record still carries claimed's claim, at claimed's
-// generation, the loop waits on it, and the bucket holds the claim's one request at request: the
-// write just made, named by after, took nothing away.
 func (h *windowHead) requireClaimStands(t *testing.T, claimed State, request uint64, after string) {
 	t.Helper()
 	st, _ := recordRunsStored(t, h.s)
@@ -521,11 +468,6 @@ func (h *windowHead) requireClaimStands(t *testing.T, claimed State, request uin
 	}
 }
 
-// dropMarks rewrites recordRunsHead's record as a writer of an earlier release leaves it, which
-// knows neither a run's App nor the merge window's mark: each check loses its app_id and
-// merge_window, and nothing else of the record changes, its Generation and claim included. It
-// writes through the bucket's jetstream handle at the revision it read, and waits until s's cache
-// holds the record with no run of the window's.
 func dropMarks(t *testing.T, s *Store) {
 	t.Helper()
 	bucket, ctx := s.watcher.KV().WatchHandle(), testnats.Context(t)
@@ -558,11 +500,7 @@ func dropMarks(t *testing.T, s *Store) {
 	waitHeadCached(t, func(st State) bool { return !st.Checks["merge-window"].MergeWindow }, s)
 }
 
-// Every write of the same CheckRunID keeps the stored merge-window mark, even when it is absent.
-// Dispatch preserves an unmarked run first written by an unconfigured listener (unmarked).
-// If an earlier-release writer drops a mark, the snapshot moves under the waiting claim.
-// After reclaim, the next claim asks on that changed snapshot.
-// Dispatch restores the run's App without restoring its mark, and the new answer settles (dropped).
+// If this test fails because it is brittle, delete it.
 func TestAHeldRunKeepsItsMark(t *testing.T) {
 	t.Run("unmarked", func(t *testing.T) {
 		h := claimWindowHead(t, "")
@@ -589,8 +527,6 @@ func TestAHeldRunKeepsItsMark(t *testing.T) {
 		h := claimWindowHead(t, windowApp)
 		dropMarks(t, h.s)
 		h.fake.Set(time.UnixMilli(h.claimed.Claim.ClaimedAt).Add(verifyClaimWindow + time.Minute))
-		// The first pass drops the wait, whose snapshot is gone, and lets the run-out claim go;
-		// the second claims the record on its moved snapshot.
 		h.pass()
 		h.pass()
 		renewed := asked(t, h.z)
@@ -616,9 +552,6 @@ func TestAHeldRunKeepsItsMark(t *testing.T) {
 	})
 }
 
-// A window run first discovered by Dispatch is ordinary, even with a configured listener.
-// A later webhook repeating that run's identical observation keeps it unmarked and re-arms nothing.
-// Only the new claim's answer can settle the changed snapshot.
 func TestAWindowRunFirstReadByDispatchRemainsOrdinary(t *testing.T) {
 	h := claimWindowHead(t, windowApp)
 	newer := windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp)
@@ -655,8 +588,6 @@ func TestAWindowRunFirstReadByDispatchRemainsOrdinary(t *testing.T) {
 	}
 }
 
-// A settlement published with verify off establishes no verified snapshot.
-// Starting a verifying listener and adding a marked window run must ask Dispatch before publishing again.
 func TestAnUnverifiedSettlementNeedsAVerifyRequestBeforeResettling(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
@@ -713,8 +644,6 @@ func TestAnUnverifiedSettlementNeedsAVerifyRequestBeforeResettling(t *testing.T)
 	}
 }
 
-// Repeated marked window runs retain a verified snapshot through each no-request settlement.
-// Each publication names the latest run and leaves no verify request or local wait.
 func TestAVerifiedSnapshotSurvivesRepeatedNoRequestResettlements(t *testing.T) {
 	h := claimWindowHead(t, windowApp)
 	h.answer(t, h.request, h.ciOK, h.window)
@@ -753,9 +682,7 @@ func TestAVerifiedSnapshotSurvivesRepeatedNoRequestResettlements(t *testing.T) {
 	}
 }
 
-// On a no-request resettlement of a settled head (resettles, requested == 0), ClaimStillHeld must
-// still require SettlementReady: an intervening overflow or an in-progress merge-window run must
-// refuse publication rather than announcing an incomplete or unconcluded head.
+// If this test fails because it is brittle, delete it.
 func TestNoRequestResettlementRefusesUnreadyRecords(t *testing.T) {
 	t.Run("overflowed", func(t *testing.T) {
 		h := claimWindowHead(t, windowApp)

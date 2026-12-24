@@ -71,12 +71,20 @@ func underJetStream(entry string) bool {
 	return strings.HasPrefix(entry, "$JS.API.") || strings.HasPrefix(entry, "$JS.ACK.")
 }
 
+// heldDaemonCut is what a held daemon grant leaves out of the grant it replaces: every JetStream
+// request and acknowledgement, and the daemon's github_rate lane, which the notification stream
+// stores.
+func heldDaemonCut(entry string) bool {
+	return underJetStream(entry) || strings.HasPrefix(entry, "notifications.envoy.github_rate.")
+}
+
 // Each held grant against the grant it replaces: the held daemon grant against Daemon(), the held
 // session grant against SessionPattern(), and HeldAPI of each static grant that holds a JetStream
 // request, a daemon configured through explicit permissions (Daemon()'s rules and its project's
 // consumer delete) and the measuring job's, the JetStream reader's and the step-down tool's among
 // them. No held grant admits a JetStream request or an acknowledgement, judged by overlap and by
-// literal subjects on the server's matcher, the held session grant admits no reply inbox, every
+// literal subjects on the server's matcher, the held daemon grants publish no github_rate subject,
+// the held session grant admits no reply inbox, every
 // other rule the replaced grant holds stays, a held grant publishes nothing it did not, but
 // HeldNoPublish when it keeps no publish, and HeldAPI leaves the grant it was given as it was, so
 // the release render restores that exact custom grant. Row wildcard-allow: HeldAPI of a grant
@@ -95,13 +103,13 @@ func TestTheHeldGrantsHoldNoJetStreamRequest(t *testing.T) {
 		// exact is the whole held grant, where the row states it.
 		exact *natsgrant.Permissions
 	}{
-		{"daemon", natsgrant.Daemon, daemon, underJetStream, &natsgrant.Permissions{
+		{"daemon", natsgrant.Daemon, daemon, heldDaemonCut, &natsgrant.Permissions{
 			Publish: []string{natsgrant.HeldNoPublish}, Subscribe: natsgrant.Daemon().Subscribe,
 		}},
 		{"session", natsgrant.SessionPattern, session, func(entry string) bool { return entry == replyInboxes }, &natsgrant.Permissions{
 			Publish: []string{contracts.AgentStreamFramesSubject("*")}, Subscribe: natsgrant.SessionPattern().Subscribe,
 		}},
-		{"explicit-daemon", explicitDaemon, natsgrant.HeldAPI, underJetStream, &natsgrant.Permissions{
+		{"explicit-daemon", explicitDaemon, natsgrant.HeldAPI, heldDaemonCut, &natsgrant.Permissions{
 			Publish: []string{natsgrant.HeldNoPublish}, PublishDeny: []string{jetStreamAPI, jetStreamAcks}, Subscribe: natsgrant.Daemon().Subscribe,
 		}},
 		{"measure", natsgrant.Measure, natsgrant.HeldAPI, underJetStream, nil},

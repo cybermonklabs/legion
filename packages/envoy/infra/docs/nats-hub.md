@@ -350,7 +350,7 @@ reload leaves a server on, refuses all four to every static user. No hub refuses
 three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`,
 `$KV.envoy_role_leases.hold.barrier` and `$KV.envoy_role_leases.accounts.moved`, which the held
 operator alone writes; `envoy-infra barrier-read --role-lease-keys` refuses a user that admits one
-(the module README's [`envoy-infra barrier-read` and `step-read`](../README.md#envoy-infra-barrier-read-and-step-read)).
+([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
 
 ### The auth service
 
@@ -1129,7 +1129,7 @@ The upgrade:
 
 Take the auth service's release first, then the hub's pin: the hub's roll then restarts every pod after the auth service answers with the denies.
 Where the hub's pin moved first, run a rollout restart of the hub's pods once the auth service's rollout has ended, `kubectl -n <namespace> rollout restart statefulset/<n>`.
-`envoy-infra barrier-read` refuses the hub until one of the two has happened, and names that restart (the module README's [`envoy-infra barrier-read` and `step-read`](../README.md#envoy-infra-barrier-read-and-step-read)).
+`envoy-infra barrier-read` refuses the hub until one of the two has happened, and names that restart ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
 
 The same release adds Dispatch's two reads of the control store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, to `natsgrant.Dispatch`, and so to `DispatchPermissions` and the auth service's `dispatch` kind.
 They are allows with no deny beside them, so they change no deny digest: a clustered hub takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
@@ -1331,8 +1331,9 @@ sizing and what the consumer prepares, with an example. This section is what dif
 ### The same users
 
 Both hubs render their users through one function, `authorization` in `gcp/natshub.go`, and
-`core`'s `Render` under the same header, so the same `users`, seeded listener and `sessionUser`
-give the same authorization byte for byte (`TestClusteredNatsHubRendersTheVMHubsAuthorization`).
+`core`'s `Render` under the same header. Without `staticPublishDeny` or a WebSocket listener,
+the same `users`, seeded listener and `sessionUser` give the same authorization byte for byte
+(`TestClusteredNatsHubRendersTheVMHubsAuthorization`).
 A clustered listener given `natsAudience`, which `gcp:NatsHub` has no input for, renders no user:
 `auth.conf` holds no `listener "<machine id>"` user and `auth_users` no key of it, while its
 durable stays reserved ([The auth service](#the-auth-service)). Everything
@@ -1420,6 +1421,12 @@ So a change of the grant the auth service answers reaches no callout connection 
 Static users, the auth service's own among them, keep their connections while their entries stay.
 The chart's own checksum annotation, which would restart the pods on any change to the ConfigMap, is off.
 
+`staticPublishDeny` adds publish-only subject denies to every resolved static user, including the
+seeded listener and the anonymous session user. It leaves subscriptions and the grants to
+clients admitted by the auth callout unchanged. With the same users and keys, changing this
+input rewrites `auth.conf` and changes the deny digest, so it rolls the pods (the fourth
+exception, below).
+
 The session user is the exception. nats-server 2.15.4 refuses a whole reload that sets or changes
 `no_auth_user`, logging `config reload not supported for NoAuthUser`, and keeps the users it had
 (`server/reload.go:2639-2650`), so a new session user takes effect only when a server restarts. The hub therefore writes the
@@ -1495,8 +1502,7 @@ account, no step and no held marker: the step rides the callout annotation (abov
 marker its own (below), so a step's render, which moves the users into accounts, or the held marker
 alone leaves it unchanged. `envoy-infra barrier-read` holds every pod to the template
 of the StatefulSet's update revision, and that template to this digest of the `auth.conf` the
-ConfigMap holds (the module README's
-[`envoy-infra barrier-read` and `step-read`](../README.md#envoy-infra-barrier-read-and-step-read)).
+ConfigMap holds ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
 
 The held render is the fifth exception. The hub writes the annotation
 `envoy-infra.sjawhar.dev/held-render` only on a render whose `auth.conf` holds the held render's
@@ -1508,8 +1514,8 @@ gave them back.
 A change of a user's allow alone, or of the name of a user with no deny, leaves the lines, the
 digest and the pods as they were, and the reloader applies it. A
 `gcp:NatsHub` needs none of this: its configuration is the instance template's `user-data`
-(`gcp/natshub.go:907`), and the group replaces its VM on a new template (`PROACTIVE`, `REPLACE`,
-`RECREATE`: `gcp/natshub.go:934-940`), so any configuration change restarts its server already.
+(`gcp/natshub.go:807`), and the group replaces its VM on a new template (`PROACTIVE`, `REPLACE`,
+`RECREATE`: `gcp/natshub.go:834-840`), so any configuration change restarts its server already.
 
 ### The account layout
 
@@ -1547,7 +1553,7 @@ With a step, an id that is empty or holds a wildcard, a space or a control chara
 Before it writes a step's text, the renderer runs the layout's verifier (`packages/envoy/natslayout/verify`) on that step's declaration with the grants of the hub's static users, and then its own check of the imports the text holds, read back with nats-server's parser; a refusal of either names `accountLayout` with each rule and subject it refuses, and the hub renders nothing.
 At the containment step the verifier judges `natslayout/reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more.
 The step's tag is one of the callout's lines, so a change of `accountLayout` rolls the pods through the callout annotation and leaves the deny digest unchanged ([A reload, not a replacement](#a-reload-not-a-replacement)).
-`envoy-infra step-read` runs first in each step's apply (the module README's [`envoy-infra barrier-read` and `step-read`](../README.md#envoy-infra-barrier-read-and-step-read)).
+`envoy-infra step-read` runs first in each step's apply ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
 A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
 
 ### The held render

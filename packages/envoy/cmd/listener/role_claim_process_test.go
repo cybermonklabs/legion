@@ -18,29 +18,17 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The two processes one session id can be claimed under: the one that registered the session and
-// holds the role, and a second that resumed that id - another Oh My Pi Envoy extension instance,
-// another Claude Code channel-server process - and so sends the same session_id with a client
-// instance of its own.
 const (
 	holdingProcess = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
 	secondProcess  = "9b8a7c6d5e4f3a2b9b8a7c6d5e4f3a2b"
 )
 
-// roleClaimProcessRig is one listener's role routes over one listener's stores: POST
-// /v1/roles/set with the live window main gives it (withRoleClaimDrain reads it from the rig's
-// own session registry, as main reads it from its own), the route's log, and the lookup every
-// refused claimant reads to see which process holds the role.
 type roleClaimProcessRig struct {
 	deps *listenerDeps
 	logs *logtest.Buffer
 	set  http.Handler
 }
 
-// newRoleClaimProcessRig registers sessionID as the process that registered it (holdingProcess)
-// and returns the routes over it. The registration is written once and never again by these
-// tests: what each claim states is the process making it, and the record is the thing the claim
-// rule stops trusting.
 func newRoleClaimProcessRig(t *testing.T, sessionID string) *roleClaimProcessRig {
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
@@ -55,9 +43,6 @@ func newRoleClaimProcessRig(t *testing.T, sessionID string) *roleClaimProcessRig
 	}
 }
 
-// claim is a soft claim of role under sessionID by the process instance names, as a client makes
-// it. An empty instance is a request that states none: a client predating the field, whose claim
-// is weighed by the standing claim's renewal alone.
 func (r *roleClaimProcessRig) claim(sessionID, role, instance string) *httptest.ResponseRecorder {
 	instanceField := ""
 	if instance != "" {
@@ -69,7 +54,6 @@ func (r *roleClaimProcessRig) claim(sessionID, role, instance string) *httptest.
 	return recorder
 }
 
-// seed is the claim that puts role in the hands of instance, which every test here starts from.
 func (r *roleClaimProcessRig) seed(t *testing.T, sessionID, role, instance string) {
 	t.Helper()
 	if recorder := r.claim(sessionID, role, instance); recorder.Code != http.StatusOK {
@@ -77,15 +61,12 @@ func (r *roleClaimProcessRig) seed(t *testing.T, sessionID, role, instance strin
 	}
 }
 
-// lookup is GET /v1/roles/<role>, the answer a refused claimant reads.
 func (r *roleClaimProcessRig) lookup(role string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	roleGetHandler(r.deps, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil))
 	return recorder
 }
 
-// holdingProcessOf is the process the stored claim names, read from the bucket itself with the
-// test binary's deadline as the read's only bound (testwait.Context).
 func (r *roleClaimProcessRig) holdingProcessOf(t *testing.T, role string) string {
 	t.Helper()
 	claim, err := r.deps.registry.RoleClaim(testwait.Context(t), role)
@@ -95,8 +76,6 @@ func (r *roleClaimProcessRig) holdingProcessOf(t *testing.T, role string) string
 	return claim.ClientInstanceID
 }
 
-// A claim from the very process the standing claim names is granted at once, however recently
-// that claim was renewed: it is that process's own role, and a claim is how it says so again.
 func TestARoleClaimUnderOneSessionIdIsGrantedToTheProcessTheClaimNames(t *testing.T) {
 	t.Parallel()
 	const (
@@ -115,10 +94,6 @@ func TestARoleClaimUnderOneSessionIdIsGrantedToTheProcessTheClaimNames(t *testin
 	}
 }
 
-// The incident this guards: a second process resumes a live session's id and claims the role its
-// first process holds. The claim's own renewal is inside the live window, so the role stays where
-// it is and the claimant reads the 409 that names the holder - and the route logs the refusal
-// with both processes, so an operator sees the second one being held off.
 func TestASecondProcessOfOneSessionIdIsRefusedTheRoleWhileTheHoldersClaimIsRenewed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -143,9 +118,6 @@ func TestASecondProcessOfOneSessionIdIsRefusedTheRoleWhileTheHoldersClaimIsRenew
 	}
 }
 
-// Once nobody has answered for the claim inside the live window, the second process takes the
-// role: the holder it names has stopped renewing it, and a claim stale by that much is the one
-// thing that frees a role still claimed under the id the claimant is registering as its own.
 func TestASecondProcessOfOneSessionIdTakesTheRoleOnceTheClaimsRenewalIsOlderThanTheWindow(t *testing.T) {
 	t.Parallel()
 	const (
@@ -165,11 +137,6 @@ func TestASecondProcessOfOneSessionIdTakesTheRoleOnceTheClaimsRenewalIsOlderThan
 	}
 }
 
-// A claim without soft is last-claim-wins: it reads no holder, so the refusal that holds a second
-// process of one session id off the role (roleOwnSessionVerdict) does not reach it. A second
-// process under the holder's session id takes the role with a 200 inside the live window, and the
-// stored claim then names that second process. The soft claim refused first, at the same moment,
-// is what shows the claim was made inside the window.
 func TestAClaimWithoutSoftFromASecondProcessOfOneSessionIdTakesTheRole(t *testing.T) {
 	t.Parallel()
 	const (
@@ -193,12 +160,6 @@ func TestAClaimWithoutSoftFromASecondProcessOfOneSessionIdTakesTheRole(t *testin
 	}
 }
 
-// The refill this guards: a listener restart leaves the role claim view unable to answer, and
-// while it cannot, a registration renews only the roles its interest row names, so a claim only the
-// view would have named goes unrenewed (store.Registry.RenewRoleClaims). A renewal older than the
-// live window then says nothing about the holder, and a refill longer than the window would hand
-// the live holder's role to the second process. The claim fails closed instead, with the 503 the
-// route answers every read that did not answer with, and writes nothing.
 func TestASecondProcessOfOneSessionIdIsRefusedTheRoleWhileTheRoleClaimViewCannotAnswer(t *testing.T) {
 	t.Parallel()
 	const (
@@ -220,10 +181,6 @@ func TestASecondProcessOfOneSessionIdIsRefusedTheRoleWhileTheRoleClaimViewCannot
 	}
 }
 
-// What the refusal above weighs is the view's state and not the claim's: the very same request,
-// against the very same record, is granted once the view answers again. The refill is what the
-// claimant waits out, and a registration by the holder landing inside it is what would keep the
-// role where it is.
 func TestASecondProcessOfOneSessionIdTakesTheRoleOnceTheRoleClaimViewAnswersAgain(t *testing.T) {
 	t.Parallel()
 	const (
@@ -250,10 +207,6 @@ func TestASecondProcessOfOneSessionIdTakesTheRoleOnceTheRoleClaimViewAnswersAgai
 	}
 }
 
-// The gate holds off the second process alone. A claim from the process the standing claim names
-// rests on no renewal at all - the claim says it is that process's role - so the refilling view
-// takes nothing from it: this is the holder's own process re-claiming its role after the listener
-// restart that left the view refilling, and refusing it would strand it until the refill ended.
 func TestARoleClaimFromTheProcessTheClaimNamesIsGrantedWhileTheRoleClaimViewCannotAnswer(t *testing.T) {
 	t.Parallel()
 	const (
@@ -273,11 +226,6 @@ func TestARoleClaimFromTheProcessTheClaimNamesIsGrantedWhileTheRoleClaimViewCann
 	}
 }
 
-// A claim record that names no process - one an earlier build wrote, or one whose claimant stated
-// none - is no match for any claimant, so it is weighed by its renewal alone. It carries none
-// either, so the moment it was claimed is what the window is measured from
-// (store.RoleClaim.LastAnsweredAt): the role is kept while that moment is inside the window and
-// granted once it is older, which is how a claim standing from before this build is taken over.
 func TestARoleClaimRecordThatNamesNoProcessIsWeighedByTheMomentItWasClaimed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -305,10 +253,6 @@ func TestARoleClaimRecordThatNamesNoProcessIsWeighedByTheMomentItWasClaimed(t *t
 	}
 }
 
-// A request that states no process is the same rule from the other side: it matches the claim's
-// process no more than an absent claim matches a stated one, so it waits out the claim's renewal
-// and takes the role once nobody answers for it. That is a client predating the field claiming a
-// role held under its own session id.
 func TestARoleClaimThatStatesNoProcessIsWeighedByTheStandingClaimsRenewal(t *testing.T) {
 	t.Parallel()
 	const (
@@ -336,13 +280,6 @@ func TestARoleClaimThatStatesNoProcessIsWeighedByTheStandingClaimsRenewal(t *tes
 	}
 }
 
-// The lookup answers the process the claim names beside the holder's session id, so a client
-// refused the role can see that the holder is another process of its own session id - the 409 of
-// POST /v1/roles/set names the session alone. A claim that names no process leaves the field out
-// altogether, as the 404 of a lapsed holder does: a client reads an absent field as "no other
-// process holds this role" and an empty one as "another process does", so an empty one would
-// send the holder of such a claim a soft claim it does not need and a 409 naming itself. The body
-// is decoded into a map, because a member decoded into a *string field reads null as absent.
 func TestTheRoleLookupAnswersTheProcessTheHoldersClaimNames(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_shared_id"
@@ -375,9 +312,6 @@ func TestTheRoleLookupAnswersTheProcessTheHoldersClaimNames(t *testing.T) {
 	}
 }
 
-// The 404 of a lapsed holder names its process too, on the same field: the claim stands until the
-// role reaper takes it, so a client reading this answer still needs to know which process holds
-// it. The holder here has left the session bucket, which is what makes the lookup a 404.
 func TestTheRoleLookupAnswersALapsedHoldersProcess(t *testing.T) {
 	t.Parallel()
 	const (
@@ -403,14 +337,6 @@ func TestTheRoleLookupAnswersALapsedHoldersProcess(t *testing.T) {
 	}
 }
 
-// The 404 of a lapsed holder whose claim names no process leaves client_instance_id out, as the
-// 200 of such a claim does (TestTheRoleLookupAnswersTheProcessTheHoldersClaimNames says why an
-// empty field would mislead the client). A resolution counts a holder lapsed in three forms
-// (roles.ResolveHolder): its record gone, its record standing past the live window
-// (unresponsive), and its record standing past the gone horizon (gone). Where the record stands it
-// still names the process that registered the session, which is no process the claim names, so
-// each row first reads the record it lapses. The body is decoded into a map, because
-// listenerwire.RoleRefusal's string member cannot tell an empty field from no field.
 func TestTheRoleLookupOfALapsedClaimThatNamesNoProcessLeavesTheFieldOut(t *testing.T) {
 	t.Parallel()
 	const (

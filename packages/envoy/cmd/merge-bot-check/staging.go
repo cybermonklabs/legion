@@ -20,7 +20,6 @@ const (
 	stagingEvent    = "push"
 )
 
-// The login can be reassigned, so check the bot's ID as well.
 var stagingBot = runActor{Login: "legion-implementer[bot]", ID: 343353655}
 
 func checkBotActor(out *result, subject string, actor *runActor) bool {
@@ -63,7 +62,6 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 		if r.Run.CreatedAt.IsZero() {
 			return fmt.Errorf("run %d has no created_at for the staging lookup", o.run)
 		}
-		// A run may begin on the day after the staging started.
 		for _, day := range []time.Time{r.Run.CreatedAt.Add(-24 * time.Hour), r.Run.CreatedAt} {
 			var rows stagingDay
 			if err := c.dispatchGet(ctx, "staging", o.repo, day.UTC().Format(time.DateOnly), &rows); err != nil {
@@ -195,7 +193,6 @@ func checkStaging(r *stagingRecord, o options) result {
 	} else if len(names) == 0 {
 		out.unread("run %d uploaded no %s<job>-<leg> artifact, so its native cache use is unread", r.Run.ID, cacheArtifact)
 	}
-	// GitHub can replace attempt 1's artifacts when a job runs again.
 	if r.LatestAttempt != 1 {
 		out.unread("run %d's latest attempt is %d, so its %s artifacts may be a later attempt's", r.Run.ID, r.LatestAttempt, artifactKind)
 	}

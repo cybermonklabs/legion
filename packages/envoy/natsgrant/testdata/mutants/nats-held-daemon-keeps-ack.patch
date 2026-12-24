@@ -5,12 +5,12 @@
 # must fail: TestTheHeldRenderRefusesEachHeldWritersRequests/daemon
 --- a/packages/envoy/natsgrant/held_static.go
 +++ b/packages/envoy/natsgrant/held_static.go
-@@ -20,7 +20,7 @@
- // Daemon()'s subscribe.
+@@ -22,7 +22,7 @@
+ // publishes HeldNoPublish alone and keeps Daemon()'s subscribe.
  func HeldDaemon() Permissions {
  	grant := Daemon()
--	grant.Publish = heldPublish(grant.Publish, underJetStream)
-+	grant.Publish = heldPublish(grant.Publish, func(entry string) bool { return strings.HasPrefix(entry, jsAPI) })
+-	grant.Publish = heldPublish(grant.Publish, heldCut)
++	grant.Publish = heldPublish(grant.Publish, func(entry string) bool { return strings.HasPrefix(entry, jsAPI) || strings.HasPrefix(entry, contracts.GithubRateTopicPrefix) })
  	return built(grant)
  }
  

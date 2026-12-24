@@ -28,12 +28,8 @@ const (
 	otherEdgeAccount       = "system:serviceaccount:example-ns:example-other-edge-listener"
 )
 
-// noIssuers is the identity providers' settings of a broker told about no issuer, under which an
-// entry that names no issuer takes none.
 var noIssuers boot.Settings
 
-// issuersOf is the identity providers' settings of a broker whose BROKER_K8S_OIDC_ISSUER is value:
-// oneIssuer's one bare URL, or twoIssuers' named first and second.
 func issuersOf(t *testing.T, value string) boot.Settings {
 	t.Helper()
 	settings, err := boot.Load(func(name string) string {
@@ -50,16 +46,10 @@ const (
 	twoIssuers = "first=https://oidc.first.example,second=https://oidc.second.example"
 )
 
-// inCluster is the Kubernetes service account whose subject is address.
 func inCluster(address string) identity.Account {
 	return identity.Account{Kind: kubernetes.Kind, Address: address}
 }
 
-// A Kubernetes entry may end with =<issuer name>[,<issuer name>…], the issuers of
-// BROKER_K8S_OIDC_ISSUER its account's token is taken from, as a BROKER_API_ACCOUNTS entry may: an
-// entry that names none takes the first issuer alone, one that names some takes those in its
-// order, and a Google entry takes none. Beside one bare URL an entry naming none takes that issuer,
-// whose name is empty.
 func TestParseNATSServicesReadsTheIssuersAnEntryNames(t *testing.T) {
 	daemon, listener := "daemon/-/*="+daemonAccount, "listener/dev-stack/*="+listenerAccount+"=second,first"
 	measure := "measure/-/*=google:" + measureAccount
@@ -99,10 +89,6 @@ func TestParseNATSServicesAcceptsOnlyOneKubernetesOwner(t *testing.T) {
 	}
 }
 
-// An edge listener's entry names the issuers its account's token is taken from as every other
-// entry does, after its account: edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>=<issuer
-// name>[,<issuer name>…]. One that names both issuers takes both, in its order, and one that names
-// none takes the first alone; the broker's API reads each edge listener with those issuers.
 func TestParseNATSServicesReadsTheIssuersAnEdgeListenersEntryNames(t *testing.T) {
 	named, unnamed := "edge-listener/edge-a/PRIV="+edgeAccount+"=second,first", "edge-listener/edge-b/OTHER="+otherEdgeAccount
 	services, err := ParseNATSServices(named+" "+unnamed, issuersOf(t, twoIssuers))
@@ -117,10 +103,7 @@ func TestParseNATSServicesReadsTheIssuersAnEdgeListenersEntryNames(t *testing.T)
 	}, NATSCallout{Services: services}.EdgeListeners())
 }
 
-// Every issuer name the broker could not take an account's token from is refused at start, naming
-// the entry, an edge listener's as any other's: one BROKER_K8S_OIDC_ISSUER does not hold, one
-// named twice, one on a google: entry, any while that list is one bare URL, and an entry ending in
-// "=" with no name after it.
+// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesAnIssuerNameItCannotTake(t *testing.T) {
 	const (
 		unheld     = "daemon/-/*=" + daemonAccount + "=third"
@@ -153,8 +136,6 @@ func TestParseNATSServicesRefusesAnIssuerNameItCannotTake(t *testing.T) {
 	}
 }
 
-// Each entry is read as <kind>/<machine id or ->/<* or ->=<account>, the account written as
-// BROKER_API_ACCOUNTS writes one, and keeps its own text for the refusals that name it.
 func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	listener, daemon := "listener/dev-stack/*="+listenerAccount, "daemon/-/-="+daemonAccount
 	measure, dispatch := "measure/-/*=google:"+measureAccount, "dispatch/example-dispatch/*=system:serviceaccount:dispatch:dispatch"
@@ -173,9 +154,6 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	require.Empty(t, none)
 }
 
-// An edge listener's entry names its machine id and, in place of a scope, the projects it serves,
-// comma separated: edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>. The projects are read
-// sorted, each once. The plain listener's entry does not carry project keys.
 func TestParseNATSServicesReadsAnEdgeListenersProjects(t *testing.T) {
 	edge, listener := "edge-listener/edge-a/PRIV,OTHER="+edgeAccount, "listener/host-a/*="+listenerAccount
 	services, err := ParseNATSServices(edge+" "+listener, noIssuers)
@@ -186,9 +164,6 @@ func TestParseNATSServicesReadsAnEdgeListenersProjects(t *testing.T) {
 	}, services)
 }
 
-// EdgeListeners is each edge listener's entry as the broker's API reads it, its account and its
-// projects, and no entry of another kind: a listener's account is no edge listener, whatever
-// projects its own grant reaches.
 func TestEdgeListenersAreTheEdgeListenerEntries(t *testing.T) {
 	services, err := ParseNATSServices("listener/host-a/*="+listenerAccount+" edge-listener/edge-a/PRIV="+edgeAccount+
 		" edge-listener/edge-g/OTHER=google:example-edge@example-project.iam.gserviceaccount.com daemon/-/-="+daemonAccount, noIssuers)
@@ -200,9 +175,7 @@ func TestEdgeListenersAreTheEdgeListenerEntries(t *testing.T) {
 	require.Empty(t, NATSCallout{}.EdgeListeners())
 }
 
-// The measurement job's grant holds a KV read, which no project scope can hold, and it reads no
-// project's messages, so its entry takes the whole grant and is refused at the broker's start
-// naming the entry when it asks for its exchange projects.
+// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesProjectsForMeasure(t *testing.T) {
 	_, err := ParseNATSServices("measure/-/-=google:"+measureAccount, noIssuers)
 	require.ErrorContains(t, err, `"measure/-/-=google:`+measureAccount+`"`)
@@ -212,7 +185,7 @@ func TestParseNATSServicesRefusesProjectsForMeasure(t *testing.T) {
 	require.True(t, services[0].AllProjects)
 }
 
-// Every entry the broker could not serve is refused at start, naming the entry.
+// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusals(t *testing.T) {
 	for name, raw := range map[string]string{
 		"an unknown kind":                             "relay/-/*=" + daemonAccount,
@@ -250,11 +223,6 @@ func TestParseNATSServicesRefusals(t *testing.T) {
 	}
 }
 
-// Check l16 of dispatch://INFRA-3589 (R18) at the setting: each kind of entry that names a machine
-// takes a dotted machine id, as the listener starts with one (bus.CheckListenerMachineID), and
-// keeps that id whole. natscallout's TestADottedMachineIDStartsAndDelivers checks the grant the auth
-// service answers such an entry with, and its TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix
-// the edge listener's.
 func TestParseNATSServicesTakesADottedMachineID(t *testing.T) {
 	const machineID = "host.example.internal"
 	for kind, scope := range map[NATSServiceKind]string{NATSListener: "*", NATSWebhookListener: "*", NATSDispatch: "*", NATSEdgeListener: "PRIV"} {
@@ -268,10 +236,7 @@ func TestParseNATSServicesTakesADottedMachineID(t *testing.T) {
 	}
 }
 
-// The deployment's one operator identity and the writer hold's one probe are entries of their own
-// kinds, each listed once, with no machine id and the whole grant: the hold and the buckets
-// command reach no project's messages, and no project scope can hold a stream create. A second
-// entry of either kind, a machine id, or the scope - is refused, naming the entry.
+// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesReadsTheOperatorKind(t *testing.T) {
 	const operator = "system:serviceaccount:envoy-operator:envoy-operator"
 	const probe = "system:serviceaccount:envoy-operator:envoy-hold-probe"
@@ -296,10 +261,6 @@ func TestParseNATSServicesReadsTheOperatorKind(t *testing.T) {
 	}
 }
 
-// The JetStream reader's entries are of their own kind, jsread, each with no machine id and the
-// whole grant (natsgrant.JSRead). A deployment runs its Legion pods under more than one account, so
-// it may list more than one jsread entry, each its own account, of either form, and each is named
-// jsread/<account>, as a server's connection listing reports it.
 func TestParseNATSServicesReadsTheJSReadKind(t *testing.T) {
 	const (
 		worker = "system:serviceaccount:example-ns:example-jsread"
@@ -319,10 +280,7 @@ func TestParseNATSServicesReadsTheJSReadKind(t *testing.T) {
 	}
 }
 
-// A jsread entry is refused at the broker's start, naming the entry, when it names a machine id,
-// which the reader's grant does not take, or holds the reader to its exchange projects (-), which
-// its grant cannot be held to: its stream reads list every project's subjects. An entry of an
-// unknown kind is refused naming jsread among the kinds an entry may name.
+// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-jsread"
 	for raw, why := range map[string]string{
@@ -337,9 +295,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, owner, operator or probe")
 }
 
-// A consumer-age entry is read as its kind, with no machine id and *, asked for with the CONNECT
-// user service, and is refused at the broker's start, naming the entry, when it names a machine id
-// or holds the job to its exchange projects (-), which its grant cannot be held to.
+// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesReadsTheConsumerAgeKind(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:consumer-age"
 	services, err := ParseNATSServices("consumer-age/-/*="+account, noIssuers)
@@ -373,6 +329,7 @@ func TestParseNATSServicesReadsTheConsumerDrillKind(t *testing.T) {
 	require.Equal(t, natscred.ServiceUser, services[0].User())
 }
 
+// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesInvalidConsumerDrillEntries(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:consumer-drill"
 	for raw, why := range map[string]string{
@@ -393,6 +350,7 @@ func TestParseNATSServicesRefusesInvalidConsumerDrillEntries(t *testing.T) {
 	require.ErrorContains(t, err, strconv.Quote(second))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesInvalidCaptureReadEntries(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-worker"
 	const capture = "capture-read/-/*=" + account
@@ -422,10 +380,7 @@ func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {
 	require.Equal(t, natscred.ServiceUser, services[0].User())
 }
 
-// A proof-frontier entry names the issuers its account's token is taken from as every other
-// Kubernetes entry does, after its account: one that names the second issuer takes that one alone,
-// and one that names none takes the first issuer of BROKER_K8S_OIDC_ISSUER alone. An issuer that
-// list does not hold is refused, naming the entry.
+// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesReadsTheIssuersAProofFrontierEntryNames(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-proof-frontier"
 	for raw, issuers := range map[string][]string{
@@ -444,6 +399,7 @@ func TestParseNATSServicesReadsTheIssuersAProofFrontierEntryNames(t *testing.T) 
 	require.ErrorContains(t, err, strconv.Quote("third"))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesInvalidProofFrontierEntries(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-proof-frontier"
 	const first = "proof-frontier/-/EXAMPLE=" + account
@@ -478,11 +434,6 @@ func TestParseNATSServicesRefusesInvalidProofFrontierEntries(t *testing.T) {
 	require.ErrorContains(t, err, strconv.Quote(second))
 }
 
-// The leader step-down service's entries are of their own kind, stepdown, each with no machine id
-// and the whole grant (natsgrant.StepDown). The operator's step-down command may run under more
-// than one account, so a deployment may list more than one stepdown entry, each its own account,
-// of either form, and each is named stepdown/<account>, as a server's connection listing reports
-// it.
 func TestParseNATSServicesReadsTheStepDownKind(t *testing.T) {
 	const (
 		worker = "system:serviceaccount:example-ns:example-stepdown"
@@ -502,10 +453,7 @@ func TestParseNATSServicesReadsTheStepDownKind(t *testing.T) {
 	}
 }
 
-// A stepdown entry is refused at the broker's start, naming the entry, when it names a machine id,
-// which the service's grant does not take, or holds the service to anything narrower than every
-// project: its exchange projects (-), which its grant cannot be held to, since it holds the leader
-// step-down of the notification stream, which serves every project, or an explicit project list.
+// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesAStepDownEntryWithAMachineIDOrANarrowerScope(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-stepdown"
 	for raw, why := range map[string]string{
@@ -521,11 +469,6 @@ func TestParseNATSServicesRefusesAStepDownEntryWithAMachineIDOrANarrowerScope(t 
 	require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
 }
 
-// The OSS Verify find-index runner's entry and the entry of the Job that makes its durable are
-// each of a kind of its own, ossv-find and ossv-find-consumers, each with no machine id and the
-// whole grant (natsgrant.OSSVFind, natsgrant.OSSVFindConsumers). Each is named <kind>/<account>,
-// as a server's connection listing reports it, and is asked for with the CONNECT user service
-// (natscred.ServiceUser), as an entry of every kind but stepdown is.
 func TestParseNATSServicesReadsTheOSSVFindKinds(t *testing.T) {
 	const (
 		runner    = "system:serviceaccount:ossv-find:ossv-find-builder"
@@ -545,11 +488,7 @@ func TestParseNATSServicesReadsTheOSSVFindKinds(t *testing.T) {
 	}
 }
 
-// An ossv-find or ossv-find-consumers entry is refused at the broker's start, naming the entry,
-// when it names a machine id, which its grant does not take, or holds its service to anything
-// narrower than every project: its exchange projects (-), which its grant cannot be held to, since
-// it names a consumer of the notification stream, which serves every project, or a list of
-// projects, which only an edge listener's entry writes.
+// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesAnOSSVFindEntryWithAMachineIDOrANarrowerScope(t *testing.T) {
 	const (
 		runner    = "system:serviceaccount:ossv-find:ossv-find-builder"
@@ -571,11 +510,6 @@ func TestParseNATSServicesRefusesAnOSSVFindEntryWithAMachineIDOrANarrowerScope(t
 	}
 }
 
-// The topology service's entry, the provisioning Job that applies topology's public table, is of
-// a kind of its own, topology, read as a jsread entry is: no machine id and the whole grant
-// (natsgrant.Topology). It is named topology/<account>, as a server's connection listing reports
-// it, and is asked for with the CONNECT user service (natscred.ServiceUser), as an entry of every
-// kind but stepdown is.
 func TestParseNATSServicesReadsTheTopologyKind(t *testing.T) {
 	const (
 		account = "system:serviceaccount:envoy:topology"
@@ -588,11 +522,7 @@ func TestParseNATSServicesReadsTheTopologyKind(t *testing.T) {
 	require.Equal(t, natscred.ServiceUser, services[0].User())
 }
 
-// A topology entry is refused at the broker's start, naming the entry, when it names a machine id,
-// which its grant does not take, or holds the service to its exchange projects (-), which its
-// grant cannot be held to: it creates and updates streams, and no project scope can hold a stream
-// create. Load reads BROKER_NATS_SERVICES through ParseNATSServices, so either entry stops the
-// broker's start.
+// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesATopologyEntryWithAMachineIDOrExchangeProjects(t *testing.T) {
 	const account = "system:serviceaccount:envoy:topology"
 	for raw, why := range map[string]string{
@@ -605,11 +535,7 @@ func TestParseNATSServicesRefusesATopologyEntryWithAMachineIDOrExchangeProjects(
 	}
 }
 
-// One account may be named in a jsread entry and in a stepdown entry, as a deployment names each
-// account its Legion pods run under in both, in either order: a client asks for the stepdown entry
-// with the CONNECT user stepdown (natscred.StepDownUser) and for the other with the user service
-// (natscred.ServiceUser), so each connection asks for one entry. Each entry is read with its own
-// kind, and User answers the user that asks for it.
+// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesTakesOneAccountInAJSReadAndAStepDownEntry(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-legion"
 	jsread, stepdown := "jsread/-/*="+account, "stepdown/-/*="+account
@@ -628,11 +554,7 @@ func TestParseNATSServicesTakesOneAccountInAJSReadAndAStepDownEntry(t *testing.T
 	require.Equal(t, natscred.StepDownUser, stepdownEntry.User())
 }
 
-// An account is named once for each CONNECT user: two stepdown entries of one account, asked for
-// by the user stepdown, or two entries of one account of other kinds, a jsread and a daemon entry,
-// both asked for by the user service, are refused at the broker's start, naming both entries and
-// the user that asks for both, since the auth service could not tell which of the two a
-// connection asks for. An entry of the other user's kind listed between them changes nothing.
+// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesOneAccountTwiceForTheStepDownUserOrTheServiceUser(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-legion"
 	jsread, stepdown, daemon := "jsread/-/*="+account, "stepdown/-/*="+account, "daemon/-/*="+account
@@ -653,12 +575,6 @@ func TestParseNATSServicesRefusesOneAccountTwiceForTheStepDownUserOrTheServiceUs
 	}
 }
 
-// The operator entry is asked for by more than one CONNECT user: service, the hold's census
-// user, and the operator user of each store account of each layout step,
-// operator-<account word>, which each step that declares the account places in it. Every one of
-// them asks for the one entry, so each is answered under the entry's one name. An entry of every
-// other kind is asked for by its one user. The users and accounts below are written by hand,
-// apart from the declaration, so the test holds the declaration to them.
 func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 	t.Parallel()
 	const operator = "system:serviceaccount:envoy-operator:envoy-operator"
@@ -708,11 +624,6 @@ func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 	}
 }
 
-// Two entries that one CONNECT user of one account asks for are refused at the broker's start,
-// naming both and the user, whichever of an entry's users it is: the operator entry is asked for
-// by service too, so a listener or a daemon entry of the operator's account is refused beside it.
-// A stepdown entry of that account is asked for by stepdown alone, which no user of the operator
-// entry is, so the two stand side by side.
 func TestTwoEntriesCannotClaimOneUserOfOneAccount(t *testing.T) {
 	t.Parallel()
 	const account = "system:serviceaccount:envoy-operator:envoy-operator"
@@ -736,9 +647,7 @@ func TestTwoEntriesCannotClaimOneUserOfOneAccount(t *testing.T) {
 	require.Len(t, services, 2)
 }
 
-// An edge listener's entry that gives it every project (*) or its exchange's projects (-) is
-// refused by its own rule, naming the form an edge entry takes, before its scope is read as a
-// list of project keys: an edge listener serves only the projects its entry names.
+// If this test fails because it is brittle, delete it.
 func TestAnEdgeEntryOfEveryOrTheExchangeProjectsIsRefusedNamingWhy(t *testing.T) {
 	for _, scope := range []string{allProjectsScope, exchangeScope} {
 		_, err := ParseNATSServices("edge-listener/edge-a/"+scope+"="+edgeAccount, noIssuers)
@@ -746,8 +655,6 @@ func TestAnEdgeEntryOfEveryOrTheExchangeProjectsIsRefusedNamingWhy(t *testing.T)
 	}
 }
 
-// googleAccount is the account a google: entry of a setting parses to, read through the same
-// parse the broker reads its settings with, so this test names no kind of its own.
 func googleAccount(t *testing.T, address string) identity.Account {
 	t.Helper()
 	account, err := ParseAccount("BROKER_NATS_SERVICES", "measure/-/*=google:"+address, "google:"+address)

@@ -3,9 +3,9 @@
 # must fail: TestNoBuiltOrRenderedGrantStoresABarrier/prepared-operator
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -1500,7 +1500,7 @@
- // updates, which the server refuses for a consumer that does not exist, and the hold's approval
- // states the residual.
+@@ -1475,7 +1475,7 @@
+ }
+ 
  func operatorPrepare() []string {
 -	publish := append(operatorReleased(), jsAPI+"CONSUMER.CREATE."+bus.Stream+".*")
 +	publish := append(operatorReleased(), jsAPI+"CONSUMER.CREATE."+bus.Stream+".*", bus.MailboxHoldBarrier)

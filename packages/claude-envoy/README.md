@@ -49,16 +49,19 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   its own, puts what people wrote to the session in the last 72 hours (answers to its asks, replies
   to its comments, comments on documents it wrote, messages to it) into the
   context, read from `GET /api/v1/agents/{session_id}/answers` for the hook input's `session_id`,
-  which at `SubagentStart` is the parent's: the same list, under 8,000 characters, that every
-  Oh My Pi model request carries (`@legion/envoy-client/session-answers`). It prints within 800 ms
-  of its start, Bun's start-up included, or 150 ms after its own code begins when the start-up alone
+  which at `SubagentStart` is the parent's.
+  The list stays under 8,000 characters.
+  The hook prints within 800 ms of its start, Bun's start-up included, or 150 ms after its own code begins when the start-up alone
   took longer, carrying the last list read (`answers.json` in the session's Dispatch state
   directory) when Dispatch has not answered by then, or one line saying the list could not be read
   and why when no list read before has an item to show, and exits 50 ms after that, always with
-  status 0 and with no output when there is nothing to show; its `timeout` is 5 s. A Dispatch build
-  older than the answers route answers its own `404 NOT_FOUND` "no route for …": the hook then adds
-  no line (a list read before from it is still carried, its left-out line naming no command) and
-  writes one line to stderr naming that Dispatch. A proxy's 404 page or a 200 that is no answers
+  status 0 and with no output when there is nothing to show. Its `timeout` is 20 s, the same as the
+  hooks beside it, in Claude Code and in Codex: the `timeout` counts Bun's start-up of the hook,
+  which on a starved host takes seconds, and a hook cancelled before it exits loses its list. Where
+  Bun starts it later than the hooks beside it, the session waits for it, up to 20 s. A Dispatch
+  build older than the answers route answers its own `404 NOT_FOUND` "no route for …": the hook then
+  adds no line (a list read before from it is still carried, its left-out line naming no command)
+  and writes one line to stderr naming that Dispatch. A proxy's 404 page or a 200 that is no answers
   list is a failed read like any other. A `!` command
   in envoy.json runs in a process of its own that the hook starts detached, one per session at a
   time, and waits on until that same deadline: a slower command costs that hook the fresh list,
@@ -815,6 +818,7 @@ for a person, and `claude-envoy:dispatch-writing-specs` covers specs and plans.
 `claude-envoy:spec-statement-review` is read only by a reviewer of a change request of The Spec,
 before its approval request: what no program decides in the proposed statements, checks and terms,
 and the line form of its answer.
+`claude-envoy:sdd` carries the single-session Legion workflow instructions and the script that builds its worker briefs.
 The reviewer's pair, `claude-envoy:thermonuclear-code-quality` and
 `claude-envoy:thermonuclear-deep-review`, ships here so both harnesses use the same rubrics.
 `skills/` holds one relative symlink per skill into the repository-root `skills/`, which
@@ -825,7 +829,8 @@ With Dispatch configured, the `dispatch-first` hook puts its routing text into e
 The `hooks/hooks.json` bullet of "Architecture" describes the events.
 
 The other root skills stay out of this plugin because they belong to Legion's roles (`packages/pi-shared/src/role-skills.json` names each role's; the partition is in `scripts/pi-plugin-prepack.sh` at the repository root).
-A phase worker on Claude Code gets them from its role's generated plugins under `legion/` (below).
+A phase worker on Claude Code loads this plugin alongside its role's generated plugins under `legion/` (below).
+The generated role plugins omit skills the base plugin already provides.
 Link another root skill here only when a standalone Claude Code session needs it.
 
 ## Legion phase workers
@@ -911,16 +916,16 @@ every third-party package they inline, written from Bun's metafile by
   `release-push.sh check-built` over it, the member checks a build must pass before the job
   extracts it into the checkout it packs. It writes no file of the checkout, so running it on a
   pull request's tree changes
-  nothing jj records; nothing a person runs locally writes `dist/` or `legion/`. The jobs that
-  run it are named in its header, and the jobs that extract the checked tar into their own CI
-  checkout in `release-push.sh`'s `extract-built` paragraph. Pull-request CI runs it, so a skill
+  nothing jj records; nothing a person runs locally writes `dist/` or `legion/`.
+  Pull-request CI runs `//packages/claude-envoy:verify_build`. The release job extracts the
+  checked tar with `release-push.sh extract-built`. This means a skill
   file that is executable but no script a skill runs by its path, a symlink or a file named with a
   space, or a bundle `BUNDLE_ENTRYPOINTS` no longer names, fails there instead of failing every
   release on main. Pull-request CI runs the private-name check of the build public-only in
   the `//packages/claude-envoy:pack` target (`tests/pack-check.sh`, in the `test-arm64` leg), over
   the tarball that target packs; the release runs it with the deployment's term list in
   `release.yaml`'s `claude_envoy_names`, a job of its own after the pack, since no job that runs
-  dependency code holds that list (`verify-build.sh`'s header names both).
+  dependency code holds that list.
 - The build is `Bun.build`, target `bun`, `minify: false`, no sourcemap, notices included. Minification is off entirely, not case by case: the partial-disable form (`{whitespace: false, identifiers: false, syntax: false}`) still routes through Bun 1.3.14's minifying code-generation path, which picks a non-deterministic CJS/ESM interop check on repeated builds of this exact module graph — on top of the syntax minifier's own separate bug, truncating constant-folded multi-operand string concatenation in CI builds, that made the partial form necessary before this. A plain `false` bypasses that whole path; whitespace and identifiers stay readable as a side effect, so independent changes still merge at line level.
 - The build runs only on the Bun version pinned in the repo-root `.bun-version`, because
   the bundler's own output depends on the exact Bun build, not only the declared version. Two

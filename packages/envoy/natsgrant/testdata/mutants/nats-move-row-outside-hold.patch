@@ -3,8 +3,8 @@
 # must fail: TestTheMovedStoreRowsAreHeldOnly
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -1411,6 +1411,7 @@
- // states the residual.
+@@ -1476,6 +1476,7 @@
+ 
  func operatorPrepare() []string {
  	publish := append(operatorReleased(), jsAPI+"CONSUMER.CREATE."+bus.Stream+".*")
 +	publish = append(publish, MoveSourceRows(kvStream+bus.RoleLeasesBucket)...)

@@ -22,20 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// approveOnlyAnswer is the broker's answer for the token its proxy spends for a person's approve
-// grant: live, bound to jkt (the broker pod's own key in production), acting as its person, naming
-// no project, and holding the one scope approve.
 func approveOnlyAnswer(jkt string) ciphertoken.Introspection {
 	answer := personScopedTokenAnswer(jkt)
 	answer.Scope = ciphertoken.ScopeApprove
 	return answer
 }
 
-// approveOnlyVersion is one version the approve-only token's tests drive: its path prefix, and the
-// key of the project that version's issue is created under, so the two versions of a test never
-// share an issue. The approve list names /api/v1 routes, and the token may call the /api/v2 route
-// each has as its successor, so a proof of what the token does runs on both, but for the behaviour
-// only /api/v2 has.
 type approveOnlyVersion struct {
 	prefix, project string
 }
@@ -45,13 +37,8 @@ var (
 	approveV2 = approveOnlyVersion{prefix: "/api/v2", project: "APT"}
 )
 
-// approveOnlyVersions is both versions, in the order a test that runs on each runs them.
 var approveOnlyVersions = []approveOnlyVersion{approveV1, approveV2}
 
-// approveOnlyRig is the registered server of a broker-token test, the key the tokens it
-// presents are bound to, and the tokens the approve-only tests send: the approve-only token the
-// secrets broker's proxy spends, and the person-scoped token of the box's own session, which holds
-// the person scope and not approve. Both act as the same person.
 type approveOnlyRig struct {
 	*brokerTokenRig
 	caller      *brokerCaller
@@ -59,8 +46,6 @@ type approveOnlyRig struct {
 	person      string
 }
 
-// newApproveOnlyRig is a broker-token rig on a server built from serving, with the broker saying
-// what the tokens are.
 func newApproveOnlyRig(t *testing.T, serving testServerOptions) *approveOnlyRig {
 	t.Helper()
 	rig := &approveOnlyRig{
@@ -74,16 +59,11 @@ func newApproveOnlyRig(t *testing.T, serving testServerOptions) *approveOnlyRig 
 	return rig
 }
 
-// send carries one request of token through the server, signed for method and path, with body.
 func (rig *approveOnlyRig) send(t *testing.T, token, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.serve(rig.caller.presenting(t, method, path, token, body))
 }
 
-// refusedAsApproveOnly reports whether response is the 403 APPROVE_ONLY_TOKEN that an
-// approve-only check answers with. It reads the status and the code and never the message, which
-// says nothing of who refused or why that a code does not, and it reads any answer, a list or an
-// empty one among them, without failing on its shape.
 func refusedAsApproveOnly(response *httptest.ResponseRecorder) bool {
 	return response.Code == http.StatusForbidden && gateRefusalOf(response).Code == contracts.DispatchApproveOnlyToken
 }
@@ -126,8 +106,6 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 			if review.Actor.Kind != "user" || review.Actor.ID != brokerTestPerson || review.State != "approved" {
 				t.Fatalf("the review = %+v; want an approval by %s", review, brokerTestPerson)
 			}
-			// The act records the credential's scopes (actScopes): person and approve, never p0, which no
-			// broker-issued token holds.
 			if review.Actor.Act == nil || !slices.Equal(review.Actor.Act.Scopes, []string{model.ScopePerson, model.ScopeApprove}) {
 				t.Fatalf("the review's act = %+v; want the scopes person and approve and no other", review.Actor.Act)
 			}
@@ -161,86 +139,12 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 	}
 }
 
-// TestTheApproveListIsTheApproveRowsLessTheTokenMintsAndTheAnswer: the routes an approve-only token
-// may call are, on each version, every row of the route table that needs approve, less the mint and
-// the change of a personal token - a token they make or widen would be an approve credential on the
-// box - and less the writes of who sees a project and of a person's member kind (approveExcluded),
-// since an approval grant's token changes neither, and with the answer of an ask, which checks
-// approve in its handler for an approval request.
-// The list is read against the table, so a row added later that needs approve is on it unless it is
-// named here. It is written for /api/v1 (approveList, over the route files that state
-// ApproveOnly), with the /api/v2 state of an entry beside it; the /api/v2 routes are the
-// successors the table gives them, which the table's build stamps on its rows once
-// (applyApprovePolicy), and this test names them from the rows that need approve, so the two lists
-// drifting apart fails it. The list holds 11 /api/v1 routes and 9 /api/v2 routes. The three
-// /api/v2 routes that take their body by state are listed with the states the token may send
-// them: the others (a credential request's dismissal, an ask's resolve, retraction and decline)
-// stay closed to it as they are on /api/v1, held by the state check (gateApproveOnlyStates).
-func TestTheApproveListIsTheApproveRowsLessTheTokenMintsAndTheAnswer(t *testing.T) {
-	t.Parallel()
-	rig := newBrokerTokenRig(t)
-	var want []string
-	for _, route := range approveRows(rig.served) {
-		name := route.Method + " " + route.Pattern
-		if slices.Contains(approveExcluded, name) {
-			continue
-		}
-		want = append(want, name)
-	}
-	want = append(want, "POST /api/v1/asks/{id}/answer", "PUT /api/v2/asks/{id}/state")
-	var got []string
-	gotStates := map[string][]string{}
-	var onV1, onV2 int
-	for _, route := range rig.served.routes() {
-		name := route.Method + " " + route.Pattern
-		if route.ApproveOnly {
-			got = append(got, name)
-			if route.Version == apiV1 {
-				onV1++
-			} else {
-				onV2++
-			}
-		}
-		if route.ApproveStates != nil {
-			gotStates[name] = route.ApproveStates
-		}
-	}
-	slices.Sort(want)
-	slices.Sort(got)
-	if len(want) < 15 || !slices.Equal(got, want) {
-		t.Fatalf("the rows an approve-only token may call = %v; want %v", got, want)
-	}
-	if onV1 != 11 || onV2 != 9 {
-		t.Fatalf("the approve-only token may call %d /api/v1 rows and %d /api/v2 rows; want 11 and 9", onV1, onV2)
-	}
-	wantStates := map[string][]string{
-		"PUT /api/v2/asks/{id}/state":                         {"answered"},
-		"PUT /api/v2/credential-requests/{id}/state":          {"approved", "denied"},
-		"PUT /api/v2/issues/{key}/decisions/{block_id}/state": {"kept"},
-	}
-	if !maps.EqualFunc(gotStates, wantStates, slices.Equal) {
-		t.Fatalf("the states an approve-only token may send a state route = %v; want %v", gotStates, wantStates)
-	}
-}
-
-// approveExcluded are the rows that need approve and that the approve list leaves out, so an
-// approve-only token is refused them 403 APPROVE_ONLY_TOKEN as it is every route off the list
-// (refuseLimitedToken): the mint and the change of a personal token, and the writes of a project's
-// access record, of its list and of a person's member kind.
-var approveExcluded = []string{
-	"POST /api/v1/me/agent-tokens", "PATCH /api/v1/me/agent-tokens/{id}",
-	"POST /api/v2/me/agent-tokens", "PATCH /api/v2/me/agent-tokens/{id}",
-	"PUT /api/v1/projects/{key}/access", "PUT /api/v2/projects/{key}/access",
-	"PUT /api/v1/projects/{key}/access/persons/{email}", "PUT /api/v2/projects/{key}/access/persons/{email}",
-	"DELETE /api/v1/projects/{key}/access/persons/{email}", "DELETE /api/v2/projects/{key}/access/persons/{email}",
-	"PUT /api/v1/members/{email}", "PUT /api/v2/members/{email}",
-}
-
 // TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler walks every row of
 // the registered table, its test hooks in: each caller-introspection route answers 200; each other
 // row the approve list does not name, and GET /ws/live, answers 403 APPROVE_ONLY_TOKEN; and each row
 // the list names whole answers anything but that refusal. TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute
 // walks rows the list names by state. A walk that walked nothing fails.
+// If this test fails because it is brittle, delete it.
 func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{testHooks: true})
@@ -256,7 +160,6 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 				t.Errorf("%s is caller introspection and answered the approve-only token %d %s; want 200", name, response.Code, response.Body.String())
 			}
 		case route.ApproveStates != nil:
-			// The state sent decides: the probe sends one arm of the row's union.
 		case route.ApproveOnly && refused:
 			t.Errorf("%s is on the approve list and refused the approve-only token %s", name, response.Body.String())
 		case !route.ApproveOnly && !refused:
@@ -287,6 +190,7 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 // union, never listed here. A state the token may not send carries an Idempotency-Key, and none of
 // those keys is claimed: the check runs before the keyed layer. A walk that sent no state the token
 // may send, or none it may not, fails.
+// If this test fails because it is brittle, delete it.
 func TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{})

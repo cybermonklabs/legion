@@ -10,23 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// An accepted suggestion writes blocks, so what it stores is read back before it is written, and an
-// accept whose document would not read back as the live tree is refused, naming replace_with, with
-// nothing written and the suggestion left open. applySuggestion runs refuseCutLink before it
-// splices, then these in order: settleAccepted, refuseCodePipeInTableCell, then outside an ask
-// refuseUnreadableAccept and refuseReshapedAccept over each document-level block the accept
-// changed, the write's block-id check, refuseBrokenAsks, and last refuseMisreadAccept over the
-// whole document.
-
-// refuseCutLink refuses an accepted suggestion over part of a link written as its own text - a
-// bare URL, an autolink, a www link or an email address - and not all of it, naming replace_with
-// and the whole link, with nothing written and the suggestion left open: the accepted text would
-// leave a link that shows one address and goes to another, the rest of the link keeping the
-// address its text no longer shows (pmdoc.TextblockAt.CutLinkWrittenAsItsText). A suggestion over
-// the whole link is taken, and its replacement decides the link: an address it writes is a link of
-// its own, and words are written with no link (pmdoc.WithoutWholeLinkWrittenAsItsText). The match
-// may run on into later textblocks, so the textblock it ends in is weighed too; one between them it
-// covers whole.
 func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, with string) error {
 	link, cut := at.CutLinkWrittenAsItsText(match)
 	if end, ok := pmdoc.ContainingTextblock(tree, match.To); !cut && ok && end.Node != at.Node {
@@ -41,25 +24,10 @@ func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, wi
 	)}
 }
 
-// settleAccepted makes what an accept wrote hold what its markdown reads back as where that is
-// unambiguous (pmdoc.AgreeWithReadBack): the empty halves a block replacement leaves of the
-// textblock it lands in go where the renderer does not write them, and the lists and list items in
-// the blocks it changed take the spread their markdown reads back with, except one it left
-// unchanged whose spread already read back otherwise. An empty replacement keeps the paragraph it
-// empties, which the renderer does not write beside other blocks. Everything else, block, mark and
-// node, stays as it was.
 func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string) *pmdoc.Node {
 	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "")
 }
 
-// acceptedCode is the code text an accepted suggestion writes over match in the code block at, as
-// that code reads back, so the accept stores what reads back: markdown drops the line breaks that
-// end code, so where only line breaks follow the match, the text loses its own ending breaks, a
-// blank line it ends with included. A match can run past the code into later blocks of tree, to
-// the textblock it ends in. One that takes all of that textblock's text leaves nothing after the
-// text, as at the code's end, so the same rule applies. One that ends inside that text is written
-// as sent: the rest of it, which the splice joins to the code, follows the text, and the rule
-// cannot judge it.
 func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmdoc.Range) string {
 	if match.To > at.Content.To {
 		if end, _ := pmdoc.ContainingTextblock(tree, match.To); match.To != end.Content.To {
@@ -78,9 +46,6 @@ func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmd
 	return with
 }
 
-// insideAsk reports whether an accepted suggestion lands in an ask. refuseBrokenAsks is the ask
-// round-trip and semantic rule, so it names an empty question or another invalid ask before a
-// document-level parser failure can.
 func insideAsk(at pmdoc.TextblockAt) bool {
 	for _, ancestor := range at.Ancestors {
 		if pmdoc.TypeWaitsOnPerson(ancestor.Type) {
@@ -106,13 +71,6 @@ func refuseAcceptBy(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBl
 	return &ErrInvalidOp{Field: "replace_with", Reason: acceptRefusal(before.Node(), after, match, at, with, replacement, broke)}
 }
 
-// refuseMisreadAccept refuses an accept whose document reads back otherwise where it did not
-// before (pmdoc.NewMisread), its attributes and text as well as its blocks, such as a task item
-// emptied to `- [ ]`, which reads back as a plain item. A block that already read back otherwise
-// the same way before the accept, the one it changed included, is not the accept's. The checks
-// before it read one block at a time; this one reads the blocks beside each other. The refusal
-// names what reads back and advises rejecting. An error reading the document back that is no
-// refusal, a panic (pmdoc.ErrPanic) among them, is pmdoc's bug, and is its error.
 func refuseMisreadAccept(before, after *pmdoc.Node, with string) error {
 	misread, err := pmdoc.NewMisread(before, after)
 	if err != nil {
@@ -126,13 +84,6 @@ func refuseMisreadAccept(before, after *pmdoc.Node, with string) error {
 	)}
 }
 
-// acceptRefusal says what an accepted suggestion's text does where it lands, why the document
-// cannot carry it (broke), and what the person accepting can do: reject the suggestion, or ask for
-// text the block can hold. It names no edit operation, since accepting takes none. Blocks that
-// rewrite a typed block around the match in place land where that block stood, so that is the
-// block named. The text empties the paragraph it lands in only when it renders no content, and then
-// the delete it names removes only the paragraph where the rest of its block stands without it;
-// blocks written at a list item's start leave the item's own line empty ahead of them.
 func acceptRefusal(before, after *pmdoc.Node, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, broke error) string {
 	holder := holderName(at.Ancestors[0])
 	landed, found := pmdoc.ContainingTextblock(after, match.From)
@@ -171,28 +122,10 @@ func acceptRefusal(before, after *pmdoc.Node, match pmdoc.Range, at pmdoc.Textbl
 	)
 }
 
-// padCutTables pads each table in the document-level blocks a splice changed, from before to after
-// (matchedBlocks), to its width (pmdoc.PadTables), as the browser editor's table plugin pads a
-// table after any change, spending budget, the accept's or reject's. cut is what the splice made of
-// the rows it took cells from (pmdoc.SpliceCut), which keep the plugin's placement; every other
-// short row takes its cells at its end.
 func padCutTables(after *pmdoc.Node, found matchBlocks, cut pmdoc.CutRows, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
 	return pmdoc.PadTables(after, found.first, found.lastAfter(after), cut, budget)
 }
 
-// padsLikeTheBrowser reports whether an accept may pad the tables its splice cut: whether the
-// browser editor's accept writes the replacement where Splice does (proof-sdk marks.ts accept and
-// applyMarkdownReplace). A range running from one table into the next, or from one body row into
-// another, is never padded: the browser can join the two tables or rows, which Splice does not. An
-// inline replacement (text that stays in the textblock, or code's literal text) replaces the
-// matched range there as here; an empty one follows this accept's own rule, deleting the matched
-// text, where the browser's accept of an empty suggestion only clears its mark. The browser takes
-// block content across two textblocks and replaces both whole (pmdoc.MultiblockRange). Splice
-// replaces what the browser does only when the match is exactly those textblocks' content and the
-// first, at, is a document-level block, not one inside a callout, a quote, a list item or a table
-// cell. Other block content over a table, such as a list over one cell's whole text, is not padded
-// either. An accept that is not padded is judged as the splice left it, which refuses one that cut
-// a table.
 func padsLikeTheBrowser(tree *pmdoc.Node, match pmdoc.Range, at pmdoc.TextblockAt, inline bool) bool {
 	end, _ := pmdoc.ContainingTextblock(tree, match.To)
 	if joinsTwo(at, end, "table") || joinsTwo(at, end, "table_row") {
@@ -223,19 +156,11 @@ func acceptSpliceRefusal(err error) error {
 	return err
 }
 
-// refuseAcceptedCodeThatReshapes refuses an accept whose code changes how a block around the code
-// reads back (pmdoc.ReadBackBlock's Shape), in the words of the other accept refusals: the block,
-// why, and what the person accepting can do, since they cannot move the code as the edit route's
-// refusal (refuseCodeThatReshapesItsBlock) advises. The block named is the typed block holding
-// the code when the document-level block that reads back otherwise is the one holding the code,
-// and otherwise that block.
 func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, with string, backs blockReadBacks) error {
 	broken, reshaped, err := replacementBroke(before.Node(), after, found, backs.shape)
 	if err != nil || reshaped == nil {
 		return err
 	}
-	// The document-level block holding the code is the first the accept changed (matchedBlocks),
-	// at the same index before and after it.
 	holding := found.first
 	if broken == holding {
 		for _, ancestor := range at.Ancestors {
@@ -270,11 +195,6 @@ func emptyTextblock(textblock *pmdoc.Node) bool {
 	return true
 }
 
-// matchBlocks is where a write's match lies in the tree the write started from: the first
-// document-level block holding the match's start, the last holding its end, and how many blocks
-// that tree held. They depend on that tree and the match alone, so a write finds them once and
-// reads them against each tree it goes on to make (lastAfter), where before every refusal found
-// them again for itself.
 type matchBlocks struct {
 	first  int
 	last   int
@@ -289,29 +209,12 @@ func matchedBlocks(before pmdoc.ValidDocument, match pmdoc.Range) (matchBlocks, 
 	return matchBlocks{first: first, last: last, blocks: len(before.Node().Children)}, nil
 }
 
-// lastAfter is the last document-level block the write changed in after, one of the trees it
-// made: the blocks it changed run from the one holding the match's start to as many more as the
-// document gained, since the blocks after them keep their order. A replace stays inside its
-// textblock, so its block holds the same index before and after; an accepted suggestion can write
-// blocks, and its match can span them. A write that goes on to change the tree again (padding its
-// tables, settling what it wrote) reads it against each tree, as a refusal reading that tree
-// always did.
 func (m matchBlocks) lastAfter(after *pmdoc.Node) int {
 	return max(m.first, m.last+len(after.Children)-m.blocks)
 }
 
-// blockReadBacks is the read-back of each document-level block the checks of one write read
-// (pmdoc.ReadBackBlock), so a block two or three of them read is rendered and parsed once rather
-// than once a check: the block a write lands in can hold the whole document's text, where
-// rendering and parsing it again cost a one-word edit of a mebibyte-long paragraph about ten
-// mebibytes (sjawhar/legion#2519). One write's checks read trees no one changes while they run -
-// every pmdoc edit answers a copy, and a replace trims only nodes its splice made -
-// so a cache holds for one accept or an entire edit batch.
 type blockReadBacks map[*pmdoc.Node]pmdoc.BlockReadBack
 
-// read is the parser's refusal of block's markdown, and shape what that markdown reads back as
-// where it is not blocks of the same shape (pmdoc.ReadBackBlock); both read one read-back of the
-// block.
 func (backs blockReadBacks) read(block *pmdoc.Node) error { return backs.of(block).Read }
 
 func (backs blockReadBacks) shape(block *pmdoc.Node) error { return backs.of(block).Shape }
@@ -326,14 +229,6 @@ func (backs blockReadBacks) of(block *pmdoc.Node) pmdoc.BlockReadBack {
 	return back
 }
 
-// replacementBroke is the index in after of the first document-level block the write changed
-// (matchedBlocks) that check fails, and what check says of it, when it said nothing of the blocks
-// the match lay in before: a block that already failed the check, or another block that does, is
-// no reason to refuse this write. A block before that reads back only past a read-back's padding
-// budget (pmdoc.ErrTablePadding) did not fail it, so the write is refused with that, naming the
-// first block it changed, rather than stored unchecked. Only a refusal (pmdoc.ErrSchema) is
-// check's verdict; any other error from it, a panic (pmdoc.ErrPanic) among them, is no verdict on
-// either side, but pmdoc's bug, and is its error.
 func replacementBroke(before, after *pmdoc.Node, found matchBlocks, check func(*pmdoc.Node) error) (block int, broke, err error) {
 	for index := found.first; index <= found.last; index++ {
 		if err := check(before.Children[index]); err != nil {

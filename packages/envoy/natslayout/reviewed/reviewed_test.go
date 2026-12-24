@@ -348,6 +348,7 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"notifications.envoy.kept.expired.>":                   {"listener", "webhook-listener", "dispatch-listener", "role-storage"},
 		"notifications.envoy.kept.session.>":                   {"role-storage"},
 		"notifications.envoy.kept.daemon.>":                    {"role-storage"},
+		"notifications.envoy.github_rate.>":                    {"daemon", "dispatch-outbox"},
 	} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {
@@ -365,7 +366,6 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 func TestTheResidualExceptionsAreTheStatedOnes(t *testing.T) {
 	want := []ResidualException{
 		{Identity: "held-operator", Phase: "held", Route: "any", EndsAt: ""},
-		{Identity: "retirement-writer", Phase: "window", Route: "any", EndsAt: ""},
 		{Identity: "jsapi-requester", Phase: "", Route: "reply", EndsAt: "first-hold"},
 		{Identity: "stream-creator", Phase: "", Route: "republish", EndsAt: "stream-configuration-cut"},
 		{Identity: "consumer-creator", Phase: "", Route: "deliver", EndsAt: "containment"},

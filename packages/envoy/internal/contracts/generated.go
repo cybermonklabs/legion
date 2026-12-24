@@ -558,6 +558,7 @@ var CheckCICasesNotEnded = []string{
 	"github_unreadable",
 	"read_failed",
 	"not_started",
+	"ambiguous",
 }
 
 // DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the
@@ -567,6 +568,13 @@ var CheckCICasesNotEnded = []string{
 var DispatchSignInScopes = []string{
 	"person",
 	"p0",
+	"issue-create",
+}
+
+// DispatchExplicitOnlyScopes are granted only when the mint explicitly names them.
+var DispatchExplicitOnlyScopes = []string{
+	"p0",
+	"settings",
 	"issue-create",
 }
 
@@ -1148,6 +1156,12 @@ const LegionStateSuffix = ".state"
 
 func LegionStateSubject(token string) string {
 	return "notifications.legion." + token + ".state"
+}
+
+const LegionWorkerSuffix = ".worker"
+
+func LegionWorkerSubject(token string) string {
+	return "notifications.legion." + token + ".worker"
 }
 
 // MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose

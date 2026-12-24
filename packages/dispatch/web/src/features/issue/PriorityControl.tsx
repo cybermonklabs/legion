@@ -21,23 +21,14 @@ import { inheritedPriorityWords, type PriorityView } from "./issue-priority";
 import { PrioritySource } from "./PrioritySource";
 import { type IssuePriorityWrite, useIssuePriority } from "./useIssuePriority";
 
-/** The option that stands for no priority: a pick of it unsets the issue's priority. */
 const UNSET = "";
 
-/** The options in the order the list offers them: Unset, then P0 to P3 by their digits. */
 const PRIORITY_OPTIONS: readonly string[] = [UNSET, "0", "1", "2", "3"];
 
 const PRIORITY_TRIGGER_ATTRIBUTE = "data-issue-priority";
 const PRIORITY_MARKS: ListMarks = { trigger: { [PRIORITY_TRIGGER_ATTRIBUTE]: "" } };
-/** The priority list's trigger, which the Board's `p` and the issue page's `p`, `0`-`3` and
- *  Escape find it by: the shared list hands out no element of its own. */
 export const PRIORITY_TRIGGER_SELECTOR = `[${PRIORITY_TRIGGER_ATTRIBUTE}]`;
 
-/**
- * The priority editor for a surface that owns no write of its own - a list row, a board card,
- * an Inbox row - where this control is the only thing that writes that issue's priority.
- * `priority` is the issue's as the surface reads it (`issuePriority`).
- */
 export function PriorityControl({
   disabled,
   issueKey,
@@ -51,47 +42,6 @@ export function PriorityControl({
   return <PriorityEditor disabled={disabled} issueKey={issueKey} write={write} />;
 }
 
-/**
- * The single priority editor: shows the issue's priority as the `P0`–`P3` badge (a muted
- * "Priority" tag when unset), and the badge is the trigger of the shared list's single pick
- * (`MultiSelect`) of Unset and P0–P3, whose text box narrows them as the reader types. It is the
- * same list on desktop and iPhone. The trigger fills the wrapper's tap target, 44 px (32 px from
- * `md`), while the badge keeps its size, and the wrapper draws the keyboard focus ring. The
- * trigger is named `Priority of <KEY>` and then the badge's words, and it carries the mark
- * `PRIORITY_TRIGGER_SELECTOR` finds: the board's `p` reaches it through the focused card, and the
- * issue page's keys reach it in the header.
- *
- * `write` goes through `useIssuePriority`, so every surface gets the same optimistic update,
- * rollback and list refetch. A pick of the priority the issue holds writes nothing, as a
- * `<select>` set to the value it holds fires nothing. The trigger takes a press while a save is
- * in flight, and a pick made meanwhile is queued behind the save rather than refused. While the
- * host's `disabled` holds, the trigger is `aria-disabled` and never `disabled`, so it keeps the
- * reader's focus: a press of it opens no list, and a pick from a list that stood open as the hold
- * began writes nothing. A press on the trigger, or in the list it opens, stays out of the row,
- * card or header under it (`badgeReachHandlers`): a board card is a drag activator, and a held
- * tap on the badge must open the list, not lift the card.
- *
- * The host passes the write when it has other ways to set the same priority: the issue page
- * creates one for the page and shares it with the keyboard's `0`–`3` and the palette's Set
- * priority rows, so one refusal is reported once, here, by the control the reader is looking at.
- * The priority drawn is the write's (`IssueFieldWrite.shown`), so a pick from any of them shows
- * from its press.
- *
- * It draws the priority the issue works at, and where the issue inherits it, the issue it comes
- * from beside the badge: "P0 · from ACME-1" (`PrioritySource`), whose key is a link to that
- * issue. The source stands after the trigger and outside it, since its link is a control of its
- * own, so a press on the key follows the link and a press on the badge opens the list. The list
- * picks the issue's own priority, so for an inherited one it marks Unset, and a pick of a level
- * makes that level the issue's own. The trigger shows the level the issue works at, and for an
- * inherited one a hidden line describes it ("P0, from ACME-1", `aria-describedby`), so a screen
- * reader hears where that level comes from as well. While a pick of none waits for Dispatch's
- * answer, the control keeps the priority it drew and reads busy (`aria-busy`, and a quieter
- * look), since only the answer says what the issue inherits then.
- *
- * `variant="header"` draws the new issue page header's shape (the prototype's `.prio`): three
- * bars filled by how urgent the priority is, beside `P1` in the ink, or the word Priority in the
- * quiet grey while it has none. The list under it is the same either way.
- */
 export function PriorityEditor({
   disabled = false,
   issueKey,
@@ -107,13 +57,8 @@ export function PriorityEditor({
   const [open, setOpen] = useState(false);
   const { from, level: priority, own } = write.shown;
   const waitsForAnswer = write.pending && own === null;
-  // The list picks the issue's own priority, so for an inherited one it marks Unset.
   const value = own === null ? UNSET : String(own);
   const tone = priority === null ? badgeLow : priorityBadge[priority];
-  // Inside `NoTooltips` the badge is the new issue page's label chip, and the word Priority its
-  // quiet words on the same ground, as the header variant says it in the quiet grey: each colour
-  // there is one of that page's. The prototype's `.prio` draws how urgent a priority is by its
-  // bars and its word, never by a colour, so P0 and P3 wear the same chip.
   const badgeTone =
     page === null
       ? `${tone.bg} ${tone.text}`
@@ -122,18 +67,11 @@ export function PriorityEditor({
         : pageLabelChip;
   const label = priority === null ? (page?.PROPERTY_LABELS.priority ?? "Priority") : `P${priority}`;
   const mark = priority === null ? page?.pageChrome : page?.authorText;
-  // The list's value is the issue's own priority, so an inherited one needs words of its own.
-  // An own priority or none draws no hidden line, and its trigger keeps no description.
   const sourceId = useId();
   const inheritedWords =
     from === null || priority === null
       ? null
       : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from);
-  // Inside `NoTooltips` the priority is a value, so it keeps `max-w-full` and breaks anywhere,
-  // and its wrapper and the trigger in it narrow to the line rather than keep their width. The
-  // header variant is the new page's shape alone, so it wraps on every surface. The source sits
-  // after the trigger, so "P0 · from ACME-1" reads whole, and outside it, so its link takes the
-  // press on it: a button holds no control of its own.
   return (
     <>
       <span
@@ -207,8 +145,6 @@ export function PriorityEditor({
   );
 }
 
-/** The prototype's priority shape: three rising bars, as many filled as the priority is urgent
- *  - three for P0, none for P3 or none set. `P1` beside it says the same in words. */
 function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNode {
   const filled = priority === null ? 0 : 3 - priority;
   return (

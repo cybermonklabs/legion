@@ -42,8 +42,6 @@ func TestStepTechread(t *testing.T) {
 	}
 }
 
-// The commit a plan review step's task names is read back through reviewround.Split, which takes only
-// what reviewround.IsHead takes, so the core keeps a commit by that one spelling.
 func TestIsHeadIsReviewroundsSpelling(t *testing.T) {
 	t.Parallel()
 	for _, commit := range []string{"", "c0ffee", trHeadOne, strings.Repeat("a", 39), strings.Repeat("a", 41),
@@ -54,13 +52,10 @@ func TestIsHeadIsReviewroundsSpelling(t *testing.T) {
 	}
 }
 
-// trPullRequest is task a's open pull request, whose head h2 the record holds as a confirmed conflict.
 func trPullRequest() PullRequest {
 	return PullRequest{State: PullRequestOpen, Head: "h2", Repo: trRepo, Number: 42, ConflictingHead: "h2"}
 }
 
-// trConflicting is task a at reviewing with no decision on the reviewer's row, at a confirmed
-// conflict, the reviewer's task of its first entry still owed.
 func trConflicting() State {
 	return with(atReviewing("", ""), func(s *State) {
 		s.PullRequest = trPullRequest()
@@ -69,7 +64,6 @@ func trConflicting() State {
 	})
 }
 
-// trReviewed is trConflicting once the reviewer's completion at 200 is taken and its wait closed.
 func trReviewed(start State, last core.EffectID) State {
 	return with(start, func(s *State) {
 		s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
@@ -88,8 +82,6 @@ func trRead(id core.EffectID) Effect {
 	return Effect{ID: id, Kind: EffectReadMergeState, Read: PullRequestKey{Repo: trRepo, Number: 42}}
 }
 
-// trReviewStep is task r of LEG-7 at its second place, a step of role critic whose run kept the type
-// review, the critic's first entry given there.
 func trReviewStep() State {
 	return with(atTesting(), func(s *State) {
 		s.Tasks = []Task{{ID: "r", At: 2, State: TaskRunning, Line: []LineStep{
@@ -112,8 +104,6 @@ func trCriticRow(commit string) Row {
 	return Row{Task: "r", Place: 2, Role: trCritic, Claim: trClaim, Commit: commit, Verdict: VerdictPass, Summary: "reviewed", Completed: 200}
 }
 
-// trMovedOn is start once the critic's pass at 200 is taken with row as the critic's row: task r
-// moved on to its testing step, the tester's first entry owed, the critic's step ended.
 func trMovedOn(start State, r Report, row Row) State {
 	return with(start, func(s *State) {
 		s.Applied = []Applied{{Key: r.Key}}
@@ -126,8 +116,6 @@ func trMovedOn(start State, r Report, row Row) State {
 	})
 }
 
-// trTesterOwed is the tester's task of task r owed after the critic's pass at commit, carrying its
-// report, then the owner told the critic's step finished and the critic's run of entry ended.
 func trTesterOwed(commit string, entry int64) []Effect {
 	return []Effect{
 		{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "r", Place: 3, Phase: Testing, Entry: 1,
@@ -162,8 +150,6 @@ func techreadSequences() []sequence {
 	unserved.Entry = 0
 	emptied := with(trReviewStep(), func(s *State) { s.Runs[1].Given = false })
 	untyped := with(trReviewStep(), func(s *State) { s.Runs[1].ReviewType = false })
-	// secondAgent is task r at the critic's second entry, on another agent's claim than the first's: the
-	// entry gave the row the entering agent's own newest review for its commit, and it has none.
 	secondAgent := with(trReviewStep(), func(s *State) {
 		s.Runs = []Run{s.Runs[0], {Task: "r", Place: 2, Role: trCritic, Claim: trClaim2, Entry: 1, Given: true, ReviewType: true},
 			{Task: "r", Place: 2, Role: trCritic, Claim: trClaim, Entry: 2, Given: true, ReviewType: true}}

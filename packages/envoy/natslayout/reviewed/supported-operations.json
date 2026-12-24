@@ -50,6 +50,18 @@
   {
     "kind": "listener",
     "operation": "stored-publish",
+    "subject": "envoy.private.direct_send.origin.s1.msg.1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "envoy.private.direct_send.handled.s1.msg.1.stream.15.event",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.exceptions.notifications.agent.p1.s1",
     "crosses": true
   },
@@ -93,6 +105,12 @@
     "kind": "listener",
     "operation": "stored-publish",
     "subject": "notifications.legion.p1.reports",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.worker",
     "crosses": true
   },
   {
@@ -433,6 +451,18 @@
   {
     "kind": "webhook-listener",
     "operation": "stored-publish",
+    "subject": "envoy.private.direct_send.origin.s1.msg.1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "envoy.private.direct_send.handled.s1.msg.1.stream.15.event",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.exceptions.notifications.agent.p1.s1",
     "crosses": true
   },
@@ -524,6 +554,30 @@
     "kind": "webhook-listener",
     "operation": "ack",
     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.s-s1.1.1.1.1.0",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.1.1.1.1.0",
     "crosses": true
   },
 
@@ -634,6 +688,12 @@
     "kind": "dispatch",
     "operation": "stored-publish",
     "subject": "notifications.envoy.takeover.r1.s0.a1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "envoy.private.direct_send.origin.s1.msg.1",
     "crosses": true
   },
   {
@@ -768,6 +828,12 @@
     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.merge-bot-runner-events.1.1.1.1.0",
     "crosses": true
   },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.github_rate._none.dispatch",
+    "crosses": true
+  },
 
   {
     "kind": "edge-listener",
@@ -779,6 +845,12 @@
     "kind": "edge-listener",
     "operation": "stored-publish",
     "subject": "notifications.envoy.resume.s1",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "stored-publish",
+    "subject": "envoy.private.direct_send.handled.s1.msg.1.stream.15.event",
     "crosses": true
   },
   {
@@ -852,6 +924,12 @@
     "kind": "daemon",
     "operation": "ack",
     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-p1-wake.1.1.1.1.0",
+    "crosses": true
+  },
+  {
+    "kind": "daemon",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.github_rate.acme._",
     "crosses": true
   },
 

@@ -3,12 +3,12 @@
 # must fail: TestNoClientPublishesACatchupSessionButItsOwnSession
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -125,7 +125,7 @@
+@@ -59,7 +59,7 @@
  		jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + durable,
  		jsAck + bus.Stream + "." + durable + ".>",
  		jsAPI + "INFO",
 -		jsAPI + "STREAM.NAMES",
 +		jsAPI + "STREAM.NAMES", bus.CatchupSessionSubjects,
  	}
- 	// Each bucket named here is granted to every user built on this grant: the listener's own,
- 	// the host user a host's sessions share (Host) and Dispatch's. What that lets a session on a
+ 	for _, bucket := range bus.ListenerBuckets() {
+ 		publish = append(publish, KVWrite(bucket)...)

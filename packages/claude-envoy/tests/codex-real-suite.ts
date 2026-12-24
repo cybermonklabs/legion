@@ -1,19 +1,3 @@
-// The Codex plugin on the real Codex CLI binary: a fresh `scripts/build.ts
-// --codex-out` build of this tree, the `@sjawhar/codex-envoy` package, installed from a local
-// marketplace into a Codex home of the test's own, run with `codex exec` against a stand-in for
-// OpenAI's Responses API. It proves what no other test can: that Codex runs the plugin's SessionStart and PostToolUse hooks with the input this package
-// reads, that the session record lands where the MCP server looks for it, that a message waiting
-// in the inbox reaches the model in the very next request of the running turn, and that a side
-// question runs in an ephemeral fork with the plugin off.
-//
-// `LEGION_TEST_CODEX` names the binary (`~/.local/bin/codex` on a dev box); without it the file
-// skips, except on GitHub Actions, where a skip would hide the only run of the check
-// (`GITHUB_ACTIONS`, not `CI`: agent harnesses export `CI=true`). In CI the release .codex-pin
-// names is the declared codex tool of bun_test_alone (bazel/tools/defs.bzl). Measured on Codex
-// CLI 0.154.0 and 0.171.0. The reference rows also need a NATS server: the one at
-// `LEGION_TEST_NATS_URL`, else one they start with Docker. The SessionStart/inbox,
-// side-question and Stop rows need neither.
-
 import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -68,20 +52,10 @@ const binary = (): string => {
 }
 
 const WAIT_MS = 60_000
-/** Codex's wait for the plugin's required MCP server before a turn's first request: half of a
- *  run's WAIT_MS, so a server that never starts ends codex with its own error inside the run's
- *  bound, and a server that starts in time leaves the turn the other half. */
 const MCP_STARTUP_SEC = WAIT_MS / 2000
-/** How a spawned Codex ended: its exit code, or the signal that killed it, as Bun's spawn
- *  `timeout` does, which leaves `exitCode` null; null while it runs. */
 const endOf = (child: Pick<Bun.Subprocess, "exitCode" | "signalCode">) =>
   child.exitCode ?? child.signalCode
-/** What the plugin's MCP server answers an Envoy tool call while Envoy is off for the session. It
- *  gives that answer only once its start has removed the lines waiting in the session's inbox
- *  (`startCodexThreadRuntime` in `src/codex/codex-server.ts`), and before then answers that the
- *  session is starting. */
 const ENVOY_OFF = "Envoy is off for this session"
-/** The call id of the stand-in's one call of a turn's command. */
 const RUN_CALL = "call_run"
 
 interface ModelRequest extends Record<string, unknown> {
@@ -89,8 +63,6 @@ interface ModelRequest extends Record<string, unknown> {
   readonly tools?: readonly Record<string, unknown>[]
 }
 
-/** Whether `input` holds the plugin's answer that Envoy is off to one of the stand-in's
- *  `envoy_whoami` calls. */
 function envoyOffAnswered(input: readonly Record<string, unknown>[]): boolean {
   return input.some((item) => {
     const probe = String(item["call_id"]).startsWith("probe_")
@@ -98,8 +70,6 @@ function envoyOffAnswered(input: readonly Record<string, unknown>[]): boolean {
   })
 }
 
-/** Whether `tools` lists the plugin's `envoy_whoami` where Codex 0.154.0 and 0.171.0 list it: in
- *  `mcp__envoy`, the namespace of the plugin's MCP server. */
 function whoamiListed(tools: readonly Record<string, unknown>[] | undefined): boolean {
   const listed = tools?.find((tool) => tool["name"] === "mcp__envoy")?.["tools"]
   return Array.isArray(listed) && listed.some((tool) => tool?.["name"] === "envoy_whoami")
@@ -112,7 +82,6 @@ export function registerCodexRealTests(group: "exec" | "terminal"): void {
 function codexTests(group: "exec" | "terminal"): void {
   const root = temporaryDirectory("codex-real")
   const processLog = join(root, "take-processes.jsonl")
-  // Keep each group's provider responses, Codex home and cleanup in its own Bun worker.
   const execTest = group === "exec" ? test : undefined
   const terminalTest = group === "terminal" ? test : undefined
   const requests: ModelRequest[] = []
@@ -128,12 +97,7 @@ function codexTests(group: "exec" | "terminal"): void {
     respond = undefined
     for (const step of cleanup.splice(0).reverse()) await step()
   })
-  /** Settles once the running row has put its line in the inbox: the stand-in holds its call of
-   *  the row's command until then. */
   let published: Promise<void> | undefined
-  /** Answers each request. For a prompt holding `RUN: <command>` it calls the plugin's
-   *  `envoy_whoami` until the plugin answers that Envoy is off, then calls the command once; it
-   *  answers every other request with an echo. */
   const answer = (body: ModelRequest): Record<string, unknown>[] => {
     const input = body.input ?? []
     const user = [...input].reverse().find((item) => item["role"] === "user")
@@ -184,7 +148,6 @@ function codexTests(group: "exec" | "terminal"): void {
         recordReferenceEvidence("codex", { kind: "provider-request", index: requests.length, body })
         const id = `resp_${requests.length}`
         const items = await (respond?.(body) ?? answer(body))
-        // The call of the row's command waits for the row's line in the inbox.
         if (items.some((item) => item["call_id"] === RUN_CALL)) await published
         const events: Record<string, unknown>[] = [{ response: { id }, type: "response.created" }]
         for (const item of items) events.push({ item, type: "response.output_item.done" })
@@ -223,10 +186,6 @@ function codexTests(group: "exec" | "terminal"): void {
         'model = "standin-model"',
         'model_provider = "standin"',
         'approval_policy = "never"',
-        // Off, so the stand-in's command runs on any host: Codex's Linux sandbox re-executes Codex
-        // inside bubblewrap as `codex-linux-sandbox`, which fails on a host whose bubblewrap cannot
-        // find that name (measured on a dev box under 0.154.0), and the test would then see a
-        // failed call. The command is the test's own and the plugin's hooks are what it proves.
         'sandbox_mode = "danger-full-access"',
         "[model_providers.standin]",
         'name = "standin"',
@@ -256,16 +215,12 @@ function codexTests(group: "exec" | "terminal"): void {
     const manifest = join(pluginDir, ".codex-plugin", "plugin.json")
     if (released === undefined) {
       buildPlugin(pluginDir, "--codex-out")
-      // Observe the actual built entries in their real host-spawned processes. The launcher
-      // logs only process ids/times, then loads the unmodified entry with its original argv.
       const launcher = join(import.meta.dir, "real-answers-process.ts")
       const definition = JSON.parse(readFileSync(manifest, "utf8"))
       definition.mcpServers.envoy.args.unshift(launcher, processLog)
       writeFileSync(manifest, JSON.stringify(definition))
       const hooks = join(pluginDir, "hooks", "hooks.json")
       const entries = JSON.parse(readFileSync(hooks, "utf8"))
-      // The shipped PostToolUse command, run through the launcher: `bun <entry>` becomes
-      // `bun <launcher> <log> <entry>`.
       const postToolUse = entries.hooks.PostToolUse[0].hooks[0]
       const shipped = /^bun (.+)$/.exec(postToolUse.command)
       if (shipped === null)
@@ -273,17 +228,8 @@ function codexTests(group: "exec" | "terminal"): void {
       postToolUse.command = `bun "${launcher}" "${processLog}" ${shipped[1]}`
       writeFileSync(hooks, JSON.stringify(entries))
     } else {
-      // Codex resolves local sources inside the marketplace. Stage the release there, rather than
-      // an absolute source path its marketplace lookup does not admit; its entries stay unmodified.
       cpSync(released, pluginDir, { recursive: true })
     }
-    // Codex 0.171.0 starts a plugin's MCP server beside the turn, waits at most 1 s for a server
-    // that is not required (`mcp_optional_startup_grace_ms`), and sends the turn's first request
-    // with the servers that have started by then. On a loaded machine the plugin's server had not,
-    // so the stand-in saw no envoy_whoami to call, answered with text, and the turn ended before the
-    // plugin said Envoy is off. A required server is one Codex waits for before the first request,
-    // up to its startup timeout, and ends the run with its own error if the server has not
-    // started by then, so every request lists the plugin's tools.
     const plugin = JSON.parse(readFileSync(manifest, "utf8"))
     plugin.mcpServers.envoy.required = true
     plugin.mcpServers.envoy.startup_timeout_sec = MCP_STARTUP_SEC
@@ -302,8 +248,6 @@ function codexTests(group: "exec" | "terminal"): void {
     model?.stop(true)
   })
 
-  /** Codex's environment: this test's Codex home and a home with no envoy.json, so the plugin's
-   *  MCP server finds Envoy off and touches no listener. */
   function environment(): Record<string, string> {
     return {
       CODEX_HOME: codexHome,
@@ -332,16 +276,11 @@ function codexTests(group: "exec" | "terminal"): void {
         { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
       )
       const stderr = new Response(exec.stderr).text()
-      // A row that ends before its line is in lets the held call go and leaves no codex running.
       onTestFinished(() => {
         published = undefined
         publication.resolve()
         exec.kill()
       })
-      // The record lands under the codex process, the hook's parent, or under a descendant where
-      // `codex` is npm's Node launcher (`processRecord`). The exit is read before the record, so a
-      // record the hook wrote before codex ended counts, and a codex that ended with none written
-      // ends the wait at once.
       const record = await until("the SessionStart hook's session record", async () => {
         const ended = endOf(exec)
         const written = await processRecord(exec.pid)
@@ -353,9 +292,6 @@ function codexTests(group: "exec" | "terminal"): void {
       })
       expect(record).toMatchObject({ codex_home: codexHome, cwd: work, source: "startup" })
       expect(record.transcript_path).toContain(record.session_id)
-      // Once it has read that record, the plugin's MCP server removes every line waiting in the
-      // session's inbox, as left by an earlier server of the session, so a line put there before
-      // then never reaches the hook. It answers that Envoy is off only once that removal has ended.
       await until(
         "the plugin's answer that Envoy is off, which it gives once it has emptied the inbox",
         async () => {
@@ -376,15 +312,11 @@ function codexTests(group: "exec" | "terminal"): void {
       const carried = turn.findIndex((request) =>
         JSON.stringify(request.input).includes("INBOX LINE FOR THE RUNNING TURN"),
       )
-      // The request after the tool call, not a later turn: it also carries the call's output,
-      // which is the command's own and not the prompt's text.
       expect(carried).toBeGreaterThan(0)
       const outputs = (turn[carried]?.input ?? []).filter(
         (item) => item["type"] === "function_call_output",
       )
       expect(JSON.stringify(outputs)).toMatch(/exited with code 0[\s\S]*slept/)
-      // The dispatch-first skill and the session note reach the model only with Dispatch on; this
-      // home has none, so the record is all the session-start hook was asked for.
       expect(readFileSync(record.transcript_path ?? "", "utf8")).toContain("task_complete")
     },
   )
@@ -501,15 +433,12 @@ function codexTests(group: "exec" | "terminal"): void {
         )
         expect(await exec.exited).toBe(0)
         const turn = requests.slice(before)
-        // Initial reply plus the single continuation the Stop hook's block produced.
         expect(turn).toHaveLength(2)
         const continuationText = JSON.stringify(turn[1]?.input ?? [])
         expect(continuationText).toContain("Before you end this turn, check the old asks")
         expect(continuationText).toContain("1d 1h")
         expect(continuationText).toContain("ask-codex-old")
         expect(continuationText).toContain("args: [")
-        // SessionStart open-asks read + Stop open-asks read; the continuation's stop
-        // (stop_hook_active: true) makes no third read.
         expect(openAsksRequests).toHaveLength(2)
       } finally {
         await dispatch.stop(true)
@@ -518,8 +447,6 @@ function codexTests(group: "exec" | "terminal"): void {
     WAIT_MS * 2,
   )
 
-  /** npm's codex entrypoint is a Node launcher. Follow only this child's descendants, never
-   * search the host's processes or another test's session records. */
   async function processRecord(pid: number): Promise<CodexSessionRecord | undefined> {
     const own = await readCodexSessionRecord(codexSessionRecordFile(pluginData, pid))
     if (own !== undefined) return own
@@ -538,8 +465,6 @@ function codexTests(group: "exec" | "terminal"): void {
     return undefined
   }
 
-  // Only the reference rows relay over NATS, so only they start its server
-  // (`referenceNats`): a run with neither LEGION_TEST_NATS_URL nor Docker fails these rows alone.
   describe("over NATS", () => {
     const natsUrl = referenceNats(false)
 
@@ -672,9 +597,6 @@ function codexTests(group: "exec" | "terminal"): void {
       ]
     }
 
-    /** Starts an interactive Codex with `args` in a terminal of the row's own, binds the row's
-     *  session to the session it records, and waits until its first turn has ended. `running`
-     *  throws, with the screen, once Codex has exited. */
     async function terminalSession(
       setup: Awaited<ReturnType<typeof realSetUp>>,
       args: readonly string[],
@@ -831,13 +753,6 @@ function codexTests(group: "exec" | "terminal"): void {
       },
     )
 
-    // A person's Send to a role the session holds, on an issue: Dispatch lists it from its
-    // delivery to the session on, and the session takes it only as a card, since a message on an
-    // issue is no turn of the user's own, so Dispatch is asked to accept nothing for it. The
-    // SessionStart list of a resume while its frame is held leaves it out; the card reaches the
-    // model through the real PostToolUse hook, whose take marker brings it into the SessionStart
-    // list of a later resume. With a recording, the recorded Send to the session's role on the
-    // issue.
     execTest?.(
       "real references: a NATS Send to the session's role, taken as a PostToolUse card, stays out of a resume's SessionStart list until its take and reaches a later one",
       async () => {
@@ -901,7 +816,6 @@ function codexTests(group: "exec" | "terminal"): void {
         expect(await takenBy(inbox, roleName)).toBe("hook")
         await fileContaining(record.transcript_path as string, role.body)
         expect((await recordedTakes(pluginData, setup.session)).has(role.id)).toBe(true)
-        // The card is the take: nothing asked Dispatch to accept the role's Send as a turn.
         expect(
           setup.routes.requests.filter((request) =>
             request.path.startsWith(`/api/v1/messages/${role.id}/deliveries/`),
@@ -925,7 +839,6 @@ function codexTests(group: "exec" | "terminal"): void {
         console.log(
           `Codex role Send ${role.id} to role:${HELD_ROLE}: first SessionStart request ${resumed.from + 1}; PostToolUse card request ${requests.indexOf(cardRequest) + 1}, taken/${roleName}; later SessionStart ${later.from + 1}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
         )
-        // Deliberately last: a leak before the take must not stop the real take being exercised.
         expectReference(
           reference,
           items,
@@ -975,7 +888,6 @@ function codexTests(group: "exec" | "terminal"): void {
         await running.end()
         expect(await takenBy(codexInboxDirectory(pluginData, setup.session), name)).toBe("hook")
         await fileContaining(record.transcript_path as string, aside.body)
-        // Resume and hold a real turn so its actual plugin receives the command and side question.
         const heldAgain = Promise.withResolvers<Record<string, unknown>[]>()
         cleanup.push(async () => {
           heldAgain.resolve(answer({ input: [] }))
@@ -1069,7 +981,7 @@ function codexTests(group: "exec" | "terminal"): void {
         )
         await relay.hold(swept).release()
         const sweptName = await waitingItem(setup.session, swept.id)
-        idleReply.resolve(answer({ input: [] })) // No tool call: only turnEnded's sweep can take this inbox file.
+        idleReply.resolve(answer({ input: [] }))
         const sweptRequest = await until("the swept queue user's real provider payload", () =>
           requests
             .slice(requests.indexOf(idleRequest) + 1)
@@ -1084,8 +996,6 @@ function codexTests(group: "exec" | "terminal"): void {
         expect(await takenBy(codexInboxDirectory(pluginData, setup.session), sweptName)).toBe(
           "server",
         )
-        // The real follower polls every 500 ms. Seeing the native user row here can precede its
-        // poll; do not kill that writer before it has observed and persisted both actual takes.
         await until(
           "the real transcript follower's durable idle and sweep take records",
           async () => {
@@ -1134,9 +1044,6 @@ function codexTests(group: "exec" | "terminal"): void {
           "Establish the idle terminal.",
         ])
         const relay = await heldRelay(setup.session, cleanup, natsUrl())
-        // The first Envoy delivery reads through the plugin's transcript follower before it queues
-        // the turn. Wait for that turn to end, so the terminal is idle and the follower already has
-        // the file open when its path disappears.
         const firstBody = `CODEX-BEFORE-ARCHIVE-${randomUUID()}`
         await relay.send(firstBody)
         await until("the Envoy turn before archiving ends in the rollout", async () => {
@@ -1296,7 +1203,6 @@ function codexTests(group: "exec" | "terminal"): void {
         )
         const items = [
           messageItem(setup.session, hookMessage, { targeted: true }),
-          // Hold this outcome fixed: only the server's own take marker can admit the command.
           messageItem(setup.session, serverMessage, { targeted: true, command: "not_known" }),
           ...preservedItems(setup.session),
         ]
@@ -1562,8 +1468,6 @@ function codexTests(group: "exec" | "terminal"): void {
           `released Codex metadata-absent request ${absent.from + 1}`,
           { total: setup.routes.total ?? items.length },
         )
-        // A reader released before the field renders the head route's response as it renders
-        // the response at main for the same rows.
         expect(
           newestReference(requests[absent.from] as ModelRequest),
           "released Codex: the response at main's list",

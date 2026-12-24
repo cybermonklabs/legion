@@ -24,7 +24,6 @@ func CompareRoles(a, b string) int {
 	return cmp.Or(cmp.Compare(roleRank(a), roleRank(b)), strings.Compare(a, b))
 }
 
-// roleRank is role's place in Roles, every other role after the six.
 func roleRank(role string) int {
 	if rank := slices.Index(Roles, role); rank >= 0 {
 		return rank
@@ -32,14 +31,6 @@ func roleRank(role string) int {
 	return len(Roles)
 }
 
-// roleGrammar is the grammar of an issue's role, one of Roles or a role the issue's plan defines:
-// the role grammar, which Dispatch's step write takes too
-// (internal/dispatch/workflowstore), every name of it but the controller's, sub-owner included.
-// The daemon's claim.IsRole also refuses sub-owner, the name it reserves for a task's sub-owner, so
-// the daemon builds no token of it. claim.IsRole and isStepRole in packages/contracts both refuse
-// the names an issue pod uses for itself (claim.PodNames), which the daemon's loader refuses as a
-// role's name, so no claim or step of such a role exists for this package to read. The
-// controller's name is of the grammar and is no role of an issue (IsRole).
 const roleGrammar = `[a-z][a-z0-9-]{0,31}`
 
 // MaxRoleBytes is the longest name the role grammar takes.
@@ -61,12 +52,6 @@ func IsRole(role string) bool {
 	return role != "controller" && rolePattern.MatchString(role)
 }
 
-// claimTokenPattern is a Legion claim token of an issue, legion-<project>-<issue project,
-// lowercased>-<issue number>-<agent> (the daemon's claim.AgentToken), split by its fields as the
-// daemon's claim.Token.Cut splits it: a project token holds no "-", and neither part of an issue
-// key does, so the agent's name is everything after the fourth "-" and may hold a "-" of its own
-// (code-checker). The controller's token, legion-<project>-controller, names no issue number and
-// does not match.
 var claimTokenPattern = regexp.MustCompile(`^legion-([a-z0-9]+)-([a-z][a-z0-9]*)-([0-9]+)-(.+)$`)
 
 // CutClaimToken splits a Legion claim token of an issue into the Legion project token it carries,

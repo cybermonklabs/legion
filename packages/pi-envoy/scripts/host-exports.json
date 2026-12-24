@@ -1,9 +1,4 @@
 {
-  "//": [
-    "What upstream Oh My Pi serves an extension from each package the pi-envoy bundle leaves external (the --external flags of scripts/pi-plugin-prepack.sh), and from each @oh-my-pi/pi-tui subpath the bundle imports dynamically: the names an import in the bundle can bind there. The host rewrites an extension's @oh-my-pi/* imports onto the module `served` names, and refuses to load an extension that statically imports a name the module lacks, or whose import() names an @oh-my-pi/pi-tui subpath it does not serve.",
-    "Upstream is the one host here because no CI binary loads it. The fork the repository pins is held by the *-omp suites, which load the extension in the binary .omp-pin names.",
-    "scripts/host-imports.ts checks the built bundle against every host here; scripts/pack-check.sh runs it on the packed bundle. scripts/host-exports-probe.ts records what a host binary serves."
-  ],
   "hosts": [
     {
       "host": "upstream Oh My Pi",

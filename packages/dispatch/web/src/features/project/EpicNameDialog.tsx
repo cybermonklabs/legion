@@ -13,11 +13,6 @@ import {
 } from "../../theme/shell-classes";
 import { ModalForm } from "../shell/ModalForm";
 
-/**
- * Naming an epic, in the page: the same small modal create-issue uses, so naming and renaming
- * an epic trap focus, close on Escape and return focus to the row the reader came from. A
- * browser may suppress `window.prompt` outright, and the prompt took the page with it.
- */
 export function EpicNameDialog({
   title,
   initial = "",
@@ -25,15 +20,10 @@ export function EpicNameDialog({
   onCancel,
   onSubmit,
 }: {
-  /** The dialog's own heading and accessible name. */
   title: string;
   initial?: string;
   submitLabel: string;
   onCancel: () => void;
-  /** Runs on the reader's submit with the name they gave and the control that submitted it: the
-   *  form's submit button, which a click presses and through which the browser submits Enter in
-   *  the field, else the form itself. A caller can arm a hand-off with it before the action runs
-   *  (`IssuesTable`). */
   onSubmit: (name: string, control: HTMLElement) => void;
 }): ReactNode {
   const nameRef = useRef<HTMLInputElement>(null);

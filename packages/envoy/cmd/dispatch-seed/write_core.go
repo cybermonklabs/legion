@@ -11,15 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// seedActor is the author every seeded row carries that is not a session's. It is a user actor,
-// the shape `author`, `created_by` and `actor` hold everywhere in the schema.
 const seedActor = `{"kind":"user","id":"seed@dispatch.invalid","name":"Seed"}`
 
-// seedAuthor is seedActor as the model reads it, for the event payloads the seed builds through
-// model rather than as text (askOpenedPayload). It is decoded from the one constant instead of
-// written out a second time, so the author a payload names cannot drift from the author its row
-// holds; model.Actor carries no display name, so the payload holds the kind and the id alone,
-// which is what a server's own payload holds.
 var seedAuthor = decodeSeedActor()
 
 func decodeSeedActor() model.Actor {
@@ -30,26 +23,12 @@ func decodeSeedActor() model.Actor {
 	return actor
 }
 
-// sessionActor is the actor of a session, as events.actor carries one: the shape
-// `events_session_actor_created_at_idx` is partial on and `agentLastActivity` reads.
 func sessionActor(session string) string {
 	return fmt.Sprintf(`{"kind":"session","id":%q}`, session)
 }
 
 const expertPressReader = "seed-reader@dispatch.invalid"
 
-// writeProjects writes the projects. Each project has a default repository (default_repo), which
-// an issue with no repository of its own resolves to. The issues that carry a repository of their
-// own name a second one (projectPlan.OwnRepo). Each project also names the seed's own person as
-// its default assignee, the column every project fills
-// (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), and that person
-// is written first as somebody who has signed in (0068_people): every write that stores a
-// default holds it to a people row (a project's create to a full member's, access.OwnerAllowed;
-// a move of the default to anyone's, allowedLogin, internal/dispatch/api/issue_assignee.go), so
-// the person a seeded project's unowned questions reach is one the server knows, offers in the
-// assignee picker and can hand a question back to. The row is written as
-// peoplestore.PgPeopleStore.Record writes one, and left alone where somebody signed in under that
-// address before the seed ran.
 func (r *seedRun) writeProjects(ctx context.Context) error {
 	return r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
@@ -92,9 +71,6 @@ func (r *seedRun) drawComponentText() (title, prose string) {
 	return r.plan.vocabulary.phrase(r.random, 3), r.plan.vocabulary.phrase(r.random, 12)
 }
 
-// writeArchitecture writes one architecture source and one snapshot for each project, the
-// components of that snapshot, and the dependencies between them: the three tables the
-// `component` arms of graph_edges read.
 func (r *seedRun) writeArchitecture(ctx context.Context) error {
 	return r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		for index, project := range r.plan.projects {
@@ -145,12 +121,6 @@ func (r *seedRun) drawIssueTitle() string {
 	return r.plan.vocabulary.phrase(r.random, 7)
 }
 
-// writeIssues writes every issue, parents before children, so issues_parent_key_fkey holds on
-// each row as it lands. The search vector, the title lexemes and the embedding queue row are the
-// triggers' work, as they are on every other write. Each batch writes its issues' nodes first, in
-// the transaction that copies their rows and in each issue's project, as the server's issue create
-// does (api's createIssue); the seed records no event of an issue, so what the node write states
-// carries the sentinel.
 func (r *seedRun) writeIssues(ctx context.Context) error {
 	issues := r.plan.issues
 	return r.inBatches(ctx, "issues", len(issues), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
@@ -189,9 +159,6 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 	})
 }
 
-// writeIssueLinks writes the blocked_by links. The heavily linked issue takes HubLinks of them,
-// so it is blocked by that many issues; the rest are spread so that the total is exactly the
-// figure the spec gives and a known share of the issues carry three or more.
 func (r *seedRun) writeIssueLinks(ctx context.Context) error {
 	links := r.plan.blockedByLinks()
 	return r.inBatches(ctx, "issue links", len(links), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
@@ -208,9 +175,6 @@ func (r *seedRun) writeIssueLinks(ctx context.Context) error {
 	})
 }
 
-// blockedByLinks is every (issue, blocker) pair the seed writes, in issue order. The hub's are
-// first; then each issue takes its share of what is left, which gives a quarter of them three
-// blockers and so the "three or more blockers" the spec asks for.
 func (p *seedPlan) blockedByLinks() [][2]int {
 	links := make([][2]int, 0, p.sizes.BlockedBy)
 	seen := make(map[[2]int]struct{}, p.sizes.BlockedBy)
@@ -229,9 +193,6 @@ func (p *seedPlan) blockedByLinks() [][2]int {
 	for step := 1; step <= p.sizes.HubLinks && len(links) < p.sizes.BlockedBy; step++ {
 		add(p.hub, p.hub+step)
 	}
-	// Four blockers on every fourth issue and one on every other gives 1.75 per four issues,
-	// close to the 19,800 links over 20,000 issues the spec gives, with a quarter of the issues
-	// above the "three or more" line.
 	for index := range p.issues {
 		if len(links) >= p.sizes.BlockedBy {
 			break
@@ -252,9 +213,6 @@ func (p *seedPlan) blockedByLinks() [][2]int {
 	return links
 }
 
-// writeIssueComponents puts the explicit component rows on the issues that have children, so an
-// issue's components resolve up its parent chain, and gives each of them members: the `affects`
-// arm of graph_edges.
 func (r *seedRun) writeIssueComponents(ctx context.Context) error {
 	var ancestors []int
 	for index, issue := range r.plan.issues {

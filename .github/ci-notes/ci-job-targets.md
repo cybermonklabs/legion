@@ -201,7 +201,7 @@ Each test leg logs its predicted serial test work, its actual uncached test-atte
 The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
 The manifest records the run, attempt, head, route, the test jobs the route starts (`started`), completeness and each leg's exact labels. Every test job keeps a partition entry, an empty leg where the route selected none of its tests, so `started` is what says which legs run and owe their evidence: a named dispatch starts the job it names, the release route `test-x86_64` alone, every other route all three.
 The browser file records each selected browser target's lane and shard or project identity.
-Per-leg preparation facts describe the required Bun checkout, Playwright data, the host browser preparations a target declares by tag (`leg-prepare:dispatch-host`, `leg-prepare:docs-chromium`), user namespaces, earlier Dispatch builds and the daily set, the labels not tagged `external` and not withheld, with the withheld ones and why ([The daily run with no cache](ci-caches.md#the-daily-run-with-no-cache)); the leg reads these facts, never its labels ([Playwright preparation](ci-job-test-x86_64.md)).
+Per-leg preparation facts describe the required Bun checkout, Playwright data, host browser preparation (`leg-prepare:dispatch-host`), user namespaces, earlier Dispatch builds and the daily set, the labels not tagged `external` and not withheld, with the withheld ones and why ([The daily run with no cache](ci-caches.md#the-daily-run-with-no-cache)). The leg reads these facts, not the labels ([Playwright preparation](ci-job-test-x86_64.md)).
 Only a `test-x86_64` or `test-browser` leg makes a `leg-prepare` preparation, so the selector refuses, by name, an arm64 test that carries such a tag.
 On every route the selector refuses, by name, each test it reads that Bazel would run on the machine that runs Bazel and never on an executor: one tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or whose rule sets `local = True`, a test the route then leaves out included, so a pull request fails before a runner's staging would run such a test on the runner's host ([the remote configuration](../../bazel/remote/README.md)).
 It lets through `no-remote-exec` on a `requires-docker` or `requires-userns` test, which `bazel/sh/defs.bzl`'s `test_tags` adds to each such test, since the leg that runs it starts the test Docker or allows user namespaces.
@@ -324,7 +324,9 @@ The base is the commit the change merges onto, not an older branch-point commit 
 The quality report's `pr-title` job runs that same writer independently over the same pull-request merge commit and reads its own `base.txt`.
 It needs no selection artifact or job output; the report does not delay selection or the legs.
 A main dispatch must supply `migration-base`.
-The clone gate reads `inputs.migration-base` from the event payload as well, so a bypass run compares the pushed change's baseline with the commit before the push.
+The bypass checker uses the newest started full bypass run's head if it is an ancestor of the push's head, or the commit before the push otherwise.
+Queued and cancelled runs do not count, so the next run's range includes the commits of a replaced run.
+The clone gate reads the same `inputs.migration-base` from the event payload.
 Each leg exports the result as `LEGION_BASE_SHA` and points origin/main there for tests that read that ref.
 A leg chooses no base of its own: `ci-leg.sh validate` checks that `base.txt`'s commit is in the leg's checkout and is an ancestor of the leg's HEAD, and fails the leg by name otherwise.
 Main can move between `targets` and a leg, and on a merge group whose group ahead merged in between, main's merge base with the group's head is that group's head: a leg that recomputed the base would compare with a newer commit than the one `targets` selected with, and run 49732616412 failed every leg that way.
@@ -348,7 +350,9 @@ The test then reads the base inside the sandbox, and its key holds those bytes r
 `//.github/scripts:check_ci_images_package` reads `.github/ci-images.yaml` that way too, through `@ci_images_base` (`MODULE.bazel`), so that rule 10 of `.github/scripts/check-ci-images.sh` admits the tar-build row, which only `main` builds, at the digest the base pins.
 
 `CI_COMPARISON_KIND=none` explicitly means there is no base.
-`.github/scripts/edited-migrations-base.sh` alone writes it, in place of a commit, for a run outside GitHub Actions that names no event; `.github/scripts/ci-leg.sh` exports it in place of `LEGION_BASE_SHA` and refuses it in Actions, since a run of ci.yaml always has its base.
+`.github/scripts/edited-migrations-base.sh` writes it in place of a commit for a run outside GitHub Actions that names no event.
+`.github/scripts/ci-leg.sh` exports it in place of `LEGION_BASE_SHA` and refuses it in Actions, since a run of ci.yaml always has its base.
+The off-box Go Job passes it only to the Bazel commands for the migration fixture when the tested commit is already on main and the caller supplies no base.
 A run with a base carries no `CI_COMPARISON_KIND`.
 `.github/scripts/with-legion-base.sh` runs its checker with the fact and no base variable, so the daemon API contract target and the Dispatch boundary check (`//.github/scripts:dispatch_boundary`), which inherit the fact, run their head-only rules.
 Supporting checkers run their head-only rules, report that they compared no base and do not fetch one.
@@ -365,8 +369,9 @@ A cancelled run ends in about a minute: no job of it starts after the cancel, an
 Some work still runs after a cancel: each leg's post step that drains setup-bazel's remote cache for up to 60 s (`drain` in `.github/actions/setup-bazel/remote-cache.sh`).
 Before runs keyed on their head, a newer push's run waited in the group of the run it cancelled until that run ended: over 2026-12-14T20Z to 2026-12-15T20Z, when `ci-ok` ran under `always()`, the wait held 235 of 1,319 pull-request runs, 688 minutes in all, 9.0 at the 90th percentile and 17.6 at most; 75 of those waited for the older run's `ci-ok`.
 An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key.
-A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's staging push (`ci-merge-bot-<run id>`), which is never cancelled, so nothing cancels the run the bot binds.
-GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.
+A full dispatch of main uses `ci-main`; dispatches of main that name a job share a group per job, such as `ci-main-test-browser`.
+Within each group, a newer run may replace a waiting run but does not cancel a running one.
+A merge group keys on its commit and is not cancelled; schedules and the merge bot's staging push each key on their run id.
 
 An off-main dispatch names its verdict `ci-ok (dispatch)`.
 A dispatch starts no pr-title, since none of its steps checks anything there: a named job, a release comparison or the train starts only its route's jobs (a release comparison's dispatch, `targets` and `test-x86_64`); pr-title's name still gives a dispatch `pr-title (dispatch)`.

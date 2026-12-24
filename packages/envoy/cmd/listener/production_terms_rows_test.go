@@ -136,8 +136,6 @@ func runTermWeight(t *testing.T, path string) {
 			if _, err := r.sessions.Put(id, entry.Value()); err != nil {
 				t.Fatal(err)
 			}
-			// The registration above is the race the repair answers. It is not part of the
-			// repair rewrite being measured, and uses the unwrapped handle.
 			before = r.writes.snapshot(t)
 			countBefore = termCounter(t, r.met, "envoy_session_consumer_repair_rewrites_total", "")
 			sendsBefore = r.sessionWrites.writes.Load()
@@ -254,9 +252,6 @@ func runTermWeight(t *testing.T, path string) {
 	}
 }
 
-// runExistingCounterTerm drives the five store-owned sent-write terms with the counter test's
-// fixtures. A chunked rewrite has several writes, each with weight one; the chunk-collection rows
-// delete one orphan and the delete row deletes a head and its chunks.
 func runExistingCounterTerm(t *testing.T, r *termWeightRig, path string) {
 	t.Helper()
 	counter := map[string]string{

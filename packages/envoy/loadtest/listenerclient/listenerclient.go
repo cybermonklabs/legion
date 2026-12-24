@@ -96,8 +96,6 @@ func (c *Client) Sessions(ctx context.Context) (int, []byte, error) {
 	return response.StatusCode, body, err
 }
 
-// post sends body as JSON to path and answers what the listener said; an answer outside 2xx is a
-// Refusal. Every caller hands it a listenerwire body.
 func (c *Client) post(ctx context.Context, path string, body any) ([]byte, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -121,16 +119,12 @@ func (c *Client) post(ctx context.Context, path string, body any) ([]byte, error
 	return answer, nil
 }
 
-// authorize sets the request's bearer when the client holds one, and no Authorization header when
-// it holds none: every call of the client goes through it, so each route sends the same.
 func (c *Client) authorize(request *http.Request) {
 	if c.Token != "" {
 		request.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 }
 
-// truncate is b cut to its first 300 bytes, marked as cut, as the harness's log lines cut an
-// answer.
 func truncate(b []byte) string {
 	if len(b) > 300 {
 		return string(b[:300]) + "…"

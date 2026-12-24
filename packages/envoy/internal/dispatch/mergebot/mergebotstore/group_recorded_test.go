@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A group RecordGroup inserts gets one merge_bot.group_recorded on each project that names its
-// repository (ACME, its default, and OTHR, by an issue's repository) and on no other (ELSE), quiet,
-// with its members by number and the pull request it leaves out behind a lower layer (#11 behind
-// #10), its judgement, and no rank or issue key. A later group that leaves nothing out gets one with
-// no wait. The controls: a group the store does not insert appends nothing: the same group judged
-// again, and the first group replayed after the later one, whose judgement is then stale.
 func TestARecordedGroupIsAnEventOfItsRepositorysProjects(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)

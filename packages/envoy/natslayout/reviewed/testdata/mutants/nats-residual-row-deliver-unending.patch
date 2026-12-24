@@ -3,7 +3,7 @@
 # must fail: TestTheResidualExceptionsAreTheStatedOnes
 --- a/packages/envoy/natslayout/reviewed/residual-exceptions.json
 +++ b/packages/envoy/natslayout/reviewed/residual-exceptions.json
-@@ -8,5 +8,5 @@
+@@ -7,5 +7,5 @@
      "route": "republish",
      "ends_at": "stream-configuration-cut"
    },

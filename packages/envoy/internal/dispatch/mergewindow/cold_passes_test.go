@@ -48,8 +48,6 @@ func (rt *closeNotifyTransport) RoundTrip(req *http.Request) (*http.Response, er
 	return res, nil
 }
 
-// coldConflictWorker is a stateless (uncached) fake conflict worker that answers at most
-// passBudget batches in a pass and blocks every further batch until its request context ends.
 type coldConflictWorker struct {
 	t             *testing.T
 	conflictPairs map[[2]string]bool
@@ -202,11 +200,6 @@ func (cw *coldConflictWorker) stats(base string) (totalReqs, passReqs, passAnswe
 		slices.Clone(cw.repeatedAnswered), slices.Clone(cw.repeatedInPass)
 }
 
-// A cold (uncached) conflict worker that answers only part of a base before the pass deadline
-// still finishes the base in ceil(totalBatches / batchesPerPass) passes because the evaluator
-// keeps the conflict answers it already got at that base across passes, never re-asks an
-// already-answered question at the same base, sends nothing once the snapshot completes, and
-// drops old-base answers when BaseSHA moves.
 func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -248,9 +241,6 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 		t.Fatalf("totalBatches = %d, wantPasses = %d; want 5 and 3", totalBatches, wantPasses)
 	}
 
-	// Mark both an early-batch pair (#2 vs #1, question 0) and a final-batch pair (#24 vs #23,
-	// question 275) as conflicting so the test exercises both clean and conflict answers kept
-	// across passes while leaving at least one head Not judged until every batch is answered.
 	conflictPairs := map[[2]string]bool{
 		{heads[2], heads[1]}:   true,
 		{heads[24], heads[23]}: true,
@@ -365,8 +355,6 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 		}
 	}
 
-	// All 24 heads must now have final non-"Not judged" verdicts matching the conflict answers
-	// collected across passes 1..3.
 	for n := 1; n <= prCount; n++ {
 		run, ok := h.GitHub.LatestCheckRun(heads[n])
 		if !ok {
@@ -391,7 +379,6 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 		}
 	}
 
-	// A subsequent pass at the same completed snapshot sends 0 worker requests.
 	totalReqsBefore, _, _, _, _, _, _ := cw.stats(base1)
 	cw.startPass(0, 0)
 	h.Clock.Advance(mergewindow.PassInterval)
@@ -401,8 +388,6 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 		t.Fatalf("completed snapshot sent %d worker requests (total %d -> %d), want 0", passReqs, totalReqsBefore, totalReqsAfter)
 	}
 
-	// Moving BaseSHA to a new base must not reuse old-base answers: every question at base2 is
-	// asked of the worker anew.
 	baseMu.Lock()
 	currentBase = base2
 	baseMu.Unlock()

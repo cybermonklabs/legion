@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -9,24 +10,20 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ciGapsLost is the ERROR line of a gap the CI intake's watch found (D6, "Gaps and lag"): messages
-// of the stream that left it before Dispatch fetched them, which W2-E1A's alert and
-// envoy-dispatch ci-backfill answer.
-const ciGapsLost = "dispatch ci intake: messages left the stream before Dispatch read them"
+const ciGapsLost = cievents.CIIntakeGapAlertMessage
 
-// The reasons a gap is recorded, as its ERROR line names them: the oldest uncommitted message
-// older than the stream's MaxAge (the time rule), a durable deleted and created again, and a
-// stream created again.
 const (
 	ciGapOldestUncommitted = "oldest_uncommitted"
 	ciGapConsumerRecreated = "consumer_recreated"
 	ciGapStreamRecreated   = "stream_recreated"
 )
 
-// ciStreamReading combines the notification stream's state and its CI consumer's state.
 type ciStreamReading struct {
 	firstSeq, lastSeq   uint64
 	firstTime, lastTime time.Time
@@ -34,16 +31,13 @@ type ciStreamReading struct {
 	delivered           uint64
 	consumerCreated     int64
 	now                 time.Time
-	ruleNow             time.Time // the time rule's clock, read after the durable and oldest reads
+	ruleNow             time.Time
 	maxAge              time.Duration
 	quiet               bool
 	oldest              time.Time
 	oldestFound         bool
 }
 
-// ciPosition is the intake's stored position (ci_event_positions, worker 0): its epoch, the
-// newest sequence it fetched, the newest it applied and that message's publish time. stored is
-// false where no row is held yet: the intake's first bind.
 type ciPosition struct {
 	stored                 bool
 	epoch                  int64
@@ -52,9 +46,9 @@ type ciPosition struct {
 	lastAppliedPublishedAt time.Time
 	consumerCreated        int64
 	behindSince            time.Time
+	receiptCoverageAlarmed bool
 }
 
-// ciGap records a detected gap. Sequence bounds are markers when its size is unknown.
 type ciGap struct {
 	epoch             int64
 	firstSeq, lastSeq uint64
@@ -63,16 +57,16 @@ type ciGap struct {
 	reason            string
 }
 
-// ciGapFinding is what one watch makes of a reading against the stored position: the position to
-// store, whether it is the first, whether the stream was created again, and the gaps it finds.
 type ciGapFinding struct {
-	position  ciPosition
-	first     bool
-	recreated bool
-	gaps      []ciGap
+	position             ciPosition
+	first                bool
+	recreated            bool
+	gaps                 []ciGap
+	recoveryUnknown      string
+	recoveryFirstSeq     uint64
+	coverageUnknownSince time.Time
 }
 
-// findCIGaps evaluates the stored oldest-uncommitted time before advancing it.
 func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGapFinding {
 	if !reading.now.IsZero() {
 		now = reading.now
@@ -102,17 +96,12 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 		ruleNow = reading.ruleNow
 	}
 	createdChanged := stored.consumerCreated != 0 && stored.consumerCreated != reading.consumerCreated
-	// The oldest uncommitted message is lost once it is MaxAge old, by the stream's clock read after
-	// the oldest read (readCIStream), so a message that expired during the reads counts too. A row
-	// for one younger would run from its publish time to an expiry boundary before it, and count a
-	// loss of nothing.
 	tooOld := reading.maxAge > 0 && !stored.behindSince.IsZero() && ruleNow.Sub(stored.behindSince) >= reading.maxAge
 	if createdChanged || tooOld {
 		seq := stored.fetchedSeq + 1
 		from, to := stored.behindSince, ruleNow.Add(-reading.maxAge)
 		reason := ciGapOldestUncommitted
 		if createdChanged {
-			// A delete removed every message above the floor, the oldest at behind_since.
 			reason = ciGapConsumerRecreated
 			from, to = stored.lastAppliedPublishedAt, now
 			if !stored.behindSince.IsZero() && stored.behindSince.Before(from) {
@@ -131,11 +120,8 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 	return finding
 }
 
-// errCIDurableGone is a watch's reading of a durable the hub no longer holds.
 var errCIDurableGone = errors.New("the durable is no longer on the hub")
 
-// watchCIPosition locks the stored position, reads the stream and durable, then stores its
-// findings and position together. It returns the gaps to count and log (countCIGaps).
 func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read func(context.Context) (ciStreamReading, error),
 	now time.Time) (ciGapFinding, []ciGap, error) {
 	tx, err := pool.Begin(ctx)
@@ -147,24 +133,40 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
-	// The stream is read only once the position is locked: a fetch's record (recordCIFetch) waits
-	// for this transaction, so every fetched sequence stored is one the reading's stream holds, and
-	// a last sequence below it is a stream created again, never a reading older than the fetch.
 	reading, err := read(ctx)
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
-	// The position lock also prevents a fetch from advancing while this reading is evaluated.
 	finding := findCIGaps(stored, reading, now)
+	if stored.stored {
+		finding.recoveryUnknown, err = cievents.CaptureCILoss(ctx, tx, durable, stored.epoch,
+			stored.lastAppliedSeq, stored.lastAppliedPublishedAt, bus.NotificationStreamState{
+				Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,
+			})
+		if err != nil {
+			return ciGapFinding{}, nil, err
+		}
+		if finding.recoveryUnknown == cievents.CIReceiptWindowIncomplete {
+			finding.recoveryFirstSeq = stored.lastAppliedSeq + 1
+		}
+	}
 	inserted, counted, err := storeCIGaps(ctx, tx, finding)
 	if err != nil {
 		return ciGapFinding{}, nil, err
+	}
+	if len(finding.gaps) > 0 {
+		if err := cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
+			return ciGapFinding{}, nil, err
+		}
 	}
 	rows, err := countCIGaps(ctx, tx, now, inserted)
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
 	counted = append(counted, rows...)
+	if err := noteCIReceiptCoverage(ctx, tx, durable, stored, reading, &finding, counted); err != nil {
+		return ciGapFinding{}, nil, err
+	}
 	if reading.quiet {
 		closedAt := reading.now
 		if closedAt.IsZero() {
@@ -182,14 +184,15 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 			finding.position.consumerCreated, finding.position.behindSince)
 	} else if finding.position != stored {
 		_, err = tx.Exec(ctx, `update ci_event_positions set stream_epoch = $2, fetched_seq = $3, last_applied_seq = $4,
-			consumer_created = $5, behind_since = $6,
+			consumer_created = $5, behind_since = $6, receipt_coverage_alarmed = $9,
 			last_applied_published_at = case when $8 then $7 else last_applied_published_at end,
 			fetched_published_at = case when $8 then $7 else fetched_published_at end,
 			oldest_open_published_at = case when $8 then null else oldest_open_published_at end,
 			last_commit_at = case when $8 then $7 else last_commit_at end
 			where durable = $1 and worker = 0`,
 			durable, finding.position.epoch, int64(finding.position.fetchedSeq), int64(finding.position.lastAppliedSeq),
-			finding.position.consumerCreated, finding.position.behindSince, finding.position.lastAppliedPublishedAt, finding.recreated)
+			finding.position.consumerCreated, finding.position.behindSince, finding.position.lastAppliedPublishedAt, finding.recreated,
+			finding.position.receiptCoverageAlarmed)
 	}
 	if err != nil {
 		return ciGapFinding{}, nil, err
@@ -197,14 +200,39 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 	return finding, counted, tx.Commit(ctx)
 }
 
-// ciGapRecordedOutside is the reason the intake logs for a gap row another process wrote:
-// envoy-dispatch ci-purge, or an operator's insert after the copies were off.
+func noteCIReceiptCoverage(ctx context.Context, tx pgx.Tx, durable string, stored ciPosition,
+	reading ciStreamReading, finding *ciGapFinding, counted []ciGap) error {
+	if durable != bus.DispatchCIDurable || !stored.stored || stored.epoch == 0 || finding.recreated {
+		return nil
+	}
+	cutoff := reading.ruleNow.Add(-contracts.GitHubCIReceiptTTL)
+	if reading.ruleNow.IsZero() || stored.behindSince.IsZero() || stored.behindSince.After(cutoff) {
+		return nil
+	}
+	stillUncovered := !finding.position.behindSince.After(cutoff)
+	finding.position.receiptCoverageAlarmed = stored.receiptCoverageAlarmed && stillUncovered
+	if stored.receiptCoverageAlarmed || reading.lastSeq <= stored.lastAppliedSeq {
+		return nil
+	}
+	var active, openGap bool
+	if err := tx.QueryRow(ctx, `select
+			coalesce((select op = 'activate' and recorded_at <= $1 from ci_lane_controls order by generation desc limit 1), false),
+			exists (select 1 from ci_event_gaps where stream_epoch = $2 and closed_at is null)`,
+		cutoff, stored.epoch).Scan(&active, &openGap); err != nil {
+		return err
+	}
+	if !active {
+		return nil
+	}
+	finding.position.receiptCoverageAlarmed = stillUncovered
+	if reading.firstSeq <= stored.lastAppliedSeq+1 && !openGap && len(counted) == 0 {
+		finding.coverageUnknownSince = stored.behindSince
+	}
+	return nil
+}
+
 const ciGapRecordedOutside = "recorded_outside_the_intake"
 
-// storeCIGaps extends the epoch's open gap row, or inserts a new one. It returns each inserted
-// row's id with its reason, and each recording of a changed durable or a re-created stream that
-// extended the open row: each of those is a new loss, so it counts again. A time-rule recording
-// that extends the open row counts nothing: its row counted when it was inserted.
 func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int64]string, []ciGap, error) {
 	inserted := map[int64]string{}
 	var counted []ciGap
@@ -234,10 +262,6 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 	return inserted, counted, nil
 }
 
-// countCIGaps marks every gap row not yet counted as counted, whoever wrote it, and returns each,
-// in id order: the intake's own inserts with their reasons, and rows another process wrote, which
-// cannot add to this process's counter itself (ciGapRecordedOutside). A row a transaction still
-// open has inserted is counted at a later check, once it commits.
 func countCIGaps(ctx context.Context, tx pgx.Tx, now time.Time, inserted map[int64]string) ([]ciGap, error) {
 	rows, err := tx.Query(ctx, `update ci_event_gaps set counted_at = $1 where counted_at is null
 		returning id, stream_epoch, first_seq, last_seq, gap_from, gap_to`, now)
@@ -274,10 +298,9 @@ func countCIGaps(ctx context.Context, tx pgx.Tx, now time.Time, inserted map[int
 	return gaps, nil
 }
 
-// readCIPosition reads durable's stored position, for update where forUpdate.
 func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpdate bool) (ciPosition, error) {
 	query := `select coalesce(stream_epoch, 0), coalesce(fetched_seq, last_applied_seq), last_applied_seq,
-		last_applied_published_at, coalesce(consumer_created, 0), coalesce(behind_since, last_applied_published_at)
+		last_applied_published_at, coalesce(consumer_created, 0), coalesce(behind_since, last_applied_published_at), receipt_coverage_alarmed
 		from ci_event_positions where durable = $1 and worker = 0`
 	if forUpdate {
 		query += ` for update`
@@ -285,7 +308,7 @@ func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpd
 	var position ciPosition
 	var fetched, applied int64
 	err := q.QueryRow(ctx, query, durable).Scan(&position.epoch, &fetched, &applied, &position.lastAppliedPublishedAt,
-		&position.consumerCreated, &position.behindSince)
+		&position.consumerCreated, &position.behindSince, &position.receiptCoverageAlarmed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ciPosition{}, nil
 	}
@@ -296,10 +319,6 @@ func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpd
 	return position, nil
 }
 
-// recordCIFetch commits, at the fetch and before the batch applies, the newest sequence fetched and
-// its publish time, and the oldest open message's publish time (D7's cutoff), on durable's position
-// of epoch: the fetched sequence by greatest, so a redelivered older message never moves it back.
-// The batch's commit clears the open time (cievents.RecordApplied).
 func recordCIFetch(ctx context.Context, pool *store.Pool, durable string, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
 	tag, err := pool.Exec(ctx, `update ci_event_positions set
 			fetched_seq = greatest(coalesce(fetched_seq, last_applied_seq), $3),

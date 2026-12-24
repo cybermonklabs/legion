@@ -3,7 +3,7 @@
 # must fail: TestTheRendersCheckRefusesAJetStreamDomain/opaque-merge
 --- a/packages/envoy/infra/gcp/clusteredhub_kube.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
-@@ -257,7 +257,7 @@
+@@ -191,7 +191,7 @@
  		}
  		return plain, nil
  	}
@@ -11,4 +11,4 @@
 +	return "", nil
  }
  
- // clusteredHubIngress is what the hub pods' NetworkPolicy admits, by TCP port: NATS's client port
+ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngressRuleArray {

@@ -155,7 +155,7 @@ var whys = map[string]string{
 	MailboxesAccount:      "The mailbox stream alone, so no consumer creator of another store can aim a delivery at a subject it captures.",
 	LegacyAccount:         "The interest, session, known-session, Legion agent and spent-proof buckets, whose consumer creators, the listeners, write every family they capture.",
 	RoleClaimsAccount:     "The role claims alone, which decide each role's holder, so no consumer creator of another store reaches a subject they capture.",
-	CIStateAccount:        "The CI state bucket and the merge-state bucket, which the webhook listener opens beside it, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of either.",
+	CIStateAccount:        "The CI state, merge-state and private-projects buckets, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of them.",
 	RoleLeasesAccount:     "The role service's leases alone, which decide each role's holder and epoch, so no other store's consumer creator reaches them.",
 	RoleSuccessionAccount: "The role service's succession records alone, apart from its leases, so a consumer creator of one reaches no subject of the other.",
 	PresenceAccount:       "The sessions' presence alone, which fan-out reads through its provisioned readers and no other store's consumer creator reaches.",
@@ -376,8 +376,8 @@ func declare(step Step, in Inputs) (Layout, error) {
 	// FANOUT: its readers' streams' info and each provisioned reader's reset, info and pull, with no
 	// create; its liveness get; its streamed takeover read of its state; the mailbox stream's
 	// stored-message delete; and its wakes.
-	for _, bucket := range []string{native.PresenceBucket, native.PositionsBucket} {
-		b.service(holder(kvStream+bucket), FanoutAccount, jsAPI+"STREAM.INFO."+kvStream+bucket, Response{})
+	for _, stream := range fanoutReaderStreams() {
+		b.service(holder(stream), FanoutAccount, jsAPI+"STREAM.INFO."+stream, Response{})
 	}
 	for _, reader := range in.FanoutReaders {
 		consumer := reader.Stream + "." + reader.Durable
@@ -416,11 +416,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			}
 		}
 		for _, service := range in.ContextSourceServices {
-			alias := ""
-			if service.Local != service.Subject {
-				alias = service.Local
-			}
-			b.serviceAs(holder(contextStream), JetStreamAccount, service.Subject, alias, service.Response)
+			b.serviceAs(holder(contextStream), JetStreamAccount, service.Subject, service.alias(), service.Response)
 		}
 		for _, source := range in.ContextSourceStreams {
 			b.stream(holder(contextStream), JetStreamAccount, source.Subject)
@@ -520,6 +516,7 @@ func clientsFamilies() []string {
 				listenerwire.LegionHandoffSubject("*", ">"),
 				contracts.LegionNoticeTopicPrefix+"*"+contracts.ControllerNoticeSuffix,
 				bus.LegionReportSubject("*"),
+				contracts.LegionWorkerSubject("*"),
 			)
 		default:
 			families = append(families, subject)
@@ -730,8 +727,12 @@ func CheckEdgeMachines(ids []string) error {
 // checkInputs refuses an input a declaration cannot take, naming it: an edge machine id
 // CheckEdgeMachines refuses; a malformed context-source row; a reader that is no provisioned
 // reader of the presence or position bucket named by one durable token; an empty live subject; and
-// catch-up's storage calls and stream subjects checkCatchupStorage refuses. It checks again the
-// rows TopologyInputsOf checks, since Declared also takes inputs a caller builds itself.
+// catch-up's storage calls and stream subjects checkCatchupStorage refuses. Since Declared also
+// takes inputs a caller builds itself, it checks again the rows topologyInputs checks, but one: it
+// leaves a service row whose subject an earlier row names to the builder, which refuses it as an
+// export with two responses, and at one response to the verifier, which refuses it as a double
+// delivery. It alone checks a reader's stream, since topologyInputs takes readers from those two
+// buckets alone.
 func checkInputs(in Inputs) error {
 	if err := CheckEdgeMachines(in.EdgeMachines); err != nil {
 		return err
@@ -746,7 +747,11 @@ func checkInputs(in Inputs) error {
 			return err
 		}
 	}
+	streams := fanoutReaderStreams()
 	for _, reader := range in.FanoutReaders {
+		if !slices.Contains(streams, reader.Stream) {
+			return fmt.Errorf("natslayout: fan-out's reader %q reads %q, which is neither the presence nor the position bucket's stream", reader.Durable, reader.Stream)
+		}
 		if err := checkReader(reader); err != nil {
 			return err
 		}
@@ -759,8 +764,9 @@ func checkInputs(in Inputs) error {
 	return checkCatchupStorage(in)
 }
 
-// checkContextService refuses a context-source service row with no subject, no local subject or
-// no response type, naming its subject.
+// checkContextService refuses a context-source service row with no subject, no local subject or no
+// response type, or whose alias holds a token natsgrant.SessionToken refuses, one that is empty or
+// holds a wildcard, whitespace or a control character, naming its subject.
 func checkContextService(s ContextService) error {
 	switch {
 	case s.Subject == "":
@@ -770,7 +776,18 @@ func checkContextService(s ContextService) error {
 	case s.Response.Type != topology.ResponseSingleton && s.Response.Type != topology.ResponseStream:
 		return fmt.Errorf("natslayout: the context-source service row %s names no response type", s.Subject)
 	}
+	if alias := s.alias(); alias != "" && slices.ContainsFunc(strings.Split(alias, "."), func(token string) bool { return !natsgrant.SessionToken(token) }) {
+		return fmt.Errorf("natslayout: the context-source service row %s takes the alias %q, which holds a token that is no one subject token", s.Subject, alias)
+	}
 	return nil
+}
+
+// alias is the subject s crosses under in Notifications, "" when it crosses under its own name.
+func (s ContextService) alias() string {
+	if s.Local == s.Subject {
+		return ""
+	}
+	return s.Local
 }
 
 // checkContextStream refuses a context-source stream row with no subject.
@@ -781,13 +798,14 @@ func checkContextStream(s ContextStream) error {
 	return nil
 }
 
-// checkReader refuses a fan-out reader of a stream that is neither the presence nor the position
-// bucket's, or whose durable is no one subject token, naming it.
+// fanoutReaderStreams are the streams fan-out's provisioned readers read: the presence and the
+// position bucket's.
+func fanoutReaderStreams() []string {
+	return []string{kvStream + native.PresenceBucket, kvStream + native.PositionsBucket}
+}
+
+// checkReader refuses a fan-out reader whose durable is no one subject token, naming it.
 func checkReader(r Reader) error {
-	readable := []string{kvStream + native.PresenceBucket, kvStream + native.PositionsBucket}
-	if !slices.Contains(readable, r.Stream) {
-		return fmt.Errorf("natslayout: fan-out's reader %q reads %q, which is neither the presence nor the position bucket's stream", r.Durable, r.Stream)
-	}
 	if !natsgrant.SessionToken(r.Durable) {
 		return fmt.Errorf("natslayout: fan-out's reader of %s names the durable %q, which is no one subject token", r.Stream, r.Durable)
 	}
@@ -905,25 +923,29 @@ func validate(l Layout) error {
 }
 
 // TopologyInputs are the declaration's inputs from topology's own table and context-source rows,
-// for the edge machines edgeMachines (TopologyInputsOf): the one converter of those rows, which the
-// render and the held command both take.
+// for the edge machines edgeMachines (topologyInputs): the one converter of those rows, which
+// infra/core's Render takes.
 func TopologyInputs(edgeMachines []string) (Inputs, error) {
-	return TopologyInputsOf(topology.Declared(), topology.ContextSourceCrossing(), edgeMachines)
+	return topologyInputs(topology.Declared(), topology.ContextSourceCrossing(), edgeMachines)
 }
 
-// TopologyInputsOf converts the topology table stores and the context-source rows rows into the
+// topologyInputs converts the topology table stores and the context-source rows rows into the
 // declaration's inputs for the edge machines edgeMachines: each service row into a ContextService
 // with its local subject and response, each stream row into a ContextStream, and each consumer the
 // table declares on the presence or position bucket into one of fan-out's readers, by its stream
 // and durable. It refuses a row the declaration cannot take, naming it, so a caller tells a fault
-// of the rows from one Declared finds in the inputs it is handed. TopologyInputs applies it to
-// topology's own table; it is exported so a caller can convert another.
-func TopologyInputsOf(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
+// of the rows from one Declared finds in the inputs it is handed: each row checkInputs refuses,
+// through checkContextService, checkContextStream and checkReader, and a service row whose subject
+// an earlier row names, which the declaration would export with two responses or import twice.
+func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
 	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
 	for _, row := range rows.Services {
 		service := ContextService{Subject: row.Subject, Local: row.Local, Response: Response{Type: row.Response}}
 		if err := checkContextService(service); err != nil {
 			return Inputs{}, err
+		}
+		if slices.ContainsFunc(in.ContextSourceServices, func(s ContextService) bool { return s.Subject == service.Subject }) {
+			return Inputs{}, fmt.Errorf("natslayout: two context-source service rows name %s", service.Subject)
 		}
 		in.ContextSourceServices = append(in.ContextSourceServices, service)
 	}
@@ -934,9 +956,9 @@ func TopologyInputsOf(stores []topology.Store, rows topology.ContextSourceRows, 
 		}
 		in.ContextSourceStreams = append(in.ContextSourceStreams, source)
 	}
-	readable := []string{kvStream + native.PresenceBucket, kvStream + native.PositionsBucket}
+	streams := fanoutReaderStreams()
 	for _, s := range stores {
-		if !slices.Contains(readable, s.Name()) {
+		if !slices.Contains(streams, s.Name()) {
 			continue
 		}
 		for _, consumer := range s.Consumers {

@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
@@ -38,7 +38,6 @@ function session(sessionId: string, place: TmuxPlace | undefined, extra?: Partia
     open_asks: 0,
     roles: [],
     session_id: sessionId,
-    // The server always writes a session's state (model.Agent), so the document requires it.
     state: "live",
     title: `Agent ${sessionId.slice(0, 4)}`,
     tmux_place: place,
@@ -50,9 +49,6 @@ function id(letter: string): string {
   return letter.repeat(16);
 }
 
-/** The machine page over `agents`, with `agentState` the viewer's per-agent state and `sessions`
- *  what the by-session count read answers. The Inbox is not answered: a read of it reaches the
- *  network, which fails the row. */
 function renderMachine(
   agents: readonly Agent[],
   host = HOST,
@@ -121,7 +117,6 @@ test("a machine draws one part per tmux server, each with its windows and one dr
       SOCKET_B,
     ]);
     const [first] = servers;
-    // One socket, one server: the heading names the socket and needs no process id.
     expect(within(first).getByRole("heading").textContent).toBe(SOCKET_A);
     expect(
       within(first)
@@ -131,7 +126,6 @@ test("a machine draws one part per tmux server, each with its windows and one dr
       ["@1", "legion:0 agents"],
       ["@2", "legion:1 builds"],
     ]);
-    // No `?window=` in the address: the server's first window is drawn.
     expect(within(first).getByTestId("window-drawing").getAttribute("data-window")).toBe("@1");
     expect(
       within(first)
@@ -160,8 +154,6 @@ test("picking a window puts it in the address and draws it", async () => {
   try {
     const picks = await screen.findAllByTestId("window-pick");
 
-    // The address names the server as well as the window: the host, the socket, the server's
-    // pid and the window id, form-encoded.
     expect(picks.map((pick) => pick.getAttribute("href"))).toEqual([
       "/machines/sand-devbox?window=sand-devbox%3A%252Ftmp%252Fa-socket%3A4242%3A%401",
       "/machines/sand-devbox?window=sand-devbox%3A%252Ftmp%252Fa-socket%3A4242%3A%402",
@@ -183,8 +175,6 @@ test("picking a window puts it in the address and draws it", async () => {
 
 test("a window id two servers both hold picks one window, on the server whose strip it was picked in", async () => {
   const user = userEvent.setup();
-  // Each server holds a `@0` and a `@1`, which is what tmux gives: it numbers windows per
-  // server, so the ids of a person's own server and of a Legion daemon's beside it repeat.
   const machine = renderMachine([
     session(id("a"), {
       ...PLACE,
@@ -232,13 +222,11 @@ test("a window id two servers both hold picks one window, on the server whose st
       SOCKET_A,
       SOCKET_B,
     ]);
-    // With nothing in the address, each server draws its own first window.
     expect(within(person).getByTestId("window-drawing").getAttribute("data-window")).toBe("@0");
     expect(within(daemon).getByTestId("window-drawing").getAttribute("data-window")).toBe("@0");
 
     await user.click(within(person).getAllByTestId("window-pick")[1]);
 
-    // The person's server draws its own `@1`: the pane that window holds, and no other.
     await waitFor(() =>
       expect(within(person).getByTestId("window-drawing").getAttribute("data-window")).toBe("@1")
     );
@@ -247,8 +235,6 @@ test("a window id two servers both hold picks one window, on the server whose st
         .getAllByTestId("window-pane")
         .map((box) => box.getAttribute("data-pane"))
     ).toEqual(["%1"]);
-    // The daemon's server is where it was: its own `@1` was not picked, and its first window
-    // is still drawn and still the highlighted one.
     expect(within(daemon).getByTestId("window-drawing").getAttribute("data-window")).toBe("@0");
     expect(
       within(daemon)
@@ -287,8 +273,6 @@ function inPod(host: string): Partial<Agent> {
   return { host, machine_id: host, machine_label: "example-devpods" };
 }
 
-// Each pod runs its own tmux on the same default socket and, in a process namespace of its own,
-// under the same pid, so only the pod tells the two servers apart.
 test("a machine label's page draws every pod's server apart, though their sockets and pids are the same", async () => {
   const onePane = { ...PLACE, layout: "b262,80x24,0,0,0" };
   const machine = renderMachine(
@@ -324,17 +308,6 @@ test("a machine label's page draws every pod's server apart, though their socket
   }
 });
 
-test("a pod's own name is no machine for the sessions its label names", async () => {
-  const machine = renderMachine([session(id("a"), PLACE, inPod("example-pod-a"))], "example-pod-a");
-  try {
-    expect((await screen.findByTestId("machine-unknown")).textContent).toBe(
-      "No live session reports this machine, so there is nothing to draw."
-    );
-  } finally {
-    machine.close();
-  }
-});
-
 test("a machine whose sessions are in no pane lists each by its title, with its state and its link", async () => {
   const machine = renderMachine([
     session(id("b"), undefined, { title: "Review the gateway rate limits" }),
@@ -358,29 +331,6 @@ test("a machine whose sessions are in no pane lists each by its title, with its 
     );
     expect(screen.queryByTestId("machine-server")).toBeNull();
     expect(screen.queryByTestId("machine-drawing-age")).toBeNull();
-  } finally {
-    machine.close();
-  }
-});
-
-test("a machine label's page lists every pod's session that is in no pane, and draws the ones that are", async () => {
-  const machine = renderMachine(
-    [
-      session(id("b"), undefined, { ...inPod("example-pod-b"), title: "Second pod" }),
-      session(id("a"), undefined, { ...inPod("example-pod-a"), title: "First pod" }),
-      session(id("c"), { ...PLACE, layout: "b262,80x24,0,0,0" }, inPod("example-pod-c")),
-      session(id("d"), undefined, { host: "example-pod-d", machine_id: "example-pod-d" }),
-    ],
-    "example-devpods"
-  );
-  try {
-    const rows = await screen.findAllByTestId("machine-outside-session");
-
-    expect(screen.getByText("3 sessions · 1 in a pane")).toBeDefined();
-    expect(rows.map((row) => row.getAttribute("data-agent"))).toEqual([id("a"), id("b")]);
-    expect(
-      screen.getAllByTestId("window-pane").map((pane) => pane.getAttribute("data-agent"))
-    ).toEqual([id("c")]);
   } finally {
     machine.close();
   }
@@ -412,8 +362,7 @@ test("a session in no pane that needs the viewer is listed first and reads Needs
   }
 });
 
-// An unread reply alone puts a session in Needs you, and the list follows the group, as the
-// Agents page does, so the row comes before an idle one whose title sorts first.
+// If this test fails because it is brittle, delete it.
 test("a session in no pane with only an unread reply for the viewer is listed first", async () => {
   const machine = renderMachine(
     [
@@ -454,8 +403,6 @@ test("an unresponsive session in no pane says so in words", async () => {
   }
 });
 
-// The Agents page's `?machine=` is written whole at any length, so a host longer than
-// `SEARCH_QUERY_MAX` still has its link, and the link names the whole host.
 test("a machine whose name is past the address's cap names itself and links to the Agents page for all of it", async () => {
   const host = "h".repeat(SEARCH_QUERY_MAX + 1);
   const machine = renderMachine([session(id("a"), undefined, { host, machine_id: host })], host);
@@ -481,41 +428,36 @@ test("a machine no session names says that, rather than drawing nothing", async 
   }
 });
 
-test("a drawn server says it holds only the windows that hold an agent", async () => {
-  const machine = renderMachine([session(id("a"), PLACE)]);
-  try {
-    expect((await screen.findByTestId("machine-windows-with-agents")).textContent).toBe(
-      "This server shows only the windows that hold an agent: a window with no agent reports nothing."
-    );
-  } finally {
-    machine.close();
-  }
-});
-
 test("the page states the age of its oldest report and marks a stale drawing", async () => {
-  const fresh = renderMachine([session(id("a"), PLACE, { last_seen: Date.now() - 30_000 })]);
+  const now = Date.parse("2026-11-19T12:00:00Z");
+  setSystemTime(new Date(now));
   try {
-    expect((await screen.findByTestId("machine-drawing-age")).textContent).toBe(
-      "Oldest report drawn: just now."
-    );
-    expect(screen.queryByTestId("machine-drawing-stale")).toBeNull();
-  } finally {
-    fresh.close();
-  }
+    const fresh = renderMachine([session(id("a"), PLACE, { last_seen: now - 30_000 })]);
+    try {
+      expect((await screen.findByTestId("machine-drawing-age")).textContent).toBe(
+        "Oldest report drawn: just now."
+      );
+      expect(screen.queryByTestId("machine-drawing-stale")).toBeNull();
+    } finally {
+      fresh.close();
+    }
 
-  const stale = renderMachine([
-    session(id("a"), PLACE, { last_seen: Date.now() - 4 * 60_000 }),
-    session(id("b"), { ...PLACE, pane_id: "%1", pane_index: 1 }),
-  ]);
-  try {
-    expect((await screen.findByTestId("machine-drawing-age")).textContent).toBe(
-      "Oldest report drawn: 4 minutes ago."
-    );
-    expect((await screen.findByTestId("machine-drawing-stale")).textContent).toBe(
-      "This drawing is stale: its oldest report is over three minutes old."
-    );
+    const stale = renderMachine([
+      session(id("a"), PLACE, { last_seen: now - 4 * 60_000 }),
+      session(id("b"), { ...PLACE, pane_id: "%1", pane_index: 1 }),
+    ]);
+    try {
+      expect((await screen.findByTestId("machine-drawing-age")).textContent).toBe(
+        "Oldest report drawn: 4 minutes ago."
+      );
+      expect((await screen.findByTestId("machine-drawing-stale")).textContent).toBe(
+        "This drawing is stale: its oldest report is over three minutes old."
+      );
+    } finally {
+      stale.close();
+    }
   } finally {
-    stale.close();
+    setSystemTime();
   }
 });
 

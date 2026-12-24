@@ -23,19 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// bootSweepToItsBudget is the fake runtime whose first orphan reconciliation with grace zero, the
-// boot's, sweeps until the context it runs on ends, then returns no error. It tells on
-// ended when that call began and returned, the deadline of the context it was given and why that
-// context ended. Every later reconciliation is the fake's own and waits for nothing: the
-// periodic sweep's (a grace above zero), and the retries with grace zero that relaunchUnfinished
-// makes, on a context with no deadline, after a boot whose reconciliation failed.
 type bootSweepToItsBudget struct {
 	*fake.Runtime
 	once  sync.Once
 	ended chan bootSweepEnded
 }
 
-// bootSweepEnded is how the boot's orphan reconciliation of a bootSweepToItsBudget ended.
 type bootSweepEnded struct {
 	began, returned, deadline time.Time
 	err                       error
@@ -54,21 +47,6 @@ func (r *bootSweepToItsBudget) ReconcileOrphans(ctx context.Context, known []run
 	return nil
 }
 
-// A boot whose orphan reconciliation spends the whole of its own bound (bootOrphanReconcileBound)
-// still restores the catch-ups the previous daemon left held, and serves: the reconciliation ends
-// without failing the boot, and the restore runs on a bound of its own (plan.heldCatchUpsRestore).
-// Here one held catch-up waits in the outbox, the pacing is off, so the restore makes the row due
-// at once (catchUpPacing.join), and the outbox holds every notice row, so the row is not delivered
-// and stays to be read.
-//
-// The reconciliation waits out its real bound, bootTimeout, as
-// TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow waits out the replay's, so
-// the test takes a little longer than that. The test reads the deadline the call was given against
-// the moment it began, and that the call returned no earlier than that deadline: starting, the
-// context supervision's start runs on, has no deadline, so the call's is its own bound. It never
-// reads how long the call took, so the seconds a loaded machine spends on the boot's steps before
-// the call move nothing it reads.
-//
 //nolint:paralleltest // it holds the reconciliation to be given its whole bound less at most 3 s, the real time its boot spends on the steps before the call, which the load of the package's parallel tests could stretch.
 func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *testing.T) {
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -97,13 +75,12 @@ func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *tes
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.holdOutbox = func(row record.OutboxRow) bool { return row.Kind == record.OutboxKindNotice }
+	o.bootTimeout = 6 * time.Second
 	startDaemonLogging(t, cfg, o, quietLogger())
 
 	select {
 	case ended := <-rt.ended:
-		// The call is given its whole bound, less the moment between the bound's start and the
-		// call, and never more, and its context cut it no earlier than the deadline it was given.
-		bound := bootOrphanReconcileBound()
+		bound := o.bootTimeout
 		given := ended.deadline.Sub(ended.began)
 		if !errors.Is(ended.err, context.DeadlineExceeded) || given > bound || given < bound-3*time.Second ||
 			ended.returned.Before(ended.deadline) {
@@ -220,7 +197,6 @@ func TestTheOrphanSweepPassesOverTheRepositoryCachesBesideTheClaims(t *testing.T
 	})
 
 	t.Run("the boot serves while a cache pass waits out its bound", func(t *testing.T) {
-		// Keep this row out of the parallel tests: readiness must be observed during the pass.
 		const interval = 5 * time.Second
 		cfg, st := heldCatchUpBoot(t)
 		wait := testwait.Context(t)
@@ -252,7 +228,6 @@ func TestTheOrphanSweepPassesOverTheRepositoryCachesBesideTheClaims(t *testing.T
 		o := heldCatchUpOverrides(rt)
 		o.orphanSweep = interval
 		logs := &syncBuffer{}
-		// This returns only after an actual GET /healthz has answered OK.
 		startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 		var start cachePassStart
 		select {

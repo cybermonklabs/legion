@@ -1,23 +1,3 @@
-// The container half of the fixture: a nats-server of a published release image, for a test of a
-// release itself (StartContainer); the pool is the target's service and starts no container. The
-// containers run through the Testcontainers NATS module in a helper process, Envoy's
-// internal/testnats/cmd/natsimage, which owns their start, its wait, their published ports, their
-// logs and their removal. The daemon's test binaries start themselves again (internal/daemon's
-// idle rig), so they link no testcontainers-go, whose package init each start would pay
-// (.github/scripts/testcontainers_links.py): a test binary starts the helper at most once, on its
-// first container, calls it through Go's net/rpc (net/rpc/jsonrpc) over its standard input and
-// output, and closes its input at the end of Main. The helper removes every container it started
-// when its input ends, also when this process is killed first, since its input then closes with
-// it, and those of starts still running then.
-//
-// A target whose tests start a container holds the helper in its data and names its runfiles path
-// in LEGION_TEST_NATS_IMAGE_HELPER. It is a requires-docker test (bazel/sh/defs.bzl): it loads the
-// image of each release it starts (//bazel/images) and names the loaded tag in
-// LEGION_TEST_NATS_IMAGE_<release, dots as underscores>, which the helper starts instead of the
-// digest, so it runs in the sandbox. Where the helper's environment names a release's own
-// nats-server binary (TESTNATS_SERVER_<release>), the helper runs that binary as a process
-// instead and needs no Docker, as in the build Job of scripts/e2e/daemon-go-job.sh.
-
 package testnats
 
 import (
@@ -38,24 +18,12 @@ import (
 	"time"
 )
 
-// Release is the nats-server release the package's pool runs and the clustered hub runs: 2.15.4.
-// The daemon refuses a server that can skip a message on a consumer filtering on a wildcard and a
-// literal at the same token (envoy's natsversion.Refusal, intake.OpenConsumers), which 2.10 is, and
-// the pool refuses a server older than 2.15.3 (oldestServer). The daemon's real-server grant test
-// runs on it.
 const Release = "2.15.4"
 
-// imageHelperEnv names the image helper: its path in the test's runfiles, under RUNFILES_DIR, else
-// TEST_SRCDIR, as Bazel sets them, or an absolute path, as the build Job of
-// scripts/e2e/daemon-go-job.sh gives it.
 const imageHelperEnv = "LEGION_TEST_NATS_IMAGE_HELPER"
 
-// endTimeout bounds the wait for the image helper to remove its containers and exit once its input
-// is closed.
 const endTimeout = 2 * time.Minute
 
-// ContainerServer is a nats-server container of a release that the image helper runs for this
-// test binary.
 type ContainerServer struct {
 	release    string
 	id         string
@@ -64,7 +32,6 @@ type ContainerServer struct {
 	log        string
 }
 
-// Logs is all that the server has logged until now, as the helper writes it to its log file.
 func (s *ContainerServer) Logs() (string, error) {
 	text, err := os.ReadFile(s.log)
 	if err != nil {
@@ -73,13 +40,6 @@ func (s *ContainerServer) Logs() (string, error) {
 	return string(text), nil
 }
 
-// StartContainer runs a nats-server container of release for t alone, with JetStream, its debug
-// and protocol trace and its monitoring endpoint, removed when t ends. With users it admits those
-// nkey users alone, each held to its permissions, and returns once the server refuses a client with
-// no credential (answering); with none it admits any client and returns once its JetStream API
-// answers. It returns the server, for a test that reads its log, and its client URL. It is for a
-// test of a release itself (the hubs' releases); a test that needs only a server
-// takes the pool's through URL or an in-process one (StartNkeyAuthorizedInProcess).
 func StartContainer(t testing.TB, release string, users ...NkeyUser) (*ContainerServer, string) {
 	t.Helper()
 	config := ""
@@ -110,8 +70,6 @@ func StartContainer(t testing.TB, release string, users ...NkeyUser) (*Container
 	return server, server.url
 }
 
-// nkeyConfig is a server configuration with JetStream that admits users alone, each with its
-// permissions.
 func nkeyConfig(users []NkeyUser) string {
 	entries := make([]string, 0, len(users))
 	for _, user := range users {
@@ -124,9 +82,6 @@ func nkeyConfig(users []NkeyUser) string {
 	return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ %s ]\n}\n", strings.Join(entries, ", "))
 }
 
-// startContainer has the image helper run a container of release, its configuration config when
-// it is not empty, its log written to log, and checks that the server reports release: an image
-// the helper names for one release that runs another would otherwise pass for it.
 func startContainer(release, config, log string) (*ContainerServer, error) {
 	helper, err := imageHelperClient()
 	if err != nil {
@@ -155,7 +110,6 @@ func startContainer(release, config, log string) (*ContainerServer, error) {
 	return server, nil
 }
 
-// stop has the image helper remove the server's container.
 func (s *ContainerServer) stop() error {
 	helper, err := imageHelperClient()
 	if err == nil {
@@ -168,8 +122,6 @@ func (s *ContainerServer) stop() error {
 	return nil
 }
 
-// helperStart and helperStarted are Helper.Start's arguments and reply (the image helper's doc):
-// net/rpc/jsonrpc matches them by field name.
 type helperStart struct {
 	Release string
 	Config  string
@@ -182,8 +134,6 @@ type helperStarted struct {
 	Monitor   string
 }
 
-// imageHelper is this test binary's image helper: its process and the net/rpc client over its
-// pipes, started by the first container (started, err) and ended by Main (endImageHelper).
 var imageHelper struct {
 	mu      sync.Mutex
 	started bool
@@ -192,7 +142,6 @@ var imageHelper struct {
 	err     error
 }
 
-// imageHelperClient is the client of this test binary's image helper, which the first call starts.
 func imageHelperClient() (*rpc.Client, error) {
 	imageHelper.mu.Lock()
 	defer imageHelper.mu.Unlock()
@@ -203,9 +152,6 @@ func imageHelperClient() (*rpc.Client, error) {
 	return imageHelper.client, imageHelper.err
 }
 
-// endImageHelper closes the client, which closes the image helper's input, if this test binary
-// started it, and waits within endTimeout for the helper to remove every container it still runs,
-// and exit.
 func endImageHelper() error {
 	imageHelper.mu.Lock()
 	cmd, client := imageHelper.cmd, imageHelper.client
@@ -229,8 +175,6 @@ func endImageHelper() error {
 	}
 }
 
-// startImageHelper starts the image helper that LEGION_TEST_NATS_IMAGE_HELPER names, its errors on
-// this process's standard error, and returns a net/rpc client over its pipes.
 func startImageHelper() (*exec.Cmd, *rpc.Client, error) {
 	path := os.Getenv(imageHelperEnv)
 	if path == "" {
@@ -244,8 +188,6 @@ func startImageHelper() (*exec.Cmd, *rpc.Client, error) {
 		path = filepath.Join(root, filepath.FromSlash(path))
 	}
 	cmd := exec.Command(path)
-	// No reaper container: the helper removes its own containers when its input ends, and the
-	// reaper's image comes from Docker Hub by tag, which the test would pull unpinned.
 	cmd.Env = append(os.Environ(), "TESTCONTAINERS_RYUK_DISABLED=true")
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
@@ -262,8 +204,6 @@ func startImageHelper() (*exec.Cmd, *rpc.Client, error) {
 	return cmd, jsonrpc.NewClient(helperPipes{stdout, stdin}), nil
 }
 
-// helperPipes is the image helper's output and input as the one connection the client uses.
-// Closing it closes the helper's input, which ends it.
 type helperPipes struct {
 	io.Reader
 	input io.WriteCloser

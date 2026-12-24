@@ -79,7 +79,7 @@ class RateTest(unittest.TestCase):
             ("vertex-001", vertex()), ("vertex-2", vertex("global", "gemini-embedding-2")),
             ("endpoint-1", endpoint()), ("endpoint-2", endpoint("222222")),
         )]
-        # A publisher build can carry an endpoint id but only its current kind and rows match.
+
         builds[2]["rows"]["DISPATCH_VERTEX_ENDPOINT_ID"] = "222222"
         result = self.estimate(builds, "copy", record=self.rate_record())
         self.assertEqual(result.answer, "admitted")
@@ -215,7 +215,7 @@ class RateTest(unittest.TestCase):
         self.assertTrue(result.whole_embedding_seconds_above_zero)
 
     def test_a_later_production_build_with_another_identity_is_rewritten_not_embedded(self):
-        # A rewrite gives each unmarked build of production's model the same vectors.
+
         other = azure(deployment="eval-Cohere-Embed-V5-Pro")
         builds = [build("main", azure(), production_model=True),
                   build("head-other-identity", other, production_model=True),

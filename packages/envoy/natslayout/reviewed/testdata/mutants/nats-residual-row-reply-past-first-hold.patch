@@ -3,10 +3,9 @@
 # must fail: TestTheResidualExceptionsAreTheStatedOnes
 --- a/packages/envoy/natslayout/reviewed/residual-exceptions.json
 +++ b/packages/envoy/natslayout/reviewed/residual-exceptions.json
-@@ -1,7 +1,7 @@
+@@ -1,6 +1,6 @@
  [
    { "identity": "held-operator", "phase": "held", "route": "any", "ends_at": "" },
-   { "identity": "retirement-writer", "phase": "window", "route": "any", "ends_at": "" },
 -  { "identity": "jsapi-requester", "phase": "", "route": "reply", "ends_at": "first-hold" },
 +  { "identity": "jsapi-requester", "phase": "", "route": "reply", "ends_at": "stream-configuration-cut" },
    {

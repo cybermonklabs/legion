@@ -7,6 +7,6 @@
  [
 -  { "identity": "held-operator", "phase": "held", "route": "any", "ends_at": "" },
 +  { "identity": "held-operator", "phase": "", "route": "any", "ends_at": "" },
-   { "identity": "retirement-writer", "phase": "window", "route": "any", "ends_at": "" },
    { "identity": "jsapi-requester", "phase": "", "route": "reply", "ends_at": "first-hold" },
    {
+     "identity": "stream-creator",

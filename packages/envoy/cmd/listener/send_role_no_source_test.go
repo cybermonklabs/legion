@@ -1,7 +1,3 @@
-// What the send route does with a send Dispatch marks with its role whose role moved before it
-// arrived, when the send names no source session: it keeps such a send only for a session that
-// holds the role live.
-
 package main
 
 import (
@@ -19,28 +15,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// noSourceSessionSendRefusal is the words the 404 of a marked send that names no source session
-// ends with, after the role holder refusal's own (roleHolderRefusal).
 const noSourceSessionSendRefusal = "; nothing was kept, because the send names no source_session: " +
 	"a kept copy that no session took within its hour would expire with no notice to its sender"
 
-// A send Dispatch marks with its role names no source session, so a copy kept for the role ends at
-// its hour with no dead letter and no expiry notice: nobody would hear that it was never read. So
-// when the role's claim names another session than the target, or none, no session holds the role
-// live and no Legion daemon takes the message, the send route keeps nothing and answers the 404 a
-// role publish that names no source session gets (handOffOrKeepRoleSend,
-// requestRecord.refuseRoleSendNoSourceSession): the role holder refusal's reason and holder fields,
-// its error saying that nothing was kept and why, the code role_not_kept that Dispatch sends the
-// attempt again on (listenerwire.CodeRoleNotKept), the request line's outcome
-// role_no_source_session, and the role's wake report still raised, since only the wake brings back
-// a released pod for the sender's next attempt. That holds for a role nobody claims and for a
-// claim whose holder's session has gone.
-//
-// The preserved rows: a role publish that names no source session is refused 404 as before, with
-// no code; a marked send whose role another session holds live is kept for that holder, 202 kept,
-// and the keep hands it to that holder at once, on the holder's own agent subject; and a marked
-// send that names a source session is kept for the role's next holder, 202 kept, since its sender
-// gets the copy's dead letter when its hour ends.
 func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t)
@@ -50,10 +27,6 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 	client := rig.harness.client
 	const target = "ses_no_source_target"
 	rig.register(t, target, nil)
-	// sendRefused sends message to target marked with role and fails the test unless the answer is
-	// the 404 that keeps nothing for role, for the reason want, naming holder, the send wrote
-	// exactly one request line, a WARN with the outcome role_no_source_session and status 404, and
-	// nothing is on role's kept lane.
 	sendRefused := func(t *testing.T, role, message, want, holder string) {
 		t.Helper()
 		requestLines := func() []map[string]any {
@@ -61,8 +34,6 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 		}
 		before := len(requestLines())
 		answer := sendMarkedByDispatch(t, rig.mux, principal, target, role, message)
-		// The code is spelled here, not read from listenerwire, so the row also runs against a
-		// listener that predates it and fails there on the code alone.
 		var refusal struct {
 			listenerwire.RoleRefusal
 			Code string `json:"code"`

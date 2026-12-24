@@ -142,6 +142,7 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
     "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/ci-tools" \
+    "$root/.github/runner-image" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/envoy/infra/frontdoor-tailscale" \
     "$root/packages/daemon/docker" \
@@ -222,6 +223,10 @@ YAML
   cat > "$root/.github/tar-build/tar-build.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the tar builder packages
+YAML
+  cat > "$root/.github/runner-image/runner.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the runner image
 YAML
   cat > "$root/.github/ci-tools/ci-tools.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS
@@ -1223,11 +1228,9 @@ check "an unreadable image supplied through an expression fails" "$(is "$status"
 check "names the action input and asks for a digest" \
   "$(contains "$out" "ci.yaml:14: this pull-test-images action's images input .*Write $REGISTRY@<digest>")"
 
-echo "case: a reference outside a Dockerfile whose digest no row holds"
+echo "case: a reference outside a Dockerfile, a service aside, whose digest no row holds"
 # A row's digest moves when its image moves, and the package keeps the digest it left under the
 # tag it had, so a branch that pinned the old digest still pulls it. The tree mode holds such a
-# reference to the package and to a digest, not to a current row; the package mode reads that the
-# package holds it (rule 9).
 root=$(fixture digest-unknown)
 sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
 run_check tree "$root"
@@ -1242,7 +1245,6 @@ check "names the string and its line" \
   "$(contains "$out" "nats-server.ts:1: this string names docker.io/library/nats")"
 
 # A job's container is read from the parsed YAML, like a service's image, and is held to the
-# package and a digest the same way.
 root=$(fixture container-digest-unknown)
 browser_job "$root" "$UNKNOWN"
 run_check tree "$root"
@@ -1273,6 +1275,59 @@ check "a FROM on a digest no row holds fails" "$(is "$status" 1)"
 check "says which checks read the row" \
   "$(contains "$out" "this FROM names a digest no row of .github/ci-images.yaml holds")"
 check "and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile:1:")"
+
+echo "case: rule 6 — a service whose digest no row holds"
+for variant in left-behind on-row matrix-left-behind; do
+  root=$(fixture "service-$variant")
+  cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: $PGVECTOR_DOCKERFILE
+    tag: pgvector-textsearch-718293a4
+    digest: $PGVECTOR_TEXTSEARCH
+YAML
+  case "$variant" in
+    left-behind) image=$RUNNER_REGISTRY@$UNKNOWN ;;
+    on-row) image=$RUNNER_REGISTRY@$PGVECTOR_TEXTSEARCH ;;
+    matrix-left-behind) image="\${{ matrix.model.postgres && '$RUNNER_REGISTRY@$UNKNOWN' || '' }}" ;;
+  esac
+  cat > "$root/.github/workflows/postgres.yaml" <<YAML
+name: Postgres
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: $image
+    steps:
+      - run: go test ./...
+YAML
+  run_check tree "$root"
+  if [ "$variant" = on-row ]; then
+    check "$variant: a service on a row's digest passes" "$(is "$status" 0)"
+    continue
+  fi
+  check "$variant: a service on a digest no row holds fails" "$(is "$status" 1)"
+  check "$variant: names the file, the line, the service and the digest" \
+    "$(contains "$out" "postgres.yaml:8: the postgres service's image names $UNKNOWN, which no row of .github/ci-images.yaml holds")"
+  check "$variant: says a service names a row's digest, which pin-built moves with the row" \
+    "$(contains "$out" "A service must name a row's digest, so that .*mirror-ci-images.sh pin-built. moves it with its row")"
+done
+
+root=$(fixture service-block-expression)
+cat > "$root/.github/workflows/postgres.yaml" <<'YAML'
+name: Postgres
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services: ${{ fromJSON(vars.SERVICES) }}
+    steps:
+      - run: go test ./...
+YAML
+run_check tree "$root"
+check "a services block written as an expression fails" "$(is "$status" 1)"
+check "names the file, the line and that this check cannot read it" \
+  "$(contains "$out" "postgres.yaml:6: this job's services are .*, which this check cannot read")"
 
 echo "case: the merge window worker's Dockerfile is in CI's reach"
 # //packages/envoy:merge_window_image builds it in a test-x86_64 leg of ci.yaml and
@@ -1379,9 +1434,6 @@ check "and rule 3 reads the pinned row under its short spelling" \
 echo "case: rules 4, 6 and 11 — an oci.pull of MODULE.bazel is a reference held to a row"
 # rules_oci fetches <image>@<digest>, and a requires-docker test loads what it fetched under its
 # loader's tag, which rule 11 holds to the row of the pull's digest. So a pull names a row's
-# digest, even where a pin elsewhere in CI's reach keeps that digest (a pin may name a digest no
-# current row holds; a pull may not). A row that moves to a new digest leaves a pull that did not
-# move on a digest no row holds.
 root=$(fixture pull-digest-unknown)
 sed -i "s|digest = \"$NATS\"|digest = \"$UNKNOWN\"|" "$root/MODULE.bazel"
 run_check tree "$root"
@@ -1406,6 +1458,23 @@ run_check tree "$root"
 check "a pull from another registry fails" "$(is "$status" 1)"
 check "names the pull and the registry it found" \
   "$(contains "$out" 'MODULE.bazel:7: the oci.pull ci_nats names docker.io/library/nats')"
+
+echo "case: rules 4 and 11 — an oci.pull of a file MODULE.bazel includes"
+root=$(fixture pull-included)
+sed -n '/^oci = /,$p' "$root/MODULE.bazel" > "$root/bazel/images/images.MODULE.bazel"
+sed -i '/^oci = /,$d' "$root/MODULE.bazel"
+printf 'include("//bazel/images:images.MODULE.bazel")\n' >> "$root/MODULE.bazel"
+run_check tree "$root"
+check "a pull in an included file passes" "$(is "$status" 0)"
+sed -i "s|digest = \"$NATS\"|digest = \"$UNKNOWN\"|" "$root/bazel/images/images.MODULE.bazel"
+run_check tree "$root"
+check "a pull in an included file on a digest no row holds fails" "$(is "$status" 1)"
+check "names the included file and the pull's line in it" \
+  "$(contains "$out" 'bazel/images/images.MODULE.bazel:3: the oci.pull ci_nats names a digest no row of .github/ci-images.yaml holds')"
+rm "$root/bazel/images/images.MODULE.bazel"
+run_check tree "$root"
+check "an included file that is gone fails" "$(is "$status" 1)"
+check "names it" "$(contains "$out" 'bazel/images/images.MODULE.bazel:1: MODULE.bazel includes this file, and it is gone')"
 
 echo "case: rule 11 — a loader whose tag is not the tag of its pull's row"
 # A requires-docker test starts the loaded image by this tag, and the tag carries the first eight
@@ -1546,9 +1615,6 @@ MISSING=$UNKNOWN run_check package "$root"
 check "a 404 on a digest no row or pin names changes nothing" "$(is "$status" 0)"
 
 echo "case: rule 9 — a pin whose digest the package does not hold"
-# A reference outside a Dockerfile may name a digest no row holds, so the package mode reads each
-# such digest too. A job that pulls it may run only after the merge, on a schedule or by hand, and
-# its own pull would say so too late.
 root=$(fixture pin-not-published)
 sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
 MISSING=$UNKNOWN run_check package "$root"

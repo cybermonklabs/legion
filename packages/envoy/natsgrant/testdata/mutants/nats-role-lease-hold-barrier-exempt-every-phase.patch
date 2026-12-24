@@ -4,7 +4,7 @@
 # must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/operator-prepare
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -1518,7 +1518,7 @@
+@@ -1574,7 +1574,7 @@
  	if phase == OperatorPhaseHeld {
  		return withRoleLeaseKeyDeny(grant, RoleLeaseKeys())
  	}
@@ -12,4 +12,4 @@
 +	return withRoleLeaseKeyDeny(grant, []string{bus.RoleLeaseHoldBarrierKey})
  }
  
- // holdProbeSubject is the hold probe's one subject, which nothing else uses.
+ const holdProbeSubject = "_ENVOY_HOLD_PROBE.none"

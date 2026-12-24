@@ -36,8 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// callerMargin is how far below the timeout of each of its callers a bounded route must end,
-// matching boundMargin in route_bounds_test.go.
 const callerMargin = time.Second
 
 // TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp: each route the broker bounds below its
@@ -62,24 +60,21 @@ const callerMargin = time.Second
 // clocktest.Fake deadline context reports its parent's deadline, never its own). A row that wires
 // one of those keeps the real clock or reads its deadline from the server's clock.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	// Each row builds a test server and Postgres database of its own and reads only its own
-	// route's line from the one capture, so the rows fan out on goroutines of their own rather
-	// than under t.Parallel, whose -parallel cap would run them in turn on a runner of few CPUs.
 	var rows sync.WaitGroup
 	for _, row := range []struct {
-		name string
-		// calls are the row's stalled routes, each on a test server of its own, checked in turn.
+		name  string
 		calls func(t *testing.T) []stalledCall
 	}{
 		{"a release whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledRelease(t)} }},
 		{"a session's reread whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledReread(t)} }},
 		{"a read of the pending list whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledPendingList(t)} }},
 		{"a grant's revoke whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledGrantRevoke(t)} }},
-		// The two share their line, so one row checks the one and then the other.
 		{"a device authorization and a token request whose store does not answer", func(t *testing.T) []stalledCall {
 			return []stalledCall{stalledDeviceAuthorization(t), stalledTokenRequest(t)}
 		}},
@@ -138,8 +133,6 @@ func (p *stallProbe) reset() {
 	}
 }
 
-// stalledCall is one bounded route on a test server of its own, whose store never answers a
-// request of the route before that request's context ends.
 type stalledCall struct {
 	what          string
 	ts            *testServer
@@ -149,25 +142,14 @@ type stalledCall struct {
 	transport     *startedTransport
 	// line is the ERROR line the route writes for a request the broker's bound ended, which no
 	// other row's route writes.
-	line string
-	// status is the answer the route writes for such a request.
-	status int
-	// send sends one request of the route on ctx through the client of the caller that gives up
-	// first, and answers the status that client read, or the error it ended with. It runs off the
-	// test goroutine, so it calls no method of t.
-	send func(ctx context.Context) (int, error)
-	// reached waits until a request send made has reached the stalled store.
+	line    string
+	status  int
+	send    func(ctx context.Context) (int, error)
 	reached func(t *testing.T)
-	// stalled reports without blocking whether a request send made has reached the stalled store.
 	stalled func() bool
-	// reset clears probe state or waits for Postgres lock waiters from the first half to clear
-	// before the second half begins.
-	reset func(t *testing.T)
+	reset   func(t *testing.T)
 }
 
-// endedOutcomes is how many of a server's answers broker_answers_total counts cancelled and
-// failed, over every code and caller class: each row's server answers nothing else of either
-// outcome.
 type endedOutcomes struct{ cancelled, failed int }
 
 func (ts *testServer) endedOutcomes(t *testing.T) endedOutcomes {
@@ -195,21 +177,12 @@ func (ts *testServer) endedOutcomes(t *testing.T) endedOutcomes {
 	return got
 }
 
-// stalledAnswer is what the second half's send goroutine read: the status and error send returned,
-// plus the count of matching ERROR lines captured at the instant send returned (before any later
-// log record could arrive).
 type stalledAnswer struct {
 	status int
 	err    error
 	lines  int
 }
 
-// check sends the route's request twice: once from a caller that leaves as soon as its request
-// reached the stalled store, which must write no line, be counted cancelled, and disarm the
-// route's bound; and once from the caller that gives up first, verifying the exact armed bound on
-// the fake clock, advancing past it while holding the caller to the rest of its timeout on the
-// wall clock, and checking that the broker answers its failure, with its line, and counts it
-// failed.
 func (c stalledCall) check(t *testing.T, capture *logtest.Recorder) {
 	t.Helper()
 	lines := len(errorLines(capture, c.line))
@@ -227,8 +200,6 @@ func (c stalledCall) check(t *testing.T, capture *logtest.Recorder) {
 	if err := testwait.Receive(t, c.what+" whose caller left to end", left); err == nil {
 		t.Fatalf("%s was answered before its caller left, want it still waiting on the stalled store", c.what)
 	}
-	// The answer is counted once its handler returns, after its caller stopped waiting: wait for
-	// it under either outcome, so one counted failed fails here at once.
 	got := testwait.Until(t, c.what+" whose caller left to be counted", func() (endedOutcomes, bool) {
 		now := c.ts.endedOutcomes(t)
 		return now, now.cancelled+now.failed > before.cancelled+before.failed
@@ -329,8 +300,6 @@ func (c stalledCall) check(t *testing.T, capture *logtest.Recorder) {
 	}
 }
 
-// sendOn sends method target with header and body on ctx through client and answers the status
-// the client read, its body read whole, or the error it ended with.
 func sendOn(ctx context.Context, client *http.Client, method, target string, header http.Header, body string) (int, error) {
 	request, err := http.NewRequestWithContext(ctx, method, target, strings.NewReader(body))
 	if err != nil {
@@ -348,14 +317,10 @@ func sendOn(ctx context.Context, client *http.Client, method, target string, hea
 	return resp.StatusCode, nil
 }
 
-// goClientTimeout is how long the first of the Go clients to give up waits for the broker: the
-// release's and the reread's callers, and with Dispatch's sign-in the OAuth provider's.
 func goClientTimeout() time.Duration {
 	return min(leasetime.RenewClientTimeout, cipherclient.HTTPClient().Timeout)
 }
 
-// stalledRelease is POST /v1/grants/{id}/values with every read of the stored value held until
-// the request's context ends (heldReads).
 func stalledRelease(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
 	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
@@ -381,7 +346,6 @@ func stalledRelease(t *testing.T) stalledCall {
 	}
 }
 
-// heldDescribes is stallingDescriber that says so on entered as each Describe begins.
 type heldDescribes struct {
 	stallingDescriber
 	entered chan<- struct{}
@@ -392,8 +356,6 @@ func (h heldDescribes) Describe(ctx context.Context, id string, opts secretstore
 	return h.stallingDescriber.Describe(ctx, id, opts)
 }
 
-// stalledReread is a session's POST /v1/secrets/{name}/reread on a policy whose store holds every
-// Describe until the request's context ends (heldDescribes).
 func stalledReread(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
 	probe := newStallProbe()
@@ -425,9 +387,6 @@ func stalledReread(t *testing.T) stalledCall {
 	}
 }
 
-// dispatchClient is Dispatch's own broker client for ts, with its own window
-// (dispatchcipher.CallTimeout), reading the listed caller's token from a file as Dispatch reads
-// its projected ServiceAccount token.
 func (ts *testServer) dispatchClient(t *testing.T) *dispatchcipher.Client {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "token")
@@ -437,8 +396,6 @@ func (ts *testServer) dispatchClient(t *testing.T) *dispatchcipher.Client {
 	return dispatchcipher.New(ts.URL, file)
 }
 
-// dispatchStatus is the status of the broker's answer a call of Dispatch's client ended with
-// err, or err itself for a call the broker did not answer.
 func dispatchStatus(err error) (int, error) {
 	var refused *dispatchcipher.Error
 	switch {
@@ -484,8 +441,6 @@ func (p *lockProbe) reset(t *testing.T) {
 	})
 }
 
-// stalledPendingList is GET /v1/pending, as Dispatch's client asks for it, with the
-// credential_requests table locked for the row's whole run.
 func stalledPendingList(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
 	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
@@ -509,8 +464,6 @@ func stalledPendingList(t *testing.T) stalledCall {
 	}
 }
 
-// stalledGrantRevoke is POST /v1/grants/{id}/revoke-by-approver of a live grant, as Dispatch's
-// client relays it, with the grants table locked for the row's whole run.
 func stalledGrantRevoke(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
 	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
@@ -535,18 +488,12 @@ func stalledGrantRevoke(t *testing.T) stalledCall {
 	}
 }
 
-// oauthCallerTimeout is how long the first of the OAuth provider's callers to give up waits:
-// internal/oidc's TokenTimeout, which bounds each call of Dispatch's sign-in code flow.
 func oauthCallerTimeout() time.Duration {
 	return min(oidc.TokenTimeout, goClientTimeout())
 }
 
-// formHeader is the header of an OAuth request's form body.
 var formHeader = http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}
 
-// stalledDeviceAuthorization is POST /v1/oauth/device_authorization with the oauth_device_codes
-// table, which the provider writes first, locked for the row's whole run. Neither request reaches
-// the device login, so the one signed request object serves both.
 func stalledDeviceAuthorization(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
 	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
@@ -566,9 +513,6 @@ func stalledDeviceAuthorization(t *testing.T) stalledCall {
 	}
 }
 
-// stalledTokenRequest is POST /v1/oauth/token polling a device code a machine login opened, with
-// the machine's DPoP proof, and with the oauth_device_codes table, which the grant reads its code
-// from, locked for the row's whole run.
 func stalledTokenRequest(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
 	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
@@ -594,15 +538,9 @@ func stalledTokenRequest(t *testing.T) stalledCall {
 	}
 }
 
-// stalledOAuthRevocation is POST /v1/oauth/revoke of a token hinted as an access token, as the
-// listed caller, with the oauth_access_tokens table, which the revocation looks such a token up in
-// first, locked for the row's whole run.
 func stalledOAuthRevocation(t *testing.T) stalledCall {
 	form := url.Values{"token": {"not-a-live-token"}, "token_type_hint": {"access_token"}, "client_id": {oauthwire.ClientID}}.Encode()
 
-	// Hold POST /v1/oauth/revoke's real bound against being mistyped short (e.g. 8 instead of
-	// 8*time.Second): on a real-clock server with nothing locked, the same revocation must answer
-	// 200.
 	realTS := newTestServerOf(t, "", nil, nil, func(*api.Deps) {})
 	realHeader := formHeader.Clone()
 	realHeader.Set("Authorization", "Bearer "+realTS.uiToken)

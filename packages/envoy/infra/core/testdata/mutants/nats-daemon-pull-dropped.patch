@@ -3,11 +3,11 @@
 # must fail: TestTheBarrierDenyHoldsOnASnapshot
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -883,7 +883,6 @@
+@@ -1031,7 +1031,6 @@
  			jsAPI + "STREAM.MSG.GET." + bus.Stream,
  			jsAPI + "CONSUMER.INFO." + bus.Stream + ".>",
  			jsAPI + "CONSUMER.CREATE." + bus.Stream + ".>",
 -			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + ".>",
  			jsAck + bus.Stream + ".>",
+ 			githubRateLane,
  		},
- 		Subscribe: []string{

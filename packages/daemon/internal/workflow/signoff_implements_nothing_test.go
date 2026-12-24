@@ -10,18 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A implements; B, the task that merges, needs A, and its line is the owner's acceptance alone,
-// which plan validation takes for a task with no implementer (plan/validate_steps.go reads no order
-// of its steps but a step of the type implementation). B reaches its acceptance, and the owner signs
-// it off. No step stands before the acceptance, so the sign-off accepts no report (acceptedReport),
-// and the sign-off is taken on the head order of a task that implements nothing (LEGION,
-// 2026-12-19 06:55:33Z). The planner-then-acceptance line with no pull request is
-// TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead's.
-//
-// The control is a task that implements: its sign-off keeps its own implementation's passed head,
-// which the acceptance does not rewrite. Before its sign-off B's joined head is moved off that
-// head, as a later join would move it, so a sign-off that wrote the joined head as the passed head
-// of a task that implements shows here.
 func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -45,8 +33,6 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 			if tc.implements {
 				deliverStart(t, f.pool, f.issue.Key, "b", claim.RoleImplementer)
 				done := completedBy(t, f.issue.Key, claim.RoleImplementer, "impl-b", "b", "")
-				// The commit is B's joined head, which the join recorded holding A at head-a: the
-				// implementer's completion must name a head that holds each input it reads.
 				joined := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"].JoinedHead
 				done.Commit, done.HandoffRecord, implemented = joined, "b-impl", joined
 				done.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "b", claim.RoleImplementer).Entry.Entry

@@ -3,11 +3,11 @@
 # must fail: TestNoCutWriterWritesAFamilyThroughTheContextAlias/clients
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -380,6 +380,7 @@
- 				alias = service.Local
- 			}
- 			b.serviceAs(holder(contextStream), JetStreamAccount, service.Subject, alias, service.Response)
-+			b.serviceAs(holder(contextStream), ClientsAccount, service.Subject, alias, service.Response)
+@@ -417,6 +417,7 @@
+ 		}
+ 		for _, service := range in.ContextSourceServices {
+ 			b.serviceAs(holder(contextStream), JetStreamAccount, service.Subject, service.alias(), service.Response)
++			b.serviceAs(holder(contextStream), ClientsAccount, service.Subject, service.alias(), service.Response)
  		}
  		for _, source := range in.ContextSourceStreams {
  			b.stream(holder(contextStream), JetStreamAccount, source.Subject)

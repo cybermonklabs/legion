@@ -53,5 +53,3 @@ Each item below names a function, then what it does.
 - `cleanup`
 
   the `EXIT` trap: it stops every process and container of the run, sweeps the run's marked processes, copies the transcripts, and, once the proof has written `issues.txt`, closes the run's open pull requests and deletes every branch of the run's project on the repository
-
-[`lib/multi-task-relay.test.ts`](../../lib/multi-task-relay.test.ts) runs `github_relay` alone against a stand-in `gh` and a stand-in listener.

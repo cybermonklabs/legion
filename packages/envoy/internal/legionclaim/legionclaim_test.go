@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// A role of an issue is one of Legion's six or a name of the role grammar that a deployment or the
-// issue's plan defines, up to MaxRoleBytes, and never the controller's name.
 func TestIsRoleTakesTheGrammarButTheController(t *testing.T) {
 	t.Parallel()
 	for _, role := range append(slices.Clone(legionclaim.Roles), "checker", "code-checker", strings.Repeat("r", legionclaim.MaxRoleBytes)) {
@@ -24,8 +22,6 @@ func TestIsRoleTakesTheGrammarButTheController(t *testing.T) {
 	}
 }
 
-// Roles are ordered Legion's six in the order of Roles, then every role an issue's plan defines by
-// name: a defined role comes after the merger, the last of the six, though its name sorts before.
 func TestCompareRolesListsTheSixThenEveryOtherRoleByName(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -53,11 +49,6 @@ func TestCompareRolesListsTheSixThenEveryOtherRoleByName(t *testing.T) {
 	}
 }
 
-// A claim token of an issue is split as the daemon's claim.Token.Cut splits it: its project, the
-// issue it names and its agent's name, which may hold a "-", is up to MaxRoleBytes long and is the
-// role of the agent's first step, whatever role the agent's step is on now. The controller's
-// token, a token whose agent's name is controller or outside the role grammar, and a token of
-// another shape are no claim of an issue.
 func TestCutClaimTokenSplitsATokenAsTheDaemonDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ token, project, issue, agent string }{
@@ -83,8 +74,6 @@ func TestCutClaimTokenSplitsATokenAsTheDaemonDoes(t *testing.T) {
 	}
 }
 
-// A role token is legion-<project>-<issue lower-cased>-<role>, the token the daemon names a role
-// by, and CutClaimToken reads it back to the project, the issue key and the role it was built from.
 func TestRoleTokenIsTheDaemonsToken(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ project, issue, role, want string }{

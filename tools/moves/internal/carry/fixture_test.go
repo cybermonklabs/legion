@@ -45,9 +45,6 @@ func asksMap() manifest.Manifest {
 	}
 }
 
-// rename is a history with a file_rename on main: B holds package asks and a caller of it; U is
-// the move, made as a move pull request makes it, the map applied to B with the map's registry
-// directory added; H is a branch from B.
 type rename struct {
 	dir, base, upstream, head string
 	repo                      *gitx.Repo
@@ -66,11 +63,9 @@ func baseFiles() map[string]string {
 	}
 }
 
-// newRename builds the history in a git repository, with main at U and the branch checked out at
-// H. branch holds H's changes over B.
 func newRename(t *testing.T, branch map[string]string) rename {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testrepo.Context(t.Context())
 	dir := testrepo.Init(t, baseFiles())
 	r, err := gitx.Open(ctx, dir)
 	if err != nil {
@@ -84,10 +79,6 @@ func newRename(t *testing.T, branch map[string]string) rename {
 	return rename{dir: dir, base: base, upstream: upstream, head: head, repo: r}
 }
 
-// branchWork is a branch that edits a file under the moved directory, adds a new file there, adds
-// a new caller of the old import path, and adds an import beside the old one in an existing
-// caller: an ordinary merge conflicts on the new file's location, and a merge over the
-// untransformed base conflicts on the existing caller's imports.
 func branchWork() map[string]string {
 	return map[string]string{
 		oldDir + "/settle.go": strings.Replace(settleBase, `"settled"`, `"settled by the branch"`, 1),
@@ -117,8 +108,13 @@ type outcome struct {
 
 func runCarry(t *testing.T, o carry.Options) outcome {
 	t.Helper()
+	return runCarryContext(t, testrepo.Context(t.Context()), o)
+}
+
+func runCarryContext(t *testing.T, ctx context.Context, o carry.Options) outcome {
+	t.Helper()
 	var stdout, printed bytes.Buffer
-	result, err := carry.Run(context.Background(), o, &stdout)
+	result, err := carry.Run(ctx, o, &stdout)
 	code := refuse.Print(&printed, err)
 	if err == nil {
 		code = result.Exit
@@ -132,14 +128,13 @@ func (o outcome) String() string {
 
 func openRepo(t *testing.T, dir string) *gitx.Repo {
 	t.Helper()
-	r, err := gitx.Open(context.Background(), dir)
+	r, err := gitx.Open(testrepo.Context(t.Context()), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return r
 }
 
-// noLeftovers fails the test where a ref or bookmark the carry names is left in the workspace.
 func noLeftovers(t *testing.T, ws string) {
 	t.Helper()
 	refs, err := openRepo(t, ws).Line(context.Background(), "for-each-ref", "refs/heads/legion-carry/")

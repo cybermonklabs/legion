@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
-// answersKey is the `answers` block; routesFileKey the agents' model routes it reads,
-// conversationStoreKey its connection to the conversation store, and webSearchKey its web_search
-// tool.
 const (
 	answersKey           = "answers"
 	routesFileKey        = answersKey + ".routes_file"
@@ -26,61 +23,26 @@ const (
 	webSearchKey         = answersKey + ".web_search"
 )
 
-// AnswerProvider is a model provider the answer loop calls, a key of `answers.providers`: the name
-// `answers.routes_file`, the agents' Oh My Pi model-routes file, gives the provider, whatever API
-// the provider uses.
 type AnswerProvider string
 
-// AnswerAnthropic is the provider named anthropic, through which every web search runs, on
-// Anthropic's Messages API with its web search tool (Answers.WebSearchOff).
 const AnswerAnthropic AnswerProvider = "anthropic"
 
-// answerModelID is a model as a conversation names it, `<provider>/<model>`, the key of
-// `answers.prices`: the provider is the name before the first "/", which readAnswerPrices holds to
-// one `answers.providers` names, and the model the rest, neither empty and neither holding white
-// space.
 var answerModelID = regexp.MustCompile(`^([^/\s]+)/\S+$`)
 
-// Answers is the settled `answers` block: what the daemon's model loop needs to answer a question
-// to an agent that is not running, from that agent's own conversation. Config.Answers is nil when
-// the file sets none, or sets one that names no model provider (answersOffWithNoProvider) or no
-// connection to the conversation store its runtime.kubernetes.session_store reads through
-// (answersOff), or sets one beside `dispatch_token_broker: true` (answersOffUnderBroker), and the
-// loop is then off.
 type Answers struct {
-	// RoutesFile is `answers.routes_file`, the Oh My Pi model-routes file (models.yml) the
-	// deployment's agents read, an absolute path: an absolute one kept as written, and a relative
-	// one resolved against the file's directory, and against the working directory too where the
-	// file was named by a relative path. The loader read it for the names of its providers, which
-	// Providers is keyed by; no daemon code reads it after the load yet.
-	RoutesFile string
-	// Providers are the model providers the loop may call, each by the name RoutesFile gives it,
-	// with its endpoint and its key. A provider of RoutesFile that is not here is not called.
-	Providers map[AnswerProvider]AnswerEndpoint
-	// Prices are USD per million tokens, by model as the conversation names it
-	// (`anthropic/claude-opus-5-5`); a model with no price is never answered on.
-	Prices map[string]AnswerPrice
-	// ConversationStore is the daemon's own connection to the database the conversations live in.
+	RoutesFile        string
+	Providers         map[AnswerProvider]AnswerEndpoint
+	Prices            map[string]AnswerPrice
 	ConversationStore ConversationStore
-	// Bounds are the loop's limits, each the file's or its default.
-	Bounds AnswerBounds
-	// WebSearch is `answers.web_search` as the file wrote it, nil where it sets none. The loop
-	// offers its web_search tool only where WebSearchOff is "".
-	WebSearch *AnswerWebSearch
+	Bounds            AnswerBounds
+	WebSearch         *AnswerWebSearch
 }
 
-// AnswerWebSearch is the settled `answers.web_search`, the loop's web_search tool: Model, the
-// Anthropic model each search runs on, as answers.prices names it (`anthropic/<model>`), whose
-// price there prices a search call's tokens; and PricePerSearch, USD per web search the provider
-// runs, a plain number and not per million tokens.
 type AnswerWebSearch struct {
 	Model          string
 	PricePerSearch float64
 }
 
-// WebSearchOff is why the loop offers no web_search tool, "" where it offers one: the file sets no
-// answers.web_search block, or answers.providers names no anthropic, the provider every search runs
-// on. No daemon code calls it yet; nothing else of the block changes for it.
 func (a Answers) WebSearchOff() string {
 	if a.WebSearch == nil {
 		return "no " + webSearchKey + " block (set its model and price_per_search)"
@@ -91,37 +53,17 @@ func (a Answers) WebSearchOff() string {
 	return ""
 }
 
-// AnswerEndpoint is one `answers.providers.<provider>` entry: the base URL the provider's API is
-// called at, and the key it is called with.
 type AnswerEndpoint struct {
 	BaseURL    string
 	Credential AnswerCredential
 }
 
-// AnswerCredential is a provider's key as the file names it: exactly one of File, the file that
-// holds the key (`api_key_file`), kept as an absolute path (resolveAnswers), and Command, a shell
-// command that prints the key (`api_key_command`). Neither the load, `legion config check`
-// included, nor boot reads the file or runs the command. For an answer, Oh My Pi reads the key at
-// the answer's first model call and again after a 401, and it reads the file or runs the command
-// under its own environment in an empty directory of the answer engine's own: so File is absolute,
-// and a key command names its program and its files by absolute path and takes its inputs as
-// arguments. For web_search, the daemon reads the key again on each search (Read), so a key the
-// operator rotates, or a short-lived token a command mints, is the one each search carries.
 type AnswerCredential struct {
 	File    string
 	Command string
-	// key is the provider's place in the file (`answers.providers.anthropic`, or
-	// `answers.providers[2]` for a name of no key's shape, readAnswerProviders), which every
-	// refusal names.
-	key string
+	key     string
 }
 
-// Read is the provider's key now, as the daemon reads it for each web_search call: the file read
-// again, or the command run again (under sh, with the daemon's environment less its NATS seeds,
-// ended with ctx), its surrounding whitespace trimmed. An answer's model calls do not call it:
-// Oh My Pi reads the key for them (AnswerCredential). An unreadable or empty file, and a command
-// that fails or prints nothing, are refusals naming the key; no refusal and no log line carries
-// the key itself.
 func (c AnswerCredential) Read(ctx context.Context) (string, error) {
 	switch {
 	case c.File != "":
@@ -133,8 +75,6 @@ func (c AnswerCredential) Read(ctx context.Context) (string, error) {
 	}
 }
 
-// AnswerPrice is one model's `answers.prices` entry, each USD per million tokens: input read
-// fresh, output, input written to the provider's cache, and input read from it.
 type AnswerPrice struct {
 	Input      float64
 	Output     float64
@@ -142,27 +82,11 @@ type AnswerPrice struct {
 	CacheRead  float64
 }
 
-// ConversationStore is the settled `answers.conversation_store`: the daemon's own way into the
-// database the deployment's conversations live in. Under runtime.kubernetes.session_store postgres,
-// DSNFile is the file holding that database's postgres:// URL, kept as an absolute path that no
-// daemon code reads yet: an absolute one as written, and a relative one resolved against the
-// file's directory, and against the working directory too where the file was named by a relative
-// path (absoluteUnderConfig); under runtime.tmux.session_store postgres it is
-// runtime.tmux.session_dsn_file, kept the same way (resolveTmux), the file the daemon is to share
-// with its panes. Under cloudsql-iam, Database is the instance and database
-// runtime.kubernetes.session_database names with the IAM login the daemon signs in as. Both are
-// empty under runtime tmux's files store, whose conversations are files on the daemon's own host.
 type ConversationStore struct {
 	DSNFile  string
 	Database ompsessions.Database
 }
 
-// AnswerBounds are `answers.bounds`: how long one answer may take, how many model calls it may make
-// and how many tokens each may write; how long one `gh` or `dispatch` call may run and how much of
-// its output, or of a web search's result, the model reads; how many gh and dispatch calls one
-// answer may make, counted per tool (at most GHCalls gh calls, and apart from them at most GHCalls
-// dispatch calls; a web search has a bound of its own, which the loop's web search tool holds);
-// how many questions the project answers at once; and how many USD the project spends a UTC day.
 type AnswerBounds struct {
 	Answer        time.Duration
 	ModelCalls    int
@@ -174,7 +98,6 @@ type AnswerBounds struct {
 	DailyUSD      float64
 }
 
-// defaultAnswerBounds are the bounds a file that sets none runs on.
 func defaultAnswerBounds() AnswerBounds {
 	return AnswerBounds{
 		Answer: 180 * time.Second, ModelCalls: 8, OutputTokens: 4000, GHCall: 30 * time.Second,
@@ -182,36 +105,23 @@ func defaultAnswerBounds() AnswerBounds {
 	}
 }
 
-// answersFile is `answers` as the file wrote it: everything but what needs the runtime (which
-// conversation_store key applies) and the file's directory (where api_key_file and routes_file
-// are, and so which providers the routes file names). providers is empty for a block that names
-// no provider, which leaves the loop off (resolveAnswers); providerKeys are every key of
-// `answers.providers` in the file's order, one written with no value among them, each of which
-// the routes file must name.
 type answersFile struct {
-	routesFile   string
-	providers    map[AnswerProvider]AnswerEndpoint
-	providerKeys []providerKey
-	prices       map[string]AnswerPrice
-	bounds       AnswerBounds
-	webSearch    *AnswerWebSearch
-	// storeSet is whether the file sets conversation_store at all; dsnFile and user are its keys,
-	// "" when unset.
+	routesFile    string
+	providers     map[AnswerProvider]AnswerEndpoint
+	providerKeys  []providerKey
+	prices        map[string]AnswerPrice
+	bounds        AnswerBounds
+	webSearch     *AnswerWebSearch
 	storeSet      bool
 	dsnFile, user string
 }
 
-// providerKey is one key of `answers.providers` as the file wrote it: the provider's name, the
-// node the name is written at, and field, the path every refusal of the provider names it by
-// (memberField): `answers.providers.<name>`, or `answers.providers[n]` where the name has no key's
-// shape (keyShape), since a refusal names such a word by its place and never as written.
 type providerKey struct {
 	name  AnswerProvider
 	node  *yaml.Node
 	field string
 }
 
-// readAnswers reads `answers`; nil for an unset or null block, which leaves the loop off.
 func readAnswers(value *yaml.Node, key string) (*answersFile, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -251,15 +161,6 @@ func readAnswers(value *yaml.Node, key string) (*answersFile, error) {
 	return read, nil
 }
 
-// readAnswerProviders reads `answers.providers`: each key the name `answers.routes_file` gives a
-// provider, whatever API the provider uses, and each value its endpoint (readAnswerEndpoint).
-// Whether the routes file names each key is resolveAnswers' to check, since the file is found
-// against the directory of legion.yaml, so every key is kept for it (providerKey), one written
-// with no value among them, which names no provider here, as an unset key. A name of no key's
-// shape (keyShape) is named in every refusal by its place, `answers.providers[n]` (memberField),
-// never as written: it can be a token pasted where the name goes. An absent or null key and an
-// empty mapping name none, which answers no provider and leaves the loop off (resolveAnswers); a
-// mapping that names a provider and gives none of them an endpoint is refused.
 func readAnswerProviders(value *yaml.Node, key string) (map[AnswerProvider]AnswerEndpoint, []providerKey, error) {
 	if value == nil {
 		return nil, nil, nil
@@ -298,8 +199,6 @@ func readAnswerProviders(value *yaml.Node, key string) (map[AnswerProvider]Answe
 	return providers, keys, nil
 }
 
-// readAnswerEndpoint reads one provider: its base_url, and exactly one of api_key_file and
-// api_key_command, the GitHub App's private_key_command pattern.
 func readAnswerEndpoint(value *yaml.Node, key string) (AnswerEndpoint, error) {
 	if value.Kind != yaml.MappingNode {
 		return AnswerEndpoint{}, fmt.Errorf("%s must be a mapping", key)
@@ -329,12 +228,6 @@ func readAnswerEndpoint(value *yaml.Node, key string) (AnswerEndpoint, error) {
 	return AnswerEndpoint{BaseURL: base, Credential: credential}, nil
 }
 
-// readAnswerPrices reads `answers.prices`: at least one model, each a model of a provider
-// `answers.providers` names, priced in full. A block that names no provider has nothing to price,
-// so the key may then be absent, null or empty; a model it does price is refused, its provider
-// being one the block does not name. A model whose provider has no key's shape (keyShape) is named
-// by its place, `answers.prices[n]` (memberField), in every refusal after its id parses, as such a
-// provider is under `answers.providers`, since its id holds the provider as written.
 func readAnswerPrices(value *yaml.Node, key string, providers map[AnswerProvider]AnswerEndpoint) (map[string]AnswerPrice, error) {
 	if value == nil {
 		if len(providers) == 0 {
@@ -388,8 +281,6 @@ func readAnswerPrices(value *yaml.Node, key string, providers map[AnswerProvider
 	return prices, nil
 }
 
-// readAnswerPrice reads one model's prices, every one of the four required: a price left out
-// would be a cost the daily limit never counts.
 func readAnswerPrice(value *yaml.Node, key string) (AnswerPrice, error) {
 	if value.Kind != yaml.MappingNode {
 		return AnswerPrice{}, fmt.Errorf("%s must be a mapping of input, output, cache_write and cache_read", key)
@@ -421,13 +312,6 @@ func readAnswerPrice(value *yaml.Node, key string) (AnswerPrice, error) {
 	return price, nil
 }
 
-// readAnswerWebSearch reads `answers.web_search`, nil for an unset or null block: model, an
-// Anthropic model id (`anthropic/<model>`), since every search is Anthropic's web search tool on
-// its Messages API, and price_per_search, a non-negative number of USD per search, both required.
-// Where providers names anthropic, model must be one prices prices, since a search call's tokens
-// are priced there. Where it names none, the block is held to its shape all the same and the loop
-// offers no tool (Answers.WebSearchOff): prices can then price no Anthropic model, so that one
-// rule waits for the provider.
 func readAnswerWebSearch(value *yaml.Node, key string, providers map[AnswerProvider]AnswerEndpoint, prices map[string]AnswerPrice) (*AnswerWebSearch, error) {
 	if value == nil {
 		return nil, nil
@@ -464,8 +348,6 @@ func readAnswerWebSearch(value *yaml.Node, key string, providers map[AnswerProvi
 	return &AnswerWebSearch{Model: model, PricePerSearch: *price}, nil
 }
 
-// readConversationStore reads `answers.conversation_store`'s two keys; which one the runtime's
-// store needs is resolveAnswers' to say.
 func readConversationStore(value *yaml.Node, key string) (dsnFile, user string, err error) {
 	if value.Kind != yaml.MappingNode {
 		return "", "", fmt.Errorf("%s must be a mapping", key)
@@ -483,8 +365,6 @@ func readConversationStore(value *yaml.Node, key string) (dsnFile, user string, 
 	return dsnFile, user, nil
 }
 
-// readAnswerBounds reads `answers.bounds` over the defaults: each count a positive integer, each
-// duration a positive number of seconds within the timer bound, daily_usd a positive number.
 func readAnswerBounds(value *yaml.Node, key string) (AnswerBounds, error) {
 	bounds := defaultAnswerBounds()
 	if value == nil {
@@ -531,7 +411,6 @@ func readAnswerBounds(value *yaml.Node, key string) (AnswerBounds, error) {
 	return bounds, nil
 }
 
-// readNumber reads a finite number, an integer or a decimal; nil for an unset key.
 func readNumber(value *yaml.Node, key string) (*float64, error) {
 	if value == nil || value.Tag == "!!null" {
 		return nil, nil
@@ -543,23 +422,6 @@ func readNumber(value *yaml.Node, key string) (*float64, error) {
 	return &number, nil
 }
 
-// resolveAnswers settles `answers` once the runtime is: routes_file, each api_key_file and
-// conversation_store.dsn_file kept as absolute paths (absoluteUnderConfig), an absolute one as
-// written and a relative one resolved against the file's directory, and against the working
-// directory too where the file was named by a relative path (a refusal naming the key where the
-// working directory cannot be read), the routes file read and every key of `answers.providers`
-// held to a provider it names (checkRoutesFile), and the conversation store the runtime's own
-// store needs (conversationStoreOf). A block that names no model provider, or no such store, or
-// that the file sets beside `dispatch_token_broker: true`, leaves cfg.Answers nil, the loop off as
-// with no block, and adds one line to cfg.Warnings saying why: the broker line whatever else is
-// missing, since under the broker nothing the block names turns the loop on; else the provider
-// line when both are missing, since without a provider no store would turn the loop on. Every
-// other key of the block was already read and held to its rules, and a routes file that is set is
-// read and a conversation_store key the runtime does not use is refused before any line, so a
-// malformed block is refused, never turned off.
-//
-// It reads cfg.DispatchTokenBroker, so the order of resolve matters: resolve settles that field
-// (resolveDispatchTokenBroker) before it settles `answers`.
 func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	read := file.Answers
 	if read == nil {
@@ -584,8 +446,6 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	case cfg.DispatchTokenBroker:
 		off = answersOffUnderBroker(cfg.Project)
 	case len(read.providers) == 0:
-		// With no connection to the conversation store either, the line names both things to
-		// set, so an operator who follows it meets no second line at the next boot.
 		if off != "" {
 			off = answersOffWithNoProvider + answersOffAndNoStore
 		} else {
@@ -618,13 +478,6 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	return nil
 }
 
-// absoluteUnderConfig is the path an `answers` path key, runtime.tmux.session_dsn_file or an entry
-// of runtime.tmux.pi_config_files names, as the load keeps it: an absolute path exactly as written,
-// never cleaned, since `<dir>/link/../models.yml`, where link is a symbolic link, names the file
-// the kernel finds through the link's target, and its cleaned form `<dir>/models.yml` another
-// file; a relative one resolved against configDir (underConfig), and against the working directory
-// too where configDir is relative, the file having been named by a relative path. key is the key a
-// refusal names, where the working directory cannot be read.
 func absoluteUnderConfig(path, configDir, key string) (string, error) {
 	resolved := underConfig(path, configDir)
 	if filepath.IsAbs(resolved) {
@@ -637,15 +490,6 @@ func absoluteUnderConfig(path, configDir, key string) (string, error) {
 	return absolute, nil
 }
 
-// checkRoutesFile reads the routes file at path, `answers.routes_file` resolved, and holds each of
-// keys, every key of `answers.providers`, to the name of a provider the file names: a key of its
-// top-level `providers` mapping, as Oh My Pi's models.yml writes it
-// (deploy/kubernetes/operator-route/models.yml), whatever API the provider uses. A file that could
-// not be read is refused naming the key and why alone (unreadable), and one that does not parse,
-// or holds no such mapping, naming the key and what is wrong: never the path, where a token can
-// stand pasted in place of one, nor the file's text, since an Oh My Pi provider can carry its key
-// in it (`apiKey`). A key the file does not name is refused by its field, and by its field and line
-// where its name has no key's shape (providerKey), never as written.
 func checkRoutesFile(path string, keys []providerKey) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -684,15 +528,6 @@ func checkRoutesFile(path string, keys []providerKey) error {
 	return nil
 }
 
-// conversationStoreOf is the connection the daemon reads conversations through, given where the
-// runtime keeps them: a postgres:// URL's file under session_store postgres, kept as an absolute
-// path (absoluteUnderConfig), and under runtime tmux's,
-// runtime.tmux.session_dsn_file, kept so by resolveTmux; its own IAM login on session_database's
-// instance under cloudsql-iam; none under runtime tmux's files store, whose conversations are files
-// on the daemon's own host. Each store refuses the key it does not use, as runtime.kubernetes'
-// session keys do; under runtime tmux the block names nothing. A database store whose own key is
-// unset answers off, the warning that the loop is off (answersOff), in place of a store: a
-// deployment that names no connection runs as one without `answers`.
 func conversationStoreOf(read *answersFile, configDir string, rt Runtime) (store ConversationStore, off string, err error) {
 	k := rt.Kubernetes
 	if k == nil {
@@ -730,43 +565,23 @@ func conversationStoreOf(read *answersFile, configDir string, rt Runtime) (store
 		database.User = read.user
 		return ConversationStore{Database: database}, "", nil
 	default:
-		// No file reaches this: readSessionStore admits only the two database stores.
 		return ConversationStore{}, "", fmt.Errorf("%s cannot read conversations under %s %q", answersKey, sessionStoreKey, kind)
 	}
 }
 
-// answersOff is the warning for a file that sets `answers` and leaves key unset, the one
-// connection to the conversation store its session store kind reads through. It says the loop is
-// off, that a message to a stopped agent is refused and dropped as with no block, and that setting
-// key to what, the value it names, turns the loop on. It is a warning and not a refusal so that a
-// deployment that sets `answers` before it has that connection still boots as it does without the
-// block.
 func answersOff(key string, kind ompsessions.StoreKind, what string) string {
 	return fmt.Sprintf("%s is set, but the answer loop is off: under %s %s, %s names the daemon's connection to the conversation store, and the file sets none, so a message to a stopped agent is refused and dropped as it is without %s; to turn the loop on, set %s to %s",
 		answersKey, sessionStoreKey, kind, key, answersKey, key, what)
 }
 
-// answersOffWithNoProvider is the warning for a file that sets `answers` and names no model
-// provider, its `providers` absent, null or empty: the loop is off, a message to a stopped agent is
-// refused and dropped as with no block, and what turns the loop on. A warning, not a refusal, for
-// the reason answersOff gives: such a deployment boots as it does without the block.
 const answersOffWithNoProvider = answersKey + " is set, but the answer loop is off: " + answersKey +
 	".providers names no model provider the loop may call, so a message to a stopped agent is refused and dropped as it is without " +
 	answersKey + "; to turn the loop on, set " + routesFileKey + " to the Oh My Pi model-routes file the agents read, " +
 	answersKey + ".providers to at least one of its providers with its base_url and its key, and " +
 	answersKey + ".prices to the price of each model the loop may answer on"
 
-// answersOffAndNoStore ends answersOffWithNoProvider for a Kubernetes file that names no
-// connection to the conversation store either.
 const answersOffAndNoStore = ", and " + conversationStoreKey + " to the daemon's connection to the conversation store as well"
 
-// answersOffUnderBroker is the warning for a file that sets `answers` beside
-// `dispatch_token_broker: true`. The broker's token proves only the daemon's own session,
-// legion-daemon:<project> (internal/dispatch's DaemonSession), so Dispatch refuses with it every
-// reply the loop writes there in a stopped agent's name; and the loop's dispatch tool has no
-// Dispatch token for an agent's session, since the broker leaves dispatch_token_file unset. No key
-// of the block turns the loop on then, so the line names none. A warning, not a refusal, for the
-// reason answersOff gives: such a deployment boots as it does without the block.
 func answersOffUnderBroker(project string) string {
 	return fmt.Sprintf("%s is set, but the answer loop is off: dispatch_token_broker is set, so the daemon's Dispatch credential acts only as legion-daemon:%s; Dispatch refuses a reply written in a stopped agent's name with it, and the loop's dispatch tool has no Dispatch token for an agent's session; a message to a stopped agent is handled as it is without %s",
 		answersKey, project, answersKey)

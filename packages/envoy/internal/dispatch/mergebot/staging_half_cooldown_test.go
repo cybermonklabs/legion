@@ -17,7 +17,7 @@ func TestPendingHalfBlockedOnlyByCooldownIsNotConsumed(t *testing.T) {
 			split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
 			if cooling {
 				st := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA, Members: r.group.Members[:2]}
-				if ok, err := r.s.StartStaging(t.Context(), st); err != nil || !ok {
+				if ok, err := r.s.StartStaging(t.Context(), st, nil); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
 				if ok, err := r.s.EndStalledStaging(t.Context(), stagingRepo, st.ID, st.Progress(), "temporary worker outage", mergebot.ModeStage); err != nil || !ok {

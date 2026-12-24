@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// checkerPlan is the plan `implementer checker` of issue at generation, its one task a in state at
-// place: the implementer at step 1, then checker, a role of the issue's plan, at step 2.
 func checkerPlan(issue string, generation uint64, state TaskState, place TaskPlace) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
 	tasks := []PlanTask{{Issue: issue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: state, Place: place}}
@@ -24,9 +22,6 @@ func checkerPlan(issue string, generation uint64, state TaskState, place TaskPla
 	return v, tasks, steps
 }
 
-// stepRun starts the run of the step at place of task of issue at generation, by the claim of
-// agent, as the delivered start of that step opens it, and answers it: the run the issue's step
-// role is read from (stepRoleSQL).
 func stepRun(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, agent claim.Agent) Run {
 	t.Helper()
 	token, err := claim.AgentToken("legion", issue, agent)
@@ -37,22 +32,8 @@ func stepRun(t *testing.T, tx pgx.Tx, issue string, generation uint64, task stri
 	return run
 }
 
-// An issue reads the running step its task stands at, from its plan rows, with the issue: the
-// plan `implementer checker` at its second step reads checker at step through Issue, Issues,
-// LiveIssues, SlottedIssues and TreeIssues alike, and RunningAt(step) answers it. An issue held from
-// that step, its task held, reads it too, held, so RunningAt of the phase its hold left answers
-// checker while RunningAt(held) answers none. An issue on the default plan of today's line reads
-// none at step, and so does one whose rows of that plan are of another generation. An issue at step
-// keeps its slot and is at work.
-//
-// Each write of an issue's standing (PutStanding) records in issues.observed_step_role the role of
-// the step it stands at, read from its step-run rows as the write finds them (stepRoleSQL):
-// the issue at step and the one held from it, whose held task's run stays open, record checker, the
-// role of that open run; the one held from it for its stopped task (HoldTaskStopped, its task
-// TaskStopped) records checker too, the role of the run its stop ended; and the two issues on
-// today's line record none. Dispatch publishes that column as the role of the step an issue runs or
-// is held from, so a stopped task, which is no running step, still gives its issue's step role.
 func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -171,7 +152,6 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 	})
 }
 
-// roleAtStep is the role of issue's first running step at step, "" where none runs there.
 func roleAtStep(issue Issue) claim.Role {
 	if at := issue.RunningAt(phase.Step); len(at) > 0 {
 		return at[0].Role
@@ -179,20 +159,8 @@ func roleAtStep(issue Issue) claim.Role {
 	return ""
 }
 
-// A step that waits for its agent is no running step (Issue.Running, pods.RunningColumn), and its
-// start, whose delivery opens its run, has not been delivered, so the role each write of an issue's
-// standing records in issues.observed_step_role (stepRoleSQL, over the open runs) is never the
-// role of a step that waits: tasks a and b of LEGION-213, at step, stand at their second steps, a
-// at its checker's, which waits for its agent, and b at its critic's, whose run is open. Written
-// while a waits, the issue records critic, b's role, though a comes first in task id order;
-// written again once a's wait has ended and its delivered start opened its run, it records checker,
-// a's.
-//
-// The fault it catches is the recorded role read from a running task's place rather than from its
-// open run, a role the issue's running steps never hold while a waits (its control: stepRoleSQL
-// as the release before wrote it, the role of the plan_steps row at the place of each running task
-// at step, under which the issue records checker while a waits).
 func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -235,30 +203,14 @@ func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
 	}
 }
 
-// An issue at step records the role of the custom step in its own scope (stepRoleSQL),
-// selected from its stored runs (Issue.RunWorkerAt), whatever the count of its tasks at a step.
-// Each issue below has tasks a and b at their second steps and is written after their runs start:
-//
-//   - LEGION-214 has two tasks at the phase step, a at its checker's step and b at its linter's,
-//     and records checker, a's, the first in task id order;
-//   - LEGION-215 has one task there while another runs another step: a at its tester's step, which
-//     runs as testing, and b at its checker's, which puts the issue at step, since the workflow
-//     ranks step before testing (its issuePhaseOfTasks). It records checker, b's, though a comes
-//     first in task id order.
-//
-// The fault it catches is a step role read from every task of the issue at a step, not from the
-// step of its own scope: the first task at any step in task id order records tester for
-// LEGION-215. Its control is observed_step_role written by one subquery over every task at a step,
-// with no order and no limit, under which the write of LEGION-214 is refused: more than one row
-// returned by a subquery used as an expression.
 func TestAnIssueAtStepRecordsTheStepRoleOfItsOwnScope(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
 	at := TaskPlace{Kind: PlaceStep, Position: 2}
 	for _, tc := range []struct {
-		key string
-		// a and b are the roles of the second steps of tasks a and b, each after the implementer's.
+		key  string
 		a, b string
 		want claim.Role
 	}{
@@ -300,28 +252,13 @@ func TestAnIssueAtStepRecordsTheStepRoleOfItsOwnScope(t *testing.T) {
 	}
 }
 
-// The read of an issue serves a step role where the issue's step-run rows put it at step, and
-// none where they put it at any other phase, whatever the copy of its phase (issues.phase) says,
-// which only the workflow's one writer keeps. Each issue below runs the plan `implementer checker`
-// for each task, the checker's run of its task open, and its copy is written over by hand to name
-// another phase than its rows put it at:
-//
-//   - The first issue's one task a stands at its checker's step, so its rows put it at step: its copy
-//     says implementing, and it reads checker;
-//   - The second issue's task a stands at its implementer's step and b at its checker's: step ranks as
-//     implementing and a comes first in task id order, so its rows put it at implementing (the
-//     workflow's issuePhaseOfTasks): its copy says step, and it reads no step role.
-//
-// The fault it catches is the step role's gate read from issues.phase (its control:
-// observedStepRoleColumn as the release before wrote it, under which the first issue reads none and
-// the second reads checker).
 func TestAnIssuesStepRoleIsGatedByItsRowsAndNotTheCopyOfItsPhase(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
 	for _, tc := range []struct {
-		key string
-		// places is the place of each task of the issue, in task id order.
+		key    string
 		places []TaskPlace
 		copied phase.Phase
 		want   claim.Role

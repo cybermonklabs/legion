@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -87,14 +88,23 @@ var (
 	heldDelete       = "$JS.API.CONSUMER.DELETE." + bus.Stream + "." + explicitDaemonDurable
 )
 
+// The github_rate subjects the two daemons publish their GitHub API use on, under Daemon()'s
+// notifications.envoy.github_rate.>, which the notification stream stores: the static daemon an
+// installation's subject, the one in the daemon row of natslayout/reviewed's supported operations,
+// and the explicit daemon a subject of a program with no scope.
+var (
+	heldDaemonRate   = "notifications.envoy.github_rate.acme._"
+	heldExplicitRate = "notifications.envoy.github_rate._none.explicit-daemon"
+)
+
 // A server from the held render, with the notification stream holding a message: the held
-// daemon's JetStream request (a consumer create) and its acknowledgement, the held session's
-// _INBOX.> publish, the explicit permissions daemon's JetStream request (its project's consumer
-// delete) and its acknowledgement, and the > user's stream info and acknowledgement (row
-// wildcard-allow) are each refused, read from the server's error, and the stored state is
-// unchanged: no consumer is made or deleted, no acknowledgement is taken, no inbox receives the
-// session's publish. A listener, which has a stop path, keeps its grant: its stream info is
-// answered.
+// daemon's JetStream request (a consumer create), its acknowledgement and its github_rate publish,
+// the held session's _INBOX.> publish, the explicit permissions daemon's JetStream request (its
+// project's consumer delete), its acknowledgement and its github_rate publish, and the > user's
+// stream info and acknowledgement (row wildcard-allow) are each refused, read from the server's
+// error, and the stored state is unchanged: no consumer is made or deleted, no acknowledgement is
+// taken, no github_rate message is stored, no inbox receives the session's publish. A listener,
+// which has a stop path, keeps its grant: its stream info is answered.
 func TestTheHeldRenderRefusesEachHeldWritersRequests(t *testing.T) {
 	t.Parallel()
 	h := heldRigHub(t)
@@ -114,6 +124,12 @@ func TestTheHeldRenderRefusesEachHeldWritersRequests(t *testing.T) {
 		requireRefusedPublish(t, c, ack, "", []byte("+ACK"))
 		require.Equal(t, 1, ackPending(t, consumer), "the held render took an acknowledgement")
 	}
+	refusedRate := func(t *testing.T, c *rigClient, subject string) {
+		t.Helper()
+		requireRefusedPublish(t, c, subject, c.NewInbox(), []byte("rate"))
+		_, err := held.stream.GetLastMsgForSubject(rigContext(t), subject)
+		require.ErrorIs(t, err, jetstream.ErrMsgNotFound, "the held render stored %s", subject)
+	}
 
 	t.Run("daemon", func(t *testing.T) {
 		t.Parallel()
@@ -121,6 +137,7 @@ func TestTheHeldRenderRefusesEachHeldWritersRequests(t *testing.T) {
 		refusedRequest(t, daemon, heldDaemonCreate, consumerCreate("held-daemon-created"))
 		require.False(t, consumerExists(t, held.stream, "held-daemon-created"), "the held daemon made a consumer")
 		refusedAck(t, daemon, "held-daemon")
+		refusedRate(t, daemon, heldDaemonRate)
 	})
 	t.Run("session", func(t *testing.T) {
 		t.Parallel()
@@ -141,6 +158,7 @@ func TestTheHeldRenderRefusesEachHeldWritersRequests(t *testing.T) {
 		refusedRequest(t, daemon, heldDelete, nil)
 		require.True(t, consumerExists(t, held.stream, explicitDaemonDurable), "the held explicit daemon deleted a consumer")
 		refusedAck(t, daemon, "held-explicit-daemon")
+		refusedRate(t, daemon, heldExplicitRate)
 	})
 	t.Run("wildcard-allow", func(t *testing.T) {
 		t.Parallel()
@@ -156,9 +174,10 @@ func TestTheHeldRenderRefusesEachHeldWritersRequests(t *testing.T) {
 
 // The held render applied and then the release render: a server started from the held render,
 // where the daemon's request is refused, reloads the release render, and from it each client the
-// held render replaced succeeds: the daemon makes its consumer and acknowledges, the session's
-// _INBOX.> publish is delivered, the explicit permissions daemon deletes its project's consumer
-// and acknowledges, and the > user reads the stream's info and acknowledges.
+// held render replaced succeeds: the daemon makes its consumer, acknowledges and has its
+// github_rate publish stored, the session's _INBOX.> publish is delivered, the explicit
+// permissions daemon deletes its project's consumer, acknowledges and has its github_rate publish
+// stored, and the > user reads the stream's info and acknowledges.
 func TestTheReleaseRenderRestoresEveryHeldGrant(t *testing.T) {
 	t.Parallel()
 	h := heldRigHub(t)
@@ -183,6 +202,16 @@ func TestTheReleaseRenderRestoresEveryHeldGrant(t *testing.T) {
 			return pending, pending == 0
 		})
 	}
+	storedRate := func(t *testing.T, c *rigClient, subject string) {
+		t.Helper()
+		msg := requireAPIAnswer(t, c.Conn, subject, []byte("rate"))
+		var ack pubAck
+		require.NoError(t, json.Unmarshal(msg.Data, &ack), "%s's answer %q is no PubAck", subject, msg.Data)
+		require.Equal(t, released.stream.CachedInfo().Config.Name, ack.Stream, "%s's PubAck", subject)
+		stored, err := released.stream.GetLastMsgForSubject(rigContext(t), subject)
+		require.NoError(t, err, "the release render stored nothing on %s", subject)
+		require.Equal(t, "rate", string(stored.Data))
+	}
 
 	t.Run("daemon", func(t *testing.T) {
 		t.Parallel()
@@ -190,6 +219,7 @@ func TestTheReleaseRenderRestoresEveryHeldGrant(t *testing.T) {
 		answered(t, daemon.Conn, heldDaemonCreate, consumerCreate("held-daemon-created"))
 		require.True(t, consumerExists(t, released.stream, "held-daemon-created"), "the daemon's consumer create made no consumer")
 		acked(t, daemon, "held-daemon")
+		storedRate(t, daemon, heldDaemonRate)
 	})
 	t.Run("session", func(t *testing.T) {
 		t.Parallel()
@@ -209,6 +239,7 @@ func TestTheReleaseRenderRestoresEveryHeldGrant(t *testing.T) {
 		answered(t, daemon.Conn, heldDelete, nil)
 		require.False(t, consumerExists(t, released.stream, explicitDaemonDurable), "the explicit daemon's delete left its consumer")
 		acked(t, daemon, "held-explicit-daemon")
+		storedRate(t, daemon, heldExplicitRate)
 	})
 	t.Run("wildcard-allow", func(t *testing.T) {
 		t.Parallel()
