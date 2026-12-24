@@ -730,8 +730,9 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 	token := mustClaimToken(t, key, role)
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
 		ArtifactID: "one-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+	branch := claim.IssueBranch(key)
 	tasks := []record.PlanTask{{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Make the change.",
-		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}}}
+		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}, Branch: branch}}
 	steps := []record.PlanStep{
 		{Issue: key, Generation: generation, Task: task, Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: generation, Task: task, Position: place, Role: string(role), Type: "testing"},
@@ -743,10 +744,18 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 			Status: status, DispatchStatus: status, HandedOver: true}, phase.Admitted); err != nil {
 			return err
 		}
-		if err := seedRunningPlan(ctx, tx, records, version, tasks, steps,
-			map[string]record.RunEntry{task: {Entry: 1, Task: work, Given: work, From: phase.Implementing}},
-			map[string]claim.Token{task: token}); err != nil {
+		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
+		}
+		started := time.Now().UTC()
+		step := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: place}
+		kept := record.StepRecord{ID: workflow.StepID(key, generation, step, 1), Task: task, Step: place, Kind: step.Kind,
+			Role: string(role), Type: "testing", Agent: string(token), Generation: generation, StartedAt: &started}
+		if _, err := tx.Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at,
+			run, record, entry, entry_task, given_task, entry_from, plan_artifact, plan_version, branch, role)
+			values ($1, $2, $3, 'step', $4, 1, $5, $6, 'open', $7, 1, $8, $8, 'implementing', $9, $10, $11, $12)`,
+			key, generation, task, place, string(token), started, kept, work, version.ArtifactID, version.Version, branch, string(role)); err != nil {
+			return fmt.Errorf("seed the predecessor's testing run: %w", err)
 		}
 		runs, err := records.OpenRuns(ctx, tx, []string{key})
 		if err != nil {

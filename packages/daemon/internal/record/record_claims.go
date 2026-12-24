@@ -277,7 +277,7 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, key string, g
 				return err
 			}
 			claims[i].MergedInMerging = MergedInMerging(merge, at)
-		} else if found && run.Ref.Generation() == generation && run.Ref.Kind() == PlaceStep && run.Mark != RunOpen {
+		} else if at == phase.Merging && found && run.Ref.Generation() == generation && run.Ref.Kind() == PlaceStep && run.Mark != RunOpen {
 			if !planRead {
 				plan, err = store.Plan(ctx, tx, key, generation)
 				if err != nil {
@@ -293,7 +293,7 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, key string, g
 			if err != nil {
 				return err
 			}
-			claims[i].MergedInMerging = MergedInMerging(merge, phase.Merging)
+			claims[i].MergedInMerging = MergedInMerging(merge, at)
 		}
 	}
 	return nil

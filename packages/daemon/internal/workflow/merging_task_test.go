@@ -102,7 +102,7 @@ func TestTheMergeOfTheOneTaskAtItsMergeMovesItsIssueOn(t *testing.T) {
 	pool, engine := migratedPool(t), returnEngine()
 	root := stepRoot(t, pool, phase.Merging)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1), doesNotMerge: true},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning,
 			place: record.TaskPlace{Kind: record.PlaceMerge}})
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().DeletePullRequest(t.Context(), tx, root.Repo, 42) })
