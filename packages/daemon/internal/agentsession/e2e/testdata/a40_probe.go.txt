@@ -98,9 +98,14 @@ func init() {
 			free, stacks := samples[4].Value.Uint64(), samples[5].Value.Uint64()+samples[6].Value.Uint64()
 			total := samples[7].Value.Uint64()
 			other := total - inUse - released - free - stacks
-			if _, err := fmt.Fprintf(f, "%s %d %d %d %d %d %d %d %d %d %d %d %d\n", phase, now.UnixMilli(), anon, peak,
+			var ticks syscall.Rusage
+			if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ticks); err != nil {
+				panic(err)
+			}
+			cpuMicros := (ticks.Utime.Nano() + ticks.Stime.Nano()) / 1000
+			if _, err := fmt.Fprintf(f, "%s %d %d %d %d %d %d %d %d %d %d %d %d %d\n", phase, now.UnixMilli(), anon, peak,
 				inUse, released, objects, samples[3].Value.Uint64(), free, stacks, other, samples[8].Value.Uint64(),
-				samples[9].Value.Uint64()); err != nil {
+				samples[9].Value.Uint64(), cpuMicros); err != nil {
 				panic(err)
 			}
 		}

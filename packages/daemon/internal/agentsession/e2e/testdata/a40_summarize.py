@@ -80,9 +80,13 @@ def summarize(out):
                             rss = max(float(mem[role, phase]["rssHwmMiB"]) for phase in PHASES)
                             if [active.get(k) for k in ("role", "turns", "tokens")] != [role, str(n), str(tokens)]:
                                 raise ValueError(f"{path}: incorrect work population")
-                            values = natural.setdefault(role, [[], [], [], [], []])
-                            for readings, value in zip(values, (float(active["idleAnonMiB"]), float(active["anonPeakMiB"]), rss,
-                                                               float(active["anonGrowthMiBPerTurn"]), int(alloc[role,]["bytes"]) / n / MIB), strict=True):
+                            values = natural.setdefault(role, [[], [], [], [], [], []])
+                            workload = alloc[role,]
+                            for readings, value in zip(
+                                values, (float(active["idleAnonMiB"]), float(active["anonPeakMiB"]), rss,
+                                         float(active["anonGrowthMiBPerTurn"]), int(workload["bytes"]) / n / MIB,
+                                         int(workload["cpuMicros"]) / n / 1000), strict=True,
+                            ):
                                 readings.append(value)
                     live = {}
                     if os.environ["A40_COMPANION"] == "1":
@@ -90,7 +94,7 @@ def summarize(out):
                         live = keyed(path, "A40 forced_live ", ("role", "phase"))
                         if set(live) != {(role, p) for role in roles for p in PHASES - {"settled"}}:
                             raise ValueError(f"{path}: incomplete forced-collection census")
-                    for role, (idle, anon, rss, growth, allocated) in sorted(natural.items()):
+                    for role, (idle, anon, rss, growth, allocated, cpu) in sorted(natural.items()):
                         mark = "not-run"
                         if live:
                             base = int(live[role, "idle"]["bytes"])
@@ -102,7 +106,7 @@ def summarize(out):
                                     f"object-drop-MiB={reclaimed:.2f}")
                         print(f"A40 SUMMARY {policy} {mode}/{role} {n}x{tokens} n={count} idle-anon-MiB={spread(idle)} "
                               f"peak-anon-MiB={spread(anon)} peak-RSS-MiB={spread(rss)} anon-MiB/turn={spread(growth)} "
-                              f"allocated-MiB/turn={spread(allocated)} forced-live-MiB={mark}")
+                              f"allocated-MiB/turn={spread(allocated)} cpu-ms/turn={spread(cpu)} forced-live-MiB={mark}")
             if os.getenv("A40_STEPS") == "1":
                 steps(out, policy, mode, count)
 
