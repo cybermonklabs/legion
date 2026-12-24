@@ -42,10 +42,26 @@ func completionRetroPhaseRun(t *testing.T, h *harness, worker liveClaim) {
 	}
 }
 
+func retroOfAnEarlierRunAfterClose(t *testing.T, h *harness) (liveClaim, record.StepRef) {
+	t.Helper()
+	const key, task = "LEGION-208", "a"
+	seedTaskPlan(t, h, key, taskStanding{task: task})
+	seedIssueAt(t, h, key, phase.Done)
+	worker := newLiveClaim(t, h, key, claim.RoleImplementer)
+	generation := seedRetroAfterClose(t, h, key, worker.token, 0)
+	ref := seedRetroStepRun(t, h, worker, generation, task, false)
+	issue := readIssue(t, h, key)
+	issue.Generation++
+	h.recordIssue(*issue)
+	worker.worksRetro(t, generation)
+	return worker, ref
+}
+
 func TestTheClaimedRecordDescribesAnAfterCloseRetroWithoutChangingItsCompletionPhase(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
-	worker, run := newRetroAfterCloseClaim(t, h)
+	worker, ref := retroOfAnEarlierRunAfterClose(t, h)
+	run := ref.Generation()
 	handler := completionMetadataHandler(h, worker.issue)
 	current := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
 	wantCompletionPhase(t, current, "")
@@ -70,9 +86,7 @@ func TestTheClaimedRecordDescribesAnAfterCloseRetroWithoutChangingItsCompletionP
 	assertIssuePhase(t, h, phase.Done)
 
 	completion(t, h.complete(retroReportBy(worker.grant(t))))
-	if got := ratedStepRecords(t, h, worker.issue); got != 1 {
-		t.Fatalf("rated step records = %d, want the retro's one rating", got)
-	}
+	assertRatedRetroStep(t, h, worker, ref)
 	if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil || retro.EndedBy != record.RetroEndReport {
 		t.Fatalf("retro = %+v, want its report recorded", retro)
 	}
@@ -80,12 +94,40 @@ func TestTheClaimedRecordDescribesAnAfterCloseRetroWithoutChangingItsCompletionP
 	if keys := completionKeys(t, h, worker.issue); len(keys) != 0 {
 		t.Fatalf("phase-completion keys = %q, want none for the no-phase report", keys)
 	}
+
+	t.Run("the closed issue's current run", func(t *testing.T) {
+		h, _, facts := newEntryHarness(t)
+		const key, task = "LEGION-208", "a"
+		seedTaskPlan(t, h, key, taskStanding{task: task})
+		worker, run := newRetroAfterCloseClaim(t, h)
+		ref := seedRetroStepRun(t, h, worker, run, task, false)
+		handler := completionMetadataHandler(h, key)
+		body := recordNaming(t, handler, "192.0.2.1:1", key, worker.token, DaemonAPIVersion())
+		wantCompletionPhase(t, body, "retro")
+		wantCompletionRetroReport(t, body, "true")
+
+		completion(t, h.complete(retroReportBy(worker.grant(t))))
+		want := ratedReport(key, worker.token, run)
+		want.Task = task
+		if got := facts.recorded(); !oneRetroReport(got, want) {
+			t.Fatalf("facts = %#v, want only the retro report %#v", got, want)
+		}
+		assertRatedRetroStep(t, h, worker, ref)
+		body = recordNaming(t, handler, "192.0.2.1:1", key, worker.token, DaemonAPIVersion())
+		wantCompletionPhase(t, body, "retro")
+		wantCompletionRetroReport(t, body, "true")
+		assertIssuePhase(t, h, phase.Done)
+		if keys := completionKeys(t, h, key); len(keys) != 0 {
+			t.Fatalf("phase-completion keys = %q, want none for the retro report", keys)
+		}
+	})
 }
 
 func TestTheClaimedRecordKeepsARatedRetroReplayMarkedAfterItsReport(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
-	worker, run := newRetroAfterCloseClaim(t, h)
+	worker, ref := retroOfAnEarlierRunAfterClose(t, h)
+	run := ref.Generation()
 	completion(t, h.complete(retroReportBy(worker.grant(t))))
 	machine, found := h.supervisor.Machine(worker.token)
 	if !found {
@@ -113,9 +155,7 @@ func TestTheClaimedRecordKeepsARatedRetroReplayMarkedAfterItsReport(t *testing.T
 	if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil || retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
 		t.Fatalf("retro after the replay = %+v, want its first report unchanged", retro)
 	}
-	if got := ratedStepRecords(t, h, worker.issue); got != 1 {
-		t.Fatalf("rated step records after the replay = %d, want the first rating alone", got)
-	}
+	assertRatedRetroStep(t, h, worker, ref)
 	assertIssuePhase(t, h, phase.Done)
 	if keys := completionKeys(t, h, worker.issue); len(keys) != 0 {
 		t.Fatalf("phase-completion keys after the replay = %q, want none", keys)
@@ -125,7 +165,8 @@ func TestTheClaimedRecordKeepsARatedRetroReplayMarkedAfterItsReport(t *testing.T
 func TestAnUnratedReportWithCompletionRetroMetadataTakesThePhaseRefusalRoute(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
-	worker, run := newRetroAfterCloseClaim(t, h)
+	worker, ref := retroOfAnEarlierRunAfterClose(t, h)
+	run := ref.Generation()
 	completion(t, h.complete(retroReportBy(worker.grant(t))))
 	handler := completionMetadataHandler(h, worker.issue)
 	body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
@@ -138,9 +179,7 @@ func TestAnUnratedReportWithCompletionRetroMetadataTakesThePhaseRefusalRoute(t *
 	if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil || retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
 		t.Fatalf("retro after the unrated call = %+v, want its report unchanged", retro)
 	}
-	if got := ratedStepRecords(t, h, worker.issue); got != 1 {
-		t.Fatalf("rated step records after the unrated call = %d, want the retro's rating alone", got)
-	}
+	assertRatedRetroStep(t, h, worker, ref)
 	assertIssuePhase(t, h, phase.Done)
 	if keys := completionKeys(t, h, worker.issue); len(keys) != 0 {
 		t.Fatalf("refused phase-completion keys = %q, want none", keys)
@@ -234,6 +273,7 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 		t.Run(name, func(t *testing.T) {
 			h, _, _ := newEntryHarness(t)
 			worker, run := newRetroBesideMergeClaim(t, h)
+			ref := seedRetroStepRun(t, h, worker, run, "a", true)
 			ranStep(t, h, worker.issue, "a", 1, worker.token, false)
 			stands, completionPhase := phase.Merging, "implementing"
 			if held {
@@ -268,9 +308,7 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 					retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
 					t.Fatalf("retro = %+v, want its first report recorded", retro)
 				}
-				if got := ratedStepRecords(t, h, worker.issue); got != 1 {
-					t.Fatalf("rated step records = %d, want the first rating alone", got)
-				}
+				assertRatedRetroStep(t, h, worker, ref)
 				assertIssuePhase(t, h, stands)
 				if held {
 					if issue := readIssue(t, h, worker.issue); issue.Hold == nil || issue.Hold.From != phase.Merging {
@@ -426,7 +464,8 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 
 	t.Run("a new phase task clears a reported retro's marker", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
-		worker, run := newRetroAfterCloseClaim(t, h)
+		worker, ref := retroOfAnEarlierRunAfterClose(t, h)
+		run := ref.Generation()
 		completion(t, h.complete(retroReportBy(worker.grant(t))))
 		handler := completionMetadataHandler(h, worker.issue)
 		body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
@@ -434,7 +473,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		wantCompletionRetroReport(t, body, "true")
 		machine := worker.worksTask(t, supervise.RequestDeliver{
 			ID: "outbox:phase-after-retro-report", Task: "the next phase task",
-			Generation: run, Entry: 1, Phase: phase.Implementing,
+			Generation: issueGeneration(t, h, worker.issue), Entry: 1, Phase: phase.Implementing,
 		})
 		if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
 			t.Fatalf("retire the confirmed phase delivery: %v", err)
@@ -454,9 +493,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 			retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
 			t.Fatalf("retro after its marker cleared = %+v, want its first report unchanged", retro)
 		}
-		if got := ratedStepRecords(t, h, worker.issue); got != 1 {
-			t.Fatalf("rated step records after the marker cleared = %d, want the first rating alone", got)
-		}
+		assertRatedRetroStep(t, h, worker, ref)
 		assertIssuePhase(t, h, phase.Done)
 		if keys := completionKeys(t, h, worker.issue); len(keys) != 0 {
 			t.Fatalf("phase-completion keys after the marker cleared = %q, want none", keys)

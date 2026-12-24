@@ -82,6 +82,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, engine, facts := newEntryHarness(t)
 			implementer, run := newRetroBesideMergeClaim(t, h)
+			ref := seedRetroStepRun(t, h, implementer, run, "a", false)
 			stands := phase.Merging
 			if tc.held {
 				heldByFailure(t, h, key, phase.Merging)
@@ -123,9 +124,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			if retro := runRetroRow(t, h, key, run); retro.EndedAt == nil || retro.Outcome != record.RetroOutcomePassed || retro.EndedBy != record.RetroEndReport {
 				t.Fatalf("the record of %s run %d after the report = %+v, want the retro ended passed by its report", key, run, retro)
 			}
-			if got := ratedStepRecords(t, h, key); got != 1 {
-				t.Fatalf("%s has %d rated step records after the report, want the retro's one: %v", key, got, stepRecordPayloads(t, h, key))
-			}
+			assertRatedRetroStep(t, h, implementer, ref)
 			assertIssuePhase(t, h, stands)
 			if row := phaseRowOf(t, h, key, claim.RoleImplementer); row != nil && (row.Completed() || row.HandoffCommit != "" || row.HandoffRecord != "") {
 				t.Fatalf("the implementer's row after the report = %+v, want no completion, no commit and no handoff record: the report moves nothing", *row)

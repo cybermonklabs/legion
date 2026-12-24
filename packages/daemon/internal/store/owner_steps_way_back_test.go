@@ -46,6 +46,13 @@ func undoSharedReturnReports(t *testing.T, store *Store) {
 	}
 }
 
+func undoPlanTableDependents(t *testing.T, store *Store) {
+	t.Helper()
+	execAll(t, store, taskRetrosWayBack(t), wayBackOf(t, migrations.ExplicitNonMergingTasks, "explicit merge opt-outs"))
+	undoSharedReturnReports(t, store)
+	undoTaskAttestations(t, store)
+}
+
 var (
 	noticeKindsBeforeOwnerSteps = []record.NoticeKind{
 		"phase-finished", "worker-died", "worker-stalled", obsoleteWorkerSilentNotice, "worker-background-stalled", "held",
@@ -188,8 +195,7 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				}
 			}
 
-			undoSharedReturnReports(t, store)
-			undoTaskAttestations(t, store)
+			undoPlanTableDependents(t, store)
 			runPlanRolesWayBack(t, store)
 			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatalf("run the way back %s's header carries: %v", ownerStepsMigration, err)
@@ -265,8 +271,7 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 					}
 				}
 			}
-			undoSharedReturnReports(t, store)
-			undoTaskAttestations(t, store)
+			undoPlanTableDependents(t, store)
 			runPlanRolesWayBack(t, store)
 			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatalf("run the way back %s's header carries: %v", ownerStepsMigration, err)

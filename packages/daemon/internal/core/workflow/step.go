@@ -118,11 +118,17 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if superseding := supersedingEntry(s.Owed, t.ID, place, r.Role, checked.Entry); Superseded(superseding, checked.Entry) {
 		return st.refuse(409, "HANDOFF_RUN_SUPERSEDED", runSupersededWords(s.Issue, r.Role, stands, checked.Entry, superseding))
 	}
-	if step, ok := stepAt(t, place); r.Role == Merger && ok && step.Phase == Merging &&
-		(r.Entry != 0 && r.Entry != checked.Entry || r.Entry == 0 && !sameMergerRun(s, r, checked)) {
-		return st.refuse(409, "HANDOFF_NOT_CURRENT_STEP", notCurrentStepWords(r.Role, t.ID, s.Issue, t.At, stands))
+	step, hasStep := stepAt(t, place)
+	merging := r.Role == Merger && hasStep && step.Phase == Merging
+	checkStale := r.Entry != 0 && checked.Entry != 0 && r.Entry != checked.Entry
+	if checkStale && merging {
+		checkStale = false
+		if r.Entry < checked.Entry {
+			older, known := runAtEntry(s.Runs, r)
+			checkStale = known && older.Task == t.ID && older.Place == place || !known && len(s.Tasks) == 1
+		}
 	}
-	if r.Entry != 0 && checked.Entry != 0 && r.Entry != checked.Entry {
+	if checkStale {
 		switch {
 		case !runsAt(s, stands, r.Role):
 			return st.refuse(409, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
@@ -143,6 +149,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			}
 			return st.refuse(409, "HANDOFF_STALE_ENTRY", staleEntryWords(s.Issue, r.Role, stands, checked.Entry, r.Entry, clause))
 		}
+	}
+	if merging && (r.Entry != 0 && r.Entry != checked.Entry || r.Entry == 0 && !sameMergerRun(s, r, checked)) {
+		return st.refuse(409, "HANDOFF_NOT_CURRENT_STEP", notCurrentStepWords(r.Role, t.ID, s.Issue, t.At, stands))
 	}
 	reported := reportedPhase(s, r, stands)
 	if reported == stands && !reportPlaced(s, t, place, r) {
@@ -505,18 +514,15 @@ func holdsTaskMerge(s State, t Task) bool {
 
 func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	final := !st.s.CloseHeld && canVerifyAtMerge(st.s, t.ID)
 	t.State, t.Wait = TaskDone, ""
-	if final {
-		t.State = TaskVerifying
-	}
 	st.mootAgentTask(t.ID, core.RunEnd)
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.forgetRunningAgent(t.ID)
 	st.s.MergerOwed = mergerOwed(st.s)
 	st.tellEnded(ended)
 	st.emit(Effect{Kind: EffectTakeMerge, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim},
-		Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}, MergeEarly: !final})
+		Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}, MergeEarly: true})
+	st.finishIssueAfterMerge()
 }
 
 func (st *stepping) tellEnded(ended Notice) {

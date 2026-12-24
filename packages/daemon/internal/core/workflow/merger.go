@@ -65,27 +65,6 @@ func allTasksSettledExcept(tasks []Task, except int) bool {
 	return true
 }
 
-func canVerifyAtMerge(s State, task string) bool {
-	if s.OutOfWorkflow || aTaskVerifies(s.Tasks) {
-		return false
-	}
-	var hasOtherMerge, waitsOnPassed bool
-	for _, other := range s.Tasks {
-		if other.ID == task {
-			continue
-		}
-		hasOtherMerge = hasOtherMerge || Merges(other)
-		if inputDone(other) {
-			continue
-		}
-		if !s.Attests || !stepsPassed(other) {
-			return false
-		}
-		waitsOnPassed = true
-	}
-	return !hasOtherMerge || !waitsOnPassed
-}
-
 func (st *stepping) takeStandingMerge(t Task) {
 	step, ok := stepAt(t, t.At)
 	if !ok || step.Phase != Merging || t.State != TaskRunning && t.State != TaskStopped || !onMainByOwnPullRequest(t) {
@@ -99,24 +78,59 @@ func (st *stepping) takeStandingMerge(t Task) {
 }
 
 func (st *stepping) finishIssueAfterMerge() {
-	if st.s.OwnState != "" || st.s.OutOfWorkflow || aTaskVerifies(st.s.Tasks) ||
-		!allTasksSettledExcept(st.s.Tasks, -1) {
+	if st.s.OwnState != "" || st.s.OutOfWorkflow || aTaskVerifies(st.s.Tasks) {
 		return
 	}
-	i := slices.IndexFunc(st.s.Tasks, func(t Task) bool {
-		step, ok := stepAt(t, t.At)
-		return t.State == TaskDone && ok && step.Phase == Merging && onMainByOwnPullRequest(t) && t.PullRepo != "" && t.PullNumber > 0
-	})
-	if i < 0 {
+	mergers, candidate := 0, -1
+	var waitsOnPassed bool
+	for i, task := range st.s.Tasks {
+		step, at := stepAt(task, task.At)
+		if Merges(task) {
+			mergers++
+			if core.TaskDelivered(true, at && step.Phase == Merging && isDone(task)) {
+				if onMainByOwnPullRequest(task) && task.PullRepo != "" && task.PullNumber > 0 {
+					candidate = i
+				}
+				continue
+			}
+			if !isDone(task) || !onMain(task) {
+				return
+			}
+			continue
+		}
+		if !inputDone(task) {
+			if !st.s.Attests || !stepsPassed(task) {
+				return
+			}
+			waitsOnPassed = true
+		}
+	}
+	if candidate < 0 || mergers > 1 && waitsOnPassed {
 		return
 	}
-	t := st.s.Tasks[i]
+	t := st.s.Tasks[candidate]
 	if st.s.CloseHeld {
+		if slices.ContainsFunc(st.effects, func(effect Effect) bool { return effect.Kind == EffectTellCloseHolds }) {
+			return
+		}
 		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
 		return
 	}
+	for i := len(st.effects) - 1; i >= 0; i-- {
+		take := &st.effects[i]
+		if take.Kind != EffectTakeMerge {
+			continue
+		}
+		if at, ok := taskIndex(st.s.Tasks, take.Step.Task); ok {
+			taken := st.s.Tasks[at]
+			taken.State = TaskVerifying
+			st.s.Tasks = putTask(st.s.Tasks, at, taken)
+			take.MergeEarly = false
+			return
+		}
+	}
 	t.State = TaskVerifying
-	st.s.Tasks = putTask(st.s.Tasks, i, t)
+	st.s.Tasks = putTask(st.s.Tasks, candidate, t)
 	st.emit(Effect{Kind: EffectEnterVerifying, Step: StepRecord{Task: t.ID}})
 }
 

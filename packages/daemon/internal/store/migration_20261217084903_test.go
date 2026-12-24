@@ -18,7 +18,8 @@ func severalMergesRollbackResidue(line string) bool {
 		strings.HasPrefix(line, "constraint task_retros.") && !strings.HasPrefix(line, "constraint task_retros.task_retros_issue_generation_fkey ") ||
 		strings.HasPrefix(line, "index task_retros_pkey ") ||
 		strings.HasPrefix(line, "index task_retros_open_tree ") ||
-		line == "column plan_tasks.does_not_merge boolean NO false"
+		line == "column plan_tasks.does_not_merge boolean NO false" ||
+		line == "constraint plan_tasks.plan_tasks_does_not_merge_not_null NOT NULL does_not_merge"
 }
 
 func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *testing.T) {

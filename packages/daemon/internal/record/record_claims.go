@@ -217,6 +217,8 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, key string, g
 	}
 	var waitIssue *Issue
 	waitIssueRead := false
+	var plan *StoredPlan
+	planRead := false
 	for i := range claims {
 		var run Run
 		found := false
@@ -275,6 +277,23 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, key string, g
 				return err
 			}
 			claims[i].MergedInMerging = MergedInMerging(merge, at)
+		} else if found && run.Ref.Generation() == generation && run.Ref.Kind() == PlaceStep && run.Mark != RunOpen {
+			if !planRead {
+				plan, err = store.Plan(ctx, tx, key, generation)
+				if err != nil {
+					return err
+				}
+				planRead = true
+			}
+			task, ok := plan.TaskOf(run.Ref.Task().String())
+			if !ok || task.Place.Kind != PlaceMerge {
+				continue
+			}
+			merge, err := store.MergeRunPullRequestRowOfTask(ctx, tx, key, task.Task)
+			if err != nil {
+				return err
+			}
+			claims[i].MergedInMerging = MergedInMerging(merge, phase.Merging)
 		}
 	}
 	return nil

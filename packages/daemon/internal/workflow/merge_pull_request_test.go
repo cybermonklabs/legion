@@ -335,6 +335,27 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 	}
 }
 
+func TestAParkedRootHandsOverAChildWithAWorkingMergerBesideAnImplementer(t *testing.T) {
+	t.Parallel()
+	m := mergingTasks(t)
+	child := storedIssue(t, m.pool, "LEGION-209")
+	seedRecord(t, m.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, child.Key, child.Generation, "a"), stepPlace(1), record.TaskRunning)
+	})
+	standAsRows(t, m.pool, child.Key)
+	if got := issueAt(t, m.pool, child.Key); got != phase.Implementing {
+		t.Fatalf("premise: the child stands in %s, want implementing while b merges", got)
+	}
+	if handed := handedOver(t, m); !slices.Equal(handed, []string{child.Key}) {
+		t.Fatalf("a parked root hands over %v while b's #45 is open, want %s", handed, child.Key)
+	}
+	m.merge(t)
+	if handed := handedOver(t, m); len(handed) != 0 {
+		t.Fatalf("a parked root hands over %v after #45 merged with no close hold, want none", handed)
+	}
+}
+
 func openCheckOfMerge(ctx context.Context, tx pgx.Tx, e *Engine, child record.Issue) error {
 	merges, _, err := e.mergesOfRun(ctx, tx, child, "the leave")
 	if err != nil {

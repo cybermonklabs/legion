@@ -90,17 +90,46 @@ func (s *Postgres) ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue stri
 }
 
 func ActiveReviewAssignment(ctx context.Context, records Store, tx pgx.Tx, issue string) (*ReviewAssignment, error) {
-	own, err := records.MergePullRequestRow(ctx, tx, issue)
-	if err != nil {
-		return nil, err
-	}
 	assigned, err := records.ReviewAssignmentOf(ctx, tx, issue)
 	if err != nil || assigned == nil {
 		return nil, err
 	}
+	byIssue, err := issueRows(ctx, tx, []string{issue}, fmt.Sprintf("read the pull requests of %s's review assignment", issue), "ActiveReviewAssignment")
+	if err != nil {
+		return nil, err
+	}
+	rows := byIssue[issue]
+	var plan *StoredPlan
+	if len(rows) != 0 {
+		plan = rows[0].plan
+	} else if assigned.OwnPullRequest == 0 {
+		plan, err = records.Plan(ctx, tx, issue, assigned.Generation)
+		if err != nil {
+			return nil, err
+		}
+	}
+	merging := plan.MergingTasks()
+	if len(merging) > 1 {
+		if assigned.OwnPullRequest != 0 && assigned.OwnPullRequest != assigned.Number {
+			return nil, nil
+		}
+		for i := range rows {
+			row := &rows[i]
+			if row.held && row.Number == assigned.Number && strings.EqualFold(row.Repo, assigned.Repo) {
+				return assigned, nil
+			}
+		}
+		return nil, nil
+	}
 	ownNumber := 0
-	if own != nil {
-		ownNumber = own.Number
+	if plan == nil || len(merging) == 1 {
+		task := ""
+		if len(merging) == 1 {
+			task = merging[0]
+		}
+		if at := ownPullRequest(rows, task); at >= 0 {
+			ownNumber = rows[at].Number
+		}
 	}
 	if assigned.OwnPullRequest != ownNumber {
 		return nil, nil

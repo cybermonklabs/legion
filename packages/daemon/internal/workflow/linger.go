@@ -624,7 +624,7 @@ func (e *Engine) judgeMergeWait(ctx context.Context, tx pgx.Tx, key string, appl
 	if issue.Phase == phase.Verifying {
 		return e.judgeVerifyingSet(ctx, tx, *issue, applied, why)
 	}
-	if !awaitsMerge(*issue) {
+	if !InWorkflow(*issue) {
 		return judgedMerge{}, nil
 	}
 	return e.closeAwaitingMerge(ctx, tx, *issue, applied, why)
@@ -712,6 +712,18 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
+	if !awaitsMerge(merged) {
+		if !merged.Merge.Merged() {
+			return judgedMerge{}, nil
+		}
+		stored, err := e.store.Plan(ctx, tx, merged.Key, merged.Generation)
+		if err != nil {
+			return judgedMerge{}, err
+		}
+		if stored == nil || !slices.ContainsFunc(stored.Tasks, stored.TaskDelivered) {
+			return judgedMerge{}, nil
+		}
+	}
 	rows, err := e.store.MergeRunPullRequestRows(ctx, tx, merged.Key)
 	if err != nil {
 		return judgedMerge{}, err
@@ -749,6 +761,9 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 				if err != nil {
 					return judgedMerge{}, err
 				}
+				if task, _ := s.plan.TaskOf(s.Task()); !s.awaitsMerge() && !s.plan.TaskDelivered(task) {
+					continue
+				}
 				if err := e.raisePullRequest(ctx, tx, s, "reconsider-merge", *pr, false, e.now()); err != nil {
 					return judgedMerge{}, err
 				}
@@ -759,7 +774,7 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	if err != nil {
 		return judgedMerge{}, err
 	}
-	if now == nil || !awaitsMerge(*now) {
+	if now == nil || now.Phase == phase.Verifying || !InWorkflow(*now) {
 		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again", "issue", merged.Key, "why", why)
 		return judgedMerge{moved: true}, nil
 	}
@@ -902,7 +917,7 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 			continue
 		}
 		if !done {
-			if member.Phase != phase.Merging {
+			if member.Phase == phase.Held {
 				continue
 			}
 			toLand, err := e.mergeToLand(ctx, tx, member)
@@ -920,15 +935,32 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 
 func (e *Engine) mergeToLand(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
 	rows, err := e.store.MergeRunPullRequestRows(ctx, tx, member.Key)
-	if err != nil {
+	if err != nil || len(rows) == 0 {
+		return false, err
+	}
+	stored, err := e.store.Plan(ctx, tx, member.Key, member.Generation)
+	if err != nil || stored == nil && !awaitsMerge(member) {
 		return false, err
 	}
 	merged := false
-	for _, pr := range rows {
+	for i := range rows {
+		pr := &rows[i]
+		if e.LeftBehind(&member, pr) || e.followedMerge(member, pr) {
+			continue
+		}
+		if stored != nil {
+			if owner, owned := stored.TaskOfBranch(member, pr.Repo, pr.Branch); owned && owner != pr.Task {
+				continue
+			}
+			s, ok := scopeOn(member, stored, pr.Task)
+			if !ok || s.at() != phase.Merging && (member.Phase != phase.Held || !s.awaitsMerge()) {
+				continue
+			}
+		}
 		if pr.State == record.PullRequestOpen {
 			return true, nil
 		}
-		merged = merged || record.IssueMerged(&pr)
+		merged = merged || record.IssueMerged(pr)
 	}
 	if merged {
 		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, member.Key)

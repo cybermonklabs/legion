@@ -292,6 +292,9 @@ func pullRequestScopeIn(issue record.Issue, stored *record.StoredPlan, pr record
 	if s, ok := pullRequestScopeOn(issue, stored, pr); ok {
 		return s, nil
 	}
+	if pr.Linked && pr.Task == "" && len(stored.MergingTasks()) != 1 {
+		return noPlanScope(issue), nil
+	}
 	return mergingScopeOn(issue, stored)
 }
 
