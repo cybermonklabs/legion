@@ -639,7 +639,12 @@ var streamSubjects = []string{
 	ExceptionTopicPrefix + "notifications.team.>",
 }
 
-var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
+var listenerOwnStreamLanes = []string{
+	KeptTopicPrefix + ">",
+	SessionResumeSubjectPrefix + ">",
+	TakeoverSubjectPrefix + ">",
+	DirectSendReceiptPrefix + ">",
+}
 
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
 // (listenerOwnStreamLanes), each as the prefix every topic of that lane begins with
@@ -688,6 +693,7 @@ var privateStreamSubjects = []string{
 	KeptTopicPrefix + ">",
 	SessionResumeSubjectPrefix + ">",
 	TakeoverSubjectPrefix + ">",
+	DirectSendReceiptPrefix + ">",
 }
 
 // PrivateStreamSubjects returns a copy of the stream's private subject patterns.

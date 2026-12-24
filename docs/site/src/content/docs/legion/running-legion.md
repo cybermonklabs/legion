@@ -174,8 +174,8 @@ approves it. The controller, which works no repository, holds a read lease of th
 each account instead: read access to contents, metadata, pull requests, issues, Actions, checks,
 commit statuses and attestations (`appauth.readPermissions`), cut down the same way. The daemon
 itself reads GitHub with the implement App too, at these moments and at no other: as the workflow
-runtime starts, which covers what arrived while the daemon was down, and a start read that finds
-GitHub's merge state `unknown` asks for the ladder below; once an agent's handoff has
+runtime starts, each open pull request whose record owes the start a read (below), and a start read
+that finds GitHub's merge state `unknown` asks for the ladder below; once an agent's handoff has
 been recorded, the moment the daemon next decides on that pull request's state; in the merge-state
 ladder, five reads half a minute apart, which a review round whose approval waits on GitHub asks
 for, a push to the head of an issue in the workflow, from `admitted` through `merging`, asks for,
@@ -188,8 +188,9 @@ read logged with its wait; a minute after a read found the head conflicting with
 read it once more before it acts on the conflict; and once after GitHub reports the pull request
 out of the merge queue, unless GitHub's reason is `MERGE`: the daemon then applies the merge that
 removal reports, or leaves the merge to the pull request's `closed` event where it reports none.
-For an issue in `merging`, or held from it but not for its children, a push to its base and the
-daemon's start each ask for a single merge-state read, with no ladder or follow-up on `unknown`.
+For an issue in `merging`, or held from it but not for its children, a push to its base, and the
+daemon's start where the record owes it a read, each ask for a single merge-state read, with no
+ladder or follow-up on `unknown`.
 Each of these reads addresses one issue's own pull request, not a listing of open pull requests.
 A cancelled run of a [watched workflow](#legionyaml) triggers a read of the workflow's newest runs on its branch.
 The daemon reads them once more if the first read succeeds but finds no replacement.
@@ -207,9 +208,9 @@ for the checks the base requires and whether it requires a current branch, since
 whether the conflict needs a merge forward now. It reads no check run and no
 commit status: whether CI is red at a head reaches the daemon as Envoy's settled observation of
 that head's check runs and commit statuses, which is also where it reads whether a required check
-is green on a conflicting head. Dispatch's CI reconcile reads the
-commit statuses of each open head from GitHub where the Envoy App's token holds the Commit statuses
-permission, and the settlement names each one with its state.
+is green on a conflicting head. The listener records each `success`, `failure` or `error`
+commit status that the webhook of its own App delivers (`ENVOY_MERGE_WINDOW_APP_ID`), and the
+settlement names each one it holds with its state.
 Whether the merge happens is GitHub's to decide, under the rules that repository sets.
 
 The daemon's GitHub consumer also hears the messages of cipher's GitHub Event Streams subscriber,
@@ -231,8 +232,10 @@ The read as the workflow runtime starts and the read after a handoff can bring t
 to date when a GitHub webhook is still waiting behind the daemon's GitHub consumer or never
 arrives — GitHub can fail to deliver one, and Dispatch's redelivery sweep asks GitHub for it again
 after 2, 4, 8, 16 and 32 minutes, then every hour, for up to 72 hours after the first failure, so
-after an outage it can come hours late. Here is what those reads apply and what still needs a
-webhook or a separate read:
+after an outage it can come hours late. The start reads an open pull request only where its record
+owes the start a read; any other is brought up to date by its next webhook, Dispatch's redelivery
+of a failed one, or the read after its next handoff. Here is what those reads apply and what still
+needs a webhook or a separate read:
 
 - **An opened or reopened pull request, in any phase.** An issue whose record holds no open pull
   request of its task has its task's branch, `legion/<KEY>`, looked up. Each open pull request on
@@ -242,7 +245,8 @@ webhook or a separate read:
   workflow records it in whatever phase the issue is. An implementing issue whose implementer
   completed moves on to its task's next step, or to its merge and its retro where that step is the
   task's last (toward its retro, before its merge, on a run from before the retro moved beside the
-  merge). Each open pull request the record holds is read too, each in its own repository.
+  merge). Each open pull request the record holds is read too, after a handoff and, where its
+  record owes the start a read, at the start, each in its own repository.
 
 - **The links of each running issue.** As the workflow runtime starts, the daemon also reads from
   Dispatch the links of each issue in the workflow, and reads each linked pull request from GitHub
@@ -289,8 +293,9 @@ webhook or a separate read:
   The merge-queue read remains bound to its head and applies no synchronize.
 - **A mergeability and a merge state.** GitHub's own answer for the head is recorded. It is what
   a head conflicting with its base is read from, and what an approval waits on in `reviewing`.
-- **A review.** A deciding review whose webhook never arrived is applied, whatever phase the issue
-  is in.
+- **A change of base branch.** The edit webhook records a new base for the current head and
+  queues a merge-state read. If the edit names a different head, the daemon asks GitHub rather
+  than treating the edit as a push. An older edit cannot put the base branch back.
 - **A missing pull request.** An issue in `implementing` whose implementer completed, with no open
   or merged pull request recorded and none GitHub lists on its branch, is told to its architect as
   `pull-request-missing`, once per handoff commit
@@ -300,17 +305,29 @@ Each read's facts have event ids of their own.
 Replaying an id applies nothing twice, and the workflow deduplicates a merge observed by another
 read or by its webhook.
 These reads share the implement App's hourly limit with the `gh` of each
-implementer's and merger's pane. A rate-limit answer ends the start's reads there, and each issue's
-next handoff reads it. The
-implementer's completion of implementing reads its branch's open pull request with the implement
+implementer's and merger's pane. A rate limit ends the startup reads and leaves the affected
+records due for a read. The daemon hands those still on their issue's repository to the base
+reads, which wait for the limit to end. A record left on another repository is retried on the
+next start. The implementer's completion reads its branch's open pull request with the implement
 App too, and is refused `HANDOFF_NO_PULL_REQUEST` when no eligible own pull request is open or recorded
 merged, or when the open pull request's head is not the completion's commit.
 For a next change after a retained merge, with no own pull request and only an external record corrected,
 the remedy is [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 The implementer sends the architect the exact record, version and evidence, then stops without an empty pull request or completion claim.
 
-The start's read of each open pull request the record holds logs what it recovered. When the
-record moves an issue to the repository Dispatch now resolves it to, the issue's open pull
+A record owes the start a read if it has no usable merge answer, if its base has moved, or
+if the review round would ask for another read. An unreadable record also gets one read.
+These reads replace work that the restart stopped.
+If the daemon detects that its GitHub consumer starts past a gap, it records that the
+project's open pull requests need a read. This includes a surviving consumer whose stored
+position or acknowledgement floor precedes the messages the stream still retains.
+On a normal start the daemon asks GitHub only where a read is owed.
+Otherwise, the next webhook, Dispatch's retry of a failed GitHub delivery within 72 hours,
+or the next handoff read can bring a skipped record up to date.
+Startup does not repair a webhook GitHub never sent, a redelivery that stopped retrying,
+or a message the daemon gave up. Operators can replay given-up messages.
+
+When the record moves an issue to the repository Dispatch now resolves it to, the issue's open pull
 requests in the repository it left stay in the record, and so do those of a record that came to
 carry another repository after they were written. Unless the issue links one of them, no GitHub
 event about it applies to the issue: only its close or its merge is written, to its row alone,
@@ -325,9 +342,8 @@ none of them, and each start writes one INFO line,
 with their count in `pullRequests`. Nor does it read a pull request whose issue's record names no
 GitHub repository yet, since nothing applies to it until the record names one; it counts those in
 the INFO line
-`the start reads no open pull request whose issue's record names no GitHub repository yet; the first start after the record names one reads them`.
-A record the boot names is read at that start; one the refresher's backfill names later is read
-at the next start.
+`the start reads no open pull request whose issue's record names no GitHub repository yet`.
+Naming the repository makes the issue's open pull requests due for a read.
 When a correction brings the issue back to a repository it worked on before, under either name of
 a configured rename, or the issue links one of these pull requests, each whose close or merge was
 written to the row alone stands open again, and the daemon reads it at once, so the close or
@@ -340,54 +356,17 @@ nothing, and the row goes, with its clock kept. A close or merge applied in full
 moved is not applied again. GitHub's reopen of a close applied in full is not written while the
 issue is away;
 a return reads only open pull requests, so the start's read of the issue's task branches finds
-the reopened one. A close GitHub redelivers after the reopen that undid it changes nothing. A record owes
-the start a read where it holds no merge answer the merge-state readers stop at (`unknown`,
-`mergeable` null, an incomplete `blocked`, none read, or one read before its base moved), or where
-a check result of its head would owe a read of GitHub's merge state: its review round waits on
-GitHub's answer or an approval ends it, a technical review stands at a confirmed conflict, or a
-check result decides a conflict again. The reads those owe are held in memory, so a restart ends
-them. A record whose debt cannot be worked out counts as owed too, and the start logs the error.
-Where a record comes to hold no merge answer the readers stop at only after the listing, as a push
-onto its base or a head move the stream applies meanwhile leaves it, its `mergeable` is left out,
-since that event owes a read of it; its other facts are compared, since no such event brings a
-review, and it counts as owed where none of them differs. Where a record owes none and GitHub
-answers a fact it did not hold, the start logs one
-`recovered_by_boot_read` line: the repository (`repo`), the number (`pullRequest`), the issue
-(`issue`), the facts that differed (`fields`: `state`, `head`, `base`, `mergeable`, `review`), each
-as an object of what the record held (`recorded`) and what GitHub answered (`read`), the record's
-`head_updated_at` and `state_read_at`, and GitHub's `updated_at`; the delivery that never came lies
-between them. A `mergeable` read as `UNKNOWN` is GitHub's null for the head and base the record
-held a computed answer for: GitHub recomputes whether a head merges after a push onto its base,
-and answers the first request after that push with null. A merge state GitHub recomputed as checks
-concluded is no such fact: no webhook carries it, and the daemon reads it only where a fact owes
-the read. Once the start's reads end, it logs one `boot_read_summary` line with the open pull
-requests it listed (`listed`), those it read (`read`), those whose read failed or that a rate limit
-left unread (`failed`), those of `read` whose record owed the start a read (`owed`), and those it
-recovered a fact of (`recovered`). A read that finds a merge or a close and then fails to apply it
-counts in `failed` alone, and logs none of its facts; a failed apply of a head it follows or of the
-mergeability is logged as a warning, and the read's facts are still logged. The read reads no
-review: a review reaches the daemon by its webhook, or by the reviewer's own `submit_review`. A
-read the daemon's stop cuts short counts
-in none of them, nor does one of a pull request the record holds closed by the time it is read. So
-a start whose `read` falls short of `listed` read only part of the record and proves nothing, and a
-stretch of starts shows that the start read recovers nothing only where both `recovered` and
-`failed` stay 0.
+the reopened one. A close GitHub redelivers after the reopen that undid it changes nothing.
 
-The start reads nothing before the daemon's GitHub consumer has applied every event the stream
-held when the daemon started: a daemon that was down leaves the events GitHub sent meanwhile on
-the stream, and a read before they apply would log what they bring as recovered. It reads the
-stream's last sequence once, then the consumer once a second, and starts its reads once the
-consumer has acknowledged every message on its subjects up to that sequence: its acknowledged
-position reaches the sequence, nothing on its subjects waits, or the first message waiting is past
-the sequence. A message at or before the sequence that is delivered and still being applied keeps
-it waiting. After 30 minutes it reads anyway and logs the warning
-`start read: the GitHub backlog was not caught up; reading anyway`, with the sequence (`through`),
-the messages still waiting (`pending`) and any error of the read. Each `recovered_by_boot_read`
-line and the `boot_read_summary` line carry `backlog_caught_up`, `true` where the start read after
-the backlog. A recovery with `true` is no event still waiting at the start: an event GitHub never
-delivered or that its redelivery gave up on, an event the daemon itself gave up on at its failure
-limit or could not decode, which it acknowledges, or an event that arrived while the start's read
-of that pull request ran. One with `false` may be an event that was still waiting.
+The start logs `boot_read_summary` with the number of recorded open pull requests it schedules
+(`owed`), current records it skips (`skipped`), and scheduled reads that failed or that a rate
+limit left unread (`failed`). A read interrupted by shutdown is not counted as failed.
+
+The start waits for the GitHub consumer to finish the events that were queued when the daemon
+started, so those events can settle a record before the daemon decides whether to read it.
+After 30 minutes it reads anyway and logs `start read: the GitHub backlog was not caught up;
+reading anyway`. The `boot_read_summary` field `backlog_caught_up` says whether the consumer
+caught up before the reads.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub lists for each App the daemon can list.
 The daemon lists installations with the App's key, or through Cipher for an App on `token_command` that sets `app_operations_url`.
@@ -701,12 +680,13 @@ for the accounts the profile its command names lists, each an account of the sec
 private key, as the PEM GitHub gives or its base64, is `DISPATCH_APP_PEM_B64`. The implement App
 writes `legion-verdict`: its id, from `<out>/implement.json`, is the listener's
 `ENVOY_VERDICT_APP_ID` and Dispatch's `DISPATCH_VERDICT_APP_ID`; set both to it so the listener and
-Dispatch's CI reconcile pass accept `tester` and `architect` check runs from the same App.
-Both exclude `legion-verdict` runs from every App and leave the verdict App's own check suites
-out of the CI record. While either setting is unset, its program reads the former name,
-`ENVOY_REVIEWER_APP_ID` or `DISPATCH_REVIEWER_APP_ID`, in its place. Whatever those settings hold,
-both programs record only the check suites whose App can hold a head: GitHub Actions' (App 15368)
-or a suite that names no App, by the suite's own `app.id`. Any other App's suite, the Envoy App's
+Dispatch's merge window accept `tester` and `architect` check runs from the same App.
+Both leave out `legion-verdict` runs from every App, and the listener leaves the verdict App's
+own check suites out of the CI record. While `ENVOY_VERDICT_APP_ID` is unset, the listener reads
+the former name, `ENVOY_REVIEWER_APP_ID`, in its place; Dispatch reads no former name and warns
+where `DISPATCH_REVIEWER_APP_ID` is set. Whatever those settings hold, the listener records only
+the check suites whose App can hold a head: GitHub Actions' (App 15368) or a suite that names no
+App, by the suite's own `app.id`. Any other App's suite, the Envoy App's
 own among them, is left out. Other check runs are recorded from every App. Store the private keys where
 `github_apps.<role>` and
 Dispatch read them, delete the files, then install every App from
@@ -810,7 +790,7 @@ Dispatch read them, delete the files, then install every App from
   conversation, which the session database holds. The daemon releases an idle pod only when a read
   of its workspace finds no unpushed work, and saves and restores nothing. The daemon-launched
   controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
-  A microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
+  A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
   exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
   goes when the issue leaves the workflow or when the daemon resets it after a failed init
   container (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
@@ -1211,8 +1191,8 @@ What each part is for:
   Both names are compared without case, wherever the daemon compares a repository name. The
   daemon also writes each pair's `to` over its `from` in its stored records, once: at boot, for
   every issue that has no live pod then (under tmux, no workspace under the old name), and when an
-  issue's pod ends, for that issue. Under `runtime.kubernetes.sandbox.microvm.keep_volume: true`,
-  an idle release keeps the issue's Sandbox and its volume for the issue's next pod. That pod
+  issue's pod ends, for that issue. When the issue has a kept checkout volume, an idle release
+  keeps the issue's Sandbox and its volume for the issue's next pod. That pod
   mounts the volume, and the workspace on it is under the old name. So such an issue keeps its old
   name until no kept volume is left. The pass at the issue's close, or a later boot, writes it then.
   Until it does, the pass's `left` count can stay above 0.
@@ -1503,9 +1483,7 @@ What each part is for:
 - Workflow limits, all optional: `linger_hours` (72), `production_check_hours` (336: how long an
   issue's production check runs, counted from its open, before its last look, 14 days by default,
   decimals allowed. The merge puts the issue in `verifying`, and the issue closes when its checks
-  pass, as [the close](/legion/legion/concepts/#the-close) says), `pod_update_grace_minutes` (30: how many minutes after it opens a pod's
-  update round ends and the pod is replaced, whatever the roles answered and unless the operator's or the controller's
-  suspension holds the round, decimals allowed),
+  pass, as [the close](/legion/legion/concepts/#the-close) says),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
   absent key is no limit at all, `stalled_tree_notice_hours` (6: how long a tree the daemon runs
@@ -1537,6 +1515,11 @@ What each part is for:
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
+
+- **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a pod update round
+  waits for its roles; decimals are allowed.
+  A suspension that holds, or a repository cache that is not ready, can keep the pod past that
+  bound.
 - **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
   `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
   trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the

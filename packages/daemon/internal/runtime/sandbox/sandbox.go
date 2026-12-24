@@ -167,6 +167,7 @@ type Runtime struct {
 	taken                    map[string]sandboxTaken
 	occupiedCaches           map[string]bool
 	cacheSweepAfter          string
+	cacheRequests            map[string]ghrepo.Repository
 	cacheHealth              map[string]cacheHealthRead
 	cacheBearers             map[string]string
 	gatewayClassBoot         atomic.Int64
@@ -237,7 +238,7 @@ func checkSupervision(opts Options) error {
 func configureProber(opts Options) (*Runtime, error) {
 	provisionBound := workspace.FetchBudget + workspace.CloneTimeout + workspace.CheckoutTimeout
 	longestStart := opts.BootTimeout
-	if keptVolume(issuePod{}, opts.Sandbox.MicroVM) {
+	if keptVolume(issuePod{}, opts.Sandbox.MicroVM, false) {
 		longestStart = max(longestStart, keptVolumeAttachWait)
 	}
 	refuse := func(format string, args ...any) (*Runtime, error) {
