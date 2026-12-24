@@ -189,7 +189,10 @@ func TestLegacyFeedBurst(t *testing.T) {
 	if held != legacyBurstSize || info.AckFloor.Consumer != target || info.Delivered.Consumer != target {
 		t.Fatal("the real legacy intake did not apply and acknowledge every check exactly once")
 	}
-	if target == last || !marked || appliedAt == 0 {
+	if target == last && (marked || appliedAt != 0) {
+		t.Fatal("the daemon observed the status change without its publication")
+	}
+	if !marked || appliedAt == 0 {
 		fmt.Printf("feed-burst legacy result: UNKNOWN: drained %d check changes but did not witness status update %s on %s\n",
 			held, change.factID(), other.Key)
 		return
