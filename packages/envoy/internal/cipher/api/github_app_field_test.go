@@ -108,7 +108,7 @@ func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 		// handed over raw. An App outside it is refused, which
 		// TestAnAppTheDeploymentDoesNotNameIsRefused holds.
 		d.Machine.GitHubAppFieldSecrets = []string{"LEGION_IMPLEMENT_APP", "GITHUB_APP_ADA"}
-		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: s.mint}
+		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: s.mint, Metadata: s.metadata}}
 	})
 	return s
 }
@@ -129,6 +129,13 @@ func (s *gitHubAppFieldServer) mint(_ context.Context, req secrets.MintRequest) 
 	return secrets.Minted{Value: string(value), Expires: expires}, err
 }
 
+func (s *gitHubAppFieldServer) metadata(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
+	var installations []secrets.Installation
+	for i, account := range req.GitHub.Accounts {
+		installations = append(installations, secrets.Installation{Account: account, ID: int64(7 + i)})
+	}
+	return secrets.Metadata{Installations: installations, Accounts: req.GitHub.Accounts, CheckMints: len(req.GitHub.Repositories) > 0}, nil
+}
 func (s *gitHubAppFieldServer) take() []secrets.MintRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -719,7 +726,7 @@ func TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered(t *testing.T) {
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: oldClientService}
 		d.Machine.GitHubAppFieldRequesters = []string{oldClientService}
 		d.Machine.GitHubAppFieldSecrets = []string{"TAGGED_APP"}
-		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: s.mint}
+		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: s.mint, Metadata: s.metadata}}
 	})
 	pod := s.legionPod(t, "claim-tagged", "")
 	body := strings.ReplaceAll(oldClientBodies[0].request, "LEGION_IMPLEMENT_APP", "TAGGED_APP")
