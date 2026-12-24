@@ -1978,9 +1978,11 @@ test("a result without a visible recording issue refreshes only the check's resu
     const incoming = event(kind, { check_block_id: "k1", check_issue: "CORE-1" });
     expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
       ["issue", "CORE-1"],
+      ["issue", "CORE-1", "full"],
       ["events", "CORE-1"],
       ["issues", "project", "CORE"],
       ["issue", "CORE-1", "results"],
+      ["issues", "board", "CORE"],
     ]);
   }
 });
