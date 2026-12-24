@@ -35,15 +35,10 @@ import (
 func TestDispatchReadsAKeepEndNoticeThroughItsStartupReader(t *testing.T) {
 	// Not parallel: it holds the exit after SIGTERM to stopGrace, a wall-clock bound load could
 	// break.
-	//
-	// Not the shared wait's context: a wait that gives up then prints its last reading, rather than
-	// the cancellation of the read it was making.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	// The role and session buckets the outbox resolves a role's holder from: no listener runs here,
-	// and a fixture's registries create the buckets they find missing.
 	fixture := bustest.Connect(t, natsURL)
 	listenertest.OpenRoleRegistry(t, fixture)
 	listenertest.OpenSessionRegistry(t, fixture)
@@ -106,7 +101,6 @@ func TestDispatchReadsAKeepEndNoticeThroughItsStartupReader(t *testing.T) {
 	if _, err := client.JS().Publish(bus.KeptExpiredSubject(role), notice, natsgo.MsgId(deliveryID)); err != nil {
 		t.Fatalf("store the copy's expiry notice: %v", err)
 	}
-	// An event commit wakes the outbox, whose pass after the scan reads the notices.
 	appendMessage(t, database, "TT-2")
 
 	type recorded struct{ expiries, marks int }
@@ -136,8 +130,6 @@ func TestDispatchReadsAKeepEndNoticeThroughItsStartupReader(t *testing.T) {
 	}
 }
 
-// appendMessage commits one person's message on issue key in database, as the API's write does,
-// and returns its event.
 func appendMessage(t *testing.T, database *store.Store, key string) model.Event {
 	t.Helper()
 	ctx := context.Background()

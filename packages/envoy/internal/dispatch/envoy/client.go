@@ -805,9 +805,6 @@ func (c *Client) SessionsByID(ctx context.Context, ids []string) ([]Session, err
 	return sessions, nil
 }
 
-// listSessions reads GET /v1/sessions under query, the selector the read sends, and answers its
-// rows; ErrRefilling (a *RefillingError) while the listener refuses the list as refilling, or
-// ErrUnavailable.
 func (c *Client) listSessions(ctx context.Context, query string) ([]listenerwire.SessionInfo, error) {
 	const route = "/v1/sessions"
 	response, err := c.get(ctx, route, query)

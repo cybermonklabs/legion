@@ -23,15 +23,12 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// The session and the roles whose names the tests of this file record in both forms.
 const (
 	namedSession  = "session-named"
 	namedLegion   = "legion-test-x-planner"
 	namedFreeForm = "lead-reviewer"
 )
 
-// sessionForms are the two forms of namedSession's agent subject a build records: the old form
-// this build writes and the form under project TEST that a build of the project-token forms writes.
 var sessionForms = []string{contracts.LegacyAgentSubject(namedSession), contracts.AgentSubject("TEST", namedSession)}
 
 // TestEachReaderOfARecordedNameReadsBothForms holds each reader of a recorded name in the outbox
@@ -245,7 +242,6 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	})
 }
 
-// routedIn runs routedToRole in a transaction of its own, which it rolls back.
 func routedIn(ctx context.Context, database *store.Store, eventID int64, role string) (bool, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -255,15 +251,11 @@ func routedIn(ctx context.Context, database *store.Store, eventID int64, role st
 	return routedToRole(ctx, tx, eventID, role)
 }
 
-// namedComment is a person's comment on issue T-1 and its comment.created event, written after an
-// earlier event of the issue.
 type namedComment struct {
 	id             string
 	event, earlier model.Event
 }
 
-// seedNamedComment writes issue T-1 of project TT, an earlier message of it, and a comment of it
-// with its comment.created event.
 func seedNamedComment(t *testing.T) (*store.Store, namedComment) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -282,8 +274,6 @@ func seedNamedComment(t *testing.T) (*store.Store, namedComment) {
 	return database, namedComment{id: id, event: event, earlier: earlier}
 }
 
-// storedCopyRig is a NATS server with the notification stream, the outbox's client of it and a
-// reader of the stream.
 type storedCopyRig struct {
 	client *bus.Client
 	reader *natsgo.Conn

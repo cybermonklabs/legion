@@ -80,18 +80,12 @@ func AgentForms(session string, projects []string) []string {
 	return forms
 }
 
-// projectKey is contracts.ProjectKeyPattern without its anchors, for a pattern that holds it among
-// other tokens.
 var projectKey = strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$")
 
-// prefixPattern is a regular expression that matches prefix at the start of a name.
 func prefixPattern(prefix string) string {
 	return "^" + strings.ReplaceAll(prefix, ".", `\.`)
 }
 
-// agentNamePattern matches an agent subject of one session token in either form: the old form, or
-// a project position (a project key, NoProject or a wildcard over every project, as
-// contracts.LegacyTwin reads it) and the session.
 var agentNamePattern = prefixPattern(contracts.AgentTopicPrefix) + `((` + projectKey + `|` + contracts.NoProject + `|\*)\.)?[^.]+$`
 
 // AgentSessionSQL is AgentSession as an SQL expression over the subject expr: the session, or null
