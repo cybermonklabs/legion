@@ -63,11 +63,12 @@ Run from this directory with Quint 0.35.0 (Rust evaluator). Holds are `quint run
 | Check | Command | Result |
 | --- | --- | --- |
 | P1, P2, P4 hold, every rule | `quint run task_graph_checks.qnt --main=task_graph_all --invariant=pN --max-samples=10000 --max-steps=50 --seed=0x3570` | `[ok] No violation found` for each |
-| The model merges | the same with `--invariant=mergedWitness` | `[violation]`: a merge is reached |
-| P1 fails without R2 | `quint run task_graph_checks.qnt --main=task_graph_no_r2 --invariant=p1 --max-samples=3000 --max-steps=4 --seed=0x3570` | B started unsaved, daemon crash, boot, B started again: two live agents for (B, 0) |
-| P3 fails without R2 | the same with `--invariant=p3 --max-samples=2000 --max-steps=2` | A started unsaved, A's process dies; nothing starts it again |
-| P3 fails without R5 | `quint run task_graph_checks.qnt --main=task_graph_no_r5 --invariant=p3 --max-samples=2000 --max-steps=1 --seed=0x3570` | the invalid plan is accepted; M needs R, which is no task |
-| P2 fails without R4 | `quint test task_graph_test.qnt --main=task_graph_test_no_r4` (also found by `quint run --main=task_graph_no_r4 --invariant=p2 --max-samples=20000 --max-steps=60`) | T's pass is voided while M waits; M merges on it |
+| P3 holds, every rule | `quint run task_graph_checks.qnt --main=task_graph_all --invariant=p3 --max-samples=500 --max-steps=50 --seed=0x3570` | `[ok] No violation found` (each state evaluates a 60-step run, so fewer samples) |
+| The model merges | the P1 command with `--invariant=mergedWitness` | `[violation]`: a merge is reached |
+| P1 fails without R2 | `quint run task_graph_checks.qnt --main=task_graph_no_r2 --invariant=p1 --max-samples=5000 --max-steps=4 --seed=0x3570` | B started unsaved, daemon crash, boot, B started again: two live agents for (B, 0) |
+| P3 fails without R2 | `quint run task_graph_checks.qnt --main=task_graph_no_r2 --invariant=p3 --max-samples=3000 --max-steps=2 --seed=0x3570` | A started unsaved, A's process dies; nothing starts it again |
+| P3 fails without R5 | `quint run task_graph_checks.qnt --main=task_graph_no_r5 --invariant=p3 --max-samples=3000 --max-steps=1 --seed=0x3570` | the invalid plan is accepted; M needs R, which is no task |
+| P2 fails without R4 | `quint test task_graph_test.qnt --main=task_graph_test_no_r4` (also found by `quint run --main=task_graph_no_r4 --invariant=p2 --max-samples=10000 --max-steps=50 --seed=0x3570`) | T's pass is voided while M waits; M merges on it |
 | P2 fails without R6 | `quint test task_graph_test.qnt --main=task_graph_test_no_r6` | T passes on J's round 0, R fails A; A, J and R run again; M merges on T's stale pass |
 | P4 fails without R1 | `quint test task_graph_test.qnt --main=task_graph_test_no_r1` | T's round-1 pass is replaced in Dispatch by a late copy of its round-0 pass before the daemon reads it |
 | P4 fails without R3 | `quint test task_graph_test.qnt --main=task_graph_test_no_r3` | T fails A, A reopens; R fails A, A reopens again; R's failure never reaches round 1 |
@@ -75,3 +76,6 @@ Run from this directory with Quint 0.35.0 (Rust evaluator). Holds are `quint run
 | Without R7 no property fails | `quint test task_graph_test.qnt --main=task_graph_test_no_r7` | 1 passing: T's told pass is stale after J runs again, so M cannot start |
 
 Random simulation did not break P2 without R6, nor P4 without R1 or R3, in 20,000 samples of 60 steps, nor in 10,000 samples of 50 steps after faults were weighted to one step in eight; each of those breaks needs a fault late in a run and then one particular interleaving, so the scripted runs show them. The holds above are therefore weaker evidence for P2 and P4 than for P1 and P3.
+
+`quint verify` (Apalache) runs on this model, but on `task_graph_no_r3` it reached depth 5 of 15 in ten minutes, so no exhaustive result is reported.
+The model is not listed in `tests/models/manifest.json`: its mutants are rule flags, not the fault patches the model runner applies.
