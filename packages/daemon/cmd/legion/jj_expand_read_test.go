@@ -55,8 +55,8 @@ func TestTheAliasReadParserPlacesEveryCapturedRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(releases) != 3 {
-		t.Errorf("%s holds %d releases, want 3: 0.38.0, 0.45.1-sami and 0.46.0", capturedConfigLists, len(releases))
+	if len(releases) != 4 {
+		t.Errorf("%s holds %d releases, want 4: 0.38.0, 0.45.1-sami, 0.46.0 and 0.48.0", capturedConfigLists, len(releases))
 	}
 	for _, release := range releases {
 		files, err := filepath.Glob(filepath.Join(capturedConfigLists, release.Name(), "*.txt"))
