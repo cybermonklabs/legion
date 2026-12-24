@@ -282,23 +282,28 @@ registry_head_bazel = repository_rule(
 def _gazelle_cache_resources(_os, _inputs):
     return {"cpu": 4, "memory": 1478}
 
+_PRODUCTS = ["disk-cache", "disk-cache-standin", "repo-contents-cache", "vendor", "vendor-small"]
+
 def _registry_gazelle_cache_impl(ctx):
-    out = ctx.actions.declare_directory(ctx.label.name)
+    outs = {product: ctx.actions.declare_directory(ctx.label.name + "." + product) for product in _PRODUCTS}
     args = ctx.actions.args()
     args.add_all([ctx.file.tree, ctx.file.bazel, ctx.file.repository_cache_listing])
     args.add_all([ctx.file.modules], expand_directories = False)
-    args.add_all([out], expand_directories = False)
+    args.add_all([outs[product] for product in _PRODUCTS], expand_directories = False)
     ctx.actions.run(
         executable = ctx.executable._fill,
         arguments = [args],
         inputs = depset([ctx.file.tree, ctx.file.bazel, ctx.file.repository_cache_listing, ctx.file.modules], transitive = [ctx.attr.repository_cache.files]),
-        outputs = [out],
+        outputs = outs.values(),
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "RegistryGazelleCache",
         progress_message = "Filling the disk cache of the head's //:gazelle build for %{label}",
         resource_set = _gazelle_cache_resources,
     )
-    return [DefaultInfo(files = depset([out]))]
+    return [
+        DefaultInfo(files = depset(outs.values())),
+        OutputGroupInfo(**{product.replace("-", "_"): depset([outs[product]]) for product in _PRODUCTS}),
+    ]
 
 registry_gazelle_cache = rule(
     implementation = _registry_gazelle_cache_impl,

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Inputs are the declared inputs of a sealed nested Bazel, each a path the test reads.
@@ -101,25 +102,32 @@ func Prepare(work string, in Inputs) (Sealed, error) {
 		rc = append(rc, "common --override_repository=hermetic_cc_toolchain++toolchains+zig_sdk="+zig, "build --@rules_go//go/config:pure")
 	}
 	if in.DiskCache != "" {
-		disk := "disk-cache"
+		fill := strings.TrimSuffix(in.DiskCache, ".disk-cache")
+		products := map[string]string{"disk-cache": ""}
 		if in.StandIn {
-			disk = "disk-cache-standin"
+			products = map[string]string{"disk-cache-standin": ""}
 		}
-		if err := linkTree(filepath.Join(in.DiskCache, disk), filepath.Join(work, "disk-cache")); err != nil {
-			return Sealed{}, err
-		}
-		for variable, dir := range map[string]string{"SEALED_RCC": "repo-contents-cache", "SEALED_VENDOR": "vendor"} {
-			if os.Getenv(variable) == "" {
-				continue
+		for variable, product := range map[string]string{"SEALED_RCC": "repo-contents-cache", "SEALED_VENDOR": "vendor", "SEALED_VENDOR_SMALL": "vendor-small"} {
+			if os.Getenv(variable) != "" {
+				products[product] = product
 			}
-			if err := linkTree(filepath.Join(in.DiskCache, dir), filepath.Join(work, dir)); err != nil {
+		}
+		for product, dir := range products {
+			start := time.Now()
+			link := filepath.Join(work, product)
+			if dir == "" {
+				link = filepath.Join(work, "disk-cache")
+			}
+			if err := linkTree(fill+"."+product, link); err != nil {
 				return Sealed{}, err
 			}
-			flag := "--repo_contents_cache="
-			if dir == "vendor" {
-				flag = "--vendor_dir="
+			fmt.Fprintf(os.Stderr, "sealedbazel: linked %s in %.2f s\n", product, time.Since(start).Seconds())
+			switch {
+			case product == "repo-contents-cache":
+				rc = append(rc, "common --repo_contents_cache="+link)
+			case strings.HasPrefix(product, "vendor"):
+				rc = append(rc, "common --vendor_dir="+link)
 			}
-			rc = append(rc, "common "+flag+filepath.Join(work, dir))
 		}
 	}
 	home := filepath.Join(work, "home")
