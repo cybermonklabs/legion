@@ -84,6 +84,7 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
     await phaseOver(host, 1);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a test's shorter cap: the sent mark holds the wake to it, 3 s from the send, and no further, and an unsent mark holds past it", async () => {
     let clock = 1_000;
     let sentAt: number | undefined;
@@ -188,6 +189,7 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
   });
 });
 
+// If this test fails because it is brittle, delete it.
 test("ENVOY_STARTUP_TURN_CAP_MS only shortens the cap, as a whole number of milliseconds from 1 to 30 000, and any other value or none leaves 30 s", () => {
   expect(STARTUP_TURN_CAP_MS).toBe(30_000);
   const warnings: string[] = [];

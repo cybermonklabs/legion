@@ -15,14 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// phaseEndedUndeliveredLine is the log line a phase-ended row ends with when no session of its
-// role was handed the message (phaseEnded).
 const phaseEndedUndeliveredLine = "outbox phase-ended message finished undelivered: no live session holds the role"
 
-// unheldTesterRunner is hookRunner against a listener that keeps nothing for a role no live
-// session holds, as the listener answers a publish that names no source session: every publish to
-// the tester's topic is refused notify.ErrNoHolder until the test hands the role to a session
-// (holderPublisher.setAbsent with no topic). Its log is logs.
 func unheldTesterRunner(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPublisher, string, *syncBuffer) {
 	t.Helper()
 	publisher := &holderPublisher{}
@@ -34,7 +28,6 @@ func unheldTesterRunner(t *testing.T) (*outbox, *supervisor, *store.Pool, *holde
 	return runner, sup, pool, publisher, topic, logs
 }
 
-// phaseEndedRowMadeAt enqueues endedByTheWait's row for LEGION-208 as made at made, due now.
 func phaseEndedRowMadeAt(t *testing.T, runner *outbox, pool *store.Pool, made time.Time) {
 	t.Helper()
 	row := mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now())
@@ -42,7 +35,6 @@ func phaseEndedRowMadeAt(t *testing.T, runner *outbox, pool *store.Pool, made ti
 	enqueueOutbox(t, pool, runner.records, row)
 }
 
-// endedLines is each line of logs that ends a phase-ended row undelivered.
 func endedLines(logs *syncBuffer) []string {
 	var ended []string
 	for _, line := range strings.Split(logs.String(), "\n") {
@@ -53,12 +45,6 @@ func endedLines(logs *syncBuffer) []string {
 	return ended
 }
 
-// A phase-ended message the listener refuses because no live session holds its role (a listener
-// that keeps nothing for a publish naming no source session, as the daemon's phase-ended messages
-// name none) waits for a session to hold the role, retried on the row's backoff, and reaches that
-// session once it holds the role inside the hour. The row is the message's keeper. At the head
-// before this wait the row ends at the first refusal with its log line, and the session that holds
-// the role a minute later gets nothing.
 func TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour(t *testing.T) {
 	t.Parallel()
 	runner, _, pool, publisher, topic, logs := unheldTesterRunner(t)
@@ -89,10 +75,6 @@ func TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour(
 	}
 }
 
-// Once the hour after its row was made has passed with no session of the role handed the message,
-// the row ends before anything publishes it, with phaseEndedUndeliveredLine and the reason, and
-// no message on the issue: the role's next task from the daemon names its phase anyway. At the
-// head before this end the row publishes once more past its hour.
 func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	t.Parallel()
 	runner, _, pool, publisher, _, logs := unheldTesterRunner(t)
@@ -114,19 +96,12 @@ func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	}
 }
 
-// keptReleasedRows are two of the three kinds of kept role message, as a released-role test
-// enqueues and reads them: a hook prompt to the implementer of an issue in implementing, which ends
-// with the message on the issue, and a phase-ended message to the tester of an issue in testing,
-// which ends with its log line and no message on the issue. The third, the review round cap's
-// prompt, takes the same flow to a released role (TestTheCapPromptReachesAReleasedRole).
 var keptReleasedRows = []struct {
-	kind    string
-	role    claim.Role
-	at      phase.Phase
-	rows    record.OutboxKind
-	enqueue func(t *testing.T, runner *outbox, pool *store.Pool, made time.Time)
-	// ended fails unless the row's end was told as its kind tells it; waiting fails unless no end
-	// was told.
+	kind           string
+	role           claim.Role
+	at             phase.Phase
+	rows           record.OutboxKind
+	enqueue        func(t *testing.T, runner *outbox, pool *store.Pool, made time.Time)
 	ended, waiting func(t *testing.T, pool *store.Pool, logs *syncBuffer)
 }{
 	{
@@ -163,14 +138,6 @@ var keptReleasedRows = []struct {
 	},
 }
 
-// A kept role message to a released role waits past its hour only while a wake of that role can
-// come or is under way (wakeComing). While the issue is in the workflow and its tree does not
-// linger, the row's attempt wakes the role (deliveryWake), and the row waits for the woken session,
-// also past its hour, through the launch the wake's resume opened. An issue that has left the
-// workflow gets no wake, so its row is held to the hour as any other: past it, the row ends as its
-// kind ends, publishes nothing and wakes nothing. Each row is the other's control: a rule that let
-// every released role wait would fail the second, and one that ended every row past its hour would
-// fail the first.
 func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptReleasedRows {
@@ -223,10 +190,6 @@ func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t 
 	}
 }
 
-// A role whose claim failed or was retired has no session coming back for it, so its phase-ended
-// row ends at once, inside the hour, before anything publishes, with its log line naming that end.
-// A retired claim's row ends so whether the daemon still holds the claim's machine or evicted it
-// and reads the stored claim. At the head before this end the row publishes to the role once first.
 func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

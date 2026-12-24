@@ -10,30 +10,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Rows that hold several of one role are served from the role's row now (record.RoleRowNowRun), the
-// row of the step whose run raised the role's highest entry, as the admission pass weighs it: the
-// served entry is the one the start of the role's open run raised on that run (record.Run.Entry),
-// and the served worker's handoff record is the record of that step's row, whichever of the rows
-// comes first or last. A phase worker's row holds no entry of its own, so the runs decide. Here the
-// implementer's run of step 3 raised its highest entry, and that step's row holds no report yet
-// beside its row of step 1, whose earlier run raised a lower entry and which holds one; and then
-// its run of step 1 again raised an entry above step 3's, whose row holds a report. The rows are
-// handed to the state as the store's AllPhases would answer them, and the runs as its OpenRuns and
-// EntryRuns would (storedRuns).
 func TestTheStateServesARolesRowNow(t *testing.T) {
 	t.Parallel()
 	implementer := claim.Token("legion-legion-legion-208-implementer")
 	line := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleImplementer}
-	// run is a run of the implementer's step at place raising entry, ended where a later start
-	// ended it.
 	run := func(place int, entry int64, ended bool) startedRun {
 		return startedRun{key: "LEGION-208", generation: 1, task: "a", line: line, place: place, token: implementer, entry: entry, ended: ended}
 	}
 	for _, tc := range []struct {
-		name string
-		rows []record.PhaseRow
-		runs []startedRun
-		// at is the place of the step the issue runs, the place of the role's open run.
+		name  string
+		rows  []record.PhaseRow
+		runs  []startedRun
 		at    int
 		entry int64
 	}{

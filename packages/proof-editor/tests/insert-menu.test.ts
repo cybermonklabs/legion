@@ -128,7 +128,6 @@ for (const access of ["comment", "read"] as const) {
       handle.setAccess(access);
       expect(control(view, "Insert")).toBeNull();
       expect(menu(view)).toBeNull();
-      // The browser refuses typing at this root; custom DOM handlers must refuse edits too.
       expect(view.dom.getAttribute("contenteditable")).toBe("false");
       const before = view.state.doc;
       const input = new window.InputEvent("beforeinput", {

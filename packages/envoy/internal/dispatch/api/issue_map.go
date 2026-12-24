@@ -11,26 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// GET /api/v1/issues/{key}/map and GET /api/v2/issues/{key}/map answer the map of one issue
-// tree: its children and grandchildren as lane heads and cards, the blocked-by arrows lifted from
-// their whole subtrees, and the outside issues those cards wait on. The walk reads through the
-// request's pool and issues_parent_key, at most 10,000 distinct descendants plus one to detect
-// overflow; overflow answers 422 MAP_TOO_LARGE with found and limit. The walk never revisits the
-// root or a key on its path, so a stored parent cycle cannot spend the bound on repeated issues.
-// At most 200 children and grandchildren are drawn; more answer too_many.cards and empty lanes,
-// arrows and outside. The cards' counts and active_at match the issue read's children; their
-// resolved priority and source issue (priority_from) come from the shared SQL terms in refs.
-// layoutIssueMap groups loops of lifted dependencies without dropping or reversing arrows. This
-// read serves no history.
-
-// The limit on the outer read stops the recursive walk without sorting or aggregating its
-// whole result. Carrying the row's values through the walk avoids a second read of each issue.
-// Each issue has one parent, so a path that cannot revisit the root or an earlier key visits
-// every descendant once. The outer limit therefore counts unique issues even in a parent cycle.
-//
-// Keep the recursive lookup correlated: flattening it can share one unconditioned index scan
-// across every work-table row instead of using issues_parent_key to find each parent's children.
-// OFFSET 0 prevents that flattening; a small table may still use a per-parent sequential scan.
 var issueMapWalkStatement = `
 	with recursive map_subtree as (
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
@@ -92,11 +72,8 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, layoutIssueMap(key, rows.nodes, rows.links, rows.outside))
 }
 
-// Materialize the reads before returning so layout and response writes hold no connection.
 func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, error) {
 	pool := s.deps.Store.Pool
-	// Keep the walk, inherited priorities and blockers in one snapshot: a concurrent reparent
-	// must not leave a card in its old lane with the priority or links of its new tree.
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return issueMapRows{}, err

@@ -35,10 +35,6 @@ func TestGoogleLoginMintExchangesRefreshToken(t *testing.T) {
 	}
 }
 
-// TestGoogleLoginMintReportsTheExpiryGoogleGave: the airlock's proxy mints again five minutes
-// before a token's expiry, so the minter has to pass Google's own expires_in on, as seconds from
-// the moment it asked. An answer that carries none says nothing about when the token ends, and
-// the minted expiry is zero: no clock ends such a value.
 func TestGoogleLoginMintReportsTheExpiryGoogleGave(t *testing.T) {
 	now := time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)
 	for name, row := range map[string]struct {
@@ -77,9 +73,6 @@ func TestGoogleLoginMintReportsTheExpiryGoogleGave(t *testing.T) {
 	}
 }
 
-// TestGoogleLoginMintNamesAGoogleOutageAsUpstream: a 5xx from Google is the upstream's failure,
-// not a login that needs a new sign-in, so the broker's log points its operator at Google, after
-// the Retry has asked three times.
 func TestGoogleLoginMintNamesAGoogleOutageAsUpstream(t *testing.T) {
 	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -98,11 +91,6 @@ func TestGoogleLoginMintNamesAGoogleOutageAsUpstream(t *testing.T) {
 	}
 }
 
-// TestGoogleLoginMintNamesARateLimitAsUpstream: a rate limit is not the login's owner's to fix, so
-// Google's rate-limit answers are upstream, never refused: a 429, and a 403 naming the
-// rateLimitExceeded reason Google's usage limits give. Google sends no X-RateLimit-Remaining, so
-// the status and the body are what tell it. A 4xx that is no rate limit stays refused. None of the
-// three is asked twice: a rate limit that names no wait counts as a minute, which ends the mint.
 func TestGoogleLoginMintNamesARateLimitAsUpstream(t *testing.T) {
 	value := `{"type":"authorized_user","client_id":"client-id","cli` + `ent_secret":"client-secret","ref` + `resh_token":"refresh-token"}`
 	for _, tc := range []struct {
@@ -135,11 +123,6 @@ func TestGoogleLoginMintNamesARateLimitAsUpstream(t *testing.T) {
 	}
 }
 
-// TestGoogleLoginMintReadsInvalidGrantOnlyFromARefusal: a login that needs a new sign-in is read
-// from Google's invalid_grant only when the answer's status is a refusal (oauthrefusal.Refuses):
-// a 400 or a 403 naming it is refused. A 5xx naming it is Google's own failure, and a 408 Google
-// timing the request out: both are upstream, which points the broker's operator at Google rather
-// than at the login.
 func TestGoogleLoginMintReadsInvalidGrantOnlyFromARefusal(t *testing.T) {
 	value := `{"type":"authorized_user","client_id":"client-id","cli` + `ent_secret":"client-secret","ref` + `resh_token":"refresh-token"}`
 	for _, tc := range []struct {

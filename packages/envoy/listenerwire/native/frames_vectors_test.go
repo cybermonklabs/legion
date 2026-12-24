@@ -27,7 +27,6 @@ type gapVector struct {
 	MailboxStreamID    string `json:"mailbox_stream_id"`
 }
 
-// buildVector is a service frame's builder input and the headers it builds, or its refusal.
 type buildVector struct {
 	Name  string `json:"name"`
 	Input struct {
@@ -51,7 +50,6 @@ type buildVector struct {
 	Refused *frameRefusal `json:"refused"`
 }
 
-// serviceFrame is the vector's input as BuildServiceFrame takes it.
 func (v buildVector) serviceFrame() native.ServiceFrame {
 	in := v.Input
 	return native.ServiceFrame{
@@ -73,8 +71,6 @@ func (v buildVector) serviceFrame() native.ServiceFrame {
 	}
 }
 
-// decodeVector is a frame's headers, with its message's body as UTF-8 text where it has one, and
-// the frame they decode to, or its refusal.
 type decodeVector struct {
 	Name    string          `json:"name"`
 	Headers [][2]string     `json:"headers"`
@@ -144,8 +140,6 @@ type frameVectors struct {
 	} `json:"service_frame_header_bounds"`
 }
 
-// frameJSON is f as a vector writes a decoded frame, byte for byte: the TypeScript twin's field
-// order, sequences as decimal strings.
 func frameJSON(t *testing.T, f native.Frame) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -189,7 +183,6 @@ func optionalSeq(t *testing.T, value *string) *uint64 {
 	return &seq
 }
 
-// contextIDsOf is how many context ids a header block's Envoy-Session-Contexts names, 0 for none.
 func contextIDsOf(headers native.Headers) int {
 	for _, field := range headers {
 		if field.Name == native.HeaderSessionContexts {
@@ -199,8 +192,6 @@ func contextIDsOf(headers native.Headers) int {
 	return 0
 }
 
-// checkDecodeVector decodes vector's headers and body: refused as the vector says, or decoded to
-// its frame byte for byte, a gap with no data copy a reader could take for a handled message.
 func checkDecodeVector(t *testing.T, vector decodeVector) {
 	t.Helper()
 	frame, err := native.DecodeFrame(headersOf(vector.Headers).Map(), []byte(vector.Body))
@@ -219,18 +210,6 @@ func checkDecodeVector(t *testing.T, vector decodeVector) {
 	}
 }
 
-// TestFrameVectors runs the committed frame vectors through the frame builder and decoder: a
-// republished, a catch-up and a live role frame, each service frame missing each required header
-// in turn, a live role frame without Envoy-Role-Predecessor, a service frame stamped with the read
-// stream's identity rather than the stored copy's, a catch-up frame carrying its session copy's
-// Envoy-Session-Contexts, role frames carrying the expired, lost and retention gaps (scalar and
-// range), Nats-TTL on a republished and on a service frame, the catch-up answer's gap kinds, and a
-// session catch-up frame carrying the read's retention gap, which it gives before its copy, with
-// a refusal of each header alone and of a first sequence other than its own. Each output is
-// byte-equal to the TypeScript twin's, in its field order, and each built frame keeps the bound of
-// the cap its copy's contexts were written under; the largest session frame but its
-// Envoy-Session-Contexts line, which carries the retention gap, is exactly
-// SessionServiceFrameHeaderBaseBytes.
 func TestFrameVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
@@ -334,15 +313,6 @@ func TestFrameVectors(t *testing.T) {
 	}
 }
 
-// TestGapDigestVectors runs the committed GapDigest vectors of both forms: one message under two
-// gap kinds has one digest, messages that differ in sequence, mailbox_stream_id or mailbox
-// subject have different ones, no GapDigest equals a PublicationDigest, the retention descriptors
-// (10, 30], (15, 30], (10, 35] and (10, 30] under another stream identity and the range (0, 5]
-// have their committed range digests while (30, 30] and (35, 30] are refused, and the range
-// (29, 30] is another digest than the scalar gap for 30. The current-history vectors use a message's
-// own sequence while it is in the current stream history, its lost marker's after a recovery
-// lost it, the same sequence after the role service deletes a settled copy, and refuse a sequence
-// past a recovered stream's tail.
 func TestGapDigestVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
@@ -444,12 +414,6 @@ func TestGapDigestVectors(t *testing.T) {
 	}
 }
 
-// TestGapMarkerHeaderVectors runs the committed vectors of the two headers a context_unknown marker
-// alone carries: each value is exactly 64 lowercase hexadecimal characters, and upper case, another
-// length, a leading space, a prefix, an empty value and a character past f are refused; and frames
-// of a context_unknown marker with both decode with its context and its loss, while one without
-// either, with one of another length or alphabet, and every other marker or item kind carrying
-// either are refused.
 func TestGapMarkerHeaderVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
@@ -480,10 +444,6 @@ func TestGapMarkerHeaderVectors(t *testing.T) {
 	}
 }
 
-// TestGapLossRecordKeyVectors runs the committed record keys of the loss form: each loss identity
-// has its key, a later loss of the same context another, a loss identity that is not 64 lowercase
-// hexadecimal characters is refused, and the context_unknown markers of one loss in two mailboxes,
-// whose ids differ, decode to one key.
 func TestGapLossRecordKeyVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
@@ -524,14 +484,6 @@ func TestGapLossRecordKeyVectors(t *testing.T) {
 	}
 }
 
-// TestWithheldGapItemVectors runs the committed vectors of the withheld gap a session catch-up
-// frame stands as, in the place of a copy of the context's own mailbox that catch-up withholds.
-// BuildServiceFrame writes it byte for byte with none of the copy's own Envoy- headers, within
-// ServiceFrameHeaderMaxBytes, and DecodeFrame gives it as a gap at the withheld copy's sequence
-// with no data copy; a body, each of the copy's own Envoy- headers, another first sequence, and
-// withheld on a republished frame, a live role frame, a role catch-up frame and a stored marker are
-// refused, and so is a withheld gap built in the place of a marker or a role copy. Each output is
-// byte-equal to the TypeScript twin's, and the largest withheld gap keeps the service frame bound.
 func TestWithheldGapItemVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)

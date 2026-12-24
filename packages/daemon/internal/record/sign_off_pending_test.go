@@ -11,15 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The owner's sign-off is owed to the first move into merging of its generation, on the row of
-// the acceptance's place (MarkSignedOff, TakeSignOff). The first take of that generation answers
-// it owed and every later one nothing; a take inside a transaction that rolls back leaves the
-// sign-off owed; a take at another generation answers nothing and clears it; the place's next
-// start clears it, and so does the boot's open of a run no start counted. A sign-off of a place
-// with no run is still owed, without fabricating a run, and the next start counts 1 as from none.
-// A sign-off the backfill could not prove answers its reason to the first take of its generation
-// alone, a rollback leaving it, and a sign-off this release records there makes it owed.
 func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	acceptance := TaskPlace{Kind: "step", Position: 5}
@@ -82,7 +75,6 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 	take("a move of the next generation", 2, SignOffTaken{})
 	take("the sign-off's own generation, after the next one's move", 1, SignOffTaken{})
 
-	// What the backfill writes where the records prove neither owed nor used.
 	const reason = "a merger start of this generation is recorded"
 	unproved := SignOffTaken{Unproved: reason}
 	backfill := func() {
@@ -147,13 +139,8 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 	})
 }
 
-// A sign-off keeps the moment of the fact that made it (MarkSignedOff's at), which SignOffsOf reads
-// back with its task, place and generation. A replay of the sign-off at the same generation, at a
-// later moment, keeps the first moment, so the acceptance's completion does not move; a sign-off
-// of the next generation takes its own moment. The control for the replay is the next
-// generation's sign-off, whose later moment is read back, so the first check cannot pass because
-// the write never changes the moment at all.
 func TestASignOffKeepsTheMomentOfItsFirstFactAtItsGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	acceptance := TaskPlace{Kind: "step", Position: 5}

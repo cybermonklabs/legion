@@ -1,5 +1,3 @@
-// Package github is the broker's GitHub identity provider: a continuous-integration workflow
-// run's token, traded at the RFC 8693 exchange for the claims the workflow's entry gives it.
 package github
 
 import (
@@ -15,18 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// Kind is this provider's kind.
 const Kind identity.Kind = "github"
 
-// SubjectTokenType is the token type a workflow run's token is traded under.
 const SubjectTokenType = oauthwire.SubjectTokenTypeGitHub
 
-// tolerance admits a workflow run's token, which lives minutes, while bounding how stale an iat
-// the exchange accepts.
 const tolerance = time.Hour
 
-// Config is the issuer this provider trusts and the workflows the exchange lists, as LoadConfig
-// reads them from the broker's environment.
 type Config struct {
 	// BROKER_EXCHANGE_GITHUB_ISSUER: the issuer of the token a continuous-integration workflow
 	// run presents to the exchange, https://token.actions.githubusercontent.com for runs on
@@ -36,9 +28,7 @@ type Config struct {
 	// BROKER_EXCHANGE_GITHUB_AUDIENCE: the audience a workflow run's token must carry, the one
 	// the run asks GitHub to mint it for.
 	Audience string
-	// Keys is the issuer's published key set, which the identity registry reads at boot
-	// (identity/boot's Open).
-	Keys *oidc.Keys
+	Keys     *oidc.Keys
 	// BROKER_EXCHANGE_WORKFLOWS: the GitHub workflows whose runs exchange their token,
 	// whitespace-separated <repository>=<workflow path>=<ref>=<project>=<person>[=<session>] entries,
 	// such as
@@ -87,37 +77,15 @@ type Config struct {
 	// holds every dpop block (ProxyMintedRules): one exact host, a BROKER_PROXY_PRIVATE_UPSTREAM
 	// entry's. That its proxy block is of kind dpop is the profiles parser's rule
 	// (policy.ParseProfiles). Unset, no run is granted a placeholder.
-	Results []ResultEntry
-	// BROKER_EXCHANGE_DEPLOY_WORKFLOWS: reusable GitHub recorder jobs that may record deploys
-	// and nothing else. Whitespace-separated entries of the form
-	// <repository>=<repository ID>=<caller path>=<ref>=<recorder path>=<session>, such as
-	// example-org/example-repo=1234=.github/workflows/deploy.yaml=refs/heads/main=.github/workflows/dispatch-record.yaml=example-deploys.
-	// The signed repository name and canonical positive decimal repository_id must match the
-	// entry. workflow_ref must name the caller and job_workflow_ref the recorder, both in that
-	// repository at the exact branch ref in the signed ref claim. Both paths must name literal
-	// .yml or .yaml files directly in .github/workflows/. All fields are required; only the
-	// session may contain "=". Neither path may be listed by the ordinary, job or result
-	// workflow settings at any ref. Deploy entries may share a recorder, but a recorder may
-	// not be a caller. The token names the caller, <repository>/<caller path>@<ref>, as its
-	// service, has no person or project, and writes under the entry's session. Its OAuth scope
-	// and project scope are both deploys. Needs BROKER_EXCHANGE_GITHUB_ISSUER and
-	// BROKER_EXCHANGE_GITHUB_AUDIENCE. Unset, no run exchanges for a deploy token.
-	Deploys []DeployEntry
-	// ProfilesFile is BROKER_PROFILES_FILE, which the broker's own settings name and Check
-	// reads (WithShared).
+	Results      []ResultEntry
+	Deploys      []DeployEntry
 	ProfilesFile string
 }
 
-// Provider is the GitHub identity provider of one configuration.
 type Provider struct {
-	config    Config
-	workflows map[workflowKey]WorkflowEntry
-	// deploys reserves deploy paths by repository and path at every ref. A recorder-only path
-	// has no caller entry (its Ref is empty).
-	deploys map[resultKey]DeployEntry
-	// results is the result entries by the job they take (resultJob), a run's job_workflow_ref,
-	// and resultRefs the ref each workflow they list is taken at, which the refusal of a job
-	// written in a copy at any other ref names (noResultEntry).
+	config     Config
+	workflows  map[workflowKey]WorkflowEntry
+	deploys    map[resultKey]DeployEntry
 	results    map[string][]ResultEntry
 	resultRefs map[resultKey]string
 	listings   []exchange.Listing
@@ -125,20 +93,6 @@ type Provider struct {
 
 var _ identity.Provider = (*Provider)(nil)
 
-// New validates every entry and builds the provider. It refuses, naming the entry, a repository
-// that is not <owner>/<name> (validRepository), an entry missing what it must name, a workflow
-// listed twice, and two workflows whose principals spell alike, since the two could not be told
-// apart as holders of a session name. A session name two entries fix is refused where the registry
-// composes every provider's listings (exchange.NewSet), with the same words.
-//
-// A result entry (Config.Results) is refused on top of that for a workflow ref CheckWorkflowRef
-// refuses, a ref pattern CheckRefPattern refuses, one workflow listed under one pattern twice,
-// one workflow taken at two refs, since a repository has one default branch, and a workflow
-// Config.Workflows lists too, naming both entries, since its run would have two answers, one token
-// that writes its project and one that writes only its results. Two patterns of one workflow that
-// overlap are not refused here, since which refs they share is no finite list; a run whose ref
-// both match is refused instead (resultRun). A workflow's session (ResultSession) is listed once,
-// however many patterns it is listed under.
 func New(c Config) (*Provider, error) {
 	p := &Provider{
 		config:     c,
@@ -315,13 +269,8 @@ func (p *Provider) addDeploys(entries []DeployEntry, spelledBy map[string]string
 	}
 	return nil
 }
-
-// Kind is Kind.
 func (p *Provider) Kind() identity.Kind { return Kind }
 
-// TokenTypes is the one subject token type, configured where Issuer is set. A workflow run mints a
-// fresh token per request, so one presentation is all a token needs and a leaked one cannot be
-// replayed: the type is single use.
 func (p *Provider) TokenTypes() []identity.TokenType {
 	tt := identity.TokenType{Name: SubjectTokenType, SingleUse: true, Tolerance: tolerance, Launcher: identity.LauncherNone}
 	if p.config.Issuer != "" {
@@ -333,12 +282,10 @@ func (p *Provider) TokenTypes() []identity.TokenType {
 	return []identity.TokenType{tt}
 }
 
-// Listings are the workflow entries, each under its workflow's principal.
 func (p *Provider) Listings() []exchange.Listing {
 	return append([]exchange.Listing(nil), p.listings...)
 }
 
-// Decide answers a workflow run's trade (workflow).
 func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	if trade.TokenType != SubjectTokenType {
 		return exchange.Claims{}, fmt.Errorf("github: the %s token type is not one this provider decides", trade.TokenType)
@@ -346,5 +293,4 @@ func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	return p.workflow(trade.Subject, trade.Session, trade.Projects)
 }
 
-// Principal is the principal of a workflow named by its address, <repository>/<path>@<ref>.
 func (p *Provider) Principal(address string) string { return "workflow:" + address }

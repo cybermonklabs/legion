@@ -8,7 +8,6 @@ import { TEXT_FILE_BYTES } from "./file-bounds";
 import { loading, notUtf8, textTooLarge } from "./file-words";
 import { readFailedLine, useFileBytes } from "./useFileBytes";
 
-/** The text of the version's bytes, or `null` for bytes that are not UTF-8. */
 async function utf8Text(blob: Blob): Promise<string | null> {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(await blob.arrayBuffer());
@@ -18,9 +17,6 @@ async function utf8Text(blob: Blob): Promise<string | null> {
   }
 }
 
-/** A file's text, in a fixed-width font, with long lines wrapped. A file over `TEXT_FILE_BYTES`
- *  is not read: its size and the limit show instead. `lead` is a line drawn above the text, for a
- *  view that shows a file as text in place of its own drawing. */
 export function FileText({
   artifact,
   lead,
@@ -40,7 +36,6 @@ export function FileText({
     staleTime: Number.POSITIVE_INFINITY,
   });
 
-  // What has been drawn stays drawn: a failed refetch keeps a query's data and also sets its error.
   let shown: ReactNode;
   if (tooLarge) {
     shown = <FileLine words={textTooLarge(version.size ?? 0, TEXT_FILE_BYTES)} />;

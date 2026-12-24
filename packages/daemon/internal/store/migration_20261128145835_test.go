@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// An old writer can arm a backstop on either side of the upgrade. A new writer should see
-// the first backstop as already armed, and its cancel should leave the other role's row alone.
 func TestOldAndNewBackstopWritersShareTheMigratedTable(t *testing.T) {
 	t.Parallel()
 	const version = 20261128145835
@@ -42,7 +40,6 @@ func TestOldAndNewBackstopWritersShareTheMigratedTable(t *testing.T) {
 	}
 }
 
-// legacyArm is the previous release's insert, with no claim column.
 func legacyArm(t *testing.T, st *Store, role claim.Role) {
 	t.Helper()
 	tag, err := st.Pool().Exec(t.Context(), `insert into pod_wake_backstops (project, issue, role, release_id, armed_at, due_at)

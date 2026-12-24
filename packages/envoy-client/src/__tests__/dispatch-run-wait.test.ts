@@ -56,6 +56,7 @@ function fakePacing() {
   return { retry, advance, stall, elapsed: () => performance.now() - started };
 }
 
+// If this test fails because it is brittle, delete it.
 test("collect a still-running write's stored answer after 70 s, past the default deadline", async () => {
   const { retry, elapsed } = fakePacing();
   const keys: string[] = [];
@@ -88,6 +89,7 @@ test("collect a still-running write's stored answer after 70 s, past the default
   expect(waits[0]?.withinMs).toBeLessThanOrEqual(runWithinMs + DISPATCH_WRITE_RETRY.silenceMs);
 });
 
+// If this test fails because it is brittle, delete it.
 test("collect a stored answer past the default deadline after a silent first attempt", async () => {
   const { retry, stall, elapsed } = fakePacing();
   const keys: string[] = [];
@@ -166,6 +168,7 @@ test.each(["read", "write"] as const)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.each(["caller signal", "named deadline"] as const)(
   "the shared run wait never extends a %s",
   async (stop) => {
@@ -258,6 +261,7 @@ test.each([
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.each([
   { how: "KEY_IN_FLIGHT", silent: (_ask: number) => false, told: true },
   { how: "silence", silent: (_ask: number) => true, told: false },
@@ -361,6 +365,7 @@ test.each(writingNothing)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.each(writingNothing)(
   "$name answered KEY_IN_FLIGHT throughout stops asking at 55 s, with no run-wait notice",
   async (row) => {

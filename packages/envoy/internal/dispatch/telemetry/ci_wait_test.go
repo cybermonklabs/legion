@@ -13,12 +13,75 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestIssueCIWaits(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	runStoreCases(t, store,
+		storeCase{"TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps", issueCIWaitsIncludeEveryHeadAndUnionOverlaps},
+		storeCase{"TestIssueCIWaitsKeepMissingQueueTimeUnknown", issueCIWaitsKeepMissingQueueTimeUnknown},
+		storeCase{"TestIssueCIWaitPublicTotalHidesPrivateJobs", issueCIWaitPublicTotalHidesPrivateJobs},
+		storeCase{"TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime", issueCIWaitUnknownAttemptDoesNotInventJoblessTime},
+	)
+}
+
+func TestIssueCIWaitIntervals(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	runStoreCases(t, store,
+		storeCase{"TestIssueCIWaitUnsplitOverlap", issueCIWaitUnsplitOverlap},
+		storeCase{"TestIssueCIWaitClassifiesOpenParentAttempt", issueCIWaitClassifiesOpenParentAttempt},
+		storeCase{"TestIssueCIWaitClassifiesNonRunningAndInvalid", issueCIWaitClassifiesNonRunningAndInvalid},
+		storeCase{"TestIssueCIWaitTracksQueuedStatus", issueCIWaitTracksQueuedStatus},
+	)
+}
+
+func TestIssueCIWaitReceipts(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	runStoreCases(t, store,
+		storeCase{"TestIssueCIWaitUnionsManyJobs", issueCIWaitUnionsManyJobs},
+		storeCase{"TestIssueCIWaitReconcilesRunAttemptByStart", issueCIWaitReconcilesRunAttemptByStart},
+		storeCase{"TestIssueCIWaitUnknownParentAttemptStaysUnknown", issueCIWaitUnknownParentAttemptStaysUnknown},
+	)
+}
+
+type storeCase struct {
+	name string
+	run  func(*testing.T, *telemetrytest.Store)
+}
+
+func runStoreCases(t *testing.T, store *telemetrytest.Store, cases ...storeCase) {
+	t.Helper()
+	reset := false
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			if reset {
+				resetEventRows(t, store)
+			}
+			reset = true
+			test.run(t, store)
+		})
+	}
+}
+
+func resetEventRows(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	store.Settle(t)
+	const tables = `SELECT DISTINCT table FROM system.parts
+WHERE active AND database = 'events' AND table != 'legion_schema_versions'`
+	admin := store.Client(telemetrytest.Admin)
+	for table := range strings.FieldsSeq(store.Query(t, telemetrytest.Admin, tables)) {
+		if err := admin.Exec(t.Context(), "TRUNCATE TABLE events."+table+" SYNC"); err != nil {
+			t.Fatalf("reset events.%s: %v", table, err)
+		}
+	}
+}
+
 // Two pull requests have overlapping jobs, and one has a rerun with no job.
 // The issue has 4 queue minutes, 20 execution minutes, and 2 unsplit minutes.
 // An uncredited head must not contribute, nor may another issue's pull request. The same pull
 // request credited in another project keeps its heads there. A latest-head-only join loses work.
-func TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps(t *testing.T) {
-	store := migratedStore(t)
+func issueCIWaitsIncludeEveryHeadAndUnionOverlaps(t *testing.T, store *telemetrytest.Store) {
 	f := newTimelineFixture(t)
 	f.issue("TL-91", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	f.dispatch("TL-91", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 91, "to": "TL-91"})
@@ -119,7 +182,8 @@ VALUES ('ZZ',88000,'2026-12-10 09:00:00','acme/widgets',91,'ZZ-91','2026-12-10 0
 	if got, want := timelineRows(t, store, scopes), "1\t0\t0\t1"; got != want {
 		t.Errorf("cross-project and cross-issue controls: got %q, want %q", got, want)
 	}
-	const public = "SELECT (SELECT count() FROM events.issue_ci_jobs_public(project = 'TL', issue_key = 'TL-91')), (SELECT count() FROM events.issue_ci_totals_public(project = 'TL', issue_key = 'TL-91'))"
+	refreshCI(t, store)
+	const public = "SELECT (SELECT count() FROM events.issue_ci_jobs_public(project = 'TL', issue_key = 'TL-91')), (SELECT count() FROM events.issue_ci_totals_public WHERE project = 'TL' AND issue_key = 'TL-91')"
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0\t0" {
 		t.Errorf("without a visibility snapshot the reader sees %q, want neither jobs nor totals", got)
 	}
@@ -154,20 +218,7 @@ VALUES ('ZZ',88000,'2026-12-10 09:00:00','acme/widgets',91,'ZZ-91','2026-12-10 0
 // restores it on cleanup.
 func changeCIHeadFilter(t *testing.T, store *telemetrytest.Store, condition string) {
 	t.Helper()
-	text, err := telemetry.SchemaFiles.ReadFile("schema/20261222150033_issue_ci_wait.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	statements, err := telemetry.Statements(string(text))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var original string
-	for _, statement := range statements {
-		if strings.Contains(statement, "CREATE OR REPLACE VIEW events.pull_request_heads\n") {
-			original = statement
-		}
-	}
+	original := timelineStatement(t, "CREATE OR REPLACE VIEW events.pull_request_heads_of\n")
 	if !strings.Contains(original, "head_sha != ''") {
 		t.Fatal("control cannot find the production head filter")
 	}
@@ -186,8 +237,7 @@ func changeCIHeadFilter(t *testing.T, store *telemetrytest.Store, condition stri
 
 // A review delivery recovers a head with no PR delivery. Missing job queue
 // time and a jobless run's queue/execution split remain unknown.
-func TestIssueCIWaitsKeepMissingQueueTimeUnknown(t *testing.T) {
-	store := migratedStore(t)
+func issueCIWaitsKeepMissingQueueTimeUnknown(t *testing.T, store *telemetrytest.Store) {
 	f := newTimelineFixture(t)
 	f.issue("TL-92", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	f.dispatch("TL-92", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 92, "to": "TL-92"})
@@ -228,10 +278,14 @@ func TestIssueCIWaitsKeepMissingQueueTimeUnknown(t *testing.T) {
 
 // Open observations have no closed duration. In particular, a queued
 // delivery's populated start time must not turn waiting into execution.
-func TestIssueCIWaitTracksQueuedStatus(t *testing.T) {
+func issueCIWaitTracksQueuedStatus(t *testing.T, store *telemetrytest.Store) {
+	ran := false
 	for _, kind := range []string{"job", "run"} {
 		t.Run(kind, func(t *testing.T) {
-			store := migratedStore(t)
+			if ran {
+				resetEventRows(t, store)
+			}
+			ran = true
 			f := newTimelineFixture(t)
 			f.issue("TL-93", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 			f.dispatch("TL-93", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 93, "to": "TL-93"})
@@ -330,7 +384,9 @@ SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',100,1,992,'comp
 		})
 	}
 	t.Run("distinct jobs and attempts", func(t *testing.T) {
-		store := migratedStore(t)
+		if ran {
+			resetEventRows(t, store)
+		}
 		f := newTimelineFixture(t)
 		f.issue("TL-93", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 		f.dispatch("TL-93", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 93, "to": "TL-93"})
@@ -394,9 +450,15 @@ SELECT 'acme/widgets','9999999999999999999999999999999999999999',99,1,'completed
 			want:  "1\t1\t0\t0\t0",
 		},
 	}
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	reset := false
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			store := migratedStore(t)
+			if reset {
+				resetEventRows(t, store)
+			}
+			reset = true
 			f := newTimelineFixture(t)
 			f.issue("TL-94", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 			f.dispatch("TL-94", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 94, "to": "TL-94"})
@@ -419,9 +481,13 @@ SELECT 'acme/widgets','9999999999999999999999999999999999999999',99,1,'completed
 // An oversize later delivery makes an open end unknown, even when its marker
 // has neither a head SHA nor a workflow attempt. An earlier marker must not.
 func TestIssueCIWaitTreatsLaterMarkerAsUnknown(t *testing.T) {
-	for _, kind := range []string{"job", "run"} {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	for i, kind := range []string{"job", "run"} {
 		t.Run(kind, func(t *testing.T) {
-			store := migratedStore(t)
+			if i != 0 {
+				resetEventRows(t, store)
+			}
 			f := newTimelineFixture(t)
 			f.issue("TL-95", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 			f.dispatch("TL-95", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 95, "to": "TL-95"})
@@ -540,8 +606,7 @@ SELECT 'acme/widgets','%s','%s',%d,'%s','',1,'oversize',%s,'',now64(3)`, id, eve
 
 // Thousands of distinct boundaries must still produce a union within the
 // dispatch reader's time and memory limits.
-func TestIssueCIWaitUnionsManyJobs(t *testing.T) {
-	store := migratedStore(t)
+func issueCIWaitUnionsManyJobs(t *testing.T, store *telemetrytest.Store) {
 	f := newTimelineFixture(t)
 	f.issue("TL-97", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	f.dispatch("TL-97", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 97, "to": "TL-97"})
@@ -568,8 +633,7 @@ FROM numbers(8000)`
 
 // A public issue may credit both public and private repositories. Its public
 // PR rows stay visible, but the combined total must not expose private time.
-func TestIssueCIWaitPublicTotalHidesPrivateJobs(t *testing.T) {
-	store := migratedStore(t)
+func issueCIWaitPublicTotalHidesPrivateJobs(t *testing.T, store *telemetrytest.Store) {
 	f := newTimelineFixture(t)
 	f.issue("TL-98", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	for _, pr := range []struct {
@@ -602,7 +666,14 @@ func TestIssueCIWaitPublicTotalHidesPrivateJobs(t *testing.T) {
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), runs); err != nil {
 		t.Fatal(err)
 	}
-	const query = "SELECT (SELECT count() FROM events.issue_ci_jobs_public(project = 'TL', issue_key = 'TL-98')), (SELECT count() FROM events.issue_ci_totals_public(project = 'TL', issue_key = 'TL-98'))"
+	refreshCI(t, store)
+	const query = "SELECT (SELECT count() FROM events.issue_ci_jobs_public(project = 'TL', issue_key = 'TL-98')), (SELECT count() FROM events.issue_ci_totals_public WHERE project = 'TL' AND issue_key = 'TL-98')"
+	publicRepos := func(view string) string {
+		if view == "issue_ci_waits" {
+			return "SELECT repo FROM events.issue_ci_waits_public WHERE project = 'TL' AND issue_key = 'TL-98' ORDER BY repo"
+		}
+		return "SELECT repo FROM events." + view + "_public(project = 'TL', issue_key = 'TL-98') ORDER BY repo"
+	}
 	snapshot := func(eventID uint64, private bool) {
 		t.Helper()
 		projects := []telemetry.Visibility{{Project: "TL", EventID: eventID, Visibility: model.ProjectPublic, Repositories: []string{"acme/public", "acme/private"}}}
@@ -618,7 +689,7 @@ func TestIssueCIWaitPublicTotalHidesPrivateJobs(t *testing.T) {
 		t.Errorf("public control: got %q, want both jobs and one total", got)
 	}
 	for _, view := range []string{"issue_ci_waits", "issue_ci_runs", "pull_request_heads"} {
-		query := "SELECT repo FROM events." + view + "_public(project = 'TL', issue_key = 'TL-98') ORDER BY repo"
+		query := publicRepos(view)
 		if got := store.Query(t, telemetrytest.Reader, query); got != "acme/private\nacme/public" {
 			t.Errorf("%s public control: got %q, want both repositories", view, got)
 		}
@@ -629,7 +700,7 @@ func TestIssueCIWaitPublicTotalHidesPrivateJobs(t *testing.T) {
 	}
 	for _, view := range []string{"issue_ci_waits", "issue_ci_runs", "pull_request_heads"} {
 		args := "(project = 'TL', issue_key = 'TL-98') ORDER BY repo"
-		if got := store.Query(t, telemetrytest.Reader, "SELECT repo FROM events."+view+"_public"+args); got != "acme/public" {
+		if got := store.Query(t, telemetrytest.Reader, publicRepos(view)); got != "acme/public" {
 			t.Errorf("%s mixed visibility: got %q, want only acme/public", view, got)
 		}
 		if got := timelineRows(t, store, "SELECT repo FROM events."+view+args); got != "acme/private\nacme/public" {
@@ -640,8 +711,7 @@ func TestIssueCIWaitPublicTotalHidesPrivateJobs(t *testing.T) {
 
 // At tied boundaries, running time wins over unsplit time, which wins over
 // queueing. Zero-length jobs add no time.
-func TestIssueCIWaitUnsplitOverlap(t *testing.T) {
-	store := migratedStore(t)
+func issueCIWaitUnsplitOverlap(t *testing.T, store *telemetrytest.Store) {
 	f := newTimelineFixture(t)
 	f.issue("TL-99", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	f.dispatch("TL-99", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 99, "to": "TL-99"})
@@ -671,8 +741,7 @@ func TestIssueCIWaitUnsplitOverlap(t *testing.T) {
 
 // An open job's parent is its own attempt on the same head. A finished parent
 // or a six-hour-old job is flagged separately from a still-running parent.
-func TestIssueCIWaitClassifiesOpenParentAttempt(t *testing.T) {
-	store := migratedStore(t)
+func issueCIWaitClassifiesOpenParentAttempt(t *testing.T, store *telemetrytest.Store) {
 	f := newTimelineFixture(t)
 	f.issue("TL-100", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	f.dispatch("TL-100", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 100, "to": "TL-100"})
@@ -716,8 +785,7 @@ FROM values('delivery String, run_id UInt64, age UInt32',('current',107,10),('pr
 // timestamps counts the queued seconds of jobs 2 and 11 as execution, and the
 // totals fail. A job that ran with a different conclusion and an end before
 // its start is invalid, not a zero-duration run.
-func TestIssueCIWaitClassifiesNonRunningAndInvalid(t *testing.T) {
-	store := migratedStore(t)
+func issueCIWaitClassifiesNonRunningAndInvalid(t *testing.T, store *telemetrytest.Store) {
 	f := newTimelineFixture(t)
 	f.issue("TL-101", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	f.dispatch("TL-101", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 101, "to": "TL-101"})
@@ -783,9 +851,8 @@ func TestIssueCIWaitClassifiesNonRunningAndInvalid(t *testing.T) {
 	}
 }
 
-func ciAttemptFixture(t *testing.T) *telemetrytest.Store {
+func addCIAttemptFixture(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	store := migratedStore(t)
 	f := newTimelineFixture(t)
 	f.issue("TL-120", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	f.dispatch("TL-120", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 120, "to": "TL-120"})
@@ -795,12 +862,12 @@ func ciAttemptFixture(t *testing.T) *telemetrytest.Store {
 		"repository":   map[string]any{"full_name": "a/target"}, "sender": map[string]any{"login": "octo"},
 	})
 	f.send(store)
-	return store
 }
 
 // An unknown attempt is not proof that a workflow has no jobs.
-func TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime(t *testing.T) {
-	for _, tc := range []struct {
+func issueCIWaitUnknownAttemptDoesNotInventJoblessTime(t *testing.T, store *telemetrytest.Store) {
+	addCIAttemptFixture(t, store)
+	for i, tc := range []struct {
 		name                   string
 		jobAttempt, runAttempt int
 		want                   string
@@ -811,7 +878,13 @@ func TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime(t *testing.T) {
 		{"different known attempts", 2, 1, "1\t1\t0\t5\t5\t1\t1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := ciAttemptFixture(t)
+			if i != 0 {
+				for _, table := range []string{"ci_jobs", "ci_jobs_by_head", "ci_runs", "ci_runs_by_head"} {
+					if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "TRUNCATE TABLE events."+table+" SYNC"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			admin := store.Client(telemetrytest.Admin)
 			job := fmt.Sprintf(`INSERT INTO events.ci_jobs (repository,head_sha,job_id,run_id,run_attempt,action,action_rank,status,created_at,started_at,completed_at,received_at,written_at)
 VALUES ('a/target','1111111111111111111111111111111111111111',1,10,%d,'completed',4,'completed','2026-12-10 09:00:00','2026-12-10 09:00:05','2026-12-10 09:00:10','2026-12-10 09:00:10','2026-12-10 09:00:10')`, tc.jobAttempt)
@@ -831,8 +904,8 @@ VALUES ('a/target','1111111111111111111111111111111111111111',10,%d,'completed',
 }
 
 // A run delivery without an attempt and a completion for the same start are one attempt.
-func TestIssueCIWaitReconcilesRunAttemptByStart(t *testing.T) {
-	store := ciAttemptFixture(t)
+func issueCIWaitReconcilesRunAttemptByStart(t *testing.T, store *telemetrytest.Store) {
+	addCIAttemptFixture(t, store)
 	admin := store.Client(telemetrytest.Admin)
 	const runs = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at) VALUES
 ('a/target','1111111111111111111111111111111111111111',10,0,'requested',1,'queued','2026-12-10 09:00:00','2026-12-10 09:00:00','2026-12-10 09:00:00','2026-12-10 09:00:00','2026-12-10 09:00:00'),
@@ -881,8 +954,12 @@ func TestIssueCIWaitReconcilesRunAttemptByStart(t *testing.T) {
 }
 
 // Two absent attempt numbers do not identify a job's workflow attempt.
-func TestIssueCIWaitUnknownParentAttemptStaysUnknown(t *testing.T) {
-	store := ciAttemptFixture(t)
+func issueCIWaitUnknownParentAttemptStaysUnknown(t *testing.T, store *telemetrytest.Store) {
+	addCIAttemptFixture(t, store)
+	const priorRuns = "SELECT count() FROM events.issue_ci_runs(project = 'TL', issue_key = 'TL-120')"
+	if got := timelineRows(t, store, priorRuns); got != "0" {
+		t.Fatalf("a credited head with no run deliveries has %s workflow attempts, want none", got)
+	}
 	admin := store.Client(telemetrytest.Admin)
 	const runs = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
 SELECT 'a/target','1111111111111111111111111111111111111111',run_id,attempt,'completed',3,'completed',
@@ -900,5 +977,65 @@ FROM values('job_id UInt64, run_id UInt64, attempt UInt32',(1,10,0),(2,11,1),(3,
 	const query = "SELECT job_id, open_state FROM events.issue_ci_jobs(project = 'TL', issue_key = 'TL-120') ORDER BY job_id"
 	if got, want := timelineRows(t, store, query), "1\tunknown\n2\tend_missing\n3\tunknown"; got != want {
 		t.Errorf("open parent states = %q, want %q", got, want)
+	}
+}
+
+// A marker that names no head changes an issue's stored CI as it changes the live views, which
+// apply a marker by its repository and object id: PUB-1's pull request acme/widgets#1 has two open
+// jobs on its head, 991 of run 99 and 993 of run 98. A headless workflow_job marker of 991's
+// completion marks PUB-1 changed, and after a CI refresh its stored CI counts 991 end_missing, as
+// the live view does; then a headless workflow_run marker of run 98's completion marks it again,
+// and the stored CI counts 993 end_missing too. The review of #12679 found no mark for either, so
+// the stored CI kept counting them unknown.
+func TestAHeadlessCIMarkerMarksTheIssuesOfItsJobOrRun(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "PUB", EventID: 100, Visibility: model.ProjectPublic, Repositories: []string{"acme/widgets"}}}); err != nil {
+		t.Fatal(err)
+	}
+	admin := store.Client(telemetrytest.Admin)
+	exec := func(statement string) {
+		t.Helper()
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec(`INSERT INTO events.pull_request_credit_events (project, event_id, issued_at, repo, number, to_issue, written_at) VALUES
+('PUB', 10, '2026-12-20 09:00:00', 'acme/widgets', 1, 'PUB-1', now64(3))`)
+	exec(`INSERT INTO events.pull_request_head_events (repository, number, fact_key, head_sha, received_at) VALUES
+('acme/widgets', 1, 'pr1', 'head-marker', '2026-12-20 09:00:00')`)
+	exec(`INSERT INTO events.ci_jobs_by_head (repository, head_sha, job_id, run_id, run_attempt, action_rank, status, name, runner_name, created_at, started_at, received_at)
+SELECT 'acme/widgets', 'head-marker', job, run, 1, 3, 'in_progress', 'unit', 'runner', now64(3) - INTERVAL 120 SECOND, now64(3) - INTERVAL 110 SECOND, now64(3) - INTERVAL 30 SECOND
+FROM (SELECT arrayJoin([(991, 99), (993, 98)]) AS x, x.1 AS job, x.2 AS run)`)
+	settleCI(t, store)
+
+	marks := func() int {
+		t.Helper()
+		return count(t, store, "SELECT count() FROM events.timeline_changes WHERE project = 'PUB' AND issue_key = 'PUB-1'")
+	}
+	const live = "SELECT open_count, end_missing_count, unknown_open_count FROM events.issue_ci_waits(project = 'PUB', issue_key = 'PUB-1')"
+	const stored = "SELECT open_count, end_missing_count, unknown_open_count FROM events.issue_ci_waits_public WHERE project = 'PUB' AND issue_key = 'PUB-1'"
+	if got, want := store.Query(t, telemetrytest.Reader, stored), "2\t0\t2"; got != want {
+		t.Fatalf("PUB-1's stored CI before any marker: got %q, want %q", got, want)
+	}
+	for _, marker := range []struct{ what, event, object, want string }{
+		{"a headless workflow_job marker of job 991's completion", "workflow_job", "991", "2\t1\t1"},
+		{"a headless workflow_run marker of run 98's completion", "workflow_run", "98", "2\t2\t0"},
+	} {
+		settleCI(t, store)
+		before := marks()
+		exec(`INSERT INTO events.ci_markers (repository, delivery_id, event, object_id, action, head_sha, body_bytes, reason, received_at, written_at) VALUES
+('acme/widgets', 'headless-` + marker.object + `', '` + marker.event + `', ` + marker.object + `, 'completed', '', 1, 'oversize', now64(3), now64(3))`)
+		if after := marks(); after <= before {
+			t.Errorf("%s marks PUB-1 changed %d times, want more than the %d before it", marker.what, after, before)
+		}
+		refreshCI(t, store)
+		if got := timelineRows(t, store, live); got != marker.want {
+			t.Fatalf("control: the live CI of PUB-1 after %s: got %q, want %q", marker.what, got, marker.want)
+		}
+		if got := store.Query(t, telemetrytest.Reader, stored); got != marker.want {
+			t.Errorf("PUB-1's stored CI after %s and a CI refresh: got %q, want %q, as the live view gives", marker.what, got, marker.want)
+		}
 	}
 }
