@@ -10,7 +10,7 @@ Your task's `Pull request:` line lists your task's own first, or `none of its ow
 - **A hold needs a real cause:**
   - what GitHub waits for under the repository's rules
   - a daemon message that tells you to wait
-- **Use the head you read.** Pin each merge or enqueue to that head. For the train, read it again after marking the pull request ready.
+- **The head that you read is the head that you merge.** Auto-merge would merge whatever head stands when the checks pass, which nobody may have read. So pin each merge or enqueue to the head that you read.
 - **Conflicts are yours.** Resolve a conflict yourself and go on. Merge the base only when it is needed, not because it moved. In the workspace, write only that merge and what it needs. Any other change would reach the base with no test and no review.
 - **The merged tree is what ships.** Look in it for dropped or restored edits, and calls and types that no longer fit. Look also for missed tests, and fields or rows that a reader ignores.
 - **The repository's merge method and rules hold.** On a base that is not the default branch, prefer a merge commit where the repository allows it. It keeps the ancestry of dependent pull requests. A setting, a permission or a review that only the architect or a person can change goes to the architect. Use no bypass.
@@ -27,13 +27,11 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
    - Read the newest `merge-window` check of the head. Go on at success or with no run. On any other verdict, or a failed read, declare a wait on the `merge-window` check that names the cause. Do nothing more until the next CI wake or the wait's time.
    - A `Waiting for the queue cap:` title means capacity, not failure. A `Waiting for #` title means a lower stack layer must enter first. Enqueue nothing until the check passes.
    - Its conflict with its base is confirmed: go to step 3. It is part of a GitHub stack: go to step 6. Else go to step 2.
-2. **Take the route for the base.**
-   - Before each merge, enqueue, ready mark or submission to another merge route, record the ordinary handoff below.
-   - Take the first applicable route: deployment instructions, `merge-bot`, native queue, then direct merge.
+2. **REQUIRED: merge or enqueue the head that you read.**
+   - Before each merge, enqueue or submission to another merge route, record the ordinary handoff below.
    - Deployment route: where the deployment's instructions name another merge route for this repository and base branch, submit the head through it instead, bound to that exact head, with no direct merge or native enqueue there. A submission is no merge: until GitHub reports it merged, declare a wait that names the route and the head.
-   - `merge-bot`: confirm the architect bound the pull request in the delivery set. If it is a draft, mark it ready with `legion gh pr ready NUMBER --repo REPO`. Confirm the head still matches the one you read. Use no submission endpoint, native enqueue or direct merge for this base. Declare a wait with `waiting_on` naming `merge_queue.entry_changed`, the pull request and its head. On wake, read the entry message for your issue and pull request. Dispatch sends a refusal with `request_id` directly to that tester or reviewer. Give an unassigned reason to the architect.
    - Queue: enqueue with `expectedHeadOid` set to that head. Where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the `Dispatch:` line in the body.
-   - Direct merge applies only with no deployment route, `merge-bot` requirement or native queue. Match the head. Use the pull request's title and number as the subject, and an empty body.
+   - Direct merge: match the head. Use the pull request's title and number as the subject, and an empty body.
    - After a direct merge, go to step 7 in the same turn. An enqueue is not a merge. Declare a wait on the queue entry.
    - Pass: GitHub merges or queues that head. When GitHub refuses, read why. Wait for a pending check, or ask the reviewer for a required review. Go to step 5 for a failed check, or step 3 when the base's rules require an up-to-date head. <!-- review_on_github: approve -->
    - Pass: GitHub merges or queues that head. When GitHub refuses, read why. Wait for a pending check. Go to step 5 for a failed check, or step 3 when the base's rules require an up-to-date head. <!-- review_on_github: comment -->
@@ -46,14 +44,14 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
    - A required flaky check that fails only on the change: move the work back with its failed runs.
    - Return only a required check the change itself fails and the base does not.
 6. **REQUIRED: merge a GitHub stack one pull request at a time.** The pull requests below yours merge first, through their own issues. Where one has no active owner, ask the architect to start that issue's work again. Or ask it to take yours off the stack. When none below is open, remove the stack with GitHub's `unstack` call. Tell the architect which pull requests it removed, and return to step 1.
-7. **Report each merge.** For the `merge-bot` route in step 2, read `dispatch read --issue KEY --all-events --json` for the matching `pull_request.finalized` event with outcome `merged`. For other routes, read the merged state and commits from GitHub. A repository instruction to report the merge or go to step 8 refers to this step. A merge into another issue's branch delivers nothing and closes nothing. Tell the architect about the intermediate merge.
+7. **REQUIRED: report each merge.** Read its state and commits from GitHub. Report it only when GitHub says it is merged. A merge into another issue's branch moves no phase and closes nothing: tell the architect. The issue's checks decide when it closes.
 
 A closed design gate holds only work that has not started. So continue an assigned merge, and leave a queued entry in the queue. On approved design news, read the named version, and move the work back only if it makes the head stale.
 
 ## Working with Legion
 
-- **Before each merge, enqueue, ready mark or submission:** call `handoff_complete` with a summary naming the pull request, its head and any required review you asked for. Send no `report` or `merged_pull_request`. This records your handoff so a merge does not wait for your completion. `HANDOFF_ALREADY_RECORDED` means the daemon already answered at that head. Tell the architect if it still sends a phase reminder.
-- **After confirming the merge in step 7:** call `handoff_complete` with `summary` and `merged_pull_request`. Include the repository, pull request number, its final `head` and `merge_commit`. Send no `report`.
+- **Before each merge, enqueue or submission:** call `handoff_complete` with a summary naming the pull request, its head and any required review you asked for. Send no `report` or `merged_pull_request`. This records your handoff so a merge does not wait for your completion. `HANDOFF_ALREADY_RECORDED` means the daemon already answered at that head. Tell the architect if it still sends a phase reminder.
+- **After GitHub confirms each merge:** call `handoff_complete` with `summary` and `merged_pull_request` containing `repo`, `number`, `head` and `merge_commit` as GitHub reports them. Send no `report`.
   - If Legion refuses a report for a run that is no longer current, read the task's record. End the turn if the record shows that pull request merged at the reported head or this run is over. Otherwise tell the architect.
   - If Legion cannot confirm the merge for the current run, read the pull request again. Submit the same report only if GitHub still shows the merge. If the second call fails, tell the architect.
 
