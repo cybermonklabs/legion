@@ -16,3 +16,9 @@ import Engine.Proofs.R12a
 
 import Engine.Proofs.R12a2.DeliveryEvidence
 import Engine.Proofs.R12a2.OlderCheck
+
+import Engine.StockCheck03
+import Engine.StockCheck04
+import Engine.StockCheck05
+import Engine.StockCheck08
+import Engine.StockCheck12
