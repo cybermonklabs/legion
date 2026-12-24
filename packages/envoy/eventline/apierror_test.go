@@ -54,8 +54,10 @@ func connect(t *testing.T, srv *server.Server) *nats.Conn {
 // for a direct get of no such message, whose code nats.go makes itself from the server's 404
 // status; for a request no server answered, whether on a closed connection or with no responders,
 // which nats.go answers with its ErrJetStreamNotEnabled value, carrying a 10076 no server sent,
-// wrapped once or among two errors; or for no error. A code a raw request decoded writes its line,
-// and 0, no error, writes none.
+// wrapped once or among two errors; for an answer its caller marked as one whose line it wrote
+// (Written), alone or wrapped, through which errors.Is and errors.As still reach the server's
+// error; or for no error. A code a raw request decoded writes its line, and 0, no error, writes
+// none.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheAPIErrorHelperWritesALineOnlyForAnAnswerCarryingAJetStreamAPIErrorCode(t *testing.T) {
@@ -213,6 +215,24 @@ func TestTheAPIErrorHelperWritesALineOnlyForAnAnswerCarryingAJetStreamAPIErrorCo
 			code:   10076,
 		},
 		{
+			name: "no such consumer, through nats.go's JetStream context, its line written",
+			answer: func() error {
+				_, err := legacy.ConsumerInfo("PLAIN", "missing")
+				return eventline.Written(err)
+			},
+			is:     nats.ErrConsumerNotFound,
+			family: "CONSUMER.CREATE",
+		},
+		{
+			name: "no such consumer, through jetstream, its line written, wrapped",
+			answer: func() error {
+				_, err := js.Consumer(ctx, "PLAIN", "missing")
+				return fmt.Errorf("add the consumer missing: %w", eventline.Written(err))
+			},
+			is:     jetstream.ErrConsumerNotFound,
+			family: "CONSUMER.CREATE",
+		},
+		{
 			name:   "no error",
 			answer: func() error { return nil },
 			family: "CONSUMER.INFO",
@@ -234,6 +254,14 @@ func TestTheAPIErrorHelperWritesALineOnlyForAnAnswerCarryingAJetStreamAPIErrorCo
 			written[0]["code"] != row.code || written[0]["caller"] != "eventline_test.answer"):
 			t.Errorf("%s: the helper wrote %v; want family %s, code %v, caller eventline_test.answer", row.name, written[0], row.family, row.code)
 		}
+	}
+
+	var refusal *jetstream.APIError
+	if written := eventline.Written(fmt.Errorf("read the consumer missing: %w", &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"})); !errors.As(written, &refusal) || refusal.ErrorCode != 10008 {
+		t.Errorf("errors.As of a 10008 its caller marked written found %v, want the server's *jetstream.APIError", refusal)
+	}
+	if written := eventline.Written(nil); written != nil {
+		t.Errorf("no error marked written = %v, want nil", written)
 	}
 
 	before := len(lines.Entries(t))
