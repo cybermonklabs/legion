@@ -20,11 +20,12 @@ body: |-
     the check runs, naming its size and the bound; send it in a `gh release upload` call of its
     own, or upload one over 64 MiB from outside the role. The deployment's rules now also read a
     --env-file, --recover or key file (a --recover file's JSON strings decoded too) and each release
-    asset, for at most 2 minutes: an asset of up to 1,048,576 line feeds in one scan, a longer one
-    in scans of whole lines that overlap by as many lines as the rules' longest match can hold, so
-    no match is cut and memory stays bounded; an asset whose rules can match across more lines than
-    half of one scan is refused. A refusal of a `gh secret` call prints each match as [redacted]. `gh gist create` and `gh gist new` are refused at the route, as the shared
-    check refuses them.
+    asset whole, for at most 2 minutes. Where the deployment's rules run, a release asset of more
+    than 1,048,576 line feeds is refused before they scan it, whatever the rules, naming its line
+    feeds and the limit, because gitleaks indexes each line feed of a scan; split it, compress it,
+    or upload it from outside the role. A refusal of a `gh secret` call prints each match as
+    [redacted]. `gh gist create` and `gh gist new` are refused at the route, as the shared check
+    refuses them.
 time: 2026-12-24T14:56:36Z
 custom:
     Issue: INFRA-3355

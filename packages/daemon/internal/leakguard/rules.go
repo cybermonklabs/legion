@@ -11,7 +11,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"regexp/syntax"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,7 +38,6 @@ const (
 type RuleSet struct {
 	detector *detect.Detector
 	sha256   string
-	lineSpan int
 }
 
 func (r *RuleSet) Count() int {
@@ -92,84 +90,7 @@ func compileRules(content []byte, sum string) (set *RuleSet, err error) {
 	}
 	detector := detect.NewDetector(cfg)
 	detector.IgnoreGitleaksAllow = true
-	return &RuleSet{detector: detector, sha256: sum, lineSpan: rulesLineSpan(cfg)}, nil
-}
-
-func rulesLineSpan(cfg config.Config) int {
-	span, near := 0, 0
-	for _, rule := range cfg.Rules {
-		if rule.Regex != nil {
-			re, err := syntax.Parse(rule.Regex.String(), syntax.Perl)
-			if err != nil {
-				return -1
-			}
-			n := lineFeeds(re)
-			if n < 0 {
-				return -1
-			}
-			span = max(span, n)
-		}
-		for _, required := range rule.RequiredRules {
-			if required.WithinLines == nil {
-				return -1
-			}
-			near = max(near, *required.WithinLines)
-		}
-	}
-	return span + near
-}
-
-func lineFeeds(re *syntax.Regexp) int {
-	switch re.Op {
-	case syntax.OpLiteral:
-		return strings.Count(string(re.Rune), "\n")
-	case syntax.OpCharClass:
-		for i := 0; i+1 < len(re.Rune); i += 2 {
-			if re.Rune[i] <= '\n' && '\n' <= re.Rune[i+1] {
-				return 1
-			}
-		}
-		return 0
-	case syntax.OpAnyChar:
-		return 1
-	case syntax.OpCapture, syntax.OpQuest:
-		return lineFeeds(re.Sub[0])
-	case syntax.OpStar, syntax.OpPlus:
-		if lineFeeds(re.Sub[0]) != 0 {
-			return -1
-		}
-		return 0
-	case syntax.OpRepeat:
-		n := lineFeeds(re.Sub[0])
-		switch {
-		case n == 0:
-			return 0
-		case n < 0 || re.Max < 0:
-			return -1
-		}
-		return n * re.Max
-	case syntax.OpConcat:
-		total := 0
-		for _, sub := range re.Sub {
-			n := lineFeeds(sub)
-			if n < 0 {
-				return -1
-			}
-			total += n
-		}
-		return total
-	case syntax.OpAlternate:
-		most := 0
-		for _, sub := range re.Sub {
-			n := lineFeeds(sub)
-			if n < 0 {
-				return -1
-			}
-			most = max(most, n)
-		}
-		return most
-	}
-	return 0
+	return &RuleSet{detector: detector, sha256: sum}, nil
 }
 
 func ReadRulesContent(path string) ([]byte, error) {
@@ -257,10 +178,6 @@ func (p *pass) end(what string) error {
 }
 
 func (r *RuleSet) scan(ctx context.Context, record Record, rep *shownReport) error {
-	return r.scanFrom(ctx, record, rep, 0)
-}
-
-func (r *RuleSet) scanFrom(ctx context.Context, record Record, rep *shownReport, from int) error {
 	findings := r.detector.DetectContext(ctx, detect.Fragment{Raw: record.Text, FilePath: record.Path})
 	if err := ctx.Err(); err != nil {
 		return err
@@ -282,9 +199,6 @@ func (r *RuleSet) scanFrom(ctx context.Context, record Record, rep *shownReport,
 		)
 	})
 	for _, p := range places {
-		if from > 0 && (p.line < 0 || (p.found && p.at+len(p.finding.Match) <= from)) {
-			continue
-		}
 		rep.add(text.reportLine(record, p))
 	}
 	return nil

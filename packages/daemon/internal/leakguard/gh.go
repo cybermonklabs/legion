@@ -369,19 +369,13 @@ func (g *Guard) scanGhAsset(p *pass, named GhFile, kept string) error {
 	if err != nil {
 		return err
 	}
-	windows, ok := ghAssetWindows(text, p.rules.lineSpan, maxGhAssetLines)
-	if !ok {
-		return ghFileFailure(named, &boundedReadError{phrase: fmt.Sprintf("holds more than %d line feeds, the most one scan of the deployment's rules holds, and a rule of theirs can match across more than %d lines, so no cut between two scans is sure to keep its match whole", maxGhAssetLines, maxGhAssetLines/2)}, "")
+	if lines := strings.Count(text, "\n"); lines > maxGhAssetLines {
+		return ghFileFailure(named, &boundedReadError{phrase: fmt.Sprintf("holds %d line feeds, more than the %d the deployment's rules scan in one release asset (gitleaks indexes each line feed of a scan), so it was not sent; split it into files of up to %d lines, or compress it, or upload it from outside the role, such as from a release workflow", lines, maxGhAssetLines, maxGhAssetLines)}, "")
 	}
 	bound := ownBound(g.ghAssetScanBound, &ghAssetScanBound)
 	ctx, cancel := context.WithTimeout(p.ctx, bound)
 	defer cancel()
-	for _, w := range windows {
-		err = p.rules.scanFrom(ctx, Record{Label: named.Path, Text: text[w.from:w.end], FirstLine: w.line}, &p.report, w.start-w.from)
-		if err != nil {
-			break
-		}
-	}
+	err = p.rules.scan(ctx, Record{Label: named.Path, Text: text}, &p.report)
 	if err != nil && p.ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
 		return ghFileFailure(named, &boundedReadError{phrase: fmt.Sprintf("was not scanned to its end in %s, the longest the deployment's rules scan one release asset, as the shared check reads one", bound)}, "")
 	}
@@ -406,40 +400,6 @@ func readGhAsset(named GhFile, kept string) (string, error) {
 		return "", ghFileFailure(named, &boundedReadError{phrase: fmt.Sprintf("is longer than %d bytes", maxGhKept), longer: true}, maxGhKeptSaid)
 	}
 	return text.String(), nil
-}
-
-type ghAssetWindow struct {
-	from, start, end, line int
-}
-
-func ghAssetWindows(text string, span, most int) ([]ghAssetWindow, bool) {
-	if strings.Count(text, "\n") <= most {
-		return []ghAssetWindow{{end: len(text), line: 1}}, true
-	}
-	if span < 0 || span > most/2 {
-		return nil, false
-	}
-	var windows []ghAssetWindow
-	for start, line := 0, 1; start < len(text); {
-		end, fed := start, 0
-		for fed < most-span && end < len(text) {
-			at := strings.IndexByte(text[end:], '\n')
-			if at < 0 {
-				end = len(text)
-				break
-			}
-			end += at + 1
-			fed++
-		}
-		from, back := start, 0
-		for back < span && from > 0 {
-			from = strings.LastIndexByte(text[:from-1], '\n') + 1
-			back++
-		}
-		windows = append(windows, ghAssetWindow{from: from, start: start, end: end, line: line - back})
-		start, line = end, line+fed
-	}
-	return windows, true
 }
 
 func ghSecretCall(args []string) bool {
