@@ -340,11 +340,6 @@ func (p *memoryServer) awaitReady(t *testing.T) error {
 	return nil
 }
 
-type collection struct {
-	number int
-	live   int64
-}
-
 type owedBeforeStart struct {
 	documents   int
 	items       int
@@ -721,7 +716,7 @@ func (p *memoryServer) peakAboveIdle(t *testing.T, during func()) int64 {
 		reportMemoryWindowError(t, "", err)
 		t.FailNow()
 	}
-	return peak
+	return peak.lower
 }
 
 func (p *memoryServer) tryPeakAboveIdle(during func() error) (int64, error) {

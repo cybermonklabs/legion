@@ -6,81 +6,45 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
-	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
 
 var liveHeapServerEnv = []string{
-	"GOGC=5",
+	"GOGC=25",
 	"GODEBUG=gctrace=1,gcstoptheworld=1",
 }
 
-var gctraceLine = regexp.MustCompile(`gc (\d+) @[^\n]*? (\d+)->(\d+)->(\d+) MB, \d+ MB goal`)
-
-var logLine = regexp.MustCompile(`time=\d{4}-\d\d-\d\dT[^\n]*\n`)
-
-func collections(output string) ([]collection, error) {
-	var found []collection
-	for _, match := range gctraceLine.FindAllStringSubmatch(logLine.ReplaceAllString(output, ""), -1) {
-		number, err := strconv.Atoi(match[1])
-		if err != nil {
-			return nil, fmt.Errorf("read collection %q: %w", match[1], err)
-		}
-		live, err := strconv.ParseInt(match[4], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("read collection %d's live heap %q: %w", number, match[4], err)
-		}
-		found = append(found, collection{number: number, live: live << 20})
-	}
-	return found, nil
-}
-
-func (p *memoryServer) tryLiveHeapAboveIdle(during func() error) (int64, error) {
+func (p *memoryServer) tryLiveHeapAboveIdle(during func() error) (heapBounds, error) {
 	if err := p.refuseWriter(); err != nil {
-		return 0, err
+		return heapBounds{}, err
 	}
 	opened := time.Now()
 	idle, beforeIdleMarker, err := p.tryCollect()
 	if err != nil {
-		return 0, err
+		return heapBounds{}, err
 	}
 	operationErr := during()
 	last, _, err := p.tryCollect()
 	if err != nil {
-		return 0, errors.Join(operationErr, err)
+		return heapBounds{}, errors.Join(operationErr, err)
 	}
-	window := p.outputFrom(beforeIdleMarker)
-	if err := noBlockIndexPass(window, opened); err != nil {
-		return 0, errors.Join(operationErr, err)
-	}
-	held, err := liveHeapFromTrace(idle, last, window)
-	return held, errors.Join(operationErr, err)
-}
-
-func liveHeapFromTrace(idle, last collection, window string) (int64, error) {
-	trace, err := collections(window)
-	if err != nil {
-		return 0, err
-	}
-	held := max(idle.live, last.live)
-	next := idle.number + 1
-	for _, cycle := range trace {
-		if cycle.number <= idle.number || cycle.number >= last.number {
-			continue
+	var bounds heapBounds
+	finalGC := fmt.Sprintf("gc %d @", last.number)
+	err = waitForMemory(p.waitCtx, p.testName, "the final collection's trace", func() (string, bool, error) {
+		window := p.outputFrom(beforeIdleMarker)
+		if !strings.Contains(window, finalGC) {
+			return "", false, nil
 		}
-		if cycle.number != next {
-			return 0, fmt.Errorf("the server's trace reports collection %d after %d, so the most heap the window held live is unknown:\n%s", cycle.number, next-1, window)
+		if err := noBlockIndexPass(window, opened); err != nil {
+			return "", true, err
 		}
-		held = max(held, cycle.live)
-		next++
-	}
-	if next != last.number {
-		return 0, fmt.Errorf("the server's trace reports collections %d to %d of the window's %d to %d, so the most heap it held live is unknown: is GODEBUG gctrace=1 set, and is its line still %q?\n%s",
-			idle.number+1, next-1, idle.number+1, last.number-1, gctraceLine, window)
-	}
-	return held - idle.live, nil
+		var err error
+		bounds, err = liveHeapFromTrace(idle, last, window)
+		return "", true, err
+	})
+	return bounds, errors.Join(operationErr, err)
 }
 
 func recordColdLiveEdit(t *testing.T, name string, answer response, held int64) {

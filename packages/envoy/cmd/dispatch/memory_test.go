@@ -864,8 +864,11 @@ func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
 			recordColdLiveEdit(t, shape.name+" with no margin", noMarginAnswer, alone)
 			t.Logf("%s: %d suggestions of %d bytes taken before the margin's bound", shape.name, taken, len(replacement))
 			recordColdLiveEdit(t, name, fullMarginAnswer, full)
-			if full-alone > marginEditAllowance {
-				t.Errorf("%s: a cold one-word edit held %d MiB of live heap above idle, %d MiB more than with no margin, want at most %d MiB more", name, full>>20, (full-alone)>>20, marginEditAllowance>>20)
+			// Compare the worst increase consistent with both collection traces.
+			increase := fullMargin.peakUpper - alone
+			t.Logf("%s: upper bound on the cold edit's additional live heap: %d bytes", name, increase)
+			if increase > marginEditAllowance {
+				t.Errorf("%s: the cold edit could hold %d MiB more live heap than without a margin, want at most %d MiB more", name, increase>>20, marginEditAllowance>>20)
 			}
 		})
 	}

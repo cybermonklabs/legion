@@ -782,6 +782,9 @@ _FULL_MARGIN_MEMORY = [
 ]
 
 # keep
+_LIVE_HEAP_TRACE = ["TestLiveHeapTraceBoundsTheWholeWindow"]
+
+# keep
 _MEMORY_HISTORY = ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"]
 
 # keep
@@ -802,7 +805,7 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.skip",
-        anchored(_FULL_MARGIN_MEMORY + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS),
+        anchored(_FULL_MARGIN_MEMORY + _LIVE_HEAP_TRACE + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
@@ -890,6 +893,21 @@ go_test_part(
     for case in range(count)
     if group != 1 or case != primary
 ]
+
+# keep
+go_test_part(
+    name = "dispatch_memory_live_heap_trace_test",
+    size = "small",
+    timeout = "short",
+    of = _FULL_MARGIN_CASES[1][0],
+    args = [
+        "-test.run",
+        anchored(_LIVE_HEAP_TRACE),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
 
 # keep
 go_tagged_test(

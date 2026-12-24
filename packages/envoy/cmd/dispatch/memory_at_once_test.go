@@ -23,18 +23,19 @@ type memoryWindow struct {
 	during  func(*memoryServer) error
 	kill    bool
 
-	server *memoryServer
-	done   chan struct{}
-	joined bool
-	peak   int64
-	err    error
+	server    *memoryServer
+	done      chan struct{}
+	joined    bool
+	peak      int64
+	peakUpper int64
+	err       error
 }
 
-func (p *memoryServer) measureWindow(kind memoryWindowKind, during func() error) (peak int64, err error) {
+func (p *memoryServer) measureWindow(kind memoryWindowKind, during func() error) (peak heapBounds, err error) {
 	if !p.blockIndexHeld {
 		release, leaseErr := p.holdBlockIndexLease()
 		if leaseErr != nil {
-			return 0, leaseErr
+			return heapBounds{}, leaseErr
 		}
 		defer func() {
 			if releaseErr := release(); releaseErr != nil {
@@ -45,7 +46,8 @@ func (p *memoryServer) measureWindow(kind memoryWindowKind, during func() error)
 	if kind == liveHeapWindow {
 		return p.tryLiveHeapAboveIdle(during)
 	}
-	return p.tryPeakAboveIdle(during)
+	resident, err := p.tryPeakAboveIdle(during)
+	return heapBounds{lower: resident, upper: resident}, err
 }
 
 type memoryWindowGroup struct {
@@ -86,7 +88,8 @@ func (w *memoryWindow) run(t *testing.T) {
 	if w.err = w.server.awaitReady(t); w.err != nil {
 		return
 	}
-	w.peak, w.err = w.server.measureWindow(w.kind, func() error { return w.during(w.server) })
+	peak, err := w.server.measureWindow(w.kind, func() error { return w.during(w.server) })
+	w.peak, w.peakUpper, w.err = peak.lower, peak.upper, err
 }
 
 func (g *memoryWindowGroup) join(w *memoryWindow) {
