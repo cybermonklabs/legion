@@ -654,14 +654,6 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 			return dropRetroWakeTaken, nil
 		}
 	}
-	if p.RetroRun > 0 {
-		if holds, err = m.retroAfterCloseHolds(ctx, p); err != nil {
-			return keepsTask, err
-		}
-		if !holds {
-			return dropRetroTaskLeft, nil
-		}
-	}
 	return keepsTask, nil
 }
 
