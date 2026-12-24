@@ -93,8 +93,8 @@ var (
 )
 
 func provesBoxSession(actor model.Actor) bool {
-	return actor.Kind == "session" && actor.Proven && actor.Owner != nil && actor.Credential != nil &&
-		actor.ID != "" && actor.Credential.Session == actor.ID && !actor.Credential.Delegated &&
+	return actor.Kind == "session" && actor.Proven && actor.Owner != nil && model.CanonicalLogin(*actor.Owner) != "" &&
+		actor.Credential != nil && actor.ID != "" && actor.Credential.Session == actor.ID && !actor.Credential.Delegated &&
 		!actor.Credential.PersonPod && actor.Credential.BoxMachine != "" &&
 		actor.Credential.Holds(model.ScopePerson)
 }

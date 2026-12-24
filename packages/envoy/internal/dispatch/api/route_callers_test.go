@@ -509,6 +509,11 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a person's pod's token", caller: podToken, dpop: true, refusal: apicode.NotAuthor},
 			{why: "a broker token minted on a box for another session", caller: boxToken("s-box", "s-other"), dpop: true, refusal: apicode.NotAuthor},
 			{why: "a session's own box sign-in token", caller: boxToken("s-box", "s-box"), dpop: true, admitted: true},
+			{why: "a session's own box sign-in token whose owner folds to no login", caller: func() resolvedCaller {
+				caller := boxToken("s-box", "s-box")
+				caller.actor.Owner = new("  ")
+				return caller
+			}(), dpop: true, refusal: apicode.NotAuthor},
 		}},
 		{"POST /api/v2/session-moves/assign", []callerCase{
 			{why: "a person at a browser", caller: person, refusal: apicode.SessionMoveConsumerRequired},
