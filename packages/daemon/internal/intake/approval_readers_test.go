@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,10 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 		{"carried_version", "artifact.version", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000004",
 			Kind: DispatchArtifactVersion, Version: 3, Actor: session, Mark: mark(4, 8)}, false, false},
 		{"draft_created", "artifact.created", nil, false, false},
+		{"parent_approved", "artifact.approved", DispatchArtifact{Key: "BRK-2", ArtifactID: "00000000-0000-4000-8000-000000000014",
+			Kind: DispatchArtifactApproved, Version: 1, Reason: "Approved by the architect of dispatch://BRK-1.\n\n- \"read-title\" divides dispatch://BRK-1/spec#b-read-entry@v1",
+			Actor: dispatch.Actor{Kind: "session", ID: "ses_b1c2d3e4f5a6"}, Mark: mark(1, 22),
+			ReviewKind: new("parent_owner"), CarryKnown: true}, false, false},
 	}
 	scenarios := make([]string, len(cases))
 	for index, tc := range cases {
@@ -64,6 +69,14 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.scenario, func(t *testing.T) {
+			var captured struct {
+				IssueKey string `json:"issue_key"`
+			}
+			if err := json.Unmarshal(events[tc.scenario], &captured); err != nil {
+				t.Fatalf("decode the issue key of %s: %v", tc.scenario, err)
+			}
+			issue := captured.IssueKey
+			project, _, _ := strings.Cut(issue, "-")
 			provenance := json.RawMessage("null")
 			if tc.carried {
 				provenance = json.RawMessage("1")
@@ -76,16 +89,16 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 				}),
 			}
 			for name, event := range variants {
-				fact, unread, err := DecodeDispatchEvent("READER", key, event)
+				fact, unread, err := DecodeDispatchEvent(project, issue, event)
 				if err != nil || len(unread) != 0 {
 					t.Fatalf("%s: decode %s from the event log = %v, unread %v; want it decoded whole", name, event, err, unread)
 				}
 				if !reflect.DeepEqual(fact, tc.want) {
 					t.Fatalf("%s: fact from the event log = %#v, want %#v", name, fact, tc.want)
 				}
-				subject := "notifications.dispatch.issue.READER." + key + "." + tc.eventType
+				subject := "notifications.dispatch.issue." + project + "." + issue + "." + tc.eventType
 				envelope := envelopeJSON(t, fmt.Sprintf("dispatch-%s", tc.scenario), "dispatch", string(event))
-				delivered, err := decodeMessage(subject, "READER", capturedRepositories, nil, envelope, nil)
+				delivered, err := decodeMessage(subject, project, capturedRepositories, nil, envelope, nil)
 				if err != nil || delivered.LegacyName || len(delivered.Unread) != 0 || !reflect.DeepEqual(delivered.Fact, tc.want) {
 					t.Fatalf("%s: fact from the envelope on %s = %#v (legacy name %t, unread %v), %v; want %#v",
 						name, subject, delivered.Fact, delivered.LegacyName, delivered.Unread, err, tc.want)

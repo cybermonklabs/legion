@@ -956,8 +956,8 @@ func checkReopenedMembers(t *testing.T) {
 	if len(taskless) != 1 || !taskless[claim.RolePlanner] {
 		t.Fatalf("the re-admission wrote the task-less starts %v of the member, want the planner's alone: it is the only role beside the phase's own that has run", taskless)
 	}
-	if owed == nil || owed.Task != resume || !owed.ResumeTask || !owed.NeedsSlot {
-		t.Fatalf("the member's start row = %+v, want the one StartOrOwe writes: the phase's resume task %q, held for the member's slot", owed, resume)
+	if owed == nil || !implementerStartHolds(owed.Task, resume, claim.IssueBranch(member.Key)) || !owed.ResumeTask || !owed.NeedsSlot {
+		t.Fatalf("the member's start row = %+v, want the one StartOrOwe writes: the phase's resume task %q with the implementer's branch preparation, held for the member's slot", owed, resume)
 	}
 
 	run("the re-admitted tree's branches and relaunches")

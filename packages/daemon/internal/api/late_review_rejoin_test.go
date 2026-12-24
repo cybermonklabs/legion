@@ -52,23 +52,15 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 				t.Fatalf("c = %+v with its reviewer's row %+v, want c running at its step and the row completed", c, row)
 			}
 			switch {
-			case tc.passedAgain && (c.StepWait != record.StepWaitJoin || c.JoinAttempt != 2 || row.HandoffRecord != "" || row.HandoffCommit != "" || row.Decision != nil):
-				t.Fatalf("c = %+v with its reviewer's row %+v, want c joined again at attempt 2 and the row cleared to its completion", c, row)
+			case tc.passedAgain && (c.StepWait != record.StepWaitNone || c.JoinAttempt != 2 || row.HandoffRecord != "" || row.HandoffCommit != "" || row.Decision != nil):
+				t.Fatalf("c = %+v with its reviewer's row %+v, want c started again at attempt 2 with no step wait and the row cleared to its completion", c, row)
 			case !tc.passedAgain && (c.StepWait != record.StepWaitAttestation || c.JoinAttempt != 1 || row.HandoffRecord != "handoff-LEGION-211-review-v1" ||
 				row.HandoffCommit != attesterJoinedHead || row.Decision == nil || row.Decision.State != "changes_requested"):
 				t.Fatalf("c = %+v with its reviewer's row %+v, want c waiting for attestation at attempt 1 and the row holding the report", c, row)
 			}
 
 			req.GrantID = reviewer.grant(t)
-			retry := h.complete(req)
-			if tc.passedAgain {
-				says := refused(t, retry, http.StatusConflict, "ATTESTATION_WAITING")
-				if !strings.Contains(says, "stands") || !strings.Contains(says, "recorded nothing") || strings.Contains(says, "nothing was recorded") {
-					t.Fatalf("the retry after the rejoin is told %q, want the run's earlier completion standing and this call recording nothing", says)
-				}
-			} else {
-				refused(t, retry, http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
-			}
+			refused(t, h.complete(req), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 			if keys := completionKeys(t, h, key); len(keys) != 1 {
 				t.Fatalf("the completion keys after the retry = %v, want the first alone", keys)
 			}
