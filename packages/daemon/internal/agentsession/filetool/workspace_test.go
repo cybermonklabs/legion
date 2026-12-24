@@ -74,13 +74,14 @@ func TestOnlyTrackedStagingFilesAreRemovedAcrossSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unlock()
-	target := targets[final]
-	abandoned := fileChange{target: target, text: "partial payload"}
-	if err := abandoned.stage(first.stages); err != nil {
+	abandoned := fileChange{target: targets[final], text: "partial payload"}
+	err = abandoned.stage(first.stages)
+	// The first tool died, which released its lock, and its session's read
+	// records were reclaimed.
+	unlock()
+	if err != nil {
 		t.Fatal(err)
 	}
-	// The first tool died and its session's read records were reclaimed.
 	if err := os.RemoveAll(first.root.Name()); err != nil {
 		t.Fatal(err)
 	}
@@ -88,10 +89,15 @@ func TestOnlyTrackedStagingFilesAreRemovedAcrossSessions(t *testing.T) {
 	if err := os.WriteFile(unrelated, []byte("keep me"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := second.publishChanges([]fileChange{{target: target, text: "published\n"}}); err != nil {
+	targets, unlock, err = second.lockChanges(map[string]bool{final: true})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(abandoned.temp); !os.IsNotExist(err) {
+	defer unlock()
+	if err := second.publishChanges([]fileChange{{target: targets[final], text: "published\n"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, filepath.Base(abandoned.temp))); !os.IsNotExist(err) {
 		t.Fatalf("tracked staging file survived: %v", err)
 	}
 	if got, err := os.ReadFile(unrelated); err != nil || string(got) != "keep me" {

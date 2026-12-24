@@ -169,7 +169,7 @@ func (rev revisions) applyPatch(text string, out io.Writer) error {
 			paths[op.moveTo] = true
 		}
 	}
-	targets, unlock, err := lockTargets(paths)
+	targets, unlock, err := rev.lockChanges(paths)
 	if err != nil {
 		return err
 	}

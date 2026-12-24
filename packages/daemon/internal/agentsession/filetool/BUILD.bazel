@@ -40,10 +40,12 @@ go_test(
     name = "filetool_publish_test",
     size = "small",  # keep
     srcs = [
+        "create_linux_test.go",
         "patch_fuzz_test.go",
         "patch_memory_fuzz_test.go",
         "workspace_test.go",
     ],
     deadline = 60,
     embed = [":filetool"],
+    deps = ["@org_golang_x_sys//unix"],
 )

@@ -257,7 +257,7 @@ func (rev revisions) read(a readArgs, out io.Writer) error {
 }
 
 func (rev revisions) write(a writeArgs) error {
-	targets, unlock, err := lockTargets(map[string]bool{a.Path: true})
+	targets, unlock, err := rev.lockChanges(map[string]bool{a.Path: true})
 	if err != nil {
 		return err
 	}
@@ -281,7 +281,7 @@ func (rev revisions) edit(a editArgs, out io.Writer) error {
 	if old == repl {
 		return errors.New("old_string and new_string are the same")
 	}
-	targets, unlock, err := lockTargets(map[string]bool{a.Path: false})
+	targets, unlock, err := rev.lockChanges(map[string]bool{a.Path: false})
 	if err != nil {
 		return err
 	}

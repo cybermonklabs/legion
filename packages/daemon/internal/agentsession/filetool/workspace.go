@@ -171,6 +171,29 @@ func lockTargets(paths map[string]bool) (map[string]target, func(), error) {
 	return targets, closeAll, nil
 }
 
+// lockChanges locks paths for a change. Under those locks, before any target is
+// inspected, it removes the staging names that killed writes left in each
+// directory: a kill between link and unlink in createNew leaves the new file
+// with a second, tracked name, and snapshot refuses a file with two links.
+func (rev revisions) lockChanges(paths map[string]bool) (map[string]target, func(), error) {
+	targets, unlock, err := lockTargets(paths)
+	if err != nil {
+		return nil, nil, err
+	}
+	swept := make(map[inode]bool)
+	for _, t := range targets {
+		if swept[t.dir.id] {
+			continue
+		}
+		if err := sweepStages(rev.stages, t.dir); err != nil {
+			unlock()
+			return nil, nil, fmt.Errorf("%q: %w (no files changed)", t.name, err)
+		}
+		swept[t.dir.id] = true
+	}
+	return targets, unlock, nil
+}
+
 type fileState struct {
 	info os.FileInfo
 	stat unix.Stat_t
@@ -335,9 +358,12 @@ func (c *fileChange) publish() (bool, error) {
 	case c.remove:
 		err = os.Remove(c.path())
 	case c.before.info == nil:
-		err = unix.Renameat2(unix.AT_FDCWD, c.temp, int(c.dir.f.Fd()), c.base, unix.RENAME_NOREPLACE)
-		if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EINVAL) {
-			return false, fmt.Errorf("cannot create %q safely: the filesystem or sandbox does not support atomic creation without replacement: %w", c.name, err)
+		var linked bool
+		linked, err = createNew(c.temp, int(c.dir.f.Fd()), c.base)
+		if linked && unix.Unlink(c.temp) != nil {
+			// The file is published. Its staging name stays tracked, and the
+			// next write in this directory removes it.
+			c.marker = ""
 		}
 	default:
 		err = os.Rename(c.temp, c.path())
@@ -349,11 +375,31 @@ func (c *fileChange) publish() (bool, error) {
 	return true, c.dir.f.Sync()
 }
 
+// createNew gives the staged file temp the name base in dir, and fails with
+// EEXIST if that name exists. renameat2(RENAME_NOREPLACE) does it in one call.
+// Where that call is missing (gVisor, NFS and some FUSE file systems answer
+// ENOSYS, EINVAL or EOPNOTSUPP), link also fails with EEXIST atomically. A link
+// leaves temp as a second name of the published file: linked says so, the
+// caller removes it, and a later sweep does if the process dies first.
+func createNew(temp string, dir int, base string) (linked bool, err error) {
+	err = unix.Renameat2(unix.AT_FDCWD, temp, dir, base, unix.RENAME_NOREPLACE)
+	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EOPNOTSUPP) {
+		return false, err
+	}
+	if linkErr := unix.Linkat(unix.AT_FDCWD, temp, dir, base, 0); linkErr != nil {
+		if errors.Is(linkErr, unix.EEXIST) {
+			return false, linkErr
+		}
+		return false, fmt.Errorf("cannot create it without the risk of replacing another file: neither renameat2(RENAME_NOREPLACE) (%v) nor link (%v) works here", err, linkErr)
+	}
+	return true, nil
+}
+
 // Stage all writes first, then publish them. A later failure cannot undo an
 // earlier rename safely, so report exactly which paths were already changed.
+// The caller holds the locks lockChanges took, so earlier stages are swept.
 func (rev revisions) publishChanges(changes []fileChange) error {
 	root := rev.stages
-	swept := make(map[inode]bool)
 	defer func() {
 		for i := range changes {
 			changes[i].cleanup(root)
@@ -364,12 +410,6 @@ func (rev revisions) publishChanges(changes []fileChange) error {
 	}()
 	for i := range changes {
 		c := &changes[i]
-		if !swept[c.dir.id] {
-			if err := sweepStages(root, c.dir); err != nil {
-				return fmt.Errorf("%q: %w (no files changed)", c.name, err)
-			}
-			swept[c.dir.id] = true
-		}
 		if err := c.stage(root); err != nil {
 			return fmt.Errorf("%q: %w (no files changed)", c.name, err)
 		}

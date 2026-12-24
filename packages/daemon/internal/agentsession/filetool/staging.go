@@ -49,7 +49,9 @@ func trackStage(root *os.Root, dir *directory, path string, f *os.File) (string,
 }
 
 // Called only after taking dir's lock. Never sweep by workspace filename
-// prefix: an unrelated file may use the same prefix.
+// prefix: an unrelated file may use the same prefix. A tracked name may have a
+// second link: a process killed between link and unlink in createNew leaves the
+// published file under both names. Unlinking the tracked name removes only it.
 func sweepStages(root *os.Root, dir *directory) error {
 	folder := stageDirectory(dir)
 	d, err := root.Open(folder)
@@ -79,7 +81,7 @@ func sweepStages(root *os.Root, dir *directory) error {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if err == nil && len(id) == 16 && st.Mode&unix.S_IFMT == unix.S_IFREG && st.Nlink == 1 &&
+		if err == nil && len(id) == 16 && st.Mode&unix.S_IFMT == unix.S_IFREG &&
 			uint64(st.Dev) == binary.LittleEndian.Uint64(id[:8]) && uint64(st.Ino) == binary.LittleEndian.Uint64(id[8:]) {
 			if err := unix.Unlink(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
@@ -89,5 +91,8 @@ func sweepStages(root *os.Root, dir *directory) error {
 			return err
 		}
 	}
+	// A change refused after this sweep publishes nothing, so remove the
+	// emptied folder here. A folder that still holds an entry stays.
+	_ = root.Remove(folder)
 	return nil
 }
