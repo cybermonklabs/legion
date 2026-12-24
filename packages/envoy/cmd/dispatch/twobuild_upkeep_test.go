@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -381,6 +382,7 @@ func TestAWindowTheReleaseBeforeStoredKeepsItsWriteTime(t *testing.T) {
 		create trigger test_postpone_old_comment before insert on embeddings for each row
 		when (new.kind='comment_block') execute function test_postpone_old_comment()`)
 	env, _ := upkeepModel(t, "")
+	env[blockIndexWakeSetting] = "1"
 	older := b.startPrevious(t, env)
 	requireEarlierUpkeep(t, db)
 	waitForUpkeepGate(t, db, false)
@@ -390,7 +392,7 @@ func TestAWindowTheReleaseBeforeStoredKeepsItsWriteTime(t *testing.T) {
 	upkeepRequire(t, json.Unmarshal(older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 		`{"body":"The earlier build indexes this window and stores it under model A."}`, http.StatusCreated), &comment))
 	owner := "comment/" + comment.ID
-	upkeepWaitFor(t, db, "the earlier block index to write the window", `select exists(select from embeddings where kind='comment_block' and split_part(id,'#',1)=$1)`, owner)
+	waitForBlockIndex(t, db, "the earlier block index to write the window", `select exists(select from embeddings where kind='comment_block' and split_part(id,'#',1)=$1)`, owner)
 	var window string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select id from embeddings where kind='comment_block' and split_part(id,'#',1)=$1`, owner).Scan(&window))
 	upkeepExec(t, db, `update embeddings set pending_since=now()-interval '10 minutes', next_attempt_at=now() where kind='comment_block' and id=$1`, window)
@@ -1065,10 +1067,10 @@ func waitForUpkeepDeath(t *testing.T, db *store.Store, table, key string) {
 			return true
 		}
 		upkeepExec(t, db, `with due as (
-			update `+table+` set next_attempt_at=now()
-			where kind='issue' and id=$1 and not dead and confirmed_failures>0 and next_attempt_at>now()
+			update `+table+` set next_attempt_at=now(), confirmed_failures=greatest(confirmed_failures, $2)
+			where kind='issue' and id=$1 and not dead and confirmed_failures>0 and (next_attempt_at>now() or confirmed_failures<$2)
 			returning 1
-		) select pg_notify('dispatch_embeddings','') from due`, key)
+		) select pg_notify('dispatch_embeddings','') from due`, key, retry.DeadLetterAttempts-1)
 		return false
 	})
 }
