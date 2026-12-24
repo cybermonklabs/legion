@@ -33,29 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp: each route the broker bounds below its
-// callers' timeouts (bounded, routes_table.go), with its store never answering, runs on an
-// armedClock (clocktest.Fake) of its own. A caller that leaves once its request reached the
-// stalled store ends the request as context.Canceled: no line, the answer counted cancelled, and
-// the route's bound disarmed on return. For a caller that waits as long as the first of its
-// callers to give up — that caller's own client, an http.Client carrying the timeout constant its
-// client is built with, or, for the two routes Dispatch relays, an http.Client sending Dispatch's
-// request with the least window Dispatch's own tests hold its client to (relayedCallerTimeout) —
-// the row verifies that the exact bound was armed on the fake clock and that bound +
-// wire.CallerMargin <= callerTimeout, advances the fake clock past the bound, and holds the caller
-// to the rest of its timeout on the wall clock (holdCallersTimeout). The broker must answer with
-// its own failure before the caller gives up: the handler's status, its ERROR line written before
-// the caller read the answer, the answer counted failed, and the bound disarmed.
-//
-// The named reverts: take bounded off one of the rows, or take the WithTimeout out of
-// server.handle, and nothing is armed on the fake clock when the request reaches the stalled
-// store, so that row fails at once naming the missing arm.
-//
-// Wiring assumption: each row's server sets no Deps.Hold, no Machine.Projects, and no minter
-// through mintCall, so no read under the bound takes a reserve off ctx.Deadline() (a
-// clocktest.Fake deadline context reports its parent's deadline, never its own). A row that wires
-// one of those keeps the real clock or reads its deadline from the server's clock.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -136,14 +113,12 @@ type stalledCall struct {
 	bound         time.Duration
 	callerTimeout time.Duration
 	transport     *startedTransport
-	// line is the ERROR line the route writes for a request the broker's bound ended, which no
-	// other row's route writes.
-	line    string
-	status  int
-	send    func(ctx context.Context) (int, error)
-	reached func(t *testing.T)
-	stalled func() bool
-	reset   func(t *testing.T)
+	line          string
+	status        int
+	send          func(ctx context.Context) (int, error)
+	reached       func(t *testing.T)
+	stalled       func() bool
+	reset         func(t *testing.T)
 }
 
 type endedOutcomes struct{ cancelled, failed int }
@@ -383,16 +358,8 @@ func stalledReread(t *testing.T) stalledCall {
 	}
 }
 
-// relayedCallerTimeout is the least window Dispatch's broker client, the one caller of the two
-// routes Dispatch's server relays, may give a call: internal/dispatch/cipher's
-// TestCallTimeoutOutlastsTheRelayedBound holds its CallTimeout to wire.RelayedDeadline +
-// wire.CallerMargin or more, so a broker that answers a relayed row within this window answers
-// within Dispatch's.
 const relayedCallerTimeout = wire.RelayedDeadline + wire.CallerMargin
 
-// dispatchHeader is the header Dispatch's broker client sends on a call of a relayed route
-// (internal/dispatch/cipher, send): the listed caller's token as its bearer, and the type of a
-// JSON body where the call carries one.
 func (ts *testServer) dispatchHeader(body bool) http.Header {
 	header := http.Header{"Authorization": {"Bearer " + ts.uiToken}}
 	if body {

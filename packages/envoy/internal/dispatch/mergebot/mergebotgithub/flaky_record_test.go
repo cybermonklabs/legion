@@ -73,8 +73,7 @@ func selectRecords(pubs []mergebotgithub.RecordPublication, payload map[int64][]
 func cutoffRecord(t *testing.T, cutoff string) []byte {
 	return changedRecord(t, func(m map[string]any) { m["read_through"] = cutoff })
 }
-func TestFlakyRecordOrdersByReadThroughNotByUpload(t *testing.T) { testHistoricalRecord(t) }
-func testHistoricalRecord(t *testing.T) {
+func TestFlakyRecordOrdersByReadThroughNotByUpload(t *testing.T) {
 	newer := publication(10, "2026-12-09T02:00:00Z")
 	old := publication(20, "2026-12-09T03:00:00Z")
 	r, err := selectRecords([]mergebotgithub.RecordPublication{newer, old}, map[int64][]byte{10: recordFixture(t), 20: cutoffRecord(t, "2026-12-08T00:00:00Z")})
