@@ -408,16 +408,11 @@ Consumer pending counts are snapshots, not receipt evidence. The replay pulls ac
 even when that count is zero, waits for the requested copy, and buffers unrelated copies.
 Its Go controls force a stale zero count with real queued messages and withhold the requested
 copy while another pull request's copy arrives.
-It fails when pinned Quint is unavailable. Envoy's ordinary Go test target,
-`//packages/envoy/internal/mergestate:mergestate_test`, skips the model's four Go tests by name
-with its `-test.skip` argument (`MODEL_TESTS` in that package's `BUILD.bazel`), and the go-tests
-leg runs them through the models command with Bazel's declared tools.
-At `ci` the depth runs as two legs, each a Bazel target in `internal/mergestate` under the
-five-minute limit: `quint` (`:formal_model_stall_notice_envoy_quint`) runs the typecheck, the
-Quint tests, the simulator and TLC with every planted fault, and `go-tests`
-(`:formal_model_stall_notice_envoy_go_tests`) runs these Go tests. The Go tests live in
-`internal/mergestate` because a test in `cmd/dispatch` compiles the whole Dispatch server, which
-took one CI job past five minutes beside the TLC runs.
+The replays fail when pinned Quint is unavailable. The ordinary Go test target,
+`//packages/envoy/internal/mergestate:mergestate_test`, leaves the three replays to
+separate Bazel tests. Those tests share one compiled Go test binary and use the
+declared Quint tool. At `ci` depth, `:formal_model_stall_notice_envoy_quint` runs
+the typecheck, Quint tests, simulator and TLC with every planted fault.
 
 `TestMergeStateCanonicalDiscoveryAgreesWithTheModel` replays operational namespace traces
 through the production resolver (`mergestate.NewRepositoryResolver`, which Dispatch's reader runs
@@ -528,7 +523,9 @@ From the repository root:
 ```sh
 bazel test --config=ci \
   //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint \
-  //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
+  //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests \
+  //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests_canonical \
+  //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests_claim_clock
 ```
 
 To check the `deep` depth on demand, run `models run stall-notice-envoy --depth deep` with the pinned model tools supplied in its environment.
