@@ -207,6 +207,12 @@ func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, archi
 	})
 }
 
+func reholdMark(key string, resends int) string {
+	return fmt.Sprintf("%s#%d", key, resends)
+}
+
+const reholdMarks = "envoy-exception"
+
 func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, read *closeWaitRead, architect claim.Token) {
 	fields := []any{"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect}
 	if payload.CatchUp != nil {
@@ -221,7 +227,7 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, re
 func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reason, recipient string) error {
 	key := record.OutboxKey(reported.row)
 	issue, notice := reported.issue, reported.notice
-	mark := fmt.Sprintf("%s#%d", key, notice.Resends)
+	mark := reholdMark(key, notice.Resends)
 	topic := notify.RoleTopicPrefix + string(reported.architect)
 	held, err := r.heldClaim(ctx, nil, reported.architect)
 	if err != nil {
@@ -279,7 +285,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 				return false, nil
 			}
 		}
-		fresh, err := r.records.MarkProcessed(ctx, tx, "envoy-exception", mark)
+		fresh, err := r.records.MarkProcessed(ctx, tx, reholdMarks, mark)
 		if err != nil || !fresh {
 			return false, err
 		}

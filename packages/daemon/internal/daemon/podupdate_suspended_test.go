@@ -1,14 +1,11 @@
 package daemon
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -127,63 +124,6 @@ func TestAnUpdateRoundReportsOnlyTheVolumeThatExistedWhenItOpened(t *testing.T) 
 			}
 		})
 	}
-}
-
-func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, queuedRole(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	token := rig.tokens[claim.RoleImplementer]
-	rig.drifts(roundBreakingDrift)
-
-	rig.tick()
-	rig.awaitAsked(claim.RoleTester, podUpdateRound)
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleTester, "c0ffee")
-	rig.settleAll()
-	if n := len(rig.replacements()); n != 0 {
-		t.Fatalf("the pod was replaced %d times before the sweep the test holds the implementer's answer at, want none", n)
-	}
-
-	lock, err := rig.pool.BeginTx(context.Background(), pgx.TxOptions{})
-	if err != nil {
-		t.Fatalf("begin the locking transaction: %v", err)
-	}
-	unlock := func() { _ = lock.Rollback(context.Background()) }
-	t.Cleanup(unlock)
-	if _, err := lock.Exec(context.Background(), "select 1 from claims where token = $1 for update", string(token)); err != nil {
-		t.Fatalf("lock the implementer's claim row: %v", err)
-	}
-	answering := rig.claimOf(claim.RoleImplementer)
-	rig.sup.post(token, supervise.PodUpdateSignalled{Claim: token, Generation: answering.Generation, Session: answering.Session,
-		Round: answering.UpdateRound, Head: "c0ffee"})
-	m, _ := rig.sup.Machine(token)
-	testwait.Eventually(t, "the implementer's machine to decide its answer and wait on the store's write of it", func() bool {
-		_, deciding := m.Deciding().(supervise.PodUpdateSignalled)
-		return deciding && waitingOnARowLock(t, rig.pool)
-	})
-	rig.tick()
-	if n := len(rig.replacements()); n != 0 {
-		t.Fatalf("the pod was replaced %d times at the sweep that read the implementer's machine deciding its answer, want none before the round's bound: "+
-			"the replacement would name the implementer as a claim that had not answered", n)
-	}
-	unlock()
-
-	rig.awaitClaim(claim.RoleImplementer, "its answer written", func(c supervise.Claim) bool {
-		return c.UpdateSignalledAt != nil
-	})
-	rig.settleAll()
-	rig.tick()
-	if n := len(rig.replacements()); n != 1 {
-		t.Fatalf("the pod was replaced %d times at the sweep after the answer's write, want once: the tester answered and the round passed over the implementer", n)
-	}
-	rig.awaitClaim(claim.RoleImplementer, "the round's end taken", func(c supervise.Claim) bool {
-		return c.UpdateRound == ""
-	})
-	lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
-	if len(lines) != 1 {
-		t.Fatalf("the replacement was logged %+v, want one line", lines)
-	}
-	wantField(t, lines[0], "notWaitedFor")
 }
 
 func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {

@@ -115,8 +115,7 @@ const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 
 const VolumeNearFullNotice NoticeKind = "volume-near-full"
 
-// ValidNoticeKind reports whether a role notice can carry kind.
-func ValidNoticeKind(kind NoticeKind) bool {
+func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)
 }
 

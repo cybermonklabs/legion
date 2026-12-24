@@ -83,7 +83,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("workspace removal requires the root generation of its linger")
 		}
 	case Notice:
-		if !ValidNoticeKind(value.Kind) {
+		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
 		if err := value.validateObligation(issue); err != nil {

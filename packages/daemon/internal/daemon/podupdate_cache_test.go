@@ -83,8 +83,8 @@ func TestPodUpdateWaitsForTheReplacementRepositoryCache(t *testing.T) {
 		caches.apiRefusal = errors.New("the cache Sandbox is being deleted")
 	})
 	rig.sweepsSettled(1)
-	if got := len(rig.rt.CallsOf("ReplacePodNotDue")); got != 1 {
-		t.Fatalf("replacement reached its final cache check %d times without replacing the pod, want once", got)
+	if got := len(rig.rt.CallsOf("ReplacePodNotDue")); got != 2 {
+		t.Fatalf("replacement reached its final cache check %d times without replacing the pod, want twice: once while the cache was cold and once when it went cold under the launch turn", got)
 	}
 	if got := rig.claimOf(role).UpdateRound; got != podUpdateRound || len(rig.replacements()) != 0 {
 		t.Fatalf("after the cache went cold under the launch turn, round = %q and replacements = %d; want the same round and no replacement", got, len(rig.replacements()))

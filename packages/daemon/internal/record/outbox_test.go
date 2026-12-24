@@ -1744,7 +1744,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		}
 	}
 	for kind := range byKind {
-		if !ValidNoticeKind(kind) {
+		if !validNoticeKind(kind) {
 			t.Errorf("the table holds a %s notice, which is no kind the validation takes", kind)
 		}
 	}

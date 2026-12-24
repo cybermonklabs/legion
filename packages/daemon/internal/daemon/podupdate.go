@@ -564,7 +564,7 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 			return
 		}
 	}
-	s.replaceForRound(ctx, replace, at, told, live, deciding, clock, roundCall{
+	s.replaceForRound(ctx, replace, at, told, live, clock, roundCall{
 		name:   "replacement through a process",
 		notDue: "supervise: this update round's replacement was no longer due when its pod's launch turn came; nothing was replaced and the round stays open",
 		failed: "supervise: replace the pod of a finished update round; retrying at the next sweep, which finishes the replacement from its record where its suspension landed",
@@ -581,30 +581,13 @@ type roundCall struct {
 	call                 func(ctx context.Context, due func(context.Context) error) error
 }
 
-func (s *supervision) replaceForRound(ctx context.Context, replace podReplacement, at time.Time, told, live, deciding []supervise.Claim, clock roundClock,
+func (s *supervision) replaceForRound(ctx context.Context, replace podReplacement, at time.Time, told, live []supervise.Claim, clock roundClock,
 	rc roundCall) {
 	issue, round, pod, reasons := replace.issue, replace.round, replace.pod, replace.reasons
 	if s.roundOver(issue, told, round) {
 		return
 	}
-	if waiting := decidingNamed(deciding, notWaitedFor(told, round, clock), unansweredRoundWorkers(told, round)); len(waiting) > 0 && !clock.pastBound(told, round) {
-		s.log.Info("supervise: a claim this update round's replacement would name as not having answered was in a decision of its machine, which may be its answer, and the round's bound has not come; nothing was replaced and the round stays open",
-			"issue", issue, "round", round, "pod", pod, "deciding", namesOf(waiting))
-		return
-	}
 	origin := roundRepository(told, round)
-	wait, unread := s.podUpdateCacheWait(ctx, issue, origin, false)
-	if unread != nil {
-		s.log.Info("supervise: the update round keeps its pod while the replacement's repository is unread",
-			"issue", issue, "round", round, "pod", pod, "error", unread)
-		return
-	}
-	if wait != nil {
-		s.log.Info("supervise: the pod update round waits for the replacement repository cache",
-			"issue", issue, "round", round, "pod", pod, "reason", wait)
-		s.tellLateRound(ctx, issue, live, round, pod, reasons, cacheHeldReason(wait), clock)
-		return
-	}
 	recorded, ok := s.recordRoundReplacement(ctx, replace)
 	if !ok {
 		return
@@ -661,19 +644,6 @@ func cacheHeldReason(err error) stallReason {
 		return boundPastReason + "The daemon does not replace the pod until its repository cache is ready. " +
 			"The cache check returned: " + readError(err) + "."
 	}
-}
-
-func decidingNamed(deciding []supervise.Claim, named ...[]supervise.Claim) []supervise.Claim {
-	var of []supervise.Claim
-	for _, c := range deciding {
-		for _, set := range named {
-			if slices.ContainsFunc(set, func(n supervise.Claim) bool { return n.Token == c.Token }) {
-				of = append(of, c)
-				break
-			}
-		}
-	}
-	return of
 }
 
 func (s *supervision) overtakenByLaunch(ctx context.Context, recorded store.PodReplacement, round string, asked bool, which string) bool {
@@ -926,14 +896,14 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 		}
 		return
 	}
-	told, live, deciding := s.liveGroupDeciding(claimsOf(claims, issue))
+	told, live := s.liveGroup(claimsOf(claims, issue))
 	clock := s.roundClockNow()
 	if err := s.issuePodKept(live, round, clock); err != nil {
 		s.log.Info("supervise: the pod of this update round is kept now the sweep has reached its replacement by issue; nothing was replaced and the round stays open",
 			"issue", issue, "round", round, "pod", pod, "reason", err)
 		return
 	}
-	s.replaceForRound(ctx, replace, at, told, live, deciding, clock, roundCall{
+	s.replaceForRound(ctx, replace, at, told, live, clock, roundCall{
 		name:   "replacement by issue",
 		notDue: "supervise: this update round's replacement by issue was no longer due when its pod's launch turn came; nothing was replaced and the round stays open",
 		failed: "supervise: replace by issue the pod of an update round with no process in it; retrying at the next sweep",

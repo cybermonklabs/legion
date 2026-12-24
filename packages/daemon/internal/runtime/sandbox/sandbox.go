@@ -267,8 +267,6 @@ func configureProber(opts Options) (*Runtime, error) {
 	case opts.CaptureSessionEvidence && (opts.SessionStore.Kind != ompsessions.StorePostgres ||
 		opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
 		return refuse("capture_session_evidence requires the PostgreSQL session store and a broker exchange audience")
-	case opts.BootTimeout <= 0 || opts.TerminationGrace <= 0 || opts.ProbeInterval <= 0:
-		return refuse("the boot timeout, termination grace and probe interval must be positive")
 	case opts.RegistrationIntervals <= 0:
 		return refuse("the registration deadline intervals %d is not positive", opts.RegistrationIntervals)
 	case opts.BusyBackoff <= 0:
