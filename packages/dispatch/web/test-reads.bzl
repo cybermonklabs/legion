@@ -22,6 +22,7 @@ WEB_READS = WEB_WIDE_READS | {
     "../test-fixtures/src/remove-trees.ts": [],
     "../test-fixtures/src/row-clock.ts": [],
     "../test-fixtures/src/temporary-directories.ts": [],
+    "../test-fixtures/src/timer-record.ts": [],
     "web/src/__tests__/pmdoc-fixtures.ts": [
         _PMDOC + "fixtures.json",
         _PMDOC + "task-form-live.json",
@@ -35,6 +36,10 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/doc/decision-blocks.test.ts": ["../contracts/fixtures/decision-blocks/"],
     "web/src/features/inbox/AskCard.test.tsx": ["../contracts/fixtures/decision-blocks/"],
     "web/src/features/inbox/inbox-counts.test.ts": [_API + "inbox-counts.json"],
+    "web/src/features/issue-page/plan-filter/gantt-chart.test.ts": [
+        "web/src/features/issue-page/plan-filter/plan-chart-fixture.json",
+        "web/src/features/issue-page/plan-filter/steps-fixtures/",
+    ],
     "web/src/features/issue-page/words-scroll-fixtures.ts": _STYLES,
     "web/src/features/issue/parent-status/status-change-fixtures.ts": [_API + "status-change/"],
     "web/src/features/issue/useIssueDrafts.exploration.test.ts": [],
@@ -70,6 +75,7 @@ WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "../test-fixtures/src/host-tools.ts",
     "../test-fixtures/src/remove-trees.ts",
     "../test-fixtures/src/temporary-directories.ts",
+    "../test-fixtures/src/timer-record.ts",
     "web/src/precompressed-assets.test.ts",
     "web/src/precompressed-assets.ts",
     "web/src/theme/typography.test.ts",
