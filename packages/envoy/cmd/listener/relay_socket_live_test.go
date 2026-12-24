@@ -531,7 +531,7 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 		t.Fatalf("a request on the other session's relay subject %s was answered %v, want no responders", bus.DeliverSubject(other), err)
 	}
 
-	client.pub(bus.RelayReplyPrefix+"never.forwarded", relayReplyDone)
+	client.pub(bus.RelayReplyPrefix+"never.forwarded", bus.RelayReplyDone)
 	if frame := client.next(testwait.UntilGiveUp(t)); frame.Op != "err" || frame.Code != relayErrPublishNotGranted {
 		t.Fatalf("a pub to a receipt subject never forwarded was answered %s, want err %s", frame.raw, relayErrPublishNotGranted)
 	}

@@ -1260,7 +1260,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			}
 		}
 		if delivered := rig.count(deliveredSeries("delivered")); delivered != copies {
-			t.Fatalf("envoy_messages_delivered_total counts %d delivered, want %d", delivered, copies)
+			t.Fatalf("envoy_listener_durable_outcomes_total counts %d delivered, want %d", delivered, copies)
 		}
 		if stored := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(stored) != copies {
 			t.Fatalf("the holder's agent subject holds %d copies, want %d", len(stored), copies)

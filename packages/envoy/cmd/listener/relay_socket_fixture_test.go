@@ -421,8 +421,8 @@ func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
 }
 
 func answer(client *relaySocketClient, frame relayFrameRead) {
-	client.pub(frame.Reply, relayReplyReceived)
-	client.pub(frame.Reply, relayReplyDone)
+	client.pub(frame.Reply, bus.RelayReplyReceived)
+	client.pub(frame.Reply, bus.RelayReplyDone)
 }
 
 func (c *relaySocketClient) send(frame map[string]any) {
