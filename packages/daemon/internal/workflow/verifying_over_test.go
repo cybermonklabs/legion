@@ -203,10 +203,14 @@ func TestNoTaskStartsOverUnnamedRowsWhoseSinkMoved(t *testing.T) {
 	if got := verifyingOverOf(t, rig, waitChild, changeGeneration); len(got) != 0 {
 		t.Fatalf("setup: the rows name %v, want none", got)
 	}
+	var loadedA []coreworkflow.TaskState
 	for _, task := range committedCoreState(t, rig.pool, rig.engine, waitChild).Tasks {
-		if task.ID == "a" && task.State != coreworkflow.TaskVerifying {
-			t.Errorf("the workflow core loads a, the done task no other done task needs, as %s over the unnamed rows; want it verifying", task.State)
+		if task.ID == "a" {
+			loadedA = append(loadedA, task.State)
 		}
+	}
+	if !slices.Equal(loadedA, []coreworkflow.TaskState{coreworkflow.TaskVerifying}) {
+		t.Errorf("the workflow core loads a, the done task no other done task needs, as %v over the unnamed rows; want it once, verifying", loadedA)
 	}
 	issue := rig.issue(waitChild)
 	if err := store.TransactScoped(rig.engine.OpenFact(t.Context()), testpg.ForProject(rig.pool), "the test's fact", treelock.Exclusive(),

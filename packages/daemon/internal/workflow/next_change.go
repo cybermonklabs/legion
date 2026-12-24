@@ -27,29 +27,43 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 	return ChangePlace{Tree: issue.Tree, Parent: issue.Parent}
 }
 
+func (e *Engine) ChangeWaitsForRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	_, waits, err := e.carryWaits(ctx, tx, issue)
+	return waits, err
+}
+
+func (e *Engine) carryWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (*versionCarry, bool, error) {
+	carry, err := e.pendingVersion(ctx, tx, issue)
+	if err != nil || carry == nil {
+		return nil, false, err
+	}
+	open, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, false, err
+	}
+	if len(open) > 0 {
+		e.logOnCommit(ctx, "workflow: the next change that carries the plan waits for the issue's open runs", "issue", issue.Key,
+			"generation", issue.Generation, "runs", len(open))
+		return nil, true, nil
+	}
+	return carry, false, nil
+}
+
 func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, reasons []record.Defect, place ChangePlace) (*record.Issue, error) {
 	if record.OnNextChange(issue) {
 		e.logOnCommit(ctx, "workflow: no next change starts while one of the issue is open", "issue", issue.Key,
 			"generation", issue.Generation, "open", issue.NextChange)
 		return nil, nil
 	}
-	carry, err := e.pendingVersion(ctx, tx, issue)
+	carry, waits, err := e.carryWaits(ctx, tx, issue)
 	if err != nil {
 		return nil, err
 	}
-	if carry != nil {
-		open, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
-		if err != nil {
-			return nil, err
+	if waits {
+		if place.Request != nil {
+			return nil, e.KeepRequest(ctx, tx, issue, *place.Request)
 		}
-		if len(open) > 0 {
-			e.logOnCommit(ctx, "workflow: the next change that carries the plan waits for the issue's open runs", "issue", issue.Key,
-				"generation", issue.Generation, "runs", len(open))
-			if place.Request != nil {
-				return nil, e.KeepRequest(ctx, tx, issue, *place.Request)
-			}
-			return nil, nil
-		}
+		return nil, nil
 	}
 	now := e.now()
 	next := nextGeneration(issue)

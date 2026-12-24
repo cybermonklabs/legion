@@ -50,6 +50,9 @@ func requestOn(stored record.Issue, observation intake.DispatchIssue) workflow.R
 }
 
 func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
+	if waits, err := a.engine.ChangeWaitsForRuns(ctx, tx, stored); err != nil || waits {
+		return err
+	}
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	orphan := !claim.IsTreeRoot(stored.Key, oldTree)
 	var gates map[record.DesignStep]record.DesignGate
