@@ -928,17 +928,31 @@ func endedByBound(t *testing.T, res prepushResult, status string) {
 }
 
 type prepushHandRun struct {
-	dir, scratch, release string
-	command               *exec.Cmd
-	output                prepushOutput
-	exited                chan struct{}
-	err                   error
+	dir, scratch string
+	release      *os.File
+	command      *exec.Cmd
+	output       prepushOutput
+	exited       chan struct{}
+	err          error
 }
 
 func (r *prepushRig) handRun(t *testing.T, repo, commit string) *prepushHandRun {
 	t.Helper()
 	dir := filepath.Join(r.root, "hand-run")
-	h := &prepushHandRun{dir: dir, scratch: filepath.Join(dir, "scratch"), release: filepath.Join(dir, "release"), exited: make(chan struct{})}
+	pipe := func() (*os.File, *os.File) {
+		read, write, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = read.Close()
+			_ = write.Close()
+		})
+		return read, write
+	}
+	ready, signal := pipe()
+	hold, release := pipe()
+	h := &prepushHandRun{dir: dir, scratch: filepath.Join(dir, "scratch"), release: release, exited: make(chan struct{})}
 	env := r.environment(t, r.kit, dir, prepushPush{})
 	if err := os.MkdirAll(h.scratch, 0o700); err != nil {
 		t.Fatal(err)
@@ -947,14 +961,16 @@ func (r *prepushRig) handRun(t *testing.T, repo, commit string) *prepushHandRun 
 	writeExecutable(t, consumer, []byte(r.standIn["bazel/prepush.sh"]))
 	h.command = exec.Command("bash", consumer, commit, "refs/remotes/origin/HEAD")
 	h.command.Dir = repo
-	h.command.Env = append(env, "PREPUSH_SCRATCH_PARENT="+h.scratch, "PREPUSH_FAILURE_MARKER="+filepath.Join(h.scratch, "native-failures"),
-		prepushStandInRelease+"="+h.release)
+	h.command.Env = append(env, "PREPUSH_SCRATCH_PARENT="+h.scratch, "PREPUSH_FAILURE_MARKER="+filepath.Join(h.scratch, "native-failures"))
+	h.command.ExtraFiles = []*os.File{signal, hold}
 	h.command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	h.command.Stdout, h.command.Stderr = h.output.streams()
 	h.command.WaitDelay = 10 * time.Second
 	if err := h.command.Start(); err != nil {
 		t.Fatalf("start the hand run of bazel/prepush.sh: %v", err)
 	}
+	_ = signal.Close()
+	_ = hold.Close()
 	go func() {
 		h.err = h.command.Wait()
 		close(h.exited)
@@ -968,19 +984,25 @@ func (r *prepushRig) handRun(t *testing.T, repo, commit string) *prepushHandRun 
 			<-h.exited
 		}
 	})
-	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(100 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(dir, "stand-in", "runs")); err == nil {
-			return h
+	began := make(chan error, 1)
+	go func() {
+		var started [1]byte
+		_, err := io.ReadFull(ready, started[:])
+		began <- err
+	}()
+	timer := time.NewTimer(2 * time.Minute)
+	defer timer.Stop()
+	select {
+	case err := <-began:
+		if err != nil {
+			t.Fatalf("the hand run of bazel/prepush.sh did not signal that its stand-in started: %v\n%s", err, h.output.String())
 		}
-		select {
-		case <-h.exited:
-			t.Fatalf("the hand run of bazel/prepush.sh ended (%v) before its stand-in started:\n%s", h.err, h.output.String())
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the hand run of bazel/prepush.sh started no stand-in within two minutes:\n%s", h.output.String())
-		}
+	case <-h.exited:
+		t.Fatalf("the hand run of bazel/prepush.sh ended (%v) before its stand-in started:\n%s", h.err, h.output.String())
+	case <-timer.C:
+		t.Fatalf("the hand run of bazel/prepush.sh started no stand-in within two minutes:\n%s", h.output.String())
 	}
+	return h
 }
 
 func standInRunsSoFar(log string) []string {

@@ -34,12 +34,27 @@ import (
 // the case's planted controls together do not show the harm the case names (controlsProblems). It
 // fails t at once where c is a case its expectations refuse (Case.expectations), and where the
 // head's files cannot be read (headFiles). It skips t where no report is named (reportPath) and as
-// root; with LASTSEQFAULT_REQUIRE=1 each skip fails t.
+// root; with LASTSEQFAULT_REQUIRE=1 each skip fails t. With LASTSEQFAULT_SLICES set, it runs no
+// trial: it fails t unless exactly one of the slices it names, with the trials of the runfile
+// LASTSEQFAULT_OUTSIDE names, holds each trial of c, and each of them that names t's test holds one
+// (census).
 func Run(t *testing.T, c Case) {
 	t.Helper()
 	expect, err := c.expectations(asks.Declared)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if given, ok := os.LookupEnv(slicesEnv); ok {
+		targets := strings.Fields(given)
+		if list := os.Getenv(outsideEnv); list != "" {
+			outside, err := os.ReadFile(filepath.Join(os.Getenv("TEST_SRCDIR"), "_main", list))
+			if err != nil {
+				t.Fatal(err)
+			}
+			targets = append(targets, strings.Fields(string(outside))...)
+		}
+		census(t, c, targets)
+		return
 	}
 	if reportPath() == "" {
 		skip(t, "%s names no report, and no Bazel test outputs directory is set: the trials run only where their outcomes are recorded", reportEnv)
@@ -84,6 +99,38 @@ func headFiles() (window.Head, error) {
 		}
 		if filepath.Dir(dir) == dir {
 			return window.Head{}, fmt.Errorf("no directory at or above %s holds go.work", wd)
+		}
+	}
+}
+
+const (
+	slicesEnv  = "LASTSEQFAULT_SLICES"
+	outsideEnv = "LASTSEQFAULT_OUTSIDE"
+)
+
+func census(t *testing.T, c Case, targets []string) {
+	t.Helper()
+	held := map[string]bool{}
+	for _, run := range c.Trials() {
+		trial := t.Name() + "/" + run.name()
+		var holders []string
+		for _, target := range targets {
+			if trial == target || strings.HasPrefix(trial, target+"/") {
+				holders = append(holders, target)
+				held[target] = true
+			}
+		}
+		switch len(holders) {
+		case 0:
+			t.Errorf("no fault target runs %s", trial)
+		case 1:
+		default:
+			t.Errorf("%d fault targets run %s, and one must: %s", len(holders), trial, strings.Join(holders, ", "))
+		}
+	}
+	for _, target := range targets {
+		if strings.HasPrefix(target, t.Name()+"/") && !held[target] {
+			t.Errorf("the fault target of %s holds no trial of %s", target, t.Name())
 		}
 	}
 }
