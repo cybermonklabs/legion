@@ -25,7 +25,11 @@ const server = Bun.serve({
       if (kind === "check_run") {
         const payload = JSON.parse(body);
         const run = payload.check_run;
-        if (payload.action === "completed" && run.name === "gate" && run.conclusion === "failure") {
+        if (
+          payload.action === "completed" &&
+          ["gate", "fixture-flaky-once"].includes(run.name) &&
+          run.conclusion === "failure"
+        ) {
           const id = String(run.id);
           if (!/^\d+$/.test(id) || pending.has(id) || released.has(id))
             return new Response("invalid or duplicate check run", { status: 409 });

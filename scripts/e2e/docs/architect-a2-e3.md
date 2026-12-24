@@ -21,3 +21,22 @@ The evidence lives in `runs/architect-a2-e3/` under the rig's evidence directory
 | 5 | Worker reports joined to Legion's attempt IDs, GitHub reviews posted by the reviewer, the corresponding Dispatch review rounds, and the approval and acceptance evidence before and after each head change. |
 
 Run `bun test scripts/e2e/lib/architect-a2-e3.test.ts` without the rig. The tests run the same judge on a synthetic passing transcript and on a separate fault in each row. They do not verify live delivery, launch or GitHub behavior.
+
+## Checks on the merged build
+
+Run each mode with a fresh scratch issue and retain `after-judge.txt` with the rig evidence:
+
+```sh
+scripts/e2e/engine-cases.sh architect-a2-e3-after-merge fix --source CHECKOUT
+scripts/e2e/engine-cases.sh architect-a2-e3-after-merge fix-no-record --source CHECKOUT
+scripts/e2e/engine-cases.sh architect-a2-e3-after-merge fix-no-code --source CHECKOUT
+scripts/e2e/engine-cases.sh architect-a2-e3-after-merge carry --source CHECKOUT
+```
+
+`fix` keeps the two failures separate. The left task introduces and then removes `.fail-me`; the job must pass on the changed head, not after a retry of the original run. The right branch has its own `runs/<issue>/.flaky-once` marker from before the task changes. The optional smoke workflow fails once at that head. The assigned implementer must record the outside failure in Dispatch and retry only that job, without changing the head. The fixture reads both job logs, the testers' notices, the two fix handles, the dated handoff and invocation records, and the GitHub run attempts.
+
+The driver checks that the real failed webhook, while held, does not satisfy the delivery judge. `fix-no-record` submits a real job-only retry without writing the handoff. `fix-no-code` submits a worker report at the unchanged failing head and stops before any merge. These control cases succeed only when the evidence judge returns the expected failure.
+
+`carry` first records independent file checks on both pull requests. It then pushes a note outside the left check's inputs and checks that Dispatch drops the earlier pass and credits a new tester's result. After left merges, it advances the right branch by only a merge of `main`. Dispatch must carry the original right result to that exact head without another tester request or check run. The driver saves the original records and runs three controls on copies: a carried left pass, a stale right pass, and a removed left result. It does not change Dispatch's recorded result.
+
+Use `bun test scripts/e2e/lib/architect-a2-e3-after.test.ts` to test the verdicts without GitHub or the rig.

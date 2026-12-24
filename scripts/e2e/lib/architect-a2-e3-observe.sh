@@ -58,6 +58,9 @@ case ${1:-} in
       right-implement:implementer) release=right ;;
       right-review:reviewer) release=right-review ;;
       left-fix:implementer) release=fix ;;
+      right-test:tester) release=right-test ;;
+      right-fix:implementer) release=right-fix ;;
+      left-own-test:tester) release=left-own-test ;;
       *) exit 2 ;;
     esac
     target=
@@ -106,6 +109,21 @@ case ${1:-} in
     record merge --arg head "$3" --argjson number "$2" --argjson binding "$binding" \
       '{request:$request,attempt:$attempt,head:$head,number:$number,binding:$binding}'
     exec timeout 120 legion gh pr merge "$2" --repo "$repo" --match-head-commit "$3" --squash
+    ;;
+  retry)
+    [[ $role == implementer && $2 =~ ^[1-9][0-9]*$ && $3 =~ ^[1-9][0-9]*$ && $4 =~ ^[a-f0-9]{40}$ ]] || exit 2
+    : "${request:?}" "${attempt:?}"
+    repo=$(<"$out/repo")
+    head=$(git rev-parse "${LEGION_CHECKOUT_TARGET:?}^{commit}")
+    [ "$head" = "$4" ] || exit 2
+    started=$(date -u +%s.%N)
+    status=0
+    response=$(timeout 120 legion gh run rerun "$2" --repo "$repo" --job "$3" 2>&1) || status=$?
+    record retry --arg head "$head" --argjson run "$2" --argjson job "$3" --argjson status "$status" \
+      --argjson started "$started" --arg response "$response" \
+      '{request:$request,attempt:$attempt,head:$head,run:$run,job:$job,started:$started,status:$status,response:$response}'
+    printf '%s\n' "$response"
+    exit "$status"
     ;;
   content)
     [[ $role == tester && $2 =~ ^(left|right)$ && $3 =~ ^[0-9a-f]{40}$ ]] || exit 2

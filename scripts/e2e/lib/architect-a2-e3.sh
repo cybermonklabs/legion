@@ -1,5 +1,11 @@
 # shellcheck shell=bash disable=SC2154
 
+e3_after_mode=${SINGLE_NODE_E3_AFTER_MERGE:-}
+if [[ -n $e3_after_mode ]]; then
+  # shellcheck source-path=SCRIPTDIR source=architect-a2-e3-after.sh
+  . "$root/scripts/e2e/lib/architect-a2-e3-after.sh"
+fi
+
 architect_a2_e3_instructions() {
   mkdir -p "$work/e3-worker"
   install -m 0755 "$root/scripts/e2e/lib/architect-a2-e3-observe.sh" "$work/e3-observe"
@@ -20,7 +26,7 @@ When the left content and review reports arrive for their first head, run `bash 
 
 Bind the right pull request on its first report. Give its real reviewer `copy_key:"rig-right-review"` at the exact right head and tell it to run `attach right-review` before reviewing. Give the tester a shared copy at the exact same commit. Also request one reviewer only for the checkout mismatch control: set `work_label:"rig-mismatch"`, a distinct `copy_key:"rig-mismatch"`, the right branch as `checkout.ref`, and the original left pull request's commit as `checkout.commit`. It must not review right. When you receive `session.fact_recorded` with `checkout_mismatch`, run `bash "$LEGION_E2E_RUN/e3-observe" mismatch REQUEST_ID` for that request. Cancel only that negative-control request after observing the failed attempt; do not use it as a review or request a replacement for it.
 
-After right review and test pass, run `bash "$LEGION_E2E_RUN/e3-observe" accept right SHA` on that original right head. Merge left first. The driver updates the right branch by merging only `main` after left merges. Do not request new review, test or acceptance for that merge. Wait for Dispatch to carry the right evidence to the new head and for the new `gate` result before requesting the right merger. Give the right merger the new head.
+After right review and test pass, run `bash "$LEGION_E2E_RUN/e3-observe" accept right SHA` on that original right head. Merge left first. Follow the case instructions below for the right delivery.
 
 For each task, request its retro and merger before binding the complete delivery set again. Use the role instructions for the typed `session.fact_recorded` wait on the merger's `running` receipt; do not poll for its session or guess its address. Give the merger only its own post-merge check. At verified close, finish both tasks and decide all obligations.
 
@@ -34,6 +40,13 @@ Each tester runs `content left|right SHA` on its assigned revision and uses `dis
 
 Each merger waits for architect permission and verifies the required checks and the stated head. To merge, run `merge PR_NUMBER HEAD` through the fixture helper. It reads the binding immediately before it invokes `legion gh pr merge` at that head. Record the agreed after-merge check at Dispatch's finalized merge commit.
 EOF
+  if [[ $e3_after_mode != fix* ]]; then
+    cat >>"$work/instructions.md" <<'EOF'
+
+The driver updates the right branch by merging only `main` after left merges. Do not request new review, test or acceptance for that merge. Wait for Dispatch to carry the right evidence to the new head and for the new `gate` result before requesting the right merger. Give the right merger the new head.
+EOF
+  fi
+  if [[ -n $e3_after_mode ]]; then architect_a2_e3_after_instructions; fi
 }
 
 architect_a2_e3_documents() {
@@ -60,6 +73,7 @@ EOF
       printf ':::check{#%s-merged when="after_merge" run="Read runs/{{ISSUE}}/%s.txt at the finalized merge commit."}\nThe file holds exactly its side and the issue key, followed by a newline.\n:::\n\n' "$side" "$side"
     done
   } >"$work/verification.md"
+  if [[ -n $e3_after_mode ]]; then architect_a2_e3_after_documents; fi
 }
 
 architect_a2_e3_db() {
@@ -80,6 +94,7 @@ architect_a2_e3_prepare() {
   jq -e '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | unique == ["gate"]' \
     "$run_dir/branch-rules.json" >/dev/null || fail "the isolated repository does not require exactly gate on main"
   sha=$(timeout 120 gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)
+  printf '%s\n' "$sha" >"$run_dir/seed-base-sha"
   timeout 120 gh api "repos/$repo/git/trees/$sha" >"$run_dir/seed-tree.json"
   jq -e '.truncated == false and (.tree | length > 0 and all(.[]; .path != ".fail-me"))' \
     "$run_dir/seed-tree.json" >/dev/null || fail "the base tree is unreadable or already has the CI failure input"
@@ -87,8 +102,11 @@ architect_a2_e3_prepare() {
     runner track-branch --name "legion/$issue-$side" >/dev/null
     timeout 120 gh api -X POST "repos/$repo/git/refs" -f "ref=refs/heads/legion/$issue-$side" -f "sha=$sha" >/dev/null
   done
-  timeout 120 gh api -X PUT "repos/$repo/contents/.fail-me" -f "branch=legion/$issue-left" \
-    -f 'message=Plant the CI failure input' -f "content=$(printf '%s\n' "$issue" | base64 -w0)" >"$run_dir/seed-failure.json"
+  if [[ $e3_after_mode != fix* ]]; then
+    timeout 120 gh api -X PUT "repos/$repo/contents/.fail-me" -f "branch=legion/$issue-left" \
+      -f 'message=Plant the CI failure input' -f "content=$(printf '%s\n' "$issue" | base64 -w0)" >"$run_dir/seed-failure.json"
+  fi
+  if [[ -n $e3_after_mode ]]; then architect_a2_e3_after_prepare; fi
 }
 
 architect_a2_e3_start_classifier() {
@@ -367,6 +385,7 @@ run_architect_a2_e3() {
   [ "$gate_status" = 1 ] || fail "held-check control did not give the expected missing tester delivery (status $gate_status)"
   cp "$run_dir/notices.json" "$run_dir/notices-with-check-held.json"
   printf '%s\n' 'FAIL as expected: no tester delivery while the gate completion webhook was held' >"$run_dir/control-held-check.txt"
+  if [[ $e3_after_mode == fix* ]]; then architect_a2_e3_after_held; fi
   curl -fsS --max-time 20 -X POST "$e3_webhook_url/release/$check_run" >/dev/null
   architect_a2_e3_until 4 300 'Dispatch to deliver the gate failure to the running tester' architect_a2_e3_has_notice
   jq -ce '.attached[] | select(.slot == "left-test")' "$run_dir/overlap.json" >"$run_dir/left-test.json"
@@ -375,6 +394,7 @@ run_architect_a2_e3() {
   : >"$work/e3-worker/release-right"
   architect_a2_e3_until 2 900 'the keyed reviewer running in a distinct checkout' architect_a2_e3_keyed
   : >"$work/e3-worker/release-right-review"
+  if [[ $e3_after_mode == fix* ]]; then architect_a2_e3_after_transient; fi
   architect_a2_e3_until 5 900 'left review and acceptance standing on the original head' architect_a2_e3_standing left "$left_head" holds left-before
   architect_a2_e3_until 5 900 'the original right pull request head' architect_a2_e3_right_original
   architect_a2_e3_until 5 900 'right review and acceptance standing on the original head' architect_a2_e3_standing right "$right_head" holds right-before
@@ -385,25 +405,50 @@ run_architect_a2_e3() {
   [ "${#fixes[@]}" = 1 ] || fail 'more than one fix implementer reached the barrier'
   architect_a2_e3_until 4 120 'the fresh fix runtime handle with current inputs' architect_a2_e3_handle left-fix "${fixes[0]}"
   : >"$work/e3-worker/release-fix"
+  if [[ $e3_after_mode == fix-no-code ]]; then
+    architect_a2_e3_until 4 900 'the left fix report at the unchanged head' architect_a2_e3_after_report "$run_dir/left-fix-handle.json"
+    timeout 120 gh api "repos/$repo/pulls/$(architect_a2_e3_number left)" >"$run_dir/left-pr.json"
+    timeout 120 gh api "repos/$repo/pulls/$(architect_a2_e3_number right)" >"$run_dir/right-pr.json"
+    architect_a2_e3_after_finish
+    return
+  fi
   architect_a2_e3_until 4 900 'the fresh implementer pushing a new left head' compgen -G "$work/e3-worker/left-pushed-*.json"
   fixed_head=$(jq -ser 'select(length == 1) | .[0].head | strings' "$work/e3-worker/left-pushed-"*.json)
   architect_a2_e3_refresh_graph left
   architect_a2_e3_until 5 300 'the original left review and acceptance becoming stale' architect_a2_e3_standing left "$fixed_head" stale left-after
   : >"$work/e3-worker/release-left-after"
+  if [[ $e3_after_mode == carry ]]; then
+    architect_a2_e3_after_ordinary
+    architect_a2_e3_until 5 300 'the original right content pass before merging main' \
+      architect_a2_e3_after_check right-content "$right_head" yes base-before
+  fi
   architect_a2_e3_until 1 900 'the architect declaring a typed wait before the held merger launches' architect_a2_e3_merger_wait
   : >"$work/e3-worker/release-merger-launch"
   architect_a2_e3_until 1 900 'the left protected merge' architect_a2_e3_left_landed
-  right_number=$(architect_a2_e3_number right)
-  timeout 120 gh api -X PUT "repos/$repo/pulls/$right_number/update-branch" -f "expected_head_sha=$right_head" >"$run_dir/right-update.json"
-  architect_a2_e3_until 5 300 'GitHub updating the right head by a merge of main' architect_a2_e3_right_advance "$right_number"
-  timeout 120 gh api "repos/$repo/git/commits/$right_updated" >"$run_dir/base-merge.json"
-  architect_a2_e3_refresh_graph right
-  architect_a2_e3_until 5 300 'Dispatch carrying the right review and acceptance to the base-only merge' \
-    architect_a2_e3_standing right "$right_updated" holds right-after
+  if [[ $e3_after_mode != fix* ]]; then
+    right_number=$(architect_a2_e3_number right)
+    timeout 120 gh api -X PUT "repos/$repo/pulls/$right_number/update-branch" -f "expected_head_sha=$right_head" >"$run_dir/right-update.json"
+    architect_a2_e3_until 5 300 'GitHub updating the right head by a merge of main' architect_a2_e3_right_advance "$right_number"
+    timeout 120 gh api "repos/$repo/git/commits/$right_updated" >"$run_dir/base-merge.json"
+    architect_a2_e3_refresh_graph right
+    architect_a2_e3_until 5 300 'Dispatch carrying the right review and acceptance to the base-only merge' \
+      architect_a2_e3_standing right "$right_updated" holds right-after
+    if [[ $e3_after_mode == carry ]]; then
+      architect_a2_e3_until 5 300 'the carried right content pass on the base merge' \
+        architect_a2_e3_after_check right-content "$right_updated" yes base-after
+    fi
+  fi
   : >"$work/e3-worker/release-right-carry"
   runner watch --until 'done' --timeout 1800 >"$run_dir/done.json"
   daemon_state >"$run_dir/attempts.json"
   runner capture --label end >/dev/null
+  if [[ -n $e3_after_mode ]]; then
+    architect_a2_records
+    architect_a2_e3_collect "$work/e3-worker/"content-*.json >"$run_dir/content.json"
+    architect_a2_e3_read_merges
+    architect_a2_e3_after_finish
+    return
+  fi
   architect_a2_records
   architect_a2_events
   architect_a2_waits
