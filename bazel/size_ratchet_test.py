@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import size_ratchet
 from bazel_patterns import RuleGraph
+from size_ratchet import base_ci_timeout_pins
 
 RC = "test:ci --test_timeout=60,300,900,4200\n"
 LABEL = "//pkg:budget_test"
@@ -90,6 +91,11 @@ class SizeRatchetTest(unittest.TestCase):
         self.enterContext(
             patch.object(size_ratchet, "files_at", return_value=self.base_files)
         )
+        self.enterContext(patch.object(
+            size_ratchet,
+            "base_ci_timeout_pins",
+            side_effect=lambda _: size_ratchet.ci_timeout_pins(self.base_files),
+        ))
         self.earlier = self.enterContext(patch.object(size_ratchet, "base_graph"))
 
     def check(self, rules, rows="", *, errors=(), summary=None, base=BASE_RULES):
@@ -469,6 +475,98 @@ class SizeRatchetTest(unittest.TestCase):
             with self.subTest(text=text):
                 leg.write_text(targets + text)
                 self.check([rule(deadline=180)], row(), errors=diagnostics)
+
+    def test_retiring_ci_leg_accepts_the_ci_pin_but_not_a_raise(self):
+        base_leg = self.base_files / size_ratchet.CI_LEG
+        base_leg.parent.mkdir(parents=True, exist_ok=True)
+        base_leg.write_text(
+            "IMAGE_TARGET=//p:image\n"
+            'build_image A "a" "$r" --test_timeout=1200 "$IMAGE_TARGET"\n'
+        )
+        self.addCleanup(base_leg.unlink)
+        workflow = Path(".github/workflows/ci.yaml")
+        workflow.parent.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(workflow.unlink)
+        for pin, errors in (
+            ("60,300,900,4200", ()),
+            ("60,300,1200,4200", ("--test_timeout=1200 exceeds the base's long timeout (900 s)",)),
+            ("61", ("--test_timeout=61 exceeds the base's short timeout (60 s)",)),
+        ):
+            with self.subTest(pin=pin):
+                workflow.write_text(f"steps:\n  - run: bazel test --test_timeout={pin} //p:all\n")
+                self.check([rule(deadline=180)], row(), errors=errors)
+
+    def test_later_changes_keep_the_base_pin_and_ignore_test_fixtures(self):
+        workflow = Path(".github/workflows/ci.yaml")
+        base_workflow = self.base_files / workflow
+        pin = (
+            "steps:\n  - run: |\n    bazel test //p:all \\\n"
+            "      --test_time\"out\" '60,300,600,4200'\n"
+            "    bash .github/scripts/nested/runner.sh\n"
+            "    python3 .github/scripts/runner_test.py\n"
+            "    bash .github/scripts/runner.test.sh\n"
+            "    bash .github/scripts/testdata/run.sh\n"
+        )
+        for path in (workflow, base_workflow):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(pin)
+            self.addCleanup(path.unlink)
+        for name in ("runner_test.py", "runner.test.sh", "testdata/run.sh", "not-run.sh"):
+            fixture = Path(".github/scripts") / name
+            fixture.parent.mkdir(parents=True, exist_ok=True)
+            fixture.write_text("bazel test --test_timeout=1200 //p:all\n")
+            self.addCleanup(fixture.unlink)
+        runner = Path(".github/scripts/nested/runner.sh")
+        runner.parent.mkdir(parents=True, exist_ok=True)
+        child = runner.with_name("child.sh")
+        runner.write_text("bash .github/scripts/nested/child.sh\n")
+        child.write_text("bazel test --test_timeout=60 //p:all\n")
+        self.addCleanup(runner.unlink)
+        self.addCleanup(child.unlink)
+
+        self.check([rule(deadline=180)], row())
+        workflow.write_text(pin.replace(",600,", ",900,"))
+        self.check(
+            [rule(deadline=180)], row(),
+            errors=(".github/workflows/ci.yaml: --test_timeout=900 exceeds the base's long timeout (600 s)",),
+        )
+        workflow.write_text(pin)
+        child.write_text("bazel test --test_timeout=60,300,1200,4200 //p:all\n")
+        self.check(
+            [rule(deadline=180)], row(),
+            errors=(".github/scripts/nested/child.sh: --test_timeout=1200 exceeds the base's long timeout (600 s)",),
+        )
+
+    def test_a_literal_pin_already_in_the_base_does_not_block(self):
+        workflow = Path(".github/workflows/ci.yaml")
+        for path in (workflow, self.base_files / workflow):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("steps:\n  - run: bazel test --test_timeout=60,300,1200,4200 //p:all\n")
+            self.addCleanup(path.unlink)
+        self.check([rule(deadline=180)], row())
+        workflow.write_text(workflow.read_text().replace("1200", "1201"))
+        self.check(
+            [rule(deadline=180)], row(),
+            errors=("--test_timeout=1201 exceeds the base's long timeout (900 s)",),
+        )
+
+    def test_base_pins_follow_the_base_workflow_and_script_from_git(self):
+        with tempfile.TemporaryDirectory(dir=self.work) as directory, contextlib.chdir(directory):
+            workflow = Path(".github/workflows/ci.yaml")
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text("steps:\n  - run: bash ./run-ci.sh\n")
+            script = Path("run-ci.sh")
+            script.write_text("bazel test --test_timeout=60,300,700,4200 //p:all\n")
+            subprocess.run(["git", "init", "-q"], check=True)
+            subprocess.run(["git", "add", "--", str(workflow), str(script)], check=True)
+            subprocess.run(
+                ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-qm", "base"],
+                check=True,
+            )
+            workflow.unlink()
+            script.write_text("bazel test --test_timeout=60,300,800,4200 //p:all\n")
+            self.assertEqual(base_ci_timeout_pins("HEAD"), {script: {(60, 300, 700, 4200)}})
 
     def test_only_a_tree_bazel_reads_the_same_rules_from_keeps_its_graph(self):
         with (

@@ -1,6 +1,7 @@
 """Check exceptional Bazel test budgets against the graph and the change base."""
 
 import contextlib
+import io
 import os
 import re
 import shlex
@@ -19,6 +20,13 @@ INTERNAL = {"ci-inner", "ci-service-inner"}
 SEED_COMMIT = "607d8300b40c2ad36fd842afed96257846ffc0b5"
 SEED_BLOB = "9efd4a811f7d05e89659c8e63db0dad21c999bea"
 CI_LEG = Path(".github/scripts/ci-leg.sh")
+WORKFLOWS = Path(".github/workflows")
+CI_WORKFLOW = WORKFLOWS / "ci.yaml"
+CI_SCRIPT = re.compile(
+    r"(?<![\w./-])(?:\./)?((?:[\w.-]+/)*[\w.-]+\.(?:sh|bash|py|js|mjs|cjs|ts|rb|pl))\b"
+)
+LOCAL_ACTION = re.compile(r"^\s*(?:-\s*)?uses:\s*\./([\w./-]+)\s*$")
+CI_TIMEOUT = re.compile(r"(?<![\w-])--test_timeout(?==|\s|$)(?:=|\s+)?([^\s;&|()<>]*)")
 IMAGE_TARGET = re.compile(r"([A-Z_]+_TARGET)=(//\S+)")
 TARGET_WORD = re.compile(r"\$\{?([A-Z_]+_TARGET)\}?")
 TIMEOUT_FLAG = re.compile(r"--test_timeout(\S*)")
@@ -507,6 +515,110 @@ def compare_image_timeouts(current, previous, problems):
         )
 
 
+def timeout_pins(path, commands):
+    pins = set()
+    for line in commands:
+        for match in CI_TIMEOUT.finditer(re.sub(r"[\"'\\]", "", line)):
+            value = match[1]
+            if path.suffix not in (".sh", ".bash", ".yml", ".yaml") and not re.match(
+                r"[+-]?[0-9]", value
+            ):
+                continue
+            try:
+                values = tuple(map(seconds, value.split(",")))
+                if len(values) not in (1, len(TIMEOUTS)):
+                    raise ValueError("expected one or four category values")
+            except ValueError as error:
+                raise ValueError(f"{path}: --test_timeout={value}: {error}") from error
+            pins.add(values if len(values) > 1 else values * len(TIMEOUTS))
+    return pins
+
+
+def lower_timeout_caps(caps, pins):
+    return dict(zip(TIMEOUTS, map(min, zip(caps.values(), *pins))))
+
+
+def ci_timeout_pins(root):
+    def read(paths):
+        for path in sorted(paths):
+            if (root / path).is_file():
+                yield path, (root / path).read_text()
+
+    workflows = (path.relative_to(root) for path in (root / WORKFLOWS).glob("*"))
+    return collect_ci_timeout_pins(workflows, read)
+
+
+def base_ci_timeout_pins(base):
+    blobs = {}
+    entries = subprocess.check_output(["git", "ls-tree", "--full-tree", "-rz", base])
+    for record in entries.split(b"\0")[:-1]:
+        entry, filename = record.split(b"\t", 1)
+        mode, kind, oid = entry.split()
+        if kind == b"blob" and mode in (b"100644", b"100755"):
+            blobs[Path(os.fsdecode(filename))] = oid
+
+    def read(paths):
+        existing = sorted(paths & blobs.keys())
+        if not existing:
+            return
+        content = subprocess.check_output(
+            ["git", "cat-file", "--batch"],
+            input=b"".join(blobs[path] + b"\n" for path in existing),
+        )
+        with io.BytesIO(content) as response:
+            for path in existing:
+                header = response.readline().split()
+                if len(header) != 3 or header[:2] != [blobs[path], b"blob"]:
+                    raise ValueError(f"cannot read {path} at change base {base}")
+                text = response.read(int(header[2])).decode()
+                if response.read(1) != b"\n":
+                    raise ValueError(f"incomplete content for {path} at change base {base}")
+                yield path, text
+
+    workflows = (path for path in blobs if path.parent == WORKFLOWS)
+    return collect_ci_timeout_pins(workflows, read)
+
+
+def collect_ci_timeout_pins(workflows, read):
+    pending = {path for path in workflows if path.suffix in (".yaml", ".yml")}
+    seen = set()
+    pins = {}
+    while pending:
+        seen.update(pending)
+        refs = set()
+        for path, text in read(pending):
+            commands = shell_lines(text)
+            if values := timeout_pins(path, commands):
+                pins[path] = values
+            for line in commands:
+                words = re.sub(r"[\"'\\]", "", line)
+                for match in CI_SCRIPT.finditer(words):
+                    ref = Path(match[1])
+                    refs.add(ref)
+                    if path.suffix not in (".yaml", ".yml"):
+                        refs.add(path.parent / ref)
+                if action := LOCAL_ACTION.fullmatch(words):
+                    refs.update(Path(action[1]) / name for name in ("action.yml", "action.yaml"))
+        pending = {
+            path for path in refs - seen
+            if path != CI_LEG
+            and not {"..", "testdata"}.intersection(path.parts)
+            and not path.name.endswith(("_test.py", ".test.sh"))
+        }
+    return pins
+
+
+def compare_ci_timeout_pins(current, previous, old_caps, problems):
+    caps = lower_timeout_caps(old_caps, [pin for pins in previous.values() for pin in pins])
+    for path, pins in current.items():
+        for pin in sorted(pins - previous.get(path, set())):
+            for category, value in zip(TIMEOUTS, pin):
+                if value > caps[category]:
+                    problems.append(
+                        f"{path}: --test_timeout={value} exceeds the base's {category} timeout ({caps[category]} s)"
+                    )
+
+
 def same_rules(base):
     """Whether the tree's rules are the change base's: no file Bazel reads rules from differs, and
     no file is added, deleted or renamed, since a glob can make a new file a new target."""
@@ -608,13 +720,20 @@ def check(graph, scratch, *, check_cases=None):
                     relative.append(
                         f"{RC}: CI {category} timeout rose from {old_caps[category]} to {caps[category]}"
                     )
-            compare_image_timeouts(
-                image_test_timeouts(CI_LEG) if CI_LEG.is_file() else {},
-                image_test_timeouts(files / CI_LEG)
-                if (files / CI_LEG).is_file()
-                else {},
-                relative,
-            )
+            if CI_LEG.exists():
+                base_leg = files / CI_LEG
+                compare_image_timeouts(
+                    image_test_timeouts(CI_LEG),
+                    image_test_timeouts(base_leg) if base_leg.is_file() else {},
+                    relative,
+                )
+            else:
+                compare_ci_timeout_pins(
+                    ci_timeout_pins(Path(".")),
+                    base_ci_timeout_pins(base),
+                    old_caps,
+                    relative,
+                )
             before, source = base_exceptions(base, files)
             earlier, graph_source = earlier_state(
                 base, graph, budgets, before, caps, scratch

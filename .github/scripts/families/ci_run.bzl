@@ -384,8 +384,11 @@ def ci_run_targets():
         name = "graph_checks_test",
         src = "graph-checks.test.sh",
         data = [
+            "deadline_timeouts.py",
             "graph-checks.sh",
             "test-lib.sh",
+            "//bazel:bazel_patterns.py",
+            "//bazel:size_ratchet.py",
         ],
         tools = ["tar"],
     )
