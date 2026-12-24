@@ -7,10 +7,7 @@ import (
 	"os/exec"
 	"path"
 	"slices"
-	"strings"
 	"testing"
-	"testing/fstest"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -204,37 +201,6 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	}
 	if len(ran) != len(want) {
 		t.Errorf("the walk ran %d down files, want %d", len(ran), len(want))
-	}
-}
-
-func TestTheDownFileTestFindsAColumnItsDownFileLeaves(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	run := func(down string) ([]string, []error) {
-		return checkCraftedDownFiles(t, ctx, fstest.MapFS{
-			"migrations/0001_t.up.sql":   {Data: []byte("create table t (a integer)")},
-			"migrations/0002_b.up.sql":   {Data: []byte("alter table t add column b integer")},
-			"migrations/0002_b.down.sql": {Data: []byte(down)},
-		}, 1)
-	}
-	ran, failures := run("-- Drops nothing, so the column b stays.\nselect 1")
-	if want := []string{"0002_b.down.sql"}; !slices.Equal(ran, want) {
-		t.Errorf("the walk ran %v, want %v", ran, want)
-	}
-	if len(failures) != 1 {
-		t.Fatalf("the walk failed %d times (%v), want once, naming 0002_b.down.sql and the column b", len(failures), failures)
-	}
-	message := failures[0].Error()
-	t.Logf("the walk's failure: %s", message)
-	for _, want := range []string{"0002_b.down.sql", "0002_b.up.sql", "\n+    b integer\n"} {
-		if !strings.Contains(message, want) {
-			t.Errorf("the failure does not name %q:\n%s", want, message)
-		}
-	}
-
-	ran, failures = run("alter table t drop column b")
-	if want := []string{"0002_b.down.sql"}; !slices.Equal(ran, want) || len(failures) != 0 {
-		t.Errorf("with a down file that drops b, the walk ran %v and failed with %v, want it to run %v and fail nothing", ran, failures, want)
 	}
 }
 

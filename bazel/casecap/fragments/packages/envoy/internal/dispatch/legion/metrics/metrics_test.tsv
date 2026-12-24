@@ -10,7 +10,6 @@
 ["TestAHandoffStartsTheNextPhaseAndLeavesNoHourBetweenThem"]	300
 ["TestAMedianInterpolatesBetweenTheClosestRanks"]	300
 ["TestAMergedIssuesWaitForItsChecksIsAPartOfItsOwn"]	300
-["TestAMoveFromTestingBackToImplementingIsASendBackOnTheObservedTimeline"]	300
 ["TestAMoveOutOfEachSendBackPhaseToImplementingIsASendBack"]	300
 ["TestANullPhaseMarkEndsNoPhase"]	300
 ["TestANullPhaseMarkEndsNoWaitOnAPerson"]	300

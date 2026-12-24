@@ -18,7 +18,6 @@
 ["TestAnUnknownAPIPathWritesOneAccessLogLine"]	300
 ["TestAnUnlinkDefeatsACompletionWhoseCodeExchangeIsHeld"]	300
 ["TestAssetCacheKeepsAtMostItsLimitEvictingTheLeastRecentlyUsed"]	300
-["TestAssetTestsGiveTheLogPackageItsOutputBack"]	300
 ["TestAuthAndOriginRefusalsCarryACode"]	300
 ["TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential"]	300
 ["TestAuthStartAsksGoogleForOfflineAccessInTheDomain"]	300
@@ -52,7 +51,6 @@
 ["TestDomainSignInRefusesWithItsReasonOnThePageAndInTheLog"]	300
 ["TestDomainSignInUnderAnotherSubjectEndsTheAddressSessions"]	300
 ["TestDomainSignInUnderTheSameSubjectKeepsItsOtherSessions"]	300
-["TestEachPackageMountsOnTheRouterExactlyItsRows"]	300
 ["TestEveryMountOutsideTheTableSaysWhatItAnswersWithoutACredential"]	300
 ["TestEveryPageAndFileCarriesItsSecurityHeaders"]	300
 ["TestGitHubProxyServesPeopleOnlyAndOnlyReads"]	300
