@@ -20,14 +20,6 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: `bunx tsc --noEmit -p internal/dispatch/pmdoc/gen` from packages/envoy, which
-# checks every generator script, those the fixture check does not run among them. gen/engine.ts and
-# gen/gen.ts import the proof editor's headless and reading entry points, whose sources import
-# @legion/contracts and its Dispatch API modules. The root postinstall writes them, and the install
-# of bazel/bun/repositories.bzl does not run it (--ignore-scripts), so the copy holds them
-# (API_GENERATED). tsconfig.json maps no path of a package it resolves through that package's manifest,
-# so the proof editor's sources are read through its exports. gen/gen.ts also imports
-# packages/proof-editor/tests/live-paste.ts, which no entry exports, by its path.
 bun_script_test(
     name = "typecheck",
     command = [
