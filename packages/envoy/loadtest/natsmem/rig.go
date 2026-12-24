@@ -71,6 +71,9 @@ const (
 	ackWait        = time.Minute
 	cleanupTimeout = 2 * time.Minute
 	paceTick       = 10 * time.Millisecond
+	releaseWithin  = 10 * time.Minute
+	releasePoll    = 5 * time.Second
+	releaseSlack   = int64(1 << 20)
 )
 
 const (
@@ -523,7 +526,7 @@ func (r *rig) perID(ctx context.Context, res *Result) error {
 		}
 		res.PerID = append(res.PerID, entry)
 		if i < len(sizes)-1 {
-			if err := r.deleteStreams(ctx, []string{entry.Stream}); err != nil {
+			if err := r.deleteReleased(ctx, entry.Stream, entry.Cost, duplicateMapHolder); err != nil {
 				return err
 			}
 		}
@@ -540,7 +543,7 @@ func (r *rig) perID(ctx context.Context, res *Result) error {
 			return fmt.Errorf("backup: %w", err)
 		}
 	}
-	return r.deleteStreams(ctx, []string{scaled})
+	return r.deleteReleased(ctx, scaled, res.PerID[len(res.PerID)-1].Cost, duplicateMapHolder)
 }
 
 func (r *rig) perIDFill(ctx context.Context, n, count int) (PerID, error) {
@@ -731,7 +734,7 @@ func (r *rig) subjectStream(ctx context.Context, stream string, fill SubjectInde
 		return Cost{}, 0, err
 	}
 	cost := r.cost(fill.Count, before, after, subjectTreeHolder)
-	if err := r.deleteStreams(ctx, []string{stream}); err != nil {
+	if err := r.deleteReleased(ctx, stream, cost, subjectTreeHolder); err != nil {
 		return Cost{}, 0, err
 	}
 	return cost, total, nil
@@ -808,6 +811,36 @@ func (r *rig) deleteStreams(ctx context.Context, streams []string) error {
 	}
 	_ = g.Wait()
 	return errors.Join(failed...)
+}
+
+func (r *rig) deleteReleased(ctx context.Context, stream string, filled Cost, h holder) error {
+	if err := r.deleteStreams(ctx, []string{stream}); err != nil {
+		return err
+	}
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, releaseWithin)
+	defer cancel()
+	for {
+		readings, err := r.read(ctx, true)
+		if err != nil {
+			return fmt.Errorf("read the servers after deleting %s: %w", stream, err)
+		}
+		held := ""
+		for i, reading := range readings {
+			before, after := filled.Servers[i].Before.frames(h), filled.Servers[i].After.frames(h)
+			if reading.frames(h) > before+max(releaseSlack, (after-before)/100) {
+				held = fmt.Sprintf("%s still holds %d bytes under %s, against %d before the fill", r.names[i], reading.frames(h), holderFrames[h], before)
+				break
+			}
+		}
+		if held == "" {
+			log.Printf("natsmem: %s deleted, its memory released in %s", stream, time.Since(started).Round(time.Second))
+			return nil
+		}
+		if err := wait(ctx, releasePoll); err != nil {
+			return fmt.Errorf("delete %s: %s: %w", stream, held, err)
+		}
+	}
 }
 
 func (r *rig) deleteMade(ctx context.Context) error {
