@@ -166,9 +166,10 @@ const (
 	CIStateBucketMaxAge      = 7 * 24 * time.Hour
 )
 
-// CopiedBucketConfig is the configuration a copied bucket (CopiedBuckets) is created with, at
-// replicas copies: file storage, and the age above where it has one. It answers false for any
-// other bucket.
+// CopiedBucketConfig is a copied bucket's configuration (CopiedBuckets) at replicas copies, with
+// no byte limit and no topology stamps: file storage, and the age above where it has one. Test
+// fixtures make copied buckets with it; `envoy-infra buckets create` makes each from its topology
+// row. It answers false for any other bucket.
 func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool) {
 	config := nats.KeyValueConfig{Bucket: bucket, Replicas: replicas, Storage: nats.FileStorage}
 	switch bucket {

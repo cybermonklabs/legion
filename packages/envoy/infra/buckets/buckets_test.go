@@ -130,9 +130,14 @@ func podJSON(namespace, name, uid, node, container string, terminated bool) stri
 		name, namespace, uid, node, container, container, state)
 }
 
+// largeFileStore is a file store limit a server takes as given: a create reserves each copied
+// bucket's byte limit in the store as it makes the stream, and envoy_ci_state's alone is past the
+// 75% of the free disk a server takes by default on a test machine.
+var largeFileStore = fmt.Sprintf("jetstream { max_file_store: %d }\n", int64(testnats.LargeFileStoreLimit))
+
 func server(t *testing.T) (string, natsgo.JetStreamContext) {
 	t.Helper()
-	_, uri := testnats.Start(t)
+	_, uri := testnats.StartConfig(t, largeFileStore, []string{"-js"}, true)
 	_, js := jetStream(t, uri)
 	return uri, js
 }
@@ -287,10 +292,10 @@ func TestFirstDeploymentProvesOnlyAServerNoWriterReached(t *testing.T) {
 		t.Fatalf("create after the proof = %d\n%s%s", code, stdout, stderr)
 	}
 	for _, bucket := range bus.CopiedBuckets() {
-		want, _ := bus.CopiedBucketConfig(bucket, 1)
+		row := tableRow(t, bucket).Bucket
 		info, err := js.StreamInfo("KV_" + bucket)
-		if err != nil || info.Config.MaxAge != want.TTL || info.Config.Storage != natsgo.FileStorage {
-			t.Fatalf("%s after create: %v, %+v; want file storage and max age %s", bucket, err, info, want.TTL)
+		if err != nil || info.Config.MaxAge != row.TTL || info.Config.MaxBytes != row.MaxBytes || info.Config.Storage != natsgo.FileStorage {
+			t.Fatalf("%s after create: %v, %+v; want its row's file storage, max age %s and byte limit %d", bucket, err, info, row.TTL, row.MaxBytes)
 		}
 	}
 
@@ -618,7 +623,7 @@ func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 	t.Run("every step with the whole grant", func(t *testing.T) {
 		seed, public := testnats.User(t)
 		operatorSeed, operator := testnats.User(t)
-		server, uri := testnats.StartConfig(t, grantConfig(t, public, publish, subscribe, operator), []string{"-js"}, false)
+		server, uri := testnats.StartConfig(t, grantConfig(t, public, publish, subscribe, operator)+largeFileStore, []string{"-js"}, false)
 		watcher, err := testnats.ConnectSeed(t, uri, operatorSeed, natsgo.NoEcho())
 		if err != nil {
 			t.Fatalf("connect as the operator: %v", err)
@@ -1077,7 +1082,7 @@ func TestAReplicaCountOutsideOneToFiveIsAUsageError(t *testing.T) {
 
 func TestCreateMakesTheCopiedBucketsAtTheDeploymentsCopies(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	cluster := testnats.StartCluster(t, 3)
+	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
 	uri := cluster.Servers[0].URL()
 	_, js := jetStream(t, uri)
 	for _, step := range []struct {
