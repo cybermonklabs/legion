@@ -2,7 +2,7 @@
 
 ## Publishers and rows
 
-  Runs the daemon's ten role-message flows over nine outbox kinds, the stall teller and the phase reminder against this checkout's listener and a three-server JetStream cluster.
+  Runs the daemon's nine role-message flows over eight outbox kinds, the stall teller and the phase reminder against this checkout's listener and a three-server JetStream cluster.
   The conflict notice is a separate `role_message` flow; `conflict_confirm` publishes no message.
   Rows a to e cover a stalled NATS publish and recovery under one key, a sealed stream's `409 stream_refused`, reachable final 4xx answers, sender-rate refusals, and each no-live-holder state.
   Row d requires five sender-rate refusals followed by one stored copy and one delivery, not a four-refusal stop.

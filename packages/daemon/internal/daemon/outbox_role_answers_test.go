@@ -168,7 +168,6 @@ var flowTests = map[string]string{
 	"update_ask":            "TestAnUpdateAskEndsOnEachFinalAnswer",
 	"controller_notice":     "TestAControllerNoticeEndsOnEachFinalAnswer",
 	"merge_queue_removal":   "TestAMergeQueueRemovalEndsOnEachFinalAnswer",
-	"merge_forward":         "TestAMergeForwardMessageEndsOnEachFinalAnswer",
 }
 
 func TestANoticeEndsOnEachFinalAnswer(t *testing.T) { runFlowAnswers(t, "notice") }
@@ -193,10 +192,6 @@ func TestAControllerNoticeEndsOnEachFinalAnswer(t *testing.T) {
 
 func TestAMergeQueueRemovalEndsOnEachFinalAnswer(t *testing.T) {
 	runFlowAnswers(t, "merge_queue_removal")
-}
-
-func TestAMergeForwardMessageEndsOnEachFinalAnswer(t *testing.T) {
-	runFlowAnswers(t, "merge_forward")
 }
 
 func runFlowAnswers(t *testing.T, name string) {
@@ -236,8 +231,6 @@ var notRolePublishers = map[record.OutboxKind]string{
 	record.OutboxKindIssueBundle:              "checks the workspace of an idle release (checkIssueWorkspace)",
 	record.OutboxKindIssueRelease:             "releases the issue's pod (releaseIssue)",
 	record.OutboxKindWorkspaceRemove:          "removes a workspace (removeWorkspace)",
-	record.OutboxKindIssueBranch:              "writes the issue's branch on GitHub (issueBranch)",
-	record.OutboxKindTaskBranch:               "writes a task's branch on GitHub (taskBranch)",
 	record.OutboxKindCheckWake:                "wakes the production check's role through its claim (checkWake)",
 	record.OutboxKindCheckLook:                "starts a look of the production check through its claim (checkLook)",
 	record.OutboxKindCheckBound:               "ends a look of the production check at its bound (checkBound)",
@@ -261,13 +254,12 @@ var notRolePublishers = map[record.OutboxKind]string{
 	record.OutboxKindStateAdmission:           stateEventsPublishNoRoleMessage,
 	record.OutboxKindStateBoot:                stateEventsPublishNoRoleMessage,
 	record.OutboxKindForwardMergeRead:         "reads Dispatch's answer to a forward merge and records it as a fact; it starts no turn and publishes nothing",
-	record.OutboxKindTaskCopyRemove:           "removes a removed task's working copy from the daemon's host; it launches no role and publishes nothing",
-	record.OutboxKindTaskPullRequestsClose:    "closes the pull requests of tasks on GitHub as the implement App; it launches no role and publishes nothing",
 	record.OutboxKindWaitDue:                  "hands a worker the task of its declared wait's time, or wakes its released pod for it, through the workflow and the claim's machine (waitDue); it publishes nothing to the listener",
 	record.OutboxKindAgentMessage:             "is a message for an agent whose claim the daemon released, and no executor publishes it (run has no case for it)",
 	record.OutboxKindCoreOutage:               "opens or closes the project's outage issue through Dispatch's outage route (coreOutage); it publishes nothing to the listener",
 	record.OutboxKindCorePoint:                "applies one point of an obligation in the workflow core's runner (corePoint); a notice the point queues is a notice or controller_notice row of its own",
 	record.OutboxKindGatewayClass:             "writes or removes the gateway-class mark and its fencing counter on one Sandbox's pod template through the runtime (gatewayClass); the follow-up it queues is a gateway_class row, and it publishes nothing to the listener",
+	record.OutboxKindTaskAttestationRead:      "reads on GitHub whether each attested input is in its task's joined head and applies the read as a fact (readTaskAttestations); it publishes nothing to the listener",
 	record.OutboxKindAttestationRecord:        "writes a task's attestation on Dispatch (publishAttestationRecord)",
 	record.OutboxKindWorkerEvent:              "publishes the project's worker events to notifications.legion.<token>.worker (notify.WorkerTopic) through the publisher directly (run's WorkerEvent case), a topic no role holds",
 }
@@ -487,12 +479,6 @@ func roleFlows() []roleFlow {
 			noHolder: waitsOnEveryNoHolder,
 			rig:      mergeQueueRemovalFlowRig,
 		},
-		{
-			name: "merge_forward", kind: record.OutboxKindMergeForward,
-			send:     "mergeForwardMessage's deliverHeld, which calls publishTo",
-			noHolder: waitsOnEveryNoHolder,
-			rig:      mergeForwardFlowRig,
-		},
 	}
 }
 
@@ -580,28 +566,18 @@ func controllerNoticeFlowRig(t *testing.T, notices outboxNotices, log *slog.Logg
 func mergeQueueRemovalFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload) {
 	t.Helper()
 	runner, sup, pool := runnerIn(t, phase.Merging, "in_progress", notices, log)
-	seedOpenPullRequest(t, runner, pool, nil)
+	seedOpenPullRequest(t, runner, pool)
 	token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
 	return roleRig{runner: runner, pool: pool, topic: notify.RoleTopicPrefix + string(token), holder: "ses-merger"}, "LEGION-208",
 		record.MergeQueueRemoval{Number: 86, Head: "sha-1"}
 }
 
-func mergeForwardFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload) {
-	t.Helper()
-	runner, sup, pool := runnerIn(t, phase.Testing, "testing", notices, log)
-	seedOpenPullRequest(t, runner, pool, &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Testing, Why: record.ConflictCheckNotGreen, AskedAt: time.Now()})
-	token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleImplementer)
-	return roleRig{runner: runner, pool: pool, topic: notify.RoleTopicPrefix + string(token), holder: "ses-implementer"}, "LEGION-208",
-		record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1", Base: "main",
-			Phase: phase.Testing, PullRequest: 86, Why: record.ConflictCheckNotGreen}
-}
-
-func seedOpenPullRequest(t *testing.T, runner *outbox, pool *store.Pool, asked *record.MergeForward) {
+func seedOpenPullRequest(t *testing.T, runner *outbox, pool *store.Pool) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
 			Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: time.Now(), Failing: []string{},
-			CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: asked})
+			CheckRuns: []record.AttemptRun{}, Base: "main"})
 	}); err != nil {
 		t.Fatalf("seed the pull request: %v", err)
 	}

@@ -285,7 +285,7 @@ curl --max-time 10 -fsS -X POST -H 'Content-Type: application/json' \
   "$control_url/listener" >/dev/null || fail "bind the listener to its control service"
 export ROLE_PUBLISH_CONTROL_URL=$control_url
 
-flows=(notice role_message role_message_conflict phase_ended hook_prompt cap_prompt update_ask controller_notice merge_queue_removal merge_forward)
+flows=(notice role_message role_message_conflict phase_ended hook_prompt cap_prompt update_ask controller_notice merge_queue_removal)
 failed=0
 # Keep each test command's own status, not tee's. A zero status without the
 # driver's named per-case verdicts is also a failure (a skip is not a proof).
@@ -424,8 +424,7 @@ go_companion internal/daemon TestEveryOutboxKindThatPublishesARoleMessageEndsOnE
 for flow_test in TestANoticeEndsOnEachFinalAnswer TestARoleMessageEndsOnEachFinalAnswer \
   TestAConflictRoleMessageEndsOnEachFinalAnswer TestAPhaseEndedMessageEndsOnEachFinalAnswer \
   TestAHookPromptEndsOnEachFinalAnswer TestACapPromptEndsOnEachFinalAnswer TestAnUpdateAskEndsOnEachFinalAnswer \
-  TestAControllerNoticeEndsOnEachFinalAnswer TestAMergeQueueRemovalEndsOnEachFinalAnswer \
-  TestAMergeForwardMessageEndsOnEachFinalAnswer; do
+  TestAControllerNoticeEndsOnEachFinalAnswer TestAMergeQueueRemovalEndsOnEachFinalAnswer; do
   go_companion internal/daemon "$flow_test" "$evidence/outbox-answers-$flow_test.log"
 done
 go_companion internal/daemon TestAReadyArchitectReleasesOnlyItsOwnNotices "$evidence/outbox-ready.log"

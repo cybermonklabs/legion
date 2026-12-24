@@ -424,7 +424,7 @@ func TestAMergeQueueRemovalTheStreamRefusesEndsTheRow(t *testing.T) {
 	logs := &syncBuffer{}
 	runner, sup, pool := runnerIn(t, phase.Merging, "in_progress", publisher, jsonLogger(logs))
 	launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
-	seedOpenPullRequest(t, runner, pool, nil)
+	seedOpenPullRequest(t, runner, pool)
 	row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Number: 86, Head: "sha-1"}, time.Now()))
 	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleMerger))
 

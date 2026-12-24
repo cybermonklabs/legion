@@ -7,7 +7,7 @@ body: |-
     every other 4xx but a 408, any 429, a recoverable 401 `BROKER_TOKEN_NOT_ACTIVE`, and the 404 that says no
     live session holds the role. Every outbox row that publishes to a role (the architect notice,
     the role message, the conflict notice, the phase-ended notice, the hook and cap prompts, the
-    update ask, the controller notice, and the merge-queue removal and merge-forward messages) ends
+    update ask, the controller notice, and the merge-queue removal) ends
     undelivered at such an answer, with one ERROR line that names the row, its issue, the topic or
     role, and the answer's status and code, including 409 `stream_refused`, with the stream's reason
     when the stream refused it. A 5xx, a 504, a 408, any 429, a broker-invalidated 401 and a failed
@@ -33,9 +33,8 @@ body: |-
     stream-refusal suffix `the message bus stream refused the message`; the other final-refusal
     suffix is `the listener refuses it however often it is sent`.
     The cap prompt's prefix is now `outbox review round cap's prompt`.
-    Merge-queue removal, merge-forward and conflict prefixes now include their existing flow's
-    issue, and merge-forward also includes its step: `outbox merge-queue removal of <issue>`,
-    `outbox merge-forward <step> of <issue>` and `outbox conflict notice for <issue>`.
+    Merge-queue removal and conflict prefixes now include their existing flow's issue:
+    `outbox merge-queue removal of <issue>` and `outbox conflict notice for <issue>`.
     Ordinary role-message and phase-ended prefixes and suffixes are unchanged.
     Status and code fields, stream detail under `refusal`, other final errors under `error`,
     and durable no-reader outcomes are unchanged.
