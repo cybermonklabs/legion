@@ -2611,7 +2611,7 @@ func (a *Admission) returnMembersOfRunningTrees(ctx context.Context, tx pgx.Tx, 
 			continue
 		}
 		now := a.now()
-		deferRoot := gate.ranksMemberRestart(root)
+		deferRoot := record.StandsAt(root) == phase.Admitted && gate.ranksMemberRestart(root)
 		wrote = true
 		if !deferRoot {
 			if err := a.openAdmissionFlowRun(ctx, tx, gate, root, now, false); err != nil {
