@@ -23,7 +23,8 @@ func (k Kind) CanonicalScope() Kind {
 		k.Allow[i].Host = fold.ASCII(k.Allow[i].Host)
 	}
 	slices.SortFunc(k.Allow, func(a, b Allow) int {
-		return cmp.Or(cmp.Compare(a.Method, b.Method), cmp.Compare(a.PathPrefix, b.PathPrefix), cmp.Compare(a.Host, b.Host))
+		return cmp.Or(cmp.Compare(a.Method, b.Method), cmp.Compare(a.PathPrefix, b.PathPrefix),
+			cmp.Compare(a.Host, b.Host), cmp.Compare(a.Operation, b.Operation))
 	})
 	k.Allow = slices.Compact(k.Allow)
 	if duration, err := time.ParseDuration(k.MaxGrant); err == nil {
