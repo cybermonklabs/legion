@@ -138,10 +138,12 @@ func (s *unreadableRowSeeds) answeredAsk(words string) unreadableRowSeed {
 	}
 }
 
-func (s *unreadableRowSeeds) retractedResult(t *testing.T, place unreadableRowPlace) (string, string) {
-	id, _ := s.result(false)(t, place)
-	requireTaken(t, "retract the result "+id, retractAsSession(t, s.rig.handler, id, brokerTestSession, unreadableRowRetract), http.StatusCreated)
-	return id, ""
+func (s *unreadableRowSeeds) retractedResult(onChild bool) unreadableRowSeed {
+	return func(t *testing.T, place unreadableRowPlace) (string, string) {
+		id, _ := s.result(onChild)(t, place)
+		requireTaken(t, "retract the result "+id, retractAsSession(t, s.rig.handler, id, brokerTestSession, unreadableRowRetract), http.StatusCreated)
+		return id, ""
+	}
 }
 
 func (s *unreadableRowSeeds) acceptedSuggestion(word string) unreadableRowSeed {
@@ -220,7 +222,7 @@ func (s *unreadableRowSeeds) routeWrites() []unreadableRowWrite {
 			body: map[string]any{"question": "Which way, reworded through /api/v2?"}, refusedBody: map[string]any{"question": 7}, namesSession: true,
 			missing: apicode.AskNotFound, seed: s.question("Which way does the v2 reword take?")},
 		{route: "PUT /api/v1/asks/{id}/asked-of", method: http.MethodPut, path: "/api/v1/asks/{id}/asked-of",
-			body: map[string]any{"asked_of": brokerTestPerson}, refusedBody: map[string]any{"asked_of": 7}, personScope: true, podDecision: true,
+			body: map[string]any{"asked_of": brokerTestPerson}, refusedBody: map[string]any{"asked_of": 7}, personScope: true, podDecision: true, restrictedLogin: true,
 			missing: apicode.NotFound, seed: s.question("Which way does the v1 hand-on take?")},
 		{route: "PATCH /api/v2/asks/{id} asked_of", method: http.MethodPatch, path: "/api/v2/asks/{id}",
 			body: map[string]any{"asked_of": brokerTestPerson}, refusedBody: map[string]any{"asked_of": 7}, bodyPersonScope: true,
@@ -299,7 +301,7 @@ func (s *unreadableRowSeeds) stored(private unreadableRowPlace) ([]unreadableRow
 		writes = append(writes, s.as(route, "of an ask no longer open", s.resolvedAsk("Which way, closed before "+route+"?")))
 	}
 	for _, route := range []string{"POST /api/v1/results/{id}/retract", "PUT /api/v2/results/{id}/state retracted"} {
-		writes = append(writes, s.as(route, "of a result retracted already", s.retractedResult))
+		writes = append(writes, s.as(route, "of a result retracted already", s.retractedResult(false)))
 	}
 	return writes, s.seed(writes, private)
 }
@@ -418,12 +420,14 @@ func (s *unreadableRowSeeds) shared(public unreadableRowPlace) ([]unreadableRowW
 
 func (s *unreadableRowSeeds) sharedHidden(private unreadableRowPlace) ([]unreadableRowWrite, []unreadableRowSeeded) {
 	const (
-		onPublicIssue     = "recorded on a public issue against the private project's check, by a session that neither recorded it nor holds its claim"
-		retractedOfHidden = "of the private project, retracted already, by a session that neither recorded it nor holds its claim"
+		onPublicIssue          = "recorded on a public issue against the private project's check, by a session that neither recorded it nor holds its claim"
+		retractedOnPublicIssue = "recorded on a public issue against the private project's check, retracted already, by a session that neither recorded it nor holds its claim"
+		retractedOfHidden      = "of the private project, retracted already, by a session that neither recorded it nor holds its claim"
 	)
 	var writes []unreadableRowWrite
 	for _, route := range []string{"POST /api/v1/results/{id}/retract", "PUT /api/v2/results/{id}/state retracted"} {
-		writes = append(writes, s.as(route, onPublicIssue, s.result(true)), s.as(route, retractedOfHidden, s.retractedResult))
+		writes = append(writes, s.as(route, onPublicIssue, s.result(true)), s.as(route, retractedOnPublicIssue, s.retractedResult(true)),
+			s.as(route, retractedOfHidden, s.retractedResult(false)))
 	}
 	return writes, s.seed(writes, private)
 }

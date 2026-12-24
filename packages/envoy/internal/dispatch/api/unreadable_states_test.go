@@ -20,6 +20,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -321,11 +323,34 @@ func buildUnreadableState(t *testing.T, rig *brokerTokenRig, routes map[string]a
 }
 
 type unreadableStateCaller struct {
-	name        string
-	actor       any
-	approveOnly bool
-	request     func(t *testing.T, method, path string, body any) *http.Request
+	name                      string
+	actor                     any
+	approveOnly               bool
+	answersUnreadable         bool
+	answersAsItsCall          bool
+	readsOnlyItsConversations bool
+	request                   func(t *testing.T, method, path string, body any) *http.Request
 }
+
+func unreadableStateBearer(token string) func(*testing.T, string, string, any) *http.Request {
+	return func(t *testing.T, method, path string, body any) *http.Request {
+		return brokerRequest(t, method, path, body, "Bearer "+token, "")
+	}
+}
+
+func unreadableStatePresenting(caller *brokerCaller, token string) func(*testing.T, string, string, any) *http.Request {
+	return func(t *testing.T, method, path string, body any) *http.Request {
+		return caller.presenting(t, method, path, token, body)
+	}
+}
+
+func unreadableStateAtABrowser(login string) func(*testing.T, string, string, any) *http.Request {
+	return func(t *testing.T, method, path string, body any) *http.Request {
+		return withPerson(brokerRequest(t, method, path, body, "", ""), login)
+	}
+}
+
+var unreadableStateActing = map[string]any{"kind": "session", "id": capabilityActingSession}
 
 func unreadableStateCallers(t *testing.T, rig *brokerTokenRig) []unreadableStateCaller {
 	t.Helper()
@@ -335,21 +360,56 @@ func unreadableStateCallers(t *testing.T, rig *brokerTokenRig) []unreadableState
 	approve := approveOnlyAnswer(caller.jkt)
 	approve.Person = unlistedPerson
 	rig.broker.Says(approveToken, approve)
-	acting := map[string]any{"kind": "session", "id": capabilityActingSession}
-	bearer := func(token string) func(*testing.T, string, string, any) *http.Request {
-		return func(t *testing.T, method, path string, body any) *http.Request {
-			return brokerRequest(t, method, path, body, "Bearer "+token, "")
-		}
-	}
 	return []unreadableStateCaller{
-		{name: "the unlisted person at a browser", request: func(t *testing.T, method, path string, body any) *http.Request {
-			return withPerson(brokerRequest(t, method, path, body, "", ""), unlistedPerson)
-		}},
-		{name: "the unlisted person's personal token, which lists no project", actor: acting, request: bearer(personal)},
-		{name: "the shared agent token, naming a session in actor", actor: acting, request: bearer("agent-token")},
-		{name: approveToken, approveOnly: true, request: func(t *testing.T, method, path string, body any) *http.Request {
-			return caller.presenting(t, method, path, approveToken, body)
-		}},
+		{name: "the unlisted person at a browser", answersUnreadable: true, request: unreadableStateAtABrowser(unlistedPerson)},
+		{name: "the unlisted person's personal token, which lists no project", actor: unreadableStateActing, answersUnreadable: true, request: unreadableStateBearer(personal)},
+		{name: "the shared agent token, naming a session in actor", actor: unreadableStateActing, request: unreadableStateBearer("agent-token")},
+		{name: approveToken, approveOnly: true, request: unreadableStatePresenting(caller, approveToken)},
+	}
+}
+
+func unreadableStateOtherCallers(t *testing.T, rig *brokerTokenRig, issuer *serviceTokenIssuer) []unreadableStateCaller {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	const ownerBroker, ownerNaming, ownerPod, ownerBox = "the owner's broker token, which names no project", "the owner's broker token naming " + brokerTestProject,
+		"the owner's pod's token", "the owner's box sign-in"
+	pod := personScopedTokenAnswer(caller.jkt)
+	pod.PersonPod = true
+	rig.broker.Says(ownerBroker, personScopedTokenAnswer(caller.jkt))
+	rig.broker.Says(ownerNaming, liveNamedToken(caller.jkt))
+	rig.broker.Says(ownerPod, pod)
+	rig.broker.Says(ownerBox, signInApproveAnswer(caller.jkt))
+	const listed = "MXRMEM"
+	requireTaken(t, "create project "+listed, rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": listed, "name": listed}), http.StatusCreated)
+	seedMember(t, rig.database, rig.deps, unreadableRowRestricted, string(model.MemberRestricted), listed)
+	restricted := mintListingToken(t, rig.handler, unreadableRowRestricted, "the restricted member's token", []string{listed})
+	return []unreadableStateCaller{
+		{name: ownerBroker, answersUnreadable: true, request: unreadableStatePresenting(caller, ownerBroker)},
+		{name: "the owner's personal token, which lists no project", actor: unreadableStateActing, answersUnreadable: true, request: unreadableStateBearer(writingPersonalToken)},
+		{name: ownerNaming, answersAsItsCall: true, request: unreadableStatePresenting(caller, ownerNaming)},
+		{name: ownerPod, request: unreadableStatePresenting(caller, ownerPod)},
+		{name: ownerBox, request: unreadableStatePresenting(caller, ownerBox)},
+		{name: "a service-account token of the bare issuer, naming a session in actor", actor: unreadableStateActing,
+			request: unreadableStateBearer(issuer.mint(t, serviceTokenAudience))},
+		{name: "the restricted member at a browser", answersUnreadable: true, readsOnlyItsConversations: true, request: unreadableStateAtABrowser(unreadableRowRestricted)},
+		{name: "the restricted member's personal token", actor: unreadableStateActing, answersUnreadable: true, readsOnlyItsConversations: true,
+			request: unreadableStateBearer(restricted)},
+	}
+}
+
+func unreadableStateNamingCallers(rig *brokerTokenRig, caller *brokerCaller, project string) []unreadableStateCaller {
+	scoped := liveNamedToken(caller.jkt)
+	scoped.Person, scoped.Projects = unlistedPerson, []string{project}
+	delegated := personScopedTokenAnswer(caller.jkt)
+	delegated.Person, delegated.Subject, delegated.Scope = unlistedPerson, brokerTestSession, ""
+	delegated.ProjectScope, delegated.Projects = ciphertoken.ProjectScopeDelegated, []string{project}
+	delegated.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + project}
+	scopedToken, delegatedToken := "the unlisted person's token naming "+project, "the unlisted person's delegated token of "+project
+	rig.broker.Says(scopedToken, scoped)
+	rig.broker.Says(delegatedToken, delegated)
+	return []unreadableStateCaller{
+		{name: scopedToken, answersAsItsCall: true, request: unreadableStatePresenting(caller, scopedToken)},
+		{name: delegatedToken, answersAsItsCall: true, request: unreadableStatePresenting(caller, delegatedToken)},
 	}
 }
 
@@ -444,13 +504,22 @@ func unreadableStateChecks(t *testing.T, rig *brokerTokenRig, state unreadableSt
 			t.Errorf("%s: the row %s answers %s, and an id no row holds %s, want one answer", what, state.row,
 				strings.TrimSpace(hidden.response.Body.String()), strings.TrimSpace(absent.response.Body.String()))
 		}
-		if !caller.approveOnly || !resolvesAnAsk || askKind == "approval" {
-			continue
-		}
-		for _, answered := range []checked{hidden, absent} {
-			if steps := answered.answer.Steps; len(steps) != 1 || steps[0].Verdict != "denied" || steps[0].Code != "APPROVE_ONLY_TOKEN" {
-				t.Errorf("%s: the check answered %+v, want one step denied APPROVE_ONLY_TOKEN, the state gate's refusal of an ask that is no approval request",
-					what, answered.answer)
+		switch {
+		case caller.answersUnreadable:
+			for _, answered := range []checked{hidden, absent} {
+				requireUnreadableStep(t, what, answered.answer, call.route.Method, call.route.Pattern)
+			}
+		case caller.answersAsItsCall:
+			refused := caller.send(t, rig, call.missing, state.each.added, "")
+			for _, answered := range []checked{hidden, absent} {
+				requireDeniedAsItsCall(t, what, answered.answer, call.route.Method, call.route.Pattern, refused)
+			}
+		case caller.approveOnly && resolvesAnAsk && askKind != "approval":
+			for _, answered := range []checked{hidden, absent} {
+				if steps := answered.answer.Steps; len(steps) != 1 || steps[0].Verdict != "denied" || steps[0].Code != "APPROVE_ONLY_TOKEN" {
+					t.Errorf("%s: the check answered %+v, want one step denied APPROVE_ONLY_TOKEN, the state gate's refusal of an ask that is no approval request",
+						what, answered.answer)
+				}
 			}
 		}
 	}
@@ -539,15 +608,17 @@ func unreadableStateSetNoOps(t *testing.T, rig *brokerTokenRig, routes map[strin
 	return setters
 }
 
-func newUnreadableStateRig(t *testing.T, fill storetest.Filled, family capabilityMatrixFamily) *brokerTokenRig {
+func newUnreadableStateRig(t *testing.T, fill storetest.Filled, family capabilityMatrixFamily, issuer *serviceTokenIssuer) *brokerTokenRig {
 	t.Helper()
 	var options testServerOptions
 	if family.options != nil {
 		options = family.options(t)
 	}
 	options.store = storetest.OpenFilled(t, fill)
-	rig := newBrokerTokenRigOn(t, options)
+	options.oidc = issuer.verifier(t)
+	rig := newBrokerTokenRigOn(t, options, serveDelegationForTest)
 	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+	seedMember(t, rig.database, rig.deps, unreadableRowRestricted, string(model.MemberRestricted), "")
 	return rig
 }
 
@@ -620,7 +691,8 @@ func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachCensusStateOfItsRou
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			family := capabilityMatrixFamilies[name]
-			rig := newUnreadableStateRig(t, fill, family)
+			issuer := newServiceTokenIssuer(t)
+			rig := newUnreadableStateRig(t, fill, family, issuer)
 			routes := map[string]apiRoute{}
 			for _, route := range rig.served.routes() {
 				routes[route.Method+" "+route.Pattern] = route
@@ -650,18 +722,28 @@ func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachCensusStateOfItsRou
 					}
 				}
 			}
-			replay := newUnreadableStateRig(t, fill, family)
+			replay := newUnreadableStateRig(t, fill, family, issuer)
 			kept := unreadableStateKeep(t, replay, built)
 			unreadableStateHide(t, rig, hidden)
 			unreadableStateHide(t, replay, public)
+			others := unreadableStateOtherCallers(t, rig, issuer)
+			naming := newBrokerCaller(t)
+			byProject := map[string][]unreadableStateCaller{}
+			for _, state := range built {
+				if len(state.projects) > 0 && byProject[state.projects[0]] == nil {
+					byProject[state.projects[0]] = unreadableStateNamingCallers(rig, naming, state.projects[0])
+				}
+			}
 			for index, state := range built {
 				t.Run(state.name(), func(t *testing.T) {
+					every := slices.Concat(callers, others)
 					if len(state.projects) == 0 {
-						t.Logf("%s: its row belongs to no project, so hiding the projects hides nothing of it", state.name())
-						return
+						every = slices.DeleteFunc(every, func(caller unreadableStateCaller) bool { return !caller.readsOnlyItsConversations })
+					} else {
+						every = append(every, byProject[state.projects[0]]...)
 					}
-					unreadableStatePairs(t, rig, state, callers)
-					unreadableStateChecks(t, rig, state, callers)
+					unreadableStatePairs(t, rig, state, every)
+					unreadableStateChecks(t, rig, state, every)
 					for _, request := range kept[index] {
 						unreadableStateHolds(t, state.describe(request.caller, request.call, true)+", repeated under the key it was kept under while the caller read the project, against an id no row holds repeated under its own kept key",
 							state.row, state.missing,
