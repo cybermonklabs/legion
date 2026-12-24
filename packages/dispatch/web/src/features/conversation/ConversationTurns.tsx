@@ -18,6 +18,7 @@ import type { ReplyTarget } from "./composer-model";
 import { type Conversation, sameConversation } from "./conversation-model";
 import { HandoffTurn } from "./HandoffTurn";
 import { FIRST_CARDS, HeldUntilNear, type NearCards } from "./near-cards";
+import { StaticConversationTurn } from "./StaticConversationTurn";
 import { useDrawnCount } from "./use-drawn-count";
 
 // Keep the first two pages immediately available, including the scroll anchor at their edge.
@@ -83,14 +84,7 @@ const ConversationTurn = memo(function ConversationTurn(props: DrawnTurnProps): 
       first={props.first}
       id={props.item.id}
       offscreen={
-        props.eager || props.current ? undefined : (
-          <li
-            aria-hidden="true"
-            className="min-h-24"
-            data-turn={props.item.id}
-            data-turn-deferred=""
-          />
-        )
+        props.eager || props.current ? undefined : <StaticConversationTurn item={props.item} />
       }
     >
       {}

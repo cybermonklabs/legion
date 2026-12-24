@@ -3,6 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import type { Comment } from "../../api/types";
+import { comment } from "../margin/margin-fixture";
+
 import { type ConversationTurnProps, DrawnTurns, type TurnShared } from "./ConversationTurns";
 import type { Conversation } from "./conversation-model";
 import type { NearCards } from "./near-cards";
@@ -45,34 +48,37 @@ function handoff(id: string): Conversation {
   };
 }
 
-test("drawing an older page does not recompute props for the earlier page", async () => {
-  const turnProps = mock(
-    (item: Conversation): ConversationTurnProps => ({
-      item,
-      issueKey: "CORE-1",
-      current: false,
-      currentReplyId: undefined,
-      isPhoneViewport: false,
-      pinned: false,
-      register: undefined,
-      sendKey: ["conversation-test"],
-      shared,
-      actionFailure: undefined,
-      editingCommentId: undefined,
-      expanded: false,
-      hideReplyComposer: false,
-      pendingAction: false,
-    })
-  );
-  const first = Array.from({ length: 25 }, (_, i) => handoff(`first-${i}`));
-  const older = Array.from({ length: 25 }, (_, i) => handoff(`older-${i}`));
-  const client = new QueryClient();
-  const draw = (shown: readonly Conversation[]) => (
+function propsForTurn(item: Conversation): ConversationTurnProps {
+  return {
+    item,
+    issueKey: "CORE-1",
+    current: false,
+    currentReplyId: undefined,
+    isPhoneViewport: false,
+    pinned: false,
+    register: undefined,
+    sendKey: ["conversation-test"],
+    shared,
+    actionFailure: undefined,
+    editingCommentId: undefined,
+    expanded: false,
+    hideReplyComposer: false,
+    pendingAction: false,
+  };
+}
+
+function drawTurns(
+  client: QueryClient,
+  turnProps: typeof propsForTurn,
+  shown: readonly Conversation[],
+  nearCards = cards
+) {
+  return (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <ol aria-label="Turns">
           <DrawnTurns
-            cards={cards}
+            cards={nearCards}
             focusId={undefined}
             onFocusDrawn={() => {}}
             resetKey="CORE-1"
@@ -83,6 +89,14 @@ test("drawing an older page does not recompute props for the earlier page", asyn
       </QueryClientProvider>
     </MemoryRouter>
   );
+}
+
+test("drawing an older page does not recompute props for the earlier page", async () => {
+  const turnProps = mock(propsForTurn);
+  const first = Array.from({ length: 25 }, (_, i) => handoff(`first-${i}`));
+  const older = Array.from({ length: 25 }, (_, i) => handoff(`older-${i}`));
+  const client = new QueryClient();
+  const draw = (shown: readonly Conversation[]) => drawTurns(client, turnProps, shown);
   const view = render(draw(first));
   try {
     await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(25));
@@ -93,6 +107,48 @@ test("drawing an older page does not recompute props for the earlier page", asyn
     await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(50));
     expect(view.container.querySelector('[data-turn="handoff:first-0"]')).toBe(before);
     expect(turnProps.mock.calls.map(([item]) => item.id)).toEqual(older.map((item) => item.id));
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
+test("unvisited turns expose the author and rendered plain text without interactive controls", async () => {
+  const client = new QueryClient();
+  const shown: Conversation[] = Array.from({ length: 50 }, (_, i) => handoff(`first-${i}`));
+  const root: Comment = {
+    ...comment,
+    id: "old",
+    anchor: null,
+    author: { id: "older-author", kind: "user" },
+    body: "An **exact phrase** for Find.",
+    body_tree: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "An " },
+            { type: "text", text: "exact phrase", marks: [{ type: "strong" }] },
+            { type: "text", text: " for Find." },
+          ],
+        },
+      ],
+    },
+  };
+  shown.push({ at, closed: false, id: "comment:old", kind: "comment", root, replies: [] });
+  const view = render(
+    drawTurns(client, propsForTurn, shown, { ...cards, watches: true, near: () => false })
+  );
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-turn="comment:old"]')).not.toBeNull()
+    );
+    const preview = view.container.querySelector('[data-turn="comment:old"]');
+    expect(preview).not.toHaveAttribute("aria-hidden", "true");
+    expect(preview).toHaveTextContent("older-author");
+    expect(preview).toHaveTextContent("An exact phrase for Find.");
+    expect(preview?.querySelector("button, form")).toBeNull();
   } finally {
     view.unmount();
     client.clear();

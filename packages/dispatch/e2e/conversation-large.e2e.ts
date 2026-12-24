@@ -321,6 +321,27 @@ async function drawsEveryCardInBounds(
       throw error;
     }
     const drawn = await drawnInPage(page);
+    if (SCALE === 3) {
+      const targetId = drawn.last[2999];
+      if (!targetId?.startsWith("comment:"))
+        throw new Error(`turn 3000 is not a comment: ${targetId}`);
+      const phrase = (
+        await sql(
+          `select split_part(body, ':', 1) from comments where id = ${sqlLiteral(targetId.slice(8))}::uuid`
+        )
+      ).trim();
+      expect(phrase).toMatch(/^Note \d+ on /u);
+      const target = page.locator(`[data-turn="${targetId}"]`);
+      await expect(target).toHaveAttribute("data-turn-deferred", "");
+      const found = await page.evaluate((text) => {
+        const browserFind = (window as Window & { find(phrase: string): boolean }).find;
+        return browserFind.call(window, text);
+      }, phrase);
+      expect(found, `native Find should find loaded turn 3000 before scrolling`).toBe(true);
+      await expect(target).not.toHaveAttribute("data-turn-deferred", "");
+      await expect(target).toContainText(phrase);
+      await expect(target).toBeInViewport();
+    }
     const last = page
       .getByRole("list", { name: "Conversation turns" })
       .locator(":scope > li")
