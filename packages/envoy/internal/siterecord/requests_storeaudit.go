@@ -94,7 +94,7 @@ func (c *connection) followRefusal() {
 	defer c.conn.RemoveStatusListener(statuses)
 	for status := range statuses {
 		c.refusing.Store(true)
-		if status == nats.CLOSED {
+		if status == nats.CLOSED || status == nats.DRAINING_PUBS {
 			dropOpen(c)
 			return
 		}
