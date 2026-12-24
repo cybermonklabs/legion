@@ -51,6 +51,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "admission_test.go",
+        "compaction_property_test.go",
         "compaction_test.go",
         "driver_test.go",
         "rig_test.go",
