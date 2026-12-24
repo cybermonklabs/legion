@@ -373,6 +373,9 @@ func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{
 }
 
 func withoutHeldOwners(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingRow, error) {
+	if deps.Store != nil {
+		return rows, nil
+	}
 	var owners []store.Owner
 	for _, row := range rows {
 		if row.kind == issueKind {
