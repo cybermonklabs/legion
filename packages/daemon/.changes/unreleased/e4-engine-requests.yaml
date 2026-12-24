@@ -4,7 +4,7 @@ body: >-
   A retry can still start the replacement worker after a keyed conversation is lost, without recording a second loss notice.
   A retry does not repeat a first turn already delivered or restart work that is due to end.
   A credited report ends the worker after its turn. Older clients can still declare a deadline-only A2 wait.
-  Cancellation waits for the reason's delivery receipt or a short grace period. A slow launch does not block other workers' waits or cancellation.
+  Cancellation ends the attempt when the daemon applies Dispatch's cancellation. A slow launch does not block other workers' waits or cancellation.
 time: 2026-12-23T13:24:42Z
 custom:
     Issue: INFRA-3570

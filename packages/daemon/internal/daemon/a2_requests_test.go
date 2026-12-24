@@ -300,16 +300,9 @@ func TestA2AgentKeyResumesConversation(t *testing.T) {
 	}
 }
 
-func TestA2CancelEndsOnReceiptOrAtGrace(t *testing.T) {
-	for _, test := range []struct {
-		name, status string
-		delivered    bool
-	}{
-		{"grace", "in_progress", false},
-		{"receipt", "in_progress", true},
-		{"receipt_in_needs_review", "needs_review", true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
+func TestA2CancelEndsTheAttemptAtCommit(t *testing.T) {
+	for _, status := range []string{"in_progress", "needs_review"} {
+		t.Run(status, func(t *testing.T) {
 			w, rt, requested := newEngineRequestFixture(t)
 			ctx := pg.Worker(t.Context(), pg.ClassFacts)
 			at := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -352,39 +345,16 @@ func TestA2CancelEndsOnReceiptOrAtGrace(t *testing.T) {
 			if err := w.deliverEngineFirstTurns(ctx, retries); err != nil {
 				t.Fatal(err)
 			}
-			if test.status == "needs_review" {
+			if status == "needs_review" {
 				moveEngineFixtureToReview(t, ctx, w, requested.IssueKey)
 			}
-			apply := func(kind string, seq int) {
-				t.Helper()
-				wire := fmt.Appendf(nil, `{"type":%q,"event_id":"dispatch-%d","event_seq":%d,"issue_key":%q,"project":"TEST","revision":%d,"run_epoch":2,"mode":"a2","mode_epoch":1,"committed_at":%q,"payload":{"request_id":%q,"record_revision":1}}`,
-					kind, seq, seq, requested.IssueKey, seq, at.Format(time.RFC3339Nano), requested.Payload.RequestID)
-				if _, err := applyEngineFeedEvent(ctx, w.pool, "TEST", wire); err != nil {
+			cancel := fmt.Appendf(nil, `{"type":"work.session_cancelled","event_id":"dispatch-11","event_seq":11,"issue_key":%q,"project":"TEST","revision":11,"run_epoch":2,"mode":"a2","mode_epoch":1,"committed_at":%q,"payload":{"request_id":%q,"record_revision":1}}`,
+				requested.IssueKey, at.Format(time.RFC3339Nano), requested.Payload.RequestID)
+			for range 2 {
+				if err := w.applySequencedEngineEvent(ctx, cancel); err != nil {
 					t.Fatal(err)
 				}
 			}
-			settle := func() *time.Time {
-				t.Helper()
-				due, err := w.engineWaitPass(ctx, retries)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return due
-			}
-			apply("work.session_cancelled", 11)
-			deadline := settle()
-			if stopped := len(rt.CallsOf("Release")); stopped != 0 || deadline == nil || !deadline.After(at) {
-				t.Fatalf("before receipt, releases %d, grace deadline %v", stopped, deadline)
-			}
-			if test.delivered {
-				at = at.Add(time.Millisecond)
-				apply("work.session_cancel_delivered", 12)
-			} else {
-				at = *deadline
-			}
-			settle()
-			apply("work.session_cancelled", 11)
-			settle()
 			if releases := rt.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != token {
 				t.Fatalf("the request's worker must be released exactly once: %+v", releases)
 			}
@@ -397,6 +367,16 @@ func TestA2CancelEndsOnReceiptOrAtGrace(t *testing.T) {
 				t.Fatalf("wrong terminal fact for the cancelled request: %+v", fact)
 			}
 		})
+	}
+}
+
+func applyEngineCancel(t *testing.T, ctx context.Context, w *workflowRuntime, a record.SessionAttempt) {
+	t.Helper()
+	fact := &engineevent.WorkSessionCancelledEngine{IssueKey: a.Issue, Project: w.dispatchProject,
+		RunEpoch: a.RunEpoch, Mode: "a2", ModeEpoch: a.ModeEpoch}
+	fact.Payload.RequestID = a.RequestID
+	if err := w.applyA2SessionCancel(ctx, fact); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -436,14 +416,7 @@ func TestA2CancelDisarmsParkedStart(t *testing.T) {
 	if len(facts) != 0 || len(rt.CallsOf("Spawn")) != 0 {
 		t.Fatal("the start did not park before launch preparation")
 	}
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.ScheduleEngineCancellation(ctx, tx, attempt.Issue, attempt.RequestID, attempt.RunEpoch, attempt.ModeEpoch, clock.Now())
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.settleEngineCancellations(ctx); err != nil {
-		t.Fatal(err)
-	}
+	applyEngineCancel(t, ctx, w, attempt)
 	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the cancelled start to stand down", func() bool {
 		clock.fireNext()
 		c := m.Claim()

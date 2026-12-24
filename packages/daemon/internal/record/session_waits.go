@@ -86,11 +86,6 @@ func RegisterEngineWait(ctx context.Context, tx pgx.Tx, w EngineWait) (EngineWai
 		return EngineWait{}, false, nil
 	}
 	if w.EndsOn == nil {
-		existing, found, err := readEngineWait(tx.QueryRow(ctx, `select `+declaredWaitColumns+`
-			from declared_waits where attempt_id = $1 and state = 'open'`, w.AttemptID))
-		if err != nil || found {
-			return existing, found, err
-		}
 		w.EndsOn = []WaitPredicate{}
 	}
 	ends, err := json.Marshal(w.EndsOn)
@@ -126,14 +121,14 @@ const currentEngineWaitRun = `i.issue_key = w.issue_key and i.run_epoch = w.run_
 	and i.mode_epoch = w.mode_epoch and i.mode = 'a2' and i.status in ` + engineWorkingStatuses
 
 const engineWaitReady = `(w.deadline <= $1 or exists (select 1 ` + matchingEngineWaitObligations + `
-	and (` + newlyOpenedEngineWaitObligation + ` or o.deadline <= $1)) or ` + engineWaitSignalMatches + `)`
+	and ` + newlyOpenedEngineWaitObligation + `) or ` + engineWaitSignalMatches + `)`
 
 // ResolveEngineWait locks the same attempt first as registration. A queued timer cannot end
 // a newer wait, and an event committed while a wait registers is visible to the next read.
 func ResolveEngineWait(ctx context.Context, tx pgx.Tx, attemptID, waitID string, at time.Time) (bool, error) {
 	var state string
 	if err := tx.QueryRow(ctx, `select state from session_attempts where attempt_id = $1
-		and cancel_due_at is null and completed_at is null for update`, attemptID).Scan(&state); err != nil {
+		and completed_at is null for update`, attemptID).Scan(&state); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
@@ -161,7 +156,7 @@ func PendingEngineWaitFacts(ctx context.Context, tx pgx.Tx) ([]EngineWaitKey, er
 		join session_attempts s on s.attempt_id = w.attempt_id and s.state = 'waiting'
 		join engine_issues i on `+currentEngineWaitRun+`
 		where w.state = 'open' and w.fact_recorded_at is null
-		  and s.cancel_due_at is null and s.completed_at is null
+		  and s.completed_at is null
 		  and not exists (select 1 from declared_waits prior where prior.attempt_id = w.attempt_id
 		    and prior.state = 'woken' and prior.wake_fact_recorded_at is null)
 		order by w.declared_at, w.attempt_id`)
@@ -183,7 +178,7 @@ func ReadyEngineWaits(ctx context.Context, tx pgx.Tx, at time.Time) ([]EngineWai
 	rows, err := tx.Query(ctx, `select w.attempt_id::text, w.wait_id from declared_waits w
 		join session_attempts s on s.attempt_id = w.attempt_id and s.state = 'waiting'
 		join engine_issues i on `+currentEngineWaitRun+`
-		where w.state = 'open' and s.cancel_due_at is null and s.completed_at is null
+		where w.state = 'open' and s.completed_at is null
 		and w.fact_recorded_at is not null
 		and `+engineWaitReady+`
 		order by w.deadline, w.attempt_id`, at)
@@ -195,11 +190,11 @@ func ReadyEngineWaits(ctx context.Context, tx pgx.Tx, at time.Time) ([]EngineWai
 
 func NextEngineWaitDeadline(ctx context.Context, tx pgx.Tx) (*time.Time, error) {
 	var deadline *time.Time
-	err := tx.QueryRow(ctx, `select min(least(w.deadline, (select min(o.deadline) `+matchingEngineWaitObligations+`))) from declared_waits w
+	err := tx.QueryRow(ctx, `select min(w.deadline) from declared_waits w
 		join session_attempts s on s.attempt_id = w.attempt_id and s.state = 'waiting'
 		join engine_issues i on `+currentEngineWaitRun+`
 		where w.state = 'open' and w.fact_recorded_at is not null
-		  and s.cancel_due_at is null and s.completed_at is null`).Scan(&deadline)
+		  and s.completed_at is null`).Scan(&deadline)
 	return deadline, err
 }
 
@@ -208,7 +203,7 @@ func PendingEngineWakes(ctx context.Context, tx pgx.Tx) ([]EngineWait, error) {
 		where w.state = 'woken' and w.delivered_at is null and exists (
 		select 1 from session_attempts s join engine_issues i on `+currentEngineWaitRun+`
 		where s.attempt_id = w.attempt_id and s.session_id = w.session_id
-		  and s.cancel_due_at is null and s.completed_at is null
+		  and s.completed_at is null
 		  and (s.state = 'wanted' or (w.wake_started and s.state in ('running', 'waiting'))))
 		order by w.declared_at, w.attempt_id`)
 	if err != nil {
@@ -224,7 +219,7 @@ func PendingEngineWakes(ctx context.Context, tx pgx.Tx) ([]EngineWait, error) {
 func BeginEngineWake(ctx context.Context, tx pgx.Tx, w EngineWait) (bool, error) {
 	var current string
 	err := tx.QueryRow(ctx, `select state from session_attempts where attempt_id = $1 and session_id = $2
-		and cancel_due_at is null and completed_at is null for update`,
+		and completed_at is null for update`,
 		w.AttemptID, w.SessionID).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil

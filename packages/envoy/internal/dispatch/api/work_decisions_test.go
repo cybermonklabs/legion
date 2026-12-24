@@ -210,10 +210,6 @@ func TestAWorkCancellationCommitsOneReasonToTheAssignedSession(t *testing.T) {
 
 func testCancellationWithSessionState(t *testing.T, sessionState string, delivered bool) {
 	var options testServerOptions
-	wantReceipt := 0
-	if delivered {
-		wantReceipt = 1
-	}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/registry/worker":
@@ -285,12 +281,6 @@ func testCancellationWithSessionState(t *testing.T, sessionState string, deliver
 	}
 	if state != "cancelled" || messages != 1 || facts != 1 || !projected {
 		t.Fatalf("request state=%s, reason deliveries=%d, cancel events=%d, reason-free engine projection=%t", state, messages, facts, projected)
-	}
-	var receipts int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key=$1
-		and type='work.session_cancel_delivered' and engine_payload->'payload' = jsonb_build_object('request_id',$2::text,'record_revision',2)`,
-		key, requestID).Scan(&receipts); err != nil || receipts != wantReceipt {
-		t.Fatalf("the cancel reason produced %d take receipts, want %d (%v)", receipts, wantReceipt, err)
 	}
 }
 

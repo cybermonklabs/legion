@@ -120,8 +120,10 @@ func (w *workflowRuntime) applySequencedEngineEvent(ctx context.Context, wire []
 	}
 	switch fact := event.Value.(type) {
 	case *engineevent.WorkObligationOpenedEngine, *engineevent.AskAnsweredEngine,
-		*engineevent.IssueStatusChangedEngine, *engineevent.WorkSessionCancelledEngine, *engineevent.WorkSessionCancelDeliveredEngine:
+		*engineevent.IssueStatusChangedEngine:
 		w.signalEngineWait()
+	case *engineevent.WorkSessionCancelledEngine:
+		return w.applyA2SessionCancel(ctx, fact)
 	case *engineevent.WorkReportRecordedEngine:
 		if !fact.Payload.Late && fact.Payload.SessionAttempt != nil {
 			w.signalEngineWait()
@@ -174,7 +176,6 @@ func applyEngineFeedEvent(ctx context.Context, pool store.TxPool, project string
 		*engineevent.IssueModeChangedEngine, *engineevent.IssueParentChangedEngine,
 		*engineevent.WorkObligationOpenedEngine, *engineevent.WorkObligationDecidedEngine,
 		*engineevent.WorkObligationCancelledEngine, *engineevent.AskAnsweredEngine,
-		*engineevent.WorkSessionCancelledEngine, *engineevent.WorkSessionCancelDeliveredEngine,
 		*engineevent.WorkReportRecordedEngine:
 	default:
 		return event, nil
@@ -201,10 +202,6 @@ func projectEngineEvent(ctx context.Context, tx pgx.Tx, event intake.EngineEvent
 		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, "")
 	case *engineevent.AskAnsweredEngine:
 		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.AskID)
-	case *engineevent.WorkSessionCancelledEngine:
-		return scheduleEngineCancellation(ctx, tx, event, fact.Payload.RequestID, fact.CommittedAt, engineCancelGrace)
-	case *engineevent.WorkSessionCancelDeliveredEngine:
-		return scheduleEngineCancellation(ctx, tx, event, fact.Payload.RequestID, fact.CommittedAt, 0)
 	case *engineevent.WorkReportRecordedEngine:
 		if event.Mode != "a2" || fact.Payload.Late || fact.Payload.SessionAttempt == nil {
 			return nil

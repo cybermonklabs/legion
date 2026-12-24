@@ -4,15 +4,12 @@ import (
 	"context"
 	"encoding/base32"
 	"errors"
-	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -20,8 +17,6 @@ import (
 )
 
 var requestClaimEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
-
-const engineCancelGrace = 10 * time.Second
 
 func (w *workflowRuntime) applyA2SessionRequest(ctx context.Context, fact *engineevent.WorkSessionRequestedEngine) error {
 	if fact.Project != w.dispatchProject || fact.Mode != "a2" {
@@ -194,33 +189,24 @@ func (w *workflowRuntime) completeEngineRequest(ctx context.Context, a record.Se
 		Generation: a.LaunchGeneration, Session: a.SessionID}, record.SessionEnded, "voluntary")
 }
 
-func scheduleEngineCancellation(ctx context.Context, tx pgx.Tx, event intake.EngineEvent, requestID, committedAt string, grace time.Duration) error {
-	if event.Mode != "a2" {
+func (w *workflowRuntime) applyA2SessionCancel(ctx context.Context, fact *engineevent.WorkSessionCancelledEngine) error {
+	if fact.Mode != "a2" {
 		return nil
 	}
-	at, err := time.Parse(time.RFC3339Nano, committedAt)
-	if err != nil {
-		return fmt.Errorf("decode cancellation committed_at: %w", err)
-	}
-	return record.ScheduleEngineCancellation(ctx, tx, event.IssueKey, requestID, event.RunEpoch, event.ModeEpoch, at.Add(grace))
-}
-
-func (w *workflowRuntime) settleEngineCancellations(ctx context.Context) (*time.Time, error) {
 	var pending []record.SessionAttempt
-	var deadline *time.Time
-	now := w.clockNow()
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pending, deadline, err = record.PendingEngineCancellations(ctx, tx, w.dispatchProject, now)
+		pending, err = record.LiveEngineRequestAttempts(ctx, tx, w.dispatchProject, fact.IssueKey,
+			fact.Payload.RequestID, fact.RunEpoch, fact.ModeEpoch)
 		return err
 	}); err != nil {
-		return nil, err
+		return err
 	}
 	var result error
 	for _, a := range pending {
 		result = errors.Join(result, w.cancelEngineSession(ctx, a))
 	}
-	return deadline, result
+	return result
 }
 
 func (w *workflowRuntime) cancelEngineSession(ctx context.Context, a record.SessionAttempt) error {

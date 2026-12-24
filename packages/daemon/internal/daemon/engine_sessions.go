@@ -89,7 +89,7 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 			replacing, replacementRevision = true, issue.Revision
 			return nil
 		}
-		if attempt.CancelDueAt != nil || (attempt.State == record.SessionWanted && attempt.CompletedAt != nil) {
+		if attempt.State == record.SessionWanted && attempt.CompletedAt != nil {
 			w.signalEngineWait()
 			return supervise.ErrEngineTerminationPending
 		}

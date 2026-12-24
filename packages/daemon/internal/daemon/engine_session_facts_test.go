@@ -126,61 +126,6 @@ func (d engineReceiptInterposer) PostEngineSessionFact(ctx context.Context, issu
 	return answer, err
 }
 
-func TestEngineReceiptAcceptsWhileCancellationIsPending(t *testing.T) {
-	for _, when := range []string{"before_write", "during_write"} {
-		t.Run(when, func(t *testing.T) {
-			w, _, requested := newEngineRequestFixture(t)
-			ctx := pg.Worker(t.Context(), pg.ClassFacts)
-			facts, turns := attachEngineFactSink(t, w, requested.IssueKey)
-			const session = "cancelled-before-receipt"
-			const attemptID = "00000000-0000-4000-8000-000000000031"
-			c := supervise.Claim{Token: "legion-test-test-215-implementer", Issue: requested.IssueKey,
-				Role: claim.RoleImplementer, Generation: 1, Session: session}
-			transact := func(fn func(context.Context, pgx.Tx) error) {
-				t.Helper()
-				if err := store.Transact(ctx, w.pool, fn); err != nil {
-					t.Fatal(err)
-				}
-			}
-			transact(func(ctx context.Context, tx pgx.Tx) error {
-				a := record.SessionAttempt{ID: attemptID, Issue: c.Issue, Role: string(c.Role), RequestID: requested.Payload.RequestID,
-					Claim: string(c.Token), Revision: 10, RunEpoch: 2, ModeEpoch: 1, IntentAt: w.clockNow()}
-				if _, _, err := record.WantSessionAttempt(ctx, tx, a); err != nil {
-					return err
-				}
-				_, _, err := record.StartSessionAttempt(ctx, tx, a.ID, c.Generation, c.Session)
-				return err
-			})
-			cancel := func() {
-				transact(func(ctx context.Context, tx pgx.Tx) error {
-					return record.ScheduleEngineCancellation(ctx, tx, c.Issue, requested.Payload.RequestID, 2, 1, w.clockNow())
-				})
-			}
-			if when == "before_write" {
-				cancel()
-			} else {
-				w.engineFacts = engineReceiptInterposer{engineSessionFactWriter: w.engineFacts, afterCommit: func(engineevent.EngineSessionFactRequest) error {
-					cancel()
-					return nil
-				}}
-			}
-			if err := w.recordEngineReceipt(ctx, c); err != nil || len(facts) != 1 {
-				t.Fatalf("pending cancellation refused the take: error %v, wrote %d session facts", err, len(facts))
-			}
-			transact(func(ctx context.Context, tx pgx.Tx) error {
-				a, found, err := record.ReadSessionAttempt(ctx, tx, attemptID)
-				if err == nil && (!found || a.CancelDueAt == nil || a.ReceiptAt == nil || a.State != record.SessionRunning) {
-					t.Fatalf("the worker did not take its pending-cancel attempt: %+v, found %t", a, found)
-				}
-				return err
-			})
-			if err := w.deliverEngineFirstTurns(ctx, make(engineDeliveryRetries)); err != nil || len(turns) != 0 {
-				t.Fatalf("pending cancellation let work reach the worker: %v, %d turns", err, len(turns))
-			}
-		})
-	}
-}
-
 func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	w, _, requested := newEngineRequestFixture(t)
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
@@ -547,7 +492,7 @@ func TestEngineRelaunchFailsTheReceiptedArchitectAttempt(t *testing.T) {
 }
 
 func TestA2RelaunchKeepsPendingTerminationAndDoesNotRepeatFirstTurn(t *testing.T) {
-	for _, mode := range []string{"cancellation", "credited completion", "ordinary retry", "first turn still owed"} {
+	for _, mode := range []string{"credited completion", "ordinary retry", "first turn still owed"} {
 		t.Run(mode, func(t *testing.T) {
 			w, rt, req := newEngineRequestFixture(t)
 			ctx := pg.Worker(t.Context(), pg.ClassFacts)
@@ -584,18 +529,12 @@ func TestA2RelaunchKeepsPendingTerminationAndDoesNotRepeatFirstTurn(t *testing.T
 			if mode != "first turn still owed" {
 				checkFirstTurn()
 			}
-			due := at.Add(time.Hour)
-			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-				switch mode {
-				case "cancellation":
-					return record.ScheduleEngineCancellation(ctx, tx, a.Issue, a.RequestID, a.RunEpoch, a.ModeEpoch, due)
-				case "credited completion":
+			if mode == "credited completion" {
+				if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 					return record.MarkEngineReportCompleted(ctx, tx, a.Issue, a.RequestID, a.ID, a.RunEpoch, a.ModeEpoch, at)
-				default:
-					return nil
+				}); err != nil {
+					t.Fatal(err)
 				}
-			}); err != nil {
-				t.Fatal(err)
 			}
 			loc, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: c.Token, Project: c.Project, Issue: c.Issue, Tree: c.Tree,
 				Role: c.Role, Generation: c.Generation})
@@ -646,9 +585,6 @@ func TestA2RelaunchKeepsPendingTerminationAndDoesNotRepeatFirstTurn(t *testing.T
 				}
 				return
 			}
-			if mode == "cancellation" && (replacement.CancelDueAt == nil || !replacement.CancelDueAt.Equal(due)) {
-				t.Fatalf("replacement lost the cancellation deadline: %+v", replacement)
-			}
 			if mode == "credited completion" && (replacement.CompletedAt == nil || !replacement.CompletedAt.Equal(at)) {
 				t.Fatalf("replacement lost the credited completion: %+v", replacement)
 			}
@@ -658,18 +594,7 @@ func TestA2RelaunchKeepsPendingTerminationAndDoesNotRepeatFirstTurn(t *testing.T
 				t.Fatalf("termination should need no launch after the recorded death: state %s, budgets %+v, start failure %q",
 					got.State, got.Budgets, got.LastStartFailure)
 			}
-			cause := "voluntary"
-			if mode == "cancellation" {
-				if next, err := w.settleEngineCancellations(ctx); err != nil || next == nil || !next.Equal(due) {
-					t.Fatalf("cancellation did not wait for its original deadline: %v, %v", next, err)
-				}
-				w.now = func() time.Time { return due }
-				_, err = w.settleEngineCancellations(ctx)
-				cause = "cancelled"
-			} else {
-				err = w.settleEngineCompletions(ctx)
-			}
-			if err != nil {
+			if err := w.settleEngineCompletions(ctx); err != nil {
 				t.Fatal(err)
 			}
 			if machine.View().State != supervise.StateRetired || len(facts) != 2 {
@@ -677,7 +602,7 @@ func TestA2RelaunchKeepsPendingTerminationAndDoesNotRepeatFirstTurn(t *testing.T
 			}
 			failed, ended := <-facts, <-facts
 			if failed.SessionAttempt != a.ID || failed.State != record.SessionFailed ||
-				ended.SessionAttempt != replacement.ID || ended.State != record.SessionEnded || ended.Cause != cause ||
+				ended.SessionAttempt != replacement.ID || ended.State != record.SessionEnded || ended.Cause != "voluntary" ||
 				ended.RequestIDOfSession == nil || *ended.RequestIDOfSession != a.RequestID {
 				t.Fatalf("wrong process-loss and terminal facts: %+v then %+v", failed, ended)
 			}

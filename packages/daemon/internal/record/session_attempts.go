@@ -24,12 +24,12 @@ type SessionAttempt struct {
 	KeyedLossGeneration                                                                 *uint64
 	KeyedLossRecorded                                                                   bool
 	IntentAt                                                                            time.Time
-	ReceiptAt, EndedAt, CancelDueAt, CompletedAt                                        *time.Time
+	ReceiptAt, EndedAt, CompletedAt                                                     *time.Time
 }
 
 const sessionAttemptColumns = `attempt_id::text, issue_key, revision, run_epoch, mode_epoch,
 	role, agent_key, coalesce(request_id::text, ''), runtime_handle, claim_token, launch_generation,
-	session_id, state, cause, intent_at, receipt_at, ended_at, cancel_due_at, completed_at,
+	session_id, state, cause, intent_at, receipt_at, ended_at, completed_at,
 	keyed_loss_generation, keyed_loss_recorded`
 
 const liveSessionAttempt = `state in ('wanted', 'starting', 'running', 'waiting')`
@@ -38,7 +38,7 @@ func readSessionAttempt(row pgx.Row) (SessionAttempt, bool, error) {
 	var a SessionAttempt
 	err := row.Scan(&a.ID, &a.Issue, &a.Revision, &a.RunEpoch, &a.ModeEpoch, &a.Role, &a.AgentKey,
 		&a.RequestID, &a.RuntimeHandle, &a.Claim, &a.LaunchGeneration, &a.SessionID, &a.State,
-		&a.Cause, &a.IntentAt, &a.ReceiptAt, &a.EndedAt, &a.CancelDueAt, &a.CompletedAt,
+		&a.Cause, &a.IntentAt, &a.ReceiptAt, &a.EndedAt, &a.CompletedAt,
 		&a.KeyedLossGeneration, &a.KeyedLossRecorded)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SessionAttempt{}, false, nil
@@ -64,7 +64,7 @@ func ReplaceSessionAttempt(ctx context.Context, tx pgx.Tx, old SessionAttempt, i
 		ID: id, Issue: old.Issue, Revision: revision, RunEpoch: old.RunEpoch, ModeEpoch: old.ModeEpoch,
 		Role: old.Role, RequestID: old.RequestID, RuntimeHandle: old.RuntimeHandle, AgentKey: key,
 		Claim: old.Claim, IntentAt: at,
-		CancelDueAt: old.CancelDueAt, CompletedAt: old.CompletedAt,
+		CompletedAt: old.CompletedAt,
 	}, old.ID)
 	return err
 }
@@ -74,11 +74,11 @@ func FreshSessionKey(attemptID string) string { return "fresh:" + attemptID }
 func insertSessionAttempt(ctx context.Context, tx pgx.Tx, a SessionAttempt, replaces string) (SessionAttempt, bool, error) {
 	row, added, err := readSessionAttempt(tx.QueryRow(ctx, `insert into session_attempts
 		(attempt_id, issue_key, revision, run_epoch, mode_epoch, role, agent_key, request_id,
-		 runtime_handle, claim_token, session_id, state, intent_at, replaces_attempt_id, cancel_due_at, completed_at)
-		values ($1, $2, $3, $4, $5, $6, $7, nullif($8::text, '')::uuid, $9, $10, $11, 'wanted', $12, nullif($13::text, '')::uuid, $14, $15)
+		 runtime_handle, claim_token, session_id, state, intent_at, replaces_attempt_id, completed_at)
+		values ($1, $2, $3, $4, $5, $6, $7, nullif($8::text, '')::uuid, $9, $10, $11, 'wanted', $12, nullif($13::text, '')::uuid, $14)
 		on conflict do nothing returning `+sessionAttemptColumns,
 		a.ID, a.Issue, a.Revision, a.RunEpoch, a.ModeEpoch, a.Role, a.AgentKey, a.RequestID,
-		a.RuntimeHandle, a.Claim, a.SessionID, a.IntentAt, replaces, a.CancelDueAt, a.CompletedAt))
+		a.RuntimeHandle, a.Claim, a.SessionID, a.IntentAt, replaces, a.CompletedAt))
 	if err != nil || added {
 		return row, added, err
 	}
@@ -105,7 +105,7 @@ func StartSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation u
 	return readSessionAttempt(tx.QueryRow(ctx, `update session_attempts set state = 'starting',
 		launch_generation = $2, session_id = $3,
 		keyed_loss_generation = case when cause = $4 then coalesce(keyed_loss_generation, $2) else keyed_loss_generation end
-		where attempt_id = $1 and cancel_due_at is null
+		where attempt_id = $1
 		and (state = 'wanted' or (state = 'starting' and receipt_at is null
 		  and launch_generation <= $2 and session_id = $3))
 		returning `+sessionAttemptColumns, id, generation, session, SessionKeyLost))
@@ -142,7 +142,6 @@ func ReadyEngineFirstTurns(ctx context.Context, tx pgx.Tx, project string) ([]En
 		join engine_issues i on i.issue_key = a.issue_key and i.project = $1 and i.mode = 'a2'
 		  and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch
 		where a.state = 'running' and initial.first_turn_sent_at is null
-		  and a.cancel_due_at is null
 		  and a.completed_at is null
 		  and a.receipt_at is not null and a.session_id <> ''
 		  and i.status in `+engineWorkingStatuses+`

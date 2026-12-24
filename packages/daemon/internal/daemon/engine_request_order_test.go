@@ -127,13 +127,11 @@ func TestA2SlowStartDoesNotBlockOtherCancellationAndWait(t *testing.T) {
 		if _, ok, err := record.DeclareEngineWait(ctx, tx, "legion-test-test-215-architect", wait); err != nil || !ok {
 			t.Fatalf("could not declare the due wait: %v", err)
 		}
-		if err := record.MarkEngineWaitFact(ctx, tx, record.EngineWaitKey{AttemptID: waiting, WaitID: wait.ID}, at); err != nil {
-			return err
-		}
-		return record.ScheduleEngineCancellation(ctx, tx, request.IssueKey, toCancel, 2, 1, at)
+		return record.MarkEngineWaitFact(ctx, tx, record.EngineWaitKey{AttemptID: waiting, WaitID: wait.ID}, at)
 	}); err != nil {
 		t.Fatal(err)
 	}
+	applyEngineCancel(t, ctx, w, record.SessionAttempt{Issue: request.IssueKey, RequestID: toCancel, RunEpoch: 2, ModeEpoch: 1})
 	if err := testwait.ReceiveWithin(t, 3*time.Second, "the engine wait pass to return", "a blocked launch must not hold the pass", pass); err != nil {
 		t.Fatal(err)
 	}

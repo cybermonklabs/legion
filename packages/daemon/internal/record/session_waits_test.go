@@ -94,7 +94,7 @@ func TestEngineWaitRegistersBeforeReadingObligations(t *testing.T) {
 
 func TestEngineWaitDoesNotTreatAnExistingObligationAsNew(t *testing.T) {
 	t.Parallel()
-	for _, cause := range []string{"new obligation", "old obligation deadline"} {
+	for _, cause := range []string{"new obligation", "wait deadline"} {
 		t.Run(cause, func(t *testing.T) {
 			st, ctx := migratedStore(t), t.Context()
 			at := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -151,8 +151,8 @@ func TestEngineWaitDoesNotTreatAnExistingObligationAsNew(t *testing.T) {
 			inTx(t, st, func(tx pgx.Tx) {
 				check(tx, at, false)
 				next, err := NextEngineWaitDeadline(ctx, tx)
-				if err != nil || next == nil || !next.Equal(deadline) {
-					t.Fatalf("next deadline: %v, error %v; want the obligation deadline %s", next, err, deadline)
+				if err != nil || next == nil || !next.Equal(w.Deadline) {
+					t.Fatalf("next deadline: %v, error %v; want the wait's deadline %s", next, err, w.Deadline)
 				}
 			})
 			deadline = deadline.Add(time.Minute)
@@ -160,8 +160,8 @@ func TestEngineWaitDoesNotTreatAnExistingObligationAsNew(t *testing.T) {
 				put(tx, oldID, 9, oldOpened)
 				check(tx, deadline.Add(-time.Minute), false)
 				next, err := NextEngineWaitDeadline(ctx, tx)
-				if err != nil || next == nil || !next.Equal(deadline) {
-					t.Fatalf("next deadline after deferral: %v, error %v; want %s", next, err, deadline)
+				if err != nil || next == nil || !next.Equal(w.Deadline) {
+					t.Fatalf("next deadline after deferral: %v, error %v; want %s", next, err, w.Deadline)
 				}
 			})
 			inTx(t, st, func(tx pgx.Tx) {
@@ -169,7 +169,8 @@ func TestEngineWaitDoesNotTreatAnExistingObligationAsNew(t *testing.T) {
 					put(tx, "00000000-0000-4000-8000-000000000005", 10, oldOpened)
 					check(tx, at.Add(time.Second), true)
 				} else {
-					check(tx, deadline, true)
+					check(tx, deadline, false)
+					check(tx, w.Deadline, true)
 				}
 			})
 		})

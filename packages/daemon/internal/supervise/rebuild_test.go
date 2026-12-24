@@ -412,6 +412,7 @@ var rebuildFields = map[string]string{
 	"held":                  built,
 	"heldLaunch":            built,
 	"staleRelaunch":         built,
+	"engineCompletion":      built,
 	"turnRepoint":           built,
 	"busyTurn":              built,
 	"turnsDelivery":         built,

@@ -83,15 +83,11 @@ func (w *workflowRuntime) engineWaitPass(ctx context.Context, retries engineDeli
 			delete(retries, key)
 		}
 	}
-	cancelAt, cancelErr := w.settleEngineCancellations(ctx)
 	completionErr := w.settleEngineCompletions(ctx)
 	startErr := w.settleEngineStarts(ctx)
 	firstTurns := w.deliverEngineFirstTurns(ctx, retries)
 	deadline, err := w.settleEngineWaits(ctx, retries)
-	if cancelAt != nil && (deadline == nil || cancelAt.Before(*deadline)) {
-		deadline = cancelAt
-	}
-	return retries.next(deadline), errors.Join(cancelErr, completionErr, startErr, firstTurns, err)
+	return retries.next(deadline), errors.Join(completionErr, startErr, firstTurns, err)
 }
 
 func (w *workflowRuntime) settleEngineWaits(ctx context.Context, retries engineDeliveryRetries) (*time.Time, error) {

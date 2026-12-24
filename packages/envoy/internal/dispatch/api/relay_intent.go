@@ -184,14 +184,13 @@ type listenerAnswered struct {
 }
 
 type settledAttempt struct {
-	state         string
-	error         *string
-	replied       bool
-	sessionID     string
-	createdAt     time.Time
-	receipt       model.Event
-	cancelReceipt model.Event
-	reached       bool
+	state     string
+	error     *string
+	replied   bool
+	sessionID string
+	createdAt time.Time
+	receipt   model.Event
+	reached   bool
 }
 
 func (s *server) settleRelayIntent(
@@ -278,9 +277,6 @@ func (s *server) settleRelayIntent(
 	}
 	if receipt != nil {
 		s.publish(ctx, event)
-		if receipt.cancelReceipt.ID != 0 {
-			s.publish(ctx, receipt.cancelReceipt)
-		}
 	}
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
 }

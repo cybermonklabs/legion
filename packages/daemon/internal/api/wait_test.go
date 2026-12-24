@@ -699,19 +699,6 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-
-	older := req
-	older.WaitID, older.EndsOn = "", nil
-	older.WakeAt = at.Add(2 * time.Hour).Format(time.RFC3339)
-	answer = WaitResponse{}
-	response = h.request(http.MethodPost, "/legion/v1/claims/wait", older, nil)
-	if response.Code != http.StatusOK {
-		t.Fatalf("older client declaration: %d: %s", response.Code, response.Body)
-	}
-	decodeInto(t, response, &answer)
-	if answer.Wait == nil || answer.Wait.ID != req.WaitID || !answer.Wait.WakeAt.Equal(deadline) {
-		t.Fatalf("older client replaced the typed wait or changed its deadline: %+v", answer.Wait)
-	}
 	response = h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
 		ClaimToken: req.ClaimToken, SessionID: req.SessionID, Secret: req.Secret, WaitID: req.WaitID,
 		DeliveryKey: "unrelated-message",

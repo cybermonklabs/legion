@@ -200,14 +200,7 @@ func (m *messageRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 		in.envelopeID, in.attemptState, in.failure, in.duplicate, intent.ID,
 		answered, sessionID,
 	))
-	if err != nil {
-		return settledAttempt{}, err
-	}
-	settled := m.settled(row)
-	if m.message.IssueKey == nil && row.State == model.DeliveryStateSent {
-		settled.cancelReceipt, err = m.s.appendCancelDeliveryReceipt(ctx, tx, row)
-	}
-	return settled, err
+	return m.settled(row), err
 }
 
 func (m *messageRelay) readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (settledAttempt, bool, error) {
