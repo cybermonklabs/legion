@@ -36,8 +36,7 @@
 # The modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them.
 #
 # Run from the repository root.
-# CI runs the build in release.yaml's legion_build job, at the step "Build legion";
-# the release path check uses list and listd, and go-release-notices.sh uses link and linkd.
+# CI runs the build in release.yaml's legion_build job, at the step "Build legion".
 set -euo pipefail
 
 usage='usage: release-build-legion.sh [list <os>/<arch> <go list flag>... | listd <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | modules <os>/<arch> | linkd <os>/<arch> | link <os>/<arch>]'

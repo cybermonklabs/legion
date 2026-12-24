@@ -48,10 +48,7 @@ go_library(
         "main.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion-harness",
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
-    ],  # keep
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/agentdef",
