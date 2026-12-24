@@ -8,10 +8,12 @@ set -u
 #  3. At that budget: faults 17 and 20 against unknownEventuallyResolves, capped at SWEEP_FAULT_CAP; for a
 #     fault caught there, the same run at budgets 0 upward until one catches it, the smallest that does.
 # TLC exits 0 when the search completes, 12 on an invariant violation, 13 on a temporal one; timeout
-# exits 124.
+# exits 124. SWEEP_DIR names the model's directory (default tests/models/follow-intent), SWEEP_BUDGETS the
+# budgets, SWEEP_LEAVE_OUT invariants the combined run leaves out, and SWEEP_INVARIANTS_ONLY=1 stops after
+# step 1.
 config=$1
 out=/work/fi-out
-dir=tests/models/follow-intent
+dir=${SWEEP_DIR:-tests/models/follow-intent}
 mkdir -p "$out" /work/tmp
 export TMPDIR=/work/tmp
 {
@@ -23,7 +25,7 @@ export TMPDIR=/work/tmp
   free -m
   df -m /work
 } > "$out/host.txt" 2>&1
-sha256sum "$dir/follow_intent.qnt" "$dir/follow_intent_checks.qnt" "$dir"/faults/*.patch "$dir/config-sweep.sh" | tee "$out/sources.sha256"
+sha256sum "$dir/follow_intent.qnt" "$dir/follow_intent_checks.qnt" $(ls "$dir"/faults/*.patch 2>/dev/null) "$0" | tee "$out/sources.sha256"
 installed=$(bash .github/actions/install-model-tools/install.sh --java /work/tmp/model-tools 2> "$out/install-tools.log") || { cat "$out/install-tools.log" >&2; exit 90; }
 printf '%s\n' "$installed" > "$out/installed-tools.txt"
 while IFS='=' read -r name value; do
@@ -33,19 +35,21 @@ jar=$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/lib/apalache.jar
 export PATH=$JAVA_HOME/bin:$PATH
 "$JAVA_HOME/bin/java" -version > "$out/java-version.txt" 2>&1
 "$QUINT" --version > "$out/quint-version.txt" 2>&1
-names=$(python3 - "$dir" "$config" <<'PY'
+names=$(python3 - "$dir" "$config" "${SWEEP_LEAVE_OUT:-}" <<'PY'
 import re, sys
 model = open(f'{sys.argv[1]}/follow_intent.qnt').read()
 checks = open(f'{sys.argv[1]}/follow_intent_checks.qnt').read()
 body = re.search(r'^  val allSafety =(.*?)\n\n', model, re.M | re.S).group(1)
 inv = [n for n in re.findall(r'\w+', body) if n != 'and']
+if not set(sys.argv[3].split()) <= set(inv):
+    sys.exit(f'SWEEP_LEAVE_OUT names no invariant: {sorted(set(sys.argv[3].split()) - set(inv))}')
 temporal = [n for n in re.findall(r'^  temporal (\w+)', model, re.M) if not n.startswith('fair')]
 block = re.search(r'^module ' + sys.argv[2] + r' \{\n(.*?)\n\}', checks, re.M | re.S).group(1)
 missing = [n for n in inv if f'  val {n} = M::{n}' not in block] + \
     [n for n in temporal if f'  temporal {n} = M::{n}' not in block]
 if missing:
     sys.exit(f'{sys.argv[2]} does not re-export {missing}')
-print(' /\\ '.join(inv))
+print(' /\\ '.join(n for n in inv if n not in sys.argv[3].split()))
 print(' '.join(temporal))
 PY
 ) || exit 91
@@ -155,6 +159,7 @@ for budget in ${SWEEP_BUDGETS:-0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19
 done
 [ -n "$largest" ] || { echo 'no budget finished' | tee -a "$out/sweep.txt"; exit 0; }
 echo "largest budget that finished: $largest" | tee -a "$out/sweep.txt"
+[ -z "${SWEEP_INVARIANTS_ONLY:-}" ] || { echo '--- sweep.txt'; cat "$out/sweep.txt"; exit 0; }
 
 d=$(tree "$largest") || exit 92
 for prop in $temporal; do
