@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -21,21 +22,15 @@ import (
 // last value or its floor, and not only the clock.
 const aheadOfTheClock = int64(1_000_000_000_000)
 
-type visibilityState struct {
-	Closing      bool
-	ClosingSince *time.Time
-	Revision     int64
-}
-
 func TestVisibilityRevisionRule(t *testing.T) {
 	ctx := context.Background()
 	viewer := viewerArg(t, *model.ServerViewer)
 
 	t.Run("an insert's revision is above the clock read before it", func(t *testing.T) {
 		database := seedAccess(t)
-		clock := clockMicros(t, database)
+		clock := storetest.ClockMicros(t, database)
 		execState(t, database, `insert into projects (key, name, default_assignee, visibility) values ('NEW', 'New', $1, 'private')`, olga)
-		state := stateOf(t, database, "NEW")
+		state := storetest.VisibilityStateOf(t, database, "NEW")
 		if state.Revision <= clock || state.Closing || state.ClosingSince != nil {
 			t.Errorf("NEW's state row after its insert = %+v, want not closing, no closing_since, revision above the clock before it (%d)", state, clock)
 		}
@@ -43,35 +38,35 @@ func TestVisibilityRevisionRule(t *testing.T) {
 
 	t.Run("a visibility write raises it above its last value and the clock", func(t *testing.T) {
 		database := seedAccess(t)
-		high := clockMicros(t, database) + aheadOfTheClock
+		high := storetest.ClockMicros(t, database) + aheadOfTheClock
 		execState(t, database, `update project_visibility_states set visibility_revision = $2 where project_key = $1`, "PUB", high)
 		execState(t, database, `update projects set visibility = 'private' where key = 'PUB'`)
-		if got := stateOf(t, database, "PUB").Revision; got <= high {
+		if got := storetest.VisibilityStateOf(t, database, "PUB").Revision; got <= high {
 			t.Errorf("PUB's revision after a write of private = %d, want above its last value %d", got, high)
 		}
 		execState(t, database, `update project_visibility_states set visibility_revision = 1 where project_key = 'PUB'`)
-		clock := clockMicros(t, database)
+		clock := storetest.ClockMicros(t, database)
 		execState(t, database, `update projects set visibility = 'public' where key = 'PUB'`)
-		if got := stateOf(t, database, "PUB").Revision; got <= clock {
+		if got := storetest.VisibilityStateOf(t, database, "PUB").Revision; got <= clock {
 			t.Errorf("PUB's revision after a write of public = %d, want above the clock before it (%d)", got, clock)
 		}
 	})
 
 	t.Run("a closing write raises it and stamps closing_since", func(t *testing.T) {
 		database := seedAccess(t)
-		high := clockMicros(t, database) + aheadOfTheClock
+		high := storetest.ClockMicros(t, database) + aheadOfTheClock
 		execState(t, database, `update project_visibility_states set visibility_revision = $2 where project_key = $1`, "PUB", high)
 		var before time.Time
 		if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&before); err != nil {
 			t.Fatalf("read the clock: %v", err)
 		}
 		execState(t, database, `update project_visibility_states set closing = true where project_key = 'PUB'`)
-		closed := stateOf(t, database, "PUB")
+		closed := storetest.VisibilityStateOf(t, database, "PUB")
 		if !closed.Closing || closed.Revision <= high || closed.ClosingSince == nil || closed.ClosingSince.Before(before) {
 			t.Fatalf("PUB's state row after closing = %+v, want closing since %s or later, revision above its last value %d", closed, before, high)
 		}
 		execState(t, database, `update project_visibility_states set closing = true where project_key = 'PUB'`)
-		again := stateOf(t, database, "PUB")
+		again := storetest.VisibilityStateOf(t, database, "PUB")
 		if !again.Closing || again.Revision <= closed.Revision || again.ClosingSince == nil || !again.ClosingSince.Equal(*closed.ClosingSince) {
 			t.Errorf("PUB's state row after a second closing write = %+v, want closing since %s still, revision above %d", again, closed.ClosingSince, closed.Revision)
 		}
@@ -80,9 +75,9 @@ func TestVisibilityRevisionRule(t *testing.T) {
 	t.Run("a write of public ends the closing", func(t *testing.T) {
 		database := seedAccess(t)
 		execState(t, database, `update project_visibility_states set closing = true where project_key = 'PUB'`)
-		closed := stateOf(t, database, "PUB")
+		closed := storetest.VisibilityStateOf(t, database, "PUB")
 		execState(t, database, `update projects set visibility = 'public' where key = 'PUB'`)
-		state := stateOf(t, database, "PUB")
+		state := storetest.VisibilityStateOf(t, database, "PUB")
 		if state.Closing || state.ClosingSince != nil || state.Revision <= closed.Revision {
 			t.Errorf("PUB's state row after a write of public = %+v, want not closing, no closing_since, revision above %d", state, closed.Revision)
 		}
@@ -91,9 +86,9 @@ func TestVisibilityRevisionRule(t *testing.T) {
 	t.Run("a revision-only update changes no other column", func(t *testing.T) {
 		database := seedAccess(t)
 		execState(t, database, `update project_visibility_states set closing = true where project_key = 'PUB'`)
-		closed := stateOf(t, database, "PUB")
+		closed := storetest.VisibilityStateOf(t, database, "PUB")
 		execState(t, database, `update project_visibility_states set visibility_revision = 42 where project_key = 'PUB'`)
-		state := stateOf(t, database, "PUB")
+		state := storetest.VisibilityStateOf(t, database, "PUB")
 		if state.Revision != 42 || !state.Closing || state.ClosingSince == nil || !state.ClosingSince.Equal(*closed.ClosingSince) {
 			t.Errorf("PUB's state row after a revision-only update = %+v, want revision 42, closing since %s", state, closed.ClosingSince)
 		}
@@ -136,7 +131,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		database := seedAccess(t)
 		_, err := database.Pool.Exec(ctx, `update project_visibility_states set closing = true where project_key = 'PRIV'`)
 		refusedAsClosingPublic(t, "closing PRIV, a private project", err)
-		if state := stateOf(t, database, "PRIV"); state.Closing {
+		if state := storetest.VisibilityStateOf(t, database, "PRIV"); state.Closing {
 			t.Errorf("PRIV's state row after the refused closing = %+v, want not closing", state)
 		}
 	})
@@ -161,13 +156,13 @@ func TestVisibilityRevisionRule(t *testing.T) {
 
 	t.Run("RaiseVisibilityRevision sets the row above above and its last value", func(t *testing.T) {
 		database := seedAccess(t)
-		high := clockMicros(t, database) + aheadOfTheClock
+		high := storetest.ClockMicros(t, database) + aheadOfTheClock
 		execState(t, database, `update project_visibility_states set visibility_revision = $2 where project_key = $1`, "PUB", high)
 		raised, err := raiseIn(ctx, database, "PUB", 0)
 		if err != nil || raised <= high {
 			t.Fatalf("RaiseVisibilityRevision(PUB, 0) = %d, %v, want above its last value %d", raised, err, high)
 		}
-		if held := stateOf(t, database, "PUB").Revision; held != raised {
+		if held := storetest.VisibilityStateOf(t, database, "PUB").Revision; held != raised {
 			t.Errorf("PUB's row holds %d after the raise that answered %d", held, raised)
 		}
 		above := raised + aheadOfTheClock
@@ -175,7 +170,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		if err != nil || raisedAbove <= above {
 			t.Fatalf("RaiseVisibilityRevision(PUB, %d) = %d, %v, want above %d", above, raisedAbove, err, above)
 		}
-		if held := stateOf(t, database, "PUB").Revision; held != raisedAbove {
+		if held := storetest.VisibilityStateOf(t, database, "PUB").Revision; held != raisedAbove {
 			t.Errorf("PUB's row holds %d after the raise that answered %d", held, raisedAbove)
 		}
 		if _, err := raiseIn(ctx, database, "NOPE", 0); !errors.Is(err, ErrProjectNotFound) {
@@ -196,21 +191,18 @@ func TestVisibilityRevisionRule(t *testing.T) {
 				t.Errorf("%s's revision after the raise of every project = %d, want above %d", key, after[key], before[key])
 			}
 		}
-		if !stateOf(t, database, "PUB").Closing {
+		if !storetest.VisibilityStateOf(t, database, "PUB").Closing {
 			t.Errorf("PUB is no longer closing after the raise of every project")
 		}
 	})
 
-	// OTHER sorts first of the seed's keys, so the raise meets its held lock before any other
-	// project's.
 	t.Run("a lock held throughout fails only its own project", func(t *testing.T) {
 		database := seedAccess(t)
 		before := revisionsOf(t, database)
-		holder := holdOwnerLock(t, database, "OTHER")
-		defer holder.Rollback(ctx)
+		lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "OTHER's owner lock"}, store.ProjectOwner("OTHER"))
 		err := RaiseEveryVisibilityRevision(ctx, database.Pool, time.Second)
 		if err == nil || !strings.Contains(err.Error(), "OTHER") || strings.Contains(err.Error(), "PUB") || strings.Contains(err.Error(), "PRIV") {
-			t.Errorf("RaiseEveryVisibilityRevision while OTHER's owner lock is held = %v, want an error naming OTHER alone", err)
+			t.Errorf("RaiseEveryVisibilityRevision while OTHER's owner lock is held = %v, want an error naming OTHER alone: OTHER sorts first of the seed's keys, so the raise meets its held lock before any other project's", err)
 		}
 		after := revisionsOf(t, database)
 		for _, key := range []string{"PRIV", "PUB"} {
@@ -223,30 +215,24 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		}
 	})
 
-	// The lock's holder lets go only once the raise's second try waits on it, and that try must
-	// still be waiting then: this bound leaves the test's polls room on a loaded machine, where
-	// the first case's second would not.
 	t.Run("a lock let go during the second try is raised too", func(t *testing.T) {
 		const lockBound = 5 * time.Second
 		database := seedAccess(t)
 		before := revisionsOf(t, database)
-		holder := holdOwnerLock(t, database, "OTHER")
-		defer holder.Rollback(ctx)
+		hold := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "OTHER's owner lock"}, store.ProjectOwner("OTHER"))
 		done := make(chan error, 1)
 		go func() { done <- RaiseEveryVisibilityRevision(context.Background(), database.Pool, lockBound) }()
 		if early, answered, _ := storetest.AwaitOwnerLockWaiter(t, database, "the raise's first try of OTHER", done); answered {
 			t.Fatalf("RaiseEveryVisibilityRevision answered %v before it waited on OTHER's held lock", early)
 		}
 		testwait.Until(t, "the raise to go on past OTHER and raise PUB, the last key", func() (int64, bool) {
-			revision := stateOf(t, database, "PUB").Revision
+			revision := storetest.VisibilityStateOf(t, database, "PUB").Revision
 			return revision, revision > before["PUB"]
 		})
 		if early, answered, _ := storetest.AwaitOwnerLockWaiter(t, database, "the raise's second try of OTHER", done); answered {
-			t.Fatalf("RaiseEveryVisibilityRevision answered %v without trying OTHER again", early)
+			t.Fatalf("RaiseEveryVisibilityRevision answered %v without trying OTHER again: the holder lets go only once the second try waits, and a lock bound of %s leaves the test's polls room to see that wait on a loaded machine", early, lockBound)
 		}
-		if err := holder.Rollback(ctx); err != nil {
-			t.Fatalf("let go of OTHER's owner lock: %v", err)
-		}
+		hold.Release()
 		if err := testwait.Receive(t, "the raise of every project to answer once OTHER's lock is free", done); err != nil {
 			t.Fatalf("RaiseEveryVisibilityRevision = %v, want nil once its second try took OTHER's lock", err)
 		}
@@ -319,7 +305,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 			return Answer(ctx, database.Pool, "PRIV", carol)
 		}, func(answer model.AccessAnswer) int64 { return answer.VisibilityRevision }, func(answer model.AccessAnswer) bool { return answer.Closing }, false)
 
-		held := stateOf(t, database, "OTHER").Revision
+		held := storetest.VisibilityStateOf(t, database, "OTHER").Revision
 		reads := 0
 		answer, err := ReadAtServedRevision(ctx, served, database.Pool, "OTHER", accessRevision, func(ctx context.Context) (model.ProjectAccess, error) {
 			reads++
@@ -328,7 +314,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		if err != nil || reads != 1 || answer.VisibilityRevision != held {
 			t.Errorf("ReadAtServedRevision(OTHER), never served = revision %d, %v after %d reads, want its row's %d after one read and no raise", answer.VisibilityRevision, err, reads, held)
 		}
-		if got := stateOf(t, database, "OTHER").Revision; got != held {
+		if got := storetest.VisibilityStateOf(t, database, "OTHER").Revision; got != held {
 			t.Errorf("OTHER's row holds %d after a read at no floor, want %d: nothing raises it", got, held)
 		}
 	})
@@ -353,7 +339,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 
 func readBelowTheFloor[T any](t *testing.T, database *store.Store, served *ServedRevisions, key string, read func(context.Context) (T, error), revision func(T) int64, closing func(T) bool, wantClosing bool) {
 	t.Helper()
-	floor := stateOf(t, database, key).Revision + aheadOfTheClock
+	floor := storetest.VisibilityStateOf(t, database, key).Revision + aheadOfTheClock
 	served.Served(key, floor)
 	reads := 0
 	answer, err := ReadAtServedRevision(context.Background(), served, database.Pool, key, revision, func(ctx context.Context) (T, error) {
@@ -370,7 +356,7 @@ func readBelowTheFloor[T any](t *testing.T, database *store.Store, served *Serve
 	if closing(answer) != wantClosing {
 		t.Errorf("ReadAtServedRevision(%s) answered closing %t, want %t, as the row holds", key, closing(answer), wantClosing)
 	}
-	if held := stateOf(t, database, key).Revision; held != got {
+	if held := storetest.VisibilityStateOf(t, database, key).Revision; held != got {
 		t.Errorf("%s's row holds %d after ReadAtServedRevision answered %d", key, held, got)
 	}
 	if recorded := served.Floor(key); recorded != got {
@@ -388,19 +374,6 @@ func raiseIn(ctx context.Context, database *store.Store, key string, above int64
 		return err
 	})
 	return raised, err
-}
-
-func holdOwnerLock(t *testing.T, database *store.Store, key string) pgx.Tx {
-	t.Helper()
-	holder, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin the lock's holder: %v", err)
-	}
-	if err := store.LockOwner(context.Background(), holder, store.ProjectOwner(key)); err != nil {
-		_ = holder.Rollback(context.Background())
-		t.Fatalf("take %s's owner lock: %v", key, err)
-	}
-	return holder
 }
 
 // dropStateRow deletes key's state row as a restore or a replica's apply could leave it missing,
@@ -426,17 +399,6 @@ func execState(t *testing.T, database *store.Store, statement string, args ...an
 	}
 }
 
-func stateOf(t *testing.T, database *store.Store, key string) visibilityState {
-	t.Helper()
-	var state visibilityState
-	if err := database.Pool.QueryRow(context.Background(), `
-		select closing, closing_since, visibility_revision from project_visibility_states where project_key = $1`, key).
-		Scan(&state.Closing, &state.ClosingSince, &state.Revision); err != nil {
-		t.Fatalf("read %s's state row: %v", key, err)
-	}
-	return state
-}
-
 func revisionsOf(t *testing.T, database *store.Store) map[string]int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select project_key, visibility_revision from project_visibility_states`)
@@ -453,15 +415,6 @@ func revisionsOf(t *testing.T, database *store.Store) map[string]int64 {
 		t.Fatalf("read the visibility revisions: %v", err)
 	}
 	return revisions
-}
-
-func clockMicros(t *testing.T, database *store.Store) int64 {
-	t.Helper()
-	var clock int64
-	if err := database.Pool.QueryRow(context.Background(), `select (extract(epoch from clock_timestamp()) * 1000000)::bigint`).Scan(&clock); err != nil {
-		t.Fatalf("read the database's clock: %v", err)
-	}
-	return clock
 }
 
 func refusedAsClosingPublic(t *testing.T, what string, err error) {

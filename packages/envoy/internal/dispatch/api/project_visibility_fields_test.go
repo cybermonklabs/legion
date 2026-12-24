@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -39,11 +38,9 @@ func TestProjectVisibilityFields(t *testing.T) {
 		{"restore_before_a_write_of_private", restoreBeforeAWriteOfPrivate},
 		{"restore_of_a_closing_project", restoreOfAClosingProject},
 		{"metrics_count_the_closing_projects", metricsCountTheClosingProjects},
-		{"a_starting_server_answers_after_its_start_raise", aStartingServerAnswersAfterItsStartRaise},
 		{"a_refused_or_rolled_back_visibility_write_changes_nothing", aRefusedOrRolledBackVisibilityWriteChangesNothing},
-		{"restore_after_an_unread_write", restoreAfterAnUnreadWrite},
 		{"a_failed_start_raise_holds_every_answer", aFailedStartRaiseHoldsEveryAnswer},
-		{"restore_after_a_membership_answer_alone", restoreAfterAMembershipAnswerAlone},
+		{"every_answer_path_keeps_its_rules_alone", everyAnswerPathKeepsItsRulesAlone},
 	} {
 		t.Run(subtest.name, func(t *testing.T) {
 			t.Parallel()
@@ -88,47 +85,42 @@ func answersCarryTheRevisionAndTheStoredClosingMark(t *testing.T) {
 func everyVisibilityWriteRaisesTheRevision(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "PUB")
-	highest := map[string]int64{}
-	noteHighest(highest, "PUB", f.answersOf(t, f.handler, "PUB")...)
-	writePublic := func(step string) {
-		wantAccess(t, step+": the owner's write of public on PUB", f.send(t, http.MethodPut, "/api/v2/projects/PUB/access",
-			map[string]any{"visibility": model.ProjectPublic}, accessOwner), http.StatusOK, apicode.Code{})
-	}
+	highest := map[string]int64{"PUB": highestOf(0, f.answersOf(t, f.handler, "PUB")...)}
 	for _, write := range []struct {
 		name  string
 		key   string
 		write func(step string) (clock int64)
 	}{
 		{"(a) PUB made private through access.SetVisibility", "PUB", func(string) int64 {
-			clock := clockMicros(t, f.database)
+			clock := storetest.ClockMicros(t, f.database)
 			f.makePrivate(t, "PUB")
 			return clock
 		}},
 		{"(b) the owner's write of public on PUB", "PUB", func(step string) int64 {
-			clock := clockMicros(t, f.database)
-			writePublic(step)
+			clock := storetest.ClockMicros(t, f.database)
+			f.writePublic(t, step, "PUB")
 			return clock
 		}},
 		{"(c) the same write on PUB, public already", "PUB", func(step string) int64 {
-			clock := clockMicros(t, f.database)
-			writePublic(step)
+			clock := storetest.ClockMicros(t, f.database)
+			f.writePublic(t, step, "PUB")
 			return clock
 		}},
 		{"(d) a raw statement's write of private on PUB", "PUB", func(step string) int64 {
-			clock := clockMicros(t, f.database)
+			clock := storetest.ClockMicros(t, f.database)
 			if _, err := f.database.Pool.Exec(context.Background(), `update projects set visibility = 'private' where key = 'PUB'`); err != nil {
 				t.Errorf("%s: %v", step, err)
 			}
 			return clock
 		}},
 		{"(e) PUB, public again, marked closing", "PUB", func(step string) int64 {
-			writePublic(step)
-			clock := clockMicros(t, f.database)
+			f.writePublic(t, step, "PUB")
+			clock := storetest.ClockMicros(t, f.database)
 			markClosing(t, f.database, "PUB")
 			return clock
 		}},
 		{"(f) NEW created by POST /api/v1/projects", "NEW", func(string) int64 {
-			clock := clockMicros(t, f.database)
+			clock := storetest.ClockMicros(t, f.database)
 			f.project(t, "NEW")
 			return clock
 		}},
@@ -138,7 +130,7 @@ func everyVisibilityWriteRaisesTheRevision(t *testing.T) {
 		answers := f.answersOf(t, f.handler, write.key)
 		wantAbove(t, write.name, answers, clock, "the database clock read before the write")
 		wantAbove(t, write.name, answers, before, "the highest revision "+write.key+" answered before the write")
-		noteHighest(highest, write.key, answers...)
+		highest[write.key] = highestOf(before, answers...)
 	}
 }
 
@@ -146,16 +138,13 @@ func aWriteOfPublicEndsTheClosing(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "CLOSE")
 	markClosing(t, f.database, "CLOSE")
-	highest := map[string]int64{}
-	noteHighest(highest, "CLOSE", f.answersOf(t, f.handler, "CLOSE")...)
-	before := highest["CLOSE"]
-	wantAccess(t, "the owner's write of public on CLOSE", f.send(t, http.MethodPut, "/api/v2/projects/CLOSE/access",
-		map[string]any{"visibility": model.ProjectPublic}, accessOwner), http.StatusOK, apicode.Code{})
+	before := highestOf(0, f.answersOf(t, f.handler, "CLOSE")...)
+	f.writePublic(t, "the owner's write of public on CLOSE", "CLOSE")
 	answers := f.answersOf(t, f.handler, "CLOSE")
 	wantClosing(t, "after the write of public", answers, false)
 	wantVisibility(t, "after the write of public", answers, model.ProjectPublic)
 	wantAbove(t, "after the write of public", answers, before, "the highest revision CLOSE answered before the write")
-	if state, ok := storedVisibilityStateOf(t, f.database, "CLOSE"); ok && state.closingSince != nil {
+	if state := storetest.VisibilityStateOf(t, f.database, "CLOSE"); state.ClosingSince != nil {
 		t.Errorf("CLOSE's state row after the write of public holds %s, want closing_since null", state)
 	}
 }
@@ -165,70 +154,52 @@ func restoreBeforeAWriteOfPublic(t *testing.T) {
 	f.project(t, "PRIV")
 	f.project(t, "QQ")
 	f.makePrivate(t, "PRIV")
-	highest := map[string]int64{}
 
 	answers := f.answersOf(t, f.handler, "PRIV")
 	wantVisibility(t, "step 1", answers, model.ProjectPrivate)
-	noteHighest(highest, "PRIV", answers...)
+	highest := highestOf(0, answers...)
 	snapshot := snapshotProjectRows(t, f.database)
 
-	wantAccess(t, "step 2: the owner's write of public on PRIV", f.send(t, http.MethodPut, "/api/v2/projects/PRIV/access",
-		map[string]any{"visibility": model.ProjectPublic}, accessOwner), http.StatusOK, apicode.Code{})
+	f.writePublic(t, "step 2: the owner's write of public on PRIV", "PRIV")
 	answers = f.answersOf(t, f.handler, "PRIV")
 	wantVisibility(t, "step 2", answers, model.ProjectPublic)
-	noteHighest(highest, "PRIV", answers...)
+	highest = highestOf(highest, answers...)
 
-	before := highest["PRIV"]
 	restoreProjectRows(t, f.database, snapshot)
-
 	target := "/api/v2/projects/PRIV/access/persons/" + accessFull
 	if written, ok := visibilityAnswerOf(t, "step 4: PUT "+target+" as the owner", f.send(t, http.MethodPut, target, nil, accessOwner)); ok {
 		wantVisibility(t, "step 4", []visibilityFieldsAnswer{written}, model.ProjectPrivate)
-		wantAbove(t, "step 4", []visibilityFieldsAnswer{written}, before, "the highest revision A answered for PRIV before the restore")
-		noteHighest(highest, "PRIV", written)
+		wantAbove(t, "step 4", []visibilityFieldsAnswer{written}, highest, "the highest revision A answered for PRIV before the restore")
+		highest = highestOf(highest, written)
 	}
 
-	before = highest["PRIV"]
 	restoreProjectRows(t, f.database, snapshot)
-	answers = f.answersOf(t, f.handler, "PRIV")
-	wantVisibility(t, "step 5", answers, model.ProjectPrivate)
-	wantAbove(t, "step 5", answers, before, "the highest revision A answered for PRIV before the restore")
-	noteHighest(highest, "PRIV", answers...)
+	highest = highestOf(highest, f.restoredAnswers(t, "step 5", f.handler, "PRIV", model.ProjectPrivate, highest)...)
 
-	before = highest["PRIV"]
 	restoreProjectRows(t, f.database, snapshot)
 	f.makePrivate(t, "QQ")
-	answers = f.answersOf(t, f.handler, "PRIV")
-	wantVisibility(t, "step 6", answers, model.ProjectPrivate)
-	wantAbove(t, "step 6", answers, before, "the highest revision A answered for PRIV before the restore")
-	noteHighest(highest, "PRIV", answers...)
+	highest = highestOf(highest, f.restoredAnswers(t, "step 6", f.handler, "PRIV", model.ProjectPrivate, highest)...)
 
-	before = highest["PRIV"]
 	restoreProjectRows(t, f.database, snapshot)
-	answers = f.answersOf(t, f.startServerB(t, false), "PRIV")
-	wantVisibility(t, "step 7", answers, model.ProjectPrivate)
-	wantAbove(t, "step 7", answers, before, "the highest revision A answered for PRIV before the restore")
+	f.restoredAnswers(t, "step 7", f.startServerB(t, false), "PRIV", model.ProjectPrivate, highest)
 }
 
 func restoreBeforeAWriteOfPrivate(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "PUB")
 	f.project(t, "QQ")
-	highest := map[string]int64{}
 
 	answers := f.answersOf(t, f.handler, "PUB")
 	wantVisibility(t, "step 1", answers, model.ProjectPublic)
-	noteHighest(highest, "PUB", answers...)
+	highest := highestOf(0, answers...)
 	snapshot := snapshotProjectRows(t, f.database)
 
 	f.makePrivate(t, "PUB")
 	answers = f.answersOf(t, f.handler, "PUB")
 	wantVisibility(t, "step 2", answers, model.ProjectPrivate)
-	noteHighest(highest, "PUB", answers...)
+	highest = highestOf(highest, answers...)
 
-	before := highest["PUB"]
 	restoreProjectRows(t, f.database, snapshot)
-
 	start := make(chan struct{})
 	type pending struct {
 		what     string
@@ -249,54 +220,39 @@ func restoreBeforeAWriteOfPrivate(t *testing.T) {
 		}
 	}
 	wantVisibility(t, "step 4", answers, model.ProjectPublic)
-	wantAbove(t, "step 4", answers, before, "the highest revision A answered for PUB before the restore")
-	noteHighest(highest, "PUB", answers...)
+	wantAbove(t, "step 4", answers, highest, "the highest revision A answered for PUB before the restore")
+	highest = highestOf(highest, answers...)
 
-	before = highest["PUB"]
 	restoreProjectRows(t, f.database, snapshot)
 	f.makePrivate(t, "QQ")
-	answers = f.answersOf(t, f.handler, "PUB")
-	wantVisibility(t, "step 5", answers, model.ProjectPublic)
-	wantAbove(t, "step 5", answers, before, "the highest revision A answered for PUB before the restore")
-	noteHighest(highest, "PUB", answers...)
+	highest = highestOf(highest, f.restoredAnswers(t, "step 5", f.handler, "PUB", model.ProjectPublic, highest)...)
 
-	before = highest["PUB"]
 	restoreProjectRows(t, f.database, snapshot)
-	answers = f.answersOf(t, f.startServerB(t, false), "PUB")
-	wantVisibility(t, "step 6", answers, model.ProjectPublic)
-	wantAbove(t, "step 6", answers, before, "the highest revision A answered for PUB before the restore")
+	f.restoredAnswers(t, "step 6", f.startServerB(t, false), "PUB", model.ProjectPublic, highest)
 }
 
 func restoreOfAClosingProject(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "CLOSE")
-	highest := map[string]int64{}
 
 	markClosing(t, f.database, "CLOSE")
 	answers := f.answersOf(t, f.handler, "CLOSE")
 	wantClosing(t, "step 1", answers, true)
-	noteHighest(highest, "CLOSE", answers...)
+	highest := highestOf(0, answers...)
 	snapshot := snapshotProjectRows(t, f.database)
 
-	wantAccess(t, "step 2: the owner's write of public on CLOSE", f.send(t, http.MethodPut, "/api/v2/projects/CLOSE/access",
-		map[string]any{"visibility": model.ProjectPublic}, accessOwner), http.StatusOK, apicode.Code{})
+	f.writePublic(t, "step 2: the owner's write of public on CLOSE", "CLOSE")
 	answers = f.answersOf(t, f.handler, "CLOSE")
 	wantClosing(t, "step 2", answers, false)
-	noteHighest(highest, "CLOSE", answers...)
+	highest = highestOf(highest, answers...)
 
-	before := highest["CLOSE"]
 	restoreProjectRows(t, f.database, snapshot)
-	answers = f.answersOf(t, f.handler, "CLOSE")
+	answers = f.restoredAnswers(t, "step 3", f.handler, "CLOSE", model.ProjectPublic, highest)
 	wantClosing(t, "step 3", answers, true)
-	wantVisibility(t, "step 3", answers, model.ProjectPublic)
-	wantAbove(t, "step 3", answers, before, "the highest revision A answered for CLOSE before the restore")
-	noteHighest(highest, "CLOSE", answers...)
+	highest = highestOf(highest, answers...)
 
-	before = highest["CLOSE"]
 	restoreProjectRows(t, f.database, snapshot)
-	answers = f.answersOf(t, f.startServerB(t, false), "CLOSE")
-	wantClosing(t, "step 4", answers, true)
-	wantAbove(t, "step 4", answers, before, "the highest revision A answered for CLOSE before the restore")
+	wantClosing(t, "step 4", f.restoredAnswers(t, "step 4", f.startServerB(t, false), "CLOSE", model.ProjectPublic, highest), true)
 }
 
 func metricsCountTheClosingProjects(t *testing.T) {
@@ -337,74 +293,9 @@ func metricsCountTheClosingProjects(t *testing.T) {
 		t.Errorf("PUB closing too: %s %v, %s %v; want 2, and at least 90", count, closing, oldest, age)
 	}
 
-	wantAccess(t, "the owner's write of public on CLOSE", f.send(t, http.MethodPut, "/api/v2/projects/CLOSE/access",
-		map[string]any{"visibility": model.ProjectPublic}, accessOwner), http.StatusOK, apicode.Code{})
+	f.writePublic(t, "the owner's write of public on CLOSE", "CLOSE")
 	if closing, age, ok := read("CLOSE written public"); ok && (closing != 1 || age >= 60) {
 		t.Errorf("CLOSE written public: %s %v, %s %v; want 1, and below 60", count, closing, oldest, age)
-	}
-}
-
-// AA sorts before PRIV, so its held owner lock prevents B's start pass from reaching PRIV.
-func aStartingServerAnswersAfterItsStartRaise(t *testing.T) {
-	f := newVisibilityFieldsFixture(t)
-	f.project(t, "AA")
-	f.project(t, "PRIV")
-	f.makePrivate(t, "PRIV")
-	highest := map[string]int64{}
-	ctx := context.Background()
-
-	noteHighest(highest, "PRIV", f.answersOf(t, f.handler, "PRIV")...)
-	snapshot := snapshotProjectRows(t, f.database)
-	wantAccess(t, "step 1: the owner's write of public on PRIV", f.send(t, http.MethodPut, "/api/v2/projects/PRIV/access",
-		map[string]any{"visibility": model.ProjectPublic}, accessOwner), http.StatusOK, apicode.Code{})
-	answers := f.answersOf(t, f.handler, "PRIV")
-	wantVisibility(t, "step 1", answers, model.ProjectPublic)
-	noteHighest(highest, "PRIV", answers...)
-	before := highest["PRIV"]
-	restoreProjectRows(t, f.database, snapshot)
-
-	holder, err := f.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("step 2: begin the transaction that holds AA's owner lock: %v", err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if err := store.LockOwner(ctx, holder, store.ProjectOwner("AA")); err != nil {
-		t.Fatalf("step 2: take AA's owner lock: %v", err)
-	}
-
-	b := f.startServerB(t, true)
-	now := make(chan struct{})
-	close(now)
-	readTarget := "/api/v2/projects/PRIV/membership?person=" + accessFull
-	read := serveConcurrently(b, now, f.accountRequest(readTarget))
-	if early, answered, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "B's start raise", read); answered {
-		t.Fatalf("step 3: B answered GET %s (%d %.400s) before its start raise waited on AA's owner lock, which this test holds",
-			readTarget, early.Code, early.Body.String())
-	}
-	writeTarget := "/api/v2/projects/PRIV/access/persons/" + accessFull
-	written := serveConcurrently(b, now, newDispatchRequest(t, http.MethodPut, writeTarget, nil, accessOwner))
-	testwait.Span(t, time.Second, "B holds both answers inside its own process until its start raise, waiting on AA's owner lock, "+
-		"ends: the test reads no state of that hold, every later action of the test that would show it ends the hold, and "+
-		"synctest does not reach B's database connections; the span gives an answer that does not wait for the raise "+
-		"the time to come")
-	select {
-	case early := <-read:
-		t.Fatalf("step 3: B answered GET %s (%d %.400s) while its start raise waited on AA's owner lock", readTarget, early.Code, early.Body.String())
-	case early := <-written:
-		t.Fatalf("step 3: B answered PUT %s (%d %.400s) while its start raise waited on AA's owner lock", writeTarget, early.Code, early.Body.String())
-	default:
-	}
-
-	if err := holder.Rollback(ctx); err != nil {
-		t.Errorf("step 4: end the transaction that holds AA's owner lock: %v", err)
-	}
-	for _, request := range []struct {
-		what     string
-		answered <-chan *httptest.ResponseRecorder
-	}{{"step 4: B's GET " + readTarget, read}, {"step 4: B's PUT " + writeTarget + " as the owner", written}} {
-		if answer, ok := visibilityAnswerOf(t, request.what, awaitResponse(t, request.answered)); ok {
-			wantAbove(t, "step 4", []visibilityFieldsAnswer{answer}, before, "the highest revision A answered for PRIV before the restore")
-		}
 	}
 }
 
@@ -450,13 +341,13 @@ func aRefusedOrRolledBackVisibilityWriteChangesNothing(t *testing.T) {
 				map[string]any{"visibility": model.ProjectPrivate}, accessOwner), http.StatusConflict, apicode.PrivateSwitchUnavailable)
 		}},
 	} {
-		stateBefore, stateRead := storedVisibilityStateOf(t, f.database, "CLOSE")
+		stateBefore := storetest.VisibilityStateOf(t, f.database, "CLOSE")
 		answersBefore := map[string]visibilityFieldsAnswer{}
 		for _, answer := range f.answersOf(t, f.handler, "CLOSE") {
 			answersBefore[answer.what] = answer
 		}
 		step.act(step.name)
-		if stateAfter, ok := storedVisibilityStateOf(t, f.database, "CLOSE"); ok && stateRead && !stateAfter.equal(stateBefore) {
+		if stateAfter := storetest.VisibilityStateOf(t, f.database, "CLOSE"); !stateAfter.Equal(stateBefore) {
 			t.Errorf("%s: CLOSE's state row holds %s, want it as it was: %s", step.name, stateAfter, stateBefore)
 		}
 		for _, answer := range f.answersOf(t, f.handler, "CLOSE") {
@@ -468,100 +359,26 @@ func aRefusedOrRolledBackVisibilityWriteChangesNothing(t *testing.T) {
 	}
 }
 
-func restoreAfterAnUnreadWrite(t *testing.T) {
-	f := newVisibilityFieldsFixture(t)
-	f.project(t, "PRIV")
-	f.makePrivate(t, "PRIV")
-	highest := map[string]int64{}
-
-	answers := f.answersOf(t, f.handler, "PRIV")
-	wantVisibility(t, "step 1", answers, model.ProjectPrivate)
-	noteHighest(highest, "PRIV", answers...)
-	snapshot := snapshotProjectRows(t, f.database)
-
-	before := highest["PRIV"]
-	target := "/api/v2/projects/PRIV/access"
-	if written, ok := visibilityAnswerOf(t, "step 2: PUT "+target+" of public as the owner",
-		f.send(t, http.MethodPut, target, map[string]any{"visibility": model.ProjectPublic}, accessOwner)); ok {
-		wantAbove(t, "step 2", []visibilityFieldsAnswer{written}, before, "the highest revision A answered for PRIV before the write")
-		noteHighest(highest, "PRIV", written)
-	}
-
-	before = highest["PRIV"]
-	restoreProjectRows(t, f.database, snapshot)
-	answers = f.answersOf(t, f.handler, "PRIV")
-	wantVisibility(t, "step 3", answers, model.ProjectPrivate)
-	wantAbove(t, "step 3", answers, before, "A's write answer, the highest revision A answered for PRIV before the restore")
-}
-
-// The first project's overflowing revision makes every pass fail before reaching PRIV.
 func aFailedStartRaiseHoldsEveryAnswer(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "AA")
 	f.project(t, "PRIV")
 	f.makePrivate(t, "PRIV")
-	highest := map[string]int64{}
+	before := f.servedPublicThenRestored(t, "PRIV")
 
-	noteHighest(highest, "PRIV", f.answersOf(t, f.handler, "PRIV")...)
-	snapshot := snapshotProjectRows(t, f.database)
-	wantAccess(t, "step 1: the owner's write of public on PRIV", f.send(t, http.MethodPut, "/api/v2/projects/PRIV/access",
-		map[string]any{"visibility": model.ProjectPublic}, accessOwner), http.StatusOK, apicode.Code{})
-	answers := f.answersOf(t, f.handler, "PRIV")
-	wantVisibility(t, "step 1", answers, model.ProjectPublic)
-	noteHighest(highest, "PRIV", answers...)
-	before := highest["PRIV"]
-	restoreProjectRows(t, f.database, snapshot)
-
-	// next_visibility_revision cannot go above the bigint ceiling, so every raise of AA fails
-	// until its row is repaired.
 	setVisibilityRevision(t, f.database, "AA", math.MaxInt64)
 	b := f.startServerB(t, true)
-	now := make(chan struct{})
-	close(now)
 	readTarget := "/api/v2/projects/PRIV/membership?person=" + accessFull
-	read := serveConcurrently(b, now, f.accountRequest(readTarget))
-	testwait.Span(t, 2*time.Second, "B holds its read inside its own process while each pass of its start raise fails on AA: "+
-		"the test reads no state of that hold, and the span covers two of the raise's one-second retries")
-	select {
-	case early := <-read:
-		t.Fatalf("step 2: B answered GET %s (%d %.400s) while each pass of its start raise failed on AA", readTarget, early.Code, early.Body.String())
-	default:
-	}
+	read := startResultRequest(b, f.accountRequest(readTarget))
+	testwait.Quiet(t, "step 2: B's GET "+readTarget, read, 2*time.Second, "AA's revision at the bigint ceiling makes each pass of "+
+		"B's start raise fail on AA, the first key, before it reaches PRIV, and B holds its read inside its own process: the test "+
+		"reads no state of that hold, and the span covers two of the raise's one-second retries")
 
 	setVisibilityRevision(t, f.database, "AA", 1)
 	if answer, ok := visibilityAnswerOf(t, "step 3: B's GET "+readTarget, awaitResponse(t, read)); ok {
 		wantVisibility(t, "step 3", []visibilityFieldsAnswer{answer}, model.ProjectPrivate)
 		wantAbove(t, "step 3", []visibilityFieldsAnswer{answer}, before, "the highest revision A answered for PRIV before the restore")
 	}
-}
-
-// No access read or routed write may set the floor on behalf of the membership answer.
-func restoreAfterAMembershipAnswerAlone(t *testing.T) {
-	f := newVisibilityFieldsFixture(t)
-	f.project(t, "PRIV")
-	f.makePrivate(t, "PRIV")
-	highest := map[string]int64{}
-	membership := func() []visibilityFieldsAnswer {
-		return append(f.membershipAnswersOf(t, f.handler, "/api/v1", "PRIV"), f.membershipAnswersOf(t, f.handler, "/api/v2", "PRIV")...)
-	}
-
-	answers := membership()
-	wantVisibility(t, "step 1", answers, model.ProjectPrivate)
-	noteHighest(highest, "PRIV", answers...)
-	snapshot := snapshotProjectRows(t, f.database)
-
-	if _, err := f.database.Pool.Exec(context.Background(), `update projects set visibility = 'public' where key = 'PRIV'`); err != nil {
-		t.Errorf("step 2: a raw statement's write of public on PRIV: %v", err)
-	}
-	answers = membership()
-	wantVisibility(t, "step 2", answers, model.ProjectPublic)
-	noteHighest(highest, "PRIV", answers...)
-
-	before := highest["PRIV"]
-	restoreProjectRows(t, f.database, snapshot)
-	answers = membership()
-	wantVisibility(t, "step 3", answers, model.ProjectPrivate)
-	wantAbove(t, "step 3", answers, before, "the highest revision A's membership answers gave for PRIV before the restore")
 }
 
 func setVisibilityRevision(t *testing.T, database *store.Store, key string, revision int64) {
@@ -640,6 +457,34 @@ func (f visibilityFieldsFixture) accountRequest(target string) *http.Request {
 	return request
 }
 
+func (f visibilityFieldsFixture) writePublic(t *testing.T, step, key string) {
+	t.Helper()
+	wantAccess(t, step, f.send(t, http.MethodPut, "/api/v2/projects/"+key+"/access",
+		map[string]any{"visibility": model.ProjectPublic}, accessOwner), http.StatusOK, apicode.Code{})
+}
+
+func (f visibilityFieldsFixture) servedPublicThenRestored(t *testing.T, key string) int64 {
+	t.Helper()
+	answers := f.answersOf(t, f.handler, key)
+	wantVisibility(t, "step 1: A's answers before the write", answers, model.ProjectPrivate)
+	highest := highestOf(0, answers...)
+	snapshot := snapshotProjectRows(t, f.database)
+	f.writePublic(t, "step 1: the owner's write of public on "+key, key)
+	answers = f.answersOf(t, f.handler, key)
+	wantVisibility(t, "step 1: A's answers after the write", answers, model.ProjectPublic)
+	highest = highestOf(highest, answers...)
+	restoreProjectRows(t, f.database, snapshot)
+	return highest
+}
+
+func (f visibilityFieldsFixture) restoredAnswers(t *testing.T, step string, handler http.Handler, key, visibility string, highest int64) []visibilityFieldsAnswer {
+	t.Helper()
+	answers := f.answersOf(t, handler, key)
+	wantVisibility(t, step, answers, visibility)
+	wantAbove(t, step, answers, highest, "the highest revision A answered for "+key+" before the restore")
+	return answers
+}
+
 type visibilityFieldsAnswer struct {
 	what       string
 	membership bool
@@ -649,7 +494,6 @@ type visibilityFieldsAnswer struct {
 	VisibilityRevision int64  `json:"visibility_revision"`
 }
 
-// Decode keys before values so a missing field cannot pass as its zero value.
 func visibilityAnswerOf(t *testing.T, what string, response *httptest.ResponseRecorder) (visibilityFieldsAnswer, bool) {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -680,10 +524,11 @@ func visibilityAnswerOf(t *testing.T, what string, response *httptest.ResponseRe
 	return answer, true
 }
 
-func noteHighest(highest map[string]int64, key string, answers ...visibilityFieldsAnswer) {
+func highestOf(highest int64, answers ...visibilityFieldsAnswer) int64 {
 	for _, answer := range answers {
-		highest[key] = max(highest[key], answer.VisibilityRevision)
+		highest = max(highest, answer.VisibilityRevision)
 	}
+	return highest
 }
 
 func wantAbove(t *testing.T, step string, answers []visibilityFieldsAnswer, floor int64, floorIs string) {
@@ -715,47 +560,13 @@ func wantClosing(t *testing.T, step string, answers []visibilityFieldsAnswer, cl
 
 func wantStored(t *testing.T, step string, database *store.Store, key string, answers []visibilityFieldsAnswer) {
 	t.Helper()
-	state, ok := storedVisibilityStateOf(t, database, key)
-	if !ok {
-		return
-	}
+	state := storetest.VisibilityStateOf(t, database, key)
 	for _, answer := range answers {
-		if answer.Closing != state.closing || answer.VisibilityRevision != state.visibilityRevision {
+		if answer.Closing != state.Closing || answer.VisibilityRevision != state.Revision {
 			t.Errorf("%s: %s answered closing %t, revision %d; %s's state row holds %s", step, answer.what,
 				answer.Closing, answer.VisibilityRevision, key, state)
 		}
 	}
-}
-
-type storedVisibilityState struct {
-	closing            bool
-	closingSince       *time.Time
-	visibilityRevision int64
-}
-
-func (s storedVisibilityState) equal(other storedVisibilityState) bool {
-	return s.closing == other.closing && s.visibilityRevision == other.visibilityRevision &&
-		(s.closingSince == nil) == (other.closingSince == nil) && (s.closingSince == nil || s.closingSince.Equal(*other.closingSince))
-}
-
-func (s storedVisibilityState) String() string {
-	since := "null"
-	if s.closingSince != nil {
-		since = s.closingSince.UTC().Format(time.RFC3339Nano)
-	}
-	return fmt.Sprintf("closing %t, closing_since %s, revision %d", s.closing, since, s.visibilityRevision)
-}
-
-func storedVisibilityStateOf(t *testing.T, database *store.Store, key string) (storedVisibilityState, bool) {
-	t.Helper()
-	var state storedVisibilityState
-	if err := database.Pool.QueryRow(context.Background(), `
-		select closing, closing_since, visibility_revision from project_visibility_states where project_key = $1
-	`, key).Scan(&state.closing, &state.closingSince, &state.visibilityRevision); err != nil {
-		t.Errorf("read %s's state row: %v", key, err)
-		return storedVisibilityState{}, false
-	}
-	return state, true
 }
 
 func markClosing(t *testing.T, database *store.Store, key string) {
@@ -766,21 +577,12 @@ func markClosing(t *testing.T, database *store.Store, key string) {
 	}
 }
 
-func clockMicros(t *testing.T, database *store.Store) int64 {
-	t.Helper()
-	var micros int64
-	if err := database.Pool.QueryRow(context.Background(), `select (extract(epoch from clock_timestamp()) * 1000000)::bigint`).Scan(&micros); err != nil {
-		t.Errorf("read the database clock: %v", err)
-	}
-	return micros
-}
-
 type projectRowsSnapshot []projectRowSnapshot
 
 type projectRowSnapshot struct {
 	key        string
 	visibility string
-	state      storedVisibilityState
+	state      storetest.VisibilityState
 }
 
 func snapshotProjectRows(t *testing.T, database *store.Store) projectRowsSnapshot {
@@ -799,7 +601,7 @@ func snapshotProjectRows(t *testing.T, database *store.Store) projectRowsSnapsho
 	for rows.Next() {
 		var row projectRowSnapshot
 		var stated bool
-		if err := rows.Scan(&row.key, &row.visibility, &stated, &row.state.closing, &row.state.closingSince, &row.state.visibilityRevision); err != nil {
+		if err := rows.Scan(&row.key, &row.visibility, &stated, &row.state.Closing, &row.state.ClosingSince, &row.state.Revision); err != nil {
 			t.Errorf("snapshot the project rows: %v", err)
 			return nil
 		}
@@ -816,8 +618,6 @@ func snapshotProjectRows(t *testing.T, database *store.Store) projectRowsSnapsho
 	return snapshot
 }
 
-// restoreProjectRows writes snapshot back in one transaction under session_replication_role
-// replica, so no trigger fires, as a restore loads its rows.
 func restoreProjectRows(t *testing.T, database *store.Store, snapshot projectRowsSnapshot) {
 	t.Helper()
 	if len(snapshot) == 0 {
@@ -842,7 +642,7 @@ func restoreProjectRows(t *testing.T, database *store.Store, snapshot projectRow
 		}
 		if _, err := tx.Exec(ctx, `
 			update project_visibility_states set closing = $2, closing_since = $3, visibility_revision = $4 where project_key = $1
-		`, row.key, row.state.closing, row.state.closingSince, row.state.visibilityRevision); err != nil {
+		`, row.key, row.state.Closing, row.state.ClosingSince, row.state.Revision); err != nil {
 			t.Errorf("restore %s's state row: %v", row.key, err)
 			return
 		}

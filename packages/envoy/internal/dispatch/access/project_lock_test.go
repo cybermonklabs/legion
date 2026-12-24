@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -54,9 +55,7 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 			_, _, err := RemovePrincipal(ctx, tx, ev, key, PrincipalPerson, carol, by)
 			return err
 		}},
-		// The holder writes PUB's state row itself, as a write of PUB's visibility does after the
-		// lock, so a raise that took the state row first deadlocks with it.
-		{"RaiseVisibilityRevision", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
+		{"RaiseVisibilityRevision, beside a holder that writes the state row after the lock as a visibility write does", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
 			_, err := RaiseVisibilityRevision(ctx, tx, "PUB", 0)
 			return err
 		}, func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error {
@@ -72,14 +71,7 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 			database := seedAccess(t)
 			broker := events.NewBroker()
 
-			holder, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the lock's holder: %v", err)
-			}
-			defer holder.Rollback(ctx)
-			if err := store.LockOwner(ctx, holder, store.ProjectOwner(write.project)); err != nil {
-				t.Fatalf("take %s's owner lock: %v", write.project, err)
-			}
+			holder := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: write.project + "'s owner lock"}, store.ProjectOwner(write.project)).Tx
 
 			done := make(chan error, 1)
 			go func() {

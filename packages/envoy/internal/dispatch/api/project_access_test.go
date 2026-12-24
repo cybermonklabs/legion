@@ -30,16 +30,17 @@ type accessFixture struct {
 	handler  http.Handler
 	database *store.Store
 	deps     Deps
+	served   *server
 }
 
 func newAccessFixture(t *testing.T, options testServerOptions) accessFixture {
 	t.Helper()
 	options.admins = []string{accessAdmin}
-	handler, database, deps := newTestServer(t, options)
+	handler, database, deps, served := newRegisteredTestServer(t, options)
 	for email, kind := range map[string]string{accessOwner: "full", accessAdmin: "full", accessFull: "full", accessRestricted: "restricted"} {
 		seedMember(t, database, deps, email, kind, "")
 	}
-	return accessFixture{handler: handler, database: database, deps: deps}
+	return accessFixture{handler: handler, database: database, deps: deps, served: served}
 }
 
 func (f accessFixture) project(t *testing.T, key string) string {

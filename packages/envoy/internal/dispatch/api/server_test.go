@@ -540,7 +540,11 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 
 func awaitStartRaise(t testing.TB, served *server) {
 	t.Helper()
-	testwait.Returns(t, "the start raise of every project's visibility revision", served.detached.Wait)
+	testwait.Returns(t, "the start raise of every project's visibility revision", func() {
+		if err := served.revisions.Await(context.Background()); err != nil {
+			t.Errorf("the start raise of every project's visibility revision: %v", err)
+		}
+	})
 }
 
 var processDefaultLogger = slog.Default()
