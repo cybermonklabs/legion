@@ -1,0 +1,12 @@
+# 09-latch-adoption-records-transfer: An adoption from the latch alone records the transfer id. Violates latchAdoptionDoesNotRecordTransfer.
+--- a/tests/models/follow-intent/follow_intent.qnt
++++ b/tests/models/follow-intent/follow_intent.qnt
+@@ -343,7 +343,7 @@
+       } else if (a.latch > 0 and not(h.recorded.contains(a.latch))) {
+         if (blockers != Set()) { ...l, phase: "wait" }
+         else if (a.head.kind == "live" or a.head.kind == "retired")
+-          { ...replacing(l, a.head.follows, 0, true, after), place: lp }
++          { ...replacing(l, a.head.follows, a.latch, true, after), place: lp }
+         else { ...l, phase: "loss", resolved: a.topics, lossTopics: a.topics, after: "ack", newContext: true }
+       } else { ...l, phase: "settle", transfer: 0, adopt: false, resolved: Set(), after: after }
+     val hh = if (not(a.echo)) { ...h, unknown: h.unknown.union(Set(ctx(i))),

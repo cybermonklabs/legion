@@ -1,0 +1,11 @@
+# 28-rollback-as-forward: A latch rolled back below a place the host saw is treated as a forward latch. Violates noStaleAdoption.
+--- a/tests/models/follow-intent/follow_intent.qnt
++++ b/tests/models/follow-intent/follow_intent.qnt
+@@ -326,7 +326,6 @@
+     val blockers = blockersFor(i, a, freed)
+     val decision = if (not(a.echo)) { ...l, phase: if (recovery) "echoChallenge" else "unknown", after: "ack" }
+       // A latch below a place the host saw: catch-up rolled back.
+-      else if (lp > 0 and lp < l.seenHigh) faultPhase(l, "rollback")
+       // An equal place under another transfer id.
+       else if ((lp > 0 and conflict(h, a.latch, lp)) or (a.head.transfer > 0 and conflict(h, a.head.transfer, a.head.place)))
+         faultPhase(l, "conflict")

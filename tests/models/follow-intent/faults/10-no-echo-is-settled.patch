@@ -1,0 +1,12 @@
+# 10-no-echo-is-settled: An answer without its echo is treated as settled. Violates noSilentDrop.
+--- a/tests/models/follow-intent/follow_intent.qnt
++++ b/tests/models/follow-intent/follow_intent.qnt
+@@ -324,7 +324,7 @@
+       else releasable(i, a).filter(e => e.change != a.head.registration or a.head.transfer == 0)
+     val own = entriesOf(i).exclude(freed).filter(e => e.change == a.head.registration)
+     val blockers = blockersFor(i, a, freed)
+-    val decision = if (not(a.echo)) { ...l, phase: if (recovery) "echoChallenge" else "unknown", after: "ack" }
++    val decision = if (not(a.echo)) { ...l, phase: "settle", transfer: 0, adopt: false, resolved: Set(), after: after }
+       // A latch below a place the host saw: catch-up rolled back.
+       else if (lp > 0 and lp < l.seenHigh) faultPhase(l, "rollback")
+       // An equal place under another transfer id.

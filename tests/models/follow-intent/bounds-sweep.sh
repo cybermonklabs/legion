@@ -116,7 +116,9 @@ PY
   if [ -n "$patch" ]; then
     (cd "$d" && git apply -p1 "$OLDPWD/$patch") || { echo "$name: $patch does not apply" >&2; return 1; }
   fi
+  local start=$(date +%s)
   compile "$d/$dir" follow_intent_checks.qnt "$module" || return 1
+  echo "$name transpile seconds=$(($(date +%s) - start))" >> "$out/sweep.txt"
   (cd "$d/$dir" && sha256sum follow_intent.qnt follow_intent_checks.qnt "$module.tla") | sed "s|^|$name |" >> "$out/trees.sha256"
   echo "$d/$dir"
 }
@@ -159,19 +161,25 @@ temporal_run() {  # temporal_run <tree> <label prefix> <property>
   label=$2.$3 tlc "$1" "t_$3" 'PROPERTY q_temporalProps' "q_temporalProps == $3"
 }
 
-fault_runs() {  # fault_runs <label prefix> <pattern=replacement>...: faults 17 and 20 against unknownEventuallyResolves
-  local prefix=$1 fault f
-  shift
-  for fault in 17-waits-on-retired-missing-text 20-only-entry-settle-clears-unknown; do
+fault_runs() {  # fault_runs <label prefix> <faults> <pattern=replacement>...: each fault's patched tree against the property it violates
+  local prefix=$1 faults=$2 fault f prop
+  shift 2
+  for fault in $faults; do
+    prop=$(grep -m1 -o 'Violates [A-Za-z]*' "$dir/faults/$fault.patch" | cut -d' ' -f2)
     f=$(tree "$prefix-${fault%%-*}" "$dir/faults/$fault.patch" "$@") || { echo "$prefix.fault-$fault: no tree" | tee -a "$out/sweep.txt"; continue; }
-    label=$prefix.fault-$fault tlc "$f" f_run 'PROPERTY q_temporalProps' 'q_temporalProps == unknownEventuallyResolves'
+    if [[ " $temporal " == *" $prop "* ]]; then
+      label=$prefix.fault-$fault tlc "$f" f_run 'PROPERTY q_temporalProps' "q_temporalProps == $prop"
+    else
+      label=$prefix.fault-$fault tlc "$f" f_run 'INVARIANT q_inv' "q_inv == $prop"
+    fi
     case $? in
-      13) echo "$prefix: fault $fault caught" | tee -a "$out/sweep.txt" ;;
-      0) echo "$prefix: fault $fault not caught (search complete)" | tee -a "$out/sweep.txt" ;;
-      *) echo "$prefix: fault $fault not decided" | tee -a "$out/sweep.txt" ;;
+      12|13) echo "$prefix: fault $fault caught ($prop)" | tee -a "$out/sweep.txt" ;;
+      0) echo "$prefix: fault $fault not caught ($prop; search complete)" | tee -a "$out/sweep.txt" ;;
+      *) echo "$prefix: fault $fault not decided ($prop)" | tee -a "$out/sweep.txt" ;;
     esac
   done
 }
+unknown_faults='17-waits-on-retired-missing-text 20-only-entry-settle-clears-unknown'
 
 case $kind in
   split)
@@ -188,7 +196,7 @@ case $kind in
       for prop in ${TEMPORAL:-$temporal}; do
         temporal_run "$d" "$prefix" "$prop"
       done
-      [ -n "${NO_FAULTS:-}" ] || fault_runs "$prefix" "${rules[@]}"
+      [ -n "${NO_FAULTS:-}" ] || fault_runs "$prefix" "$unknown_faults ${FAULTS:-}" "${rules[@]}"
     fi
     ;;
   guided)
@@ -203,17 +211,19 @@ case $kind in
       label=$prefix.invariants tlc "$d" inv_run 'INVARIANT q_inv' "q_inv == $inv"
       label=$prefix.case tlc "$d" case_run 'INVARIANT q_inv' 'q_inv == ~caseReached'
       case $cases in
-        1|2) props=unknownEventuallyResolves ;;
-        3) props=droppedTopicEventuallyLeavesHead ;;
-        4) props=erasedTransferSignalled ;;
-        *) props=$temporal ;;
+        1|2) props=unknownEventuallyResolves faults=$unknown_faults ;;
+        3) props=droppedTopicEventuallyLeavesHead faults= ;;
+        4) props=erasedTransferSignalled faults= ;;
+        5) props= faults=16-resolved-read-drops-deltas ;;
+        6) props= faults=f7-second-store-fault-signal ;;
+        7) props= faults=28-rollback-as-forward ;;
+        8) props= faults=f8-ask-new-over-lost ;;
+        *) props=$temporal faults="$unknown_faults 16-resolved-read-drops-deltas f7-second-store-fault-signal 28-rollback-as-forward f8-ask-new-over-lost" ;;
       esac
       for prop in $props; do
         temporal_run "$d" "$prefix" "$prop"
       done
-      case ,$cases, in
-        *,1,*|*,2,*) fault_runs "$prefix" "$rule" ;;
-      esac
+      fault_runs "$prefix" "$faults ${FAULTS:-}" "$rule"
     done
     ;;
   depth)

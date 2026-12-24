@@ -1,0 +1,12 @@
+# 02-change-before-activation-settle: A follow is sent while the activation's settle is pending. Violates changesWaitForStartAndSettle.
+--- a/tests/models/follow-intent/follow_intent.qnt
++++ b/tests/models/follow-intent/follow_intent.qnt
+@@ -659,7 +659,7 @@
+     all {
+       s.calls.contains(k), not(k.retry), old.kind == "live", id > 0,
+       k.resend or not(s.calls.exists(q => q.i == i and not(q.retry) and not(q.resend) and q.n < k.n)),
+-      Set("run", "unknown").contains(l.phase), not(early),
++      Set("run", "unknown", "resolve", "settle").contains(l.phase), not(l.starting and not(unknown)),
+       if (reversed) s' = norm({ ...s, calls: s.calls.exclude(Set(k)), lastEvent: "reversed change sends nothing" })
+       else s' = norm({ ...s, heads: s.heads.set(ctx(i), { ...old, follows: topics, newest: id, rev: old.rev + 1 }),
+         owed: endObligations(ctx(i), if (op.add) Set() else Set(op.topic)),

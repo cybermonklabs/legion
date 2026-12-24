@@ -1,0 +1,25 @@
+# 27-equal-place-other-id-same: An equal place under another transfer id is treated as the transfer the host has. Violates noSilentDrop.
+--- a/tests/models/follow-intent/follow_intent.qnt
++++ b/tests/models/follow-intent/follow_intent.qnt
+@@ -328,19 +328,17 @@
+       // A latch below a place the host saw: catch-up rolled back.
+       else if (lp > 0 and lp < l.seenHigh) faultPhase(l, "rollback")
+       // An equal place under another transfer id.
+-      else if ((lp > 0 and conflict(h, a.latch, lp)) or (a.head.transfer > 0 and conflict(h, a.head.transfer, a.head.place)))
+-        faultPhase(l, "conflict")
+       // Over a head with no value, released entries go by transfer_topics where the host has not
+       // recorded the latch's transfer; under a recorded latch, to the settle with no set below.
+       else if (noValue and freed != Set() and not(h.recorded.contains(a.latch))) {
+         if (blockers != Set()) { ...l, phase: "wait" }
+         else { ...l, phase: "loss", resolved: a.topics, lossTopics: a.topics, after: "ack" }
+-      } else if (a.head.transfer > 0 and not(h.recorded.contains(a.head.transfer))) {
++      } else if (a.head.transfer > 0 and not(h.recorded.contains(a.head.transfer)) and not(h.seen.exists(x => x.place == a.head.place))) {
+         val topics = if (own != Set() or recovery) a.head.accepted else a.head.follows
+         val base = if (own != Set()) own.fold(l.base, (_, e) => e.base) else l.base
+         { ...replacing(l, topics, a.head.transfer, false, after), base: base, place: a.head.place,
+           position: if (own != Set()) own.fold(l.position, (_, e) => e.position) else l.position }
+-      } else if (a.latch > 0 and not(h.recorded.contains(a.latch))) {
++      } else if (a.latch > 0 and not(h.recorded.contains(a.latch)) and not(h.seen.exists(x => x.place == lp))) {
+         if (blockers != Set()) { ...l, phase: "wait" }
+         else if (a.head.kind == "live" or a.head.kind == "retired")
+           { ...replacing(l, a.head.follows, 0, true, after), place: lp }

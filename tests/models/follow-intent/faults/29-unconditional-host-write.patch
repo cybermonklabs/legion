@@ -1,0 +1,12 @@
+# 29-unconditional-host-write: The host applies a write whatever revision the library read. Violates noSilentDrop.
+--- a/tests/models/follow-intent/follow_intent.qnt
++++ b/tests/models/follow-intent/follow_intent.qnt
+@@ -487,7 +487,7 @@
+     all {
+       l.phase == "settle",
+       // The host applies a write only if its revision is still the one the library read.
+-      if (writes and l.revision != h.revision) s' = norm({ ...s, libs: s.libs.set(i, { ...l, phase: "read" }),
++      if (false) s' = norm({ ...s, libs: s.libs.set(i, { ...l, phase: "read" }),
+         tags: s.tags.union(Set("revisionMoved")), lastEvent: "revision moved" })
+       else s' = norm({ ...s, hosts: s.hosts.set(host(i), hh), entries: s.entries.filter(e => e.i != i),
+         owed: s.owed.union(owed), held: kept.union(held), acked: s.acked.union(agreed),

@@ -1,0 +1,12 @@
+# f9-ask-new-twice: contextIsNew is asked again at each answer without its echo over the same challenge binding. Violates contextIsNewOncePerBinding.
+--- a/tests/models/follow-intent/follow_intent.qnt
++++ b/tests/models/follow-intent/follow_intent.qnt
+@@ -379,7 +379,7 @@
+     val l = s.libs.get(i)
+     val h = s.hosts.get(host(i))
+     val hd = l.answer.head
+-    val asks = hd.kind == "absent" and l.askedAt != hd.rev
++    val asks = hd.kind == "absent"
+     val isNew = asks and not(h.known.contains(ctx(i)))
+     val stands = not(asks) and hd.kind == "absent" and l.newAt == hd.rev
+     all {

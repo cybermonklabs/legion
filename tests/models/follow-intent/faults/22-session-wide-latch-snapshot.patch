@@ -1,0 +1,16 @@
+# 22-session-wide-latch-snapshot: An adoption from the latch replaces the session snapshot, not the context's set. Violates noSilentDrop.
+--- a/tests/models/follow-intent/follow_intent.qnt
++++ b/tests/models/follow-intent/follow_intent.qnt
+@@ -437,10 +437,10 @@
+     // The writes that the host guards by its revision: a replacement, an id recorded alone, an adoption.
+     val writes = fresh or l.adopt
+     val hh = { ...h,
+-      session: if (applies) snap else h.session,
++      session: if (applies or l.adopt) snap else h.session,
+       // A session settle clears only adoptions taken under a latch place at or below its own.
+       adopted: if (applies) CONTEXTS.mapBy(c => if (h.adopted.get(c).place <= l.place) EMPTY_SNAPSHOT else h.adopted.get(c))
+-        else if (l.adopt) h.adopted.set(ctx(i), snap) else h.adopted,
++        else if (l.adopt) CONTEXTS.mapBy(_ => EMPTY_SNAPSHOT) else h.adopted,
+       revision: if (writes) h.revision + 1 else h.revision,
+       recorded: if (fresh) h.recorded.union(Set(l.transfer)) else h.recorded,
+       seen: if (writes) h.seen.union(Set({ t: tid, place: l.place })) else h.seen,

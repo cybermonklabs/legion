@@ -1,0 +1,15 @@
+# 33-register-new-without-echo: A challenge answer without its echo over a head with no value registers where the host answers new (the echo exception before INFRA-7180's architect dropped it). Violates noSilentDrop.
+--- a/tests/models/follow-intent/follow_intent.qnt
++++ b/tests/models/follow-intent/follow_intent.qnt
+@@ -382,9 +382,10 @@
+     val asks = hd.kind == "absent" and l.askedAt != hd.rev
+     val isNew = asks and not(h.known.contains(ctx(i)))
+     val stands = not(asks) and hd.kind == "absent" and l.newAt == hd.rev
++    val oldNew = Set("absent", "lost").contains(hd.kind) and not(h.known.contains(ctx(i)))
+     all {
+       l.phase == "echoChallenge",
+-      s' = norm({ ...s, libs: s.libs.set(i, { ...l, phase: "unknown", askedAt: if (asks) hd.rev else l.askedAt,
++      s' = norm({ ...s, libs: s.libs.set(i, { ...l, phase: if (oldNew) "begin" else "unknown", ack: oldNew or l.ack, askedAt: if (asks) hd.rev else l.askedAt,
+           newAt: if (isNew) hd.rev else l.newAt }),
+         tags: s.tags.union(Set(if (isNew) "echoNewNoReport" else if (stands) "echoNewStands" else "scopeGap")),
+         failures: s.failures.union(if (asks and hd.kind != "absent") Set("contextIsNewOnlyOverAbsent") else Set())

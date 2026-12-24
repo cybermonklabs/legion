@@ -1,0 +1,12 @@
+# 03-follows-returns-old-set: The host's follows() returns the old set after a settle. Violates noSilentDrop.
+--- a/tests/models/follow-intent/follow_intent.qnt
++++ b/tests/models/follow-intent/follow_intent.qnt
+@@ -123,7 +123,7 @@
+     if (h.adopted.get(c).present) h.adopted.get(c) else h.session
+   pure def follows(h: Host, c: int): Set[str] = {
+     val snap = snapshotOf(h, c)
+-    replay(snap.topics, h.log, snap.base)
++    if (h.recorded != Set()) Set("O") else replay(snap.topics, h.log, snap.base)
+   }
+   pure def dropped(h: Host): Set[str] = h.log.foldl(Set(), (acc, op) =>
+     if (op.add) acc.exclude(Set(op.topic)) else acc.union(Set(op.topic)))

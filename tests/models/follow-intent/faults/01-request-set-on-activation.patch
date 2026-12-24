@@ -1,0 +1,12 @@
+# 01-request-set-on-activation: An activation answer settles the request's topics, not `accepted`. Violates noSilentDrop.
+--- a/tests/models/follow-intent/follow_intent.qnt
++++ b/tests/models/follow-intent/follow_intent.qnt
+@@ -580,7 +580,7 @@
+           else if (activates and conflict(s.hosts.get(host(i)), result.transfer, result.place))
+           { ...l, phase: "conflict", pair: result.registration, registered: result.registration }
+           else if (result.transfer > 0 and not(s.hosts.get(host(i)).recorded.contains(result.transfer)))
+-          { ...replacing(l, result.accepted, result.transfer, false, "run"), hold: true,
++          { ...replacing(l, l.requested, result.transfer, false, "run"), hold: true,
+             pair: result.registration, registered: result.registration, place: result.place,
+             revision: s.hosts.get(host(i)).revision, readOps: s.hosts.get(host(i)).log.length(),
+             seenHigh: highestSeen(s.hosts.get(host(i))), readPlace: s.hosts.get(host(i)).session.place,
