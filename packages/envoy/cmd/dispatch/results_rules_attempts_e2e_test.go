@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -324,45 +323,43 @@ func (s *rulesServer) attemptsReadOnlyResults(t *testing.T, token, issue, id str
 	return rulesChecks(t, string(answer.body), "checks", id)
 }
 
-func (s *rulesServer) attemptsWatchStored(t *testing.T, issue, head, check string) (stop func() []rulesCheckState) {
-	ctx, cancel := context.WithCancel(context.Background())
-	var mu sync.Mutex
-	var seen []rulesCheckState
-	done := make(chan struct{})
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(100 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			var state rulesCheckState
-			err := s.database.Pool.QueryRow(ctx, `select state, reason, ci_case, roles from check_states
-				where issue_key = $1 and lower(repo) = lower($2) and head_sha = $3 and check_block_id = $4`,
-				issue, rulesRepo, head, check).Scan(&state.Answer, &state.Reason, &state.CICase, &state.Roles)
-			if err == nil {
-				mu.Lock()
-				if !slices.ContainsFunc(seen, state.equal) {
-					seen = append(seen, state)
-				}
-				mu.Unlock()
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
-	}()
-	return func() []rulesCheckState {
-		cancel()
-		<-done
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(seen)
+// attemptsStoredStates is each state of check at head that the settler stored for issue, in the
+// order it stored them, through the state the row holds now: the settler appends a
+// check.state_changed in the transaction of each state it stores, so a state stored and replaced
+// between two reads of the row is among them.
+func (s *rulesServer) attemptsStoredStates(t *testing.T, issue, head, check string) []rulesCheckState {
+	t.Helper()
+	rows, err := s.database.Pool.Query(t.Context(), `
+		select seq, payload::text, coalesce((select event_seq from check_states
+			where issue_key = $1 and lower(repo) = lower($2) and head_sha = $3 and check_block_id = $4), 0)
+		from events
+		where issue_key = $1 and type = $5 and lower(payload->>'repo') = lower($2) and payload->>'head' = $3 and payload->>'check' = $4
+		order by seq`, issue, rulesRepo, head, check, model.CheckStateChangedEventType)
+	if err != nil {
+		t.Fatalf("read the check.state_changed events of %s of %s at %s: %v", check, issue, head, err)
 	}
+	defer rows.Close()
+	var states []rulesCheckState
+	var last, stored int64
+	for rows.Next() {
+		var payload string
+		if err := rows.Scan(&last, &payload, &stored); err != nil {
+			t.Fatalf("read a check.state_changed event of %s of %s at %s: %v", check, issue, head, err)
+		}
+		var event model.CheckStateChangedEventPayload
+		if err := json.Unmarshal([]byte(payload), &event); err != nil || event.State == nil {
+			t.Fatalf("decode the check.state_changed event %d of %s of %s at %s, want a state: %v: %s", last, check, issue, head, err, payload)
+		}
+		states = append(states, rulesCheckState{Answer: *event.State, Reason: event.Reason, CICase: event.CICase, Roles: event.Roles})
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the check.state_changed events of %s of %s at %s: %v", check, issue, head, err)
+	}
+	if len(states) == 0 || last != stored {
+		t.Fatalf("the check.state_changed events of %s of %s at %s are %+v, the last of seq %d, and the stored state's event is of seq %d: want events through the stored state",
+			check, issue, head, states, last, stored)
+	}
+	return states
 }
 
 type attemptsDelivery struct {
@@ -961,17 +958,17 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.github.setWorkflowRuns(rulesRepo, dispatchedHead, dispatchedSuite)
 		issue := server.attemptsIssue(t, "A head of a dispatched run alone", attemptsCICheck("c-build", attemptsBuild))
 		server.openPullRequestAt(t, issue, rulesRepo, dispatched, dispatchedHead, datedBack)
-		stop := server.attemptsWatchStored(t, issue, dispatchedHead, "c-build")
 		server.listener.postCheckRun(t, rulesRepo, dispatchedHead, dispatched, "completed", dispatchedRun)
 		server.listener.postCheckSuites(t, rulesRepo, dispatchedHead, dispatched, dispatchedRun)
 		server.attemptsSettled(t, records, issue, dispatched, dispatchedHead)
 		server.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: dispatchedHead, Check: "c-build", Want: attemptsUnread})
 		server.listener.postWorkflowRun(t, rulesRepo, dispatchedHead, dispatched, "completed", dispatchedSuite)
 		server.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: dispatchedHead, Check: "c-build", Want: attemptsAbsent})
-		seen := stop()
-		t.Logf("the stored states of c-build at %s, in the order the test saw them: %+v", dispatchedHead, seen)
-		if slices.ContainsFunc(seen, func(state rulesCheckState) bool { return state.Answer == "yes" }) {
-			t.Errorf("the settler stored a pass of c-build at %s, whose one run is of a workflow_dispatch suite: %+v", dispatchedHead, seen)
+		stored := server.attemptsStoredStates(t, issue, dispatchedHead, "c-build")
+		t.Logf("the states the settler stored of c-build at %s, in order: %+v", dispatchedHead, stored)
+		if !slices.ContainsFunc(stored, attemptsUnread.equal) || !stored[len(stored)-1].equal(attemptsAbsent) ||
+			slices.ContainsFunc(stored, func(state rulesCheckState) bool { return state.Answer == "yes" }) {
+			t.Errorf("the settler stored %+v of c-build at %s, whose one run is of a workflow_dispatch suite: want unread, absent last, and never a pass", stored, dispatchedHead)
 		}
 	})
 
@@ -1018,6 +1015,11 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.listener.postWorkflowRun(t, rulesRepo, heldOntoHead, 0, "completed", heldOntoSuites[1])
 		server.listener.postCheckRun(t, rulesRepo, heldOntoHead, 0, "completed", heldOntoRuns[1])
 		server.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: heldOntoHead, Check: "c-build", Want: attemptsPass})
+		stored := server.attemptsStoredStates(t, issue, heldOntoHead, "c-build")
+		t.Logf("the states the settler stored of c-build at %s, in order: %+v", heldOntoHead, stored)
+		if !stored[len(stored)-1].equal(attemptsPass) {
+			t.Errorf("the settler stored %+v of c-build at %s, want a pass last: its record holds the second suite's pass and that suite's workflow run", stored, heldOntoHead)
+		}
 		if _, whole := server.attemptsRow(t, heldOnto); whole != "" {
 			t.Errorf("the whole-read request of #%d names %s, want none: its record holds both suites' facts", heldOnto, whole)
 		}

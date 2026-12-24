@@ -273,6 +273,7 @@ func (b *costBuild) run(t *testing.T) {
 	b.read(t, costStepNone, b.none, "")
 	b.read(t, costStepProvedAt, b.proved, costReadAt.commit())
 	b.read(t, costStepNoneAt, b.none, costRecordedCommit)
+	b.stampSetting(t)
 	b.read(t, costStepSetting, b.setting, "")
 	if !b.base {
 		for _, at := range costSettingHeads {
@@ -400,11 +401,6 @@ func (b *costBuild) deliver(t *testing.T) {
 	if b.base {
 		return
 	}
-	for _, at := range costSettingHeads {
-		if asked := b.wholeRead(t, at); asked != "" {
-			t.Fatalf("the settler asked the CI reconcile for a whole read of the setting head %s at %s, want none before its issue's marked read", at.commit(), asked)
-		}
-	}
 	b.requireStored(t, b.fifth, costFifth, "c-build", "unknown", "read_failed")
 	testwait.Until(t, "the settler to ask the CI reconcile for a whole read of the fifth head", func() (string, bool) {
 		var asked *string
@@ -415,6 +411,37 @@ func (b *costBuild) deliver(t *testing.T) {
 		}
 		return *asked, *asked == costFifth.commit()
 	})
+}
+
+// The test holds the CI reconcile's lease until the fifth head's one pass, so it writes the stamp
+// that a pass writes on a head whose webhooks carry its record (cireconcile's stampRead).
+func (b *costBuild) stampSetting(t *testing.T) {
+	t.Helper()
+	pool := b.server.database.Pool
+	for _, at := range costSettingHeads {
+		if _, err := pool.Exec(testwait.Context(t), `
+			update pull_request_heads
+			set ci_read_sha = head_sha,
+			    ci_head_version = coalesce(nullif(ci_head_version, 0), 1),
+			    ci_read_version = coalesce(nullif(ci_head_version, 0), 1),
+			    ci_record_expires_at = now() + interval '1 hour'
+			where repo = $1 and number = $2 and head_sha = $3 and state = 'open'`, rulesRepo, at.number, at.commit()); err != nil {
+			t.Fatalf("stamp the %s's setting head %s#%d as the CI reconcile stamps it: %v", b.name, rulesRepo, at.number, err)
+		}
+		var stamped bool
+		if err := pool.QueryRow(testwait.Context(t), `
+			select ci_read_sha is not distinct from head_sha and ci_read_version is not distinct from ci_head_version
+			  and coalesce(ci_read_version, 0) > 0
+			from pull_request_heads where repo = $1 and number = $2 and head_sha = $3`, rulesRepo, at.number, at.commit()).Scan(&stamped); err != nil || !stamped {
+			t.Fatalf("the %s's setting head %s#%d reads stamped %t (%v) before its issue's marked read, want stamped at its head", b.name, rulesRepo, at.number, stamped, err)
+		}
+		if b.base {
+			continue
+		}
+		if asked := b.wholeRead(t, at); asked != "" {
+			t.Fatalf("the settler asked the CI reconcile for a whole read of the setting head %s at %s, want none before its issue's marked read", at.commit(), asked)
+		}
+	}
 }
 
 func (b *costBuild) wholeRead(t *testing.T, head costHead) string {
@@ -503,7 +530,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		}
 	})
 
-	t.Run("the head's marked writer's read of an issue whose two open pull requests' current heads each list a suite their records lack makes at most one database operation more than the base's read of the same heads, and sets ci_read_whole_sha on both heads in one statement", func(t *testing.T) {
+	t.Run("the head's marked writer's read of an issue whose two open pull requests' current heads, each stamped by the CI reconcile, each list a suite their records lack makes at most one database operation more than the base's read of the same heads, and sets ci_read_whole_sha on both heads in one statement", func(t *testing.T) {
 		requireRan(t, builds...)
 		for index, at := range costSettingHeads {
 			if asked := head.settingAsked[index]; asked != at.commit() {

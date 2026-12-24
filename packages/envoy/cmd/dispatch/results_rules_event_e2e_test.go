@@ -198,20 +198,21 @@ func requireRefusalEvent(t *testing.T, answer httpAnswer, status int, code strin
 	}
 }
 
-// Each writer requires negative_control for a pre-merge pass and accepts later passes without it.
-// The same policy applies to dispatch result with and without --dry-run.
+// The check c-pass-control-surface: each writer of a role's result refuses a pass whose
+// negative_control is absent, empty or spaces alone, 400 NEGATIVE_CONTROL_REQUIRED, whatever the
+// check's when, after UNKNOWN_CHECK, and on a closed issue after ISSUE_CLOSED for a before_merge
+// check; it takes a fail with no control and a pass with one; and dispatch result meets the same
+// refusal with and without --dry-run. The issues' project names no repository, so a record asks
+// GitHub nothing about the commit (readResultRequest).
 func TestResultsRulesRefuseAPassWithNoNegativeControlInEventMode(t *testing.T) {
 	t.Parallel()
 	server := startRulesServerEvent(t)
 	server.project(t, "RRN", "")
-	checks := []struct {
-		id, attributes, when string
-		requiresControl      bool
-	}{
-		{"c-before", `when="before_merge" `, "before_merge", true},
-		{"c-after", `when="after_merge" `, "after_merge", true},
-		{"c-default", `when="default_branch" `, "default_branch", true},
-		{"c-none", "", "no when", true},
+	checks := []struct{ id, attributes, when string }{
+		{"c-before", `when="before_merge" `, "before_merge"},
+		{"c-after", `when="after_merge" `, "after_merge"},
+		{"c-default", `when="default_branch" `, "default_branch"},
+		{"c-none", "", "no when"},
 	}
 	var verification strings.Builder
 	for _, check := range checks {
@@ -236,15 +237,6 @@ func TestResultsRulesRefuseAPassWithNoNegativeControlInEventMode(t *testing.T) {
 	for _, route := range rulesResultRoutesEvent {
 		for _, check := range checks {
 			for _, missing := range noControls {
-				if !check.requiresControl {
-					t.Run(fmt.Sprintf("%s takes a pass of the %s check without a negative control (%s)", route.name, check.when, missing.name), func(t *testing.T) {
-						answer := server.postResult(t, route, open, check.id, "pass", commit, missing.control)
-						if answer.status != route.took {
-							t.Fatalf("the answer is %d %s, want %d: %s", answer.status, answer.code(), route.took, answer.body)
-						}
-					})
-					continue
-				}
 				t.Run(fmt.Sprintf("%s refuses a pass of the %s check whose negative_control is %s with 400 NEGATIVE_CONTROL_REQUIRED", route.name, check.when, missing.name), func(t *testing.T) {
 					requireRefusalEvent(t, server.postResult(t, route, open, check.id, "pass", commit, missing.control), http.StatusBadRequest, "NEGATIVE_CONTROL_REQUIRED")
 					if route.took == http.StatusCreated {
@@ -280,15 +272,6 @@ func TestResultsRulesRefuseAPassWithNoNegativeControlInEventMode(t *testing.T) {
 			args, with := pass, ""
 			if dryRun {
 				args, with = slices.Concat(pass, []string{"--dry-run"}), " and --dry-run"
-			}
-			if !check.requiresControl {
-				t.Run(fmt.Sprintf("dispatch result takes a pass of the %s check without a negative control%s", check.when, with), func(t *testing.T) {
-					run := server.dispatch(t, args...)
-					if run.code != 0 {
-						t.Errorf("dispatch %s exited %d, want success:\n%s", strings.Join(args, " "), run.code, run.said())
-					}
-				})
-				continue
 			}
 			t.Run(fmt.Sprintf("dispatch result --verdict pass of the %s check with no --negative-control%s is refused NEGATIVE_CONTROL_REQUIRED", check.when, with), func(t *testing.T) {
 				run := server.dispatch(t, args...)

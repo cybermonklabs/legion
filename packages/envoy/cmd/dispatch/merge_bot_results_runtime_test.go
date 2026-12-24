@@ -247,13 +247,13 @@ func runtimeResultsReads(t *testing.T) {
 			fact, missing = "record overflowed", "[]"
 		}
 		if !slices.ContainsFunc(undecided, func(line map[string]string) bool {
-			return line["head"] == head(number) && line["check_run"] == "go-checks" && line["fact"] == fact && line["missing_suites"] == missing
+			return line["level"] == "INFO" && line["head"] == head(number) && line["check_run"] == "go-checks" && line["fact"] == fact && line["missing_suites"] == missing
 		}) {
-			unlogged[number] = fmt.Sprintf("no line at %s with fact %q and missing_suites %s", head(number), fact, missing)
+			unlogged[number] = fmt.Sprintf("no INFO line at %s with fact %q and missing_suites %s", head(number), fact, missing)
 		}
 	}
 	attemptsLogged := slices.ContainsFunc(undecided, func(line map[string]string) bool {
-		return line["head"] == head(gateLaterAttempt) && line["check_run"] == "go-checks" && line["fact"] == "earlier attempts not recorded"
+		return line["level"] == "INFO" && line["head"] == head(gateLaterAttempt) && line["check_run"] == "go-checks" && line["fact"] == "earlier attempts not recorded"
 	})
 
 	counts := gateLines(output)
@@ -315,7 +315,7 @@ func runtimeResultsReads(t *testing.T) {
 	h.expect("earlier-attempts-not-passing", check, nil, notPassing(gateLaterAttempt), judgedOf(gateLaterAttempt))
 	h.expect("undecided-logged", check, []string{"results-no-undecided-line"}, len(unlogged) == 0, unlogged)
 	h.expect("earlier-attempts-logged", check, []string{"results-no-attempts-line"}, attemptsLogged,
-		fmt.Sprintf("no line at %s with fact %q", head(gateLaterAttempt), "earlier attempts not recorded"))
+		fmt.Sprintf("no INFO line at %s with fact %q", head(gateLaterAttempt), "earlier attempts not recorded"))
 	h.expect("record-reads-counted", check, []string{"results-record-twice"}, len(counts) > 0 && len(miscounted) == 0 && len(uncounted) == 0,
 		fmt.Sprintf("miscounted %v; heads with no line %v", miscounted, uncounted))
 	h.expect("record-watches-on-nats", check, []string{"results-record-twice", "results-watch-uncounted"}, watchesHeld, watchesSeen)
@@ -555,7 +555,13 @@ func runtimeResultsEventReads(t *testing.T) {
 	}
 	reads := runtimeGateReadsAfterFirstGroup(h.process.Output.String(), head(gateGap))
 
-	listed := h.listingsAt([]string{head(gateOtherApp), head(gateCIApp), head(gateGap), head(gateNoRow), head(gateLaterAttempt)})
+	var gateHeads []string
+	for _, number := range slices.Sorted(maps.Keys(scenario.Issues)) {
+		if _, proved := scenario.Verifications[scenario.Issues[number]]; proved {
+			gateHeads = append(gateHeads, head(number))
+		}
+	}
+	listed := h.listingsAt(gateHeads)
 	output := h.process.Output.String()
 	last, found, err := records.LastGroup(t.Context(), runtimeRepo)
 	if err != nil || !found {
@@ -608,13 +614,13 @@ func runtimeResultsEventReads(t *testing.T) {
 	for _, number := range []int{gateGap, gateBranchGap} {
 		gap := fmt.Sprintf("the record holds no workflow run of check suite %d, a GitHub Actions suite", suiteOf(number))
 		if !slices.ContainsFunc(undecided, func(line map[string]string) bool {
-			return line["head"] == head(number) && line["check_run"] == "go-checks" && line["fact"] == "a gap of the record" && strings.Contains(line["detail"], gap)
+			return line["level"] == "INFO" && line["head"] == head(number) && line["check_run"] == "go-checks" && line["fact"] == "a gap of the record" && strings.Contains(line["detail"], gap)
 		}) {
-			unlogged[number] = fmt.Sprintf("no line at %s with fact %q and a detail naming %q", head(number), "a gap of the record", gap)
+			unlogged[number] = fmt.Sprintf("no INFO line at %s with fact %q and a detail naming %q", head(number), "a gap of the record", gap)
 		}
 	}
 	attemptsLogged := slices.ContainsFunc(undecided, func(line map[string]string) bool {
-		return line["head"] == head(gateLaterAttempt) && line["check_run"] == "go-checks" && line["fact"] == "earlier attempts not recorded"
+		return line["level"] == "INFO" && line["head"] == head(gateLaterAttempt) && line["check_run"] == "go-checks" && line["fact"] == "earlier attempts not recorded"
 	})
 	appliesTo := map[string][]int{"c1": {gateOtherApp, gateCIApp, gateGap, gateNoRow, gateLaterAttempt}, "b5": {gateBranchGap}, "b6": {gateBranchNoRow}}
 	reports := map[string]string{}
@@ -676,8 +682,8 @@ func runtimeResultsEventReads(t *testing.T) {
 
 	t.Logf("%d reads at #%d's head after the first group, the last group %+v", reads, gateGap, judgedOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
 	t.Logf("#%d's window checks %+v (%v); undecided lines %d, unlogged %v, #%d's earlier attempts not recorded logged %t; "+
-		"listings of ACME-1's heads %d, of ACME-2's %d; each check at its pull requests in dispatch results %t",
-		gateOtherApp, window.AppRuns, windowErr, len(undecided), unlogged, gateLaterAttempt, attemptsLogged, listed, branchListed, applied)
+		"listings of the gate's %d heads before dispatch results ran %d, of ACME-2's heads after it %d; each check at its pull requests in dispatch results %t",
+		gateOtherApp, window.AppRuns, windowErr, len(undecided), unlogged, gateLaterAttempt, attemptsLogged, len(gateHeads), listed, branchListed, applied)
 
 	assertApplicability := func(name string, controls []string, ok bool, observed any) {
 		t.Helper()
@@ -690,7 +696,8 @@ func runtimeResultsEventReads(t *testing.T) {
 
 	const check = "c-gate-surface"
 	h.assert("window-lists-other-app-pass", check, nil, windowPassed, fmt.Sprintf("%+v (%v)", window, windowErr))
-	h.assert("no-check-run-listing", check, []string{"results-lists-github-event"}, listed == 0, fmt.Sprintf("%d listings of ACME-1's heads", listed))
+	h.assert("no-check-run-listing", check, []string{"results-lists-github-event"}, listed == 0,
+		fmt.Sprintf("%d listings of the %d heads whose issues hold checks CI proves, before dispatch results ran", listed, len(gateHeads)))
 	h.assert("no-ordinary-read-listing", check, []string{"results-ordinary-lists-github"}, branchListed == 0,
 		fmt.Sprintf("%d listings of ACME-2's heads through dispatch results", branchListed))
 	h.assert("other-app-not-passing", check, []string{"results-any-app-event", "unnamed-check-nowhere"}, notPassing(gateOtherApp), judgedOf(gateOtherApp))
@@ -709,7 +716,7 @@ func runtimeResultsEventReads(t *testing.T) {
 	h.assert("earlier-attempts-not-passing", check, nil, notPassing(gateLaterAttempt), judgedOf(gateLaterAttempt))
 	h.assert("undecided-logged", check, []string{"results-no-undecided-line-event"}, len(unlogged) == 0, unlogged)
 	h.assert("earlier-attempts-logged", check, []string{"results-no-attempts-line-event"}, attemptsLogged,
-		fmt.Sprintf("no line at %s with fact %q", head(gateLaterAttempt), "earlier attempts not recorded"))
+		fmt.Sprintf("no INFO line at %s with fact %q", head(gateLaterAttempt), "earlier attempts not recorded"))
 }
 
 func TestMergeBotResultsApplyEachCheckToItsBranchRuntime(t *testing.T) {

@@ -471,7 +471,7 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 	builds := []*costBuildEvent{base, head}
 
 	for _, b := range builds {
-		t.Run("the "+b.name+" runs on a database of its own with the fixture, behind the six leases", b.run)
+		t.Run("the "+b.name+" runs on a database of its own with the fixture, behind the leases "+strings.Join(rulesBackgroundLeasesEvent, ", "), b.run)
 	}
 
 	t.Run("the head's db_calls are at most the base's for the issue with no CI check, and at most the base's plus one for the issues whose checks CI proves, also at a commit, each build serving the event mode", func(t *testing.T) {

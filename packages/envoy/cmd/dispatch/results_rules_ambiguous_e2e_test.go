@@ -962,12 +962,12 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 	})
 
 	listingFails := ambiguousSceneOf(rows, rulesRepo, 40)
+	listingA := listingFails.attempt(1, ambiguousAYAML, "pull_request", 1, listingFails.at(0, 0), "success")
+	listingB := listingFails.attempt(2, ambiguousBYAML, "pull_request", 1, listingFails.at(1, 0), "success")
 	t.Run("dispatch results reads unread a name whose suites no delivery recorded, at a head whose listing GitHub answers with an error", func(t *testing.T) {
-		one := listingFails.attempt(1, ambiguousAYAML, "pull_request", 1, listingFails.at(0, 0), "success")
-		two := listingFails.attempt(2, ambiguousBYAML, "pull_request", 1, listingFails.at(1, 0), "success")
 		listingFails.open(t, "RAW", "A listing GitHub answers with an error", "listed / test")
-		listingFails.serve(t, listingFails.run(1, one, "listed / test", "success", listingFails.at(0, 10)),
-			listingFails.run(2, two, "listed / test", "success", listingFails.at(1, 10)))
+		listingFails.serve(t, listingFails.run(1, listingA, "listed / test", "success", listingFails.at(0, 10)),
+			listingFails.run(2, listingB, "listed / test", "success", listingFails.at(1, 10)))
 		server.github.failWorkflowRuns(listingFails.repo, listingFails.head, http.StatusBadGateway)
 		requireCI(t, listingFails.read(t), "unread", "read_failed", listingFails.head, "")
 	})
@@ -1003,8 +1003,14 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 		requireCI(t, halfRecorded.read(t), "pass", "success", halfRecorded.head, ambiguousResultOf(halfPassed))
 	})
 
-	t.Run("dispatch results still reads unread the name whose head's listing GitHub answered with an error", func(t *testing.T) {
-		requireCI(t, listingFails.read(t), "unread", "read_failed", listingFails.head, "")
+	t.Run("dispatch results still reads unread the name whose head's listing GitHub answered with an error, whose suites the record holds no facts of rather than marks listed", func(t *testing.T) {
+		check := listingFails.read(t)
+		requireCI(t, check, "unread", "read_failed", listingFails.head, "")
+		requireDetail(t, check, "the CI record holds no facts of",
+			"check suite "+strconv.FormatInt(listingA.CheckSuiteID, 10), "check suite "+strconv.FormatInt(listingB.CheckSuiteID, 10))
+		if check.CI != nil && strings.Contains(check.CI.Detail, "did not give") {
+			t.Errorf("check %s's detail %q says the listing did not give a suite, want none marked listed: GitHub answered the listing with an error", check.BlockID, check.CI.Detail)
+		}
 		if listed := ambiguousListings(server, listingFails.repo, listingFails.head); listed != 1 {
 			t.Errorf("GitHub was asked for the workflow runs of %s %d times, want once, by the reconcile's pass", listingFails.head, listed)
 		}
