@@ -40,7 +40,7 @@ const exportedBodies = new Map(
   )
 );
 
-describe(`the bodies ${TABLE_PATH} shares with Go`, () => {
+describe("the bodies shared-bodies.json shares with Go", () => {
   test("the table shares some body, and this module exports some", () => {
     expect(table.schema).not.toBe("");
     expect(table.shared.length).toBeGreaterThan(0);
@@ -78,7 +78,7 @@ describe(`the bodies ${TABLE_PATH} shares with Go`, () => {
   });
 });
 
-describe(`what ${TABLE_PATH} says this side spells`, () => {
+describe("what shared-bodies.json says this side spells", () => {
   test("every body here stands in the table once, and every row for this side is spelled here", () => {
     const listed = new Map<string, string>();
     for (const row of [

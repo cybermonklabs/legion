@@ -43,10 +43,6 @@ func endsAcceptance(effects []Effect, task string, place int64) bool {
 	})
 }
 
-// A tester's fail that names the acceptance it passed returns the task into that acceptance, where
-// it waits for the owner: the entry clears the acceptance's completion of the earlier visit, so the
-// step's own settle does not read that sign-off as this visit's and move the task on to its tester
-// again, and the acceptance's run does not end.
 func TestAReturnIntoASignedOffAcceptanceLeavesTheTaskThere(t *testing.T) {
 	t.Parallel()
 	next, effects := returnedToAcceptance(t)
@@ -62,8 +58,6 @@ func TestAReturnIntoASignedOffAcceptanceLeavesTheTaskThere(t *testing.T) {
 	}
 }
 
-// The control of the return: once the task stands at the acceptance it re-entered, the owner's
-// sign-off of this visit moves it on to its tester and ends the acceptance's run.
 func TestAFreshSignOffMovesATaskReturnedIntoItsAcceptance(t *testing.T) {
 	t.Parallel()
 	returned, _ := returnedToAcceptance(t)
