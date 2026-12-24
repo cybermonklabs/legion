@@ -20,9 +20,9 @@ private theorem modeFromAnyIssue {rules : Rules} {s t : RuleRunner.State} {p e}
     by_cases tick : e = .tick
     · subst e
       have same : t.fleet = s.fleet.fleet := by
-        cases move
-        cases ‹TimedFleet.Step _ _ .tick _›
-        rfl
+        cases move <;> first
+        | (cases ‹TimedFleet.Step _ _ .tick _›; rfl)
+        | cases ‹Audit.MovedParentEvent _ _ _ _›
       intro found
       apply preserved
       apply before
