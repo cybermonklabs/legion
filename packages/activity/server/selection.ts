@@ -1,8 +1,61 @@
+import type { Database } from "bun:sqlite";
 import type { Receipt, Scope, Selection } from "../shared/contract";
 import { HttpError } from "./http";
 import type { ReadModel } from "./model";
 
 export type Bindings = Record<string, number | string | null>;
+
+type Coverage = Receipt["coverage"][number];
+type CoverageRow = Omit<Coverage, "through" | "classifierVersions"> & {
+  through: number | null;
+  complete_through: number | null;
+  versions: string | null;
+};
+
+function coverageAt(
+  { through, complete_through, state, versions, detail, ...row }: CoverageRow,
+  to: number
+): Coverage {
+  return {
+    ...row,
+    through: through === null ? null : iso(through),
+    state:
+      state === "unknown"
+        ? state
+        : complete_through !== null && complete_through >= to
+          ? "complete"
+          : "partial",
+    ...(versions === null
+      ? {}
+      : {
+          classifierVersions: versions
+            .split(",")
+            .map((version) => version.trim())
+            .sort(),
+        }),
+    detail:
+      versions === null
+        ? detail
+        : `${detail === null ? "" : `${detail} `}Classifier versions in this generation: ${versions}.`,
+  };
+}
+
+// The caller selects participating hosts inside its selection transaction.
+export function readHostCoverage(db: Database, to: number, hosts: readonly string[]): Coverage[] {
+  if (hosts.length === 0) return [];
+  return db
+    .query<CoverageRow, [string]>(`
+      WITH host_sources(source) AS (VALUES ('intervals'), ('transcripts'))
+      SELECT s.source, h.value AS host, c.through,
+        coalesce(c.state, 'unknown') AS state, c.detail, c.complete_through, v.versions
+      FROM json_each(?) h CROSS JOIN host_sources s
+      LEFT JOIN coverage c ON c.source = s.source AND c.host = h.value
+      LEFT JOIN classifier_coverage v ON c.source = 'intervals' AND v.host = c.host
+      ORDER BY s.source, h.value
+    `)
+    .all(JSON.stringify(hosts))
+    .map((row) => coverageAt(row, to));
+}
 
 export function iso(ms: number): string {
   return new Date(ms).toISOString();
@@ -79,45 +132,11 @@ function resolveSelection(
     );
   }
   const coverage = model.db
-    .query<
-      {
-        source: string;
-        host: string | null;
-        through: number | null;
-        state: Receipt["coverage"][number]["state"];
-        detail: string | null;
-        complete_through: number | null;
-        versions: string | null;
-      },
-      []
-    >(`SELECT c.*, v.versions FROM coverage c
-    LEFT JOIN classifier_coverage v ON c.host = v.host AND c.source = 'intervals'
-    ORDER BY c.source, c.host`)
+    .query<CoverageRow, []>(
+      `SELECT *, NULL AS versions FROM coverage WHERE host IS NULL ORDER BY source`
+    )
     .all()
-    .map<Receipt["coverage"][number]>(
-      ({ through, complete_through, state, versions, detail, ...row }) => ({
-        ...row,
-        through: through === null ? null : iso(through),
-        state:
-          state === "unknown"
-            ? state
-            : complete_through !== null && complete_through >= to
-              ? "complete"
-              : "partial",
-        ...(versions === null
-          ? {}
-          : {
-              classifierVersions: versions
-                .split(",")
-                .map((version) => version.trim())
-                .sort(),
-            }),
-        detail:
-          versions === null
-            ? detail
-            : `${detail === null ? "" : `${detail} `}Classifier versions in this generation: ${versions}.`,
-      })
-    );
+    .map((row) => coverageAt(row, to));
   const clipped = from !== requestedFrom || to !== requestedTo;
   const available = { from: iso(from), to: iso(to) };
   coverage.push({

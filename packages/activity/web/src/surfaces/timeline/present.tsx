@@ -1,4 +1,5 @@
-import type { TimeParts } from "../../../../shared/timeline";
+import type { Coverage } from "../../../../shared/contract";
+import type { Summary, TimeParts } from "../../../../shared/timeline";
 
 const utc = new Intl.DateTimeFormat("en-GB", {
   month: "short",
@@ -40,6 +41,20 @@ export function activeEffortLabel(parts: TimeParts | null, partialWorkSessions: 
   const incomplete = partialWorkSessions > 0 || parts.unknown > 0;
   if (incomplete && parts.work === 0) return "Unknown";
   return incomplete ? `${hours(parts.work)} recorded` : hours(parts.work);
+}
+
+export function classifiedWaitingLabel(
+  { timeByPart, partialWorkSessions }: Summary["totals"],
+  coverage: readonly Coverage[]
+) {
+  if (timeByPart === null) return "Unknown";
+  const incomplete =
+    partialWorkSessions > 0 ||
+    timeByPart.unknown > 0 ||
+    coverage.some((item) => item.source === "intervals" && item.state !== "complete");
+  const { waiting } = timeByPart;
+  if (incomplete && waiting === 0) return "Unknown";
+  return incomplete ? `${hours(waiting)} recorded` : hours(waiting);
 }
 
 export function unknownTimeLabel(parts: TimeParts | null) {

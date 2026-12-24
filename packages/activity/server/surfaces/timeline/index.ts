@@ -46,7 +46,11 @@ const transcriptParameters: Parameter[] = [
   cursorParameter,
 ];
 
-export function routes({ model, sources, dispatchOrigin }: SurfaceDependencies): Route[] {
+export function routes({
+  model,
+  sources,
+  dispatchOrigin,
+}: Omit<SurfaceDependencies, "store">): Route[] {
   function transcriptRequest(context: RouteContext) {
     const issue = param(context.url, "issue", issueKeySchema, true);
     const host = param(context.url, "host", identifier, true);
@@ -60,21 +64,30 @@ export function routes({ model, sources, dispatchOrigin }: SurfaceDependencies):
         const read = new TimelineRead(model.db, selection);
         read.checkIssue(issue);
         read.checkSession(issue, host, session);
-        const { receipt, from, to, observedAt } = selection;
-        return { host, session, receipt, from, to, observedAt, after, page };
+        const { from, to, observedAt } = selection;
+        return {
+          host,
+          session,
+          receipt: read.coverage({ issue, host, sessionId: session }),
+          from,
+          to,
+          observedAt,
+          after,
+          page,
+        };
       },
       param(context.url, "generation", identifier, true)
     );
   }
   return [
     defineRoute({
-      path: "/api/overview",
+      path: "/api/timeline/summary",
       schema: summarySchema,
       summary: "Read totals for the selected scope and window.",
       handle: ({ selection }) =>
         readSelection(model, selection, (snapshot) => {
           const read = new TimelineRead(model.db, snapshot);
-          return { receipt: read.receipt, totals: read.totals(false).totals };
+          return { receipt: read.coverage(), totals: read.totals(false).totals };
         }),
     }),
     defineRoute({
@@ -82,7 +95,7 @@ export function routes({ model, sources, dispatchOrigin }: SurfaceDependencies):
       schema: timelineSchema,
       summary:
         "Read activity in the selected window. Issues are ranked by activity across the stored generation.",
-      parameters: [cursorParameter],
+      parameters: [cursorParameter, { ...generationParameter, required: false }],
       handle(context) {
         return readPage(
           model,
@@ -102,7 +115,7 @@ export function routes({ model, sources, dispatchOrigin }: SurfaceDependencies):
             }
             const { totals, buckets: density } = read.totals(true);
             return {
-              receipt: read.receipt,
+              receipt: read.coverage(),
               totals,
               density,
               bucketMs: read.bucketMs,
@@ -141,7 +154,7 @@ export function routes({ model, sources, dispatchOrigin }: SurfaceDependencies):
             const read = new TimelineRead(model.db, snapshot);
             read.checkIssue(issue);
             return {
-              receipt: read.receipt,
+              receipt: read.coverage({ issue }),
               roles: [...read.roles(issue)].map(([role, measures]) => ({ role, ...measures })),
             };
           },
@@ -178,7 +191,7 @@ export function routes({ model, sources, dispatchOrigin }: SurfaceDependencies):
               );
             const measures = read.sessionMeasures(sessions.slice(0, pageSize));
             return {
-              receipt: read.receipt,
+              receipt: read.coverage({ issue, role }),
               sessions: page.page(
                 sessions,
                 ({ startedAt, host, sessionId }) => [startedAt, host, sessionId],
@@ -229,7 +242,11 @@ export function routes({ model, sources, dispatchOrigin }: SurfaceDependencies):
             if (host !== undefined && session !== undefined)
               read.checkSession(issue, host, session);
             return {
-              receipt: read.receipt,
+              receipt: read.coverage(
+                host === undefined || session === undefined
+                  ? { issue }
+                  : { issue, host, sessionId: session }
+              ),
               markers: page.page(
                 read.markers(issue, host ?? null, session ?? null, page.after, pageSize + 1),
                 ({ at, id }) => [at, id],

@@ -11,6 +11,7 @@ import { createHandler } from "../http";
 import { loadSurfaceModules } from "../surface-modules";
 import { registerSurfaces } from "../surface-registry";
 import { createSources, TranscriptObservationError } from "./index";
+import { createReader } from "./store";
 
 export const at = 1_900_000_020_000;
 export const h = "fixture-a";
@@ -73,8 +74,6 @@ export function replaySql(recordings: readonly Recording[]) {
 export async function runSqlWorkload(read: ReadSql) {
   const { from, to, observedAt } = sqlCut;
   const signal = AbortSignal.timeout(90_000);
-  const registry = registerSurfaces(await loadSurfaceModules());
-  const model = registry.openWriter(":memory:");
   let storeFailure: unknown;
   let requests = 0;
   const store = Bun.serve({
@@ -106,7 +105,11 @@ export async function runSqlWorkload(read: ReadSql) {
       }
     },
   });
-  const sources = createSources({ ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href });
+  const env = { ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href };
+  const reader = createReader(env);
+  const sources = createSources(env, reader);
+  const registry = registerSurfaces(await loadSurfaceModules(), reader);
+  const model = registry.openWriter(":memory:");
   const headers = { "Tailscale-User-Login": "fixture@example.com" };
   try {
     const initial = await model.refresh(sources, { from, to: to - 1, observedAt: to }, signal);
@@ -138,16 +141,15 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.equal(timeline.totals.partialWorkSessions, 2);
     assert.equal(timeline.totals.activityThrough, null);
 
-    const overview = await get("/api/overview", selection);
+    const overview = await get("/api/timeline/summary", selection);
     assert.equal(overview.status, 200);
     assert.deepEqual(summarySchema.parse(await overview.json()).totals, timeline.totals);
     const details = new URLSearchParams(selection);
     details.set("issue", "DEMO-1");
     details.set("generation", generation.id);
-    details.set("host", h);
-    details.set("session", s);
-    details.set("role", "worker");
-    const sessionResponse = await get("/api/timeline/sessions", details);
+    const roleDetails = new URLSearchParams(details);
+    roleDetails.set("role", "worker");
+    const sessionResponse = await get("/api/timeline/sessions", roleDetails);
     assert.equal(sessionResponse.status, 200);
     const sessions = sessionsSchema.parse(await sessionResponse.json()).sessions.rows;
     assert.deepEqual(
@@ -159,7 +161,7 @@ export async function runSqlWorkload(read: ReadSql) {
       ]),
       [
         [h, s, new Date(at + 8).toISOString(), ["title", "folder", "parent", "claim"]],
-        ["uncovered", "farm", new Date(at + 10).toISOString(), ["folder"]],
+        ["uncovered", "farm", new Date(at + 10).toISOString(), ["folder", "parent"]],
         [other, s, new Date(at + 1000).toISOString(), ["parent"]],
       ]
     );
@@ -167,7 +169,7 @@ export async function runSqlWorkload(read: ReadSql) {
     assert(certified);
     assert.deepEqual(certified.timeByState, { outside_classifier: 92, stalled: 892 });
     assert.equal(certified.partialWorkSessions, 0);
-    const staleSelection = new URLSearchParams(details);
+    const staleSelection = new URLSearchParams(roleDetails);
     staleSelection.set("root", "DEMO-2");
     staleSelection.set("issue", "DEMO-2");
     const staleResponse = await get("/api/timeline/sessions", staleSelection);
@@ -182,6 +184,8 @@ export async function runSqlWorkload(read: ReadSql) {
       ]),
       [[h, "old-comment", null, 1]]
     );
+    details.set("host", h);
+    details.set("session", s);
     const markers = await get("/api/timeline/markers", details);
     assert.equal(markers.status, 200);
     assert.deepEqual(
@@ -239,7 +243,7 @@ export async function runSqlWorkload(read: ReadSql) {
       ["scope", "all", 6],
     ] as const) {
       selection.set(parameter, value);
-      const response = await get("/api/overview", selection);
+      const response = await get("/api/timeline/summary", selection);
       assert.equal(response.status, 200);
       assert.equal(summarySchema.parse(await response.json()).totals.sessions, count);
       selection.delete(parameter);

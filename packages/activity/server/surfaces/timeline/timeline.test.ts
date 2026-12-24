@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Receipt } from "../../../shared/contract";
 import {
   markersSchema,
   rolesSchema,
@@ -240,11 +241,156 @@ function fixture(): Sources {
   };
 }
 
+test("scopes Timeline and detail coverage to complete overlapping membership populations", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  const baseMemberships = sources.memberships;
+  sources.memberships = async function* (cut, signal) {
+    yield* baseMemberships(cut, signal);
+    for (let i = 100; i < 160; i++) {
+      yield {
+        issueKey: `DEMO-${i}`,
+        host: i === 159 ? "late-page" : "good",
+        sessionId: `no-events-${i}`,
+        role: "late",
+        title: null,
+        startedAt: t,
+        endedAt: null,
+        evidence: ["title"],
+      };
+    }
+    yield {
+      issueKey: "DEMO-2",
+      host: "late-session",
+      sessionId: "late-worker",
+      role: "worker",
+      title: null,
+      startedAt: t + 2 * minute + 1,
+      endedAt: null,
+      evidence: ["title"],
+    };
+    for (const [issueKey, host, startedAt, endedAt] of [
+      ["ELSE-1", "other-project", t, null],
+      ["DEMO-2", "ends-at-from", t, t + minute],
+      ["DEMO-2", "starts-at-to", t + 3 * minute, null],
+    ] as const) {
+      yield {
+        issueKey,
+        host,
+        startedAt,
+        endedAt,
+        sessionId: "s",
+        title: null,
+        role: null,
+        evidence: ["title"],
+      };
+    }
+  };
+  const baseCoverage = sources.coverage;
+  sources.coverage = async (cut, signal) => [
+    ...(await baseCoverage(cut, signal)),
+    ...["other-project", "ends-at-from", "starts-at-to", "not-in-memberships"].map((host) => ({
+      source: "transcripts",
+      host,
+      through: span.to,
+      state: "complete" as const,
+      detail: null,
+    })),
+    { source: "markers", host: null, through: span.to, state: "complete", detail: null },
+    { source: "markers", host: "good", through: span.to, state: "complete", detail: null },
+  ];
+  try {
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh());
+    const handle = createHandler(routes({ model, sources }));
+    const get = (path: string, query = "root=DEMO-1") =>
+      handle(new Request(`http://localhost/api/${path}?${window}&${query}`, { headers: header }));
+    const hostFacts = ({ coverage }: Receipt) =>
+      coverage
+        .flatMap(({ source, host, state }) => (host === null ? [] : [`${source}/${host}/${state}`]))
+        .sort();
+    const selected = [
+      "intervals/good/complete",
+      "intervals/lag/partial",
+      "intervals/late-page/unknown",
+      "intervals/late-session/unknown",
+      "transcripts/good/complete",
+      "transcripts/lag/unknown",
+      "transcripts/late-page/unknown",
+      "transcripts/late-session/unknown",
+    ];
+    const first = timelineSchema.parse(await (await get("timeline")).json());
+    expect(first.issues.rows).toHaveLength(50);
+    expect(first.issues.rows.some(({ key }) => key === "DEMO-159")).toBe(false);
+    expect(hostFacts(first.receipt)).toEqual(selected);
+    expect(first.receipt.coverage).toContainEqual({
+      source: "markers",
+      host: null,
+      through: "2025-01-01T00:04:00.000Z",
+      state: "complete",
+      detail: null,
+    });
+    const second = timelineSchema.parse(
+      await (await get("timeline", `root=DEMO-1&cursor=${first.issues.next}`)).json()
+    );
+    expect(second.issues.rows.some(({ key }) => key === "DEMO-159")).toBe(true);
+    expect(second.receipt).toEqual(first.receipt);
+    const summary = summarySchema.parse(await (await get("timeline/summary")).json());
+    expect(summary.receipt).toEqual(first.receipt);
+    const all = timelineSchema.parse(await (await get("timeline", "scope=all")).json());
+    expect(hostFacts(all.receipt)).toEqual(
+      [...selected, "intervals/other-project/unknown", "transcripts/other-project/complete"].sort()
+    );
+    const project = timelineSchema.parse(await (await get("timeline", "project=DEMO")).json());
+    expect(hostFacts(project.receipt)).toEqual(selected);
+    const wrong = timelineSchema.parse(await (await get("timeline", "root=DEMO-999")).json());
+    expect(hostFacts(wrong.receipt)).toEqual([]);
+    expect(wrong.receipt.coverage.map(({ source }) => source)).toEqual(["markers", "read model"]);
+
+    const detail = `root=DEMO-1&issue=DEMO-2&generation=${id}`;
+    const issueFacts = [
+      "intervals/good/complete",
+      "intervals/lag/partial",
+      "intervals/late-session/unknown",
+      "transcripts/good/complete",
+      "transcripts/lag/unknown",
+      "transcripts/late-session/unknown",
+    ];
+    const goodFacts = ["intervals/good/complete", "transcripts/good/complete"];
+    const roles = rolesSchema.parse(await (await get("timeline/roles", detail)).json());
+    expect(hostFacts(roles.receipt)).toEqual(issueFacts);
+    const sessions = sessionsSchema.parse(
+      await (await get("timeline/sessions", `${detail}&role=lead`)).json()
+    );
+    expect(hostFacts(sessions.receipt)).toEqual(goodFacts);
+    const workers = sessionsSchema.parse(
+      await (await get("timeline/sessions", `${detail}&role=worker`)).json()
+    );
+    expect(workers.sessions.rows.some(({ host }) => host === "late-session")).toBe(false);
+    expect(hostFacts(workers.receipt)).toEqual(issueFacts);
+    const issueMarkers = markersSchema.parse(await (await get("timeline/markers", detail)).json());
+    expect(hostFacts(issueMarkers.receipt)).toEqual(issueFacts);
+    const target = `${detail}&host=good&session=same`;
+    const sessionMarkers = markersSchema.parse(
+      await (await get("timeline/markers", target)).json()
+    );
+    expect(hostFacts(sessionMarkers.receipt)).toEqual(goodFacts);
+    const transcript = transcriptSchema.parse(
+      await (await get("timeline/transcript", target)).json()
+    );
+    expect(hostFacts(transcript.receipt)).toEqual(goodFacts);
+    expect(
+      (await get("timeline/transcript", `${detail}&host=other-project&session=s`)).status
+    ).toBe(404);
+  } finally {
+    model.close();
+  }
+});
+
 test("serves SQLite-backed pages, exact measured time, and scoped expansion through checked HTTP routes", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();
   try {
-    const generation = await model.refresh(sources, span, new AbortController().signal, refresh);
+    const generation = await model.refresh(sources, span, new AbortController().signal, refresh());
     let sourceReads = 0;
     const onDemand = new Proxy(sources, {
       get(target, field) {
@@ -286,8 +432,8 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
       62
     );
     expect((await get("timeline", `cursor=${next}`, "DEMO-2")).status).toBe(400);
-    const overview = summarySchema.parse(await (await get("overview")).json());
-    expect(overview.totals).toEqual(first.totals);
+    const summary = summarySchema.parse(await (await get("timeline/summary")).json());
+    expect(summary.totals).toEqual(first.totals);
     expect(sourceReads).toBe(0);
     const wrong = timelineSchema.parse(await (await get("timeline", "", "DEMO-999")).json());
     expect(wrong).toMatchObject({
@@ -396,7 +542,7 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
     expect((await get("timeline/roles", `issue=ELSE-1&generation=${generation.id}`)).status).toBe(
       404
     );
-    await model.refresh(sources, span, new AbortController().signal, refresh);
+    await model.refresh(sources, span, new AbortController().signal, refresh());
     expect((await get("timeline", `cursor=${next}`)).status).toBe(409);
     expect((await get("timeline/roles", detail)).status).toBe(409);
   } finally {
@@ -418,12 +564,12 @@ test("reports missing model coverage, clips partial windows, and serves the last
     const from = "2024-12-31T23:59:00.000Z";
     const to = "2025-01-01T00:03:00.000Z";
     expect((await get(from, to)).status).toBe(503);
-    const generation = await model.refresh(sources, span, new AbortController().signal, refresh);
+    const generation = await model.refresh(sources, span, new AbortController().signal, refresh());
     sources.coverage = async () => {
       throw new Error("token=fixture-secret; path=/private/fixture.txt");
     };
     await expect(
-      model.refresh(sources, span, new AbortController().signal, refresh)
+      model.refresh(sources, span, new AbortController().signal, refresh())
     ).rejects.toThrow("reading coverage");
     expect((await get(from, "2024-12-31T23:59:30.000Z")).status).toBe(416);
     const data = timelineSchema.parse(await (await get(from, to)).json());
@@ -470,10 +616,12 @@ test("clips work to the verified session frontier rather than the host interval 
     },
   ];
   try {
-    await model.refresh(sources, span, new AbortController().signal, refresh);
+    await model.refresh(sources, span, new AbortController().signal, refresh());
     const handle = createHandler(routes({ model, sources }));
     const earlier = await handle(
-      new Request(`http://localhost/api/overview?root=DEMO-1&${window}`, { headers: header })
+      new Request(`http://localhost/api/timeline/summary?root=DEMO-1&${window}`, {
+        headers: header,
+      })
     );
     const historical = summarySchema.parse(await earlier.json());
     expect(historical.totals.timeByState).toEqual({ model: 60017, stalled: 59983 });
@@ -485,7 +633,7 @@ test("clips work to the verified session frontier rather than the host interval 
     );
     const latest = await handle(
       new Request(
-        `http://localhost/api/overview?root=DEMO-1&${window.replace("00:03:00", "00:04:00")}`,
+        `http://localhost/api/timeline/summary?root=DEMO-1&${window.replace("00:03:00", "00:04:00")}`,
         { headers: header }
       )
     );
@@ -541,7 +689,7 @@ test("measures certified sessions on a pending host without counting stale inter
     { source: "transcripts", host: "good", through: span.to, state: "complete", detail: null },
   ];
   try {
-    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh());
     expect(
       model.db
         .query("SELECT state FROM intervals WHERE host = 'lag' AND session_id = 'stale'")
@@ -604,12 +752,12 @@ test("measures certified sessions on a pending host without counting stale inter
 
     const laterWindow = window.replace("00:03:00.000", "00:03:00.001");
     const later = summarySchema.parse(
-      await (await get(`overview?root=DEMO-1&${laterWindow}`)).json()
+      await (await get(`timeline/summary?root=DEMO-1&${laterWindow}`)).json()
     );
     expect(later.totals).toMatchObject({ ...work, partialWorkSessions: 3 });
     const uncoveredWindow = laterWindow.replace("00:01:00.000", "00:03:00.000");
     const uncovered = summarySchema.parse(
-      await (await get(`overview?root=DEMO-1&${uncoveredWindow}`)).json()
+      await (await get(`timeline/summary?root=DEMO-1&${uncoveredWindow}`)).json()
     );
     expect(uncovered.totals).toMatchObject({
       ...work,
@@ -621,7 +769,7 @@ test("measures certified sessions on a pending host without counting stale inter
 
     model.db.run("UPDATE generation SET id = 'republished-by-older-writer'");
     const republished = summarySchema.parse(
-      await (await get(`overview?root=DEMO-1&${window}`)).json()
+      await (await get(`timeline/summary?root=DEMO-1&${window}`)).json()
     );
     expect(republished.receipt.generation).toBe("republished-by-older-writer");
     expect(republished.totals).toMatchObject({
@@ -733,7 +881,7 @@ test("reports partial live work past the proven frontier even with an observed s
     yield { host: "unknown", sessionId: "same", at: t + 225_000, count: 5 };
   };
   try {
-    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh());
     const handle = createHandler(routes({ model, sources }));
     const get = async (path: string, query: string, time = "hours=24") => {
       const response = await handle(
@@ -807,7 +955,7 @@ test("reports partial live work past the proven frontier even with an observed s
         activityThrough: "2025-01-01T00:03:55.000Z",
       },
     ]);
-    const historical = summarySchema.parse(await get("overview", root, window));
+    const historical = summarySchema.parse(await get("timeline/summary", root, window));
     expect(historical.totals).toMatchObject({
       timeByState: { model: 120_000, tool: 120_000 },
       partialWorkSessions: 0,
@@ -878,10 +1026,12 @@ test("sums mixed classifiers by raw state but only interprets supported labels",
     yield { host: "lag", sessionId: "same", from: t, to: span.to };
   };
   try {
-    await model.refresh(sources, span, new AbortController().signal, refresh);
+    await model.refresh(sources, span, new AbortController().signal, refresh());
     const handle = createHandler(routes({ model, sources }));
     const response = await handle(
-      new Request(`http://localhost/api/overview?root=DEMO-1&${window}`, { headers: header })
+      new Request(`http://localhost/api/timeline/summary?root=DEMO-1&${window}`, {
+        headers: header,
+      })
     );
     expect(response.status).toBe(200);
     const data = summarySchema.parse(await response.json());
@@ -918,7 +1068,7 @@ test("discloses minute resolution in a short window and preserves exact markers"
   const model = openModel(":memory:", migrations);
   const sources = fixture();
   try {
-    await model.refresh(sources, span, new AbortController().signal, refresh);
+    await model.refresh(sources, span, new AbortController().signal, refresh());
     const handle = createHandler(routes({ model, sources }));
     const path =
       "http://localhost/api/timeline?root=DEMO-1&from=2025-01-01T00:00:59.950Z&to=2025-01-01T00:01:00.050Z";
@@ -957,7 +1107,7 @@ test.each([
         sources,
         { ...span, from: t + minute },
         new AbortController().signal,
-        refresh
+        refresh()
       );
       const handle = createHandler(routes({ model, sources }));
       const get = (time: string, cursor = "") =>
@@ -1005,7 +1155,7 @@ test("finds a recorded descendant even when the selected ancestor has no issue r
     yield { key: "DEMO-2", project: "DEMO", title: "Child", status: null, ancestors: ["DEMO-9"] };
   };
   try {
-    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh());
     const handle = createHandler(routes({ model, sources }));
     const get = (path: string, root: string, query = "") =>
       handle(
@@ -1013,7 +1163,7 @@ test("finds a recorded descendant even when the selected ancestor has no issue r
           headers: header,
         })
       );
-    const wrong = summarySchema.parse(await (await get("overview", "DEMO-999")).json());
+    const wrong = summarySchema.parse(await (await get("timeline/summary", "DEMO-999")).json());
     expect(wrong.totals).toEqual({
       issues: 0,
       sessions: 0,
@@ -1061,11 +1211,11 @@ test("includes membership-only issues in Timeline and allows reading their sessi
   };
   sources.markers = async function* () {};
   try {
-    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh());
     const handle = createHandler(routes({ model, sources }));
     const get = (path: string, query: string) =>
       handle(new Request(`http://localhost/api/${path}?${window}&${query}`, { headers: header }));
-    const all = summarySchema.parse(await (await get("overview", "scope=all")).json());
+    const all = summarySchema.parse(await (await get("timeline/summary", "scope=all")).json());
     expect(all.totals).toMatchObject({ issues: 2, sessions: 3 });
     const project = timelineSchema.parse(await (await get("timeline", "project=FARM-DEMO")).json());
     expect(project.totals).toMatchObject({ issues: 1, sessions: 2 });

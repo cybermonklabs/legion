@@ -55,7 +55,7 @@ Do not combine roots with a project or with `scope=all`.
 For example, use `/api/timeline?root=DEMO-17&related=DEMO-25&hours=24` to read one day for two roots.
 Use explicit UTC `from` and `to` bounds to pin the window for independent requests such as opening details.
 
-1. Read `/api/overview` for totals or `/api/timeline` for buckets and the first issue page.
+1. Read `/api/timeline/summary` for totals or `/api/timeline` for buckets and the first issue page.
 2. Read `receipt.coverage` before interpreting a zero or an empty list.
 3. Use the returned continuation as `cursor`. Repeat the same selection parameters. A rolling continuation keeps the first request's time bounds.
 4. Pass `receipt.generation` as `generation` when you open detail. On a conflict, reload the overview before you continue.

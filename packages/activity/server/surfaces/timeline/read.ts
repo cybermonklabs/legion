@@ -3,7 +3,7 @@ import type { Receipt } from "../../../shared/contract";
 import type { Summary, WorkStateDuration } from "../../../shared/timeline";
 import { activityResolutionMs, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
-import { type Bindings, iso, type SelectionRead } from "../../selection";
+import { type Bindings, iso, readHostCoverage, type SelectionRead } from "../../selection";
 
 export const unrecordedRole = "(not recorded)";
 const maxBuckets = 168;
@@ -30,6 +30,10 @@ type CoverageCounts = {
   partialWorkSessions: number;
   activityThrough: number | null;
 };
+type CoverageTarget =
+  | { issue: string }
+  | { issue: string; role: string }
+  | { issue: string; host: string; sessionId: string };
 
 const transcriptCoverage = `transcript_coverage AS (
   SELECT host, max(complete_through) AS transcript_through
@@ -41,7 +45,6 @@ const verifiedWorkCoverage = `verified_work_coverage AS (
 )`;
 
 export class TimelineRead {
-  readonly receipt: Receipt;
   readonly bucketMs: number;
   private readonly bucketCount: number;
   private readonly scoped: string;
@@ -49,19 +52,9 @@ export class TimelineRead {
 
   constructor(
     private readonly db: Database,
-    selection: SelectionRead
+    private readonly selection: SelectionRead
   ) {
     const { from, to } = selection;
-    this.receipt = selection.receipt;
-    if (to - from < activityResolutionMs) {
-      this.receipt.coverage.push({
-        source: "activity buckets",
-        host: null,
-        through: null,
-        state: "partial",
-        detail: "Density can miss activity in windows shorter than one minute.",
-      });
-    }
     this.bucketMs =
       Math.ceil((to - from) / (maxBuckets * activityResolutionMs)) * activityResolutionMs;
     this.bucketCount = Math.ceil((to - from) / this.bucketMs);
@@ -71,6 +64,47 @@ export class TimelineRead {
 
   private all<T>(sql: string, extra: Bindings = {}): T[] {
     return this.db.query<T, Bindings>(sql).all({ ...this.bindings, ...extra });
+  }
+
+  coverage(target?: CoverageTarget): Receipt {
+    const { from, to, receipt } = this.selection;
+    let filter = "";
+    const values: Bindings = {};
+    if (target !== undefined) {
+      filter = " AND issue_key = $issue";
+      values.issue = target.issue;
+      if ("role" in target) {
+        filter += " AND role IS $role";
+        values.role = target.role === unrecordedRole ? null : target.role;
+      } else if ("host" in target) {
+        filter += " AND host = $host AND session_id = $sessionId";
+        values.host = target.host;
+        values.sessionId = target.sessionId;
+      }
+    }
+    const hosts = this.all<{ host: string }>(
+      `WITH ${this.scoped} SELECT DISTINCT host FROM memberships JOIN scoped USING (issue_key)
+      WHERE ${overlap}${filter}`,
+      values
+    );
+    const coverage = [
+      ...receipt.coverage,
+      ...readHostCoverage(
+        this.db,
+        to,
+        hosts.map(({ host }) => host)
+      ),
+    ];
+    if (to - from < activityResolutionMs) {
+      coverage.push({
+        source: "activity buckets",
+        host: null,
+        through: null,
+        state: "partial",
+        detail: "Density can miss activity in windows shorter than one minute.",
+      });
+    }
+    return { ...receipt, coverage };
   }
 
   private metrics(population: string, values: Bindings, density: boolean): Map<string, Measures> {
@@ -212,7 +246,7 @@ export class TimelineRead {
       timeByState: null,
       timeByPart: null,
       partialWorkSessions: 0,
-      activityThrough: this.receipt.window.to,
+      activityThrough: this.selection.receipt.window.to,
     };
   }
 

@@ -1,7 +1,7 @@
 # ClickHouse recordings
 
 From `packages/activity`, run `bun test server/sources/recorded-sql.test.ts` without a store credential.
-The test replays the newline-delimited JSON responses in `recorded-sql.json` through the Activity source reader, both writer refresh paths, and the Timeline and Overview handlers.
+The test replays the newline-delimited JSON responses in `recorded-sql.json` through the Activity source reader, both writer refresh paths, and the Timeline handlers.
 Each key is the SHA-256 fingerprint of the emitted SQL and the sorted list of bound parameter names and values, including unused parameters sent by the reader.
 Only the multipart transport's CRLF line endings are decoded back to LF; there is no SQL or parameter fallback.
 
@@ -17,7 +17,7 @@ The same workload checks that a malformed membership key is excluded from Timeli
 The session certification control keeps a host pending while counting one session whose latest classifier result covers its loads and invalidation in the active epoch.
 A second session on the same host has a newer load than its classifier result covers; it counts as partial and contributes no state time.
 The certified session contributes 892 ms of stalled time and 92 ms outside the classifier; the stale session contributes neither.
-Overview still reports four sessions under `DEMO-2`, five for project `DEMO`, and six across all projects.
+The Timeline summary still reports four sessions under `DEMO-2`, five for project `DEMO`, and six across all projects.
 
 The source read certifies a session with an observed block-0 load.
 It rejects separate sessions when their only load is exactly at the observation boundary, their result belongs to an old classifier epoch, their result predates an invalidation, or their newest result refuses classification.

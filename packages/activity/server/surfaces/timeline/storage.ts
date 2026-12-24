@@ -13,7 +13,7 @@ export const migrations: readonly Migration[] = [
   },
 ];
 
-export const refresh: readonly RefreshStep[] = [
+const steps: readonly RefreshStep[] = [
   {
     async prepare() {
       return (db) => {
@@ -32,3 +32,7 @@ export const refresh: readonly RefreshStep[] = [
     },
   },
 ];
+
+export function refresh(): readonly RefreshStep[] {
+  return steps;
+}

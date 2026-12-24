@@ -109,9 +109,10 @@ export class TranscriptObservationError extends Error {
   }
 }
 
-export function createSources(env: NodeJS.ProcessEnv = process.env): Sources {
-  const read = createReader(env);
-
+export function createSources(
+  env: NodeJS.ProcessEnv = process.env,
+  read = createReader(env)
+): Sources {
   async function* batches(cut: ReadCut, signal: AbortSignal) {
     const params = parameters(cut);
     const keys: AsyncIterable<SessionKey> | readonly SessionKey[] =

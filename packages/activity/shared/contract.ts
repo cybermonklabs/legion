@@ -28,7 +28,11 @@ export const receiptSchema = selectionSchema.safeExtend({
   refreshError: z.string().min(1).nullable(),
 });
 export const errorSchema = z.strictObject({
-  error: z.strictObject({ code: z.string().min(1), message: z.string().min(1) }),
+  error: z.strictObject({
+    code: z.string().min(1),
+    message: z.string().min(1),
+    field: z.string().optional(),
+  }),
 });
 export const pageSize = 50;
 export function pageSchema<T extends z.ZodType>(row: T) {
@@ -43,7 +47,31 @@ export type Coverage = z.infer<typeof coverageSchema>;
 export type ApiError = z.infer<typeof errorSchema>;
 export type Page<T> = { rows: T[]; next: string | null };
 
-export class SelectionError extends Error {}
+export class SelectionError extends Error {
+  constructor(
+    message: string,
+    readonly field?: string
+  ) {
+    super(message);
+  }
+}
+
+export const selectionParameters = [
+  { name: "root", description: "The first root issue key." },
+  {
+    name: "related",
+    description: "Additional root issue keys. Repeat this parameter for each key.",
+  },
+  { name: "project", description: "A project key. Do not combine it with root or scope." },
+  {
+    name: "scope",
+    description: "Set to all to select all projects. This is the default if no scope is set.",
+  },
+  { name: "hours", description: "A rolling window of 24 or 168 hours. The default is 24." },
+  { name: "from", description: "The inclusive start time in UTC. Supply to as well." },
+  { name: "to", description: "The exclusive end time in UTC. Supply from as well." },
+] as const;
+const selectionParameterNames = new Set<string>(selectionParameters.map(({ name }) => name));
 
 function single(search: URLSearchParams, field: string) {
   const values = search.getAll(field);
@@ -51,7 +79,20 @@ function single(search: URLSearchParams, field: string) {
   return values[0];
 }
 
-export function selectionFrom(search: URLSearchParams, now: number = Date.now()): Selection {
+export function selectionFrom(
+  search: URLSearchParams,
+  now: number = Date.now(),
+  additionalParameters?: readonly { name: string }[]
+): Selection {
+  for (const field of search.keys()) {
+    if (
+      !selectionParameterNames.has(field) &&
+      !additionalParameters?.some(({ name }) => name === field)
+    ) {
+      throw new SelectionError("Remove the unsupported query parameter.", field);
+    }
+  }
+
   const root = single(search, "root");
   const related = search.getAll("related");
   const project = single(search, "project");

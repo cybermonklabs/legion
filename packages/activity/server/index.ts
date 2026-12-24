@@ -6,6 +6,7 @@ import { serveAssets } from "./assets";
 import { createHandler } from "./http";
 import { openReadModel } from "./model";
 import { createSources } from "./sources";
+import { createReader } from "./sources/store";
 import { loadSurfaceModules } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
 import { superviseWriter } from "./writer-process";
@@ -32,8 +33,9 @@ export async function start(env: NodeJS.ProcessEnv = process.env) {
     throw new Error("Build the Activity web app before starting the service.");
   const dbPath = resolve(settings.ACTIVITY_DB_PATH);
   await mkdir(dirname(dbPath), { recursive: true, mode: 0o700 });
-  const sources = createSources(env);
-  const registry = registerSurfaces(await loadSurfaceModules());
+  const store = createReader(env);
+  const sources = createSources(env, store);
+  const registry = registerSurfaces(await loadSurfaceModules(), store);
   try {
     await (await open(dbPath, "wx", 0o600)).close();
   } catch (cause) {
@@ -86,8 +88,9 @@ export async function start(env: NodeJS.ProcessEnv = process.env) {
 
 async function refresh(env: NodeJS.ProcessEnv) {
   const settings = config.parse(env);
-  const sources = createSources(env);
-  const registry = registerSurfaces(await loadSurfaceModules());
+  const store = createReader(env);
+  const sources = createSources(env, store);
+  const registry = registerSurfaces(await loadSurfaceModules(), store);
   const model = registry.openWriter(resolve(settings.ACTIVITY_DB_PATH));
   const lifetime = new AbortController();
   const stop = () => lifetime.abort();

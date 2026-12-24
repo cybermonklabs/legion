@@ -56,7 +56,7 @@ export function CoverageNotice({ receipt }: { receipt: Receipt }) {
         <ul>
           {receipt.coverage.map((item) => (
             <li key={JSON.stringify([item.source, item.host])}>
-              <strong>{item.source}</strong> · {item.host ?? "All hosts"} ·{" "}
+              <strong>{item.source}</strong> · {item.host ?? "Source-wide"} ·{" "}
               {coverageLabels[item.state]}
               {item.through && (
                 <>

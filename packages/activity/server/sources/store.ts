@@ -1,5 +1,12 @@
 export type Param = string | number | readonly Param[];
 export type Params = Readonly<Record<string, Param>>;
+export type StoreReader = <T>(
+  sql: string,
+  params: Params,
+  decode: (raw: unknown) => T,
+  signal: AbortSignal,
+  executionSeconds?: number
+) => AsyncIterable<T>;
 
 function escapeParam(value: string) {
   return value
@@ -17,7 +24,7 @@ function format(value: Param, nested = false): string {
   return `[${value.map((item) => format(item, true)).join(",")}]`;
 }
 
-export function createReader(env: NodeJS.ProcessEnv) {
+export function createReader(env: NodeJS.ProcessEnv): StoreReader {
   const url = new URL(env.TRANSCRIPT_STORE_URL ?? env.ACTIVITY_TRANSCRIPT_STORE_URL ?? "");
   const tokenFile = env.TRANSCRIPT_STORE_TOKEN_FILE;
   const identityUrl = env.ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL;

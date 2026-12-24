@@ -1,6 +1,11 @@
 import { z } from "zod";
 import type { Selection } from "../shared/contract";
-import { errorSchema, SelectionError, selectionFrom } from "../shared/contract";
+import {
+  errorSchema,
+  SelectionError,
+  selectionFrom,
+  selectionParameters,
+} from "../shared/contract";
 
 export const callerHeader = "Tailscale-User-Login";
 const jsonHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
@@ -36,28 +41,12 @@ export class HttpError extends Error {
   }
 }
 
-function error(status: number, code: string, message: string): Response {
-  return Response.json(errorSchema.parse({ error: { code, message } }), {
+function error(status: number, code: string, message: string, field?: string): Response {
+  return Response.json(errorSchema.parse({ error: { code, message, field } }), {
     status,
     headers: jsonHeaders,
   });
 }
-
-const selectionParameters = [
-  { name: "root", description: "The first root issue key." },
-  {
-    name: "related",
-    description: "Additional root issue keys. Repeat this parameter for each key.",
-  },
-  { name: "project", description: "A project key. Do not combine it with root or scope." },
-  {
-    name: "scope",
-    description: "Set to all to select all projects. This is the default if no scope is set.",
-  },
-  { name: "hours", description: "A rolling window of 24 or 168 hours. The default is 24." },
-  { name: "from", description: "The inclusive start time in UTC. Supply to as well." },
-  { name: "to", description: "The exclusive end time in UTC. Supply from as well." },
-];
 
 function openApi(routes: readonly Route[]) {
   const content = (schema: z.ZodType) => ({
@@ -156,7 +145,7 @@ export function createHandler(routes: readonly Route[], options: HandlerOptions 
     signal.addEventListener("abort", abort, { once: true });
     try {
       signal.throwIfAborted();
-      const selection = selectionFrom(url.searchParams);
+      const selection = selectionFrom(url.searchParams, undefined, route.parameters);
       const value = await Promise.race([
         route.handle({ request, url, signal, caller, selection }),
         cancelled,
@@ -179,7 +168,8 @@ export function createHandler(routes: readonly Route[], options: HandlerOptions 
       if (request.signal.aborted)
         return error(499, "cancelled", "The caller cancelled the request.");
       if (cause instanceof HttpError) return error(cause.status, cause.code, cause.message);
-      if (cause instanceof SelectionError) return error(400, "invalid_selection", cause.message);
+      if (cause instanceof SelectionError)
+        return error(400, "invalid_selection", cause.message, cause.field);
       console.error(
         "Activity request failed",
         route.path,

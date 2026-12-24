@@ -16,7 +16,7 @@ const tables: Record<string, string> = {
     ('DEMO-1','${h}','deleted',${time(10)},${time(500)},'title','','worker',1,${(at + 10) * 1000}),
     ('DEMO-1','${h}','left-edge',${time(0)},${time(5)},'title','','worker',0,1),
     ('DEMO-1','${h}','right-edge',${time(120_000)},NULL,'title','','worker',0,1),
-    ('DEMO-1','uncovered','farm',${time(10)},NULL,'cwd','','worker',0,1),
+    ('DEMO-1','uncovered','farm',${time(10)},NULL,'parent','','worker',0,1),
     ('DEMO-2','${h}','old-comment',${time(10)},${time(500)},'title','','worker',0,1),
     ('DEMO-9','${h}','membership-only',${time(-10)},NULL,'title','','worker',0,1),
     ('A-DEMO-9','${h}','other-project',${time(10)},${time(500)},'title','','worker',0,1),

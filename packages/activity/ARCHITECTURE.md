@@ -40,6 +40,9 @@ A missing interval read does not mean zero work.
    Source runs discover these entries by path.
    The production bundle uses the same discovery rule and imports the entries at build time.
    A route pairs the response schema with its handler, so the service uses the same schema for response validation and OpenAPI.
+   Declare each route's accepted query fields.
+   Store queries and row decoders belong to the surface that uses them.
+   Use `deps.store(sql, params, decode, signal)` for a live query.
 
 2. Export a default `SurfaceDescriptor` from `web/src/surfaces/<name>/index.tsx`.
    The browser build discovers these entries with a Vite glob.
@@ -51,8 +54,10 @@ A missing interval read does not mean zero work.
    Do not change an applied migration.
    Add a new migration to change the schema.
 
-4. Export `refresh` from the server surface entry for data it prepares off the request path.
-   Read the sources in the step's asynchronous `prepare` phase and pass the supplied abort signal to each read.
+4. Export `refresh(store)` from the server surface entry for data it prepares off the request path.
+   Return your refresh steps.
+   Use the injected store reader in a step's asynchronous `prepare` phase.
+   Pass the step's abort signal to each query.
    Return a synchronous function to write the prepared records to SQLite.
    The writer runs that function in the transaction that publishes the core generation.
    Do not call a source or retain the writer connection in that function.
@@ -65,6 +70,9 @@ Keep core schema changes with the core writer and update all readers of the chan
 All times are UTC.
 Windows include the start and exclude the end.
 The server binds the scope and verifies detail membership before a live transcript read.
+Derive the full participating host set in the selection transaction.
+Use `readHostCoverage` from `server/selection.ts` to add transcript and interval receipts for those hosts.
+The helper reports unknown for a participating host without a source receipt.
 The request signal carries cancellation and the request deadline to the reader.
 Keyset continuations are tied to their selection and generation.
 On a generation conflict, restart the list rather than joining pages from different generations.

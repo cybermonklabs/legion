@@ -6,6 +6,7 @@ import { pageSize, type Selection } from "../shared/contract";
 import { openModel, openReadModel } from "./model";
 import { readPage } from "./pages";
 import { readSelection, type SelectionRead } from "./selection";
+import { TimelineRead } from "./surfaces/timeline/read";
 
 const temp = temporaryDirectories("activity-selection");
 const selection: Selection = {
@@ -25,6 +26,10 @@ async function fixture() {
     INSERT INTO issues VALUES ('DEMO-1', 'DEMO', 'Root', NULL),
       ('DEMO-2', 'DEMO', 'Before publish', NULL), ('DEMO-3', 'DEMO', 'Outside scope', NULL);
     INSERT INTO issue_ancestors VALUES ('DEMO-1', 'DEMO-2');
+    INSERT INTO memberships VALUES ('DEMO-2', 'worker', 's', NULL, NULL, 0, 100, '["title"]');
+    INSERT INTO coverage VALUES ('transcripts', 'later-worker', 100, 'complete', NULL, 100);
+    INSERT INTO classifier_coverage VALUES ('later-worker', 'v4');
+    INSERT INTO memberships VALUES ('DEMO-3', 'later-worker', 's', NULL, NULL, 0, 100, '["title"]');
   `);
   const reader = openReadModel(path);
   return {
@@ -52,6 +57,7 @@ for (const kind of ["selection", "page"]) {
               UPDATE coverage SET detail = 'Second coverage.';
               UPDATE classifier_coverage SET versions = 'v3';
               UPDATE issues SET title = 'After publish' WHERE issue_key = 'DEMO-2';
+              UPDATE memberships SET host = 'later-worker' WHERE issue_key = 'DEMO-2';
             `);
           })();
           return generation;
@@ -65,7 +71,7 @@ for (const kind of ["selection", "page"]) {
           .all({ roots: String(bindings.roots) });
       }
       function response(read: SelectionRead) {
-        return { receipt: read.receipt, issues: readIssues(read) };
+        return { receipt: new TimelineRead(reader.db, read).coverage(), issues: readIssues(read) };
       }
       const result =
         kind === "selection"
@@ -77,11 +83,22 @@ for (const kind of ["selection", "page"]) {
         title: "After publish",
       });
       expect(result.receipt.generation).toBe("first");
+      expect(result.receipt.coverage.flatMap(({ host }) => (host === null ? [] : [host]))).toEqual([
+        "worker",
+        "worker",
+      ]);
       const intervals = result.receipt.coverage.find((row) => row.source === "intervals");
       expect(intervals?.detail).toBe(
         "First coverage. Classifier versions in this generation: v2, v1."
       );
       expect(intervals).toHaveProperty("classifierVersions", ["v1", "v2"]);
+      expect(result.receipt.coverage.find((row) => row.source === "transcripts")).toEqual({
+        source: "transcripts",
+        host: "worker",
+        through: null,
+        state: "unknown",
+        detail: null,
+      });
       expect(result.receipt.coverage.find((row) => row.source === "read model")).not.toHaveProperty(
         "classifierVersions"
       );
@@ -89,6 +106,14 @@ for (const kind of ["selection", "page"]) {
         { issue_key: "DEMO-1", title: "Root" },
         { issue_key: "DEMO-2", title: "Before publish" },
       ]);
+      const latest = readSelection(reader, selection, response);
+      expect(latest.receipt.coverage.find((row) => row.source === "intervals")).toEqual({
+        source: "intervals",
+        host: "later-worker",
+        through: null,
+        state: "unknown",
+        detail: null,
+      });
     } finally {
       close();
     }

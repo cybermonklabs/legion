@@ -22,8 +22,8 @@ import { Inspector, sessionName, type Target } from "./inspector";
 import { Lane, Ruler } from "./plot";
 import {
   activeEffortLabel,
+  classifiedWaitingLabel,
   countLabel,
-  hours,
   stamp,
   unknownTimeLabel,
   words,
@@ -466,9 +466,9 @@ function TimelineView({ selection, setSelection }: SurfaceProps) {
               {coverage && <small className="work-coverage-note"> ({coverage})</small>}
               {unknown && <small className="work-coverage-note"> ({unknown})</small>}
             </span>
-            {first.totals.timeByPart !== null && (
-              <span>Classified waiting: {hours(first.totals.timeByPart.waiting)}</span>
-            )}
+            <span>
+              Classified waiting: {classifiedWaitingLabel(first.totals, first.receipt.coverage)}
+            </span>
             <span className="window-caption">
               {stamp(first.receipt.window.from)} – {stamp(first.receipt.window.to)} UTC
             </span>

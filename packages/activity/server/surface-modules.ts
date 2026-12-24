@@ -1,13 +1,19 @@
 import type { Route } from "./http";
 import type { Migration, ReadModel, RefreshStep } from "./model";
+import type { StoreReader } from "./sources/store";
 import type { Sources } from "./sources/types";
 import { surfaceDirectory, surfacePaths } from "./surface-paths";
 
-export type SurfaceDependencies = { model: ReadModel; sources: Sources; dispatchOrigin?: string };
+export type SurfaceDependencies = {
+  model: ReadModel;
+  sources: Sources;
+  store: StoreReader;
+  dispatchOrigin?: string;
+};
 export type SurfaceModule = {
   routes(deps: SurfaceDependencies): readonly Route[];
   migrations?: readonly Migration[];
-  refresh?: readonly RefreshStep[];
+  refresh?(store: StoreReader): readonly RefreshStep[];
 };
 
 export async function loadSurfaceModules(

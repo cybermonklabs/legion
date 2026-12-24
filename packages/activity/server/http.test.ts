@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
-import { issueKeySchema, selectionFrom, selectionParams } from "../shared/contract";
+import { errorSchema, issueKeySchema, selectionFrom, selectionParams } from "../shared/contract";
 import { createHandler, defineRoute } from "./http";
 
 const caller = new Headers({ "Tailscale-User-Login": "operator@example.com" });
@@ -21,6 +21,108 @@ test("round-trips both roots and the exact window without widening the scope", (
   ).toThrow();
 });
 
+test.each([
+  ["experiment=test-trial", "experiment"],
+  ["rot=DEMO-1", "rot"],
+  ["root=DEMO-1&experiment=test-trial", "experiment"],
+  ["root=DEMO-1&project=DEMO&experiment=test-trial", "experiment"],
+  ["%3Cscript%3E=test", "<script>"],
+  ["=test", ""],
+  ["cursor=next", "cursor"],
+  ["generation=current", "generation"],
+  ["issue=DEMO-1", "issue"],
+])("rejects an undeclared query before the handler can read data: %s", async (query, field) => {
+  let calls = 0;
+  const handle = createHandler([
+    defineRoute({
+      path: "/api/probe",
+      schema: z.null(),
+      handle: () => {
+        calls++;
+        return null;
+      },
+    }),
+    defineRoute({
+      path: "/api/other",
+      parameters: [
+        { name: "cursor", description: "The continuation." },
+        { name: "generation", description: "The selected generation." },
+        { name: "issue", description: "The detail issue." },
+      ],
+      schema: z.null(),
+      handle: () => null,
+    }),
+  ]);
+  const response = await handle(new Request(`${path}?${query}`, { headers: caller }));
+  expect(calls).toBe(0);
+  expect(response.status).toBe(400);
+  const { error } = errorSchema.parse(await response.json());
+  expect(error).toEqual({
+    code: "invalid_selection",
+    field,
+    message: "Remove the unsupported query parameter.",
+  });
+});
+
+test("the browser selection parser rejects fields outside the shared selection and window", () => {
+  for (const query of ["experiment=test-trial", "root=DEMO-1&cursor=next"]) {
+    expect(() => selectionFrom(new URLSearchParams(query), cut)).toThrow(
+      "Remove the unsupported query parameter."
+    );
+  }
+});
+
+test("passes declared query parameters and the selected scope and window to the route", async () => {
+  const handle = createHandler([
+    defineRoute({
+      path: "/api/probe",
+      parameters: [
+        { name: "cursor", description: "The continuation." },
+        { name: "generation", description: "The selected generation." },
+        { name: "issue", description: "The detail issue." },
+      ],
+      schema: z.object({
+        project: z.string().nullable(),
+        window: z.object({ from: z.string(), to: z.string() }),
+        cursor: z.string().nullable(),
+        generation: z.string().nullable(),
+        issue: z.string().nullable(),
+      }),
+      handle: ({ url, selection }) => ({
+        project: selection.scope.kind === "project" ? selection.scope.project : null,
+        window: selection.window,
+        cursor: url.searchParams.get("cursor"),
+        generation: url.searchParams.get("generation"),
+        issue: url.searchParams.get("issue"),
+      }),
+    }),
+  ]);
+  const response = await handle(
+    new Request(
+      `${path}?project=DEMO&from=2025-02-13T11:41:00Z&to=2025-02-14T11:41:00Z` +
+        "&cursor=next&generation=current&issue=DEMO-1",
+      { headers: caller }
+    )
+  );
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({
+    project: "DEMO",
+    window: { from: "2025-02-13T11:41:00.000Z", to: "2025-02-14T11:41:00.000Z" },
+    cursor: "next",
+    generation: "current",
+    issue: "DEMO-1",
+  });
+});
+
+test("preserves the bare and explicit all-project selections", () => {
+  for (const query of ["", "scope=all"]) {
+    expect(selectionFrom(new URLSearchParams(query), cut)).toEqual({
+      scope: { kind: "all" },
+      window: { from: "2025-02-13T11:41:00.000Z", to: "2025-02-14T11:41:00.000Z" },
+    });
+  }
+});
+
 test("denies an unauthenticated request before invoking the route", async () => {
   let calls = 0;
   const handle = createHandler([
@@ -30,7 +132,9 @@ test("denies an unauthenticated request before invoking the route", async () => 
       handle: () => ({ calls: ++calls }),
     }),
   ]);
-  expect((await handle(new Request(path))).status).toBe(401);
+  const denied = await handle(new Request(`${path}?experiment=test-trial`));
+  expect(denied.status).toBe(401);
+  expect(await denied.json()).toMatchObject({ error: { code: "identity_required" } });
   expect(calls).toBe(0);
   expect(await (await handle(new Request(path, { headers: caller }))).json()).toEqual({ calls: 1 });
 });
