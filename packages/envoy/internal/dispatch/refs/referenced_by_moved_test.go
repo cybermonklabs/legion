@@ -23,44 +23,64 @@ type movedDocumentSeed struct {
 
 const movedDocumentEpoch = `timestamptz '2026-11-01 00:00:00+00'`
 
+var (
+	movedDocumentBlocks   = []string{"MOV-1/moved#b1", "MOV-1/moved#b2", "MOV-1/moved#b3"}
+	stayingDocumentBlocks = []string{"MOV-1/stays#b1", "MOV-1/stays#b2", "MOV-1/stays#b3"}
+)
+
+func listedForEveryReader(ids ...[]string) func(model.Actor) []string {
+	listed := slices.Concat(ids...)
+	return func(model.Actor) []string { return listed }
+}
+
+func everyMovedDocumentSeed(t *testing.T) []movedDocumentSeed {
+	t.Helper()
+	return append(newMovedDocumentSeeds(t), newLongMovedDocumentSeed(t), newMovedDocumentInOtherBatchesSeed(t))
+}
+
+func newLongMovedDocumentSeed(t *testing.T) movedDocumentSeed {
+	t.Helper()
+	return movedDocumentSeed{
+		name: "the moved document's blocks among 98 more documents",
+		database: shapeMovedDocument(t, nil,
+			`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
+			select md5('mov-fill-' || n)::uuid, 'MOV-1', 'MOV', 'fill-' || n, 'fill ' || n, 'doc', '{"kind":"user","id":"alice"}',
+			       `+movedDocumentEpoch+` + make_interval(mins => n)
+			from generate_series(1, 98) n`),
+		stated: slices.Concat(movedDocumentBlocks, stayingDocumentBlocks), listed: listedForEveryReader(stayingDocumentBlocks),
+	}
+}
+
+func newMovedDocumentInOtherBatchesSeed(t *testing.T) movedDocumentSeed {
+	t.Helper()
+	newBlock := []string{"MOV-2/moved#b9"}
+	return movedDocumentSeed{
+		name: "the moved document's blocks in other batches than its block under its new ref_key",
+		database: shapeMovedDocument(t, nil,
+			`update block_refs set created_at = `+movedDocumentEpoch+` + make_interval(mins =>
+				case when from_node like 'MOV-1/moved#%' then 300 else 200 end + substr(block_id, 2)::int)
+			where to_id = 'MOV-1'`,
+			`update document_blocks set excerpt = 'Block ' || block_id || ' [^1]' where node_id like 'MOV-1/moved#%'`,
+			`update artifacts set created_at = `+movedDocumentEpoch+` + interval '150 minutes' where project_key = 'MOV'`,
+			`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
+			select md5('mov-fill-' || n)::uuid, 'MOV-1', 'MOV', 'fill-' || n, 'fill ' || n, 'doc', '{"kind":"user","id":"alice"}',
+			       `+movedDocumentEpoch+` + make_interval(mins => 100 + n)
+			from generate_series(1, 50) n`,
+			`insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			select id, 'b9', ref_key || '#b9', 'paragraph', 'sha', 'Block 9', 1, now() from artifacts where project_key = 'MOV' and slug = 'moved'`,
+			`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at)
+			select id, 'b9', ref_key || '#b9', 'issue', 'MOV-1', 'depends_on', 1, `+movedDocumentEpoch+`
+			from artifacts where project_key = 'MOV' and slug = 'moved'`),
+		stated:    slices.Concat(movedDocumentBlocks, stayingDocumentBlocks, newBlock),
+		listed:    listedForEveryReader(movedDocumentBlocks, stayingDocumentBlocks, newBlock),
+		footnotes: 1,
+	}
+}
+
 func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 	t.Helper()
-	moved := []string{"MOV-1/moved#b1", "MOV-1/moved#b2", "MOV-1/moved#b3"}
-	stays := []string{"MOV-1/stays#b1", "MOV-1/stays#b2", "MOV-1/stays#b3"}
-	every := func(ids ...[]string) func(model.Actor) []string {
-		listed := slices.Concat(ids...)
-		return func(model.Actor) []string { return listed }
-	}
+	moved, stays, every := movedDocumentBlocks, stayingDocumentBlocks, listedForEveryReader
 	return []movedDocumentSeed{
-		{
-			name: "the moved document's blocks among 98 more documents",
-			database: shapeMovedDocument(t, nil,
-				`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
-				select md5('mov-fill-' || n)::uuid, 'MOV-1', 'MOV', 'fill-' || n, 'fill ' || n, 'doc', '{"kind":"user","id":"alice"}',
-				       `+movedDocumentEpoch+` + make_interval(mins => n)
-				from generate_series(1, 98) n`),
-			stated: slices.Concat(moved, stays), listed: every(stays),
-		},
-		{
-			name: "the moved document's blocks in other batches than its block under its new ref_key",
-			database: shapeMovedDocument(t, nil,
-				`update block_refs set created_at = `+movedDocumentEpoch+` + make_interval(mins =>
-					case when from_node like 'MOV-1/moved#%' then 300 else 200 end + substr(block_id, 2)::int)
-				where to_id = 'MOV-1'`,
-				`update document_blocks set excerpt = 'Block ' || block_id || ' [^1]' where node_id like 'MOV-1/moved#%'`,
-				`update artifacts set created_at = `+movedDocumentEpoch+` + interval '150 minutes' where project_key = 'MOV'`,
-				`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
-				select md5('mov-fill-' || n)::uuid, 'MOV-1', 'MOV', 'fill-' || n, 'fill ' || n, 'doc', '{"kind":"user","id":"alice"}',
-				       `+movedDocumentEpoch+` + make_interval(mins => 100 + n)
-				from generate_series(1, 50) n`,
-				`insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-				select id, 'b9', ref_key || '#b9', 'paragraph', 'sha', 'Block 9', 1, now() from artifacts where project_key = 'MOV' and slug = 'moved'`,
-				`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at)
-				select id, 'b9', ref_key || '#b9', 'issue', 'MOV-1', 'depends_on', 1, `+movedDocumentEpoch+`
-				from artifacts where project_key = 'MOV' and slug = 'moved'`),
-			stated: slices.Concat(moved, stays, []string{"MOV-2/moved#b9"}), listed: every(moved, stays, []string{"MOV-2/moved#b9"}),
-			footnotes: 1,
-		},
 		{
 			name:     "a block of the moved document alone",
 			database: shapeMovedDocument(t, nil, `delete from block_refs where from_node <> 'MOV-1/moved#b1'`),
@@ -162,6 +182,24 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 			},
 		},
 		{
+			name: "a block of the moved document reserved for alice under the old ref_key a readable document reuses",
+			database: shapeMovedDocument(t, map[string][]string{"artifact": {"MOV-2/moved"}},
+				`delete from block_refs where from_node <> 'MOV-1/moved#b1'`,
+				`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+				values (md5('mov-doc-reused')::uuid, 'MOV-1', 'MOV', 'moved', 'moved', 'doc', '{"kind":"user","id":"alice"}')`,
+				`insert into artifact_versions (artifact_id, number, authors)
+				values (md5('mov-doc-reused')::uuid, 1, '[{"kind":"user","id":"alice"}]')`,
+				`insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+				values (md5('mov-doc-reused')::uuid, 'b1', 'MOV-1/moved#b1', 'paragraph', 'sha', 'Block 1', 1, now())`),
+			stated: moved[:1], listed: every(moved[:1]),
+			unread: func(reader referencedByReader) []string {
+				if reader.who == privateAuthor {
+					return nil
+				}
+				return moved[:1]
+			},
+		},
+		{
 			name: "a block of the moved document beside a block of the kind depends_on",
 			database: shapeMovedDocument(t, nil,
 				`delete from block_refs where from_node not in ('MOV-1/moved#b1', 'MOV-1/stays#b1')`,
@@ -210,6 +248,12 @@ func movedDocumentReaders() []referencedByReader {
 		readers[index].viewer.Sees = append(slices.Clone(readers[index].viewer.Sees), "MOV")
 	}
 	return readers
+}
+
+func movedDocumentReadersOfAnUnreservedSeed() []referencedByReader {
+	return slices.DeleteFunc(movedDocumentReaders(), func(reader referencedByReader) bool {
+		return reader.name != referencedByBob.name && reader.name != referencedByUnlistedSession.name && reader.name != referencedByAllBob.name
+	})
 }
 
 func requireMovedShape(t *testing.T, seed movedDocumentSeed, who model.Actor) {
@@ -272,21 +316,44 @@ func withoutDependsOn(query ReferencedByQuery) ReferencedByQuery {
 	return query
 }
 
-// The pages of each moved-document seed (newMovedDocumentSeeds), for each surface and reader, of
-// every kind and of no depends_on, at 20 and 3 rows and at one row for bob on today's page, join
-// to the rows of the surface's list of the whole read without the links of the blocks the reader
-// may not read (movedDocumentOracle), and the moved document's rows are one source whose count of
-// citing nodes is their number, as the whole read groups them.
+// The pages of each moved-document seed of a few links (newMovedDocumentSeeds), for each surface
+// and reader, of every kind and of no depends_on, at 20 and 3 rows and at one row for bob on
+// today's page, join to the rows of the surface's list of the whole read without the links of the
+// blocks the reader may not read (movedDocumentOracle), and the moved document's rows are one
+// source whose count of citing nodes is their number, as the whole read groups them.
 func TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead(t *testing.T) {
 	t.Parallel()
+	requireMovedDocumentPagesJoin(t, newMovedDocumentSeeds(t), movedDocumentReaders(), everyKindDrawn, noDependsOnDrawn)
+}
+
+// The pages of a list whose moved document's blocks stand among the links of 98 more documents
+// (newLongMovedDocumentSeed), which reserves nothing and holds no depends_on link, join as
+// TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead's do, for each surface, read by
+// every kind, for bob, a proven session whose list does not name PRIV and bob whose viewer reads
+// every row.
+func TestReferencedByPagesOfALongListWithAMovedDocumentJoinToTheWholeRead(t *testing.T) {
+	t.Parallel()
+	requireMovedDocumentPagesJoin(t, []movedDocumentSeed{newLongMovedDocumentSeed(t)}, movedDocumentReadersOfAnUnreservedSeed(), everyKindDrawn)
+}
+
+// The pages of a list whose moved document's blocks stand in other batches than its block under
+// its new ref_key, a depends_on link (newMovedDocumentInOtherBatchesSeed), which reserves nothing,
+// join as TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead's do, for each surface,
+// read by every kind and by no depends_on, for bob, a proven session whose list does not name PRIV
+// and bob whose viewer reads every row.
+func TestReferencedByPagesOfAListWithAMovedDocumentInOtherBatchesJoinToTheWholeRead(t *testing.T) {
+	t.Parallel()
+	requireMovedDocumentPagesJoin(t, []movedDocumentSeed{newMovedDocumentInOtherBatchesSeed(t)}, movedDocumentReadersOfAnUnreservedSeed(),
+		everyKindDrawn, noDependsOnDrawn)
+}
+
+func requireMovedDocumentPagesJoin(t *testing.T, seeds []movedDocumentSeed, readers []referencedByReader, reads ...referencedByDrawn) {
+	t.Helper()
 	ctx := context.Background()
-	for _, seed := range newMovedDocumentSeeds(t) {
+	for _, seed := range seeds {
 		for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
-			for _, reader := range movedDocumentReaders() {
-				for _, kinds := range []struct {
-					name  string
-					query func(ReferencedByQuery) ReferencedByQuery
-				}{{"every kind", func(query ReferencedByQuery) ReferencedByQuery { return query }}, {"no depends_on", withoutDependsOn}} {
+			for _, reader := range readers {
+				for _, kinds := range reads {
 					sizes := []int{20, 3}
 					if reader.name == referencedByBob.name && surface == ReferencedByHeader {
 						sizes = append(sizes, 1)
@@ -314,7 +381,42 @@ func TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead(t *testing
 	}
 }
 
-// A page of a list with a moved document (newMovedDocumentSeeds) probes its blocks for one once
+// The count of each surface's list over each moved-document seed is the number of rows its pages
+// hold joined, which is the number of rows of the surface's list of the whole read without the
+// links of the blocks the reader may not read (movedDocumentOracle), read by every kind the page
+// draws and by each narrower read of TestReferencedByCountIsTheRowsItsPagesHold: over each seed of a
+// few links (newMovedDocumentSeeds) for each reader, and over the two long seeds, which reserve
+// nothing (newLongMovedDocumentSeed, newMovedDocumentInOtherBatchesSeed), for bob, a proven session
+// whose list does not name PRIV and bob whose viewer reads every row.
+func TestReferencedByCountOfAListWithAMovedDocumentIsTheRowsItsPagesHold(t *testing.T) {
+	t.Parallel()
+	type countedSeed struct {
+		seed    movedDocumentSeed
+		readers []referencedByReader
+	}
+	var seeds []countedSeed
+	for _, seed := range newMovedDocumentSeeds(t) {
+		seeds = append(seeds, countedSeed{seed, movedDocumentReaders()})
+	}
+	for _, seed := range []movedDocumentSeed{newLongMovedDocumentSeed(t), newMovedDocumentInOtherBatchesSeed(t)} {
+		seeds = append(seeds, countedSeed{seed, movedDocumentReadersOfAnUnreservedSeed()})
+	}
+	for _, counted := range seeds {
+		for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
+			for _, reader := range counted.readers {
+				for _, kinds := range referencedByCountDrawn {
+					t.Run(counted.seed.name+"/"+string(surface)+"/"+reader.name+"/"+kinds.name, func(t *testing.T) {
+						requireMovedShape(t, counted.seed, reader.who)
+						query := kinds.query(referencedByQueryFor("MOV-1", surface, reader))
+						requireCountIsTheRowsItsPagesHold(t, counted.seed.database, reader.who, query, movedDocumentOracle(t, counted.seed, reader, query))
+					})
+				}
+			}
+		}
+	}
+}
+
+// A page of a list with a moved document (everyMovedDocumentSeed) probes its blocks for one once
 // (movedBlocksStatement) and never sends the whole read's statement unrestricted, which the count
 // alone reads: each of its reads over graph_edges names the keys it reads (Query.onlyEdges), so the
 // moved document's scope (readBlockScope) costs a read of a few keys, not one of the whole list.
@@ -326,7 +428,7 @@ func TestAPageOfAListWithAMovedDocumentReadsNoWholeStatement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("write the whole read's statement: %v", err)
 	}
-	for _, seed := range newMovedDocumentSeeds(t) {
+	for _, seed := range everyMovedDocumentSeed(t) {
 		t.Run(seed.name, func(t *testing.T) {
 			recorder := &statementRecorder{Queryer: seed.database.Pool}
 			if _, err := ReferencedByRows(ctx, recorder, reader.who, referencedByQueryFor("MOV-1", ReferencedByHeader, reader), 0, 20); err != nil {
@@ -349,12 +451,12 @@ func TestAPageOfAListWithAMovedDocumentReadsNoWholeStatement(t *testing.T) {
 }
 
 // The documents a page read gives footnotes to over each moved-document seed
-// (newMovedDocumentSeeds) are the whole read's: the moved document's footnoted blocks under its old
+// (everyMovedDocumentSeed) are the whole read's: the moved document's footnoted blocks under its old
 // ref_key give it footnotes where the whole read answers them.
 func TestReferencedByFootnoteDocumentsOfAListWithAMovedDocumentAreTheWholeReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for _, seed := range newMovedDocumentSeeds(t) {
+	for _, seed := range everyMovedDocumentSeed(t) {
 		for _, reader := range movedDocumentReaders() {
 			t.Run(seed.name+"/"+reader.name, func(t *testing.T) {
 				requireMovedShape(t, seed, reader.who)

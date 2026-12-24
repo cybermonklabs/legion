@@ -125,11 +125,7 @@ func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, 
 		nodes = append(nodes, &page.Edges[index].Node)
 	}
 	parentOf := func(node *model.GraphNode) name {
-		kind := node.Parent.Kind
-		if item, _, _, ok := ParseItemBlockNode(node.Parent.ID); ok && kind == BlockNodeKind {
-			kind = item.BlockKind()
-		}
-		return name{kind, node.Parent.ID}
+		return name{standingAddressKind(node.Parent.Kind, node.Parent.ID), node.Parent.ID}
 	}
 	held := map[name]bool{}
 	var kinds, ids []string
@@ -233,7 +229,7 @@ func ReferencedByCount(ctx context.Context, q BatchQueryer, who model.Actor, que
 }
 
 func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (string, []any, error) {
-	rows, args, seen, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue})
+	rows, args, seen, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, heldFor: &query.Viewer})
 	if err != nil {
 		return "", nil, err
 	}
@@ -253,10 +249,11 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 // query.Issue}: every kind, whatever the surface and the kinds the page draws) held to the
 // reader's access rule (Query.viewer), whose excerpt is cut from a document's block and calls a
 // footnote (FootnotedDocumentBlock): a block node whose parent is a document, and a document's own
-// mention whose stored excerpt (SetDocumentMentionExcerpts) names a block. These are the documents
-// today's whole read gives footnotes to (api's readGraphFootnotes and footnoteDocumentsMax), each
-// counted at the first such edge of it, but for a document of a source the reader may not read,
-// which takes no place. It reads only the candidates whose stored excerpt calls a footnote
+// mention whose stored excerpt names a block the reader may read (SetPageMentionExcerpts). These
+// are the documents today's whole read gives footnotes to (api's readGraphFootnotes and
+// footnoteDocumentsMax), each counted at the first such edge of it, but for a document of a source
+// the reader may not read, and a stored excerpt of a block the reader may not read, which take no
+// place. It reads only the candidates whose stored excerpt calls a footnote
 // (footnoteCandidatesStatement), checks them as a page's rows are checked, its blocks answered as
 // the whole read answers them (readMovedBlocks, readBlockScope), and stops at max documents.
 func ReferencedByFootnoteDocuments(ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery, max int) ([]string, error) {
@@ -300,7 +297,7 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q BatchQueryer, who mode
 		if err != nil {
 			return nil, err
 		}
-		if err := SetDocumentMentionExcerpts(ctx, q, who, whole, edges); err != nil {
+		if err := SetPageMentionExcerpts(ctx, q, who, query, edges); err != nil {
 			return nil, err
 		}
 		for _, edge := range edges {

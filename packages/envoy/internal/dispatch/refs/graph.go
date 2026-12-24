@@ -61,6 +61,7 @@ type Query struct {
 	onlyEdges      []inEdgeKey
 	viewer         *model.Viewer
 	blocks         *blockScope
+	heldFor        *model.Viewer
 }
 
 type inEdgeKey struct {
@@ -166,7 +167,29 @@ func blockKindList(kinds ...string) string {
 // holds no block link, so its own edge stays; an ask's question part holds the links its row
 // holds, so the row's edge is the one hidden.
 func heldByABlock(alias string) string {
-	holders := []string{blockHolds(alias, "artifact", "block_refs", "artifact_id")}
+	return mentionHeld(alias, blockHolds(alias, "artifact", "block_refs", "artifact_id"))
+}
+
+func heldByAReadableBlock(alias, seen string, reader func() string) string {
+	onTarget := func(table string) string {
+		return table + `.to_kind = ` + alias + `.to_kind and ` + table + `.to_id = ` + alias + `.to_id`
+	}
+	readableHolder := `exists (select 1 from block_refs readable_holder where ` + onTarget("readable_holder") +
+		` and readable_holder.artifact_id::text = ` + alias + `.from_id` + readableBlock("readable_holder.from_node", seen, reader) + `)`
+	shownByItsExcerpt := `exists (select 1 from refs excerpt_ref where excerpt_ref.from_kind = 'artifact'
+		and excerpt_ref.from_id = ` + alias + `.from_id and ` + onTarget("excerpt_ref") + ` and case
+		when excerpt_ref.excerpt_block_id is null then false
+		when exists (select 1 from block_refs excerpt_holder where excerpt_holder.artifact_id = excerpt_ref.from_id::uuid
+			and excerpt_holder.block_id = excerpt_ref.excerpt_block_id and ` + onTarget("excerpt_holder") + `) then false
+		when not exists (select 1 from document_blocks excerpt_block where excerpt_block.artifact_id = excerpt_ref.from_id::uuid
+			and excerpt_block.block_id = excerpt_ref.excerpt_block_id` + readableBlock("excerpt_block.node_id", seen, reader) + `) then false
+		else not ` + readableHolder + ` end)`
+	holds := blockHolds(alias, "artifact", "block_refs", "artifact_id")
+	return mentionHeld(alias, `(`+holds+` and not `+shownByItsExcerpt+`)`)
+}
+
+func mentionHeld(alias, documentHolds string) string {
+	holders := []string{documentHolds}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		holders = append(holders, blockHolds(alias, string(item), tables.refs, tables.item))
@@ -632,7 +655,7 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		return nil, err
 	}
 	if len(query.onlyEdges) > 0 {
-		rows, err := q.Query(ctx, statement+edgeRowsOrder, query.planned(args)...)
+		rows, err := q.Query(ctx, statement+edgeRowsOrder, plannedWithValues(args)...)
 		if err != nil {
 			return nil, fmt.Errorf("read graph edges: %w", err)
 		}
@@ -671,7 +694,11 @@ func scanEdgeRows(rows pgx.Rows) ([]edgeRow, error) {
 const edgeRowsOrder = " order by created_at desc, kind, other_kind, other_id, at_block"
 
 func edgeRowsStatement(who model.Actor, query Query) (statement string, args []any, seen string, err error) {
-	if query.viewer != nil && query.Direction != "in" {
+	heldFor := query.viewer
+	if heldFor == nil {
+		heldFor = query.heldFor
+	}
+	if heldFor != nil && query.Direction != "in" {
 		return "", nil, "", errors.New("read graph edges: the reader's access rule holds the sources of an in read alone")
 	}
 	kind := `'` + query.Kind + `'`
@@ -688,9 +715,15 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	seen = "$" + strconv.Itoa(len(args)+1)
 	args = append(args, VisibilityArg(who))
 	var arms string
+	var reader func() string
 	switch {
 	case query.Direction == "in":
-		source := `not ` + heldByABlock("g")
+		held := heldByABlock("g")
+		if heldFor != nil {
+			reader = readerArgument(binder(&args), *heldFor)
+			held = heldByAReadableBlock("g", seen, reader)
+		}
+		source := `not ` + held
 		if document && query.WholeDocuments {
 			// The document's citers, each by its own edges: a document's, an ask's, a comment's
 			// or a message's blocks are listed by their item.
@@ -803,7 +836,7 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	}
 	bind := binder(&args)
 	if query.viewer != nil {
-		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", seen, readerArgument(bind, *query.viewer)))
+		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", seen, reader))
 	}
 	if len(query.onlyEdges) > 0 {
 		kinds, fromKinds, fromIDs, named := make([]string, len(query.onlyEdges)), make([]string, len(query.onlyEdges)),
@@ -818,10 +851,7 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	return sql.String(), args, seen, nil
 }
 
-func (query Query) planned(args []any) []any {
-	if len(query.onlyEdges) == 0 {
-		return args
-	}
+func plannedWithValues(args []any) []any {
 	return append([]any{pgx.QueryExecModeDescribeExec}, args...)
 }
 
@@ -1218,6 +1248,9 @@ func resolveNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKe
 	return resolveNodesWith(ctx, q, who, byRefKey, rows, nodeRegistry)
 }
 
+// resolveNodesWith is resolveNodes resolving each kind through registry in place of nodeRegistry,
+// as a build whose registry is registry would: a test reads an older build's answer through it
+// without writing the package's registry under every other test of the process.
 func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, rows []edgeRow, registry map[string]nodeKind) (map[[2]string]resolvedNode, error) {
 	byKind := make(map[string][]string)
 	seen := make(map[[2]string]struct{})
@@ -1303,6 +1336,10 @@ func loadStoreNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	return rows.Err()
 }
 
+// loadIssueNodes resolves issue nodes. An issue is made by its creator; its last change is the
+// latest event that wrote its own fields (issue.created, issue.updated, issue.closed: a claim, a
+// deploy notice or a comment is no change of it), by that event's actor. It belongs to its parent
+// issue, which has no versions. Its status is read in the same statement, for TargetNames.
 func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("issue", "i.key", "$1::text[]", "$2")
 	rows, err := q.Query(ctx, storedWith+`
@@ -1340,6 +1377,35 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 	return rows.Err()
 }
 
+// loadArtifactNodes resolves artifact nodes. An artifact is made by its creator; its last change
+// is its latest version, by that version's authors. It belongs to its issue, else to the session
+// whose conversation owns it, else (a project document) to no node. A document its delete marked
+// still resolves, as a deleted post does, carrying the row's mark (DeletedAt, DeletedBy): every
+// reference to it and from it stays, and the mark is what tells a reader why its text is not
+// shown. Its name is still the words it is named by, which the delete keeps.
+//
+// The address of a retired document of an issue (artifact_retirements, docs.RetireDocument),
+// `dispatch://KEY/artifact/<slug>` read by its ref_key, resolves to the issue KEY, whose node it
+// answers in the document's place, while the document is not deleted: the document plays no part
+// in its issue any more, and a citation of it stays valid and reaches what took its place, the
+// issue and its reads. Until its restore, a deleted retired document keeps its own address and
+// its deleted mark.
+// The document read by its uuid is the document still, so its versions, its blocks
+// and its own edges stay readable. Whether a document is retired, and its deleted mark, are each
+// read through a lateral join that its limit keeps the planner from flattening, so that each
+// document probes artifact_retirements and artifact_deletions by their primary keys, where an
+// exists in the select list, like a flattened join, is hashed over the whole table once the
+// planner expects enough documents.
+//
+// One artifact is bound as itself, as one block is (blockNodesAddressed): that is what every read
+// of one node asks for - the document a block's address names, read before the block - and an
+// equality on an index each of whose values is one row's (artifacts_ref_key_key for a ref_key,
+// artifacts_id_text for a uuid) is a plan Postgres builds the same whether or not it knows the
+// value, so it keeps one plan for the statement. Bound as an array of one, the plan made for the
+// value in hand, which reads one element, was costed below the generic plan, which reads an array
+// of unknown length as one of ten, so the read of one document was planned again on every
+// execution: 0.5 to 1.0 ms of planning against 0.2 ms to run, over the read-cost corpus (check
+// c-read-cost).
 func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	column := `a.id::text`
 	if byRefKey {
@@ -1443,6 +1509,21 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 	return nil
 }
 
+// loadBlockNodes resolves block nodes, addressed '<document ref_key>#<block id>', from the
+// current blocks of their documents' latest indexed versions. A block no current version holds
+// has no row and resolves to nothing, so every edge at it is omitted until a version holds its
+// id again; so does every block of a document an earlier build's delete marked, whose block rows
+// stay. A block is made by the authors of the version
+// that first held it, when Dispatch knows that version (blockFirstVersion); its last change is its
+// changed version, by that version's authors. It belongs to its document at its changed version.
+// Its text_sha256 is read with its stored excerpt, which its document's index wrote beside it
+// (resolvedNode.textSum).
+//
+// Its predicate and its stored state and visibility are read in one probe of its `graph_nodes`
+// row rather than two (visibleStoredKind), since a read of a document's every block, or of the
+// 5,000 blocks a list of links points from, answers thousands of them at once.
+//
+// Its joins to artifacts and artifact_versions are lateral probes by key (nodeLoader).
 func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	return loadBlockNodesIn(ctx, q, who, ids, blockScopeOf(ids), nodes)
 }
@@ -1581,6 +1662,26 @@ func anchorVersion(alias string) string {
 	return `case when ` + alias + `.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (` + alias + `.anchor->>'version')::int end`
 }
 
+// loadAskNodes resolves ask nodes. An ask is made by its author. Its last change is its own edit
+// (edited_at: its wording, a block ask's settlement, an approval request's version move), by the
+// editor the latest ask.edited event names; an answer or a resolution is no change of it. It
+// belongs to the document it is written on: the one its anchor names, when the anchor's
+// artifact_id casts to a uuid, at the anchored version; a block ask's document, at the version
+// that first held its block when Dispatch knows it (blockFirstVersion); an approval request's
+// document, at the version it named when it opened (written_version); the document that owns it,
+// at the version current when it was written (written_version). An ask written on no document
+// belongs to its issue.
+//
+// An artifact_id that casts to no uuid names no document, so such an anchor falls through to the
+// branch below - the ask's block document, at that branch's version - exactly as an anchor
+// carrying no artifact_id at all does, and as both search arms link the same ask. The version and
+// the document therefore always come from one branch.
+//
+// The edit lookup repeats events_ask_payload_id's type list (migration 0030), so the planner can
+// prove the partial index serves it.
+//
+// An ask a project document owns carries that document's name beside its node
+// (projectDocumentName), read from the row that gives its reference the document's slug.
 func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("ask", "k.id::text", "$1::uuid[]::text[]", "$2")
@@ -1641,6 +1742,19 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 	return rows.Err()
 }
 
+// loadCommentNodes resolves comment nodes. A comment is made by its author, and only its author
+// edits it, so its last change is its author at edited_at; a resolution is no change of it, and
+// a delete is no change of it either: it is the mark model.DeletedPostMark reads, which the node
+// carries beside the empty body a delete leaves. A reply that names a block it answers belongs to
+// that block, another reply to its thread's head comment, a comment in an ask's thread to the
+// ask, and another comment to the document it is written on: the one its anchor names, at the
+// anchored version, else the document that owns it, at the version current when it was written
+// (written_version). A comment written on no document belongs to its issue. A reply shares its
+// head's owner, and so the owner its reference, and the reference of the block it names, are
+// written under.
+//
+// A comment a project document owns carries that document's name beside its node
+// (projectDocumentName), read from the row that gives its reference the document's slug.
 func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("comment", "c.id::text", "$1::uuid[]::text[]", "$2")
 	rows, err := q.Query(ctx, storedWith+`
@@ -1696,6 +1810,14 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	return rows.Err()
 }
 
+// loadMessageNodes resolves message nodes. A message is made by its author, and only its author
+// edits it (PATCH /api/v1/messages/{id}, NOT_AUTHOR), so its last change is its author at
+// edited_at, as a comment's is, and a delete is the mark model.DeletedPostMark reads, which the
+// node carries beside the empty body a delete leaves. A reply that names a block it answers
+// belongs to that block, another reply to the message it answers, which shares its issue, and
+// another message to its issue; a direct message belongs to no node.
+//
+// Its join to issues is a lateral probe by key (nodeLoader).
 func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("message", "m.id::text", "$1::uuid[]::text[]", "$2")
 	rows, err := q.Query(ctx, storedWith+`

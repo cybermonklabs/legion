@@ -95,7 +95,7 @@ func readableScope(ctx context.Context, q store.Queryer, who model.Actor, viewer
 	statement := blockScopeSelect(rows, seen, readerArgument(binder(&args), viewer))
 	var blocks int
 	var documents []string
-	if err := q.QueryRow(ctx, statement, query.planned(args)...).Scan(&blocks, &documents); err != nil {
+	if err := q.QueryRow(ctx, statement, plannedWithValues(args)...).Scan(&blocks, &documents); err != nil {
 		return 0, nil, fmt.Errorf("read the scope of %s's blocks for %s: %w", issue, who.ID, err)
 	}
 	return blocks, documents, nil
@@ -112,9 +112,16 @@ func readableBlocks(ctx context.Context, q store.Queryer, who model.Actor, viewe
 }
 
 func readableBlock(id, seen string, viewer func() string) string {
-	return loaderVisible(BlockNodeKind, id, seen) + ` and not exists (select 1 from document_blocks withheld_block
-			join artifacts withheld_document on withheld_document.id = withheld_block.artifact_id
-			where withheld_block.node_id = ` + id + ` and not coalesce(` + documentReadable("withheld_document", seen, viewer) + `, false))`
+	return loaderVisible(BlockNodeKind, id, seen) + ` and ` + blockHoldersReadable(id, seen, viewer, `true`,
+		`not exists (select 1 from artifacts named_document where named_document.ref_key = split_part(`+id+`, '#', 1)
+			and not coalesce(`+documentReadable("named_document", seen, viewer)+`, false))`)
+}
+
+func blockHoldersReadable(id, seen string, viewer func() string, held, unheld string) string {
+	return `coalesce((select case when count(*) = 0 then ` + unheld + `
+			else bool_and(coalesce(` + documentReadable("holding_document", seen, viewer) + `, false)) and bool_or(` + held + `) end
+		from document_blocks holding_block join artifacts holding_document on holding_document.id = holding_block.artifact_id
+		where holding_block.node_id = ` + id + `), false)`
 }
 
 func referencedByBlockKeys(candidates []referencedByCandidate) []inEdgeKey {
