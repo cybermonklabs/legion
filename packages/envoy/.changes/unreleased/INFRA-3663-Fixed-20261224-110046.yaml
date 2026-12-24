@@ -24,14 +24,23 @@ body: |-
   - Each pass spends at most 300 stored-message reads on the lanes' stretches, one every 200 ms,
     and leaves the rest for the next pass: for an unseen lane its last copy and its cursor, then up
     to the scan bound of copies by subject, after which the stretch starts past the last copy it
-    named. So no pass reads one part of a stretch twice. A drain's read of a stretch no pass named
-    waits its turn on the same spacing. Each pass logs `listener kept role sweep pass` with its
-    lanes, stretch reads, copies, open stretches and unseen lanes, and
+    named. A drain's read of a stretch no pass named waits its turn on the same spacing, and the
+    copy it finds moves the stretch's start for the next pass. A stretch read that takes over 1 s
+    doubles the spacing of the rest of that pass's reads, up to one read every 4 s, and logs the
+    lane, the read's duration and the new spacing. Each pass logs `listener kept role sweep pass`
+    with its lanes, stretch reads, copies, open stretches and unseen lanes, and
     `envoy_role_kept_sweep_stretch_reads_total` counts the stretch reads.
-  - The bound is soft. A read by subject from a lane's cursor still loads the blocks between the
-    cursor's copy and the lane's next copy, as a drain did before this change: the budget bounds how
-    many such reads a pass makes and how close together, not how long one is. Every copy is still
-    ended, with its dead letter or its Dispatch expiry notice, however long it waits.
+  - The guarantee is soft. The budget bounds how many reads by subject a pass makes and how close
+    together, not how long one is: a read from a lane's cursor walks the cold blocks between the
+    cursor's copy and the lane's next copy, as a drain did before this change, and a lane with no
+    cursor can walk from the stream's start, since nats-server v2.15.4 can keep a subject's
+    first-block pointer after the copy in that block left (`filestore.go:6387-6395`) and then
+    probes each block from there (`:10060-10084`, `:3958-3987`). Seeding takes about 2 h for 2,300
+    lanes at 300 reads a pass. A lane waiting to be seeded is not swept, so a copy whose stream
+    retention (72 h) ended before its lane was seeded would leave with no notice; keep windows are
+    at most 3 h (`bus.KeptRoleWindowMax`) and production's oldest held copy was 57 minutes old on
+    2026-12-24 at about 15:55Z, so that case does not arise in practice. Every other copy is still
+    ended, with its dead letter or its Dispatch expiry notice.
   - A walk that fails part way keeps every kept message it read, so the next pass reads on from
     there.
   - A drain, and the scan that decides whether a lane's copies wake its role, read the lane's held

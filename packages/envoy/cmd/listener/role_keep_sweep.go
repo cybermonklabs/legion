@@ -313,11 +313,20 @@ func (p *keptReadPacer) wait(ctx context.Context) error {
 	}
 }
 
+// roleKeepSlowRead is how long a stretch read may take before the pass spaces its next reads
+// further apart, and roleKeepReadSpacingMax the widest spacing it grows to: one read every 4 s
+// loads at most one 8 MiB block every 4 s, 2 MiB/s, on the stream's leader.
+const (
+	roleKeepSlowRead       = time.Second
+	roleKeepReadSpacingMax = 4 * time.Second
+)
+
 // keptReadBudget is one pass's reads of the lanes' open stretches: at most left more, each
-// spaced by the listener's pacer.
+// spaced by the listener's pacer and, once a read of the pass was slow, by spacing too.
 type keptReadBudget struct {
 	left, reads int
 	pacer       *keptReadPacer
+	spacing     time.Duration
 }
 
 func (b *keptReadBudget) take(ctx context.Context, n int) bool {
@@ -329,10 +338,34 @@ func (b *keptReadBudget) take(ctx context.Context, n int) bool {
 		if b.pacer.wait(ctx) != nil {
 			return false
 		}
+		if b.spacing > 0 {
+			wait := time.NewTimer(b.spacing)
+			select {
+			case <-wait.C:
+			case <-ctx.Done():
+				wait.Stop()
+				return false
+			}
+		}
 	}
 	b.left -= n
 	b.reads += n
 	return true
+}
+
+// timed reports a stretch read of lane that took took: one over roleKeepSlowRead doubles the
+// pass's spacing between reads, from roleKeepReadSpacing up to roleKeepReadSpacingMax, and logs
+// the lane, the read's duration and the new spacing.
+func (b *keptReadBudget) timed(cfg listenerDeliveryHandlerConfig, lane keptLane, took time.Duration) {
+	if took <= roleKeepSlowRead {
+		return
+	}
+	b.spacing = min(max(2*b.spacing, roleKeepReadSpacing), roleKeepReadSpacingMax)
+	cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep read a lane slowly, so it spaces the rest of this pass's stretch reads further apart",
+		slog.String("role", lane.role),
+		slog.Duration("keep_for", lane.keepFor),
+		slog.Duration("took", took),
+		slog.Duration("spacing", b.spacing))
 }
 
 // errKeptReadsSpent ends a read the pass's read budget had no room for.
@@ -361,7 +394,21 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, walk
 				break
 			}
 			headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
-			head, err := readKeptLaneHeadSpaced(headCtx, cfg.client, lane, func() bool { return budget.take(ctx, 1) })
+			var started time.Time
+			timeRead := func() {
+				if !started.IsZero() {
+					budget.timed(cfg, lane, time.Since(started))
+				}
+			}
+			head, err := readKeptLaneHeadSpaced(headCtx, cfg.client, lane, func() bool {
+				timeRead()
+				if !budget.take(ctx, 1) {
+					return false
+				}
+				started = time.Now()
+				return true
+			})
+			timeRead()
 			cancelHead()
 			if err != nil && (ctx.Err() != nil || errors.Is(err, errKeptReadsSpent) || keptReadUnanswered(err)) {
 				// The read got no answer: the lane stays unseen for the next pass.
@@ -386,7 +433,9 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, walk
 		next := open.from
 		read := 0
 		for read < cfg.keptScanBound() && next <= open.through && budget.take(ctx, 1) {
+			started := time.Now()
 			stored, err := cfg.client.NextStoredMessage(ctx, lane.subject(), next)
+			budget.timed(cfg, lane, time.Since(started))
 			if err == nil && stored.Sequence > open.through {
 				next = open.through + 1
 				break
