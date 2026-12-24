@@ -35,6 +35,7 @@ INFRA-594's live proof: every Envoy event reaches a real Oh My Pi session and a 
 Manual: it needs a model provider and is never wired into CI.
 
 ```bash
+ANTHROPIC_BASE_URL='https://<model-gateway>' \
 LEGION_TEST_PG_DSN='postgres://postgres@127.0.0.1:<port>/postgres?sslmode=disable' \
   bash scripts/e2e/envoy-session-delivery.sh     # → "ENVOY SESSION DELIVERY: PASS …", exit 0
 
@@ -52,22 +53,25 @@ LEGION_TEST_PG_DSN='postgres://postgres@127.0.0.1:<port>/postgres?sslmode=disabl
 … bash scripts/e2e/envoy-session-delivery.sh --disruptions a --resume-plugins-from origin/main
 ```
 
-The sessions' model key is read from a file, `/var/run/model-gateway-key/key` by default, where every role pod mounts the model gateway's key (no process of the pod carries it in its environment);
-`SESSION_DELIVERY_MODEL_KEY_FILE` names another.
-The script reads it once, into a shell variable it never exports, and hands it to the Oh My Pi and Claude Code sessions it starts alone, as their `ANTHROPIC_API_KEY`, beside `ANTHROPIC_BASE_URL` when the caller sets it;
-it never prints it, and refuses (exit 2) a file it cannot read or one that is empty.
-A run whose `--sessions` names `codex` must name the file explicitly, and the Codex session gets the same value as its model provider's key.
-A caller's own `ANTHROPIC_API_KEY` reaches nothing the run starts.
+By default, the run uses the Legion role pod's projected model gateway token at `/var/run/operator/token`.
+It requires the gateway URL for each selected client.
+It gives Oh My Pi and Claude Code one authenticated loopback proxy, and Codex its own.
+The proxies reread the token file before each upstream request, including after the pod replaces the file.
+A missing or invalid token fails the request without sending it upstream.
+The clients receive only the temporary credentials for those loopback proxies, not the projected token.
+Set `SESSION_DELIVERY_MODEL_KEY_FILE` to a different file to use a static credential.
+The script reads that file once and supplies its value only to the selected clients and the Codex preflight.
+The run refuses (exit 2) a missing, unreadable or empty credential file at setup.
+`--native-attachments` uses a scripted loopback model and reads no model credential.
 
 For browser requests under `--serve`, send `X-Dispatch-User: live-delivery`.
 In Playwright, set it in `extraHTTPHeaders`.
 The local stack trusts this header through `DISPATCH_IDENTITY=header:X-Dispatch-User` and `DISPATCH_IDENTITY_HEADER_TRUSTED=1`.
 
 Only `--serve` accepts `--log-model-requests`.
-This option gives the Oh My Pi and Claude Code sessions it starts a logging proxy in front of the model gateway that `ANTHROPIC_BASE_URL` specifies.
-A Codex session calls `SESSION_DELIVERY_CODEX_BASE_URL` itself, not through the proxy, so the proxy logs none of its requests.
-The proxy writes one JSON line per request to `logs/model-requests.jsonl` in the evidence directory.
-It records header names, the model, and the thinking configuration, but no header values or messages.
+It enables logging on the Oh My Pi and Claude Code proxy, or starts that proxy for a static credential.
+It writes one JSON line per request to `logs/model-requests.jsonl` in the evidence directory: header names, the model and the thinking configuration, but no header values or messages.
+Codex requests are never included.
 
 The printed `kill -USR2 <pid>` restarts only Oh My Pi: a SIGKILL, then `omp --resume <session file>` under the same session ID, done at `Oh My Pi restart complete:`.
 Under `--conversation-fixtures`, each restart writes `conversation.json` again, with the restarted session's new logs, the bridge's inbox and each session's launch count, which a driver waits on.
@@ -91,7 +95,7 @@ A run that names no `codex` reads none of the Codex inputs, needs neither `npm` 
 Every run builds pi-envoy, claude-envoy and the bridge and checks Oh My Pi and Claude Code, whichever sessions it starts.
 
 `codex` is a real Codex CLI session on listener `shared`, the counterpart of the Claude Code session.
-Before anything is built or started, the run refuses (exit 2) each of its three inputs that is unset, naming it: `SESSION_DELIVERY_MODEL_KEY_FILE`, `SESSION_DELIVERY_CODEX_BASE_URL` and `SESSION_DELIVERY_CODEX_MODEL`.
+Before anything is built or started, the run refuses (exit 2) a missing `SESSION_DELIVERY_CODEX_BASE_URL` or `SESSION_DELIVERY_CODEX_MODEL`, naming the missing input.
 It also refuses a base URL that [`lib/model-endpoint.sh`](./lib/model-endpoint.md#libmodel-endpointsh)'s `model_base_url_refusal` refuses, a `.codex-pin` whose first field is not `0.171.0`, the release `packages/dispatch/e2e/acceptance/outside-agent-codex-install.sh` pins, and a missing `npm` or `tmux`.
 Before any session starts, that file's `codex_install_pinned`, which installs the outside agent's Codex leg's Codex too, installs Codex with `npm install --prefix <evidence>/codex --no-save --no-audit --no-fund --ignore-scripts --loglevel=error @openai/codex@0.171.0`.
 Before any installed code runs, it compares the integrity npm's hidden lockfile (`codex/node_modules/.package-lock.json`) records for `node_modules/@openai/codex` and `node_modules/@openai/codex-linux-x64` with the two values that file pins.
@@ -99,7 +103,7 @@ It then runs the native binary, `node_modules/@openai/codex-linux-x64/vendor/*/b
 A failed install, a missing or different integrity, a missing binary or another version fails the run (exit 1).
 Its one line names npm's log under `logs/` for a failed install or a missing binary, the lockfile with the integrity it recorded and the pinned one for an integrity, and the binary with what it printed and its log under `logs/` for another version; it quotes none of those logs.
 
-The model preflight follows, with the key the script read once from `SESSION_DELIVERY_MODEL_KEY_FILE`.
+The model preflight uses the same base URL and client credential the session will use: the loopback proxy in projected mode and `SESSION_DELIVERY_CODEX_BASE_URL` directly with an explicit static credential file.
 `GET <base>/models` must answer 200 and list the model.
 Then one non-streaming `POST <base>/responses` of `{"model": <model>, "input": "Reply with the one word: ready.", "stream": false}` must answer 200 with `status` `completed`, no `error`, and an assistant message whose `output_text` is not empty.
 The key reaches curl in a 0600 header file in a private directory under `/tmp`, which the preflight removes when it returns.
@@ -109,9 +113,9 @@ codex-envoy is built and packed from the tree the other plugins come from, as `r
 Its build copies the `dist/` the run already built for claude-envoy from that tree (`--dist`), so the plugin's bundles are built once.
 Codex's own `codex plugin marketplace add` and `codex plugin add` install it from a marketplace of the run's own into the session's own Codex home, `sessions/codex/codex-home`, beside its own `HOME` and outside its `TMPDIR`.
 Its `envoy.json` names listener `shared`, a proxy of its own and, under `--serve`, this run's Dispatch with the agent token, as the Claude Code session's does.
-Its `config.toml` points its model provider at `SESSION_DELIVERY_CODEX_BASE_URL` with the Responses wire API, and runs `SESSION_DELIVERY_CODEX_MODEL`.
-Codex runs in a tmux server of its own, on a socket in that private directory, with the key in its environment alone, as `LIVE_DELIVERY_MODEL_KEY`, the variable its provider's `env_key` names.
-The script puts the key in no process argument, log, banner line or evidence file of its own.
+Its `config.toml` uses the Responses wire API and `SESSION_DELIVERY_CODEX_MODEL`, with the same base URL as the preflight.
+Codex runs in a tmux server of its own, on a socket in that private directory, with the client credential in `LIVE_DELIVERY_MODEL_KEY`, the variable its provider's `env_key` names.
+The script puts no credential in a process argument, log, banner line or evidence file of its own.
 When Codex shows its screen for a model it would replace, the run answers "Use existing model" ([`lib/codex-host.sh`](./lib/codex-host.md#libcodex-hostsh)'s `codex_ready`), so the session keeps `SESSION_DELIVERY_CODEX_MODEL`.
 Its first prompt makes its plugin's SessionStart hook write a record naming the session id Codex minted and its rollout transcript, under `sessions/codex/codex-home`.
 The run then waits for that session to register with listener `shared`, and the banner prints its `Codex session`, `CODEX_HOME` and `transcript` lines.
@@ -270,9 +274,9 @@ It says so only on the evidence of its own `events.jsonl`, read back and holding
 | input | default | meaning |
 | :--- | :--- | :--- |
 | `LEGION_TEST_PG_DSN` | required | a loopback Postgres with pgvector; the run creates and force-drops a database of its own there with `psql`, gives Dispatch the connection string [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `run_database_url` rebuilds for that database, and refuses the DSN in `setup`, before any build or service, when [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) refuses the host or the rebuild |
-| `SESSION_DELIVERY_MODEL_KEY_FILE` | `/var/run/model-gateway-key/key`; required by name with `--sessions` naming `codex` | the file holding the sessions' model key, read once, handed to Oh My Pi and Claude Code alone as their `ANTHROPIC_API_KEY` and to a Codex session alone as its model provider's key, and never printed; the default is where every role pod mounts its model gateway's key |
-| `ANTHROPIC_BASE_URL` | unset | when set, passed to Oh My Pi and Claude Code only, beside the key: a model gateway whose key the key file holds; an issue pod has no Anthropic key of its own; its `ANTHROPIC_BASE_URL` names its model gateway, and `/var/run/model-gateway-key/key` holds that gateway's key |
-| `SESSION_DELIVERY_CODEX_BASE_URL` | required with `--sessions` naming `codex` | the OpenAI Responses-compatible base URL, its `/v1` included, that the Codex session's model provider calls and the preflight holds to the key |
+| `SESSION_DELIVERY_MODEL_KEY_FILE` | `/var/run/operator/token` | the projected credential the local proxies reread on every request; another file specifies a static credential |
+| `ANTHROPIC_BASE_URL` | required with the projected token for Oh My Pi or Claude Code, or with `--log-model-requests` | the upstream model endpoint for Oh My Pi and Claude Code |
+| `SESSION_DELIVERY_CODEX_BASE_URL` | required with `--sessions` naming `codex` | the upstream OpenAI Responses-compatible base URL, including `/v1` |
 | `SESSION_DELIVERY_CODEX_MODEL` | required with `--sessions` naming `codex` | the model the Codex session runs, which `GET <base>/models` must list and the preflight's turn runs |
 | `SESSION_DELIVERY_OMP` | `omp` on `PATH`, else `/opt/omp/bin/omp` | the Oh My Pi executable to run; `host_tool` resolves it to a file without shell functions or builtins and replaces a mise shim, then the script makes the path absolute |
 | `SESSION_DELIVERY_MODEL` | `claude-haiku-4-5` | both sessions' model (Oh My Pi gets `anthropic/<model>`) |

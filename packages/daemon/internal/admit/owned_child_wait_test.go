@@ -121,22 +121,6 @@ func owTask(t *testing.T, pool *pgxpool.Pool, task string) record.PlanTask {
 	return row
 }
 
-func owJoinsEnd(t *testing.T, pool *pgxpool.Pool, admission *Admission, tasks ...string) {
-	t.Helper()
-	for _, id := range tasks {
-		task := owTask(t, pool, id)
-		if task.StepWait != record.StepWaitJoin {
-			continue
-		}
-		fact := intake.TaskJoined{Issue: spParent, Generation: 1, Task: id, Branch: task.BranchOf(spParent), Needs: task.Needs,
-			Attempt: task.JoinAttempt, Head: "head-" + id, SourceHeads: map[string]string{}, Inputs: map[string]string{}}
-		result, err := applyRankedFact(t, context.Background(), pool, "outbox", "join-"+id, fact, admission.engine, admission)
-		if err != nil || result.Refusal != nil || result.Unspent || result.Duplicate {
-			t.Fatalf("end the join of task %s of %s = %+v (%v), want it taken", id, spParent, result, err)
-		}
-	}
-}
-
 func owKept(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule, at phase.Phase) int {
 	t.Helper()
 	if rule.KeepsSlotAt(issue(t, pool, spParent), at) {
@@ -152,8 +136,6 @@ func owAdmitted(t *testing.T, rule record.SlotRule) (*pgxpool.Pool, *Admission, 
 	wait := owSeedWaiting(t, pool)
 
 	applyOwnersCall(t, pool, admission, "version-2", owAddedTasks(t))
-	owJoinsEnd(t, pool, admission, "b", "c")
-
 	t.Run("admitted-aggregate", func(t *testing.T) {
 		got := issue(t, pool, spParent)
 		if got.Phase != phase.Implementing || !owSameWait(got.ChildrenWait, wait) {
@@ -194,13 +176,12 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 							{ID: "d", Text: "Do d.", Steps: []plan.Step{{Role: "implementer", Key: "d"}}},
 							{ID: "z", Text: "Do z.", Needs: []string{"a", "b", "c", "d"}, Steps: []plan.Step{{Role: "tester"}}},
 						}}})
-				owJoinsEnd(t, pool, admission, "d")
 
 				t.Run("running-place", func(t *testing.T) {
 					if d := owTask(t, pool, "d"); d.State != record.TaskRunning ||
 						d.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) ||
 						d.StepWait != record.StepWaitNone || d.StepWaitSince != nil {
-						t.Fatalf("task d of %s after its join = %+v, want it running at step 1 with no step wait", spParent, d)
+						t.Fatalf("task d of %s after version 3 = %+v, want it running at step 1 with no step wait", spParent, d)
 					}
 				})
 				t.Run("queued-starts", func(t *testing.T) {

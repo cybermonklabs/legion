@@ -9,13 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -113,7 +113,8 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 		{
 			name: "GitHub cannot be reached at all",
 			trouble: func(t *testing.T, f *profileFixture) {
-				f.Minters[policy.TypeGitHubApp] = secrets.GitHubApp{Base: "http://" + testport.Refused(t)}.Mint
+				refused := secrets.GitHubApp{Base: "http://" + testport.Refused(t)}
+				f.Minters[policy.TypeGitHubApp] = requests.TypeMinter{Mint: refused.Mint, Metadata: refused.Metadata}
 			},
 			reason: "GitHub's answer decided nothing about the narrowing",
 			want:   requests.ErrMintFailed,

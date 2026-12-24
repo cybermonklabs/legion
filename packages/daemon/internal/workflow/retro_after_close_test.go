@@ -188,7 +188,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 
 func finishRetroWalkAncestry(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string) {
 	t.Helper()
-	queued := issueOutboxOf(t, pool, key, string(record.OutboxKindTaskBranch))
+	queued := issueOutboxOf(t, pool, key, string(record.OutboxKindTaskAttestationRead))
 	var fact intake.TaskJoined
 	var rowID int64
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
@@ -203,14 +203,14 @@ func finishRetroWalkAncestry(t *testing.T, pool *pgxpool.Pool, engine *Engine, k
 		if !found || run.Ref.Task() != at.ID {
 			return fmt.Errorf("task %s waits for ancestry without its current stored run", task)
 		}
-		var read record.TaskBranch
+		var read record.TaskAttestationRead
 		for _, row := range queued {
-			var payload record.TaskBranch
+			var payload record.TaskAttestationRead
 			if err := json.Unmarshal(row.payload, &payload); err != nil {
 				return err
 			}
-			if payload.ReadAttestations && payload.Generation == s.issue.Generation && payload.Task == task &&
-				payload.Attempt == at.JoinAttempt && at.ReadsRun(run, payload.AttestationPosition, payload.AttestationEntry) {
+			if payload.Generation == s.issue.Generation && payload.Task == task && payload.Attempt == at.JoinAttempt &&
+				at.ReadsRun(run, payload.AttestationPosition, payload.AttestationEntry) {
 				rowID = row.id
 				read = payload
 				break
@@ -806,21 +806,6 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-209", "done")
 			assertRetroOwed(t, r.pool, "LEGION-209", 3, mark)
-		}},
-		row{"c8 a parent held before its retro for its children, a person's done", func(t *testing.T) {
-			r := newRetroRig(t)
-			r.root(t, phase.Admitted)
-			seedStepsPlan(t, r.pool, "LEGION-208", 1, "implementer", "reviewer")
-			r.member(t, heldParentChild, "LEGION-208", phase.Implementing, 43)
-			move(t, r.pool, r.engine, "LEGION-208", TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-			approveReview(t, r.pool, r.engine)
-			if held := issueRecord(t, r.pool, "LEGION-208"); !record.HeldForChildren(*held) {
-				t.Fatalf("the parent = %+v, want it held before its retro for its children", held)
-			}
-			mark := lastOutboxID(t, r.pool)
-			r.person(t, "LEGION-208", "done")
-			assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
 		}},
 		row{"c9 a parent that never started a phase of its own, whose child started, a person's done", func(t *testing.T) {
 			r := newRetroRig(t)

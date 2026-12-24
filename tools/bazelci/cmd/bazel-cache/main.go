@@ -1,19 +1,3 @@
-// Command bazel-cache reads CI execution evidence:
-//
-//   - ran reads a run's invocation directories, or a job's results artifact for each invocation
-//     directory in it, and prints, for each target an invocation requested, whether it failed,
-//     ran or a cache served it, and compares the targets that were not served with a list
-//     (ran.go); with --diff it instead compares the spawn input keys of a baseline run's
-//     invocations with the current run's (ran_diff.go);
-//   - verdict reads one native BEP file and an explicit requested-label file, retaining confirmed
-//     check failures even when later evidence is incomplete (verdict.go);
-//   - daily compares two distinct invocations' JSON-lines BEP files against an explicit target
-//     list, rejects reuse in the second invocation, and keeps each target's evidence pair (daily.go).
-//
-// Exit codes: 0 done, 1 a failure (for ran --compare or ran --diff, a difference; for daily, a
-// difference, replayed invocation, reused fresh result or incomplete evidence), 2 a usage error. verdict reports
-// PASS, FAIL and INCOMPLETE in JSON and exits 0 for each. Only verdict --follow exits 3 for a
-// confirmed native failure whose marker write failed; other CLI errors are never check verdicts.
 package main
 
 import (

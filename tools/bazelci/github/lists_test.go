@@ -14,9 +14,6 @@ import (
 	"time"
 )
 
-// TestWorkflowRunsReadsAnIntervalOfMoreThanOneQueryListsInParts lists 2,500 runs, one every 36
-// seconds over 25 hours, from a server that, as GitHub does, lists at most 1,000 runs of a query
-// whatever its total_count.
 func TestWorkflowRunsReadsAnIntervalOfMoreThanOneQueryListsInParts(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
@@ -135,9 +132,6 @@ func repeat(n int, at time.Time) []time.Time {
 	return times
 }
 
-// An artifact of the window can sit on the page after a page that reaches before the start, since
-// GitHub lists by id: a walk reads on until a whole page is older than the start by the margin, and
-// says how much newer than an earlier page's oldest the artifact was.
 func TestAnInWindowArtifactAfterAPageThatReachesBeforeTheStartIsListed(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
@@ -196,11 +190,6 @@ func TestANamedListThatEndsShortOfWhatGitHubCountsIsAnError(t *testing.T) {
 	}
 }
 
-// A deletion during a walk shifts the later pages up, so that walk skips the artifact that moved
-// onto a page it had read, and gives one that is gone. The walks after it disagree with it, and
-// since an artifact one walk gave is gone, the list is an error, which the next reading walks again.
-// A walk that alone lacked an artifact is settled by the next pair; a list that never settles is
-// an error.
 func TestEachNameIsWalkedTwiceAndAnArtifactThatVanishesIsAnError(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
@@ -255,9 +244,6 @@ func TestEachNameIsWalkedTwiceAndAnArtifactThatVanishesIsAnError(t *testing.T) {
 	}
 }
 
-// What every walk gave counts: the disorder a walk saw before a retry is the listing's even when
-// the settled pair saw less, and an artifact of the window that an unsettled walk gave must be in
-// the settled pair.
 func TestEveryWalkCountsTowardTheListing(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
@@ -358,8 +344,6 @@ func TestBranchCommitsListsEveryPage(t *testing.T) {
 	}
 }
 
-// TestARateLimitedReadWaitsAsGitHubSaysAndTriesAgain answers a read with GitHub's two forms of a
-// spent budget, then with the answer.
 func TestARateLimitedReadWaitsAsGitHubSaysAndTriesAgain(t *testing.T) {
 	t.Parallel()
 	reset := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)

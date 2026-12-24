@@ -23,8 +23,8 @@ go_test(
     srcs = ["topology_test.go"],
     deps = [
         ":topology",
-        "//packages/envoy/cievidence",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_nats_go//:nats_go",
     ],

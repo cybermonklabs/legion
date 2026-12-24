@@ -224,7 +224,6 @@ export function timestamp(value: string | null | undefined, where: string): bigi
   );
   const millis = Date.parse(value ?? "");
   requireEvidence(fraction && Number.isFinite(millis), `${where} has no valid timestamp`);
-  // Dispatch can record two events inside the same millisecond.
   return BigInt(millis) * 1_000_000n + BigInt((fraction[1] ?? "").padEnd(9, "0").slice(3));
 }
 

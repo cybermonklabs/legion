@@ -213,6 +213,7 @@ describe("a relay socket", () => {
     });
     const registerWithNoRelay = (relayMissing: string) =>
       registerWithRelay({
+        counts: () => true,
         relay: undefined,
         relayMissing,
         ownAgentSubject: "notifications.agent.ses_a",

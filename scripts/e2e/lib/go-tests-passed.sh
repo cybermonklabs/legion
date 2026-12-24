@@ -15,6 +15,7 @@ go_tests_passed() {
   done
   for name in "$@"; do
     GO_TESTS_PASSED_LINE="--- PASS: $name (" awk '
+      { if (substr($0, 1, 1) == "\026") $0 = substr($0, 2) }
       index($0, ENVIRON["GO_TESTS_PASSED_LINE"]) == 1 { found = 1; exit }
       END { exit !found }
     ' <"$log" || missing+="${missing:+ }$name"

@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
-	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -105,6 +105,7 @@ type claudeKeeper struct {
 	configDir             string
 	session               string
 	conn                  *ompsessions.Conn
+	tablesOff             bool
 	transcript, record    *keptFile
 	appendRow, replaceRow rowWrite
 	ctx                   context.Context
@@ -160,6 +161,7 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 		return nil, refuse("%v", err)
 	}
 	k := &claudeKeeper{log: log, sessions: sessions, configDir: configDir, session: session,
+		tablesOff: !ompsessions.CreatesTables(shimwire.EnvValue(env, ompsessions.CreateTableVariable)),
 		appendRow: ompsessions.Append, replaceRow: ompsessions.Replace, quit: make(chan struct{}), done: make(chan struct{}),
 		transcript: &keptFile{lines: true, marker: resume == "", keptState: keptState{saved: ompsessions.Absent}},
 		record:     &keptFile{path: filepath.Join(configDir, "legion-phase-stall-"+session+".json"), keptState: keptState{saved: ompsessions.Absent}}}
@@ -184,13 +186,13 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 	}
 	ctx, cancel := context.WithTimeout(parent, resumeLookupTimeout)
 	defer cancel()
-	if conn != nil && ompsessions.CreateTables(ctx, conn) != nil {
+	if conn != nil && k.ensureTables(ctx, conn) != nil {
 		closeSessions(conn)
 		conn = nil
 	}
 	if conn == nil {
 		var err error
-		if conn, err = k.sessions.dial(ctx, ompsessions.CreateTables); err != nil {
+		if conn, err = k.sessions.dial(ctx, k.ensureTables); err != nil {
 			return fmt.Errorf("keep Claude Code session %s: %v", k.session, err)
 		}
 	}
@@ -214,12 +216,16 @@ func (k *claudeKeeper) connect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := ompsessions.CreateTables(ctx, conn); err != nil {
+	if err := k.ensureTables(ctx, conn); err != nil {
 		closeSessions(conn)
 		return err
 	}
 	k.conn = conn
 	return nil
+}
+
+func (k *claudeKeeper) ensureTables(ctx context.Context, conn *ompsessions.Conn) error {
+	return ompsessions.EnsureTables(ctx, conn, !k.tablesOff)
 }
 
 func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {

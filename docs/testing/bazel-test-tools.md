@@ -72,6 +72,8 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `patch` and `tar` declare Ubuntu 24.04's tools from `bazel/deb/patch.lock.json` and `bazel/deb/tar.lock.json`.
   `bun_checkout` also declares `tar` to extract and archive the install.
+  The Bun test macros declare `tar` when the runner filters the copied runfiles or extracts the install archive.
+  If the test itself invokes `tar`, name it in `tools`.
 
 - `playwright_chromium` declares Playwright's Chromium for the Playwright of `bun.lock`, as `playwright install chromium` lays it out: Chrome for Testing, which `chromium.executablePath()` names, its headless shell, which Playwright launches for a headless page, and ffmpeg, which records a page's video, each at the revision that Playwright names.
   The module extension in `bazel/chromium.bzl` pins both Chromium archives and ffmpeg by SHA-256.
@@ -112,7 +114,7 @@ With `--config=ci`, cacheable tests start with a fixed system path.
 `bazel/sh/test-path.sh` prevents managed tool names from resolving to the runner's copies; targets declare those tools to put their runfiles first.
 An `external` test can inherit the caller's path because Bazel does not reuse its result.
 The test leg writes `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` to a runtime rc file for the job's own container, not for job services.
-See [CI caches](../../.github/ci-notes/ci-caches.md) for the encoding.
+See the [identity encoder](../../tools/bazelci/inputidentity/identity.go) for the encoding.
 Both ordinary and fresh test invocations read that file's `test:ci --test_env=NAME=value` lines with `--config=ci`.
 A target whose `env_inherit` names a service key takes the client's value over the file's, so targets must not inherit those keys.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
@@ -123,5 +125,5 @@ An opt-out requires declared inputs and target-owned services where the test use
 The job's server URLs and the directory of its Postgres's test connection budget (`bazel/go/services.bzl#JOB_URLS`) reach an `external` target without its own services: `go_test`, `go_test_part`, `harness_test`, `step_test`, `bun_test` and `bun_script_test` add them to its `env_inherit`.
 A Go target tagged `no-test-services` takes none.
 Neither `.bazelrc` nor a configuration's flags pass them to a test.
-Neither a test's duration nor a comparison of its own results decides whether its result is reused (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
+Neither a test's duration nor a comparison of its own results decides whether its result is reused.
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.

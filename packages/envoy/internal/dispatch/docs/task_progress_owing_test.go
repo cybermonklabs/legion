@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -477,7 +477,7 @@ func TestAPublishThatFailsKeepsItsOwedRow(t *testing.T) {
 	keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 	rig := newLifetimeRig(t, database)
 	beforeWrite, afterWrite := newParkOnce(t), newParkOnce(t)
-	rig.test.inPublish = func(_ context.Context, pid uint32) { beforeWrite.park(pid) }
+	rig.test.inPublish = func(_ context.Context, tx pgx.Tx) { beforeWrite.park(tx.Conn().PgConn().PID()) }
 	rig.test.publishWritten = func(_ context.Context, pid uint32) { afterWrite.park(pid) }
 	returned := reconcileInTheBackground(t, rig.service)
 	for _, point := range []struct {

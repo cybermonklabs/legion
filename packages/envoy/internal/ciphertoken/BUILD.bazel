@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_library(
     name = "ciphertoken",
@@ -23,6 +25,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",
@@ -45,6 +48,7 @@ go_test(
         "brokertoken_test.go",
         "connection_test.go",
         "connection_ts_test.go",
+        "deadline_test.go",
         "delegation_test.go",
         "dpopproof_origin_test.go",
         "export_test.go",
@@ -54,10 +58,15 @@ go_test(
         "membership_held_test.go",
         "principal_test.go",
         "resultstoken_test.go",
+        "revocation_model_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "revocation.qnt",
+        "//:bazel_pins",  # keep
+    ],
     embed = [":ciphertoken"],
     services = ["postgres"],
+    tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -69,13 +78,74 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/modelreplay",
+        "@com_authelia_provider_oauth2//handler/rfc9449",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//require",
         "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "ciphertoken_revocation_test",
+    of = "ciphertoken_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAModelCountingFromTheAnswerBreaksTheBound",
+            "TestTheRevocationModelHoldsItsBound",
+        ]),
+        "-test.v",
+    ],
+    data = glob(["testdata/**"]) + [
+        "revocation.qnt",
+        "//:bazel_pins",  # keep
+    ],
+    tools = ["quint"],
+)
+
+# keep
+go_srcs(
+    name = "formal_model_go_srcs",
+    testonly = True,
+    visibility = ["//tests/models:__pkg__"],
+    deps = [":ciphertoken_test"],
+)
+
+# keep
+with_tools_test(
+    name = "formal_model_revocation",
+    size = "small",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "revocation/quint",
+    ],
+    data = [
+        "//tests/models:revocation_model_reads",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 60,
+    tags = [
+        "block-network",
+        "cpu:16",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "quint",
+        "source_tree",
     ],
 )
 

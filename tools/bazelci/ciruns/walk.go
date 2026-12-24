@@ -9,13 +9,8 @@ import (
 	"strings"
 )
 
-// Hole stands for a GitHub expression or a command substitution whose value the text does not
-// fix.
 const Hole = "__HOLE__"
 
-// Invocation is one test runner's run, with the files it selects described. NotFollowed marks a
-// run whose selection holds a value the walk cannot read; Review marks text the walk does not
-// read: inline code that an interpreter other than a shell runs, or shell text that does not parse.
 type Invocation struct {
 	Runner, Where, Cwd  string
 	Env                 map[string]string
@@ -24,8 +19,6 @@ type Invocation struct {
 	NotFollowed, Review bool
 }
 
-// Walk follows what the commands of steps run, reading shell text in its run order (decide.go),
-// and lists the test runners' invocations they make.
 type Walk struct {
 	g           *Graph
 	Invocations []Invocation
@@ -37,7 +30,6 @@ type Walk struct {
 	patterns    map[string]*regexp.Regexp
 }
 
-// NewWalk starts a walk over the graph's tree.
 func NewWalk(g *Graph) *Walk {
 	w := &Walk{g: g, seen: map[string]bool{}, walks: map[string]int{}, pkgCache: map[string]map[string]string{},
 		goMods: map[string]string{}, goTests: map[string][]string{}, patterns: map[string]*regexp.Regexp{}}
@@ -137,8 +129,6 @@ func (w *Walk) runnable(p string) bool {
 
 var shellLine = regexp.MustCompile(`\b(ba)?sh\b`)
 
-// IsShell says whether a file is a shell script: a .sh or .bash name, or a #! line that names a
-// shell.
 func (w *Walk) IsShell(p string) bool {
 	first := w.firstLine(p)
 	return hasExt(p, []string{".sh", ".bash"}) || strings.HasPrefix(first, "#!") && shellLine.MatchString(first)
@@ -250,8 +240,6 @@ func (w *Walk) review(words []string, f frame, line int) {
 		Args: append([]string(nil), words...), Files: "inline code not followed: " + at, Why: f.why, Review: true})
 }
 
-// Quote writes a word for a shell, bare where it needs no quotes, and on one line: a newline or a
-// tab is written in the $'...' form.
 func Quote(s string) string {
 	if s != "" && !strings.ContainsAny(s, " \t\n'\"\\$`|&;<>(){}*?[]#~") {
 		return s

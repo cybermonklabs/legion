@@ -18,9 +18,7 @@ func TestAwaitingMergeMigratesToMergingAndTheConstraintsSwap(t *testing.T) {
 		       ('LEGION-210', 'LEGION-208', 'LEGION', 'reviewing child', 'reviewing', 1, 'needs_review', 'C', 1, null)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, 20261029120700)
 	for _, want := range []struct{ key, phase, heldFrom string }{
 		{"LEGION-208", "merging", ""},
 		{"LEGION-209", "held", "merging"},
@@ -48,6 +46,9 @@ func TestAwaitingMergeMigratesToMergingAndTheConstraintsSwap(t *testing.T) {
 		} else if !strings.Contains(err.Error(), "check") {
 			t.Fatalf("%q failed with %v, want a check constraint violation", statement, err)
 		}
+	}
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
 	}
 	for _, column := range []struct{ table, name string }{
 		{"issues", "ready_pending_version"},

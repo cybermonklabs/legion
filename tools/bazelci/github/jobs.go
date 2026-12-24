@@ -9,7 +9,6 @@ import (
 	"time"
 )
 
-// Job is one executed workflow job, including the attempt and checkout identity GitHub reports.
 type Job struct {
 	ID          int64     `json:"id"`
 	RunID       int64     `json:"run_id"`
@@ -25,7 +24,6 @@ type Job struct {
 	Steps       []Step    `json:"steps,omitempty"`
 }
 
-// Step is one step of a job, as GitHub's API lists it.
 type Step struct {
 	Number     int    `json:"number"`
 	Name       string `json:"name"`
@@ -33,14 +31,10 @@ type Step struct {
 	Conclusion string `json:"conclusion"`
 }
 
-// Jobs lists all jobs belonging to exactly one run attempt, not the latest jobs of the run, held to
-// GitHub's count (counted).
 func (c *Client) Jobs(ctx context.Context, run int64, attempt int) ([]Job, error) {
 	return c.jobs(ctx, fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs?per_page=100", run, attempt))
 }
 
-// AllJobs lists the jobs of every attempt of the run (filter=all), each with its RunAttempt, held
-// to GitHub's count (counted).
 func (c *Client) AllJobs(ctx context.Context, run int64) ([]Job, error) {
 	return c.jobs(ctx, fmt.Sprintf("/actions/runs/%d/jobs?filter=all&per_page=100", run))
 }
@@ -54,7 +48,6 @@ func (c *Client) jobs(ctx context.Context, path string) ([]Job, error) {
 	}, func(j Job) int64 { return j.ID })
 }
 
-// DownloadJobLog writes the named job's uncompressed log, requiring the declared exact length.
 func (c *Client) DownloadJobLog(ctx context.Context, job int64, dst string, size int64) error {
 	if size < 1 {
 		return fmt.Errorf("job %d: expected log length must be positive", job)
