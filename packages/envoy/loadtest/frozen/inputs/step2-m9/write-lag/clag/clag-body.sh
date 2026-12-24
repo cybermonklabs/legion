@@ -5,8 +5,9 @@
 #   1. starts a PostgreSQL 18 of its own (pg_textsearch and pg_stat_statements preloaded) under the
 #      work directory, which cold.sh can stop, drop from the page cache and start again;
 #   2. builds the base's and the head's servers, seeds the corpus of production's sizes (ten copies of
-#      INFRA-481's shape, SHAPEA..SHAPEJ) at the base's schema, settles it with the base's server,
-#      clones it, and lets the head's server migrate, fill and settle the clone (corpus_head);
+#      INFRA-481's shape, SHAPEA..SHAPEJ) at the base's schema with SEED_TREE's seeder, settles it with
+#      the base's server, clones it, and lets the head's server migrate, fill and settle the clone
+#      (corpus_head);
 #   3. builds the head's web app, and runs each case of e2e/backlink-count.multiprocess.e2e.ts alone,
 #      in an invocation of its own over a fresh clone of corpus_head, on two processes of the head with
 #      the worker on A alone (B runs DISPATCH_TEST_BACKLINK_WORKER=0) and the pages on B;
@@ -67,10 +68,22 @@ say "BUILT seconds=$((SECONDS - started)) base=$W/dispatch-base sha256=$(sha256s
 # ---- the corpus (INFRA-7290's count-jobs corpus.sh, on this Job's paths) ------------------------------
 PROJECTS=SHAPEA,SHAPEB,SHAPEC,SHAPED,SHAPEE,SHAPEF,SHAPEG,SHAPEH,SHAPEI,SHAPEJ
 BASE_NEWEST=$(ls "$base/packages/envoy/internal/dispatch/store/migrations" | sed -n 's/^\([0-9]\{14\}\)_.*\.up\.sql$/\1/p' | sort | tail -n 1)
+# SEED_TREE (make-clag.sh's preamble): the tree whose seed-issue-shape writes the corpus, a full
+# commit id the params pin. It holds the head's seeder over the base's main (5b70d2ad), so the corpus
+# is the one the earlier records read and its refs code writes only tables the base's schema holds;
+# the head's seeder calls main's newer refs code, which writes tables the base lacks. The seeder
+# migrates through SEED_THROUGH and applies only the seed tree's own migrations at or below it.
+: "${SEED_TREE:?SEED_TREE names the tree whose seeder writes the corpus}"
 SEED_THROUGH=$BASE_NEWEST
 say "BASE_NEWEST $BASE_NEWEST"
+# SHAPE_ARMS and SHAPE_QNULL: each of SHAPEA-1..SHAPEJ-1's arms and the base statement's Q(NULL) in
+# the corpus the earlier records read (infra-7290-m9-cwrite-246tz, infra-7290-m9-cwrite-fn-p2xwr,
+# infra-7290-m9-clag-zxvgb). baseline holds the seeded corpus to both, so another corpus stops the
+# run before any case runs.
+SHAPE_ARMS="124|1358|65|1|1|4680|3021|2454|1699|106|69"
+SHAPE_QNULL=5085
 KINDS="'{artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session}'::text[]"
-ORACLE=$root/packages/envoy/internal/dispatch/refs/refstest/base-a190916b-backlink-count/issue-one.sql
+ORACLE=$root/packages/envoy/internal/dispatch/refs/refstest/base-5b70d2ad-backlink-count/issue-one.sql
 
 qnull() {
   local sql n
@@ -205,8 +218,11 @@ settle() {
   fail "settle $db ($(owed "$db"))"
 }
 
+# baseline <db> [qnull]: each copy's rows by arm and Q(NULL), in one REPEATABLE READ snapshot, as
+# lines BASELINE <db> <key> arms=<arms> qnull=<n>. It fails unless all ten of SHAPEA-1..SHAPEJ-1
+# read SHAPE_ARMS and, where qnull is given, that Q(NULL).
 baseline() {
-  local db=$1 bad=0 row key arms n
+  local db=$1 want_q=${2:-} bad=0 seen=0 row key arms n
   local sql="select i.key,
     (select count(*) from artifacts a where a.issue_key = i.key),
     (select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id where a.issue_key = i.key),
@@ -220,15 +236,19 @@ baseline() {
     (select count(*) from message_block_refs r where r.to_kind = 'issue' and r.to_id = i.key),
     (select count(*) from ask_block_refs r where r.to_kind = 'issue' and r.to_id = i.key)
     from issues i where i.key ~ '^SHAPE[A-J]-1$' order by i.key"
-  local want="124|1358|65|1|1|4680|3021|2454|1699|106|69"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     key=${row%%|*} arms=${row#*|}
     n=$(qnull "$db" "$key")
+    seen=$((seen + 1))
     say "BASELINE $db $key arms=$arms qnull=$n"
-    [ "$arms" = "$want" ] || {
+    [ "$arms" = "$SHAPE_ARMS" ] || {
       bad=1
-      say "BASELINE $db $key differs from the shape's $want"
+      say "BASELINE $db $key differs from the shape's $SHAPE_ARMS"
+    }
+    [ -z "$want_q" ] || [ "$n" = "$want_q" ] || {
+      bad=1
+      say "BASELINE $db $key reads qnull=$n, not $want_q"
     }
   done < <(psql -X -q -tA -h 127.0.0.1 -p "$PGPORT_OWN" -U postgres -d "$db" << EOF
 begin isolation level repeatable read read only;
@@ -236,6 +256,10 @@ $sql;
 commit;
 EOF
   )
+  [ "$seen" = 10 ] || {
+    bad=1
+    say "BASELINE $db holds $seen of the ten copies SHAPEA-1..SHAPEJ-1"
+  }
   [ "$bad" = 0 ] || fail "baseline $db"
 }
 
@@ -277,7 +301,11 @@ start_server migrate-base "$W/dispatch-base" corpus 8800
 stop_server migrate-base
 migrated=$(q corpus 'select max(version) from schema_migrations')
 [ "$migrated" = "$BASE_NEWEST" ] || fail "the base's server migrated corpus through $migrated, not BASE_NEWEST $BASE_NEWEST"
-(cd "$root/packages/envoy" && ISSUE_SHAPE_DATABASE_URL="$(PGURL corpus)" ISSUE_SHAPE_FILE="$W/shape.json" \
+git init -q "$W/seed" && git -C "$W/seed" fetch -q --depth 1 https://github.com/cybermonklabs/legion "$SEED_TREE" &&
+  git -C "$W/seed" checkout -q FETCH_HEAD || fail "check out the seed tree $SEED_TREE"
+[ "$(git -C "$W/seed" rev-parse HEAD)" = "$SEED_TREE" ] || fail "the seed tree holds $(git -C "$W/seed" rev-parse HEAD), not SEED_TREE $SEED_TREE"
+say "SEED-TREE $SEED_TREE: the base's schema with the corpus's seeder, without main's newer refs code"
+(cd "$W/seed/packages/envoy" && ISSUE_SHAPE_DATABASE_URL="$(PGURL corpus)" ISSUE_SHAPE_FILE="$W/shape.json" \
   ISSUE_SHAPE_PROJECTS=$PROJECTS ISSUE_SHAPE_MIGRATE_THROUGH=$SEED_THROUGH \
   go test ./internal/dispatch/cmd/seed-issue-shape -run '^TestSeedIssueShape$' -count=1 -v -timeout 0) \
   > "$W/seed.log" 2>&1 || {
@@ -300,7 +328,7 @@ start_server settle-base "$W/dispatch-base" corpus 8801
 settle corpus
 kept_settled settle-base corpus
 stop_server settle-base
-baseline corpus
+baseline corpus "$SHAPE_QNULL"
 clone corpus corpus_head
 start_server settle-head "$HEAD_BIN" corpus_head 8802
 settle corpus_head counts

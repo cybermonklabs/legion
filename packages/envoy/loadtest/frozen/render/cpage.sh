@@ -176,6 +176,8 @@ awk -v head="$CPAGE_HEAD" -v base="$BASE" -v controls="$CPAGE_CONTROLS" '
 grep -q "^HEAD_SHA=$CPAGE_HEAD\$" "$pre" && grep -q "^BASE_SHA=$BASE\$" "$pre" || { echo "cpage.sh: $pre names no HEAD_SHA or BASE_SHA" >&2; exit 1; }
 echo "POOL_IDLE=$CPAGE_POOL_IDLE" >> "$pre"
 echo "FROZEN_HEAD=$HEAD" >> "$pre"
+[[ ${SEED_TREE:-} =~ ^[0-9a-f]{40}$ ]] || { echo "cpage.sh: SEED_TREE '${SEED_TREE:-}' is no full commit id of the tree whose seeder writes the corpus" >&2; exit 1; }
+echo "SEED_TREE=$SEED_TREE" >> "$pre"
 bash -n "$dir/cpagefz.sh"
 payload=$(cat "$pre" "$dir/kept-settle.sh" "$dir/cpagefz.sh" | gzip -9 | base64 -w0)
 cmd="run=\$(mktemp) && echo $payload | base64 -d | gunzip > \"\$run\" && bash \"\$run\""

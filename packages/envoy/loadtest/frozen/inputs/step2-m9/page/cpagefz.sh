@@ -15,7 +15,7 @@
 # reads (each statement with its backend pid) is in this pod.
 #
 # The corpus: ten copies of INFRA-481's shape seeded at main's schema (main's server migrates the
-# empty database, the head's seeder seeds through main's newest migration) and settled by main's
+# empty database, SEED_TREE's seeder seeds through main's newest migration) and settled by main's
 # server (template corpus); corpus_head, a clone the head's server migrated and filled; corpus_held,
 # one it migrated and filled holding SHAPEJ-1; each server control with a template of its own, a
 # clone of corpus its own server migrated and filled.
@@ -24,6 +24,7 @@
 #   HEAD_SHA, BASE_SHA
 #   FROZEN_HEAD  the frozen head that HEAD_SHA, the c-page harness (the measuring commit), is
 #                built on
+#   SEED_TREE    the full commit id of the tree whose seeder writes the corpus
 #   CTL_SERVER   lines "<name> <sha> <own|head>": a server control, the head's packages/envoy with
 #                that commit's changes laid over it; own gives it a template of its own
 #   CTL_WEB      lines "<name> <sha>": a web control, the head's web app with that commit's changes
@@ -257,7 +258,65 @@ cat > "$W/shape.json" << 'SHAPE'
   "asks": {"items": 52, "links": 69}
 }
 SHAPE
-(cd "$HEAD_ROOT/packages/envoy" && ISSUE_SHAPE_DATABASE_URL="$(PGURL corpus)" ISSUE_SHAPE_FILE="$W/shape.json" \
+# SEED_TREE holds the head's seeder over main's 5b70d2ad, so the corpus is the one the earlier
+# records read and its refs code writes only tables main's schema holds; the head's seeder calls
+# main's newer refs code, which writes tables main's schema lacks. SHAPE_ARMS and SHAPE_QNULL are
+# each of SHAPEA-1..SHAPEJ-1's arms and the base statement's Q(NULL) in that corpus
+# (infra-7290-m9-cwrite-246tz, infra-7290-m9-clag-zxvgb; the before_q of infra-7290-m9-cpage-m9c2's
+# first act), which baseline holds the settled corpus to.
+: "${SEED_TREE:?SEED_TREE names the tree whose seeder writes the corpus}"
+SHAPE_ARMS="124|1358|65|1|1|4680|3021|2454|1699|106|69"
+SHAPE_QNULL=5085
+KINDS="'{artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session}'::text[]"
+ORACLE=$HEAD_ROOT/packages/envoy/internal/dispatch/refs/refstest/base-5b70d2ad-backlink-count/issue-one.sql
+qnull() { # <db> <key>: Q(NULL), the base's statement (the pinned oracle file) bound for no reader
+  local sql n
+  sql=$(sed -e "s/\$1/'$2'/g" -e "s/\$2/$KINDS/g" -e 's/\$3/null/g' "$ORACLE")
+  n=$(q "$1" "$sql" | cut -d'|' -f2)
+  echo "${n:-0}"
+}
+baseline() { # <db> <qnull>: each copy's arms and Q(NULL); fails unless all ten read SHAPE_ARMS and qnull
+  local db=$1 want_q=$2 bad=0 seen=0 row key arms n
+  local sql="select i.key,
+    (select count(*) from artifacts a where a.issue_key = i.key),
+    (select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id where a.issue_key = i.key),
+    (select count(*) from issues c where c.parent_key = i.key),
+    (select count(*) from issue_links l where l.target_key = i.key and l.kind = 'blocked_by'),
+    (select count(*) from asks k where k.issue_key = i.key and k.state = 'open'),
+    (select count(*) from graph_tuples t where t.to_kind = 'issue' and t.to_id = i.key and t.from_kind = 'block'),
+    (select count(*) from block_refs r where r.to_kind = 'issue' and r.to_id = i.key and r.node_kind = 'block'),
+    (select count(*) from refs r where r.to_kind = 'issue' and r.to_id = i.key),
+    (select count(*) from comment_block_refs r where r.to_kind = 'issue' and r.to_id = i.key),
+    (select count(*) from message_block_refs r where r.to_kind = 'issue' and r.to_id = i.key),
+    (select count(*) from ask_block_refs r where r.to_kind = 'issue' and r.to_id = i.key)
+    from issues i where i.key ~ '^SHAPE[A-J]-1$' order by i.key"
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    key=${row%%|*} arms=${row#*|}
+    n=$(qnull "$db" "$key")
+    seen=$((seen + 1))
+    say "BASELINE $db $key arms=$arms qnull=$n"
+    [ "$arms" = "$SHAPE_ARMS" ] && [ "$n" = "$want_q" ] || {
+      bad=1
+      say "BASELINE $db $key differs from arms=$SHAPE_ARMS qnull=$want_q"
+    }
+  done < <(psql -X -q -tA -h 127.0.0.1 -p "$PGPORT" -U postgres -d "$db" << EOF
+begin isolation level repeatable read read only;
+$sql;
+commit;
+EOF
+  )
+  [ "$seen" = 10 ] || {
+    bad=1
+    say "BASELINE $db holds $seen of the ten copies SHAPEA-1..SHAPEJ-1"
+  }
+  [ "$bad" = 0 ] || fail "baseline $db"
+}
+git init -q "$W/seed" && git -C "$W/seed" fetch -q --depth 1 https://github.com/cybermonklabs/legion "$SEED_TREE" &&
+  git -C "$W/seed" checkout -q FETCH_HEAD || fail "check out the seed tree $SEED_TREE"
+[ "$(git -C "$W/seed" rev-parse HEAD)" = "$SEED_TREE" ] || fail "the seed tree holds $(git -C "$W/seed" rev-parse HEAD), not SEED_TREE $SEED_TREE"
+say "SEED-TREE $SEED_TREE: the base's schema with the corpus's seeder, without main's newer refs code"
+(cd "$W/seed/packages/envoy" && ISSUE_SHAPE_DATABASE_URL="$(PGURL corpus)" ISSUE_SHAPE_FILE="$W/shape.json" \
   ISSUE_SHAPE_PROJECTS=$PROJECTS ISSUE_SHAPE_MIGRATE_THROUGH=$BASE_NEWEST \
   go test ./internal/dispatch/cmd/seed-issue-shape -run '^TestSeedIssueShape$' -count=1 -v -timeout 0) \
   > "$W/seed.log" 2>&1 || {
@@ -281,6 +340,7 @@ start_server settle-base "$W/dispatch-base" corpus 8801
 settle corpus "$owed_base"
 kept_settled settle-base corpus
 stop_server
+baseline corpus "$SHAPE_QNULL"
 psql -X -tA -h 127.0.0.1 -p "$PGPORT" -U postgres -d corpus -f "$DIFF_SQL" > "$W/base-catalog.json" || fail "main's catalog listing"
 say "BASE-CATALOG functions=$(jq '.functions | length' "$W/base-catalog.json") triggers=$(jq '.triggers | length' "$W/base-catalog.json")"
 
@@ -299,6 +359,7 @@ template() { # <name> <db> <binary> [VAR=value...]: a clone of corpus that binar
   say "CATALOG-DIFF $name triggers=$(jq '.triggers | length' "$W/diff-$name.json") functions=$(jq -c '[.functions[].signature]' "$W/diff-$name.json") calls=$(jq -c '.calls' "$W/diff-$name.json") failures=$(jq -c '.failures' "$W/diff-$name.json")"
   jq -r '.triggers[] | "\(.relation) \(.name) \(.function) | \(.why)"' "$W/diff-$name.json" | sed "s/^/$P-CATALOG-TRIGGER $name /"
   say "TEMPLATE $name db=$db held=${held:-none} $(q "$db" "select 'definition=' || id || ' fill_ended_at=' || coalesce(fill_ended_at::text, 'none') from issue_backlink_count_definitions order by registered_at desc limit 1") stored=$(q "$db" "select count(*) from issue_backlink_counts where part = '' and issue_key ~ '^SHAPE[A-J]-1\$'")"
+  [ "$name" != head ] || [ "$(q "$db" "select count(*) from issue_backlink_counts where part = '' and issue_key ~ '^SHAPE[A-J]-1\$'")" = 10 ] || fail "the head's template does not store one count for each of SHAPEA-1..SHAPEJ-1"
 }
 template head corpus_head "$W/dispatch-head"
 [ "${HELD:-}" != 1 ] || template held corpus_held "$W/dispatch-head" DISPATCH_TEST_BACKLINK_HOLD_ISSUES=SHAPEJ-1

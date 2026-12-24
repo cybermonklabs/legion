@@ -35,7 +35,8 @@ params=$T/params.conf
   cat "$tools/params-m9-dryrun.conf"
   printf '%s\n' LIMITS_SCRIPTS=0e6dc71787042d74cf6ec774083e5f2adc372062 "LIMITS_COPY='t/copy.tar.zst 1 $(printf '0%.0s' {1..64})'" \
     'LIMITS_INPUTS=${FROZEN:?}/inputs/copy/b1.inputs' CSHAPED_DEADLINE=43200 "V1SAME6916_COPY='t/copy6916.tar.zst 1 $(printf '0%.0s' {1..64})'" \
-    V1SAME6916_MEASURE=e4054db2fbaaac867fff77292e6e7edd874a7039 'V1SAME6916_INPUTS=${FROZEN:?}/inputs/copy/c6916/inputs'
+    V1SAME6916_MEASURE=e4054db2fbaaac867fff77292e6e7edd874a7039 'V1SAME6916_INPUTS=${FROZEN:?}/inputs/copy/c6916/inputs' \
+    SEED_TREE=f98ad18bfd4b4450651e43e4d316429197eb8cc0
 } > "$params"
 
 # ---- selection

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # INFRA-7290's count Job library (INFRA-6776's lib.sh, carried), sourced at the top of each
 # check's script (make-run.sh concatenates them): Postgres 18 with pgvector and pg_textsearch on
-# loopback with CI's settings, the head ($SOURCE) and the base ($BASE, the head's merge base with
-# main) checked out, the servers built. Every line a reader acts on starts with the check's prefix
+# loopback with CI's settings, the head ($SOURCE), the base ($BASE) and the seed tree ($SEED_TREE)
+# checked out, the servers built. Every line a reader acts on starts with the check's prefix
 # ($P-).
 set -uo pipefail
 export GOPATH=/work/go GOCACHE=/work/go-cache GOMODCACHE=/work/go/pkg/mod GOFLAGS=-modcacherw GOTOOLCHAIN=auto
@@ -91,15 +91,24 @@ run_go() {
 # and /work/base checked out, and, for the corpus, $SHAPE_JSON (c-cause-infra-481.json).
 PROJECTS=SHAPEA,SHAPEB,SHAPEC,SHAPED,SHAPEE,SHAPEF,SHAPEG,SHAPEH,SHAPEI,SHAPEJ
 BASE_NEWEST=${BASE_NEWEST:-20261219115016}
-# SEED_THROUGH: the newest migration of the base below the head's own (20261219120000, the first of
-# the count's). The base's server migrates the corpus, so it holds the base's schema whole, main's
-# migrations numbered above the head's own included; the head's seeder then migrates through
-# SEED_THROUGH, which the base already recorded, and applies nothing. Its MigrateThrough through
-# BASE_NEWEST would apply the head's own migrations once main's newest is numbered above them.
+# SEED_TREE: the tree whose seed-issue-shape writes the corpus, a full commit id the params pin. It
+# holds the head's seeder over the base's main (5b70d2ad), so the corpus is the one the earlier
+# records read and its refs code writes only tables the base's schema holds; the head's seeder calls
+# main's newer refs code, which writes tables the base lacks.
+: "${SEED_TREE:?SEED_TREE names the tree whose seeder writes the corpus}"
+# SEED_THROUGH: the base's newest migration. The base's server migrates the corpus, so it holds the
+# base's schema whole; the seeder then migrates through SEED_THROUGH and applies only the seed
+# tree's own migrations numbered at or below it that the base lacks.
 SEED_THROUGH=${SEED_THROUGH:-$BASE_NEWEST}
+# SHAPE_ARMS and SHAPE_QNULL: each of SHAPEA-1..SHAPEJ-1's arms and the base statement's Q(NULL) in
+# the corpus the earlier records read (infra-7290-m9-cwrite-246tz, infra-7290-m9-cwrite-fn-p2xwr,
+# infra-7290-m9-clag-zxvgb). baseline holds the seeded corpus to both, so another corpus stops the
+# run before anything is timed.
+SHAPE_ARMS="124|1358|65|1|1|4680|3021|2454|1699|106|69"
+SHAPE_QNULL=5085
 # The node kinds the oracle's $2 binds (refs/refstest.BacklinkKinds).
 KINDS="'{artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session}'::text[]"
-ORACLE=/work/head/packages/envoy/internal/dispatch/refs/refstest/base-a190916b-backlink-count/issue-one.sql
+ORACLE=/work/head/packages/envoy/internal/dispatch/refs/refstest/base-5b70d2ad-backlink-count/issue-one.sql
 CATALOG_SQL=/work/head/packages/dispatch/e2e/backlink-count-catalog-difference.sql
 PGURL() { echo "postgres://postgres@127.0.0.1:5432/$1?sslmode=disable"; }
 q() { psql -X -q -tA -h 127.0.0.1 -U postgres -d "$1" -c "$2"; }
@@ -124,7 +133,8 @@ seed_corpus() {
   local migrated
   migrated=$(q "$1" 'select max(version) from schema_migrations')
   [ "$migrated" = "$BASE_NEWEST" ] || fail "the base's server migrated $1 through $migrated, not BASE_NEWEST $BASE_NEWEST"
-  (cd /work/head/packages/envoy && ISSUE_SHAPE_DATABASE_URL="$(PGURL "$1")" ISSUE_SHAPE_FILE=/work/shape.json \
+  say "SEED-TREE $SEED_TREE: the base's schema with the corpus's seeder, without main's newer refs code"
+  (cd /work/seed/packages/envoy && ISSUE_SHAPE_DATABASE_URL="$(PGURL "$1")" ISSUE_SHAPE_FILE=/work/shape.json \
     ISSUE_SHAPE_PROJECTS=$PROJECTS ISSUE_SHAPE_MIGRATE_THROUGH=$SEED_THROUGH \
     go test ./internal/dispatch/cmd/seed-issue-shape -run '^TestSeedIssueShape$' -count=1 -v -timeout 0) \
     > /work/seed.log 2>&1 || { tail -n 60 /work/seed.log; fail "seed $1"; }
@@ -243,10 +253,11 @@ settle() {
   fail "settle $db ($(owed "$db"))"
 }
 
-# baseline <db>: each copy's rows by arm and Q(NULL), in one REPEATABLE READ snapshot, as lines
-# BASELINE <db> <key> <arms...> qnull=<n>, held to the shape's counts.
+# baseline <db> [qnull]: each copy's rows by arm and Q(NULL), in one REPEATABLE READ snapshot, as
+# lines BASELINE <db> <key> <arms...> qnull=<n>. It fails unless all ten of SHAPEA-1..SHAPEJ-1 read
+# SHAPE_ARMS and, where qnull is given, that Q(NULL).
 baseline() {
-  local db=$1
+  local db=$1 want_q=${2:-}
   local sql="select i.key,
     (select count(*) from artifacts a where a.issue_key = i.key),
     (select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id where a.issue_key = i.key),
@@ -260,22 +271,24 @@ baseline() {
     (select count(*) from message_block_refs r where r.to_kind = 'issue' and r.to_id = i.key),
     (select count(*) from ask_block_refs r where r.to_kind = 'issue' and r.to_id = i.key)
     from issues i where i.key ~ '^SHAPE[A-J]-1$' order by i.key"
-  local want="124|1358|65|1|1|4680|3021|2454|1699|106|69"
-  local bad=0
+  local bad=0 seen=0
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     local key=${row%%|*} arms=${row#*|}
     local n
     n=$(qnull "$db" "$key")
+    seen=$((seen + 1))
     echo "$key $arms $n" >> "/work/baseline-$db.txt"
     say "BASELINE $db $key arms=$arms qnull=$n"
-    [ "$arms" = "$want" ] || { bad=1; say "BASELINE $db $key differs from the shape's $want"; }
+    [ "$arms" = "$SHAPE_ARMS" ] || { bad=1; say "BASELINE $db $key differs from the shape's $SHAPE_ARMS"; }
+    [ -z "$want_q" ] || [ "$n" = "$want_q" ] || { bad=1; say "BASELINE $db $key reads qnull=$n, not $want_q"; }
   done < <(psql -X -q -tA -h 127.0.0.1 -U postgres -d "$db" <<EOF
 begin isolation level repeatable read read only;
 $sql;
 commit;
 EOF
 )
+  [ "$seen" = 10 ] || { bad=1; say "BASELINE $db holds $seen of the ten copies SHAPEA-1..SHAPEJ-1"; }
   [ "$bad" = 0 ] || fail "baseline $db"
 }
 
@@ -363,7 +376,7 @@ build_templates() {
   settle corpus
   kept_settled settle-base corpus
   stop_server settle-base
-  baseline corpus
+  baseline corpus "$SHAPE_QNULL"
   clone corpus corpus_head
   start_server settle-head /work/dispatch-head corpus_head 8802
   settle corpus_head fill
@@ -908,6 +921,7 @@ q postgres "alter system set track_functions = 'pl'" > /dev/null && q postgres '
 say "TRACK $(q postgres 'show track_functions')"
 checkout /work/head "$SOURCE" "${OVERLAY:-}"
 checkout /work/base "$BASE"
+checkout /work/seed "$SEED_TREE"
 build_server /work/base /work/dispatch-base
 build_server /work/head /work/dispatch-head
 build_templates

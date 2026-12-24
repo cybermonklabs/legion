@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
-# make-clag.sh <head> <base> <controls file> <out prefix>: writes <out prefix>.sh, c-lag's Job script
-# (kept-settle.sh, kept-stats.sh, then clag-body.sh, after EXPECT_HEAD, EXPECT_BASE and one CTL_<name>="<commit> <base64 patch>" per
-# line "<name> <commit>" of the controls file, each patch the diff of the head to that commit), then
+# make-clag.sh <head> <base> <seed tree> <controls file> <out prefix>: writes <out prefix>.sh, c-lag's
+# Job script (kept-settle.sh, kept-stats.sh, then clag-body.sh, after EXPECT_HEAD, EXPECT_BASE,
+# SEED_TREE, the full commit id of the tree whose seeder writes the corpus, and one
+# CTL_<name>="<commit> <base64 patch>" per line "<name> <commit>" of the controls file, each patch
+# the diff of the head to that commit), then
 # renders its Job with legion-remote-test.sh --dry-run and writes <out prefix>.job.json: the timed
 # Job of the freeze (request = limit with the cpu-qos label, the label infra-7290-freeze: timed with
 # a required pod anti-affinity on it by hostname) whose command also receives its node's name.
 set -euo pipefail
-head=${1:?head} base=${2:?base} controls=${3:?controls file} out=${4:?out prefix}
+usage='usage: make-clag.sh <head> <base> <seed tree> <controls file> <out prefix>'
+head=${1:?$usage} base=${2:?$usage} seed=${3:?$usage} controls=${4:?$usage} out=${5:?$usage}
+[[ $seed =~ ^[0-9a-f]{40}$ ]] || { echo "make-clag.sh: the seed tree '$seed' is no full commit id" >&2; exit 1; }
 # CLAG_HEADER: more lines for the script's head (a diagnostic's CLAG_ONLY and CLAG_DIAG); CLAG_NAME:
 # the Job's generateName.
 job_name=${CLAG_NAME:-infra-7290-m9-clag-}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=/legion/repos/github.com/cybermonklabs/legion/.git
 {
-  printf 'EXPECT_HEAD=%s\nEXPECT_BASE=%s\n' "$head" "$base"
+  printf 'EXPECT_HEAD=%s\nEXPECT_BASE=%s\nSEED_TREE=%s\n' "$head" "$base" "$seed"
   [ -z "${CLAG_HEADER:-}" ] || printf '%s\n' "$CLAG_HEADER"
   while read -r name commit; do
     [ -n "$name" ] || continue

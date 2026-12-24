@@ -11,7 +11,7 @@ BASE_NEWEST=${BASE_NEWEST:-20261219115016}
 SEED_THROUGH=${SEED_THROUGH:-$BASE_NEWEST}
 # The node kinds the oracle's $2 binds (refs/refstest.BacklinkKinds).
 KINDS="'{artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session}'::text[]"
-ORACLE=/work/head/packages/envoy/internal/dispatch/refs/refstest/base-a190916b-backlink-count/issue-one.sql
+ORACLE=/work/head/packages/envoy/internal/dispatch/refs/refstest/base-5b70d2ad-backlink-count/issue-one.sql
 CATALOG_SQL=/work/head/packages/dispatch/e2e/backlink-count-catalog-difference.sql
 PGURL() { echo "postgres://postgres@127.0.0.1:5432/$1?sslmode=disable"; }
 q() { psql -X -q -tA -h 127.0.0.1 -U postgres -d "$1" -c "$2"; }
