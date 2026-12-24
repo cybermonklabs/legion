@@ -26,7 +26,6 @@ const highlighting = new WorkerQueue<
       console.error("Showing code without syntax colours, highlighting failed", reply.error);
       return undefined;
     }
-    loadedLanguages.add(job.language);
     rememberUpTo(tokensBySource, CACHE_LIMIT, job.key, reply.tokens);
     return reply.tokens;
   },
@@ -39,6 +38,9 @@ const highlighting = new WorkerQueue<
   limitMs: () => HIGHLIGHT_JOB_LIMIT_MS,
   noWorkerFrom(error) {
     console.error("Showing code without syntax colours, the highlighter is unavailable", error);
+  },
+  observeReply(job, reply) {
+    if (!("error" in reply)) loadedLanguages.add(job.language);
   },
   post(worker, id, job) {
     worker.postMessage({

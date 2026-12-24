@@ -113,31 +113,39 @@ test("failed reader blocks can retry while a success draws before a slow block f
   }
 });
 
-test("an overdue highlight leaves plain code and restores grammar history on the next worker", async () => {
-  await onFakeClock(async () => {
-    const root = body("warmed", "stalled", "next");
-    root.querySelector("pre")?.setAttribute("data-language", "python");
-    const cancel = drawCodeHighlights(root);
-    try {
-      const first = FakeWorker.created[0];
-      first.reply({ ready: true });
-      succeed(first, 0);
-      await jump(5900);
-      expect(first.terminated).toBe(false);
-      await jump(200);
-      expect(first.terminated).toBe(true);
-      expect(root.children[1]).toHaveTextContent("stalled");
-      const replacement = FakeWorker.created[1];
-      replacement.reply({ ready: true });
-      expect(replacement.sent.map(({ text }) => text)).toEqual(["next"]);
-      expect(replacement.sent[0]).toMatchObject({ priorLanguages: ["python"] });
-      succeed(replacement, 0);
-      expect(colours(root)).toEqual(["warmed", "next"]);
-    } finally {
-      cancel();
-    }
-  });
-});
+test.each([false, true])(
+  "an overdue highlight restores successful grammar history (abandoned=%s)",
+  async (abandoned) => {
+    await onFakeClock(async () => {
+      const warm = body("warmed");
+      warm.querySelector("pre")?.setAttribute("data-language", "python");
+      const stopWarm = drawCodeHighlights(warm);
+      const root = body("stalled", "next");
+      const cancel = drawCodeHighlights(root);
+      try {
+        const first = FakeWorker.created[0];
+        first.reply({ ready: true });
+        if (abandoned) stopWarm();
+        succeed(first, 0);
+        expect(colours(warm)).toEqual(abandoned ? [] : ["warmed"]);
+        await jump(5900);
+        expect(first.terminated).toBe(false);
+        await jump(200);
+        expect(first.terminated).toBe(true);
+        expect(root.firstElementChild).toHaveTextContent("stalled");
+        const replacement = FakeWorker.created[1];
+        replacement.reply({ ready: true });
+        expect(replacement.sent.map(({ text }) => text)).toEqual(["next"]);
+        expect(replacement.sent[0]).toMatchObject({ priorLanguages: ["python"] });
+        succeed(replacement, 0);
+        expect(colours(root)).toEqual(["next"]);
+      } finally {
+        stopWarm();
+        cancel();
+      }
+    });
+  }
+);
 
 test("abandoned streaming bodies release every queued block and keep only the latest snapshot", async () => {
   const held = body("held");
