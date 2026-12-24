@@ -256,14 +256,6 @@ func TestAnOwnerStepOnItsIssueIsNotQueuedAgain(t *testing.T) {
 	if rows, _ := rig.told(); rows != 0 {
 		t.Fatalf("the owner becoming ready queued %d owner-steps for the run already recorded on its issue", rows)
 	}
-	if _, err := intake.ApplyFact(rig.ctx, rig.pool, "sweep", "owner-silent-after-fallback",
-		intake.WorkerSilent{Issue: rig.issue.Key, Role: claim.RoleArchitect, Generation: 1, LastStep: at, Bound: ownerBound},
-		ownerEngine(t, rig.st, rig.records, at.Add(2*ownerBound))); err != nil {
-		t.Fatalf("apply a later silent-owner sweep: %v", err)
-	}
-	if rows, _ := rig.told(); rows != 0 {
-		t.Fatalf("the sweep queued %d owner-steps for the run already recorded on its issue", rows)
-	}
 }
 
 func reportTakingSession(t *testing.T, r *outbox, sent outboxPublish, session string, deadlines ...int64) {

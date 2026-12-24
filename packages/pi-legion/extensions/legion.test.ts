@@ -979,7 +979,7 @@ describe("live arm launch", () => {
     );
   }
 
-  test("prepares a separate trial block and journals intent for the authenticated native root", async () => {
+  async function authenticatedRoot(): Promise<ClaimPane> {
     const pane = await claimPane({
       role: "implementer",
       issue: "REPO-43",
@@ -998,6 +998,115 @@ describe("live arm launch", () => {
     process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
     process.env.LEGION_ISSUE = "REPO-99";
     await pane.start();
+    return pane;
+  }
+
+  async function taskChildTrial(options: {
+    readonly arm: string;
+    readonly passage: string;
+    readonly verified: boolean;
+    readonly branch?: (child: Pick<ClaimPane, "entries">) => readonly unknown[];
+  }) {
+    const roster = testAgentRoster();
+    const registry = { list: () => roster };
+    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
+      registry
+    );
+    onTestFinished(() => {
+      globalRegistry.mockRestore();
+    });
+
+    const rootSessionId = "ses_task_trial_worker";
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: rootSessionId,
+    });
+    const child = await createPi({ bindEnvoy: false });
+    legionExtension(child.pi);
+    const base = sessionContext("ses_task_trial_child", path.join(worker.stateDir, "child.jsonl"));
+    const { branch } = options;
+    const childContext: SessionContext = {
+      ...base,
+      ...(branch === undefined
+        ? {}
+        : { sessionManager: { ...base.sessionManager, getBranch: () => branch(child) } }),
+      agent: { kind: "sub", id: "task-child" },
+      taskDepth: 1,
+    };
+    roster.push(
+      {
+        id: "worker",
+        kind: "main",
+        session: worker.context,
+        sessionFile: worker.context.sessionManager.getSessionFile() ?? null,
+      },
+      {
+        id: "task-child",
+        kind: "sub" as const,
+        parentId: options.verified ? "worker" : "missing-parent",
+        session: childContext,
+        sessionFile: childContext.sessionManager.getSessionFile() ?? null,
+      }
+    );
+
+    const file = promptPath(worker);
+    await writeArmManifest(worker, file, undefined, [
+      { experiment: "trial", arm: options.arm, text: options.passage },
+    ]);
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
+    await worker.start();
+    await hook(child.handlers, "session_start")({}, childContext);
+    return { worker, child, childContext, rootSessionId };
+  }
+
+  const storedBranch = (
+    reads: Map<string, number>,
+    walks = new Map<string, number>()
+  ): readonly unknown[] => {
+    const typed = (id: string, type: string, fields: Record<string, unknown>) =>
+      Object.defineProperty({ ...fields, id }, "type", {
+        enumerable: true,
+        get: () => {
+          walks.set(id, (walks.get(id) ?? 0) + 1);
+          return type;
+        },
+      });
+    const journal = (id: string, data: unknown) => {
+      const record = JSON.stringify(data);
+      return Object.defineProperty(typed(id, "custom", { customType: "experiments" }), "data", {
+        enumerable: true,
+        get: () => {
+          reads.set(id, (reads.get(id) ?? 0) + 1);
+          return JSON.parse(record);
+        },
+      });
+    };
+    const reply = (id: string) =>
+      typed(id, "message", {
+        message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
+      });
+    return [
+      reply("m0"),
+      journal("j1", { v: 1, live: { issueKey: null, ancestry: "unverified" } }),
+      reply("m2"),
+      journal("j3", {
+        v: 1,
+        live: {
+          experiment: "earlier",
+          issueKey: "REPO-7",
+          arm: "current",
+          intendedArm: "rewrite",
+          intendedText: "Earlier trial instructions.",
+          surface: "system_prompt",
+        },
+      }),
+      reply("m4"),
+    ];
+  };
+
+  test("prepares a separate trial block and journals intent for the authenticated native root", async () => {
+    const pane = await authenticatedRoot();
     expect(experimentEntries(pane)).toEqual([]);
 
     const beforeAgentStart = hook(pane.handlers, "before_agent_start");
@@ -1218,52 +1327,11 @@ describe("live arm launch", () => {
   ] as const)(
     "prepares and journals the Task child for %s",
     async (_case, arm, passage, verified) => {
-      const roster = testAgentRoster();
-      const registry = { list: () => roster };
-      const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-        registry
-      );
-      onTestFinished(() => {
-        globalRegistry.mockRestore();
+      const { worker, child, childContext, rootSessionId } = await taskChildTrial({
+        arm,
+        passage,
+        verified,
       });
-
-      const rootSessionId = "ses_task_trial_worker";
-      const worker = await claimPane({
-        role: "implementer",
-        issue: "REPO-43",
-        sessionId: rootSessionId,
-      });
-      const child = await createPi({ bindEnvoy: false });
-      legionExtension(child.pi);
-      const childContext: SessionContext = {
-        ...sessionContext("ses_task_trial_child", path.join(worker.stateDir, "child.jsonl")),
-        agent: { kind: "sub", id: "task-child" },
-        taskDepth: 1,
-      };
-      const childRef = {
-        id: "task-child",
-        kind: "sub" as const,
-        parentId: verified ? "worker" : "missing-parent",
-        session: childContext,
-        sessionFile: childContext.sessionManager.getSessionFile() ?? null,
-      };
-      roster.push(
-        {
-          id: "worker",
-          kind: "main",
-          session: worker.context,
-          sessionFile: worker.context.sessionManager.getSessionFile() ?? null,
-        },
-        childRef
-      );
-
-      const file = promptPath(worker);
-      await writeArmManifest(worker, file, undefined, [
-        { experiment: "trial", arm, text: passage },
-      ]);
-      process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
-      await worker.start();
-      await hook(child.handlers, "session_start")({}, childContext);
 
       const ordinaryPrompt = ["Task child instructions."];
       const beforeAgentStart = hook(child.handlers, "before_agent_start");
@@ -1327,6 +1395,97 @@ describe("live arm launch", () => {
       }
     }
   );
+
+  test("a Task child's model requests read each journal entry's data once, also after the branch moves, and walk only what the branch gained", async () => {
+    const reads = new Map<string, number>();
+    const walks = new Map<string, number>();
+    const stored = storedBranch(reads, walks);
+    let moved: unknown[] = [];
+    const { child, childContext } = await taskChildTrial({
+      arm: "rewrite",
+      passage: "Read the rewritten passage.",
+      verified: true,
+      branch: (pane) => [...stored, ...moved, ...pane.entries],
+    });
+    await hook(child.handlers, "before_agent_start")(
+      { prompt: "Read the repository.", systemPrompt: ["Task child instructions."] },
+      childContext
+    );
+    const providerRequest = hook(child.handlers, "before_provider_request");
+    await providerRequest(request, childContext);
+    const walked = new Map(walks);
+    await providerRequest(request, childContext);
+
+    expect(walks).toEqual(walked);
+    moved = [
+      {
+        type: "message",
+        id: "m5",
+        message: { role: "assistant", content: [{ type: "text", text: "Another branch." }] },
+      },
+    ];
+    await providerRequest(request, childContext);
+
+    expect(experimentEntries(child)).toHaveLength(1);
+    expect(reads).toEqual(
+      new Map([
+        ["j1", 1],
+        ["j3", 1],
+      ])
+    );
+  });
+
+  test("an authenticated root's turn starts read each journal entry's data once and walk only what the branch gained", async () => {
+    const reads = new Map<string, number>();
+    const walks = new Map<string, number>();
+    const stored = storedBranch(reads, walks);
+    const pane = await authenticatedRoot();
+    const context = {
+      ...pane.context,
+      sessionManager: {
+        ...pane.context.sessionManager,
+        getBranch: () => [...stored, ...pane.entries],
+      },
+    };
+    const beforeAgentStart = hook(pane.handlers, "before_agent_start");
+    await beforeAgentStart(preparation(), context);
+    const walked = new Map(walks);
+    await beforeAgentStart(preparation(), context);
+
+    expect(walks).toEqual(walked);
+    expect(experimentEntries(pane)).toHaveLength(1);
+    expect(reads).toEqual(
+      new Map([
+        ["j1", 1],
+        ["j3", 1],
+      ])
+    );
+  });
+
+  test("a session with no trial reads each journal entry's data once across its turn starts, and walks only what the branch gained", async () => {
+    const reads = new Map<string, number>();
+    const walks = new Map<string, number>();
+    const stored = storedBranch(reads, walks);
+    const fixture = await createPi({ bindEnvoy: false });
+    legionExtension(fixture.pi);
+    const base = sessionContext("ses_no_trial_turns");
+    const context: SessionContext = {
+      ...base,
+      sessionManager: { ...base.sessionManager, getBranch: () => [...stored] },
+    };
+    const beforeAgentStart = hook(fixture.handlers, "before_agent_start");
+    expect(await beforeAgentStart(preparation(), context)).toBeUndefined();
+    const walked = new Map(walks);
+    expect(await beforeAgentStart(preparation(), context)).toBeUndefined();
+
+    expect(walks).toEqual(walked);
+    expect(reads).toEqual(
+      new Map([
+        ["j1", 1],
+        ["j3", 1],
+      ])
+    );
+  });
 });
 
 const isRoleSetPath = (path: string): boolean =>
@@ -5223,6 +5382,9 @@ interface LaunchedControllerOptions {
   readonly daemonContract?: number;
 }
 
+const CONTROLLER_START_MESSAGE =
+  "Legion controller start: read the issue board and the live state. Then end the turn.";
+
 async function launchedController(options: LaunchedControllerOptions): Promise<LaunchedController> {
   const project = options.project ?? "omp";
   const token = `legion-${project}-controller`;
@@ -5244,8 +5406,7 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
   process.env.ENVOY_URL = "http://envoy.test";
   process.env.LEGION_PROJECT = project;
   process.env.LEGION_STATE_DIR = stateDir;
-  process.env.LEGION_CONTROLLER_START_MESSAGE =
-    options.startMessage ?? "Legion controller start: read your open records and the live state";
+  process.env.LEGION_CONTROLLER_START_MESSAGE = options.startMessage ?? CONTROLLER_START_MESSAGE;
 
   const requests: DaemonRequest[] = [];
   const goldenState = JSON.parse(
@@ -5655,7 +5816,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
   test("/legion-controller-start sends LEGION_CONTROLLER_START_MESSAGE once, after the registration and before the role claim and the controller topic's registration, marking the start turn sent before it", async () => {
     const topic = "notifications.legion.omp.controller";
-    const message = "Legion controller start: read your open records and the live state";
+    const message = CONTROLLER_START_MESSAGE;
     const sentAtRegister: string[][] = [];
     const sentAtRoleClaim: string[][] = [];
     const atTopicRegistration: { sent: string[]; mark: unknown }[] = [];
@@ -5745,9 +5906,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       NOTHING_TO_DO,
     ]);
     expect(registrations).toBe(1);
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(controller.sentUserMessages).toEqual([CONTROLLER_START_MESSAGE]);
   });
 
   test("/legion-claim-controller typed during the start command's claim says it waits, and registers only after that claim ends", async () => {
@@ -5796,9 +5955,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
     expect(registrations).toBe(2);
     expect(mostInFlight).toBe(1);
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(controller.sentUserMessages).toEqual([CONTROLLER_START_MESSAGE]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -5851,9 +6008,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await claimCommand.handler("", commandContext(controller.context("ses_controller_refused")));
     await claimCommand.handler("", commandContext(controller.context("ses_controller_refused")));
 
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(controller.sentUserMessages).toEqual([CONTROLLER_START_MESSAGE]);
     expect(envoyPluginInterface().startupTurn).toEqual({
       session: "ses_controller_refused",
       sentAt: expect.any(Number),
@@ -5876,9 +6031,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const context = controller.context("ses_controller_subscribe_retry");
     const { notices } = await startRefusedController(controller, context);
     expect(notices).toEqual([claimRefusedAfterSend("this registration was not requested")]);
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(controller.sentUserMessages).toEqual([CONTROLLER_START_MESSAGE]);
     expect(envoyPluginInterface().startupTurn).toEqual({
       session: "ses_controller_subscribe_retry",
       sentAt: expect.any(Number),
@@ -5899,9 +6052,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         "ses_controller_subscribe_retry"
       )
     ).toContain(topic);
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(controller.sentUserMessages).toEqual([CONTROLLER_START_MESSAGE]);
   });
 
   test("a role claim refused after the send leaves the start turn's legion tool minting with the registration's secret, warns that the start message was sent, and /legion-claim-controller claims again and sends nothing more", async () => {
@@ -5920,9 +6071,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const context = controller.context("ses_controller_role_refused");
     const started = startRefusedController(controller, context);
     await roleClaimReached.promise;
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(controller.sentUserMessages).toEqual([CONTROLLER_START_MESSAGE]);
 
     const legion = controller.tools.find((tool) => tool.name === "legion");
     if (legion === undefined) throw new Error("the controller's legion tool was not registered");
@@ -5994,9 +6143,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(registeredTopics(controller.requests, "ses_controller_role_refused")).toContain(
       "notifications.legion.omp.controller"
     );
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(controller.sentUserMessages).toEqual([CONTROLLER_START_MESSAGE]);
     expect(await runStartCommand(controller, context)).toEqual([NOTHING_TO_DO]);
   });
 
@@ -6038,9 +6185,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       await runStartCommand(controller, controller.context("ses_controller_takeover_hand"))
     ).toEqual([NOTHING_TO_DO]);
 
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(controller.sentUserMessages).toEqual([CONTROLLER_START_MESSAGE]);
   });
 
   test("a session switch (/new, /resume) does not resend the start message: only a fresh process launch does", async () => {
@@ -6054,9 +6199,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       await runStartCommand(controller, controller.context("ses_controller_switch_after"))
     ).toEqual([NOTHING_TO_DO]);
 
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(controller.sentUserMessages).toEqual([CONTROLLER_START_MESSAGE]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -6107,9 +6250,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(controller.holder()).toBe("ses_controller_reclaim_after");
     expect(notices).toEqual([]);
     expect(widgetCalls.slice(1)).toEqual([{ key: "legion-controller-claim", lines: undefined }]);
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(controller.sentUserMessages).toEqual([CONTROLLER_START_MESSAGE]);
   });
 
   test("a re-claim refused at its registration warns without saying the session keeps its registration, even for the session last registered", async () => {
@@ -6246,9 +6387,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
     expect(await runStartCommand(controller, context, { idle: false })).toEqual([]);
 
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(controller.sentUserMessages).toEqual([CONTROLLER_START_MESSAGE]);
     expect(controller.sentUserMessageOptions).toEqual([{ deliverAs: "followUp" }]);
     expect(envoyPluginInterface().startupTurn).toBeUndefined();
   });
@@ -6315,7 +6454,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   test("a /new during the start command's claim sends nothing from that claim, and the session change's re-claim registers the new session, sends the one start message there, and says so where the /new's reset leaves it", async () => {
     const before = "ses_controller_before_new";
     const after = "ses_controller_after_new";
-    const message = "Legion controller start: read your open records and the live state";
+    const message = CONTROLLER_START_MESSAGE;
     let current = before;
     const firstRegistration = Promise.withResolvers<void>();
     const held = Promise.withResolvers<void>();
@@ -6441,9 +6580,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       },
     });
     await startOperatorController(controller, controller.context("ses_controller_send_failed"));
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(controller.sentUserMessages).toEqual([CONTROLLER_START_MESSAGE]);
     expect(marksAtSend).toEqual([
       { session: "ses_controller_send_failed", sentAt: expect.any(Number) },
     ]);
@@ -6515,9 +6652,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       { session, sentAt: undefined },
       { session, sentAt: undefined },
     ]);
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(controller.sentUserMessages).toEqual([CONTROLLER_START_MESSAGE]);
     expect(envoyPluginInterface().startupTurn).toEqual({ session, sentAt: expect.any(Number) });
   });
 
@@ -6550,9 +6685,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     }
 
     expect(marksAtRegister).toEqual([{ session: "ses_controller_pending", sentAt: undefined }]);
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(controller.sentUserMessages).toEqual([CONTROLLER_START_MESSAGE]);
     expect(envoyPluginInterface().startupTurn).toEqual({
       session: "ses_controller_pending",
       sentAt,

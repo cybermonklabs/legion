@@ -647,6 +647,36 @@ func (s *publishSeam) assertTakenOver(t *testing.T, what string, held laneCopy, 
 	return calls
 }
 
+func (r *hourRig) watchExpiryController() func() {
+	r.t.Helper()
+	const (
+		role       = "legion-tt-controller"
+		controller = "ses_hour_expiry_controller"
+	)
+	frames := startStandIn(r.t, r.uri, controller)
+	r.claim(r.listeners[0], controller, role, liveRoleActEntry)
+	return func() {
+		r.t.Helper()
+		for _, subject := range []string{bus.KeptRoleSubject(role), contracts.RoleTopicPrefix + role, "notifications.legion.tt.controller"} {
+			if copies := r.envelopesOn(subject); len(copies) != 0 {
+				r.t.Fatalf("controller subject %s holds expired-role copies %+v, want none", subject, copies)
+			}
+		}
+		noFurtherFrame(r.t, r.client().Conn, controller, frames)
+	}
+}
+
+func (r *hourRig) checkNoLateExpiryDelivery(role, holder string) {
+	r.t.Helper()
+	frames := startStandIn(r.t, r.uri, holder)
+	r.claim(r.listeners[0], holder, role, liveRoleActEntry)
+	r.settle(role)
+	if copies := r.envelopesOn(contracts.LegacyAgentSubject(holder)); len(copies) != 0 {
+		r.t.Fatalf("later holder %s got expired-role copies %+v, want none", holder, copies)
+	}
+	noFurtherFrame(r.t, r.client().Conn, holder, frames)
+}
+
 func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 	t.Parallel()
 
@@ -699,6 +729,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			role   = "hour-dropped"
 			sender = "ses_hour_dropped_sender"
 		)
+		noControllerCopy := rig.watchExpiryController()
 		receiver := rig.senderReceives(sender)
 		answer := rig.kept(rig.listeners[0], roleMessage(role, sender, "this waits for a holder that never comes"))
 		held := rig.copyOf(role, answer.EventID)
@@ -717,6 +748,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, hourDeadLetterLine, 1)
 		rig.sweep()
+		rig.checkNoLateExpiryDelivery(role, "ses_hour_dropped_late_holder")
 		if dropped := rig.count(hourExpired); dropped != 1 {
 			t.Fatalf("envoy_role_kept_expired_total rose by %d, want one", dropped)
 		}
@@ -734,6 +766,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the dead letter lines are %v, want one naming event %s, reason expired and dead letter %s", stored, held.item.EventID, letters[0].EventID)
 		}
 		receiver.receivedDeadLetter(t, letters[0], held)
+		noControllerCopy()
 	})
 
 	t.Run("d copies from two senders that end before one sweep each get a dead letter on their own sender's subject", func(t *testing.T) {

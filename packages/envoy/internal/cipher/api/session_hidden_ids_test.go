@@ -86,6 +86,10 @@ func (heldReadsOnFake) WithDeadline(ctx context.Context, at time.Time) (context.
 	return clock.Real().WithDeadline(ctx, at)
 }
 
+func (heldReadsOnFake) WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc) {
+	return clock.Real().WithDeadlineCause(ctx, at, cause)
+}
+
 type sessionHiddenRig struct {
 	ts                            *testServer
 	access                        *projectaccesstest.Swappable

@@ -268,7 +268,8 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, worker, resume, entry.Entry.Entry, startMarks{resumeTask: true, resend: true, roundNamed: named})); err != nil {
+	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, worker, resume, entry.Entry.Entry,
+		startMarks{resumeTask: true, resend: true, roundNamed: named}, e.cfg.TaskPluginFloor)); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",

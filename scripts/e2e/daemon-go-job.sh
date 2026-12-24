@@ -51,13 +51,13 @@ scratch=$((${disk%Gi} - 2))Gi
 for pair in "${envs[@]}"; do
   [[ $pair =~ ^LEGION_[A-Z0-9_]+= ]] || refuse "invalid --env: $pair"
   case "${pair%%=*}" in
-    LEGION_TEST_PG_DSN|LEGION_E2E_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_TEST_NATS_IMAGE_HELPER|LEGION_PREPUSH_STRACE)
+    LEGION_TEST_PG_DSN|LEGION_E2E_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_TEST_NATS_IMAGE_HELPER|LEGION_TEST_IMAGE_HELPER_ABSENT|LEGION_PREPUSH_STRACE)
       refuse "runner-owned name: ${pair%%=*}" ;;
   esac
 done
 root=$(cd "$here/../.." && pwd)
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-events.jq daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
     -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
     .github/scripts/ci-targets/targets.py \
     scripts/e2e/lib/daemon-go-job-fixtures.py scripts/e2e/lib/daemon_go_job_test_selection.py \
@@ -117,7 +117,6 @@ trap 'rm -rf -- "$work"' EXIT
 GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
 if [ -n "$patch" ]; then
   [ -f "$patch" ] || refuse 'patch is not a file'
-  # Pin selection, hashing and upload must read the same patch bytes.
   cp -- "$patch" "$work/change.patch"
   patch="$work/change.patch"
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch" || refuse 'patch does not apply to the ref'
@@ -335,7 +334,6 @@ daemon_go_modules() {
       graph_root="$tree/$dir/go.mod"
     fi
     if [[ -z ${staged_graphs["$graph_root"]+seen} ]]; then
-      # Resolve older .mod files in this graph before combining files from all steps.
       GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
         go -C "$tree/$dir" mod graph > "$work/module-graph" || return 1
       : > "$work/module-replacements.json" || return 1
@@ -347,7 +345,6 @@ daemon_go_modules() {
         done < "$work/module-uses"
       fi
       printf '%s\n' "$want" >> "$work/module-replacements.json" || return 1
-      # Go checks go.work first, then takes the last matching workspace module.
       jq -cs 'reverse | map([.Replace[]? | [.Old.Path, (.Old.Version // ""), .New.Path, (.New.Version // "")]])' \
         "$work/module-replacements.json" | python3 -c '
 import json, sys
@@ -383,7 +380,6 @@ for path, version in {effective(node) for node in nodes}:
         return 1
       }
   done
-  # Go uses the zip hash to reuse a cached zip without rehashing it.
   {
     jq -r --arg prefix "$cache_dir/" '
       (.Info, .GoMod, .Zip, (.Zip | select(. != null) + "hash"))
@@ -395,9 +391,6 @@ for path, version in {effective(node) for node in nodes}:
   } | LC_ALL=C sort -u > "$work/module-downloads.list" || return 1
   tar -C "$cache_dir" -cf "$1" --dereference --no-recursion --verbatim-files-from -T "$work/module-downloads.list"
 }
-# daemon_go_nats_copy <file>: builds at <file>, a path that ends in /nats-server, the nats-server
-# of the tested tree's packages/envoy/go.mod and go.sum (nats_tree) with lib/daemon-go-job-run.sh's
-# daemon_go_nats_build, in a shell of its own so the runner's functions stay out of this one.
 # shellcheck disable=SC2329 # run by daemon_go_shared
 daemon_go_nats_copy() {
   [ "${1##*/}" = nats-server ] || return 1
@@ -675,7 +668,6 @@ check_steps=$(jq -c --slurpfile steps <(printf '%s' "$step_json") '
   $steps[0] | to_entries[] | select(.value.dir == "packages/envoy") |
   {index: .key, whole: (.value.whole_package // false), check: $run.database_skip_checks[.key]}
 ' "$out/run.json") || exit 3
-# Use the patched test index, not the staged checker's presence or the report's absence.
 if [ -n "$check_steps" ]; then
   checker=packages/envoy/scripts/database-skips.sh
   tested_checker=$(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- "$checker") || exit 3
@@ -690,7 +682,7 @@ while IFS= read -r step; do
   whole=$(jq -r '.whole' <<<"$step") || exit 3
   check=$(jq -c '.check' <<<"$step") || exit 3
   checked_envoy_steps["$number"]=1
-  projected=$(jq -cen --slurpfile report <(printf '%s' "$check") --argjson whole "$whole" \
+  projected=$(jq -cen -L "$here/lib" --slurpfile report <(printf '%s' "$check") --argjson whole "$whole" \
     -f "$here/lib/daemon-go-skip-report.jq" "$out/step-$number.log") || exit 3
   if jq -e '.status != 0' <<<"$projected" >/dev/null; then
     echo "step $number: Envoy database skip check failed" >&2
@@ -710,7 +702,7 @@ while IFS= read -r step; do
   done <<<"$skip_details"
 done <<<"$check_steps"
 jq -r '.fixture_notice // empty' "$out/run.json"
-jq -r '
+ci_only_details=$(jq -r '
   (.ci_only // [])[] |
   ([
     (.targets[].requires.tags[] |
@@ -719,16 +711,31 @@ jq -r '
       else "the Bazel tag \(.)" end),
     (.targets[].requires.services[] | "the Bazel service \(.)")
   ] | unique | join(" and ")) as $need |
-  "CI only, not run here: \(.test) in \(.package). This Job lacks \($need)."
-' "$out/run.json"
-ci_only_count=$(jq '(.ci_only // []) | length' "$out/run.json")
+  [.step, .test, .package, $need] | @tsv
+' "$out/run.json") || exit 3
+declare -A ci_only_packages=()
+not_run_count=0
+while IFS=$'\t' read -r number name package need; do
+  [ -n "$number" ] || continue
+  printf 'CI only, not run here: %s in %s. This Job lacks %s.\n' "$name" "$package" "$need"
+  ci_only_packages["$number:$name:$package"]=1
+  ((not_run_count+=1))
+done <<<"$ci_only_details"
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in PASS|FAIL|SKIP|MISSING|NOT_RUN) ;; *) exit 3 ;; esac
   subtest_key=$number:$name
   printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$subtest_key]:-0}"
   case "$job_verdict" in
-    PASS|NOT_RUN) ;;
+    PASS) ;;
+    NOT_RUN)
+      IFS=, read -r -a result_packages <<<"$packages"
+      for package in "${result_packages[@]}"; do
+        if [[ ! ${ci_only_packages[$subtest_key:$package]:-} ]]; then
+          printf 'Not run here: %s in %s requires an image helper.\n' "$name" "$package"
+          ((not_run_count+=1))
+        fi
+      done ;;
     SKIP)
       if [[ ${checked_envoy_steps[$number]:-} ]]; then
         [[ ${envoy_skips[$subtest_key]:-} ]] || { echo "step $number: no Envoy skip detail for $name" >&2; exit 3; }
@@ -738,7 +745,7 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
     *) result=1 ;;
   esac
 done < "$work/verdict.tsv"
-if [ "$result" = 0 ] && { [ "${#skipped[@]}" -gt 0 ] || [ "$ci_only_count" -gt 0 ]; }; then result=4; fi
+if [ "$result" = 0 ] && { [ "${#skipped[@]}" -gt 0 ] || [ "$not_run_count" -gt 0 ]; }; then result=4; fi
 cache_report=$(jq -er '
   .go_module_cache_misses as $misses |
   if $misses == null and .go_module_cache_miss_count == null then "Go module cache misses: not reported"
@@ -755,7 +762,7 @@ case "$result" in
   0) echo 'VERDICT pass' ;;
   4)
     printf 'VERDICT skip tests=%s' "$(IFS=,; echo "${skipped[*]}")"
-    if [ "$ci_only_count" -gt 0 ]; then printf ' not_run=%s' "$ci_only_count"; fi
+    if [ "$not_run_count" -gt 0 ]; then printf ' not_run=%s' "$not_run_count"; fi
     printf '\n' ;;
   *) echo 'VERDICT fail' ;;
 esac

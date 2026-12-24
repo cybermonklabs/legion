@@ -78,17 +78,15 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	if state := r.d.claim(implementer.token).State; state != string(supervise.StateWorking) {
 		t.Fatalf("the implementer is %s once the tester's start task went, want its turn still open", state)
 	}
-	holdsText(t, "tester", prompt.Message, two, one)
-	if sentLine := lineAfterFence(t, "sent tester", prompt.Message, two); sentLine != storedLine {
-		t.Fatalf("the sent tester's start task line after the closing fence = %q, want the stored line %q", sentLine, storedLine)
-	}
+	guidance := stepGuidanceAfterMarker(t, claim.RoleTester, phase.Testing, 7)
+	holdsTextThen(t, "sent tester", prompt.Message, two, storedLine+guidance, one)
 }
 
 func lineAfterFence(t *testing.T, who, task, text string) string {
 	t.Helper()
-	_, after, found := strings.Cut(task, "\n"+text+"\n```\n")
+	_, after, found := strings.Cut(task, "\n```\n"+text+"\n```\n")
 	if !found {
-		t.Fatalf("the %s's start task %q has no closing fence after %q", who, task, text)
+		t.Fatalf("the %s's start task %q has no fenced task text %q", who, task, text)
 	}
 	return after
 }

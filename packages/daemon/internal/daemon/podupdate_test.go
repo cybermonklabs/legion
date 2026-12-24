@@ -190,9 +190,8 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
 			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue), stepStands: w.stepStands},
 		runtime: swept, supervisor: sup,
-		applySweepFacts: w.applySweepFacts,
-		refreshGate:     supervise.NewRefreshGate(0),
-		planRole:        planRoleOf(st),
+		refreshGate: supervise.NewRefreshGate(0),
+		planRole:    planRoleOf(st),
 	}
 	rt.RoundPodEnds = s.roundPodEndsAtLaunch
 	var pace supervise.WakePace
@@ -617,6 +616,11 @@ func (r *podUpdateRig) rows(kind record.OutboxKind) []record.OutboxRow {
 
 func (r *podUpdateRig) notices() []record.ControllerNotice {
 	r.t.Helper()
+	return r.noticesTo(record.OutboxKindNotice)
+}
+
+func (r *podUpdateRig) noticesTo(wantKind record.OutboxKind) []record.ControllerNotice {
+	r.t.Helper()
 	var notices []record.ControllerNotice
 	for _, kind := range []record.OutboxKind{record.OutboxKindNotice, record.OutboxKindControllerNotice} {
 		for _, row := range r.rows(kind) {
@@ -627,19 +631,34 @@ func (r *podUpdateRig) notices() []record.ControllerNotice {
 			if notice.Kind != record.UpdateStalledNotice && notice.Kind != record.PodWaitHeldNotice {
 				continue
 			}
-			if kind == record.OutboxKindControllerNotice {
-				r.t.Fatalf("the sweep wrote a controller notice of kind %s (row %d), want the issue's architect told", notice.Kind, row.ID)
+			if kind != wantKind {
+				r.t.Fatalf("notice %d of kind %s was queued as %s, want %s", row.ID, notice.Kind, kind, wantKind)
 			}
 			if row.Issue != podUpdateIssue {
 				r.t.Fatalf("notice %d is on %s, want %s", row.ID, row.Issue, podUpdateIssue)
 			}
-			if notice.Role == "" {
+			if kind == record.OutboxKindNotice && notice.Role == "" {
 				r.t.Fatalf("notice %d of kind %s names no role, want the role its reader is routed by", row.ID, notice.Kind)
+			}
+			if kind == record.OutboxKindControllerNotice && notice.Role != "" {
+				r.t.Fatalf("controller notice %d of kind %s names role %q, want no waiting role", row.ID, notice.Kind, notice.Role)
 			}
 			notices = append(notices, notice)
 		}
 	}
 	return notices
+}
+
+func (r *podUpdateRig) podOpeningHoldReasons() []string {
+	r.t.Helper()
+	var reasons []string
+	for _, notice := range r.noticesTo(record.OutboxKindControllerNotice) {
+		if notice.Kind != record.PodWaitHeldNotice {
+			r.t.Fatalf("the controller got a %s notice, want %s", notice.Kind, record.PodWaitHeldNotice)
+		}
+		reasons = append(reasons, notice.Reason)
+	}
+	return reasons
 }
 
 func (r *podUpdateRig) messages() []string {
@@ -1481,6 +1500,8 @@ func (r *podGoneAfterTheDriftRead) PodDrift(ctx context.Context, k runtime.Known
 	return nil, runtime.ErrPodGone
 }
 
+// (TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady). This rig
+// binds no ready as a fact, so what it reads is the end of the round alone.
 func TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -1521,7 +1542,7 @@ func TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds(t *testing.T) {
 				t.Fatalf("ReplacePod called %d times, want %d: this is not the end under test", len(calls), tc.replacements)
 			}
 			if sent := conn.Prompts()[before:]; len(sent) != 0 {
-				t.Fatalf("the worker was sent %+v as the round ended, want nothing: the end of a round prompts nobody, and what prompts this worker is the silence sweep a bound later",
+				t.Fatalf("the worker was sent %+v as the round ended, want nothing: the end of a round prompts nobody",
 					sent)
 			}
 		})
@@ -1583,9 +1604,8 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Cleanup(sup.stop)
 	s := &supervision{
 		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: swept, supervisor: sup,
-		applySweepFacts: r.s.applySweepFacts,
-		refreshGate:     supervise.NewRefreshGate(0),
-		planRole:        planRoleOf(st),
+		refreshGate: supervise.NewRefreshGate(0),
+		planRole:    planRoleOf(st),
 	}
 	rt.RoundPodEnds = s.roundPodEndsAtLaunch
 	stored, err := sup.EveryClaimOfProject(r.ctx)

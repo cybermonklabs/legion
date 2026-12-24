@@ -1056,7 +1056,7 @@ PR_TEXT_LIST_ONLY=maybe run_pr_text
 check "PR_TEXT_LIST_ONLY other than yes or no: exits 2, and reads nothing" \
   "$(is "$status:$(wc -l < "$work/calls")" 2:0)"
 
-echo "case: private-names.yaml's text step is list-only only on title edits with main's check files and a companion run"
+echo "case: private-names.yaml's text step is list-only only on text edits with main's check files and a companion run"
 # private-names-text-rules.sh, which private-names.yaml runs from main's checkout, decides it. The
 # pull request's history is a bare repository served as GITHUB_SERVER_URL, holding main and each
 # case's head as refs/pull/7/head; the head is checked out at depth 1, as actions/checkout leaves
@@ -1146,14 +1146,7 @@ check "says the text step applies the list alone" "$(contains "$out" 'the text s
 jq '.changes = {body: {from: "Previous description"}}' "$rules_dir/event.json" > "$rules_dir/event-body.json"
 mv "$rules_dir/event-body.json" "$rules_dir/event.json"
 run_text_rules
-check "a body-only edit: every rule, with no API reads" \
-  "$(is "$status:$decision:$(< "$rules_dir/calls")" "0:no:")"
-write_pr_text "fix: keep the order" "$list_only_body" "fix: keep the order"
-GITHUB_EVENT_NAME=pull_request_target PR_TEXT_LIST_ONLY="$decision" run_pr_text
-check "a body-only edit applies the public rule that refuses this body" \
-  "$(is "$status:$(contains "$out" 'body:1: names the')" 1:true)"
-check "the body-only edit's receipt reports every rule" \
-  "$(receipt_is "$out" with-list '["title","1","2","3","4"]' 2026-12-18T09:30:00Z)"
+check "a body-only edit: list-only when the required text job runs" "$(is "$status:$decision" 0:yes)"
 jq '.changes.title = {from: "fix: the old title"}' "$rules_dir/event.json" > "$rules_dir/event-title-and-body.json"
 mv "$rules_dir/event-title-and-body.json" "$rules_dir/event.json"
 run_text_rules

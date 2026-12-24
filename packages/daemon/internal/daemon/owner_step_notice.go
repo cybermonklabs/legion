@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const ownerStepStaleLine = "outbox owner-step finished undelivered: its acceptance no longer runs"
@@ -18,17 +19,24 @@ func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.No
 	var runs bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := r.records.Issue(ctx, tx, issue)
-		if err != nil || stored == nil || stored.Hold != nil {
+		if err != nil || stored == nil {
 			return err
 		}
-		run, ran, err := r.records.RunOfNotice(ctx, tx, issue, step)
-		runs = err == nil && ran && run.Mark == record.RunOpen
+		runs, err = ownerStepRunsIn(ctx, tx, r.records, *stored, step)
 		return err
 	})
 	if err != nil {
 		return false, fmt.Errorf("read whether the run of %s's owner-step still runs: %w", issue, err)
 	}
 	return runs, nil
+}
+
+func ownerStepRunsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, step record.NoticeStep) (bool, error) {
+	if issue.Hold != nil {
+		return false, nil
+	}
+	run, ran, err := records.RunOfNotice(ctx, tx, issue.Key, step)
+	return err == nil && ran && run.Mark == record.RunOpen, err
 }
 
 func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.NoticeStep, session string) error {
@@ -82,4 +90,12 @@ func (r *outbox) finishOwnerStep(ctx context.Context, tx pgx.Tx, row record.Outb
 		return err
 	}
 	return r.records.MarkOwnerStepEnded(ctx, tx, run.Ref, r.now())
+}
+
+func ownerToldMark(told supervise.Claim, recipient string) (record.OwnerTold, bool) {
+	mark := record.OwnerTold{Launch: told.Generation, Session: told.Session}
+	if recipient != "" && !told.HoldsSession(recipient) {
+		mark = record.OwnerTold{Session: recipient}
+	}
+	return mark, mark != record.OwnerTold{}
 }

@@ -980,7 +980,7 @@ A before-merge result is compared with the head of every pull request of this is
 :::
 
 :::check{#after when="after_merge" surface="api" run="curl the production route"}
-An after-merge result is compared with the branch the merge went to and with the default branch.
+An after-merge result is compared with the latest merge of the work into the default branch.
 :::
 
 :::check{#branch when="default_branch" surface="api" run="curl the production route"}
@@ -1080,11 +1080,14 @@ A default-branch result is compared with the default branch alone.
     "Compared with the heads of 2 open pull requests",
     `  - #21 at ${commits.comparedHeadA} (`,
     `  - #22 at ${commits.comparedHeadA2} (`,
-    `branch release/old, merged at ${commits.comparedMergeCommit}`,
-    `branch main, merged at ${commits.comparedLandingMerge}`,
+    `- after (after_merge). Compared with branch main, merged at ${commits.comparedLandingMerge}. A pass stands: yes`,
+    `- branch (default_branch). Compared with branch main, merged at ${commits.comparedLandingMerge}.`,
   ];
   for (const wanted of wantedLines) {
     if (!printed.includes(wanted)) return `the command named no ${wanted}`;
+  }
+  if (printed.includes(`branch release/old, merged at ${commits.comparedMergeCommit}`)) {
+    return "the command still compares with the release branch instead of only its landing";
   }
 
   const before = await checkOf(basesIssue, "before");
@@ -1173,19 +1176,20 @@ A default-branch result is compared with the default branch alone.
   const branches = (after.compared_with ?? []).map(
     (basis) => `branch ${basis.branch}, merged at ${basis.merge_commit}`
   );
-  if (
-    branches.join(", ") !==
-    `branch release/old, merged at ${commits.comparedMergeCommit}, branch main, merged at ${commits.comparedLandingMerge}`
-  ) {
+  if (branches.join(", ") !== `branch main, merged at ${commits.comparedLandingMerge}`) {
     return `the after_merge check compares with ${comparedOf(after)}`;
   }
   const merged = (after.results ?? []).find((row) => row.commit_sha === commits.comparedOnMain);
   const mergedStands = merged === undefined ? "absent" : standsOf(merged);
   const mergedBasis = merged?.commit_stands?.basis;
-  if (mergedStands !== "at_basis" || mergedBasis?.branch !== "main") {
-    return `the after_merge result stands ${mergedStands} at ${JSON.stringify(mergedBasis)}, want the branch that carries it`;
+  if (
+    mergedStands !== "at_basis" ||
+    mergedBasis?.branch !== "main" ||
+    mergedBasis.merge_commit !== commits.comparedLandingMerge
+  ) {
+    return `the after_merge result stands ${mergedStands} at ${JSON.stringify(mergedBasis)}, want the landing on main`;
   }
-  note(`the after_merge result stands at ${basisOf(mergedBasis)}, the branch that carries it`);
+  note(`the after_merge result stands at ${basisOf(mergedBasis)}, the landing on main`);
 
   const branchCheck = await checkOf(basesIssue, "branch");
   note(`the API's default_branch check compares with ${comparedOf(branchCheck)}`);
