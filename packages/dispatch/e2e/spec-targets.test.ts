@@ -14,10 +14,13 @@ interface Spec {
   readonly targets: readonly string[];
 }
 
-const index = JSON.parse(readFileSync(join(import.meta.dir, "..", "e2e_population.json"), "utf8")) as {
+interface Index {
   readonly specs: readonly Spec[];
   readonly targets: readonly Target[];
-};
+}
+
+const path = join(import.meta.dir, "..", "e2e_population.json");
+const index = JSON.parse(readFileSync(path, "utf8")) as Index;
 
 test("the index holds targets and spec files", () => {
   expect(index.targets.length).toBeGreaterThan(0);
@@ -25,11 +28,11 @@ test("the index holds targets and spec files", () => {
 });
 
 test("each spec file runs in a target or names why none runs it", () => {
-  expect(index.specs.filter((spec) => spec.targets.length === 0 && !spec.reason).map((spec) => spec.spec)).toEqual([]);
+  const unrun = index.specs.filter((spec) => spec.targets.length === 0 && !spec.reason);
+  expect(unrun.map((spec) => spec.spec)).toEqual([]);
 });
 
 test("each target runs a spec file in a project", () => {
-  expect(
-    index.targets.filter((target) => target.specs.length === 0 || target.projects.length === 0).map((target) => target.label)
-  ).toEqual([]);
+  const empty = index.targets.filter((target) => !target.specs.length || !target.projects.length);
+  expect(empty.map((target) => target.label)).toEqual([]);
 });
