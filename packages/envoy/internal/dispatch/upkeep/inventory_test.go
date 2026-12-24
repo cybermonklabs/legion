@@ -646,6 +646,7 @@ POST /projects/{key}/related
 PUT /projects/{key}/controller
 DELETE /projects/{key}/legion/daemon
 PUT /projects/{key}/legion/daemon
+PUT /projects/{key}/privacy-state/acks/{store}
 POST /projects/{key}/results
 PUT /projects/{key}/spec-sources/{owner}/{repo}
 DELETE /projects/{key}/spec-sources/{owner}/{repo}
@@ -730,6 +731,7 @@ PUT /projects/{key}/controller
 POST /projects/{key}/delivery-rank
 PUT /projects/{key}/legion/daemon
 DELETE /projects/{key}/legion/daemon
+PUT /projects/{key}/privacy-state/acks/{store}
 POST /projects/{key}/related-searches
 PUT /results/{id}/state
 POST /search-records/{id}/opened-hits
