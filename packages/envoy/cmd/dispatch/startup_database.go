@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,10 +26,7 @@ import (
 )
 
 func storeOpenOptions(boot bootConfig) []store.OpenOption {
-	opts := []store.OpenOption{store.WithIndexBuildBudget()}
-	if boot.SmallIndexBuildBudget > 0 {
-		opts = append(opts, store.WithSmallIndexBuildBudget(boot.SmallIndexBuildBudget))
-	}
+	opts := []store.OpenOption{store.WithIndexBuildBudget(cmp.Or(boot.SmallIndexBuildBudget, store.SmallIndexBuildBudget))}
 	if boot.LargeTableBytes > 0 {
 		opts = append(opts, store.WithLargeTableBytes(boot.LargeTableBytes))
 	}

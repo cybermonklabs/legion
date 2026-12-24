@@ -12,16 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-func owedBefore(b *markedBuild, version int, retired, noLongerOwed []string) bool {
-	return b.Version < version && (b.droppedBy == 0 || b.droppedBy >= version) && !slices.Contains(retired, b.index) && !slices.Contains(noLongerOwed, b.index)
+func owedBefore(b *markedBuild, version int) bool {
+	return b.Version < version && (b.droppedBy == 0 || b.droppedBy >= version)
 }
 
-// markedBuildSet is what the rules read of a set, in version order, before they judge its
-// migrations: its marked builds, each with the version of the migration that drops its index, and
-// each called name's definitions and the moves of a type name after its first one. A migration's
-// verdict rests only on the migrations before it, since a later drop leaves a build owed
-// (owedBefore) and a call resolves only to definitions below its version (callLookup.define), so a
-// migration added after every migration of the set changes none of the set's verdicts.
 type markedBuildSet struct {
 	builds []*markedBuild
 	calls  *callLookup
@@ -31,23 +25,10 @@ func readMarkedBuildSet(ordered []pgmigrate.Migration) *markedBuildSet {
 	return &markedBuildSet{builds: markedBuildsOf(ordered), calls: newCallLookup(ordered)}
 }
 
-// with is s followed by added, in version order, each after every migration s has read. s does not
-// change, so parallel callers may share it.
-func (s *markedBuildSet) with(added []pgmigrate.Migration) *markedBuildSet {
-	builds := make([]*markedBuild, len(s.builds))
-	for i, b := range s.builds {
-		copied := *b
-		builds[i] = &copied
-	}
-	return &markedBuildSet{builds: appendBuildsOf(builds, added), calls: s.calls.with(added)}
-}
-
-// owedAt gives the position of each build owed before version, whatever list lifts it: a rule
-// reads a set once, and each list lifts its refusals afterwards (unlisted).
 func (s *markedBuildSet) owedAt(version int) []int {
 	var owed []int
 	for i, b := range s.builds {
-		if owedBefore(b, version, nil, nil) {
+		if owedBefore(b, version) {
 			owed = append(owed, i)
 		}
 	}
@@ -90,12 +71,11 @@ func ReleaseOrderRefusals(set []pgmigrate.Migration, retired, releasedNoLongerOw
 	return readReleaseOrder(set).refusals(retired, releasedNoLongerOwed)
 }
 
-// releaseOrder is ReleaseOrderRefusals' reading of a set before a list lifts any refusal: each
-// refusal with the build it names, and whether a statement dropped each build's table while the
-// build was owed, which makes a later table of that name a remade one.
 type releaseOrder struct {
 	set     *markedBuildSet
 	refused []buildRefusal
+	// a statement dropped the build's table while the build was owed, so a later table of its name
+	// is a remade one
 	dropped []bool
 }
 
@@ -105,17 +85,6 @@ func readReleaseOrder(set []pgmigrate.Migration) *releaseOrder {
 	r.dropped = make([]bool, len(r.set.builds))
 	r.judge(ordered)
 	return r
-}
-
-// with is r's set followed by added, each after every migration of the set: it judges only the
-// added migrations (markedBuildSet.with). r does not change, so parallel callers may share it.
-func (r *releaseOrder) with(added []pgmigrate.Migration) *releaseOrder {
-	added = inVersionOrder(added)
-	w := &releaseOrder{set: r.set.with(added), refused: slices.Clip(r.refused)}
-	w.dropped = make([]bool, len(w.set.builds))
-	copy(w.dropped, r.dropped)
-	w.judge(added)
-	return w
 }
 
 func (r *releaseOrder) judge(ordered []pgmigrate.Migration) {
@@ -377,17 +346,6 @@ func newCallLookup(ordered []pgmigrate.Migration) *callLookup {
 	return c
 }
 
-// with is c followed by the definitions and moves of added, each after every migration c has read.
-// c does not change, so parallel callers may share it.
-func (c *callLookup) with(added []pgmigrate.Migration) *callLookup {
-	w := &callLookup{definers: make(map[string]definitions, len(c.definers))}
-	for name, d := range c.definers {
-		w.definers[name] = definitions{migrations: slices.Clip(d.migrations), pieces: slices.Clip(d.pieces)}
-	}
-	w.read(added)
-	return w
-}
-
 func (c *callLookup) read(ordered []pgmigrate.Migration) {
 	given := map[string]int{}
 	pieces := 0
@@ -422,10 +380,8 @@ func (c *callLookup) read(ordered []pgmigrate.Migration) {
 	}
 }
 
-// definedBelowReadings keeps pgmigrate.DefinedBelow's reading of each run of definitions, keyed by
-// their pieces (laterPiece.id, one for each piece of each text laterReadings reads): their texts are
-// the whole of what it reads, since their versions only order them and each is below the call's
-// version. A set read again so reads no definition again.
+// Keyed by the definitions' pieces alone: pgmigrate.DefinedBelow reads only their texts, since their
+// versions only order them and each is below the call's version.
 var definedBelowReadings memo[func(pgmigrate.RelationName) []pgmigrate.CreateFunction]
 
 func (c *callLookup) define(call pgmigrate.RelationName, version int) []pgmigrate.CreateFunction {

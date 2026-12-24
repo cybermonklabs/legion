@@ -13,8 +13,6 @@ func markedBuildRefusals(set []pgmigrate.Migration, retired, noLongerOwed []stri
 	return readLaterMigrations(set).refusals(retired, noLongerOwed)
 }
 
-// laterMigrations is markedBuildRefusals' reading of a set before a list lifts any refusal, each
-// refusal with the build it names.
 type laterMigrations struct {
 	set     *markedBuildSet
 	refused []buildRefusal
@@ -27,12 +25,40 @@ func readLaterMigrations(set []pgmigrate.Migration) *laterMigrations {
 	return r
 }
 
-// with is r's set followed by added, each after every migration of the set: it judges only the
-// added migrations (markedBuildSet.with). r does not change, so parallel callers may share it.
+// A migration's verdict rests only on the migrations before it, since a later drop leaves a build
+// owed (owedBefore) and a call resolves only to definitions below its version (callLookup.define),
+// so with judges only the added migrations, and r, which it does not change, serves parallel rows.
 func (r *laterMigrations) with(added []pgmigrate.Migration) *laterMigrations {
 	added = inVersionOrder(added)
 	w := &laterMigrations{set: r.set.with(added), refused: slices.Clip(r.refused)}
 	w.judge(added)
+	return w
+}
+
+func (s *markedBuildSet) with(added []pgmigrate.Migration) *markedBuildSet {
+	builds := make([]*markedBuild, len(s.builds))
+	for i, b := range s.builds {
+		copied := *b
+		builds[i] = &copied
+	}
+	return &markedBuildSet{builds: appendBuildsOf(builds, added), calls: s.calls.with(added)}
+}
+
+func (r *releaseOrder) with(added []pgmigrate.Migration) *releaseOrder {
+	added = inVersionOrder(added)
+	w := &releaseOrder{set: r.set.with(added), refused: slices.Clip(r.refused)}
+	w.dropped = make([]bool, len(w.set.builds))
+	copy(w.dropped, r.dropped)
+	w.judge(added)
+	return w
+}
+
+func (c *callLookup) with(added []pgmigrate.Migration) *callLookup {
+	w := &callLookup{definers: make(map[string]definitions, len(c.definers))}
+	for name, d := range c.definers {
+		w.definers[name] = definitions{migrations: slices.Clip(d.migrations), pieces: slices.Clip(d.pieces)}
+	}
+	w.read(added)
 	return w
 }
 

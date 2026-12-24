@@ -93,9 +93,8 @@ func laterRefusals(t *testing.T, c laterCase) []string {
 	return laterMigrationRefusals(t, ctx, database, c.retired, slices.Concat(NoLongerOwedIndexes(), c.noLongerOwed), made)
 }
 
-// oweStanding drops each owable index that stands, of the tables named, or of every table where
-// none is named; an index it leaves standing is built, so neither the rule's trial builds nor the
-// job's build path build it again.
+// An index left standing is built, so neither the rule's trial builds nor the job's build path
+// build it again.
 func oweStanding(t *testing.T, ctx context.Context, database *Store, tables ...string) {
 	t.Helper()
 	_, standing := standingOwableIndexes(t, database)
@@ -314,7 +313,7 @@ func (c *laterCheck) lastAdded() string {
 }
 
 func (c *laterCheck) owed(b *markedBuild, version int) bool {
-	return owedBefore(b, version, c.retired, c.noLongerOwed)
+	return owedBefore(b, version) && !slices.Contains(c.retired, b.index) && !slices.Contains(c.noLongerOwed, b.index)
 }
 
 func (c *laterCheck) before(ctx context.Context, q pgmigrate.Querier, migration pgmigrate.Migration, piece int) error {

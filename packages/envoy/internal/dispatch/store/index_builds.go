@@ -83,24 +83,16 @@ func WithExtraMigrations(fsys fs.FS) OpenOption {
 	}
 }
 
-// WithIndexBuildBudget gives each migration run of the store SmallIndexBuildBudget for its marked
-// builds of tables at or below the store's bound. An open that migrates a deployed database passes
-// it; every other open, and a Store literal, builds each such build in the step with no budget.
-func WithIndexBuildBudget() OpenOption {
-	return func(options *openOptions) {
-		options.indexBuildBudget = SmallIndexBuildBudget
-	}
-}
-
-// WithSmallIndexBuildBudget gives each migration run of the store the given budget for its marked
-// builds of tables at or below the store's bound, in place of SmallIndexBuildBudget, so a test's
-// stalled small build spends it in seconds. A later WithIndexBuildBudget gives SmallIndexBuildBudget
-// back, so cmd/dispatch passes it after that option, and only from a test setting under
-// DISPATCH_TEST_HOOKS=1, which no deployment sets. A budget that is not positive is refused.
-func WithSmallIndexBuildBudget(budget time.Duration) OpenOption {
+// WithIndexBuildBudget gives each migration run of the store budget for its marked builds of tables
+// at or below the store's bound. An open that migrates a deployed database passes
+// SmallIndexBuildBudget, and a test process a shorter one from a test setting under
+// DISPATCH_TEST_HOOKS=1, so its stalled small build spends it in seconds; every other open, and a
+// Store literal, builds each such build in the step with no budget. A budget that is not positive
+// is refused.
+func WithIndexBuildBudget(budget time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.indexBuildBudget = budget
-		options.hasSmallIndexBuildBudget = true
+		options.hasIndexBuildBudget = true
 	}
 }
 
@@ -121,8 +113,8 @@ func (s *Store) LargeTableBytes() int64 {
 }
 
 // IndexBuildBudget is the budget each migration run of the store gives its marked builds of tables
-// at or below the store's bound: the one WithIndexBuildBudget or WithSmallIndexBuildBudget gave
-// Open, or none, 0, as in a store opened with neither and in a Store literal.
+// at or below the store's bound: the one WithIndexBuildBudget gave Open, or none, 0, as in a store
+// opened without it and in a Store literal.
 func (s *Store) IndexBuildBudget() time.Duration {
 	return s.budget
 }

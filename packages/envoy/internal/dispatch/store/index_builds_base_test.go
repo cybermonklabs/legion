@@ -22,8 +22,8 @@ import (
 // among them: the runner records a migration by its version, so it would apply only one of the two.
 // Each refusal comes before anything connects, so the URL names no server. The options it accepts
 // reach the store: a positive bound, the extra files joined to the embedded set in version order,
-// the step's budget, a shorter one in its place, and the names no longer owed; a store opened
-// without them, and a Store literal, read LargeTableBytes and the embedded set, with no budget.
+// a positive budget, and the names no longer owed; a store opened without them, and a Store
+// literal, read LargeTableBytes and the embedded set, with no budget.
 func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -34,8 +34,8 @@ func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testin
 		}
 	}
 	for _, bad := range []time.Duration{0, -time.Second} {
-		if _, err := Open(ctx, unreachable, WithIndexBuildBudget(), WithSmallIndexBuildBudget(bad)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("store.WithSmallIndexBuildBudget(%s)", bad)) {
-			t.Errorf("Open with WithSmallIndexBuildBudget(%s): %v; want the refusal naming the option and its budget", bad, err)
+		if _, err := Open(ctx, unreachable, WithIndexBuildBudget(bad)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("store.WithIndexBuildBudget(%s)", bad)) {
+			t.Errorf("Open with WithIndexBuildBudget(%s): %v; want the refusal naming the option and its budget", bad, err)
 		}
 	}
 	embedded, err := embeddedMigrations()
@@ -65,7 +65,7 @@ func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testin
 	admin := adminDatabaseURL(t)
 	databaseURL := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
 	const added = "29991231000001_extra_open.up.sql"
-	opened, err := Open(ctx, databaseURL, WithLargeTableBytes(1), WithIndexBuildBudget(),
+	opened, err := Open(ctx, databaseURL, WithLargeTableBytes(1), WithIndexBuildBudget(6*time.Second),
 		WithExtraMigrations(fstest.MapFS{
 			added:   {Data: []byte("create table extra_open (id integer)")},
 			between: {Data: []byte("create table extra_between (id integer)")},
@@ -80,18 +80,8 @@ func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testin
 	if got := opened.LargeTableBytes(); got != 1 {
 		t.Errorf("a store opened with WithLargeTableBytes(1) reads the bound %d; want 1", got)
 	}
-	if got := opened.IndexBuildBudget(); got != SmallIndexBuildBudget {
-		t.Errorf("a store opened with WithIndexBuildBudget has the budget %v; want %v", got, SmallIndexBuildBudget)
-	}
-	shorter, err := Open(ctx, databaseURL, WithIndexBuildBudget(), WithSmallIndexBuildBudget(6*time.Second))
-	if err != nil {
-		t.Fatalf("Open with a shorter small-build budget: %v", err)
-	}
-	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the shorter budget's store's pool to come back, so the pool closes", shorter.Pool.Close)
-	})
-	if got := shorter.IndexBuildBudget(); got != 6*time.Second {
-		t.Errorf("a store opened with WithSmallIndexBuildBudget(6s) has the budget %v; want 6s", got)
+	if got := opened.IndexBuildBudget(); got != 6*time.Second {
+		t.Errorf("a store opened with WithIndexBuildBudget(6s) has the budget %v; want 6s", got)
 	}
 	if want := []string{"public.extra_open_id", "public.extra_open_note"}; !slices.Equal(opened.noLongerOwed, want) {
 		t.Errorf("a store opened with WithNoLongerOwedIndexes lists %q as no longer owed; want %q", opened.noLongerOwed, want)
