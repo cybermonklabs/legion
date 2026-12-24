@@ -1,0 +1,164 @@
+name: Row 113 control (scratch)
+# Row 113's control on a GitHub-hosted runner: the base and head commits that control/commits.env
+# names, each site of control/sites.tsv it selects run under the same port forcing
+# (control/force-ports.sh), on the job's own Docker and on CI's test Docker, both arms on the same
+# two daemons. It lives on its scratch branch alone, whose tree holds no other workflow, so the
+# push runs nothing else; and its name is neither "CI" nor "Release Envoy Listener", the two
+# workflows main's workflow_run triggers follow (quality-report-post.yaml, image-candidate.yaml).
+
+on:
+  push:
+    branches: ['scratch/infra-8094-row113-control']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: row113-control
+  cancel-in-progress: false
+
+jobs:
+  control:
+    if: github.ref == 'refs/heads/scratch/infra-8094-row113-control'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      # As ci.yaml's test legs set it. The reaper's own container would publish a port at Docker's
+      # choice before the site's, and take the walk the forcing sets up for the site.
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+      GOPROXY: https://proxy.golang.org|direct
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the commits and the sites this push names
+        id: commits
+        run: |
+          set -euo pipefail
+          value() { sed -n "s/^$1=//p" control/commits.env; }
+          base=$(value BASE_COMMIT)
+          head=$(value HEAD_COMMIT)
+          arms=$(value ARMS)
+          sites=$(value SITES)
+          runs=$(value RUNS)
+          [[ $base =~ ^[0-9a-f]{40}$ ]] || { echo "::error::control/commits.env names no BASE_COMMIT of 40 hex digits"; exit 1; }
+          case "$arms" in
+            base) ;;
+            "base head")
+              [[ $head =~ ^[0-9a-f]{40}$ ]] || { echo "::error::ARMS runs head, and HEAD_COMMIT is not 40 hex digits"; exit 1; }
+              ;;
+            *) echo "::error::ARMS is '$arms', not 'base' or 'base head'"; exit 1 ;;
+          esac
+          [ -n "$sites" ] || { echo "::error::SITES names no site"; exit 1; }
+          for site in $sites; do
+            awk -F'\t' -v id="$site" '!/^#/ && $1 == id { found = 1 } END { exit !found }' control/sites.tsv ||
+              { echo "::error::SITES names $site, which is no row of control/sites.tsv"; exit 1; }
+          done
+          [[ $runs =~ ^[1-9]$ ]] || { echo "::error::RUNS is '$runs', not a count of runs from 1 to 9"; exit 1; }
+          {
+            echo "base=$base"
+            echo "head=$head"
+            echo "arms=$arms"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "ROW113_SITES=$sites"
+            echo "ROW113_RUNS=$runs"
+            echo "ROW113_OUT=$RUNNER_TEMP/row113"
+          } >> "$GITHUB_ENV"
+
+      # The setup steps below run this tree's actions and Bazel, so the tree is the base commit's
+      # but for its workflows and control/.
+      - name: Hold the scratch tree to the base commit
+        env:
+          BASE: ${{ steps.commits.outputs.base }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE"
+          changed=$(git diff --name-only --no-renames "$BASE" HEAD -- . ':(exclude).github/workflows' ':(exclude)control')
+          if [ -n "$changed" ]; then
+            echo "::error::the scratch commit changes files of $BASE outside .github/workflows and control/:"
+            printf '%s\n' "$changed"
+            exit 1
+          fi
+          workflows=$(git ls-tree --name-only HEAD .github/workflows/)
+          if [ "$workflows" != .github/workflows/control.yaml ]; then
+            echo "::error::the scratch commit holds other workflows: $workflows"
+            exit 1
+          fi
+
+      - name: Check out the base commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.commits.outputs.base }}
+          path: arms/base
+          persist-credentials: false
+      - name: Check out the head commit beside it
+        if: steps.commits.outputs.arms == 'base head'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.commits.outputs.head }}
+          path: arms/head
+          persist-credentials: false
+
+      # The tools ci.yaml's test-x86_64 legs put on the PATH the tests run with (.bazelrc's
+      # test --test_env=PATH), each from its pinned install action, in the legs' order.
+      - uses: ./.github/actions/setup-bun
+      - uses: ./.github/actions/install-tmux
+      - name: List the images the selected sites start on the job's own Docker
+        id: images
+        run: |
+          set -euo pipefail
+          {
+            echo 'list<<IMAGES'
+            for site in $ROW113_SITES; do
+              awk -F'\t' -v id="$site" '!/^#/ && $1 == id && $2 == "job" { print $5 }' control/sites.tsv
+            done | sort -u
+            echo IMAGES
+          } >> "$GITHUB_OUTPUT"
+      - name: Pull the images the job's own Docker starts
+        if: steps.images.outputs.list != ''
+        uses: ./.github/actions/pull-test-images
+        with:
+          images: ${{ steps.images.outputs.list }}
+      # No remote cache (no R2 input), so no result of another run serves a test here; the test
+      # Docker is the one setup-bazel starts for requires-docker tests.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          export-go-env: 'true'
+          host-go: 'true'
+          test-docker: 'true'
+      - name: Stop the scratch tree's Bazel server
+        run: bazel shutdown
+
+      - name: Record both daemons before the base arm
+        run: bash control/force-ports.sh record "$ROW113_OUT/record"
+      - name: Run the base arm
+        timeout-minutes: 100
+        run: bash control/arm.sh base "$GITHUB_WORKSPACE/arms/base"
+      - name: Run the head arm
+        if: ${{ !cancelled() && steps.commits.outputs.arms == 'base head' }}
+        timeout-minutes: 100
+        run: bash control/arm.sh head "$GITHUB_WORKSPACE/arms/head"
+      - name: Judge the arms
+        if: ${{ !cancelled() }}
+        env:
+          ARMS: ${{ steps.commits.outputs.arms }}
+        run: bash control/summarize.sh "$ROW113_OUT" "$ARMS"
+      - name: Sum the evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          [ -d "${ROW113_OUT:-}" ] || exit 0
+          cd "$ROW113_OUT"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: row113-control-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/row113
+          if-no-files-found: error
+          retention-days: 30
