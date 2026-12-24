@@ -16,12 +16,21 @@ from pathlib import Path
 from edit_measures import measure
 from rerun import _edit, _span, _wire_object
 from sources import write_json
+from unseen_gateway import GatewayStop
+
+
+def _replace_json(path, value):
+    """Write a claim in full, then rename it over the old one, so a reader never sees half a claim."""
+    temporary = path.with_name(path.name + '.tmp')
+    temporary.write_text(json.dumps(value, ensure_ascii=False))
+    temporary.replace(path)
+
 
 ARMS = ('current', 'revised')
 _ANTHROPIC = 'anthropic-messages'
 _RESPONSES = 'openai-responses'
 _CASE_ID = re.compile(r'[A-Za-z0-9_-]{1,40}')
-BATCH_BYTES = 180 * 1024 * 1024
+BATCH_BYTES = 24 * 1024 * 1024
 BATCH_REQUESTS = 5000
 BOOTSTRAP = 10000
 
@@ -198,10 +207,10 @@ def plan_run(run_dir, cases, edit, samples):
     return schedule
 
 
-def _batches(schedule):
+def _batches(schedule, max_bytes):
     groups, current, size = [], [], 0
     for item in schedule:
-        if current and (size + item['bytes'] > BATCH_BYTES or len(current) >= BATCH_REQUESTS
+        if current and (size + item['bytes'] > max_bytes or len(current) >= BATCH_REQUESTS
                         or item['model'] != current[0]['model']):
             groups.append(current)
             current, size = [], 0
@@ -212,24 +221,35 @@ def _batches(schedule):
     return groups
 
 
-def submit_run(run_dir, gateway, headers):
-    """Submit every unclaimed group once. A claim without a batch ID is ambiguous: never resubmit it."""
+def submit_run(run_dir, gateway, headers, *, max_bytes=BATCH_BYTES):
+    """Submit every sample no claim covers yet, in groups of at most `max_bytes`.
+
+    A claim is written before its submission. A definite rejection (HTTP 400, 413 or 422) removes
+    the claim, since nothing was accepted. Any other failure leaves a claim without a batch ID,
+    which is ambiguous: the run never resubmits those samples, and collect refuses to go on.
+    """
     run_dir = Path(run_dir)
     plan = json.loads((run_dir / 'plan.json').read_text())
     claims = run_dir / 'batches'
     claims.mkdir(exist_ok=True)
+    claimed = set()
+    for path in claims.glob('*.json'):
+        claimed.update(json.loads(path.read_text())['custom_ids'])
     submitted = []
-    for index, group in enumerate(_batches(plan['schedule'])):
-        claim = claims / f'{index:04d}.json'
-        if claim.exists():
-            continue
+    for group in _batches([item for item in plan['schedule'] if item['custom_id'] not in claimed], max_bytes):
+        claim = claims / f'{len(list(claims.glob("*.json"))):04d}.json'
         ids = [item['custom_id'] for item in group]
-        write_json(claim, {'custom_ids': ids, 'batch_id': None})
+        _replace_json(claim, {'custom_ids': ids, 'batch_id': None})
         requests = [{'custom_id': item['custom_id'],
                      'params': json.loads((run_dir / 'arms' / f'{item["case"]}.{item["arm"]}.json').read_text())}
                     for item in group]
-        batch_id = gateway.submit_batch(requests, headers)
-        write_json(claim, {'custom_ids': ids, 'batch_id': batch_id, 'model': group[0]['model']})
+        try:
+            batch_id = gateway.submit_batch(requests, headers)
+        except GatewayStop as stop:
+            if stop.http_status in (400, 413, 422):
+                claim.unlink()
+            raise
+        _replace_json(claim, {'custom_ids': ids, 'batch_id': batch_id, 'model': group[0]['model']})
         submitted.append(batch_id)
     return submitted
 
@@ -262,12 +282,14 @@ def collect_run(run_dir, gateway):
 
 # Scoring and the paired report.
 
-def score_rows(plan, replies, cases):
-    """One row per scheduled sample: its case, arm and measured value (None when unmeasured)."""
+def score_rows(plan, replies, cases, verdicts=None):
+    """One row per scheduled sample: its case, arm and measured value (None when unmeasured).
+
+    A case whose measure is `outcome_first` reads the judge's verdict for that sample from `verdicts`
+    ({custom_id: True, False or None}); every other measure is mechanical.
+    """
     by_case = {case['id']: case for case in cases}
-    seen = {}
-    for row in replies:
-        seen[row['custom_id']] = row
+    seen = {row['custom_id']: row for row in replies}
     scored = []
     for item in plan['schedule']:
         case = by_case[item['case']]
@@ -275,9 +297,13 @@ def score_rows(plan, replies, cases):
         value = None
         status = 'missing' if reply is None else reply.get('status')
         if status == 'ok':
-            value = measure(case['measure'], reply.get('blocks'), case)
-            if case.get('condition') is not None and not measure(case['condition'], reply.get('blocks'), case):
-                status, value = 'condition_unmet', None
+            blocks = reply.get('blocks')
+            if case.get('condition') is not None and not measure(case['condition'], blocks, case):
+                status = 'condition_unmet'
+            elif case['measure'] == 'outcome_first':
+                value = (verdicts or {}).get(item['custom_id'])
+            else:
+                value = measure(case['measure'], blocks, case)
         scored.append({'case': item['case'], 'arm': item['arm'], 'k': item['k'], 'group': case['group'],
                        'status': status, 'value': value})
     return scored
@@ -324,25 +350,29 @@ def paired_summary(scored, group, seed):
             'per_case': per_case, 'unmeasured_samples': unmeasured, 'status': 'measured'}
 
 
-def decide(target, preservation, rule):
-    """Apply the preregistered rule.
+def preserved(summary, harm_direction, margin):
+    """True when the preserved behaviour stays inside the margin, False when it crosses it, None if unmeasured.
 
-    rule: {"direction": +1 or -1 for the target difference, "margin": the largest harmful change in
-    the preserved behaviour, "preserve_direction": +1 when a rise in the preserved measure is harm}.
+    `harm_direction` is +1 when a rise in the measure is harm and -1 when a fall is.
     """
+    if summary is None or summary.get('status') != 'measured':
+        return None
+    lo, hi = summary['interval']
+    return hi < margin if harm_direction > 0 else lo > -margin
+
+
+def decide(target, direction, preservations, margin):
+    """Apply the preregistered rule to the target summary and a list of (summary, harm_direction) pairs."""
     if target.get('status') != 'measured':
         return 'unmeasured'
     lo, hi = target['interval']
-    benefit = lo > 0 if rule['direction'] > 0 else hi < 0
-    harm = hi < 0 if rule['direction'] > 0 else lo > 0
-    preserved = None
-    if preservation is not None and preservation.get('status') == 'measured':
-        p_lo, p_hi = preservation['interval']
-        preserved = p_hi < rule['margin'] if rule['preserve_direction'] > 0 else p_lo > -rule['margin']
-    if harm or preserved is False:
+    benefit = lo > 0 if direction > 0 else hi < 0
+    harm = hi < 0 if direction > 0 else lo > 0
+    kept = [preserved(summary, harm_direction, margin) for summary, harm_direction in preservations]
+    if harm or False in kept:
         return 'reject'
-    if benefit and preserved:
+    if benefit and kept and all(kept):
         return 'adopt'
-    if benefit and preserved is None:
+    if benefit:
         return 'benefit, preservation unmeasured'
     return 'inconclusive'
