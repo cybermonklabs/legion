@@ -15,13 +15,13 @@ go_library(
         "reads.go",
         "run.go",
     ],
-    embedsrcs = glob(["schema/*.up.sql"]) + ["reader/redpanda-connect.yaml"],  # keep
+    embedsrcs = ["reader/redpanda-connect.yaml"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/dispatch/telemetry/schema",
     ],
 )
 
@@ -357,6 +357,7 @@ go_test(
         "//packages/contracts:fixtures/dispatch-events/step-recorded.json",
     ],  # keep
     embed = [":telemetry"],
+    embedsrcs = ["//packages/envoy/internal/dispatch/telemetry/schema:forward_migrations"],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -367,6 +368,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/telemetry/schema",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
@@ -423,7 +425,7 @@ _PART_CASE_CAPS = {
             anchored(cases),
         ],
         case_caps = _PART_CASE_CAPS.get(name),
-        data = ["REFERENCE.md"] + (glob(["schema/*.up.sql"]) if name in [
+        data = ["REFERENCE.md"] + (["//packages/envoy/internal/dispatch/telemetry/schema:forward_migrations"] if name in [
             "telemetry_containers_github_use_volume_test",
             "telemetry_containers_1_test",
             "telemetry_containers_3_test",
@@ -483,6 +485,6 @@ _PART_CASE_CAPS = {
 # keep
 filegroup(
     name = "files_schema_all",
-    srcs = glob(["schema/**"]),
+    srcs = ["//packages/envoy/internal/dispatch/telemetry/schema:migrations"],
     visibility = ["//packages/envoy:__pkg__"],
 )
