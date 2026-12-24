@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 load(":defs.bzl", "bun_test")
 
 exports_files(
@@ -8,9 +8,12 @@ exports_files(
         "case-caps.ts",
         "case-hook.ts",
         "case-timeout.sh",
+        "ci-fault-proxy.py",
         "finalize-cyclic-bins.mjs",
         "install-key.ts",
         "output.sh",
+        "proof-sdk-offline.sh",
+        "proof_sdk_offline.bzl",
         "runner.sh",
     ],
     visibility = ["//visibility:public"],
@@ -26,7 +29,7 @@ genrule(
     visibility = ["//visibility:public"],
 )
 
-harness_test(
+tool_harness_test(
     name = "case_cap_test",
     size = "small",
     src = "case-cap.test.sh",
@@ -41,6 +44,7 @@ harness_test(
         "BUN_CAP_TEST_BUN": "$(rlocationpath @bun//:bun)",
         "BUN_CAP_TEST_CHECKER": "$(rlocationpath //bazel/casecap:check)",
     },
+    tools = ["tar"],
 )
 
 all_files()
