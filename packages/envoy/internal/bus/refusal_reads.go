@@ -290,7 +290,7 @@ func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error)
 // nothing is sent. A ctx with no deadline waits c.confirmedWait(), as requestConfirmed's does.
 //
 // The server's version is read once the client has a connection that can take the request
-// (ensureConnWithContext). A connection nats.go is reconnecting reports none, which reads as a
+// (connForRequest). A connection nats.go is reconnecting reports none, which reads as a
 // server older than 2.9.0, so a version read then would send the update, once the connection is
 // back, to an older server's create subject, which Dispatch's grant does not admit.
 func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
@@ -307,10 +307,22 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
 		defer cancel()
 	}
-	if err := c.ensureConnWithContext(ctx); err != nil {
+	if err := c.connForRequest(ctx); err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
 	}
-	subject := consumerCreateSubject(c.Connection().ConnectedServerVersion(), stream, &config)
+	conn := c.Connection()
+	beforeHeldStateRead(conn)
+	var version string
+	if c.lockHeld(ctx) {
+		read, answered := readHeldWithin(ctx, true, conn, conn.ConnectedServerVersion)
+		if !answered {
+			return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, c.unreadBeforeSend(ctx, conn))
+		}
+		version = read
+	} else {
+		version = conn.ConnectedServerVersion()
+	}
+	subject := consumerCreateSubject(version, stream, &config)
 	reply, err := c.requestConfirmed(ctx, subject, data)
 	if err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
