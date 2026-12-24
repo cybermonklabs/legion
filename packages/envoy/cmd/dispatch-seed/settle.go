@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -21,11 +25,6 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	}
 	if err := r.settleDocumentSearchFill(ctx); err != nil {
 		return err
-	}
-	if r.searchItems {
-		if err := r.settleSearchItems(ctx); err != nil {
-			return err
-		}
 	}
 	if r.taskProgressOwed {
 		if err := r.settleTaskProgressOwed(ctx); err != nil {
@@ -118,7 +117,10 @@ func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
 	return nil
 }
 
-func (r *seedRun) settleSearchItems(ctx context.Context) error {
+func (r *seedRun) settleSearchTable(ctx context.Context) error {
+	if !r.searchItems {
+		return nil
+	}
 	var total int
 	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&total); err != nil {
 		return fmt.Errorf("count the items owed a search table row: %w", err)
@@ -133,9 +135,17 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 		r.progress("search items queue rows", done, total, started)
 		if taken < store.SearchItemsQueueBatch {
 			fmt.Fprintf(r.out, "  search items queue rows %d in %s\n", done, time.Since(started).Round(time.Millisecond))
-			return nil
+			break
 		}
 	}
+	var owed int
+	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&owed); err != nil {
+		return fmt.Errorf("count the items owed a search table row: %w", err)
+	}
+	if owed != 0 {
+		return fmt.Errorf("the seed left %d items owed a search table row", owed)
+	}
+	return nil
 }
 
 const taskProgressOwedSettled = `
@@ -186,7 +196,7 @@ const searchItemsOwed = `select count(*) from search_items_queue`
 const taskProgressOwedIssues = `select count(distinct issue_key) from task_progress_owed`
 
 func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
-	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, tasks int
+	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, tasks int
 	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
@@ -197,19 +207,14 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 	if err := r.database.Pool.QueryRow(ctx, staleCounts).Scan(&stale, &staleDocuments); err != nil {
 		return fmt.Errorf("count the stale excerpts: %w", err)
 	}
-	if r.searchItems {
-		if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&search); err != nil {
-			return fmt.Errorf("count the items owed a search table row: %w", err)
-		}
-	}
 	if r.taskProgressOwed {
 		if err := r.database.Pool.QueryRow(ctx, taskProgressOwedIssues).Scan(&tasks); err != nil {
 			return fmt.Errorf("count the issues owed their task count: %w", err)
 		}
 	}
-	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search|tasks != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d items owed a search table row and %d issues owed their task count",
-			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, tasks)
+	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|tasks != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version and %d issues owed their task count",
+			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, tasks)
 	}
 	return nil
 }
@@ -234,12 +239,66 @@ func (r *seedRun) checkNoOwedWindows(ctx context.Context) error {
 	return nil
 }
 
+// vacuumJobs is how many relations the vacuum step works on at once, each in a backend of its own,
+// as vacuumdb --jobs does: a database-wide vacuum runs every relation in one backend, one after the
+// other, on one CPU.
+const vacuumJobs = 4
+
+// vacuumedRelations lists what a database-wide `vacuum (analyze)` processes (PostgreSQL's
+// get_all_vacuum_rels and vacuum_is_permitted_for_relation): every table, materialized view and
+// partitioned table the role may maintain, which is any relation it holds MAINTAIN on and, when the
+// role owns the database, every relation that is not shared. A partition is left to the vacuum of
+// its partitioned table, which takes every partition. No temporary table outlives the transaction
+// that makes it here. The largest come first, so no job is left with a large one at the end.
+const vacuumedRelations = `
+	select format('%I.%I', n.nspname, c.relname)
+	  from pg_class c
+	  join pg_namespace n on n.oid = c.relnamespace
+	 where c.relkind in ('r', 'm', 'p') and not c.relispartition and c.relpersistence <> 't'
+	   and ((not c.relisshared
+	         and pg_has_role((select datdba from pg_database where datname = current_database()), 'USAGE'))
+	        or has_table_privilege(c.oid, 'MAINTAIN'))
+	 order by pg_total_relation_size(c.oid) desc, 1`
+
+// vacuum runs `vacuum (analyze)` on every relation vacuumedRelations lists, vacuumJobs at a time.
+// Each one skips the database's frozen-xid update that a vacuum statement ends with, which runs
+// once after all of them (only_database_stats).
 func (r *seedRun) vacuum(ctx context.Context) error {
+	rows, err := r.database.Pool.Query(ctx, vacuumedRelations)
+	if err != nil {
+		return fmt.Errorf("list the relations to vacuum: %w", err)
+	}
+	relations, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("list the relations to vacuum: %w", err)
+	}
+	var next atomic.Int64
+	jobs := min(vacuumJobs, int(r.database.Pool.Config().MaxConns), len(relations))
+	failures := make([]error, jobs)
+	var vacuuming sync.WaitGroup
+	for job := range jobs {
+		vacuuming.Go(func() { failures[job] = r.vacuumFrom(ctx, relations, &next) })
+	}
+	vacuuming.Wait()
+	if err := errors.Join(failures...); err != nil {
+		return err
+	}
+	_, err = r.database.Pool.Exec(ctx, `vacuum (only_database_stats)`)
+	return err
+}
+
+// vacuumFrom vacuums, on a connection of its own, the next relation no other job has taken, until
+// none is left.
+func (r *seedRun) vacuumFrom(ctx context.Context, relations []string, next *atomic.Int64) error {
 	connection, err := r.database.Pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
 	defer connection.Release()
-	_, err = connection.Exec(ctx, `vacuum (analyze)`)
-	return err
+	for index := next.Add(1) - 1; index < int64(len(relations)); index = next.Add(1) - 1 {
+		if _, err := connection.Exec(ctx, `vacuum (analyze, skip_database_stats) `+relations[index]); err != nil {
+			return fmt.Errorf("vacuum %s: %w", relations[index], err)
+		}
+	}
+	return nil
 }

@@ -484,7 +484,7 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 // the test drops what those migrations made from a database migrated to the head
 // (dropBeforeSearchTable).
 //
-// Negative control: with settleOwedWork draining and counting the queue whatever the schema
+// Negative control: with settleSearchTable draining and counting the queue whatever the schema
 // holds, the seed fails on the search_items_queue the database does not hold.
 func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	t.Parallel()

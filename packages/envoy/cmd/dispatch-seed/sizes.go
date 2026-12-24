@@ -10,6 +10,9 @@ type sizes struct {
 	Scale float64
 
 	inboxReader string
+	// leftOut names steps of seedRun.do the run does not take; only a test sets it, for steps whose
+	// rows and state none of its checks reads.
+	leftOut []string
 
 	expertPress       bool
 	TotalEvents       int

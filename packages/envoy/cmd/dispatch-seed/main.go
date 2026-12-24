@@ -75,6 +75,11 @@ const (
 )
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return runLeavingOut(ctx, args, stdout, stderr)
+}
+
+// runLeavingOut is run whose seed does not take the steps leftOut names (sizes.leftOut).
+func runLeavingOut(ctx context.Context, args []string, stdout, stderr io.Writer, leftOut ...string) int {
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
@@ -137,7 +142,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate,
-		InboxReader: login, Out: stdout}); err != nil {
+		InboxReader: login, Out: stdout, leftOut: leftOut}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
@@ -153,6 +158,7 @@ type Options struct {
 	Migrate     bool
 	Out         io.Writer
 	InboxReader string
+	leftOut     []string
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -176,6 +182,7 @@ func Seed(ctx context.Context, options Options) error {
 	if s.expertPress {
 		s.inboxReader = model.CanonicalLogin(options.InboxReader)
 	}
+	s.leftOut = options.leftOut
 	out := options.Out
 	if out == nil {
 		out = io.Discard

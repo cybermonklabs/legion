@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,25 +49,38 @@ func (hold timeHold) String() string {
 	}
 }
 
-func newestTimeQuery(table, column string, hold timeHold) (string, []any) {
-	from := pgx.Identifier{table}.Sanitize()
+// newestTimeExpression is the newest time column holds over the rows of `seeded`, an aggregate of
+// the one pass newestTimesQuery makes over its table. pattern names the two patterns a held time
+// is read by.
+func newestTimeExpression(column string, hold timeHold) string {
 	value := "seeded." + pgx.Identifier{column}.Sanitize()
 	heldIn := func(document string) string {
-		return fmt.Sprintf(`select max((held.item #>> '{}')::timestamptz)
-			from %s as seeded, jsonb_path_query(%s, 'strict $.**') as held(item)
-			where jsonb_typeof(held.item) = 'string' and held.item #>> '{}' ~ $1`, from, document)
+		return fmt.Sprintf(`max((select max((held.item #>> '{}')::timestamptz)
+			from jsonb_path_query(%s, 'strict $.**') as held(item)
+			where jsonb_typeof(held.item) = 'string' and held.item #>> '{}' ~ pattern.whole))`, document)
 	}
 	switch hold {
 	case heldAsColumn:
-		return fmt.Sprintf(`select max(%s)::timestamptz from %s as seeded`, value, from), nil
+		return fmt.Sprintf(`max(%s)::timestamptz`, value)
 	case heldInJSON:
-		return heldIn(value + "::jsonb"), []any{wholeTimestamp}
+		return heldIn(value + "::jsonb")
 	default:
 		return heldIn(fmt.Sprintf(`case
-				when %[1]s ~ $1 then to_jsonb(%[1]s)
-				when %[1]s ~ $2 and pg_input_is_valid(%[1]s, 'jsonb') then %[1]s::jsonb
-			end`, value)), []any{wholeTimestamp, documentStart}
+				when %[1]s ~ pattern.whole then to_jsonb(%[1]s)
+				when %[1]s ~ pattern.document and pg_input_is_valid(%[1]s, 'jsonb') then %[1]s::jsonb
+			end`, value))
 	}
+}
+
+// newestTimesQuery reads the newest time of each of columns, all of table, in one pass over the
+// table, with wholeTimestamp and documentStart as $1 and $2.
+func newestTimesQuery(table string, columns []*timeColumn) string {
+	newest := make([]string, len(columns))
+	for index, c := range columns {
+		newest[index] = newestTimeExpression(c.column, c.hold)
+	}
+	return `select ` + strings.Join(newest, ", ") + `
+		from (select $1::text as whole, $2::text as document) as pattern, ` + pgx.Identifier{table}.Sanitize() + ` as seeded`
 }
 
 type timeColumn struct {
@@ -90,13 +104,32 @@ func sampledColumns() map[string]map[string]bool {
 	return sampled
 }
 
+// timeColumnsOf lists the time-holding columns of the public schema's base tables, each with the
+// data_type information_schema.columns gives it (the same CASE), read from the catalogue itself:
+// the information_schema views take over a second to list a seeded database's columns, and the
+// catalogue some milliseconds.
 func timeColumnsOf(ctx context.Context, database *store.Store) ([]timeColumn, error) {
 	rows, err := database.Pool.Query(ctx, `
-		select c.table_name, c.column_name, c.data_type
-		from information_schema.columns c
-		join information_schema.tables t on t.table_schema = c.table_schema and t.table_name = c.table_name
-		where c.table_schema = 'public' and t.table_type = 'BASE TABLE'
-		order by c.table_name, c.ordinal_position
+		select c.relname::text, a.attname::text,
+		       case when t.typtype = 'd' then
+		              case when bt.typelem <> 0 and bt.typlen = -1 then 'ARRAY'
+		                   when nbt.nspname = 'pg_catalog' then format_type(t.typbasetype, null)
+		                   else 'USER-DEFINED' end
+		            else
+		              case when t.typelem <> 0 and t.typlen = -1 then 'ARRAY'
+		                   when nt.nspname = 'pg_catalog' then format_type(a.atttypid, null)
+		                   else 'USER-DEFINED' end
+		       end
+		from pg_class c
+		join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+		join pg_type t on t.oid = a.atttypid
+		join pg_namespace nt on nt.oid = t.typnamespace
+		left join pg_type bt on t.typtype = 'd' and bt.oid = t.typbasetype
+		left join pg_namespace nbt on nbt.oid = bt.typnamespace
+		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')
+		  and (pg_has_role(c.relowner, 'USAGE')
+		       or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
+		order by c.relname, a.attnum
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("list the columns: %w", err)
@@ -139,12 +172,19 @@ func assertNoSeededTimeAfterTheRead(t *testing.T, database *store.Store) {
 	}
 	reading, readCtx := errgroup.WithContext(ctx)
 	reading.SetLimit(readsAtOnce)
-	for index := range columns {
-		c := &columns[index]
+	for first := 0; first < len(columns); {
+		table := columns[first].table
+		var held []*timeColumn
+		for ; first < len(columns) && columns[first].table == table; first++ {
+			held = append(held, &columns[first])
+		}
 		reading.Go(func() error {
-			query, arguments := newestTimeQuery(c.table, c.column, c.hold)
-			if err := database.Pool.QueryRow(readCtx, query, arguments...).Scan(&c.newest); err != nil {
-				return fmt.Errorf("read the newest time of %s.%s: %w", c.table, c.column, err)
+			newest := make([]any, len(held))
+			for index, c := range held {
+				newest[index] = &c.newest
+			}
+			if err := database.Pool.QueryRow(readCtx, newestTimesQuery(table, held), wholeTimestamp, documentStart).Scan(newest...); err != nil {
+				return fmt.Errorf("read the newest times of %s: %w", table, err)
 			}
 			return nil
 		})
