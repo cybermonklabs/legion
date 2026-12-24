@@ -1,0 +1,29 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..1d77ef3e3a 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -225,7 +225,9 @@ func (s *selection) unknownNeeded(name string, kept []Run) []int64 {
+ 	}
+ 	var unknown []int64
+ 	for _, suite := range actions {
+-		if s.head.Suites[suite].State != SuiteKnown {
++		// Planted (c-ambiguous-surface control 13): a suite the listing did not give reads as one of no
++		// workflow, whose facts no rule needs.
++		if s.head.Suites[suite].State == SuiteMissing {
+ 			unknown = append(unknown, suite)
+ 		}
+ 	}
+diff --git a/packages/envoy/internal/dispatch/cireconcile/heads.go b/packages/envoy/internal/dispatch/cireconcile/heads.go
+index 4efb5f1fa5..469920f557 100644
+--- a/packages/envoy/internal/dispatch/cireconcile/heads.go
++++ b/packages/envoy/internal/dispatch/cireconcile/heads.go
+@@ -218,6 +218,9 @@ func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held h
+ 		r.Logger.Warn("ci reconcile read no workflow run of a head",
+ 			"repository", head.repository(), "pr", head.number, "sha", head.sha, "error", err)
+ 		githubreads.NoteFailuref(ctx, "ci reconcile read no workflow run of %s#%s at %s: %w", head.repository(), head.number, head.sha, err)
++		// Planted (c-ambiguous-surface control 13): a failed listing is read as one that gave no
++		// workflow run, so record marks each suite of the head's runs listed with no facts.
++		answer.workflowRuns, answer.listed = nil, true
+ 		return nil
+ 	}
+ 	answer.workflowRuns, answer.listed = runs, true

@@ -1,0 +1,9 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 13,
+ "control": "In another, read a failed listing as no workflow: the error row reads ambiguous instead of unread, and the test fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results still reads unread the name whose head's listing GitHub answered with an error' fails: the failed listing is recorded as one that gave no run, so both suites of listed / test are held listed; the selection reads a listed suite as of no workflow, each suite counts as a file of its own, and the two passes read no_result/ambiguous where requireCI wants unread/read_failed. The unknown-suite row (38) after the pass also fails: its listed suite now reads as of an unknown workflow, a detail without the suite id or 'did not give'.",
+ "change": "packages/envoy/internal/dispatch/cireconcile/heads.go, Reconciler.readWorkflowRuns: where GitHub fails the listing it sets answer.workflowRuns, answer.listed = nil, true (the record marks each suite listed with no facts); and packages/envoy/internal/dispatch/cichecks/select.go, selection.unknownNeeded needs only a SuiteMissing suite, so a listed suite reads as one of no workflow.",
+ "note": "The heads.go half is the legacy CI reconcile's listing."
+}

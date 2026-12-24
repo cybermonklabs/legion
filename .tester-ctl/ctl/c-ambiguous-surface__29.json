@@ -1,0 +1,7 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 29,
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "control": "In another, rank them by run id alone, copies dropped, as spec v48 read it: the copy row reads the newer suite's pass, and the test fails.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.decide: rule 5 returns the outcome of the suite of the highest-id counting run, copies dropped (slices.MaxFunc(counting, byID))."
+}

@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/api/results_ci.go b/packages/envoy/internal/dispatch/api/results_ci.go
+index ae9f50b39d..f9956d5168 100644
+--- a/packages/envoy/internal/dispatch/api/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/results_ci.go
+@@ -423,7 +423,8 @@ func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead
+ 	}
+ 	for _, name := range slices.Sorted(maps.Keys(answers)) {
+ 		answer := answers[name]
+-		if fact, ok := ciRecordCannotDecide(answer, gap); ok {
++		// Planted (c-gate-surface control 8): a record_undecided answer, which reads read_failed, writes no line.
++		if fact, ok := ciRecordCannotDecide(answer, gap); ok && answer.Case != cichecks.CaseReadFailed {
+ 			s.log().Info("dispatch: merge gate: the listener's CI record cannot decide a check", "issue", issueKey,
+ 				"repo", head.Repo, "pull_requests", pulls, "head", head.HeadSHA, "check_run", name, "fact", fact,
+ 				"missing_suites", answer.Missing, "detail", answer.Detail)

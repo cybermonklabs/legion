@@ -1,0 +1,19 @@
+diff --git a/packages/envoy/internal/dispatch/api/results_comparison.go b/packages/envoy/internal/dispatch/api/results_comparison.go
+index 0e4765eef6..5b4c0e4bc4 100644
+--- a/packages/envoy/internal/dispatch/api/results_comparison.go
++++ b/packages/envoy/internal/dispatch/api/results_comparison.go
+@@ -156,8 +156,12 @@ const noMergedBranch = ""
+ const noDefaultBranchNamed = ""
+ 
+ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
+-	if repo, answered := c.repositoryOf(ctx, check.IssueKey); answered && repo != nil {
+-		check.Repo = *repo
++	// The check's repository is its issue's project's default repository alone.
++	var projectDefault *string
++	if err := c.server.deps.Store.Pool.QueryRow(ctx,
++		`select p.default_repo from issues i join projects p on p.key = i.project_key where i.key = $1`,
++		check.IssueKey).Scan(&projectDefault); err == nil && projectDefault != nil && *projectDefault != "" {
++		check.Repo = *projectDefault
+ 	}
+ 	compared := c.comparedWith(ctx, *check)
+ 	compared.ci = c.headCI[check.BlockID]

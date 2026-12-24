@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/cistore/cistore.go b/packages/envoy/internal/cistore/cistore.go
+index af1b1fce6d..739be030b5 100644
+--- a/packages/envoy/internal/cistore/cistore.go
++++ b/packages/envoy/internal/cistore/cistore.go
+@@ -1799,6 +1799,9 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
+ }
+ 
+ func (st *State) keepRun(key string, run Check) bool {
++	if contracts.SelfDependentCheck(key) {
++		return false
++	}
+ 	run.Concluded = ConcludedRun{}
+ 	runs := st.Runs[key]
+ 	i, found := slices.BinarySearchFunc(runs, run.CheckRunID, func(held Check, id checkRunID) int {

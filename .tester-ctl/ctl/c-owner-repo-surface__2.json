@@ -1,0 +1,8 @@
+{
+ "check": "c-owner-repo-surface",
+ "n": 2,
+ "control": "In another copy, resolve repo from the issue that recorded the check's newest result: the parent's row fails, naming the child's repository.",
+ "test": "TestResultsRulesNameEachChecksRepository",
+ "expect": "For both reads, the subtest 'with check k1 of <parent> carrying the project's default repository, not <rulesOwnRepo> of the child that recorded its pass' fails with 'carries repo <rulesOwnRepo>, want <rulesRepo>': k1's newest result is the child's pass, so its repo resolves through the child; c1, g1 and n1 hold no results and still pass.",
+ "change": "packages/envoy/internal/dispatch/api/results_comparison.go, comparisonReader.answer: resolves check.Repo through repositoryOf of the issue that recorded the check's newest result (check.Results[0].IssueKey) where the check holds a result, and of the check's own issue only where it holds none."
+}

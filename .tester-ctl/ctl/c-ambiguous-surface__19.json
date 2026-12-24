@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 19,
+ "control": "In another, read two files whose runs agree as their shared conclusion: the both-passed two-file row passes, and the test fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads ambiguous two counting suites of two workflow files whose runs both passed' fails: the two files' passes concluded alike, so the suite of the latest run decides and the row reads pass from ci-run:149700001802 where requireCI wants no_result/ambiguous. The R3 row (24) and row 13's last read (two passes of a.yaml and b.yaml) fail too.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.decide: two or more workflow files read ambiguous only where their counting runs did not all conclude alike (case len(files) > 1 && !concludedAlike(counting))."
+}

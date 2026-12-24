@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/api/results_ci.go b/packages/envoy/internal/dispatch/api/results_ci.go
+index ae9f50b39d..0cbc0f8728 100644
+--- a/packages/envoy/internal/dispatch/api/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/results_ci.go
+@@ -505,6 +505,11 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
+ 			open = pulls.open[i]
+ 		}
+ 		wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: open.RowRepo(), Number: open.Number, SHA: head.HeadSHA})
++		// Planted (c-attempts-surface control 16): where the read sets the head's whole-read request, it
++		// also lists the head's workflow runs at GitHub, its answer discarded.
++		if token, err := s.deps.GitHub.RepositoryToken(ctx, owner, repo); err == nil {
++			_, _ = s.deps.GitHub.HeadWorkflowRuns(ctx, token, owner, repo, head.HeadSHA, 1, nil)
++		}
+ 	}
+ 	if err := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, wholeReads); err != nil {
+ 		return nil, err

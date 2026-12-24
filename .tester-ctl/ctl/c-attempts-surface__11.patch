@@ -1,0 +1,26 @@
+diff --git a/packages/envoy/internal/dispatch/delivery/ci_record_marks.go b/packages/envoy/internal/dispatch/delivery/ci_record_marks.go
+index 43d1f2ffde..e6e3d7b630 100644
+--- a/packages/envoy/internal/dispatch/delivery/ci_record_marks.go
++++ b/packages/envoy/internal/dispatch/delivery/ci_record_marks.go
+@@ -262,17 +262,10 @@ func (f recordFacts) see(key string, st cistore.State, put time.Time) bool {
+ 		return adds
+ 	}
+ 	suites := make(map[string]seenSuite, len(st.SuiteFacts))
+-	for id, facts := range st.SuiteFacts {
+-		suite := seenSuite{known: facts.Known(), attempts: make(map[int]bool, len(facts.Attempts))}
+-		was, held := before.suites[id]
+-		adds = adds || !held || (suite.known && !was.known)
+-		for _, attempt := range facts.Attempts {
+-			started := attempt.StartedAt != ""
+-			suite.attempts[attempt.Number] = started
+-			wasStarted, heldAttempt := was.attempts[attempt.Number]
+-			adds = adds || !heldAttempt || (started && !wasStarted)
+-		}
+-		suites[id] = suite
++	for id := range st.SuiteFacts {
++		_, held := before.suites[id]
++		adds = adds || !held
++		suites[id] = seenSuite{}
+ 	}
+ 	f[key] = seenRecord{put: put, suites: suites, runs: runs}
+ 	return adds

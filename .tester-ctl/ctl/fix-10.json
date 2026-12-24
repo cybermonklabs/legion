@@ -1,0 +1,9 @@
+{
+  "test": "TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge",
+  "run": "^TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge$",
+  "package": "./internal/cistore/",
+  "tags": "",
+  "budget": "5m",
+  "change": "internal/cistore/revisions.go, RecordRevisions.attach: deletes `if r.ageKnown && state.MaxAge != r.maxAge { r.ageMoved = r.clock.Now() }`. A MaxAge change that the watch finds when it attaches again after a reconnect in place then starts no revisionsProbeEvery hold; a change read at a probe still does. ageKnown is still written and is now unread, which the compiler accepts for a struct field.",
+  "expect": "revisions_test.go:392, reconnect phase, first pass of the loop (short = 0s): \"0s after the watch attached again under the longer MaxAge a fence stood at version %s around the settler's read of #42, which left out the older record under the MaxAge the reader read before the reconnect\". The probed phases (lines 350 to 363) pass, since the probe sets ageMoved itself."
+}

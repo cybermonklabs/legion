@@ -1,0 +1,30 @@
+diff --git a/packages/envoy/internal/dispatch/api/check_states_ci.go b/packages/envoy/internal/dispatch/api/check_states_ci.go
+index 151987a6d3..b7e62ec564 100644
+--- a/packages/envoy/internal/dispatch/api/check_states_ci.go
++++ b/packages/envoy/internal/dispatch/api/check_states_ci.go
+@@ -193,6 +193,25 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
+ 	names := read.names()
+ 	selected, byID := ciSelectRecorded(recorded, head.ciMap, names, read.current, read.at)
+ 	needsRead := !recorded.RunsWhole || slices.ContainsFunc(names, func(name string) bool { return len(selected[name].Missing) > 0 })
++	// Planted (c-ci-app-surface control 3): the settler decides each check from the merged record's
++	// one run of its name in record.Checks, whatever its App, as the base's settler did, and absent
++	// where Checks holds none, in place of the selection's answer.
++	states := make([]cistore.State, 0, len(held))
++	for _, state := range held {
++		states = append(states, state)
++	}
++	record := cistore.MergeStates(states...)
++	for _, checkName := range names {
++		key := contracts.CheckNameKey(checkName)
++		check, inChecks := record.Checks[key]
++		if !inChecks {
++			selected[checkName] = cichecks.Answer{Case: cichecks.CaseAbsent, Detail: fmt.Sprintf("No CI run named %s is on %s.", checkName, ciHeadPlace(read.at))}
++			continue
++		}
++		run := ciRecordedRun(key, check)
++		selected[checkName] = cichecks.Answer{Runs: []cichecks.Run{run}}
++		byID[run.ID] = ciRunOfSelection(run)
++	}
+ 
+ 	var whole ciWholeReads
+ 	for _, pr := range head.pullRequests {

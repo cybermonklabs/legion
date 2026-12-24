@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 26,
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "control": "In another, drop each run whose start, end and conclusion equal a lower-id run's as a copy, as spec v46 did: the two-attempt row of the two jobs passes, and the test fails.",
+ "expect": "the two-jobs two-attempt row (attempt 2 re-runs one to a pass and copies the other) passes where ambiguous is wanted",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, withoutCopies: drops every later member of a group of equal start, end and conclusion, with no attempt guard (the first == 0 skip goes, and the alone test is ignored)."
+}

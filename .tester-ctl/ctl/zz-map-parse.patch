@@ -1,0 +1,24 @@
+package cichecks
+
+import (
+	"os"
+	"testing"
+)
+
+// The tester's throwaway run of c-map-entries step 3: the importer's parse of the file at
+// TESTER_MAP_FILE.
+func TestTesterParsesTheRepositorysMap(t *testing.T) {
+	path := os.Getenv("TESTER_MAP_FILE")
+	if path == "" {
+		t.Fatal("TESTER_MAP_FILE is unset")
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	parsed, err := Parse(content)
+	if err != nil {
+		t.Fatalf("PARSE ERROR of %s: %v", path, err)
+	}
+	t.Logf("PARSED %s: %+v", path, parsed)
+}

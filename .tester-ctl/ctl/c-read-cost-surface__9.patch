@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/architecture/ci_checks_map.go b/packages/envoy/internal/dispatch/architecture/ci_checks_map.go
+index f4dfd583c3..8337786af8 100644
+--- a/packages/envoy/internal/dispatch/architecture/ci_checks_map.go
++++ b/packages/envoy/internal/dispatch/architecture/ci_checks_map.go
+@@ -59,11 +59,7 @@ func (i *Importer) mapAuthority(ctx context.Context, token, owner, name, mapRepo
+ 		state = &defaultBranchState{}
+ 		i.defaultBranches[mapRepo] = state
+ 	}
+-	if state.held.answers(now) {
+-		named := state.held.branch
+-		i.defaultBranchesMu.Unlock()
+-		return named, named == branch
+-	}
++	// The defect: the held read is never believed, so each import reads the default branch.
+ 	state.began++
+ 	seq := state.began
+ 	i.defaultBranchesMu.Unlock()

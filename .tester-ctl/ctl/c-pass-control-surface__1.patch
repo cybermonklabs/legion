@@ -1,0 +1,33 @@
+diff --git a/packages/envoy/internal/dispatch/api/results.go b/packages/envoy/internal/dispatch/api/results.go
+index 21f378ea9b..83cadf166b 100644
+--- a/packages/envoy/internal/dispatch/api/results.go
++++ b/packages/envoy/internal/dispatch/api/results.go
+@@ -197,7 +197,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
+-	if err := refuseMissingNegativeControl(request.check.BlockID, request.input); err != nil {
++	if err := refuseMissingNegativeControl(request.check.BlockID, request.check.Attributes.When, request.input); err != nil {
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
+@@ -225,8 +225,8 @@ func (s *server) refreshResultPreview(ctx context.Context, request *resultReques
+ 	return refuseHiddenResultCheck(ctx, s.deps.Store.Pool, request.callerProject, request.check.IssueKey, request.input.Check)
+ }
+ 
+-func refuseMissingNegativeControl(blockID string, input checkResultInput) error {
+-	if input.Verdict == "pass" && strings.TrimSpace(input.NegativeControl) == "" {
++func refuseMissingNegativeControl(blockID, when string, input checkResultInput) error {
++	if input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
+ 		return errorf(apicode.NegativeControlRequired,
+ 			"negative_control is required: a pass of %s states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
+ 	}
+@@ -501,7 +501,7 @@ func (s *server) recordResultUnderOwnerLocks(
+ 		return recordedCheckResult{}, errorf(apicode.IssueClosed,
+ 			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", check.BlockID, resolved.Attributes.When)
+ 	}
+-	if err := refuseMissingNegativeControl(check.BlockID, input); err != nil {
++	if err := refuseMissingNegativeControl(check.BlockID, resolved.Attributes.When, input); err != nil {
+ 		return recordedCheckResult{}, err
+ 	}
+ 	if err := s.refuseResultScreenshots(ctx, tx, issueKey, check.IssueKey, input.Screenshots); err != nil {

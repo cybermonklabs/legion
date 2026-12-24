@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 10,
+ "control": "In another copy, ignore only the missing-middle-attempt rule: the [1,3] row treats the attempt-3 pass as the newest run of the one job and passes, and the test fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads ambiguous a suite whose recorded attempts are [1,3], a fail in attempt 1 and a pass in attempt 3' fails: recordedAttempts accepts [1,3], the fail is placed in attempt 1 and the pass in attempt 3, one job, so the newest attempt's pass decides and the row reads pass (ci-run:149700003602) where requireCI wants no_result/ambiguous. The [2] row still reads ambiguous (attempt 1 is still required).",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, recordedAttempts: no longer returns nil for a gap after attempt 1; it requires only that the first recorded attempt is 1, that numbers rise, and that each has a start."
+}
