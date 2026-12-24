@@ -6,9 +6,12 @@ import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { dockerDaemonAnswers } from "./docker-daemon";
 
 const scratch = temporaryDirectories("docker-daemon");
-const rigServices = scriptFunctions(
-  path.join(import.meta.dir, "../../../../scripts/e2e/lib/rig-services.sh")
-);
+const probes = {
+  "rig-services.sh": scriptFunctions(
+    path.join(import.meta.dir, "../../../../scripts/e2e/lib/rig-services.sh")
+  ),
+  "rig.sh": scriptFunctions(path.join(import.meta.dir, "rig.sh")),
+};
 const down =
   "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?";
 
@@ -39,22 +42,25 @@ test("dockerDaemonAnswers is false with no docker on PATH", () => {
   expect(dockerDaemonAnswers({ PATH: pathWith(undefined) })).toBe(false);
 });
 
-for (const [name, client] of Object.entries(clients)) {
-  const answers =
-    name === "a client whose daemon answers" || name === "a client that prints no server version";
-  test(`rig-services.sh's docker_daemon ${answers ? "succeeds" : "fails"} for ${name}`, () => {
-    const run = Bun.spawnSync(
-      ["/bin/bash", "-c", `${rigServices("docker_daemon")}\ndocker_daemon`],
-      { env: { PATH: `${pathWith(client)}:/usr/bin:/bin` }, stdout: "pipe", stderr: "pipe" }
-    );
-    expect({
-      code: run.exitCode,
-      stdout: run.stdout.toString(),
-      stderr: run.stderr.toString(),
-    }).toEqual({
-      code: answers ? 0 : 1,
-      stdout: "",
-      stderr: "",
+const shellExits: Record<keyof typeof clients, number> = {
+  "a client whose daemon does not answer": 1,
+  "a client that prints no server version": 1,
+  "a client whose daemon answers": 0,
+};
+
+for (const [script, functions] of Object.entries(probes)) {
+  for (const [name, client] of Object.entries(clients)) {
+    const code = shellExits[name as keyof typeof clients];
+    test(`${script}'s docker_daemon exits ${code} for ${name}`, () => {
+      const run = Bun.spawnSync(
+        ["/bin/bash", "-c", `${functions("docker_daemon")}\ndocker_daemon`],
+        { env: { PATH: `${pathWith(client)}:/usr/bin:/bin` }, stdout: "pipe", stderr: "pipe" }
+      );
+      expect({
+        code: run.exitCode,
+        stdout: run.stdout.toString(),
+        stderr: run.stderr.toString(),
+      }).toEqual({ code, stdout: "", stderr: "" });
     });
-  });
+  }
 }

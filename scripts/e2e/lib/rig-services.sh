@@ -4,7 +4,8 @@ rig_service_wait=300
 
 # A docker client on PATH is not a daemon: the team session image ships the client to sessions that run none.
 docker_daemon() {
-  docker version --format '{{.Server.Version}}' >/dev/null 2>&1
+  local version
+  version=$(docker version --format '{{.Server.Version}}' 2>/dev/null) && [ -n "$version" ]
 }
 
 session_environment_names() {

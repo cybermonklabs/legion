@@ -192,7 +192,7 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     const calls = path.join(bin, "calls.txt");
     writeFileSync(
       path.join(bin, "docker"),
-      `#!/bin/bash\nprintf '%s %s\\n' "$1" "$2" >>${JSON.stringify(calls)}\n[ "$1" != ${hang} ] || exec sleep 600\ncase $1 in image) exit ${inspect} ;; pull) echo 'the registry refused the pull' >&2; exit 1 ;; esac\n`,
+      `#!/bin/bash\nprintf '%s %s\\n' "$1" "$2" >>${JSON.stringify(calls)}\n[ "$1" != ${hang} ] || exec sleep 600\ncase $1 in version) echo 29.1.0 ;; image) exit ${inspect} ;; pull) echo 'the registry refused the pull' >&2; exit 1 ;; esac\n`,
       { mode: 0o755 }
     );
     return {
@@ -242,7 +242,7 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     const calls = path.join(bin, "calls.txt");
     writeFileSync(
       path.join(bin, "docker"),
-      `#!/bin/bash\nprintf '%s\\0' "$#" "$@" >>${JSON.stringify(calls)}\n`,
+      `#!/bin/bash\nprintf '%s\\0' "$#" "$@" >>${JSON.stringify(calls)}\n[ "$1" != version ] || echo 29.1.0\n`,
       { mode: 0o755 }
     );
     return {
