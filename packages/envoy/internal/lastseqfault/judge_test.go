@@ -23,13 +23,16 @@ import (
 // carry, a trial whose outcome differs from its declaration, either way, every declared harm once
 // the run's own nats-server is a patched build the rule lists, by version and commit, or is at or
 // above the rule's minimum or, with none set, a shipped fix's release, and a faulted read that met
-// no read of a case whose second writer reads. Each planted row below breaks one of those, beside a
-// control that keeps it; a judge that held a listener row to the rule while no minimum is set fails
-// the listener rows, one that took a hold for every service fails the role service's row, one that
-// took a hold with no patched build fails that row, one that read the record's release in place of
-// the run's nats-server passes the row of a record below the minimum, one that let a varying trial
-// vary there passes the varying row, and one that read the run's version alone fails the row at
-// stock 2.15.4's commit while a cut of 2.15.4 is listed.
+// no read of a case whose second writer reads; a planted control the planted-control rule does not
+// reach, as a guarded writer's (Expectation.HarmOrNone), it passes whether it shows harm or not,
+// and still fails where it ran another shape than its case's. Each planted row below breaks one of
+// those, beside a control that keeps it; a judge that held a listener row to the rule while no
+// minimum is set fails the listener rows, one that took a hold for every service fails the role
+// service's row, one that took a hold with no patched build fails that row, one that read the
+// record's release in place of the run's nats-server passes the row of a record below the minimum,
+// one that let a varying trial vary there passes the varying row, one that read the run's version
+// alone fails the row at stock 2.15.4's commit while a cut of 2.15.4 is listed, and one that held
+// such a control to the planted-control rule fails the row where it shows no harm.
 func TestLastSeqFaultTheJudge(t *testing.T) {
 	envoy := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
 	control := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
@@ -222,6 +225,13 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 		{name: "a control declared to show no harm fails where it shows harm", run: control,
 			want: Expectation{None: "nothing to act on"}, out: lost,
 			fails: "expects no harm from the control"},
+		{name: "a control the planted-control rule does not reach passes where it shows harm", run: control,
+			want: Expectation{HarmOrNone: "a guarded writer's control"}, out: lost},
+		{name: "a control the planted-control rule does not reach passes where it shows no harm", run: control,
+			want: Expectation{HarmOrNone: "a guarded writer's control"}, out: Outcome{}},
+		{name: "a control the planted-control rule does not reach fails where it ran another shape than its case's", run: control,
+			want: Expectation{HarmOrNone: "a guarded writer's control"}, out: Outcome{Shape: AfterLanding, ObservedShape: BeforeLanding, Lost: true, Harm: true},
+			fails: `the case's shape is "after-landing", and the trial ran "before-landing"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rule := set

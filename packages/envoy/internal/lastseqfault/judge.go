@@ -372,6 +372,7 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 		}
 	default:
 		switch {
+		case want.HarmOrNone != "":
 		case want.None != "" && out.Harm:
 			add(ruleControlNoneHarmed, "the case expects no harm from the control under %s (%s), and it shows %s: %s", run, want.None, harmText(got), out.Interpreted)
 		case want.None == "" && !out.Harm:
