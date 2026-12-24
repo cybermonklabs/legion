@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -34,8 +35,15 @@ func TestActiveLoadMemory(t *testing.T) {
 		t.Fatal("invalid A40 workload")
 	}
 	model := &a40Model{toolBytes: toolBytes}
+	// A40_MEMORY_BUDGET_MIB is the driver's --memory-budget, 0 (every session at once) by default.
+	// With A40_ADMISSION=1 no stage holds a session, so the turns the budget leaves waiting run as
+	// others end; each gate then marks how far the run has come, not a held phase.
+	budget, admission := cmp.Or(os.Getenv("A40_MEMORY_BUDGET_MIB"), "0"), os.Getenv("A40_ADMISSION") == "1"
 	for i := range model.stages {
 		model.stages[i] = a40Stage{seen: make(chan a40Request, n), release: make(chan struct{})}
+		if admission {
+			close(model.stages[i].release)
+		}
 	}
 	server := httptest.NewServer(model)
 	t.Cleanup(server.Close)
@@ -43,8 +51,14 @@ func TestActiveLoadMemory(t *testing.T) {
 		wrapModel: func(string) string { return server.URL }})
 	toolDir, probeDir := r.mkdir("work/a40"), r.mkdir("home/a40-probe")
 	forced := os.Getenv("A40_FORCE_GC") == "1"
+	if forced && admission {
+		t.Fatal("a forced collection needs every turn held at its gate")
+	}
 	if forced {
 		r.file("home/a40-probe/force-gc", "")
+	}
+	if admission {
+		r.file("work/a40/release", "")
 	}
 	gate := func(phase string) {
 		if forced {
@@ -74,7 +88,7 @@ done
 		switch role {
 		case "run", "driver":
 			// Use deployment lease timings, not the crash rig's 3-second lease.
-			args := append(r.args(role), "--lease", sessionlog.DefaultLease.String(), "--renew", "5s", "--stop", "20s")
+			args := append(r.args(role), "--lease", sessionlog.DefaultLease.String(), "--renew", "5s", "--stop", "20s", "--memory-budget", budget)
 			p := r.spawnCommand(role, r.workDir, args)
 			if role == "run" {
 				r.waitListening(p, r.gatewayAddr)
@@ -132,7 +146,12 @@ done
 	a40Await(t, r.ctx, &model.stages[0], n, 4*tokens, true)
 	gate("first-stream")
 	phase("tool-output")
-	close(model.stages[0].release)
+	release := func(stage int) {
+		if !admission {
+			close(model.stages[stage].release)
+		}
+	}
+	release(0)
 	a40Poll(t, r.ctx, "all tool calls writing output", func() bool {
 		entries, err := filepath.Glob(filepath.Join(toolDir, "ready-*"))
 		return err == nil && len(entries) == n
@@ -150,10 +169,10 @@ done
 			SessionID: sid.String(), Method: string(event.MethodSoft), DeliveryID: "load-compact"})
 	}
 	phase("soft-compaction")
-	close(model.stages[1].release)
+	release(1)
 	a40Await(t, r.ctx, &model.stages[2], n, 0, false)
 	gate("soft-compaction")
-	close(model.stages[2].release)
+	release(2)
 	for i, p := range pending {
 		end, err := p.end(time.Until(a40Deadline(r.ctx)))
 		if err != nil || end.Code != "done" {
