@@ -52,6 +52,8 @@ export async function ompRoot(
   await linkOmpNatives(binary, home);
   const kept = await keptParseCache(binary);
   await seedParseCache(kept, home);
+  const seededAt = path.join(home, ".omp", "cache", "legacy-pi-extension-cache.db");
+  console.error(`tester-parse-cache kept=${kept} keptExists=${existsSync(kept)} seeded=${existsSync(seededAt)} warm=${process.env.BUN_RUNNER_RUNFILE_ONLY_OMP_WARM_CACHE ?? "unset"}`);
   cleanup.push(() => keepParseCache(kept, home));
   return { root, home, workspace, sessions };
 }
