@@ -13,7 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -23,16 +25,33 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// redeliverRunnerEvent checks the requested delay, then lets the real server
+// redeliver without waiting for its wall clock.
+func redeliverRunnerEvent(t *testing.T, advance func(time.Duration)) func(*natsgo.Msg, time.Duration, ...natsgo.AckOpt) error {
+	t.Helper()
+	return func(msg *natsgo.Msg, delay time.Duration, opts ...natsgo.AckOpt) error {
+		if delay != 10*time.Second {
+			t.Errorf("runner event retry delay = %s, want 10s", delay)
+		}
+		if advance != nil {
+			advance(delay)
+		}
+		return msg.Nak(opts...)
+	}
+}
+
 // The poison bound is 3 failed applies however many readers share the durable, as Dispatch's two
 // replicas do: the count lives in the store. With one reader and with two readers taking turns, the
 // poisoned event is parked at its third failed apply. Regression test from Review11351Final's probe.
 func TestRunnerConsumerSharesThePoisonBoundAcrossReaders(t *testing.T) {
+	t.Parallel()
 	for _, readers := range []int{1, 2} {
 		name := "one reader"
 		if readers == 2 {
 			name = "two readers"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newRunnerConsumerRig(t)
 			reader := func() *mergebot.RunnerConsumer {
 				c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
@@ -41,6 +60,7 @@ func TestRunnerConsumerSharesThePoisonBoundAcrossReaders(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				mergebot.SetRunnerConsumerWaitsForTest(c, nil, redeliverRunnerEvent(t, nil))
 				if err := c.Register("started", func(context.Context, pgx.Tx, mergebot.RunnerConsumerEvent) error {
 					return errors.New("planted poison")
 				}); err != nil {
@@ -57,8 +77,7 @@ func TestRunnerConsumerSharesThePoisonBoundAcrossReaders(t *testing.T) {
 				all[i] = reader()
 			}
 			r.publish(t, "started", "run-bad")
-			failed := 0
-			for i := range 8 {
+			for i := range 3 {
 				ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 				err := all[i%readers].ReadOne(ctx)
 				cancel()
@@ -66,20 +85,13 @@ func TestRunnerConsumerSharesThePoisonBoundAcrossReaders(t *testing.T) {
 				if qerr := r.pool.QueryRow(t.Context(), `select count(*) from merge_bot_runner_events_parked`).Scan(&parked); qerr != nil {
 					t.Fatal(qerr)
 				}
-				if err == nil && parked == 1 {
-					t.Logf("parked at failed apply %d (reader %d)", failed+1, i%readers)
-					if failed+1 > 3 {
-						t.Fatalf("the poisoned event failed %d applies before it was parked, want 3", failed+1)
-					}
-					return
+				if i < 2 && (err == nil || parked != 0) {
+					t.Fatalf("apply %d on reader %d: error %v, parked %d; want an error and no parked event", i+1, i%readers, err, parked)
 				}
-				if err == nil {
-					t.Fatalf("read %d returned no error and parked nothing", i)
+				if i == 2 && (err != nil || parked != 1) {
+					t.Fatalf("third apply on reader %d: error %v, parked %d; want one parked event and no error", i%readers, err, parked)
 				}
-				failed++
-				t.Logf("failed apply %d on reader %d: %v", failed, i%readers, err)
 			}
-			t.Fatalf("the poisoned event was not parked after %d failed applies", failed)
 		})
 	}
 }
@@ -89,6 +101,7 @@ func TestRunnerConsumerSharesThePoisonBoundAcrossReaders(t *testing.T) {
 // counts toward the bound, and the event applies on the fourth delivery with nothing parked.
 // Regression test from Review11351Deep's probe.
 func TestRunnerConsumerParksNothingForAHandlerConnectionLoss(t *testing.T) {
+	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
@@ -96,6 +109,7 @@ func TestRunnerConsumerParksNothingForAHandlerConnectionLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mergebot.SetRunnerConsumerWaitsForTest(c, nil, redeliverRunnerEvent(t, nil))
 	var attempts atomic.Int32
 	if err := c.Register("started", func(ctx context.Context, tx pgx.Tx, event mergebot.RunnerConsumerEvent) error {
 		if attempts.Add(1) <= 3 {
@@ -125,18 +139,17 @@ func TestRunnerConsumerParksNothingForAHandlerConnectionLoss(t *testing.T) {
 		_ = r.pool.QueryRow(t.Context(), `select last_error from merge_bot_runner_events_parked`).Scan(&lastError)
 	}
 	t.Logf("attempts %d, writes %d, parked %d, last error %q", attempts.Load(), writes, parked, lastError)
-	if parked != 0 || writes != 1 {
-		t.Fatalf("a lost database connection in the handler parked the event: parked %d, writes %d", parked, writes)
+	if parked != 0 || writes != 1 || attempts.Load() != 4 {
+		t.Fatalf("handler connection loss: parked %d, writes %d, attempts %d; want 0, 1, 4", parked, writes, attempts.Load())
 	}
 }
 
-// An event whose handler hangs until its 20 s deadline goes back to the durable after the 10 s
-// delay, not after the two-minute acknowledgement wait, and its third failed apply parks it: one row
-// with its stream's identity and sequence, subject, payload, delivery count and last error, counted.
-// The unavailable event behind it applies at about 80 s, within the plan's worst wait of 90 s. Once
-// its cause is removed, a replay applies the parked event through the same handler and removes its
-// row.
+// The handler times out after 20 s and the durable redelivers after 10 s, not
+// after the two-minute acknowledgement wait. Three failed applies park the
+// event and let the next event apply within the 90 s bound. Replay removes the
+// parked event and applies it through the same handler.
 func TestRunnerConsumerParksAPoisonedEventAndReplaysIt(t *testing.T) {
+	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	registry := metrics.New()
 	const counter = "envoy_dispatch_merge_bot_runner_events_parked_total"
@@ -147,10 +160,19 @@ func TestRunnerConsumerParksAPoisonedEventAndReplaysIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	clock := clocktest.New(time.Now())
+	mergebot.SetRunnerConsumerWaitsForTest(c, clock.WithTimeout, redeliverRunnerEvent(t, func(delay time.Duration) {
+		clock.Advance(delay)
+	}))
+	hung := make(chan struct{}, 1)
 	var poisoned atomic.Bool
 	poisoned.Store(true)
 	write := func(ctx context.Context, tx pgx.Tx, event mergebot.RunnerConsumerEvent) error {
 		if event.Runner.RunID == "run-bad" && poisoned.Load() {
+			select {
+			case hung <- struct{}{}:
+			case <-ctx.Done():
+			}
 			<-ctx.Done()
 			return fmt.Errorf("planted hang: %w", ctx.Err())
 		}
@@ -163,18 +185,30 @@ func TestRunnerConsumerParksAPoisonedEventAndReplaysIt(t *testing.T) {
 		}
 	}
 	running := r.run(t, c)
-	published := time.Now()
+	published := clock.Now()
+	wallStart := time.Now()
 	r.publish(t, "started", "run-bad")
 	r.publish(t, "unavailable", "run-good")
+	for attempt := 1; attempt <= 3; attempt++ {
+		testwait.Receive(t, fmt.Sprintf("poisoned handler attempt %d", attempt), hung)
+		want := clock.Now().Add(20 * time.Second)
+		if armed := clock.Armed(); len(armed) != 1 || !armed[0].Equal(want) {
+			t.Fatalf("handler timers = %v, want one at %v", armed, want)
+		}
+		clock.Advance(20 * time.Second)
+	}
 	testwait.Until(t, "the unavailable event behind the poisoned one to apply", func() (string, bool) {
 		running()
-		if waited := time.Since(published); waited > 90*time.Second {
-			t.Fatalf("the unavailable event behind a poisoned one did not apply within 90 s (%s)", waited.Round(time.Second))
-		}
 		writes, _ := r.counts(t)
 		return fmt.Sprintf("%d handler writes", writes), writes == 1
 	})
-	t.Logf("the unavailable event applied %s after the poisoned one was published", time.Since(published).Round(time.Second))
+	virtual := clock.Now().Sub(published)
+	if virtual != 80*time.Second {
+		t.Fatalf("the unavailable event applied after %s on the test clock, want 80s", virtual)
+	}
+	if total := virtual + time.Since(wallStart); total > 90*time.Second {
+		t.Fatalf("the unavailable event took %s including the simulated waits, want at most 90s", total)
+	}
 	streamID := streamIdentity(t, r.js)
 	var stream, subject, lastError string
 	var payload []byte
@@ -210,10 +244,10 @@ func TestRunnerConsumerParksAPoisonedEventAndReplaysIt(t *testing.T) {
 	}
 }
 
-// A store error is the store's, not the event's: with the consumer's database unreachable for
-// longer than three failures and their delays (30 s), the event goes back to the durable each time,
-// and once the database is back it applies, with no parked row.
+// An unreachable database fails three applies without using the poison bound.
+// After the connection returns, the same event applies and nothing is parked.
 func TestRunnerConsumerParksNothingForADatabaseOutage(t *testing.T) {
+	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	database, link := cuttableDatabase(t, r.pool)
 	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(database.Pool), mergebot.RunnerConsumerSettings{
@@ -222,6 +256,12 @@ func TestRunnerConsumerParksNothingForADatabaseOutage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var retries atomic.Int32
+	mergebot.SetRunnerConsumerWaitsForTest(c, nil, redeliverRunnerEvent(t, func(time.Duration) {
+		if retries.Add(1) == 3 {
+			link.restore()
+		}
+	}))
 	if err := c.Register("started", func(ctx context.Context, tx pgx.Tx, event mergebot.RunnerConsumerEvent) error {
 		_, err := tx.Exec(ctx, `insert into runner_consumer_writes values ($1, 'started')`, event.Runner.RunID)
 		return err
@@ -232,10 +272,10 @@ func TestRunnerConsumerParksNothingForADatabaseOutage(t *testing.T) {
 	r.awaitPull(t, running)
 	link.cut()
 	r.publish(t, "started", "run-a")
-	testwait.Span(t, 35*time.Second, "the outage must outlast three failed applies and their 10 s delays, and no signal says when a NAK delay ended")
-	running()
-	link.restore()
 	r.awaitWrites(t, 1, running)
+	if got := retries.Load(); got != 3 {
+		t.Fatalf("retried with the database unavailable %d times, want 3", got)
+	}
 	var parked int
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_bot_runner_events_parked`).Scan(&parked); err != nil || parked != 0 {
 		t.Fatalf("parked rows after the outage: %d, %v, want 0", parked, err)

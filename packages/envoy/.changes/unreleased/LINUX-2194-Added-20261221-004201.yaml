@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The event store's CI views join each credited pull request to the jobs and runs on all of
+  its recorded heads, including reruns. They give per-pull-request and per-issue observed
+  queue, execution and unsplit workflow time without counting overlaps twice. Open jobs and
+  jobless workflow attempts, jobs that did not run, and invalid run intervals have separate
+  counts; open observations add no duration. REFERENCE.md describes the views.
+time: 2026-12-21T00:42:01Z
+custom:
+    Issue: LINUX-2194

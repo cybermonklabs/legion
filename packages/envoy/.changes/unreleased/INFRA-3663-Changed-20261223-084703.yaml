@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Envoy's test and development servers use upstream nats-server 2.15.4. The separately pinned fork image remains available for patched hub builds. The WebSocket rollout fixture renews session registrations when clients reconnect.
+time: 2026-12-23T08:47:03Z
+custom:
+  Issue: INFRA-3663

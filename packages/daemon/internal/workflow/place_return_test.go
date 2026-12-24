@@ -15,21 +15,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// issueAndWalkOf is key as the store holds it now and the walk of its run.
 func issueAndWalkOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) (record.Issue, Walk) {
 	t.Helper()
 	return issueOf(t, pool, engine, key), walkOf(t, pool, engine, key)
 }
 
-// A failed step returns to the place the move names, not to the first place of its phase: in
-// `implementer checker linter critic` three steps run as step, and the critic's fail at step 4
-// that names step 3 walks the task back to step 3. Whether a fail may name that step is the
-// workflow core's to judge (internal/core/workflow's returnRefusal).
 func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 	t.Parallel()
 	types := map[string]string{"checker": "testing", "linter": "review", "critic": "review"}
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Step)
 	seedStepsAt(t, pool, root.Key, root.Generation, 4, types, "implementer", "checker", "linter", "critic")
 
@@ -37,12 +32,6 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 }
 
-// A failed step with no step of the type implementation before it stops its task, and the stop
-// names the step that failed by where it stands: in `critic linter implementer` the linter at
-// step 2 fails, and the critic at step 1, of the type review, cannot take the work back, so task a
-// stops naming step 2 (linter), the issue is held from step for the stopped task, and the owner is
-// told once, in a notice that names the linter. The critic itself, at step 1, has no step before
-// it at all, so the table holds no row of its fail, and its fail stops the task the same way.
 func TestAStepWithNoImplementationBeforeItStopsNamingItsPlace(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -73,8 +62,6 @@ func TestAStepWithNoImplementationBeforeItStopsNamingItsPlace(t *testing.T) {
 	}
 }
 
-// A missing place of the failed phase is an error, not the valid stop of a step with no earlier
-// implementation. This direct input exercises returnOf's guard without an inconsistent seed.
 func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
 	t.Parallel()
 	steps := []record.PlanStep{{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}}
@@ -85,19 +72,10 @@ func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
 	}
 }
 
-// A held reviewing that comes back past the implementer's step on an open pull request starts the
-// first step after it, at its place and under the role the plan names there: in `checker
-// implementer linter reviewer` two steps of roles the deployment defines run as step, the
-// checker's at step 1 and the linter's at step 3. LEGION-208 waits in awaiting_children holding
-// the start of reviewing, its task at step 4, and the linter's row still holds the handoff of its
-// last run. The return takes the task to step 3 with the linter running, starts the linter once,
-// on a task that names the start it held, and clears the linter's handoff; it starts neither the
-// checker, the first place that runs as step, nor the reviewer, and tells the architect of no wait
-// on its sign_off.
 func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	waiting := cwSeedWaitingOn(t, pool, cwParent, phase.Reviewing, func() {
 		seedStepsAt(t, pool, cwParent, 1, 4, map[string]string{"checker": "testing", "linter": "testing"},
 			"checker", "implementer", "linter", "reviewer")
@@ -138,7 +116,6 @@ func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 	}
 }
 
-// rolesOf is the role each notice names, in order.
 func rolesOf(notices []record.Notice) []claim.Role {
 	roles := make([]claim.Role, len(notices))
 	for i, notice := range notices {

@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldLock is a Request.StoreLock that knows whether it is held, so a runner can read, at each
-// command, whether provisioning ran it under the lock.
 type heldLock struct {
 	mu   sync.Mutex
 	held atomic.Bool
@@ -29,8 +27,6 @@ type heldLock struct {
 func (l *heldLock) Lock()   { l.mu.Lock(); l.held.Store(true) }
 func (l *heldLock) Unlock() { l.held.Store(false); l.mu.Unlock() }
 
-// lockReadingRunner runs every command through run and records, per command, whether lock was
-// held as it started.
 type lockReadingRunner struct {
 	*recordingRunner
 	lock *heldLock
@@ -45,20 +41,10 @@ func (r *lockReadingRunner) Run(ctx context.Context, command Command) (Result, e
 	return r.recordingRunner.Run(ctx, command)
 }
 
-// isCheckout is the one command that writes an issue's own working copy: `jj sparse reset` in the
-// workspace, which `jj workspace add --sparse-patterns empty` registered with no files.
 func isCheckout(argv []string) bool {
 	return len(argv) > 2 && argv[0] == "jj" && argv[1] == "sparse" && argv[2] == "reset"
 }
 
-// Every command provisioning runs on the repository's shared clone runs under the request's
-// StoreLock — its clone, fetch, bookmark reads and writes, the workspace's registration (`jj
-// workspace add`, which writes no file of it), git worktree bookkeeping and configuration — and the
-// lock is let go only while `jj sparse reset` writes the issue's own working copy, which of the
-// steps whose time follows the repository's size is the one that writes nothing of the clone's, so
-// the checkouts of several issues can run side by side while nothing else of the clone ever does.
-// Provision returns with the lock released, on the first workspace of a clone, on another issue's,
-// and on a workspace that already exists, which it checks out no more.
 func TestProvisionHoldsTheStoreLockForEverythingButTheCheckout(t *testing.T) {
 	t.Parallel()
 	lock := &heldLock{}
@@ -98,9 +84,6 @@ func TestProvisionHoldsTheStoreLockForEverythingButTheCheckout(t *testing.T) {
 	}
 }
 
-// A workspace whose checkout never finished — registered with no files, the daemon stopped before
-// `jj sparse reset` wrote them — gets its files from the next provision, which finds the directory
-// and would otherwise leave the pane an empty working copy.
 func TestProvisionFinishesACheckoutThatNeverRan(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -125,8 +108,6 @@ func TestProvisionFinishesACheckoutThatNeverRan(t *testing.T) {
 	}
 }
 
-// failingCheckoutRunner fails the first checkout (`jj sparse reset`) it is asked to run, as a jj
-// error, a full disk or a daemon stopped mid-checkout does, and runs every other command.
 type failingCheckoutRunner struct {
 	*recordingRunner
 	failed atomic.Bool
@@ -139,8 +120,6 @@ func (r *failingCheckoutRunner) Run(ctx context.Context, command Command) (Resul
 	return r.recordingRunner.Run(ctx, command)
 }
 
-// A checkout that fails leaves the workspace registered with no files: Provision returns the
-// failure, CheckedOut reads the workspace as not checked out, and the next Provision checks it out.
 func TestTheProvisionAfterAFailedCheckoutFinishesIt(t *testing.T) {
 	t.Parallel()
 	base := newLocalRunner(t)
@@ -171,8 +150,6 @@ func TestTheProvisionAfterAFailedCheckoutFinishesIt(t *testing.T) {
 	}
 }
 
-// CheckedOut reads a workspace's sparse patterns without snapshotting its working copy, which a
-// pane may be writing: a file the pane wrote is not recorded in the repository's log.
 func TestCheckedOutNeverSnapshotsTheWorkingCopy(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -192,9 +169,6 @@ func TestCheckedOutNeverSnapshotsTheWorkingCopy(t *testing.T) {
 	}
 }
 
-// A workspace an agent narrowed (`jj sparse set`) finished its checkout: CheckedOut reads it as
-// checked out, and the next Provision — every launch of its issue runs one when the workspace is
-// not — leaves the agent's patterns as they are rather than resetting them to the whole tree.
 func TestANarrowedWorkspaceIsCheckedOutAndKeepsItsPatterns(t *testing.T) {
 	t.Parallel()
 	base := newLocalRunner(t)
@@ -216,9 +190,6 @@ func TestANarrowedWorkspaceIsCheckedOutAndKeepsItsPatterns(t *testing.T) {
 	}
 }
 
-// A provision from GitHub asks for its token only once it holds the shared clone's store lock, so
-// a provision that waited on that lock behind its repository's queue never fetches with a token
-// that expired in the wait.
 func TestProvisionAsksForItsTokenUnderTheStoreLock(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -238,8 +209,6 @@ func TestProvisionAsksForItsTokenUnderTheStoreLock(t *testing.T) {
 	}
 }
 
-// placeReadingRunner records, per command, whether the store lock and a checkout place were held
-// as it started.
 type placeReadingRunner struct {
 	*recordingRunner
 	lock  *heldLock
@@ -260,11 +229,6 @@ func (r *placeReadingRunner) Run(ctx context.Context, command Command) (Result, 
 	return r.recordingRunner.Run(ctx, command)
 }
 
-// A provision holds one of the request's checkout places (CheckoutSlot) around its checkout alone:
-// it waits for a place only once it has let the store lock go, runs nothing else while it holds
-// one, and lets it go before it returns; a provision of a workspace already checked out takes
-// none. A wait for a place that ends with its context fails the provision, naming the wait, with
-// the workspace registered and not checked out, which the next provision checks out.
 func TestProvisionHoldsACheckoutPlaceAroundTheCheckoutAlone(t *testing.T) {
 	t.Parallel()
 	lock := &heldLock{}
@@ -326,7 +290,6 @@ func TestProvisionHoldsACheckoutPlaceAroundTheCheckoutAlone(t *testing.T) {
 	}
 }
 
-// unlockWatch is a store lock that runs onUnlock each time it is let go, before it is free.
 type unlockWatch struct {
 	heldLock
 	onUnlock func()
@@ -334,10 +297,6 @@ type unlockWatch struct {
 
 func (l *unlockWatch) Unlock() { l.onUnlock(); l.heldLock.Unlock() }
 
-// Remove holds the repository's store lock for every command on the shared clone and the rename
-// aside, and lets it go before it deletes the workspace's files, whose time follows the
-// workspace's size: when the lock is let go the renamed-aside directory is still there, and once
-// Remove returns it is gone, with the workspace, and the lock is free.
 func TestRemoveLetsTheStoreLockGoBeforeItDeletesTheWorkspace(t *testing.T) {
 	t.Parallel()
 	base := newLocalRunner(t)
@@ -377,8 +336,6 @@ func TestRemoveLetsTheStoreLockGoBeforeItDeletesTheWorkspace(t *testing.T) {
 	lock.mu.Unlock()
 }
 
-// lockWatch is a store lock that runs onLock each time it is asked for, before it is taken, and
-// onUnlock each time it is let go, before it is free.
 type lockWatch struct {
 	heldLock
 	onLock, onUnlock func()
@@ -387,20 +344,8 @@ type lockWatch struct {
 func (l *lockWatch) Lock()   { l.onLock(); l.heldLock.Lock() }
 func (l *lockWatch) Unlock() { l.onUnlock(); l.heldLock.Unlock() }
 
-// Provision deletes a workspace directory renamed aside (removingPath) with the store lock let go,
-// as Remove does: that delete's time follows what the directory holds, and it touches nothing of
-// the shared clone's, so the provisions and removals of the repository's other issues do not wait
-// for it. A workspace-reset renames a marked workspace whose checkout was cut short aside under the
-// lock; the directory is still there when the provision lets the lock go, and gone once it returns,
-// deleted in its workspace-delete step before its checkout. A directory a stopped workspace-reset
-// or Remove left aside, or a link left there to a directory outside the volume or to nothing, is
-// gone before the provision asks for the lock, deleted in a workspace-delete step that is the first
-// it begins, without following the link. Every command on the shared clone runs under the lock all
-// the same, and the provision returns with it free.
 func TestProvisionDeletesWhatIsRenamedAsideWithTheStoreLockLetGo(t *testing.T) {
 	t.Parallel()
-	// watched is a provision whose store lock recorded, as it was asked for and as it was let go,
-	// whether the workspace's directory aside was there, and the steps the provision logged.
 	type watched struct {
 		working          Workspace
 		atLock, atUnlock []bool
@@ -463,9 +408,7 @@ func TestProvisionDeletesWhatIsRenamedAsideWithTheStoreLockLetGo(t *testing.T) {
 	})
 
 	for _, stale := range []struct {
-		name string
-		// leave leaves what is at aside before the provision; outside is a directory off the
-		// workspace's volume, holding precious.txt.
+		name  string
 		leave func(t *testing.T, aside, outside string)
 	}{
 		{"a directory a stopped removal left", func(t *testing.T, aside, _ string) {
@@ -520,21 +463,8 @@ func TestProvisionDeletesWhatIsRenamedAsideWithTheStoreLockLetGo(t *testing.T) {
 	}
 }
 
-// Remove renames the workspace aside and deletes the aside once the store lock is let go. The
-// workspace's parent directory is on the issue's volume, which a role can swap for a fifo, and a
-// plain os.RemoveAll of the aside then opens that fifo plainly and waits for a writer for as long
-// as none comes, holding the outbox's turn. So the aside is removed through rolefile.RemoveTree,
-// which answers ENOTDIR without waiting: Remove returns, refusing, and the fifo is left as it was.
-// The parent is swapped as the store lock is let go, which is after the git worktree entry's
-// removal and before the aside's deletion. Remove's answer is waited for with testwait.Receive, so
-// the jj and git runs before it may be as slow as a loaded host makes them, and a removal that
-// opens the fifo plainly fails the row by name as soon as the fifo watch beside that wait reads the
-// open from the kernel (testfifo.WatchBeside), or when that wait gives up where it cannot.
-//
 //nolint:paralleltest // the fifo watch reads what every thread of this process is asleep in (testfifo.WatchBeside), so another test's open could read as this removal's.
 func TestRemoveAsideAnswersAParentSwappedForAFifo(t *testing.T) {
-	// The verdict needs the kernel's record of what each thread is asleep in; where it keeps
-	// none, as gVisor keeps none, the row fails under CI and skips elsewhere (testfifo.RequireWatch).
 	testfifo.RequireWatch(t)
 	run := newLocalRunner(t)
 	working, err := Provision(context.Background(), run, provisionRequest(t))
@@ -542,8 +472,6 @@ func TestRemoveAsideAnswersAParentSwappedForAFifo(t *testing.T) {
 		t.Fatalf("Provision: %v", err)
 	}
 	parent := filepath.Dir(working.Dir)
-	// The swap records its errors rather than reporting them: it runs in Remove's goroutine, which
-	// a row that failed early has stopped waiting for, and the row reads them once Remove answers.
 	swapped := make(chan struct{})
 	var once sync.Once
 	var swapErr error
@@ -559,12 +487,6 @@ func TestRemoveAsideAnswersAParentSwappedForAFifo(t *testing.T) {
 	}}
 	done := make(chan error, 1)
 	go func() { done <- Remove(context.Background(), run, working, lock) }()
-	// Remove's answer is waited for with testwait.Receive, as main waits for it. Beside that wait,
-	// the fifo watch reads from the kernel whether the removal opens the swapped parent plainly and
-	// waits there for a writer (testfifo.WatchBeside); the correct removal opens it with
-	// O_NONBLOCK and holds it for a moment, which is no such wait. The watch's own open for
-	// writing is the writer a plain open needed, so Remove then answers, and the row fails naming
-	// the open at once rather than when testwait.Receive gives up.
 	stopWatch := testfifo.WatchBeside(swapped, parent)
 	defer func() { _, _ = stopWatch() }()
 	err = testwait.Receive(t, "Remove with its workspace's parent "+parent+" swapped for a fifo", done)
@@ -584,14 +506,11 @@ func TestRemoveAsideAnswersAParentSwappedForAFifo(t *testing.T) {
 	}
 }
 
-// sharedStoreLock is one repository's store lock, which several provisions share, each through
-// an issueLock of its own, so a runner can read which issue's provision holds it.
 type sharedStoreLock struct {
 	mu     sync.Mutex
 	holder atomic.Pointer[string]
 }
 
-// issueLock is the Request.StoreLock of issue's provision: shared, held under issue's name.
 type issueLock struct {
 	shared *sharedStoreLock
 	issue  string
@@ -600,22 +519,10 @@ type issueLock struct {
 func (l *issueLock) Lock()   { l.shared.mu.Lock(); l.shared.holder.Store(&l.issue) }
 func (l *issueLock) Unlock() { l.shared.holder.Store(nil); l.shared.mu.Unlock() }
 
-// overlapRunner holds the first checkout until a second one starts, so two provisions' checkouts
-// are seen to run at once, and counts the other commands that run at once.
-//
-// What ends that hold is an event, never a clock. A checkout that starts while its own provision
-// holds the store lock is refused at once: the other provision needs that lock for every command
-// before its own checkout, so no checkout could ever start beside this one. A provision that
-// returns while a checkout is held is no overlap either, and ends the hold. Any other hold ends
-// when the other checkout starts, however long a loaded machine takes over the other provision's
-// commands; giveUpAt (testwait.Remaining, read when the runner is built) bounds only a jj that
-// never returns.
 type overlapRunner struct {
 	*recordingRunner
-	lock *sharedStoreLock
-	// issueOf names the issue whose workspace a checkout runs in, by the workspace's directory.
-	issueOf map[string]string
-	// returned gets the issue of each provision that returns, whatever it answered.
+	lock                         *sharedStoreLock
+	issueOf                      map[string]string
 	returned                     chan string
 	giveUpAt                     time.Time
 	checkouts, store, worstStore atomic.Int32
@@ -652,20 +559,16 @@ func (r *overlapRunner) Run(ctx context.Context, command Command) (Result, error
 			return Result{}, fmt.Errorf("%s's provision returned while %s's checkout waited for another to start beside it", other, issue)
 		}
 	case <-giveUp.C:
-		return Result{}, fmt.Errorf("the checkouts never overlapped: no other issue's checkout started beside %s's before its testwait bound expired", issue)
+		return Result{}, fmt.Errorf("the checkouts never overlapped: no other issue's checkout started beside %s's before its hold ended at %s", issue, r.giveUpAt.Format(time.RFC3339Nano))
 	}
 	return r.recordingRunner.Run(ctx, command)
 }
 
-// Two issues of one repository provisioned at once share its clone: their checkouts run side by
-// side, and no two of the clone's other commands ever do. Both workspaces are then whole, and the
-// clone knows both.
 func TestTwoIssuesProvisionedAtOnceOverlapOnlyInTheirCheckouts(t *testing.T) {
 	t.Parallel()
 	lock := &sharedStoreLock{}
 	base := newLocalRunner(t)
 	req := provisionRequest(t)
-	// The clone exists first, as it does once a repository's first issue ran.
 	req.Issue = "WIDGETS-41"
 	req.StoreLock = &issueLock{shared: lock, issue: req.Issue}
 	if _, err := Provision(context.Background(), base, req); err != nil {
@@ -686,6 +589,7 @@ func TestTwoIssuesProvisionedAtOnceOverlapOnlyInTheirCheckouts(t *testing.T) {
 
 	var wg sync.WaitGroup
 	results := make(map[string]Workspace)
+	failures := make(map[string]error)
 	var resultsMu sync.Mutex
 	for _, issue := range issues {
 		wg.Add(1)
@@ -696,16 +600,21 @@ func TestTwoIssuesProvisionedAtOnceOverlapOnlyInTheirCheckouts(t *testing.T) {
 			mine.Issue = issue
 			mine.StoreLock = &issueLock{shared: lock, issue: issue}
 			working, err := Provision(context.Background(), run, mine)
+			resultsMu.Lock()
+			defer resultsMu.Unlock()
 			if err != nil {
-				t.Errorf("Provision %s: %v", issue, err)
+				failures[issue] = err
 				return
 			}
-			resultsMu.Lock()
 			results[issue] = working
-			resultsMu.Unlock()
 		}(issue)
 	}
-	wg.Wait()
+	testwait.Returns(t, "the two concurrent Provisions to return", wg.Wait, testwait.Span(testwait.DefaultSpan+15*time.Second))
+	for _, issue := range issues {
+		if err := failures[issue]; err != nil {
+			t.Errorf("Provision %s: %v", issue, err)
+		}
+	}
 	if worst := run.worstStore.Load(); worst != 1 {
 		t.Errorf("%d of the clone's commands ran at once, want one at a time", worst)
 	}
@@ -721,10 +630,6 @@ func TestTwoIssuesProvisionedAtOnceOverlapOnlyInTheirCheckouts(t *testing.T) {
 	}
 }
 
-// A host provision runs its fetch under the store lock, so it fetches only what the issue needs —
-// the repository's default branch and the issue's own branch, each by its exact name — never every
-// branch GitHub has: another issue's branch pushed since is not brought, and the issue's own branch,
-// made on GitHub before its workspace, is.
 func TestAHostProvisionFetchesOnlyTheBranchesItNeeds(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -761,11 +666,6 @@ func TestAHostProvisionFetchesOnlyTheBranchesItNeeds(t *testing.T) {
 	}
 }
 
-// CheckedOut reads a workspace's sparse patterns, and an issue pod's directly filled clone
-// permanently holds none (issuePodClone's `jj sparse set --clear`), so a caller that asked it
-// about a clone would read the clone as an unfinished checkout and check the whole tree out into it.
-// It refuses the clone itself and every directory under the clone root the clone sits in, before it
-// runs any jj, and still answers for the issue's own workspace.
 func TestCheckedOutCloneRootDirectoriesAreRefused(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -774,9 +674,6 @@ func TestCheckedOutCloneRootDirectoriesAreRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	// A second repository in the same state directory, so its own shared clone — a real jj clone,
-	// with a .jj of its own, which guardWorkspace refuses only once the runner is called, as no
-	// workspace of this clone (sharedRepository) — sits beside the first under one clone root.
 	beside := req
 	beside.Repo = ghrepo.MustParse("acme/gadgets")
 	beside.Issue = "GADGETS-7"
