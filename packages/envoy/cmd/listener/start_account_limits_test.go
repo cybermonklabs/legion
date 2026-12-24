@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,7 +32,7 @@ func accountAtItsStreamLimit(t *testing.T, n int) (string, natsgo.JetStreamConte
 	t.Helper()
 	_, uri := testnats.StartConfig(t, streamLimitAccount, []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	provisionListenerServer(t, uri, nil)
+	listenertest.Provision(t, uri, nil)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()

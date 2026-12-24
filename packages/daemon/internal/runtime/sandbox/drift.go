@@ -51,6 +51,7 @@ type sandboxShape struct {
 type sandboxMetadataShape struct {
 	WorkloadPool     string          `json:"workload_pool"`
 	IdentityProvider string          `json:"identity_provider"`
+	ServiceAccount   string          `json:"service_account,omitempty"`
 	LauncherEnv      []corev1.EnvVar `json:"launcher_env,omitempty"`
 }
 
@@ -61,9 +62,10 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM, virtual bool) string {
 			RuntimeClass: microVM.RuntimeClass, DefaultMemory: microVM.DefaultMemory,
 			ComputeClass: microVM.ComputeClass, StorageClass: microVMDiskClass(kind, microVM), KeepVolume: keptVolume(kind, microVM, virtual),
 		}
-		if endpoint := microVM.Metadata; endpoint != nil {
+		if endpoint := metadataEndpointForPod(r, kind, microVM); endpoint != nil {
 			where.Metadata = &sandboxMetadataShape{
 				WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider,
+				ServiceAccount: endpoint.ServiceAccount,
 				LauncherEnv: r.appendLauncherMetadataEnv(nil),
 			}
 		}
@@ -232,7 +234,7 @@ func (r *Runtime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftR
 }
 
 func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift of %s: %w", issue, err)
 	}
@@ -283,7 +285,7 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 			return holders, nil
 		}
 		var issues []string
-		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+		if issue, provisioned := podIssue(pod); provisioned {
 			issues = []string{issue}
 		}
 		read, err := r.slotHolders(ctx, issues)
@@ -344,7 +346,7 @@ func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(cont
 }
 
 func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: replace the pod of %s: %w", issue, err)
 	}
@@ -352,7 +354,7 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 }
 
 func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: read an act on the pod of %s: %w", issue, err)
 	}
@@ -467,7 +469,7 @@ func rolesDrift(built, lacking []claim.Role) runtime.DriftReasons {
 }
 
 func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return nil, err
 	}

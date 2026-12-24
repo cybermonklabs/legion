@@ -159,7 +159,7 @@ func TestTheHoldersPreparationLogsTheSentinelsRefusalOncePerChange(t *testing.T)
 	}}
 	done := make(chan error, 1)
 	go func() {
-		_, err := receiver.prepare(context.Background(), durableReceivable)
+		_, err := receiver.prepare(context.Background(), durableReceivable, nil)
 		done <- err
 	}()
 	const waits, cleared = "the listener's durable waits on the selection bucket's sentinel", "no longer refuses the listener's durable"

@@ -10,6 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,7 +36,7 @@ accounts {
 `
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	provisionListenerServer(t, uri, nil)
+	listenertest.Provision(t, uri, nil)
 	var held []*natsgo.Conn
 	for range limit {
 		conn := testwait.Until(t, "a held connection to take a freed provisioning slot", func() (*natsgo.Conn, bool) {

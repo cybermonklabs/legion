@@ -75,7 +75,20 @@ func listenerDurableRefusal(consumer string, config nats.ConsumerConfig) error {
 }
 
 func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
-	info, err := durableInfo(ctx, client, consumer)
+	return readListenerDurable(ctx, client, consumer, nil, "")
+}
+
+func readListenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition, own string) (*nats.ConsumerInfo, error) {
+	var (
+		info *nats.ConsumerInfo
+		at   time.Time
+		err  error
+	)
+	if acquisition == nil {
+		info, err = durableInfo(ctx, client, consumer)
+	} else {
+		info, at, err = durableInfoWithTime(ctx, client, consumer)
+	}
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		return nil, nil
 	}
@@ -85,6 +98,7 @@ func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (
 	if err := listenerDurableRefusal(info.Name, info.Config); err != nil {
 		return nil, err
 	}
+	acquisition.read(info, at, own)
 	return info, nil
 }
 
@@ -95,18 +109,20 @@ const (
 	durableReceivable
 )
 
-func attemptListenerDurable(ctx context.Context, client *bus.Client, consumer string, reach durableReach) (*nats.ConsumerInfo, string, error) {
-	info, err := listenerDurable(ctx, client, consumer)
+func attemptListenerDurable(ctx context.Context, client *bus.Client, consumer string, reach durableReach, acquisition *bindAcquisition, own string) (*nats.ConsumerInfo, string, error) {
+	info, err := readListenerDurable(ctx, client, consumer, acquisition, own)
 	if err != nil {
 		return nil, "read", err
 	}
-	if reach == durableReceivable || info == nil {
-		step := "correct the policy of"
-		if info == nil {
-			step = "create"
+	if info == nil {
+		info, err = createListenerDurable(ctx, client, consumer, acquisition, own)
+		if err != nil {
+			return nil, "create", err
 		}
-		if info, err = correctListenerDurable(ctx, client, consumer, info); err != nil {
-			return nil, step, err
+	} else if reach == durableReceivable {
+		info, err = correctListenerDurable(ctx, client, consumer, info)
+		if err != nil {
+			return nil, "correct the policy of", err
 		}
 	}
 	if reach == durableReceivable {
@@ -118,21 +134,38 @@ func attemptListenerDurable(ctx context.Context, client *bus.Client, consumer st
 }
 
 func ensureListenerDurable(ctx context.Context, client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
-	info, _, err := attemptListenerDurable(ctx, client, consumer, durableReceivable)
+	info, _, err := attemptListenerDurable(ctx, client, consumer, durableReceivable, nil, "")
 	return info, err
+}
+
+func createListenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition, own string) (*nats.ConsumerInfo, error) {
+	if client.ConsumerNames() == consumernames.ModeFresh {
+		physical, err := ensureFreshDurable(ctx, client, consumer, acquisition, own)
+		if err != nil {
+			return nil, err
+		}
+		return client.JS().ConsumerInfo(bus.Stream, physical, nats.Context(ctx))
+	}
+	if acquisition != nil {
+		readCtx, cancel := boundedContext(ctx)
+		defer cancel()
+		at, err := client.StreamInfoTime(bus.Stream, nats.Context(readCtx))
+		if err != nil {
+			return nil, err
+		}
+		acquisition.readMissing(at)
+	}
+	config := listenerDurableConfig(client, consumer)
+	config.DeliverPolicy = nats.DeliverNewPolicy
+	if err := client.MarkerUnread(); err != nil {
+		return nil, err
+	}
+	return client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
 }
 
 func correctListenerDurable(ctx context.Context, client *bus.Client, consumer string, info *nats.ConsumerInfo) (*nats.ConsumerInfo, error) {
 	if client.ConsumerNames() == consumernames.ModeFresh {
 		return correctFreshDurable(ctx, client, consumer, info)
-	}
-	if info == nil {
-		config := listenerDurableConfig(client, consumer)
-		config.DeliverPolicy = nats.DeliverNewPolicy
-		if err := client.MarkerUnread(); err != nil {
-			return nil, err
-		}
-		return client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
 	}
 	corrected := info.Config
 	applyListenerConsumerPolicy(&corrected)

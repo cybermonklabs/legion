@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -280,7 +281,7 @@ func TestAListenerWithoutTheLeaseGrantDeliversWithoutALease(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	_, uri := testnats.StartConfig(t, noLeaseConfig(public), []string{"-js"}, false)
-	provisionListenerServer(t, uri, []string{bus.NkeySeedEnvVar + "=" + seed})
+	listenertest.Provision(t, uri, []string{bus.NkeySeedEnvVar + "=" + seed})
 	held := cmdtest.HoldPort(t)
 	listener := &listenerProcess{port: held.Port}
 	cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))

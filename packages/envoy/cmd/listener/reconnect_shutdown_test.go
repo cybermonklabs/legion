@@ -197,7 +197,11 @@ func (r *listenerRelay) toClient(link *listenerRelayLink, client, server net.Con
 			r.mu.Lock()
 			latency := r.latency
 			r.mu.Unlock()
-			chunks <- chunk{data: bytes.Clone(buffer[:n]), due: time.Now().Add(latency)}
+			select {
+			case chunks <- chunk{data: bytes.Clone(buffer[:n]), due: time.Now().Add(latency)}:
+			case <-r.done:
+				return
+			}
 		}
 		if err != nil {
 			return

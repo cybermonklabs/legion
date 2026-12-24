@@ -7,11 +7,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -48,7 +50,7 @@ func (r *durableRig) bind(t *testing.T) *natsgo.Subscription {
 
 func (r *durableRig) bindWith(t *testing.T, handler natsgo.MsgHandler) *natsgo.Subscription {
 	t.Helper()
-	sub, err := startListenerSubscription(t.Context(), r.client, r.durable, handler)
+	sub, err := startListenerSubscription(t.Context(), r.client, r.durable, handler, nil)
 	if err != nil {
 		t.Fatalf("bind %s: %v", r.durable, err)
 	}
@@ -268,4 +270,129 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	if !strings.Contains(" "+strings.Join(byLogical, " ")+" ", " "+current+" ") {
 		t.Fatalf("a listing by envoy.logical held %v, without the durable %s: the control cannot fail", byLogical, current)
 	}
+}
+
+func TestEachFreshBindWritesOneRecordOfItsJudgmentFromTheCurrentsRead(t *testing.T) {
+	t.Parallel()
+	ack := func(msg *natsgo.Msg) { _ = msg.Ack() }
+	startReceiver := func(t *testing.T, r *durableRig, bindings *bindEvidenceHolder) (*durableReceiver, <-chan struct{}) {
+		t.Helper()
+		receiver := newDurableReceiver(durableReceiverOptions{
+			client:   r.client,
+			consumer: r.durable,
+			handle:   func(_ context.Context, msg *natsgo.Msg) { ack(msg) },
+			refused:  func(err error) { t.Errorf("the receive loop refused the durable: %v", err) },
+			logger:   listenerRigLogger(t, "fresh bind receiver"),
+			timing:   testReceiveTiming(),
+			bindings: bindings,
+		})
+		receiving := make(chan struct{})
+		receiver.Start(func(context.Context) []<-chan struct{} {
+			close(receiving)
+			return nil
+		})
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			receiver.Stop(ctx)
+		})
+		return receiver, receiving
+	}
+	boundSubject := func(t *testing.T, r *durableRig, receiver *durableReceiver, current string) string {
+		t.Helper()
+		info := awaitDurableInfo(t, r.client, current, true)
+		if report := receiver.report(); !report.SubscriptionValid || report.Subject != info.Config.DeliverSubject {
+			t.Fatalf("receiver subject %q (valid %t), want the durable's subject %q", report.Subject, report.SubscriptionValid, info.Config.DeliverSubject)
+		}
+		return info.Config.DeliverSubject
+	}
+	heldByOld := func(t *testing.T, r *durableRig) (*bus.Client, string) {
+		t.Helper()
+		old, err := bus.ConnectOwningStream([]string{r.uri}, bus.WithConsumerNames(consumernames.ModeFresh))
+		if err != nil {
+			t.Fatalf("connect the old task: %v", err)
+		}
+		t.Cleanup(func() { bustest.Close(t, old) })
+		if _, err := startListenerSubscription(t.Context(), old, r.durable, ack, nil); err != nil {
+			t.Fatalf("bind the durable as the old task: %v", err)
+		}
+		return old, r.current(t)
+	}
+
+	t.Run("a first bind that created the current", func(t *testing.T) {
+		t.Parallel()
+		r := newDurableRig(t, consumernames.ModeFresh)
+		log, lines := newTestRelayLog(t)
+		holder := &bindEvidenceHolder{log: log}
+		start := serverNow(t, r.client)
+		holder.started(start)
+		from := serverNow(t, r.client)
+		receiver, receiving := startReceiver(t, r, holder)
+		testwait.Receive(t, "the receiver to start after creating the durable", receiving)
+		to := serverNow(t, r.client)
+		current := r.current(t)
+		if !strings.HasPrefix(current, r.durable+"~") {
+			t.Fatalf("the bind selected %q, want a fresh %s~<random>", current, r.durable)
+		}
+		binds := relayRecordsIn(lines.String(), relayEventBind, nil)
+		if len(binds) != 1 {
+			t.Fatalf("bind records %v, want one", binds)
+		}
+		requireBindRecord(t, log, binds[0], bindBranchNone, boundSubject(t, r, receiver, current), nil, start, from, to, bindReadStreamInfo)
+	})
+
+	t.Run("a first bind that found the current unbound", func(t *testing.T) {
+		t.Parallel()
+		r := newDurableRig(t, consumernames.ModeFresh)
+		old, current := heldByOld(t, r)
+		bustest.Close(t, old)
+		unbound := awaitDurableInfo(t, r.client, current, false)
+		log, lines := newTestRelayLog(t)
+		holder := &bindEvidenceHolder{log: log}
+		start := serverNow(t, r.client)
+		holder.started(start)
+		from := serverNow(t, r.client)
+		receiver, receiving := startReceiver(t, r, holder)
+		testwait.Receive(t, "the receiver to start on the unbound durable", receiving)
+		to := serverNow(t, r.client)
+		if again := r.current(t); again != current {
+			t.Fatalf("the bind selected %s, want the current %s it found", again, current)
+		}
+		binds := relayRecordsIn(lines.String(), relayEventBind, nil)
+		if len(binds) != 1 {
+			t.Fatalf("bind records %v, want one", binds)
+		}
+		requireBindRecord(t, log, binds[0], bindBranchNone, boundSubject(t, r, receiver, current), unbound, start, from, to, bindReadConsumerInfo)
+	})
+
+	t.Run("a bind that read a holder and bound once it let go", func(t *testing.T) {
+		t.Parallel()
+		r := newDurableRig(t, consumernames.ModeFresh)
+		old, current := heldByOld(t, r)
+		held := awaitDurableInfo(t, old, current, true)
+		log, lines := newTestRelayLog(t)
+		holder := &bindEvidenceHolder{log: log}
+		start := serverNow(t, r.client)
+		holder.started(start)
+		from := serverNow(t, r.client)
+		receiver, receiving := startReceiver(t, r, holder)
+		testwait.Until(t, "the receiver to wait on the old task's binding", func() (receiveState, bool) {
+			state := receiver.report().State
+			return state, state == receiveAwaitingBinding
+		})
+		to := serverNow(t, r.client)
+		if binds := relayRecordsIn(lines.String(), relayEventBind, nil); len(binds) != 0 {
+			t.Fatalf("waiting for the durable to become unbound wrote bind records %v", binds)
+		}
+		bustest.Close(t, old)
+		testwait.Receive(t, "the receiver to start after the old task released its binding", receiving)
+		binds := relayRecordsIn(lines.String(), relayEventBind, nil)
+		if len(binds) != 1 {
+			t.Fatalf("bind records %v, want one", binds)
+		}
+		requireBindRecord(t, log, binds[0], bindBranchHolder, boundSubject(t, r, receiver, current), held, start, from, to, bindReadConsumerInfo)
+		if evidence := holder.evidence(); evidence.branch() != bindBranchHolder {
+			t.Fatalf("the published evidence %+v judges otherwise than its record", evidence)
+		}
+	})
 }

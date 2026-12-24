@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -180,7 +181,7 @@ func TestHubListenerIsReadyOnlyOnceItsV1Serves(t *testing.T) {
 
 	t.Run("NATS away at the start", func(t *testing.T) {
 		server, uri := testnats.Start(t)
-		provisionListenerServer(t, uri, nil)
+		listenertest.Provision(t, uri, nil)
 		server.Stop(t)
 		listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "box-hub-ready")
 		listener.WaitForOutput(t, "envoy-listener listening")
@@ -358,7 +359,7 @@ func TestHubListenerProbesNeverRestartAListenerWhoseNATSRefusesItsStart(t *testi
 		NKey: public, Publish: []string{">"}, Subscribe: []string{">"},
 	}), []string{"-js"}, false)
 	env := []string{"NATS_NKEY_SEED=" + seed}
-	provisionListenerServer(t, uri, env)
+	listenertest.Provision(t, uri, env)
 	if err := server.Reload(t, bucketDeniedConfig(public, bus.SessionBucket)); err != nil {
 		t.Fatalf("refuse the session bucket after provisioning: %v", err)
 	}

@@ -11,6 +11,7 @@ import (
 func (r *durableReceiver) end(ctx context.Context) {
 	r.mu.Lock()
 	t := r.term
+	t.rebinding.discard()
 	r.term = nil
 	r.state = receiveStandby
 	r.subscribed.Store(nil)

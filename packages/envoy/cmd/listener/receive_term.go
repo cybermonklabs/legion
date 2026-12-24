@@ -13,9 +13,11 @@ import (
 )
 
 type receiveTerm struct {
-	subject string
-	sub     *nats.Subscription
-	conn    *nats.Conn
+	subject   string
+	sub       *nats.Subscription
+	conn      *nats.Conn
+	bindCtx   context.Context
+	rebinding *bindAcquisition // guarded by the receiver mutex
 
 	queue       chan *nats.Msg
 	handling    context.Context

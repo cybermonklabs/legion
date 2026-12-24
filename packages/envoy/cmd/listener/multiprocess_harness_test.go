@@ -394,13 +394,13 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 	}
 	if failing {
 		s.journal.receipt(mpReceipt{session: sessionID, event: event, at: time.Now(), answer: mpFrameRefused})
-		s.reply(msg, relayReplyNak)
+		s.reply(msg, bus.RelayReplyNak)
 	} else {
 		if before != nil {
 			before()
 		}
-		s.reply(msg, relayReplyReceived)
-		s.reply(msg, relayReplyDone)
+		s.reply(msg, bus.RelayReplyReceived)
+		s.reply(msg, bus.RelayReplyDone)
 		taken := time.Now()
 		s.took(sessionID, event, taken)
 		s.journal.receipt(mpReceipt{session: sessionID, event: event, at: taken, answer: mpFrameTaken})

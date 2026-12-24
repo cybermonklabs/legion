@@ -204,9 +204,7 @@ func TestAClaimHandoverThatEndsBehindTheGrantProbeLogsNoFailedRead(t *testing.T)
 		cfg := rig.cfg()
 		cfg.logger = logging.NewWithWriter("test", &logs)
 		cfg.consumerGrant = grant
-		guard := heldKeptRoleGuard(t, cfg.roleKeepDrains, role)
-		defer guard.letGo()
-		handOverTakenRole(ctx, cfg, role, guard)
+		_ = handOverTakenRole(ctx, cfg, role)
 		return logs.String()
 	}
 

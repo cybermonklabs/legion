@@ -61,12 +61,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Image is one of the NATS server images Envoy's test containers run, beside HubImage and
-// LegacyImage: ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.4 (.github/ci-images.yaml),
-// the scratch image of the upstream release of the version this module requires. CI's test-arm64
-// and test-x86_64 jobs read this declaration and pull the image before each leg's bazel test
-// (.github/workflows/ci.yaml, "Pull the test container images"), so no test reaches the registry
-// mid-run; keep it a single-line string constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d"
 
 // HubImage is the NATS server image the clustered hub runs: ghcr.io/cybermonklabs/legion/ci, the

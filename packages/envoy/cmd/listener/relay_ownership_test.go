@@ -6,9 +6,12 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func startRelayingReceiverRig(t *testing.T, uri, machineID, instance string, handle durableHandler) (*receiverRig, *sessionRelays) {
@@ -96,6 +99,39 @@ func TestAnUnboundProbeInsideALiveTermLeavesTheHolderRelaying(t *testing.T) {
 	}
 	if !rig.lease.Holding() || rig.receiver.report().State != receiveActive {
 		t.Fatalf("pod-a is no longer the holder receiving: lease held %v, state %s", rig.lease.Holding(), rig.receiver.report().State)
+	}
+}
+
+func TestALeaseLossCancelsARebindBeforeItCanRecreateTheDurable(t *testing.T) {
+	uri := testnats.URL(t)
+	handle, _ := recordingHandler()
+	rig, _ := startRelayingReceiverRig(t, uri, "box-rebind-lease-loss", "pod-a", handle)
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	entered := make(chan struct{}, 1)
+	before := observeBeforeBind
+	observeBeforeBind = func(ctx context.Context) {
+		entered <- struct{}{}
+		<-ctx.Done()
+	}
+	defer func() { observeBeforeBind = before }()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- rig.receiver.resubscribe(ctx) }()
+	defer cancel()
+	testwait.Receive(t, "the rebind to enter its before-bind barrier", entered)
+
+	rig.lease.GiveUp(rig.lease.Status().Term)
+	rig.awaitState(t, receiveStandby, 10*time.Second)
+	if err := rig.client.JS().DeleteConsumer(bus.Stream, rig.consumer); err != nil {
+		t.Fatalf("delete the old durable while the process is standby: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("the standby's rebind still waits on the monitor instead of its receive term")
+	}
+	if _, err := rig.client.JS().ConsumerInfo(bus.Stream, rig.consumer); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Fatalf("a cancelled rebind must not create the durable: %v", err)
 	}
 }
 

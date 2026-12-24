@@ -63,6 +63,7 @@ type listenerDeps struct {
 	delivery                     *listenerDeliveryHandlerConfig
 	confirmed                    *dedupe.Cache[bus.MsgKey]
 	sendsToUnresponsive          *metrics.Counter
+	registrationRefusals         *registrationRefusals
 	wakesWithoutProject          *metrics.Counter
 	senderLimit                  *senderLimit
 	dispatchPrincipal            string
@@ -678,6 +679,7 @@ func main() {
 		log.Fatal(err)
 	}
 	logger := logging.New(cfg.MachineID, logging.WithInstance(instance))
+	process := metrics.NewProcessIdentity()
 	warnIgnoredEnv(logger, "ENVOY_HOST_BRIDGE", "the listener no longer pushes a message to a session's serve port, so it opens no connection this would address")
 	warnIgnoredEnv(logger, "ENVOY_SUBSCRIBE_ALL_TOPICS", "the listener no longer holds a live topics subscription, so there is no such subscription to turn on")
 	streamsOperatorMade := slog.Any("streams_operator_made", nil)
@@ -685,6 +687,9 @@ func main() {
 		streamsOperatorMade = slog.String("streams_operator_made", value)
 	}
 	logger.Info("session consumer naming mode", slog.String("consumer_names", string(cfg.ConsumerNames)), streamsOperatorMade)
+	if err := startObservation(os.LookupEnv, logger); err != nil {
+		log.Fatal(err)
+	}
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
 	apiToken := os.Getenv("ENVOY_API_TOKEN")
@@ -779,6 +784,10 @@ func main() {
 			log.Fatal(err)
 		}
 	}
+	profileServer, err := startProfileServer(cfg.ProfileAddress, logger)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	var deps, v1Deps atomic.Pointer[listenerDeps]
 
@@ -799,11 +808,13 @@ func main() {
 		edge = grant
 	}
 	messagesReceived := met.NewCounter("envoy_messages_received_total", "Total messages received by the listener")
-	messagesDelivered := met.NewCounter("envoy_messages_delivered_total", "Total message delivery attempts")
+	messagesDelivered := met.NewCounter(listenerDurableOutcomesMetric, "Outcomes for each recipient of the machine durable's deliveries and of role sends, by delivery_status; not receipts: a role forward counts delivered once the stream stored it, and a session's receipts count in envoy_session_delivery_outcomes_total")
 	messagesNAKed := met.NewCounter("envoy_messages_naked_total", "Total messages NAK'd for retry")
 	sessionsReaped := met.NewCounter("envoy_sessions_reaped_total", "Session records deleted at the gone horizon with no clean stop")
 	sessionStoredAfterLastSeen := met.NewCounter("envoy_session_messages_stored_after_last_seen_total", "Messages the stream held for a reaped session, stored after its last registration; not a count of unread messages, since the listener keeps no read receipt")
 	sendsToUnresponsive := met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
+	deliverySeries := newListenerDeliverySeries(met)
+	registrationRefusals := deliverySeries.refusals
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
 	checkCounters := newProductionCheckCounters(met)
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
@@ -850,6 +861,7 @@ func main() {
 	apiAuthConfig.directRefusals = newDirectRefusals(met)
 	registerIssuerGauge(met, apiAuthConfig)
 	apiAuthConfig.route = v1Gate.route
+	v1Gate.refusals, apiAuthConfig.refusals = registrationRefusals, registrationRefusals
 	v1Handler := v1API(apiAuthConfig, v1Gate)
 	mux.Handle("/v1", v1Handler)
 	mux.Handle("/v1/", v1Handler)
@@ -898,6 +910,13 @@ func main() {
 	}
 	if err := awaitBuckets(); err != nil {
 		log.Fatalf("await the copied KV buckets: %v", err)
+	}
+	relayLog := newRelayLog(cfg.RelayLog, logger, process)
+	bindings := &bindEvidenceHolder{log: relayLog}
+	if at, err := client.StreamInfoTime(bus.Stream); err != nil {
+		log.Fatalf("read the server's time at the listener's start: %v", err)
+	} else {
+		bindings.started(at)
 	}
 	var ciStore *cistore.Store
 	var ciLane webhook.CILane
@@ -1118,6 +1137,7 @@ func main() {
 		messagesNAKed:         messagesNAKed,
 		deliveryDuration:      deliveryDuration,
 		roleKeptExpired:       roleKeptExpired,
+		outcomes:              deliverySeries.outcomes,
 		roleDeadLetters:       roleDeadLetters,
 		roleReceipts:          roleReceipts,
 		roleKeptExpiryNotices: roleKeptExpiryNotices,
@@ -1160,12 +1180,17 @@ func main() {
 			delivery.checkCounters = checkCounters
 			delivery.rewrites = rewrites
 			delivery.registrationCallBudget = storeRequestWait()
-			relays, err := startSessionRelays(delivery, deliveryConfig)
+			delivery.consumerCounts = deliverySeries.consumers
+			delivery.outcomes = deliverySeries.outcomes
+			relays, err := startSessionRelays(delivery, deliveryConfig, bindings)
 			if err != nil {
 				delivery.close()
+				return nil, err
 			}
-			return relays, err
+			relays.setLog(relayLog)
+			return relays, nil
 		})
+	observeSessionConsumers(delivery.consumers)
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
 	converted := func(err error) {
@@ -1230,6 +1255,7 @@ func main() {
 	}
 	parts := listenerParts{
 		server:      server,
+		profile:     profileServer,
 		client:      client,
 		lane:        lane,
 		delivery:    delivery,
@@ -1246,6 +1272,7 @@ func main() {
 
 	stopping, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	observationStopsWith(stopping)
 
 	sessionLive, _ := sessions.Windows()
 
@@ -1260,8 +1287,9 @@ func main() {
 			logger.Error(durableRefusedLine, slog.String("error", err.Error()))
 			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
 		},
-		logger: logger,
-		timing: productionReceiveConfig(),
+		logger:   logger,
+		timing:   productionReceiveConfig(),
+		bindings: bindings,
 	})
 	client.AddReconnectHook(receiver.reconnected)
 
@@ -1283,15 +1311,16 @@ func main() {
 		delivery:      &deliveryConfig,
 		confirmed:     dedupe.New[bus.MsgKey](10 * time.Minute),
 
-		sendsToUnresponsive: sendsToUnresponsive,
-		wakesWithoutProject: wakesWithoutProject,
-		senderLimit:         senderMessageLimit,
-		dispatchPrincipal:   dispatchPrincipal,
-		relaySockets:        sockets,
-		repositories:        repositories,
-		privateProjects:     private,
-		repositoryWarnings:  &repositoryWarningCache{},
-		registrationBudget:  storeRequestWait(),
+		sendsToUnresponsive:  sendsToUnresponsive,
+		registrationRefusals: registrationRefusals,
+		wakesWithoutProject:  wakesWithoutProject,
+		senderLimit:          senderMessageLimit,
+		dispatchPrincipal:    dispatchPrincipal,
+		relaySockets:         sockets,
+		repositories:         repositories,
+		privateProjects:      private,
+		repositoryWarnings:   &repositoryWarningCache{},
+		registrationBudget:   storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 	}
@@ -1337,6 +1366,8 @@ func main() {
 
 	startLegacySubjectsLog(wakesCtx, logger, met, legacySubjectsLogInterval)
 
+	startPresenceObserver(wakesCtx, relays, streamPresenceReads{consumers: delivery.consumers, client: client}, presenceClock(), listenerPresenceInterval, logger)
+
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())
 	probeDurable := func() error { return receiver.probe(monitorCtx) }
 	monitorDone := make(chan struct{})
@@ -1347,6 +1378,7 @@ func main() {
 			clock.Real(),
 			logger,
 			func() error {
+				observeBeforeHealthCheck(stopping)
 				checkMonitoredBuckets(monitorCtx, logger, client.JS(), copied, known, missing)
 				if err := checkSelfHealth(caches, lane.client, probeDurable); err != nil {
 					return err
@@ -1430,6 +1462,7 @@ type listenerLoops struct {
 
 type listenerParts struct {
 	server      *http.Server
+	profile     *http.Server
 	client      *bus.Client
 	lane        roleLane
 	delivery    *sessionDelivery
@@ -1477,7 +1510,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 
 	parts.relays.stop(shutdownCtx)
 	parts.sockets.stop()
-
+	if parts.profile != nil {
+		_ = parts.profile.Close()
+	}
 	if err := parts.server.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("http shutdown error", slog.String("error", err.Error()))
 	}

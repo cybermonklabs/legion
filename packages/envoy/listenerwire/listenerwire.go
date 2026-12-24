@@ -1,7 +1,8 @@
 // Package listenerwire holds the bodies of the Envoy listener's HTTP API that its Go clients send
 // and read: the requests of POST /v1/interests/subscribe, POST /v1/messages/send, POST
-// /v1/messages/publish, POST /v1/interests/unsubscribe, the PUT routes of /v1/legion/agents and PUT
-// /v1/legion/projects/<legion_project>, the answers of those and of GET /v1/sessions, GET
+// /v1/messages/publish, POST /v1/interests/unsubscribe, POST /v1/roles/set, the PUT routes of
+// /v1/legion/agents and PUT /v1/legion/projects/<legion_project>, the answers of those but POST
+// /v1/roles/set, whose answer no Go client reads, and of GET /v1/sessions, GET
 // /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
 // /v1/legion/agents and DELETE /v1/sessions/<session_id>, the refusals those routes share (the
 // starting 503 and the sender limit's 429 among them), GET /healthz's readiness answer, the
@@ -10,10 +11,11 @@
 // and the envelope and the states they carry. The listener (cmd/listener) writes and reads these
 // types, and so does each of its Go clients: the broker's wake (internal/cipher/wake), Dispatch's
 // client (internal/dispatch/envoy), the load-test harness's listener client
-// (loadtest/listenerclient), the refill rig (internal/testnats/cmd/refillrig), and the Legion
-// daemon's publisher, controller probe and agent registry writer, which are another module and so
-// need this package public. LegionHandoff is not an HTTP body: the listener publishes it on the
-// bus for a prospective daemon hand-off reader; no daemon opens that reader yet.
+// (loadtest/listenerclient), the refill rig (internal/testnats/cmd/refillrig), the delivery probe
+// (cmd/envoy-probe/probe), and the Legion daemon's publisher, controller probe and agent registry
+// writer, which are another module and so need this package public. LegionHandoff is not an HTTP
+// body: the listener publishes it on the bus for a prospective daemon hand-off reader;
+// no daemon opens that reader yet.
 //
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
@@ -26,9 +28,12 @@
 // an empty one: the listener only decodes a request, so each client sends the fields it sets. A
 // field whose absence the listener reads differently is a pointer, written whenever the client
 // sets it (MessageBody.Payload and Handoff, PublishRequest.Keep and DispatchPost,
-// SubscribeDelivery.Resume, SubscribeResume.Seq and LegionProjectRequest.Answering), or carries no
-// omitempty, so an empty value arrives as the empty value it is (SubscribeRequest.Topics and
-// Capabilities). An answer's fields carry the tags the listener has always written them with.
+// SubscribeDelivery.Resume, SubscribeResume.Seq, RoleSetRequest.IfClaimRevision and
+// LegionProjectRequest.Answering), raw JSON that is nil when the client sets nothing
+// (RoleSetRequest.IfHolderSessionID, where an explicit null differs from an absent field), or
+// carries no omitempty, so an empty value arrives as the empty value it is
+// (SubscribeRequest.Topics and Capabilities). An answer's fields carry the tags the listener has
+// always written them with.
 // LegionAgentEntry is both: the daemon's registry writes send it and the registry's reads answer
 // it, so its fields the daemon leaves out are omitempty, and the listener writes each of them on
 // every answer it gives (recorded_at).
@@ -656,6 +661,21 @@ type UnsubscribeRequest struct {
 type UnsubscribeResponse struct {
 	Removed      []string            `json:"removed"`
 	RoleRefusals []RoleEffectRefusal `json:"role_refusals,omitempty"`
+}
+
+// RoleSetRequest is the body of POST /v1/roles/set and of its conditional route, POST
+// /v1/roles/set-if-holder: a session's claim of a role. The listener trims SessionID, Role,
+// PreviousSessionID and ClientInstanceID before it reads them, and refuses a claim that names no
+// session or no role (400). Its 200 answers the claimant's interest record with the claim's
+// warnings, which no Go client reads.
+type RoleSetRequest struct {
+	SessionID         string          `json:"session_id,omitempty"`
+	Role              string          `json:"role,omitempty"`
+	Soft              bool            `json:"soft,omitempty"`
+	PreviousSessionID string          `json:"previous_session_id,omitempty"`
+	IfClaimRevision   *uint64         `json:"if_claim_revision,omitempty"`
+	IfHolderSessionID json.RawMessage `json:"if_holder_session_id,omitempty"`
+	ClientInstanceID  string          `json:"client_instance_id,omitempty"`
 }
 
 // RoleHolder is GET /v1/roles/<role>'s answer for a role whose holder is live: the role, its

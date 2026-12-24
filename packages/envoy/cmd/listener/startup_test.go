@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -165,7 +166,7 @@ func assertSessionsMatchTheirSample(t *testing.T, listener *listenerProcess, wan
 func TestAListenerStartedBeforeItsNATSWaitsForItThenServes(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	provisionListenerServer(t, uri, nil)
+	listenertest.Provision(t, uri, nil)
 	server.Stop(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	listener := startListenerProcessAsIs(t, binary, uri, "box-late", "ENVOY_INSTANCE_ID=pod-late")
@@ -301,7 +302,7 @@ func TestAListenerWhoseGrantRefusesAStoreBucketNamesItAndStaysUnready(t *testing
 	})
 	server, uri := testnats.StartConfig(t, allowed, []string{"-js"}, false)
 	env := []string{bus.NkeySeedEnvVar + "=" + seed}
-	provisionListenerServer(t, uri, env)
+	listenertest.Provision(t, uri, env)
 	if err := server.Reload(t, bucketDeniedConfig(public, bus.SessionBucket)); err != nil {
 		t.Fatalf("refuse the session bucket after provisioning: %v", err)
 	}
@@ -423,7 +424,7 @@ func TestAListenerWhoseLaterConnectionsCannotDialWaitsForThemThenServes(t *testi
 func TestAListenerWhoseNATSReleaseIsBelowItsFloorServesNothingUntilTheServerIsOneItTakes(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	provisionListenerServer(t, uri, nil)
+	listenertest.Provision(t, uri, nil)
 	gate := startStartGate(t, uri)
 	const release = "2.10.29"
 	gate.reportRelease(release)
@@ -512,27 +513,18 @@ func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsForThirtySecondsThe
 		t.Fatalf("the listener logged %d WARN answers of 10008 before its ERRORs, want %d, one per try in the first 30 s:\n%s",
 			len(warned), len(waits), listener.Output.String())
 	}
-	first := recordTime(t, warned[0])
+	first := recordTime(t, warned[0], "ts")
 	for index, wait := range waits {
-		if record := warned[index]; record["retry_in"] != wait || recordTime(t, record).Sub(first) >= clusterUnavailableWarnFor {
+		if record := warned[index]; record["retry_in"] != wait || recordTime(t, record, "ts").Sub(first) >= clusterUnavailableWarnFor {
 			t.Fatalf("WARN answer %d = %v, want retry_in %s and less than %s after the first", index+1, record, wait, clusterUnavailableWarnFor)
 		}
 	}
 	for index, record := range erred[:2] {
-		if since := recordTime(t, record).Sub(first); record["retry_in"] != "30s" || since < clusterUnavailableWarnFor {
+		if since := recordTime(t, record, "ts").Sub(first); record["retry_in"] != "30s" || since < clusterUnavailableWarnFor {
 			t.Fatalf("ERROR answer %d = %v, %s after the first answer, want retry_in 30s and %s or more after it", index+1, record, since, clusterUnavailableWarnFor)
 		}
 	}
 	requireLiveAndStarting(t, listener, while)
-}
-
-func recordTime(t *testing.T, record map[string]any) time.Time {
-	t.Helper()
-	at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(record["ts"]))
-	if err != nil {
-		t.Fatalf("the record %v carries no ts the listener writes: %v", record, err)
-	}
-	return at
 }
 
 func serverSubscriptions(t *testing.T, server *testnats.Server) []string {
@@ -1321,7 +1313,7 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, ">")
 	env := []string{"NATS_NKEY_SEED=" + seed}
-	provisionListenerServer(t, grant.URL, env)
+	listenertest.Provision(t, grant.URL, env)
 	grant.Grant(t, grantBeforeKnownSessions()...)
 	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), grant.URL, "test-machine", env...)
 	t.Cleanup(func() {
