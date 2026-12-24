@@ -12,10 +12,14 @@ body: |-
     the one the last completed pass read through to the last kept message. It keeps each copy that
     no lane's cursor has passed by its exact sequence, so a copy that waits, or that no drain ends,
     no longer makes a pass start its reads at that copy.
-  - Each completed pass writes its state on `notifications.envoy.kept.sweep` (`bus.KeptSweepStart`,
+  - A completed pass writes its state on `notifications.envoy.kept.sweep` (`bus.KeptSweepStart`,
     form `version` 3: the stream's identity, the sequence the pass read through with that message's
     store time, and each lane's held copies by sequence, store time and keep window, or its open
-    stretch), so a listener that starts walks at most one pass interval of the kept prefix again. A
+    stretch) when the held state differs from the last one the listener wrote, or 5 minutes after
+    that write by the wall clock, so a listener that starts walks at most about 5 minutes of the
+    kept prefix again. The stream takes no rollup header, so each record stays for the stream's
+    retention and counts toward the read floor's bytes: at most 12 writes an hour per listener, at
+    most `max_payload` each (1 MiB, so at most about 12 MB an hour). A
     listener's first pass reads it and starts from it when the stream has the same identity and
     still holds that message at that sequence with that store time; a record of another stream,
     another store time, past the stream's end or of another form is refused, and the pass seeds. A
@@ -37,16 +41,18 @@ body: |-
     any 4 h of the last 24 h, so the byte bound sets the floor, about 55 to 75 minutes back. A pass
     reads the floor at its start and reads no stretch when that read fails; a drain reuses a floor
     read in the last 5 minutes. A copy a pass named is still read at its sequence whatever its age.
-  - A stretch the floor passes is given up in one notice per lane and stretch on
-    `notifications.envoy.kept.given-up.<role>` (`bus.KeptLaneGivenUp`: the role, the lane's keep
-    time, the sequences given up, the floor and its store time), counted on
-    `envoy_role_kept_sweep_floor_gave_up_total` and logged (`listener kept role sweep gave up a kept
-    stretch below the read floor unread`): a seen stretch's part below the floor, and an unseen
-    lane whose copies past its cursor all lie below it. No copy there gets its own dead letter or
-    expiry notice. Nothing reads the new subject yet; Dispatch's outbox reads only
-    `notifications.envoy.kept.expired.>`. A lane holding copies on both sides of the floor when a
-    pass first reads it, and a drain that reads from the floor with no record, skip the copies
-    below the floor with no notice.
+  - No read below the floor skips a copy unnoticed. A stretch the floor passes is given up in one
+    notice on `notifications.envoy.kept.given-up.<role>` (`bus.KeptLaneGivenUp`: the role, the
+    lane's keep time, the sequences given up, the floor and its store time; the stretch may hold
+    copies or none), counted on `envoy_role_kept_sweep_floor_gave_up_total` and logged (`listener
+    gave up a kept stretch below the read floor unread`): a seen stretch's part below the floor,
+    the part below the floor of an unseen lane a pass first reads, and the part below the floor a
+    drain's read by subject would start in, before that read; the read fails when the notice is not
+    written. No copy there gets its own dead letter or expiry notice. A notice's message id names
+    the lane and the stretch's start, so the stream stores one per start within its 72 h duplicate
+    window, and a listener writes at most one per lane per pass: at most 12 an hour per listener
+    for a lane whose open stretch no pass reaches while the floor moves past it. Nothing reads the
+    new subject yet; Dispatch's outbox reads only `notifications.envoy.kept.expired.>`.
   - Each pass spends at most 300 stored-message reads on the lanes' stretches, one every 200 ms,
     and leaves the rest for the next pass: for an unseen lane its last copy and its cursor, then up
     to the scan bound of copies by subject, after which the stretch starts past the last copy it
@@ -65,8 +71,8 @@ body: |-
     most 5 paced reads a second, and a head read (`last_by_subj`) loads at most one 8 MB block, so
     at most 40 MB/s; it takes about 2 h for 2,300 lanes at 300 reads a pass, longer when passes end
     at a slow read. A lane waiting to be seeded is not swept, so a copy whose lane is seeded after
-    it fell below the floor is given up, in a notice when no copy past the cursor lies above the
-    floor. Copies held longer than the floor, under a keep window of up to 3 h
+    it fell below the floor is given up in a notice. Copies held longer than the floor, under a keep
+    window of up to 3 h
     (`bus.KeptRoleWindowMax`), can be given up before their window ends; production's oldest held
     copy was 57 minutes old on 2026-12-24 at about 15:55Z. Every other copy is still ended, with
     its dead letter or its Dispatch expiry notice.
