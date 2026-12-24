@@ -50,4 +50,9 @@ test("an issue keeps its board place and links to the issue that lends it delive
   await expect(
     rows.nth(2).getByRole("button", { name: /^Priority of / })
   ).toHaveAccessibleDescription(/does not order delivery rank/);
+
+  await patchIssue(lender.key, { blocked_by: [] });
+  await expect(rows.nth(2).getByText("Own delivery rank")).toBeVisible();
+  await expect(rankSource).toHaveCount(0);
+  await expect(rows.nth(2)).toHaveAccessibleName(`${blocker.key} Prepare inputs`);
 });

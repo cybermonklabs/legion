@@ -13,6 +13,14 @@ as `CORE`, and its issues are numbered under it: `CORE-1`, `CORE-2`.
 Open **Issues** in the sidebar to see open issues from projects you can read, in board order.
 Scroll down or select **Show more** to load the next page. Select an issue's key or title to open it.
 
+Drag a row or use `Shift+J` and `Shift+K` on a focused row to change its place in board order.
+You can move it between issues from different projects. If Dispatch refuses the move, the row
+returns to its old place and the list says why.
+
+**Ranked by** links to the issue that lends this issue its delivery rank through a dependency.
+**Stack rank from** names the issue that lends rank through a pull request stack. Neither mark
+changes the issue's place in the table.
+
 ## Projects
 
 The sidebar lists every project with its count of open asks. You create a project in
