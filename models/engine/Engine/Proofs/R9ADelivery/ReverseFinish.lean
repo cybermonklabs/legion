@@ -1401,9 +1401,9 @@ private theorem waitSixDebt (merge : OpaqueMerge.State) :
     exact (noReaderAfterDeparture merge j (by omega) id opportunity.2.1).elim
 
 private theorem deferredAtReverse (merge : OpaqueMerge.State) :
-    DepartedDuty (reverseRun merge) (project (reverseRun merge) (reverseInputs merge)) 28 root (.work 9) 3 := by
-  refine ⟨28, Nat.le_refl _, ⟨⟨rfl, rfl⟩, noReaderAfterDeparture merge 29 (by decide) 3⟩,
-    ?_, (rootAndOpenWorkPersist merge 29 (by decide)).1, rfl, Or.inr (Or.inl ?_)⟩
+    LiveDepartedDuty (reverseRun merge) (project (reverseRun merge) (reverseInputs merge)) 28 root (.work 9) 3 := by
+  refine Or.inr ⟨28, Nat.le_refl _, ⟨⟨rfl, rfl⟩, noReaderAfterDeparture merge 29 (by decide) 3⟩,
+    ?_, (rootAndOpenWorkPersist merge 29 (by decide)).1, rfl, Or.inl ?_⟩
   · intro h lower upper read
     have eq : h = 28 := by omega
     subst h
@@ -1443,7 +1443,7 @@ theorem reverseFinishWitnessesDeferredDeparture (merge : OpaqueMerge.State) :
     Boots r ∧ CausalInputs r input ∧ Temporal r ∧
       FirstExecutable r 28 root (.work 9) ∧
       CutoverConclusion r 29 0 2 .a1 .a2 false ∧
-      DepartedDuty r (project r input) 28 root (.work 9) 3 :=
+      LiveDepartedDuty r (project r input) 28 root (.work 9) 3 :=
   ⟨reverseBoots merge, reverseCausal merge, reverseTemporal merge, workNineFirst merge,
     finishAt29 merge, deferredAtReverse merge⟩
 
@@ -2884,7 +2884,7 @@ theorem reverseFinishWithoutWaitWitnessesInstalledDeparture (merge : OpaqueMerge
       CutoverRunAt (r.state (settled+1)) root (old+1) res ∧
       (timed (r.state (settled+1))).current root ∧
       (res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state (settled+1))).grantReplies res.id = some (.committed grant))) ∧
-    DepartedDuty r (project r input) 28 root (.work 9) 3 := by
+    LiveDepartedDuty r (project r input) 28 root (.work 9) 3 := by
   let r := noWaitRun merge
   let input := noWaitInputs merge
   have reader : (world (r.state 28)).currentArchitect root 3 := ⟨rfl, rfl⟩
@@ -2912,15 +2912,15 @@ theorem reverseFinishWithoutWaitWitnessesInstalledDeparture (merge : OpaqueMerge
     have cases : k = 27 ∨ k = 28 ∨ k = 29 := by omega
     rcases cases with rfl | rfl | rfl <;>
       exact ⟨⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl, ⟨_, rfl, rfl, Or.inl rfl⟩⟩
-  refine ⟨28, Nat.le_refl _, ⟨reader, noWaitReaderLost merge 29 (by decide) 3⟩, ?_,
-    (noWaitStillOpen merge 29 (by decide)).1, rfl, Or.inr (Or.inr ?_)⟩
+  refine Or.inr ⟨28, Nat.le_refl _, ⟨reader, noWaitReaderLost merge 29 (by decide) 3⟩, ?_,
+    (noWaitStillOpen merge 29 (by decide)).1, rfl, Or.inr ?_⟩
   · intro k lower upper read
     have atDeparture : k = 28 := by omega
     subst k
     exact (noWaitNoWorkEvents merge 28).1 3
       ((projectedDutyIntake r input 28 (.work 9) 3).mp read.2.2).1
   · refine ⟨26, 29, 1, heldSlot, .a1, .a2, false, by decide, by decide, ⟨rfl, rfl, Or.inl rfl⟩,
-      ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, ?_, noWaitFinishAt29 merge, rfl,
+      ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, ?_, noWaitFinishAt29 merge, Or.inl ⟨rfl, rfl, rfl⟩,
       ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, ?_, owed⟩
     · intro k lo hi
       have cases : k = 27 ∨ k = 28 ∨ k = 29 := by omega
