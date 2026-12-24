@@ -671,6 +671,58 @@ func TestTheRankFirstReleaseServingWithALapsedRowFinishesItsMoveAndTheEqualMoveT
 }
 
 func diagLogBuildErrors(t *testing.T, builds *twoBuilds) {
+	start := time.Now()
+	sampleCtx, stopSampling := context.WithCancel(context.Background())
+	sampled := make(chan []string, 1)
+	go func() {
+		var kept []string
+		last := ""
+		defer func() { sampled <- kept }()
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-sampleCtx.Done():
+				return
+			case <-tick.C:
+			}
+			rows, err := builds.database.Pool.Query(sampleCtx, `select
+				format('%s/%s/%s/%s/%s', a.pid, a.state, a.wait_event_type, a.wait_event, pg_blocking_pids(a.pid)),
+				format('DIAG w %s +%ss pid %s (%s, %s) %s/%s for %s, blocked by %s, transaction %s old: %s',
+					to_char(clock_timestamp(), 'HH24:MI:SS.MS'), round(extract(epoch from clock_timestamp() - $1::timestamptz)::numeric, 2),
+					a.pid, a.application_name, a.state, a.wait_event_type, a.wait_event,
+					date_trunc('milliseconds', clock_timestamp() - a.state_change), pg_blocking_pids(a.pid),
+					date_trunc('milliseconds', clock_timestamp() - a.xact_start), left(regexp_replace(coalesce(a.query, ''), '\s+', ' ', 'g'), 220))
+				from pg_stat_activity a
+				where a.datname = current_database() and a.pid <> pg_backend_pid() and (
+					(a.state = 'active' and a.wait_event_type in ('Lock', 'LWLock', 'IO', 'IPC', 'BufferPin') and clock_timestamp() - a.state_change > interval '300 milliseconds')
+					or a.pid in (select unnest(pg_blocking_pids(b.pid)) from pg_stat_activity b where b.datname = current_database()))
+				order by a.pid`, start)
+			if err != nil {
+				continue
+			}
+			type sample struct{ Key, Line string }
+			got, err := pgx.CollectRows(rows, pgx.RowToStructByPos[sample])
+			if err != nil {
+				continue
+			}
+			keys := make([]string, len(got))
+			for i, s := range got {
+				keys[i] = s.Key
+			}
+			if key := strings.Join(keys, ";"); key != last {
+				last = key
+				if len(got) == 0 {
+					kept = append(kept, fmt.Sprintf("DIAG w +%.2fs no waits", time.Since(start).Seconds()))
+				}
+				for _, s := range got {
+					if len(kept) < 400 {
+						kept = append(kept, s.Line)
+					}
+				}
+			}
+		}
+	}()
 	t.Cleanup(func() {
 		if !t.Failed() {
 			return
@@ -686,6 +738,18 @@ func diagLogBuildErrors(t *testing.T, builds *twoBuilds) {
 					n++
 				}
 			}
+		}
+	})
+	t.Cleanup(func() {
+		stopSampling()
+		kept := <-sampled
+		elapsed := time.Since(start).Round(time.Millisecond)
+		if !t.Failed() && elapsed < 15*time.Second {
+			return
+		}
+		t.Logf("DIAG waits sampled over %s, %d lines:\n%s", elapsed, len(kept), strings.Join(kept, "\n"))
+		if !t.Failed() {
+			t.Errorf("DIAG slow run: %s", elapsed)
 		}
 	})
 }
