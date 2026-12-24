@@ -21,8 +21,10 @@
 -- the saved tables, which the release before does not decode, and deletes each queued point of a
 -- declared wait, which it refuses. The deleted points, owner notices, alerts, messages and outage
 -- joins and ends do not return, and the entries keep no work, alert or outage point, so the
--- release before times none of the obligations this release saved. The tables keep no
--- LastOutage, so the release before numbers its next outage item from 1 again.
+-- release before times none of the obligations this release saved. It sets each table's
+-- LastOutage to the highest outage item that a join recorded in core_events names, so the release
+-- before numbers its next item above every item the project used, and this migration run again
+-- cannot take a recorded join of an earlier item for a join of the new one.
 --
 -- begin;
 -- create table if not exists core_outage_origins (
@@ -36,6 +38,14 @@
 --   select coalesce(jsonb_agg(e - 'Until' order by n), '[]'::jsonb)
 --   from jsonb_array_elements(t.state->'Table'->'Entries') with ordinality as x(e, n)))
 --   where t.core = 'workflow' and jsonb_typeof(t.state->'Table'->'Entries') = 'array';
+-- update core_obligation_tables t set state = jsonb_set(t.state, '{Table,LastOutage}', to_jsonb(h.item))
+--   from (select o.project, max((f->'Table'->>'Item')::bigint) as item
+--     from core_obligation_tables o
+--     join core_events v on v.core = o.core and starts_with(v.key, 'point:' || o.project || ':')
+--     cross join jsonb_array_elements(case when jsonb_typeof(v.effects) = 'array' then v.effects else '[]'::jsonb end) f
+--     where o.core = 'workflow' and f->>'Part' = 'table' and f->'Table'->>'Kind' = 'outage_join'
+--     group by o.project) h
+--   where t.core = 'workflow' and t.project = h.project and jsonb_typeof(t.state->'Table') = 'object';
 -- delete from outbox where kind = 'core_point' and payload->>'point' = 'until';
 -- delete from schema_version where version = 20261224144359;
 -- commit;
