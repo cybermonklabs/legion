@@ -215,7 +215,7 @@ theorem workRecoveryFitsInputs (merge : OpaqueMerge.State) (arm : WorkArm) :
       simp [workRecoveryPulse] <;> split <;> simp
   · intro n e; simp only [Seen, atOwner, atEvent]
     cases arm <;> work_cases n <;> simp [workRecoveryPulse] <;>
-      first | (intro h; cases h <;> try simp) | (split <;> simp)
+      first | (split <;> simp) | (intro h; cases h <;> rfl)
   · rw [(before.1 0 (by decide)).1]; cases arm <;> rfl
   · intro n id seen
     rw [atEvent] at seen
@@ -331,8 +331,9 @@ private theorem workCausalArrivals (merge : OpaqueMerge.State) (arm : WorkArm) (
 
 private theorem workBoots (merge : OpaqueMerge.State) (arm : WorkArm) : Boots (workRecoveryRun merge arm) := by
   cases arm <;>
-    exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), rfl, rfl⟩
+    exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h; rfl), rfl, rfl⟩
 
+set_option maxHeartbeats 3300000 in
 private theorem workSharedCut (merge : OpaqueMerge.State) (arm : WorkArm) :
     let a := workRecoveryRun merge .original
     let b := workRecoveryRun merge arm
@@ -344,8 +345,8 @@ private theorem workSharedCut (merge : OpaqueMerge.State) (arm : WorkArm) :
     obtain ⟨b, bm⟩ := (workRecoveryBefore merge arm).1 n (by omega)
     cases arm <;> work_cases n <;> first | exact ⟨a.trans b.symm, am.trans bm.symm⟩ | omega
   · intro n before
-    obtain ⟨p, e, s⟩ := (workRecoveryBefore merge .original).2 n (by omega)
-    obtain ⟨q, f, t⟩ := (workRecoveryBefore merge arm).2 n (by omega)
+    obtain ⟨p, e, s⟩ := labels merge .original n
+    obtain ⟨q, f, t⟩ := labels merge arm n
     cases arm <;> work_cases n <;> first | exact ⟨p.trans q.symm, e.trans f.symm, s.trans t.symm⟩ | omega
 
 private theorem mutantNoEpochExit (merge : OpaqueMerge.State) (arm : WorkArm) (faulty : arm ≠ .original) (m : Nat)

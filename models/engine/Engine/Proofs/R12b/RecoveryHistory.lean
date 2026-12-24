@@ -1168,4 +1168,88 @@ theorem workMutantStillCurrent (merge : OpaqueMerge.State) (arm : WorkArm) (muta
 #print axioms workRecoveryAfterState
 #print axioms workMutantStillCurrent
 
+private def workTailPoint (merge : OpaqueMerge.State) (arm : WorkArm) (n : Nat) : RuleRunner.State :=
+  match arm with
+  | .original => atClock (committedEnd merge false) n
+  | .dropsDecision => droppedAt merge n
+  | .splitsIntent => atClock (committedEnd merge true) n
+
+private theorem onlyRecoveryCell {α : Type} {id atId : Nat} {value found : α}
+    (read : put (fun _ => none) atId (some value) id = some found) : id = atId := by
+  by_cases same : id = atId
+  · exact same
+  · simp [put, same] at read
+
+private theorem workTailNoFreshDuty (merge : OpaqueMerge.State) (arm : WorkArm) (n : Nat)
+    (duty : NativeDuties.Duty) (attempt : SessionId) {next fleet finalization} :
+    ¬ NativeDuties.Step (workTailPoint merge arm n).native.duties (workTailPoint merge arm n).fleet
+      (workTailPoint merge arm n).native.finalization .daemon (.delivery duty attempt) next fleet finalization := by
+  intro edge
+  obtain ⟨_, _, k, opened, _, reader, fresh, _, rfl, _⟩ := edge.deliveryExactly
+  cases duty with
+  | work id =>
+    obtain ⟨clock, found, scope, undecided⟩ := opened
+    cases arm
+    · have exactId : id = 4 := onlyRecoveryCell found
+      subst id; cases undecided
+    · have exactId : id = 4 := onlyRecoveryCell found
+      subst id
+      have exactScope : k = key := by
+        have shape : clock = probe.clock := (Option.some.inj (show some probe.clock = some clock from found)).symm
+        subst clock
+        exact scope.symm
+      subst k
+      have actor : attempt = 3 := (Option.some.inj reader.1).symm
+      subst attempt
+      cases fresh.1
+    · have exactId : id = 4 := onlyRecoveryCell found
+      subst id; cases undecided
+  | refusal id =>
+    obtain ⟨clock, found, _⟩ := opened
+    cases arm <;> cases found
+  | parent duty =>
+    obtain ⟨_, _, ⟨clock, found⟩, _⟩ := opened
+    cases arm <;> cases found
+
+private theorem workTailSlotKey {merge arm n k}
+    (held : (fleet (workTailPoint merge arm n)).hasAdmittedSlot k) : k = key := by
+  obtain ⟨res, member, same, _⟩ := held
+  have only : res ∈ [⟨3, key, ⟨1, 0⟩, .needsGrant⟩] := by cases arm <;> exact member
+  have sameRes := List.mem_singleton.mp only
+  subst res
+  exact same.symm
+
+private theorem workTailNoIdle (merge : OpaqueMerge.State) (arm : WorkArm) (n : Nat) (k : EscalationKey) :
+    ¬ NativeChoice.idleScope (workTailPoint merge arm n).fleet k := by
+  intro idle
+  have same := workTailSlotKey idle.2.1
+  subst k
+  cases arm <;> exact idle.2.2.1 7 recoveryAsk rfl rfl rfl
+
+theorem workRecoveryPulseScheduled (merge : OpaqueMerge.State) (n : Nat) :
+    ∃ m ≥ n, (workRecoveryRun merge .dropsDecision).owner m = .dispatch ∧
+      (workRecoveryRun merge .dropsDecision).event m = .fleet answerLabel := by
+  refine ⟨30 + 2 * n, by omega, ?_, ?_⟩
+  all_goals have pulse : workRecoveryPulse .dropsDecision (2 * n) := ⟨rfl, by omega⟩
+  · rw [(workRecoveryTailLabels merge .dropsDecision (2 * n)).1, if_pos pulse]
+  · rw [(workRecoveryTailLabels merge .dropsDecision (2 * n)).2.1, if_pos pulse]
+    rfl
+
+theorem workRecoveryClockRuns (merge : OpaqueMerge.State) (arm : WorkArm) :
+    ClockRuns (workRecoveryRun merge arm) := by
+  intro n deadline
+  refine ⟨30 + 2 * (n + deadline), by omega, ?_⟩
+  change deadline ≤ ((workRecoveryRun merge arm).state (30 + 2 * (n + deadline))).fleet.now
+  rw [workRecoveryAfterState]
+  cases arm
+  · change deadline ≤ (committedEnd merge false).fleet.now + 2 * (n + deadline)
+    omega
+  · change deadline ≤ 1 + 2 * (n + deadline) / 2
+    omega
+  · change deadline ≤ (committedEnd merge true).fleet.now + 2 * (n + deadline)
+    omega
+
+#print axioms workRecoveryClockRuns
+#print axioms workRecoveryPulseScheduled
+
 end Engine.V7.Proofs.R12b.RecoveredDecision
