@@ -55,10 +55,19 @@ func openToolDirectory(dir string) (int, error) {
 	for rest := dir[1:]; rest != ""; {
 		component, tail, _ := strings.Cut(rest, "/")
 		next, err := unix.Openat(fd, component, flags, 0)
-		_ = unix.Close(fd)
 		if err != nil {
+			at := dir[:len(dir)-len(rest)] + component
+			var st unix.Stat_t
+			if errors.Is(err, unix.ENOTDIR) && unix.Fstatat(fd, component, &st, unix.AT_SYMLINK_NOFOLLOW) == nil &&
+				st.Mode&unix.S_IFMT == unix.S_IFLNK {
+				err = fmt.Errorf("%s is a symbolic link; a workspace path must not contain one", at)
+			} else {
+				err = fmt.Errorf("%s: %w", at, err)
+			}
+			_ = unix.Close(fd)
 			return -1, err
 		}
+		_ = unix.Close(fd)
 		fd, rest = next, tail
 	}
 	return fd, nil
