@@ -44,7 +44,8 @@ func TestRuntimeDiagnosticOverlayUsesTheConfiguredReviewReadLease(t *testing.T) 
 	gitBody := fmt.Sprintf(`#!/bin/sh
 set -eu
 case " $* " in
-  *" fetch "*) test "$GIT_CONFIG_KEY_0" = 'http.https://github.com/acme/widgets.extraHeader'; test "$GIT_CONFIG_VALUE_0" = '%s' ;;
+  *" fetch "*" HEAD "*) test "$GIT_CONFIG_KEY_0" = 'http.https://github.com/acme/widgets.extraHeader'; test "$GIT_CONFIG_VALUE_0" = '%s' ;;
+  *" fetch "*) exit 1 ;;
   *" rev-parse "*) printf '1111111111111111111111111111111111111111\n' ;;
   *" ls-tree "*) printf '100644 blob 1111111111111111111111111111111111111111\t.legion/roles/implementer.md\n' ;;
   *" cat-file -s "*) printf '52\n' ;;
@@ -69,7 +70,7 @@ esac
 		t.Fatal(err)
 	}
 	defer closeReader()
-	got, err := read(t.Context(), ghrepo.MustParse("acme/widgets"), "main", "implementer")
+	got, err := read(t.Context(), ghrepo.MustParse("acme/widgets"), "implementer")
 	if err != nil || got != overlay {
 		t.Fatalf("diagnostic overlay = %q, %v; want the configured read lease's overlay", got, err)
 	}
@@ -80,7 +81,7 @@ esac
 		t.Fatal(err)
 	}
 	defer closeWithoutLease()
-	if _, err := readWithoutLease(t.Context(), ghrepo.MustParse("acme/widgets"), "main", "implementer"); err == nil ||
+	if _, err := readWithoutLease(t.Context(), ghrepo.MustParse("acme/widgets"), "implementer"); err == nil ||
 		!strings.Contains(err.Error(), "GitHub Review App read lease for role overlays in acme/widgets") {
 		t.Fatalf("missing lease returned %v; want a Review App read lease error", err)
 	}

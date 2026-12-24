@@ -27,6 +27,32 @@ github_apps:
 nats_urls: [nats://127.0.0.1:4222]
 `
 
+func TestDaemonKeyFilesIncludesTheDispatchRuntimeCredential(t *testing.T) {
+	dir := t.TempDir()
+	credential := filepath.Join(dir, "runtime-credential")
+	if err := os.WriteFile(credential, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "legion.yaml")
+	body := noKeyOfItsOwnFile + "dispatch:\n  runtime_token_file: ./runtime-credential\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadForValidation(path, func(name string) string {
+		if name == "LEGION_POSTGRES_DSN" {
+			return "postgres://legion@db.internal.example/legion"
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := DaemonKeyFiles(cfg, func(string) (string, bool) { return "", false })
+	if !slices.Contains(keys, KeyFile{Setting: "dispatch.runtime_token_file", Path: credential}) {
+		t.Fatalf("daemon key files = %v, want the configured Dispatch runtime credential %s", keys, credential)
+	}
+}
+
 func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")

@@ -19,9 +19,9 @@ func TestOverlayDoesNotChangeTheRoleOrModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepare := SessionWork{Prompts: composer, ReadRole: func(_ context.Context, _ ghrepo.Repository, base, role string) (string, error) {
-		if base != "main" || role != "merger" {
-			t.Fatalf("overlay read for %s at %s; want merger at main", role, base)
+	prepare := SessionWork{Prompts: composer, ReadRole: func(_ context.Context, _ ghrepo.Repository, role string) (string, error) {
+		if role != "merger" {
+			t.Fatalf("overlay read for %s; want merger", role)
 		}
 		return "---\ntype: implementation\nmodel: other-model\n---\nrole text", nil
 	}}
@@ -70,7 +70,7 @@ func TestOverlayReadErrorReachesTheLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	outage := errors.New("overlay fetch interrupted")
-	prepare := SessionWork{Prompts: composer, ReadRole: func(context.Context, ghrepo.Repository, string, string) (string, error) {
+	prepare := SessionWork{Prompts: composer, ReadRole: func(context.Context, ghrepo.Repository, string) (string, error) {
 		return "", outage
 	}}
 	spec := runtime.SpawnSpec{Role: claim.RoleImplementer, Session: runtime.SessionStart{Mode: "a2", RuntimeHandle: "handle"}}

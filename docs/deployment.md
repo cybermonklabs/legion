@@ -40,7 +40,9 @@ Each of Legion's roles also gets its repository's role file, `.legion/roles/<rol
 The file's front matter says how it applies: with `mode: overlay`, or with no `mode`, it comes after Legion's own role text; with `mode: replace`, it takes the place of that text, and Legion keeps only the part that gives the role its task, its handoff and its `legion` operations.
 The controller also gets the skills of its project's default repository, from that repository's `.omp/skills/` and `.claude/skills/`, read at the commit its role file is read at.
 [Guides for your repository](https://cybermonklabs.github.io/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) says which file each role reads and what a failed read does.
-The daemon reads each file from GitHub at each launch with the implement App's read-only token, which needs `contents: read`, a permission the read profiles below name.
+For A1, the daemon reads each file from GitHub with the Implement App's read-only token, which needs `contents: read`.
+For A2 work with a checkout, the tmux runtime uses the Review App's read lease to read the configured Git origin's default branch.
+The handle's checkout branch, base and commit do not select the role file.
 A role that runs on Claude Code and resumes its session keeps the prompt of the launch that began that session, so it takes a changed role file, or a changed `mode`, only at its next fresh session, as it does any other changed part of its prompt; an Oh My Pi role takes it at its next launch.
 
 
@@ -1042,11 +1044,18 @@ apply to that server and to the daemon's sessions and windows.
 
 ## Inspecting A2 runtime work on the rig
 
+A2 launches require tmux with Oh My Pi. A fresh launch passes the session ID that the engine reserved.
+
 Set `dispatch.runtime_token_file` to a file holding the runtime's Dispatch access token and its proof key.
 The file is JSON with `access_token` and `dpop_key`; the proof key is an ECDSA private key encoded as PKCS #8 PEM.
 Keep it readable by the runtime only, outside any directory shared with panes.
-Run `legion runtime resolve --config legion.yaml --handle HANDLE` as the runtime's operating-system user to inspect the role, model, checkout and prompt without printing the credential.
-For a checkout with a base, the diagnostic reads the role overlay from the configured Git origin with a read lease from the configured Review App.
+Run `legion runtime resolve --config legion.yaml --handle HANDLE` as the runtime's operating-system user to inspect the role, checkout and prompt.
+The command includes the configured deployment instructions and does not print credentials.
+Oh My Pi resolves its configured `default` model role at launch, so the command does not report a concrete model.
+For a handle with a checkout, the command uses `operator_token_file` to read the local daemon's state.
+The same project must list the checkout repository as live and served by both GitHub Apps.
+The command refuses an unavailable or unlisted repository before it requests a Review App read lease.
+The runtime and the diagnostic use the configured Git origin's default branch for the overlay.
 
 ## What a pane's Dispatch credential is
 
@@ -2234,8 +2243,9 @@ keys it can read — the `legion.yaml` that holds `postgres_dsn` or an inline `p
 of the daemon's own NATS seed and service token files (`nats_daemon_nkey_seed_file` or
 `NATS_DAEMON_NKEY_SEED_FILE`, `nats_daemon_service_token_file` or
 `NATS_DAEMON_SERVICE_TOKEN_FILE`; the pane seed is every pane's and no key of the daemon's),
-`operator_token_file`, either role's `github_apps.<role>.app_operations_token_file`, the machine
-identity token file the daemon trades at the secrets broker (`AGENT_SECRETS_MACHINE_TOKEN_FILE` in
+`operator_token_file`, `dispatch.runtime_token_file`, either role's
+`github_apps.<role>.app_operations_token_file`, the machine identity token file the daemon trades
+at the secrets broker (`AGENT_SECRETS_MACHINE_TOKEN_FILE` in
 its environment: a pane that read it could trade as the daemon), the PostgreSQL service file the
 connection names (the DSN's `servicefile`, `PGSERVICEFILE`, else the daemon's `~/.pg_service.conf`), the database password
 file (`passfile`, the service's `passfile`, `PGPASSFILE`, else the daemon's `~/.pgpass`), the

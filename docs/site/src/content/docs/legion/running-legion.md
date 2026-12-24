@@ -192,13 +192,15 @@ For an issue in `merging`, or held from it but not for its children, a push to i
 daemon's start each ask for a single merge-state read, with no ladder or follow-up on `unknown`.
 Each of these reads addresses one issue's own pull request, not a listing of open pull requests.
 A cancelled run of a [watched workflow](#legionyaml) also triggers one read of the workflow's newest runs on its branch.
-Each launch gets its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit, and asks GitHub nothing for it when the daemon knows that commit and holds a copy read at it.
+A1 launches get their role files, `.legion/roles/<role>.md`, at their repositories' default-branch commits.
+The daemon asks GitHub nothing for a file when it knows that commit and holds a copy read at it.
 The daemon learns that commit from the branch's pushes: a push that moves the branch on from the commit the daemon knows names the new commit, so the first launch of each role after it reads only the file at it, once, and the launches between pushes read nothing.
 A launch reads the branch's head first, and the file at it, until the daemon has heard a push to the branch since a launch first read it, after a push that does not follow the commit the daemon knows or that deleted the branch, and an hour after the daemon last learned the commit.
 The daemon learns the commit from that read only where it names the commit the newest push it heard left the branch at, or comes an hour or more after that push; a read that names another commit sooner, as GitHub can answer just after a push, is read once more a few seconds later, and the launch takes the file at the commit the second read names.
 A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later, and a second such answer gives the launch the copy the daemon last read, or, with no copy, reads the head and the file at a commit a push named and fails the launch at a commit the head named, which the daemon retries.
 A 404 with any other message gives the launch no file and logs a warning, and the daemon keeps no copy of it, so the next launch reads the file again.
 The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit, when it reads its role file at a commit it holds no skills of.
+A2 launches with a checkout read the role file from the configured Git origin's default branch, not a ref named in the work request.
 Nothing else reads GitHub on a timer but the rate reading below; the GitHub API use messages below run each minute and call GitHub nothing.
 A read that finds the head
 conflicting also reads the base branch's rules, its rulesets and its classic branch protection,
@@ -1409,8 +1411,8 @@ What each part is for:
 - **`runtime.tmux.pane_user`** (optional, tmux only) names the Unix user every pane runs as,
   instead of the daemon's own.
   Without it a pane can read every key the daemon reads — the database URL, the database
-  password file, the daemon's NATS credential, the operator token and, under
-  `dispatch_token_broker`, the machine identity's token file, which trades for the daemon's own
+  password file, the daemon's NATS credential, the operator token, `dispatch.runtime_token_file`
+  and, under `dispatch_token_broker`, the machine identity's token file, which trades for the daemon's own
   Dispatch session — and the daemon logs one warning at every boot saying so.
   With it, the daemon runs each pane, and each act on a pane's own state, through a sudo rule you
   write for the daemon's user; the daemon must be a member of the pane user's own group, the

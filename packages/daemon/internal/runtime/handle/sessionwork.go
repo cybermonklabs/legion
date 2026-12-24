@@ -45,8 +45,8 @@ func (s SessionWork) Compose(ctx context.Context, spec *runtime.SpawnSpec, work 
 		role = claim.Role(start.Role)
 	}
 	var overlay prompts.RepositoryRole
-	if work.Checkout != nil && work.Checkout.Base != nil {
-		text, err := s.ReadRole(ctx, spec.Repository, *work.Checkout.Base, string(role))
+	if work.Checkout != nil {
+		text, err := s.ReadRole(ctx, spec.Repository, string(role))
 		if err != nil {
 			return err
 		}

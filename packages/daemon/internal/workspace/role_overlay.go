@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -13,12 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// ReadRoleOverlay reads a role's file in a fresh private Git directory, not in any
-// checkout. Even a pinned object is fetched from the configured repository.
-func ReadRoleOverlay(ctx context.Context, run Runner, staging string, origin GitOrigin, repo ghrepo.Repository, base, role, token string) (string, error) {
-	if base == "" {
-		return "", nil
-	}
+func ReadRoleOverlay(ctx context.Context, run Runner, staging string, origin GitOrigin, repo ghrepo.Repository, role, token string) (string, error) {
 	if strings.ContainsAny(role, "/\\") || role == "" || repo.IsZero() {
 		return "", errors.New("an overlay needs a repository and a role file name")
 	}
@@ -30,20 +24,13 @@ func ReadRoleOverlay(ctx context.Context, run Runner, staging string, origin Git
 	if _, err := call(env, "init", "--bare", "--quiet", "--template=", "."); err != nil {
 		return "", err
 	}
-	ref := base
-	if _, err := hex.DecodeString(base); err != nil || len(base) != 40 {
-		ref = "refs/heads/" + strings.TrimPrefix(base, "refs/heads/")
-		if _, err := call(env, "check-ref-format", ref); err != nil {
-			return "", fmt.Errorf("invalid overlay base %q: %w", base, err)
-		}
-	}
 	remote := stockgit.Remote{URL: origin.URL(repo), Token: token, CAFile: origin.CAFile}
 	fetchEnv, err := remote.Env(env)
 	if err != nil {
 		return "", err
 	}
-	if _, err := call(fetchEnv, remote.FetchArgs([]string{"--depth=1", "--no-tags", "--quiet"}, ref)...); err != nil {
-		return "", fmt.Errorf("fetch overlay base %q: %w", base, err)
+	if _, err := call(fetchEnv, remote.FetchArgs([]string{"--depth=1", "--no-tags", "--quiet"}, "HEAD")...); err != nil {
+		return "", fmt.Errorf("fetch the default branch of %s for its role overlay: %w", repo, err)
 	}
 	commit, err := call(env, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
 	if err != nil {
@@ -56,7 +43,7 @@ func ReadRoleOverlay(ctx context.Context, run Runner, staging string, origin Git
 		return "", err
 	}
 	if fields := strings.Fields(entry.Stdout); len(fields) < 4 || (fields[0] != "100644" && fields[0] != "100755") || fields[1] != "blob" {
-		return "", fmt.Errorf("%s at the overlay base is not a regular file", path)
+		return "", fmt.Errorf("%s on the default branch is not a regular file", path)
 	}
 	object := id + ":" + path
 	size, err := call(env, "cat-file", "-s", object)
@@ -65,7 +52,7 @@ func ReadRoleOverlay(ctx context.Context, run Runner, staging string, origin Git
 	}
 	length, err := strconv.ParseUint(strings.TrimSpace(size.Stdout), 10, 64)
 	if err != nil || length > 64<<10 {
-		return "", fmt.Errorf("%s at the overlay base exceeds 64 KiB", path)
+		return "", fmt.Errorf("%s on the default branch exceeds 64 KiB", path)
 	}
 	text, err := call(env, "cat-file", "blob", object)
 	return text.Stdout, err

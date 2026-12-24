@@ -320,6 +320,9 @@ func readPaneReport(command string, res result, expectWindow bool) (paneReport, 
 }
 
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := checkEngineBackend(&spec); err != nil {
+		return runtime.Locator{}, err
+	}
 	switch {
 	case spec.ResumeSessionFile != "":
 		return runtime.Locator{}, fmt.Errorf("spawn %s: a ResumeSessionFile is Resume's to set", spec.Claim)
@@ -332,6 +335,9 @@ func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 }
 
 func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := checkEngineBackend(&spec); err != nil {
+		return runtime.Locator{}, err
+	}
 	switch {
 	case spec.ResumeByAgent:
 		return runtime.Locator{}, fmt.Errorf("resume %s: ResumeByAgent asks the agent's own command to resolve a session id, and the tmux runtime looks a session up by its id itself", spec.Claim)
@@ -351,6 +357,13 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 		}
 	}
 	return r.launch(ctx, spec)
+}
+
+func checkEngineBackend(spec *runtime.SpawnSpec) error {
+	if spec.Session.Mode == "a2" && runtime.Of(spec.Backend) != runtime.BackendOmp {
+		return fmt.Errorf("spawn %s: A2 sessions require Oh My Pi to start under the reserved session ID", spec.Claim)
+	}
+	return nil
 }
 
 func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
@@ -471,6 +484,9 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		return runtime.Locator{}, err
 	}
 	host := Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}
+	if spec.Session.Mode == "a2" && spec.ResumeSessionFile == "" {
+		host.Session = spec.Session.SessionID
+	}
 	var broker []string
 	if identity != nil {
 		r.endPaneSession(spec.Claim, "")
