@@ -155,10 +155,7 @@ func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.L
 // (store.ErrSearchItemsFillGone) stops it for good without a pass, as it stops RunSearchItemsFill:
 // waiting brings neither the row nor its table back, so that fill never reads done.
 func RunBM25CountsFillAfterSearchItems(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}, retry time.Duration) {
-	retry = cmp.Or(retry, searchItemsFillRetry)
-	if awaitSearchItemsFill(ctx, clock.Real(), database, retry) {
-		RunBM25CountsFill(ctx, database, leases, latency, serving, retry)
-	}
+	RunBM25CountsFill(ctx, database, leases, latency, serving, cmp.Or(retry, searchItemsFillRetry))
 }
 
 func awaitSearchItemsFill(ctx context.Context, c clock.Clock, database *store.Store, retry time.Duration) bool {
