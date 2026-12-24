@@ -35,6 +35,7 @@ var Exempt = map[string]string{
 	"embed/embed.go boundBatch":                         "the input of an embedding, which no person reads",
 	"itemblocks/windows.go windowText":                  "the text of an embedding window, which no person reads",
 	"mergewindow/checkrun.go unreadText":                "the read's failure reason in a merge-window check summary, which GitHub draws, not Dispatch",
+	"outbox/publisher.go normalizePayloadSummary":       "plain text in an Envoy envelope's payload_summary; delivery.ts renders references from the separate Dispatch payload, and inbound-card.ts reads controller feed words from payload.text",
 	"outbox/publisher.go payloadSummary":                "an envelope's one-line summary, which an agent's notification carries",
 }
 
