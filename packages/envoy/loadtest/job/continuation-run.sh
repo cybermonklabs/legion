@@ -539,12 +539,38 @@ bed_failed() {
 
 # ---- the Job's side: its end, its logs, its bucket ---------------------------------------------
 
-active_runner=""
+active_runner="" active_tee="" active_writer="" stop_requested=false
+
+# runner_execd PID: waits, for at most 1000 polls 10 ms apart, until PID no longer runs this
+# shell's own command line, so until the runner logged_runner forked has exec'd stack.sh: until its
+# exec the fork keeps this shell's TERM handler, and a TERM that reaches it there is lost with that
+# handler.
+runner_execd() {
+  local own tries=1000
+  own=$(tr '\0' ' ' </proc/$$/cmdline) || return 0
+  while ((tries-- > 0)) && [ "$(tr '\0' ' ' 2>/dev/null <"/proc/$1/cmdline")" = "$own" ]; do
+    sleep 0.01
+  done
+}
+
+# stop_active_runner: stops the runner logged_runner started, where one runs, once it has exec'd
+# (runner_execd), and waits for it and then for the tee of its output, so the log holds the
+# runner's last line before the run's end copies it.
 stop_active_runner() {
-  [ -n "$active_runner" ] || return 0
-  kill -TERM "$active_runner" 2>/dev/null || true
-  wait "$active_runner" 2>/dev/null || true
-  active_runner=""
+  if [ -n "$active_runner" ]; then
+    runner_execd "$active_runner"
+    kill -TERM "$active_runner" 2>/dev/null || true
+    wait "$active_runner" 2>/dev/null || true
+    active_runner=""
+  fi
+  if [ -n "$active_writer" ]; then
+    exec {active_writer}>&-
+    active_writer=""
+  fi
+  if [ -n "$active_tee" ]; then
+    wait "$active_tee" 2>/dev/null || true
+    active_tee=""
+  fi
 }
 
 on_stop() {
@@ -554,20 +580,35 @@ on_stop() {
 }
 
 # logged_runner NAME ARG...: `stack.sh loadgen ARG...` in the background, which execs loadgen in
-# its place, so on_stop's TERM reaches loadgen, with its output on this log as it comes and in
-# $out/NAME.log through a FIFO's tee; its status is the caller's to read.
+# its place, so on_stop's TERM, sent once the fork has exec'd or runner_execd's polls run out, ends
+# stack.sh or reaches loadgen, with its output on this log as it comes and in $out/NAME.log through
+# a FIFO's tee; its status is the caller's to read. A TERM that comes before both process ids are
+# recorded waits for them, since on_stop stops only what they name; a handler, not an ignore, holds
+# it, because the children inherit an ignored signal. This shell opens the FIFO for reading and
+# writing before either child, so neither child's open waits and the tee ends once the runner and
+# this shell close their ends, also where the runner never opens its own (a failed fork, or a kill
+# from outside before its open); the runner writes through a write-only end of its own, so it gets
+# EPIPE where the tee dies rather than filling the FIFO. The callers read its status with ||, which
+# turns errexit off here, so a failed setup returns.
 logged_runner() {
-  local name=$1 fifo=$work/$1.fifo rc=0 tee_pid
+  local name=$1 fifo=$work/$1.fifo rc=0
   shift
-  rm -f -- "$fifo"
-  mkfifo -- "$fifo"
-  tee -- "$out/$name.log" <"$fifo" &
-  tee_pid=$!
-  "$lt/stack.sh" loadgen "$@" >"$fifo" 2>&1 &
+  rm -f -- "$fifo" || return
+  mkfifo -- "$fifo" || return
+  exec {active_writer}<>"$fifo" || return
+  trap 'stop_requested=true' TERM INT
+  tee -- "$out/$name.log" <"$fifo" {active_writer}>&- &
+  active_tee=$!
+  "$lt/stack.sh" loadgen "$@" >"$fifo" 2>&1 {active_writer}>&- &
   active_runner=$!
+  exec {active_writer}>&-
+  active_writer=""
+  trap on_stop TERM INT
+  [ "$stop_requested" = false ] || on_stop
   wait "$active_runner" || rc=$?
   active_runner=""
-  wait "$tee_pid" || true
+  wait "$active_tee" || true
+  active_tee=""
   rm -f -- "$fifo"
   return "$rc"
 }
@@ -778,23 +819,32 @@ measure_cost() {
 # pgfile_psql PGFILE ARG...: psql on the database whose URL PGFILE holds. libpq itself parses the
 # URL, so psql connects with the same options it would read from it, and the options reach psql
 # through a private service file and the password through its environment: a command line is
-# readable by every process of the node.
+# readable by every process of the node. Nothing of psql's or libpq's own diagnostics reaches a
+# log, since they can quote any field of the URL, its password among them, nor the statement, which
+# can hold a credential of its own: a failure prints only its status or cause and the calls that led
+# to it. Before psql runs, with status 65, a URL is refused that does not parse, whose form can put
+# part of a credential into another field (the forms below), or whose values a libpq service file
+# cannot hold: a second guard beside the withheld diagnostics.
 pgfile_psql() (
-  local pgfile=$1 service rc=0
+  local pgfile=$1 service rc=0 calls
   shift
+  printf -v calls '%s, ' "${FUNCNAME[@]:1}"
+  calls=${calls%, }
   service=$(mktemp) || return 1
   trap 'rm -f -- "$service"' EXIT
   trap 'exit 143' TERM INT
-  # The parser's own errors can quote the URL, so only psql, which never prints a password, keeps
-  # stderr.
-  if python3 - "$pgfile" "$service" "$pg_bin/psql" "$@" 3<&0 4>&2 2>/dev/null <<'PY'
+  if python3 - "$pgfile" "$service" "$pg_bin/psql" "$@" 3<&0 2>/dev/null <<'PY'
 import ctypes
 import os
+import re
 import sys
 
 class Option(ctypes.Structure):
     _fields_ = [(name, ctypes.c_char_p) for name in
                 ("keyword", "envvar", "compiled", "val", "label", "dispchar")] + [("dispsize", ctypes.c_int)]
+
+class Refused(Exception):
+    pass
 
 try:
     pq = ctypes.CDLL("libpq.so.5")
@@ -806,13 +856,21 @@ try:
     with open(sys.argv[1], "rb") as source:
         dsn = source.read().rstrip(b"\r\n")
     if not dsn.startswith((b"postgres://", b"postgresql://")) or b"\0" in dsn:
-        raise ValueError()
+        raise Refused()
+    # libpq takes the user and password from before the first @ of the part before the first /,
+    # Go's net/url, with which Dispatch's and loadgen's pgx read the same URL, ends them at a ? or
+    # #, and RFC 3986 allows no unencoded @, /, ? or # in a user or password. So a second @ in that
+    # part, or a ? or # before its @, puts part of a credential into another field.
+    authority = dsn.split(b"://", 1)[1].split(b"/", 1)[0]
+    userinfo, at, _ = authority.partition(b"@")
+    if authority.count(b"@") > 1 or (at and (b"?" in userinfo or b"#" in userinfo)):
+        raise Refused()
     error = ctypes.c_void_p()
     options = pq.PQconninfoParse(dsn, ctypes.byref(error))
     if not options:
         if error:
             pq.PQfreemem(error)
-        raise ValueError()
+        raise Refused()
     environment = os.environb.copy()
     fields = {}
     for option in options:
@@ -821,10 +879,13 @@ try:
         fields[option.keyword] = option.val or b""
         if option.keyword == b"service" and option.val is not None:
             os.environb[b"PGSERVICE"] = option.val
-    # libpq ends a password at its first unencoded @ or / and a user at its first :, and reads the
-    # rest into the host, hostaddr or dbname, which a failed connection prints.
-    if any(b"@" in fields.get(key, b"") for key in (b"host", b"hostaddr", b"dbname")) or b":" in fields.get(b"user", b""):
-        raise ValueError()
+    # A / in a password leaves libpq no user part at all, and a query's user= or host= can carry
+    # part of a credential too: a host, address or database holding an @, a user holding a : or a /,
+    # or a port holding anything but digits and commas.
+    if any(b"@" in fields.get(key, b"") for key in (b"host", b"hostaddr", b"dbname")) or any(c in fields.get(b"user", b"") for c in (b":", b"/")):
+        raise Refused()
+    if not re.fullmatch(rb"[0-9]*(,[0-9]*)*", fields.get(b"port", b"")):
+        raise Refused()
     defaults = pq.PQconndefaults()
     if not defaults:
         raise ValueError()
@@ -850,73 +911,61 @@ try:
                 continue
             line = option.keyword + b"=" + value + b"\n"
             if b"\n" in value or b"\r" in value or len(line) >= 1023:
-                raise ValueError()
+                raise Refused()
             if value.rstrip(b" \t\v\f") != value:
-                raise ValueError()
+                raise Refused()
             target.write(line)
     pq.PQconninfoFree(options)
     environment[b"PGSERVICEFILE"] = os.fsencode(sys.argv[2])
     environment[b"PGSERVICE"] = b"continuation"
     os.dup2(3, 0)
-    os.dup2(4, 2)
     os.close(3)
-    os.close(4)
     os.execve(sys.argv[3], [sys.argv[3], "-X", "-w", "-v", "ON_ERROR_STOP=1", *sys.argv[4:]], environment)
+except Refused:
+    sys.exit(65)
 except Exception:
-    sys.exit(2)
+    sys.exit(70)
 PY
   then
     return 0
   else
     rc=$?
   fi
-  printf 'continuation-run: psql failed (status %d); URL parser diagnostics withheld\n' "$rc" >&2
+  case $rc in
+    65) printf 'continuation-run: the database URL was refused before psql ran (called from %s): it does not parse, its form can put part of a credential into another field, or a value cannot go in a libpq service file\n' "$calls" >&2 ;;
+    70) printf 'continuation-run: psql'"'"'s connection could not be prepared from the URL (called from %s); the parser'"'"'s errors are withheld, since they can quote the URL\n' "$calls" >&2 ;;
+    *) printf 'continuation-run: psql failed (status %d, called from %s); its own and libpq'"'"'s diagnostics are withheld, since they can quote the URL\n' "$rc" "$calls" >&2 ;;
+  esac
   return "$rc"
 )
 
-# copy_preflight PGFILE: before anything boots on the copy PGFILE names or writes to it, each
-# capability the run's login lacks, by name: the write phases' (continuation-writes-capabilities.sql
-# of the tree, which loadgen continuation-writes checks too) and the copy's own, read in a
-# read-only transaction.
+# copy_preflight PGFILE: before anything boots on the copy PGFILE names or writes to it, in a
+# read-only transaction: a login that is no superuser is refused by that name alone, since copy mode
+# runs as the copy pod's POSTGRES_USER; a superuser's run is refused naming each need the server
+# does not meet, the write phases' (continuation-writes-capabilities.sql of the tree, which loadgen
+# continuation-writes checks again after the boot, here with the tables the head's migrations create
+# counted as held) and the copy's own.
 copy_preflight() {
   local pgfile=$1 missing capability writes=$src/packages/envoy/loadtest/continuation-writes-capabilities.sql
   [ -f "$writes" ] || fail "the tree at $head_commit holds no $writes; no copy change was attempted"
   if ! missing=$(
     {
-      printf 'begin transaction read only;\nwith writes(capability) as (\n'
+      printf "begin transaction read only;\nset local continuation.preflight = 'before-boot';\nwith writes(capability) as (\n"
       cat -- "$writes"
       cat <<'SQL'
-), needed_functions(signature, capability) as (
-  values ('pg_catalog.pg_reload_conf()', 'pg_reload_conf EXECUTE'),
-    ('pg_catalog.pg_control_checkpoint()', 'pg_control_checkpoint EXECUTE')
-), failures(capability) as (
+), identity as (
+  select rolsuper from pg_roles where rolname = current_user
+), needs(capability) as (
   select capability from writes
-  union all select 'pg_file_settings SELECT and pg_show_all_file_settings EXECUTE'
-    where not has_table_privilege('pg_catalog.pg_file_settings', 'SELECT')
-       or not has_function_privilege('pg_catalog.pg_show_all_file_settings()', 'EXECUTE')
-  union all select 'ALTER SYSTEM ' || name from unnest(array['checkpoint_timeout', 'max_wal_size']) n(name)
-    where not has_parameter_privilege(name, 'ALTER SYSTEM')
   union all select 'ALTER SYSTEM enabled (allow_alter_system)' where coalesce(current_setting('allow_alter_system', true), 'on') <> 'on'
   union all select 'completed-checkpoint count for -checkpoint-poll (pg_stat_checkpointer.num_done, PostgreSQL 18 or later)'
     where current_setting('server_version_num')::integer < 180000
-  union all select capability from needed_functions
-    where not coalesce(has_function_privilege(to_regprocedure(signature), 'EXECUTE'), false)
-  union all select 'CREATE in public' where not has_schema_privilege('public', 'CREATE')
-  union all select 'CREATE in database' where not has_database_privilege(current_database(), 'CREATE')
-  union all select 'ownership of public.' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = 'public' and c.relname in ('issue_continuations', 'issue_continuation_keys')
-      and not pg_has_role(current_user, c.relowner, 'USAGE')
-  union all select 'install pg_walinspect (superuser and available extension)'
+  union all select 'pg_walinspect available to install (pg_available_extensions)'
     where not exists (select from pg_extension where extname = 'pg_walinspect')
-      and (not (select rolsuper from pg_roles where rolname = current_user)
-        or not exists (select from pg_available_extensions where name = 'pg_walinspect'))
-  union all select f.name || ' EXECUTE in the pg_walinspect schema'
-    from (values ('pg_get_wal_records_info', 'pg_lsn, pg_lsn'),
-                 ('pg_get_wal_block_info', 'pg_lsn, pg_lsn, boolean')) f(name, arguments)
-    join pg_extension e on e.extname = 'pg_walinspect'
-    where not exists (select from pg_proc p where p.pronamespace = e.extnamespace
-      and p.proname = f.name and oidvectortypes(p.proargtypes) = f.arguments
-      and has_function_privilege(p.oid, 'EXECUTE'))
+      and not exists (select from pg_available_extensions where name = 'pg_walinspect')
+), failures(capability) as (
+  select 'superuser login (copy mode runs as the copy pod''s POSTGRES_USER)' from identity where not rolsuper
+  union all select capability from needs, identity where rolsuper
 )
 select capability from failures order by capability;
 rollback;
@@ -931,9 +980,6 @@ SQL
     done <<<"$missing"
     fail "the copy lacks required capabilities; no copy change was attempted"
   fi
-  PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' pgfile_psql "$pgfile" -qAt \
-    -c 'select count(*) from pg_file_settings' >/dev/null ||
-    fail "could not read pg_file_settings; no copy change was attempted"
 }
 
 # writes_settings_keep PGFILE, writes_settings_restore: the values postgresql.auto.conf holds of
@@ -1300,8 +1346,8 @@ copy_limited_caller() {
 # run_copy: copy (the header says each step). The copy's database URL, the callers' tokens, the
 # server's agent token and the listener's bearer stay in files of mode 600 and in the environments
 # of the processes that read them; no command line that run_copy starts and no output line holds
-# one. Before the stack starts or anything is written to the copy, copy_preflight names each
-# capability the run's login lacks.
+# one. Before the stack starts or anything is written to the copy, copy_preflight refuses a login
+# that is no superuser, and names each need a superuser's server does not meet.
 run_copy() {
   local port listener project before secrets=$work/secrets log=$out/dispatch.log started
   local pgfile=$secrets/pg-url tokenfile=$secrets/token limitedfile=$secrets/limited

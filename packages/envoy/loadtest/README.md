@@ -1193,10 +1193,12 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
    the template.
 
 `stack.sh seed` asks the loadgen at `$BIN` for `seed-lists -h` and the build record for its
-tree before it drops anything, so a loadgen or a build that cannot finish the corpus seed is
-refused with the old seed in place. Each step's reset clones the template, so `reset`,
-`run-step.sh` and `loadgen run` work on it unchanged. Its database is about 15 GB, held twice
-while a step runs (the template and the step's clone), so `LOADTEST_ROOT` needs about 40 GB.
+tree before it drops anything, and refuses a tree without migration `20261222010748`, whose
+`artifact_version_forms` the list seed writes, naming it, so a loadgen or a build that cannot
+finish the corpus seed is refused with the old seed in place. Each step's reset clones the
+template, so `reset`, `run-step.sh` and `loadgen run` work on it unchanged. Its database is about
+15 GB, held twice while a step runs (the template and the step's clone), so `LOADTEST_ROOT` needs
+about 40 GB.
 
 ### The issue list's corpus (`--corpus issue-lists`)
 
@@ -5036,15 +5038,26 @@ script's header describes in full:
   `dispatch-scratch` of cluster `dispatch`: the same builds and `stack.sh start`, for the stack's
   listener (its own Postgres stays unused), then `envoy-dispatch` started on
   `CONTINUATION_DATABASE_URL`, which the manifest takes from the copy's Secret. Before boot or
-  any copy write, the run checks each capability the write phases need, from
-  `continuation-writes-capabilities.sql`, which `loadgen continuation-writes` checks too, and the
-  copy's own: ownership of the continuation tables, schema/index rights, checkpoint reads,
-  WAL inspection and settings/reload. A missing capability ends it without a verdict and names
-  each missing capability; no phase is skipped and no grant is made.
-  The supported cluster copy uses its Postgres pod's `POSTGRES_USER` superuser.
+  any copy write, in a read-only transaction, the run refuses a login that is no superuser by that
+  name alone: the supported cluster copy uses its Postgres pod's `POSTGRES_USER` superuser.
+  For a superuser it names each need the server does not meet, the write phases' from
+  `continuation-writes-capabilities.sql`, which `loadgen continuation-writes` checks again after
+  the boot, and the copy's own (`ALTER SYSTEM` enabled, PostgreSQL 18's completed-checkpoint
+  count, `pg_walinspect` available); a table or extension the head's migrations or the write
+  phases create counts as held before the boot. A refusal ends the run without a verdict; no phase
+  is skipped and no grant is made.
   Dispatch's boot runs the head's migrations there, with the stack's listener as `ENVOY_URL`,
   so `route_status=no_holder` reads its roster; no seed.
   The copy's database credentials reach `psql` through a private libpq service file and environment, not its command line.
+  No `psql` or libpq diagnostic of a call that holds those credentials reaches a log, since one
+  can quote any field of the URL: a failed call prints its status or cause and the functions that
+  called it. Beside that, before `psql` runs and with status 65 and a line of its own, a URL is
+  refused whose part between `://` and its first `/` holds a second `@`, or a `?` or `#` before its
+  `@`; whose host, address or database holds `@`, whose user holds `:` or `/`, or whose port holds
+  anything but digits and commas; or that does not parse, or whose values a libpq service file
+  cannot hold.
+  These forms are not every way a malformed URL can put a credential into another field, so the
+  withheld diagnostics are the guarantee.
   The shared stack's ephemeral listener bearer has a separate launch path; this is no claim that
   every stack command line is secret-free.
   The concurrent build of a second equivalent index leaves the serving `issues_rank_list_order`
@@ -5253,19 +5266,25 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    (`checkpointPoll`): pg_control takes a checkpoint's start time only once it completes, so each
    new value is a checkpoint that started then and completed between the previous read's start and
    this read's end, not at an exact time. Where `num_done` rose by more than the new values account
-   for, a checkpoint completed between two reads unseen; checkpoints run one at a time, so it ran
-   from after the newest completion seen before it to this read, and that span is marked. Each
-   read takes pg_control, then `num_done`, then pg_control again, and reads again while the two
-   pg_control values differ, so no checkpoint completed while the count was read; the counts are
-   compared from the poll's start.
+   for, a checkpoint completed between two reads unseen, and the span from the anchor to this read
+   is marked. The checkpointer counts a checkpoint only after it writes pg_control and recycles
+   WAL, so `num_done` can trail pg_control for several reads; it reports that count before it
+   sleeps in its main loop (`wait_event` `CheckpointerMain` in `pg_stat_activity`), so a read that
+   finds it asleep counts every checkpoint it shows. The anchor is the newest checkpoint shown at
+   the last such read whose count the shown and already marked checkpoints account for;
+   checkpoints run one at a time, so any later one started after the anchor completed. Each read
+   takes pg_control, then whether the checkpointer sleeps, then `num_done`, then pg_control again,
+   and repeats the last three while the two pg_control values differ, so no checkpoint completed
+   while the count was read; the counts are compared from the poll's start. Seeing the
+   checkpointer's `wait_event` takes a superuser or `pg_read_all_stats`; any other login's poll
+   never settles.
    Sampled annotations state possible overlap, not exact intervals.
-   At the judge the poll waits for a completed checkpoint whose start is after the last group,
-   or at most three `checkpoint_timeout` periods; an idle period alone proves no completion, and a
-   poll that ends without one marks possible overlap from the newest completion on, since
-   checkpoints run one at a time.
+   At the judge the poll waits until the anchor started after the last group, or at most three
+   `checkpoint_timeout` periods; an idle period alone proves no completion, and a poll that ends
+   unsettled marks possible overlap from the anchor on, or from its start where no read succeeded.
    Connects and reads each have a deadline, and every exit cancels and joins the poll before its connection closes.
-   `summary.json` keeps the bounds and whether a post-group completion was observed; a deadline without
-   that observation records `judge.checkpoints_unsettled`.
+   `summary.json` keeps the bounds and whether the poll settled; a deadline before the anchor
+   started after the last group records `judge.checkpoints_unsettled`.
    `-pg-log-dir` and `-checkpoint-poll` are not given together.
 
 It writes `summary.json` and `report.md` as each phase ends, after each wait for a quiet database,

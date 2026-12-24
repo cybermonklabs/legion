@@ -1293,14 +1293,18 @@ SEED_CORPORA=(dispatch-seed issue-lists issue-list-scale)
 # (bin/envoy-dispatch.json) was built from: its dispatch_src, which stack.sh setup writes, the
 # checkout's or the export build_dispatch_at made of LOADTEST_DISPATCH_COMMIT. The corpus's seed
 # command runs from that tree, so the commit that builds Dispatch builds its seed too. A record
-# with no dispatch_src (one setup wrote before it recorded the tree), and a tree with no
-# cmd/dispatch-seed, are refused by name.
+# with no dispatch_src (one setup wrote before it recorded the tree), a tree with no
+# cmd/dispatch-seed, and a tree without migration 20261222010748, whose artifact_version_forms the
+# list seed (loadgen seed-lists) writes, are refused by name; cmd_seed asks before it drops a
+# database, so an older build cannot cost the old seed and then fail after cmd/dispatch-seed's run.
 dispatch_seed_tree() {
   local tree
   [ -f "$1" ] || die "no Dispatch build record at $1; run stack.sh setup first"
   tree=$(jq -r '.dispatch_src // empty' "$1") || die "$1 cannot be read"
   [ -n "$tree" ] || die "$1 names no dispatch_src, the tree its Dispatch was built from; run stack.sh setup again with this stack.sh"
   [ -d "$tree/cmd/dispatch-seed" ] || die "the tree the Dispatch build was made from, $tree, holds no cmd/dispatch-seed"
+  compgen -G "$tree/internal/dispatch/store/migrations/20261222010748_*.up.sql" >/dev/null ||
+    die "the tree the Dispatch build was made from, $tree, holds no migration 20261222010748, whose artifact_version_forms the list seed writes; set up with a Dispatch commit that has it"
   printf '%s\n' "$tree"
 }
 

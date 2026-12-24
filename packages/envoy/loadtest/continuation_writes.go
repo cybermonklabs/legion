@@ -201,6 +201,8 @@ select json_build_object('issues', count(*) filter (where i.status = 'done' and 
 //go:embed continuation-writes-capabilities.sql
 var writesCapabilitiesStatement string
 
+var writesMissingCapabilitiesStatement = "select coalesce(json_agg(capability), '[]'::json) from (\n" + writesCapabilitiesStatement + "\n) missing"
+
 type writesSummary struct {
 	SchemaVersion                   int                          `json:"schema_version"`
 	Status                          string                       `json:"status"`
@@ -1149,7 +1151,7 @@ func (w *continuationWrites) setup(ctx context.Context) error {
 		return err
 	}
 	var missing []string
-	if err := w.sqlJSON(ctx, "capabilities", "select coalesce(json_agg(capability), '[]'::json) from (\n"+writesCapabilitiesStatement+"\n) missing", &missing); err != nil {
+	if err := w.sqlJSON(ctx, "capabilities", writesMissingCapabilitiesStatement, &missing); err != nil {
 		return err
 	}
 	if len(missing) > 0 {

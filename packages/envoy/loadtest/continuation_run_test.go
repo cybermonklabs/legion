@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -443,27 +444,24 @@ insert into issues select n::text, now(), 'P-' || n, 'P', 'open' from generate_s
 create index issues_rank_list_order on issues (rank, created_at, key collate "C") include (project_key, status);
 create table schema_migrations (version bigint primary key);
 insert into schema_migrations values (20261218234549);
-create extension pg_walinspect;
+create schema walinspect;
+create extension pg_walinspect schema walinspect;
+grant usage on schema walinspect to copy_probe;
 alter schema public owner to postgres;
 revoke create on schema public from public;
 grant usage, create on schema public to copy_probe;
-grant create on database postgres to copy_probe;
 alter table issues owner to copy_probe;
 create table events (key text);
 grant select on events to copy_probe;
 create table issue_list_times (key text primary key, updated_at timestamptz, closed_at timestamptz);
 alter table issue_list_times owner to copy_probe;
 grant pg_checkpoint, pg_read_all_stats to copy_probe;
-grant alter system on parameter checkpoint_timeout, max_wal_size to copy_probe;
-revoke execute on function pg_catalog.pg_show_all_file_settings(), pg_catalog.pg_reload_conf(),
-  pg_catalog.pg_control_checkpoint(), pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean),
+revoke execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean),
   pg_catalog.pg_current_wal_lsn(), pg_catalog.pg_stat_force_next_flush(), pg_catalog.pg_stat_clear_snapshot() from public;
-grant select on pg_catalog.pg_file_settings to copy_probe;
-grant execute on function pg_catalog.pg_show_all_file_settings(), pg_catalog.pg_reload_conf(),
-  pg_catalog.pg_control_checkpoint(), pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean),
+grant execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean),
   pg_catalog.pg_current_wal_lsn(), pg_catalog.pg_stat_force_next_flush(), pg_catalog.pg_stat_clear_snapshot() to copy_probe;
-grant execute on function public.pg_get_wal_records_info(pg_lsn, pg_lsn),
-  public.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe;
+grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn),
+  walinspect.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe;
 `)
 	parsed, err := url.Parse(dsn)
 	if err != nil {
@@ -534,10 +532,10 @@ grant execute on function public.pg_get_wal_records_info(pg_lsn, pg_lsn),
 			}
 		}
 		credential.User = url.UserPassword("copy_credential", "copy-secret:@/ %")
-		credential.RawQuery = "sslmode=disable&connect_timeout=3&application_name=copy-uri"
+		credential.RawQuery = "sslmode=disable&connect_timeout=3&application_name=copy@uri"
 		out, err, _ := runContinuationShell(t, bin, credential.String(), `pgfile_psql "$pgfile" -qAt -c "select current_user || ':' || current_setting('application_name')"`)
-		if err != nil || strings.TrimSpace(out) != "copy_credential:copy-uri" {
-			t.Fatalf("userinfo credential and URI options: %v\n%s", err, out)
+		if err != nil || strings.TrimSpace(out) != "copy_credential:copy@uri" {
+			t.Fatalf("userinfo credential and URI options, an @ of a query value among them: %v\n%s", err, out)
 		}
 		credential.User = url.User("copy_credential")
 		credential.RawQuery = "sslmode=disable&password=wrong-password"
@@ -550,26 +548,50 @@ grant execute on function public.pg_get_wal_records_info(pg_lsn, pg_lsn),
 		if err == nil || strings.Contains(out, "private") {
 			t.Fatalf("malformed credential: err=%v output=%q", err, out)
 		}
-		// libpq parses an unencoded @ or / of a password, or a : of a user, into another field,
-		// whose failed connection would print it, so the parser refuses such a URL before psql runs.
-		// Each URL's userinfo stays apart from its scheme, so no source line holds a URL with a
-		// password.
+		// A second unencoded @ before the URL's path, a ? or # before its @, a / in a password (which
+		// can leave a port that is no number), an encoded : in a user, or a query's user=, host= or
+		// hostaddr= can put part of a credential into another field of libpq's or Go's net/url's
+		// reading, whose failed connection would print it. The parser refuses each form below before
+		// psql runs, with a status and a line of its own. Each URL's userinfo stays apart from its
+		// scheme, so no source line holds a URL with a password; an empty userinfo is a URL without
+		// one.
 		port := parsed.Port()
+		copyURL := func(userinfo, rest string) string {
+			if userinfo == "" {
+				return "postgresql://" + rest
+			}
+			return "postgresql://" + userinfo + "@" + rest
+		}
 		for _, malformed := range [][2]string{
 			{"copy_credential:FAKEPW", "LEAKPART.invalid@127.0.0.1:" + port + "/postgres?sslmode=disable"},
 			{"copy_credential:FAKEPW/LEAKPART", "127.0.0.1:" + port + "/postgres?sslmode=disable"},
 			{"copy_credential", "127.0.0.1:" + port + "/postgres?sslmode=disable&hostaddr=127.0.0.1%40LEAKPART"},
 			{"copy%3ALEAKPART", "127.0.0.1:" + port + "/postgres?sslmode=disable"},
+			{"copy_credential:FAKEPW", "LEAKPART:LEAKTAIL@127.0.0.1:" + port + "/postgres?sslmode=disable"},
+			{"", "127.0.0.1:" + port + "?user=copy_credential&pass%77ord=FAKEPW@LEAKTAIL.invalid"},
+			{"", "copy_credential:FAKEPW/postgres?sslmode=disable"},
+			{"copy_credential:12?user=LEAKPART/FAKEPW", "127.0.0.1/postgres"},
+			{"copy_credential:FAKEPW#LEAKPART", "127.0.0.1:" + port + "/postgres?sslmode=disable"},
+			{"copy_credential:FAKEPW", "LEAKPART@127.0.0.1:" + port + "/postgres?sslmode=disable&host=127.0.0.1"},
 		} {
 			tools := writeFakeTools(t, map[string]string{"psql": ": >\"$TEST_WORK/psql-ran\"\nexec " + shellword.Word(filepath.Join(bin, "psql")) + " \"$@\"\n"})
-			out, err, work := runContinuationShell(t, tools, "postgresql://"+malformed[0]+"@"+malformed[1], `pgfile_psql "$pgfile" -qAt -c 'select current_user'`)
+			out, err, work := runContinuationShell(t, tools, copyURL(malformed[0], malformed[1]), `pgfile_psql "$pgfile" -qAt -c 'select current_user'`)
 			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != 2 || strings.Contains(out, "LEAKPART") || strings.Contains(out, "FAKEPW") {
-				t.Errorf("a URL libpq reads a credential into another field of: err=%v output=%q, want status 2 and no part of it", err, out)
+			if !errors.As(err, &exit) || exit.ExitCode() != 65 || !strings.Contains(out, "refused before psql ran") || strings.Contains(out, "LEAK") || strings.Contains(out, "FAKEPW") {
+				t.Errorf("a URL that puts part of a credential into another field: err=%v output=%q, want status 65, the refusal and no part of it", err, out)
 			}
 			if _, err := os.Stat(filepath.Join(work, "psql-ran")); !os.IsNotExist(err) {
-				t.Errorf("psql ran on a URL libpq reads a credential into another field of (%v)", err)
+				t.Errorf("psql ran on a URL that puts part of a credential into another field (%v)", err)
 			}
+		}
+		// psql's and libpq's own diagnostics can quote any field of the URL, and a statement can hold
+		// a credential, so a failed call prints none of them, only the step that called it.
+		tools := writeFakeTools(t, map[string]string{"psql": ": >\"$TEST_WORK/psql-ran\"\nexec " + shellword.Word(filepath.Join(bin, "psql")) + " \"$@\"\n"})
+		out, err, work := runContinuationShell(t, tools, copyURL("copy_credential", "LEAKHOST.invalid:"+port+"/postgres?sslmode=disable"), `
+probe_step() { pgfile_psql "$pgfile" -qAt -c "select 'LEAKSTATEMENT'"; }
+probe_step`)
+		if _, statErr := os.Stat(filepath.Join(work, "psql-ran")); err == nil || statErr != nil || strings.Contains(out, "LEAK") || !strings.Contains(out, "probe_step") {
+			t.Errorf("a failed psql call: err=%v (psql ran: %v) output=%q, want a failure that names its step and none of libpq's diagnostics or its statement", err, statErr == nil, out)
 		}
 	})
 
@@ -669,53 +691,95 @@ grant insert on index_builds to copy_probe;`)
 		execute(`grant pg_checkpoint to copy_probe`)
 	})
 
-	t.Run("capabilities before mutation", func(t *testing.T) {
+	// missingCapabilities runs the write phases' capability list as continuation-writes runs it,
+	// on a session of its own as the login connURL names.
+	missingCapabilities := func(t *testing.T, connURL string) []string {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, connURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		var missing []string
+		if err := conn.QueryRow(ctx, writesMissingCapabilitiesStatement).Scan(&missing); err != nil {
+			t.Fatal(err)
+		}
+		return missing
+	}
+
+	t.Run("the write phases' capability list names each one a login lacks", func(t *testing.T) {
 		for _, tc := range []struct{ name, deny, restore string }{
 			{"CHECKPOINT", "revoke pg_checkpoint from copy_probe", "grant pg_checkpoint to copy_probe"},
-			{"pg_file_settings", "revoke execute on function pg_catalog.pg_show_all_file_settings() from copy_probe", "grant execute on function pg_catalog.pg_show_all_file_settings() to copy_probe"},
-			{"pg_file_settings SELECT", "revoke select on pg_catalog.pg_file_settings from copy_probe", "grant select on pg_catalog.pg_file_settings to copy_probe"},
-			{"ALTER SYSTEM checkpoint_timeout", "revoke alter system on parameter checkpoint_timeout from copy_probe", "grant alter system on parameter checkpoint_timeout to copy_probe"},
-			{"ALTER SYSTEM max_wal_size", "revoke alter system on parameter max_wal_size from copy_probe", "grant alter system on parameter max_wal_size to copy_probe"},
-			{"pg_reload_conf", "revoke execute on function pg_catalog.pg_reload_conf() from copy_probe", "grant execute on function pg_catalog.pg_reload_conf() to copy_probe"},
-			{"physical replication slot", "alter role copy_probe noreplication", "alter role copy_probe replication"},
+			{"physical replication slot (superuser or REPLICATION)", "alter role copy_probe noreplication", "alter role copy_probe replication"},
 			{"physical replication slot EXECUTE", "revoke execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean) from copy_probe", "grant execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean) to copy_probe"},
 			{"writable primary database", "alter role copy_probe set default_transaction_read_only = on", "alter role copy_probe reset default_transaction_read_only"},
-			{"ownership of public.issue_list_times", "alter table issue_list_times owner to postgres", "alter table issue_list_times owner to copy_probe"},
+			{"ownership of public.issues", "alter table issues owner to postgres; grant select on issues to copy_probe", "alter table issues owner to copy_probe"},
+			{"ownership of public.issue_list_times", "alter table issue_list_times owner to postgres; grant select, insert, update on issue_list_times to copy_probe", "alter table issue_list_times owner to copy_probe"},
 			{"SELECT on public.events", "revoke select on events from copy_probe", "grant select on events to copy_probe"},
 			{"INSERT on public.issue_list_times", "revoke insert on issue_list_times from copy_probe", "grant insert on issue_list_times to copy_probe"},
 			{"UPDATE on public.issue_list_times", "revoke update on issue_list_times from copy_probe", "grant update on issue_list_times to copy_probe"},
+			{"pg_read_all_stats", "revoke pg_read_all_stats from copy_probe", "grant pg_read_all_stats to copy_probe"},
 			{"pg_current_wal_lsn EXECUTE", "revoke execute on function pg_catalog.pg_current_wal_lsn() from copy_probe", "grant execute on function pg_catalog.pg_current_wal_lsn() to copy_probe"},
 			{"pg_stat_force_next_flush EXECUTE", "revoke execute on function pg_catalog.pg_stat_force_next_flush() from copy_probe", "grant execute on function pg_catalog.pg_stat_force_next_flush() to copy_probe"},
 			{"pg_stat_clear_snapshot EXECUTE", "revoke execute on function pg_catalog.pg_stat_clear_snapshot() from copy_probe", "grant execute on function pg_catalog.pg_stat_clear_snapshot() to copy_probe"},
-			{"pg_control_checkpoint", "revoke execute on function pg_catalog.pg_control_checkpoint() from copy_probe", "grant execute on function pg_catalog.pg_control_checkpoint() to copy_probe"},
-			{"pg_read_all_stats", "revoke pg_read_all_stats from copy_probe", "grant pg_read_all_stats to copy_probe"},
-			{"CREATE in public", "revoke create on schema public from copy_probe", "grant create on schema public to copy_probe"},
-			{"CREATE in database", "revoke create on database postgres from copy_probe", "grant create on database postgres to copy_probe"},
-			{"ownership of public.issues", "alter table issues owner to postgres", "alter table issues owner to copy_probe"},
-			{"pg_get_wal_records_info", "revoke execute on function public.pg_get_wal_records_info(pg_lsn, pg_lsn) from copy_probe", "grant execute on function public.pg_get_wal_records_info(pg_lsn, pg_lsn) to copy_probe"},
-			{"pg_get_wal_block_info", "revoke execute on function public.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) from copy_probe", "grant execute on function public.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe"},
-			{"install pg_walinspect", "drop extension pg_walinspect", "create extension pg_walinspect; grant execute on function public.pg_get_wal_records_info(pg_lsn, pg_lsn), public.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe"},
+			{"USAGE on the pg_walinspect schema", "revoke usage on schema walinspect from copy_probe", "grant usage on schema walinspect to copy_probe"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				execute(tc.deny)
-				out, err, _ := runContinuationShell(t, bin, probe.String(), `copy_preflight "$pgfile"`)
+				missing := missingCapabilities(t, probe.String())
 				execute(tc.restore)
-				if err == nil || !strings.Contains(out, tc.name) {
-					t.Fatalf("missing %s: err=%v output=%q", tc.name, err, out)
+				if len(missing) != 1 || !strings.Contains(missing[0], tc.name) {
+					t.Fatalf("the list named %q for a login that lacks %s alone", missing, tc.name)
 				}
-				assertServing()
 			})
 		}
+		if missing := missingCapabilities(t, probe.String()); len(missing) != 0 {
+			t.Fatalf("the list named %q for a login that holds every capability", missing)
+		}
+	})
+
+	t.Run("copy mode refuses a login that is not a superuser before any change", func(t *testing.T) {
 		out, err, _ := runContinuationShell(t, bin, probe.String(), `copy_preflight "$pgfile"`)
-		if err != nil {
-			t.Fatalf("permitted preflight: %v\n%s", err, out)
+		if err == nil || !strings.Contains(out, "superuser") || strings.Count(out, "copy is missing capability") != 1 {
+			t.Fatalf("a login that holds every write capability but is no superuser: err=%v output=%q, want its one refusal", err, out)
 		}
 		assertServing()
-		execute(`revoke pg_checkpoint from copy_probe; alter role copy_probe noreplication`)
-		out, err, _ = runContinuationShell(t, bin, probe.String(), `copy_preflight "$pgfile"`)
-		execute(`grant pg_checkpoint to copy_probe; alter role copy_probe replication`)
-		if err == nil || !strings.Contains(out, "CHECKPOINT") || !strings.Contains(out, "physical replication slot") {
-			t.Fatalf("multiple missing capabilities were not all named: err=%v output=%q", err, out)
+	})
+
+	t.Run("copy mode takes a superuser on a copy the head's migrations have not reached", func(t *testing.T) {
+		out, err, _ := runContinuationShell(t, bin, dsn, `copy_preflight "$pgfile"`)
+		if err != nil {
+			t.Fatalf("a superuser on a migrated copy: %v\n%s", err, out)
+		}
+		execute(`alter table issue_list_times rename to issue_list_times_of_a_later_migration; drop extension pg_walinspect`)
+		out, err, _ = runContinuationShell(t, bin, dsn, `copy_preflight "$pgfile"`)
+		strict := missingCapabilities(t, dsn)
+		beforeBoot, query := probe, probe.Query()
+		query.Set("options", "-c continuation.preflight=before-boot")
+		beforeBoot.RawQuery = strings.ReplaceAll(query.Encode(), "+", "%20")
+		probeBeforeBoot := missingCapabilities(t, beforeBoot.String())
+		execute(`alter table issue_list_times_of_a_later_migration rename to issue_list_times;
+create extension pg_walinspect schema walinspect;
+grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn),
+  walinspect.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe`)
+		if err != nil {
+			t.Fatalf("a superuser on a copy that has no issue_list_times or pg_walinspect yet: %v\n%s", err, out)
+		}
+		for _, want := range []string{"ownership of public.issue_list_times", "SELECT on public.issue_list_times", "INSERT on public.issue_list_times", "UPDATE on public.issue_list_times", "USAGE on the pg_walinspect schema"} {
+			if !slices.Contains(strict, want) {
+				t.Errorf("after the boot, the list named %q on a database without issue_list_times or pg_walinspect, want %q among them", strict, want)
+			}
+		}
+		// pg_walinspect is no trusted extension, so CREATE in public lets a login make the tables a
+		// migration makes, but not the extension.
+		if !slices.Equal(probeBeforeBoot, []string{"USAGE on the pg_walinspect schema"}) {
+			t.Errorf("before the boot, the list named %q for a login that may create in public but is no superuser, want the pg_walinspect schema alone", probeBeforeBoot)
+		}
+		execute(`alter role postgres set default_transaction_read_only = on`)
+		out, err, _ = runContinuationShell(t, bin, dsn, `copy_preflight "$pgfile"`)
+		execute(`alter role postgres reset default_transaction_read_only`)
+		if err == nil || !strings.Contains(out, "writable primary database") {
+			t.Fatalf("a superuser whose sessions start read-only: err=%v output=%q, want the write phases' need named", err, out)
 		}
 		assertServing()
 	})
@@ -773,11 +837,12 @@ issues_counters counters
 
 // TestContinuationRunnerForwardsShutdown runs each phase's loadgen through this tree's own stack.sh
 // loadgen, under the stack's environment (its PATH leads with the stack's bin), and a TERM of the
-// Job's shell reaches loadgen and waits for its cleanup.
+// Job's shell reaches loadgen, waits for its cleanup and then for the tee of its output, so the
+// log the run's end archives holds loadgen's last line even where the tee lags.
 func TestContinuationRunnerForwardsShutdown(t *testing.T) {
 	t.Parallel()
 	tools := writeFakeTools(t, map[string]string{"loadgen": `
-trap 'kill "$sleeper" 2>/dev/null || true; wait "$sleeper" 2>/dev/null || true; printf "%s\n" "$1" >"$LOADTEST_ROOT/../cleaned"; exit 0' TERM
+trap 'kill "$sleeper" 2>/dev/null || true; wait "$sleeper" 2>/dev/null || true; printf "%s\n" "$1" >"$LOADTEST_ROOT/../cleaned"; printf "loadgen cleaned up %s\n" "$1"; exit 0' TERM
 printf '%s\n' "$PATH" >"$LOADTEST_ROOT/../path"
 sleep 60 &
 sleeper=$!
@@ -795,7 +860,8 @@ export LOADTEST_ROOT=$work/root
 lt=`+shellword.Word(lt)+`
 mkdir -p "$LOADTEST_ROOT/bin" "$LOADTEST_ROOT/tmp" "$LOADTEST_ROOT/home"
 cp `+shellword.Word(filepath.Join(tools, "loadgen"))+` "$LOADTEST_ROOT/bin/loadgen"
-copy_logs() { :; }
+copy_logs() { cp -- "$out/`+phase+`.log" "$TEST_WORK/archived.log"; }
+tee() { sleep 0.5; command tee "$@"; }
 set_end_traps
 trap on_stop TERM INT
 (
@@ -812,10 +878,90 @@ logged_runner `+phase+` continuation-`+phase+`
 			if err != nil || string(cleaned) != "continuation-"+phase+"\n" {
 				t.Fatalf("runner cleanup did not finish before shutdown: %q (%v)\n%s", cleaned, err, out)
 			}
+			archived, err := os.ReadFile(filepath.Join(work, "archived.log"))
+			if err != nil || !strings.Contains(string(archived), "loadgen cleaned up continuation-"+phase) {
+				t.Errorf("the log the run's end archived holds %q (%v), want loadgen's last line", archived, err)
+			}
 			path, err := os.ReadFile(filepath.Join(work, "path"))
 			if root, _ := filepath.EvalSymlinks(filepath.Join(work, "root")); err != nil || !strings.Contains(string(path), root+"/bin:") {
 				t.Errorf("loadgen ran with PATH %q (%v), want stack.sh's, which leads with %s/bin", path, err, root)
 			}
 		})
+	}
+}
+
+// TestContinuationRunnerHoldsAStopUntilBothChildrenStart sends the Job's shell a TERM in the one
+// window logged_runner opens, after it holds TERM and before it records the tee's and the runner's
+// process ids, by sending it from the trap call that opens the window. The stop waits until both
+// children start, sends the runner its TERM only once the runner has exec'd, so the TERM is not
+// lost with the shell's handler in the fork, and ends at once, with the tee ended and the run's end
+// done, since the tee's FIFO has a writer from the start. A TERM that reaches the fork before its
+// exec is a race, so the test runs the window ten times.
+func TestContinuationRunnerHoldsAStopUntilBothChildrenStart(t *testing.T) {
+	t.Parallel()
+	tools := writeFakeTools(t, map[string]string{"loadgen": "exec sleep 60\n"})
+	lt, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for try := 1; try <= 10; try++ {
+		cmd, work := continuationShellCommand(t, "", "", `
+export LOADTEST_ROOT=$work/root
+lt=`+shellword.Word(lt)+`
+mkdir -p "$LOADTEST_ROOT/bin" "$LOADTEST_ROOT/tmp" "$LOADTEST_ROOT/home"
+cp `+shellword.Word(filepath.Join(tools, "loadgen"))+` "$LOADTEST_ROOT/bin/loadgen"
+copy_logs() { : >"$TEST_WORK/logs-copied"; }
+set_end_traps
+trap on_stop TERM INT
+trap() {
+  builtin trap "$@"
+  [ "$1" != 'stop_requested=true' ] || kill -TERM "$$"
+}
+logged_runner cost continuation-cost
+`)
+		cmd.WaitDelay = 2 * time.Second
+		started := time.Now()
+		out, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 143 || time.Since(started) > 5*time.Second {
+			t.Fatalf("try %d: a TERM inside logged_runner's start ended with %v after %s, want 143 at once:\n%s", try, err, time.Since(started), out)
+		}
+		if _, err := os.Stat(filepath.Join(work, "out", "cost.log")); err != nil {
+			t.Fatalf("try %d: the stop came before the tee started: %v", try, err)
+		}
+		if _, err := os.Stat(filepath.Join(work, "logs-copied")); err != nil {
+			t.Fatalf("try %d: the run's end did not copy the logs: %v", try, err)
+		}
+	}
+}
+
+// TestContinuationRunnerEndsWhereTheTeeDies: the runner writes through a write-only end of the
+// FIFO, so where the tee is gone its writes fail and logged_runner returns its status, rather than
+// the runner blocking on a full FIFO.
+func TestContinuationRunnerEndsWhereTheTeeDies(t *testing.T) {
+	t.Parallel()
+	tools := writeFakeTools(t, map[string]string{"loadgen": ": >\"$LOADTEST_ROOT/../ran\"\nexec yes\n"})
+	lt, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, work := continuationShellCommand(t, "", "", `
+export LOADTEST_ROOT=$work/root
+lt=`+shellword.Word(lt)+`
+mkdir -p "$LOADTEST_ROOT/bin" "$LOADTEST_ROOT/tmp" "$LOADTEST_ROOT/home"
+cp `+shellword.Word(filepath.Join(tools, "loadgen"))+` "$LOADTEST_ROOT/bin/loadgen"
+tee() { :; }
+rc=0
+logged_runner cost continuation-cost || rc=$?
+printf 'logged_runner returned %s\n' "$rc"
+`)
+	cmd.WaitDelay = 2 * time.Second
+	started := time.Now()
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "logged_runner returned ") || strings.Contains(string(out), "logged_runner returned 0\n") || time.Since(started) > 30*time.Second {
+		t.Fatalf("a runner whose tee died ended with %v after %s, want logged_runner to return the runner's failed write at once:\n%s", err, time.Since(started), out)
+	}
+	if _, err := os.Stat(filepath.Join(work, "ran")); err != nil {
+		t.Errorf("loadgen did not run, so its failed write was not what ended it: %v", err)
 	}
 }
