@@ -119,13 +119,10 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	}
 	reading, cancel := call(ctx)
 	defer cancel()
-	agents, err := r.slotAgents(reading, l.spec.Issue)
-	var slots []claim.Agent
-	if err == nil {
-		slots, err = r.agentSlots(reading, l.spec.Issue, l.roles, agents)
-	}
+	agents := r.slotAgents(reading, l.spec.Claim, l.spec.Issue)
+	slots, err := r.agentSlots(reading, l.spec.Issue, l.roles, agents)
 	if err != nil {
-		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan or claims; its pod gets the slots of its roles and of its own claim, and its update round adds any other agent's slot once they read again",
+		r.log.Warn("sandbox runtime: a launch cannot read the App of an agent's role; its pod gets the slots of its roles and of its own claim, and its update round adds any other agent's slot once the App reads again",
 			"claim", l.spec.Claim, "err", err)
 	}
 	l.roles = slices.Clone(l.roles)
@@ -141,18 +138,18 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	}
 }
 
-func (r *Runtime) slotAgents(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error) {
+func (r *Runtime) slotAgents(ctx context.Context, launching claim.Token, issue string) map[claim.Agent]claim.Role {
+	agents := map[claim.Agent]claim.Role{}
 	planned, err := r.store.PlanAgents(ctx, r.project, issue)
 	if err != nil {
-		return nil, err
+		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan; its pod gets no slot of a plan agent that no unretired claim of the issue holds, and its update round adds that slot once the plan reads again",
+			"claim", launching, "err", err)
 	}
+	maps.Copy(agents, planned)
 	claims, err := r.store.IssueClaims(ctx, r.project, issue)
 	if err != nil {
-		return nil, err
-	}
-	agents := maps.Clone(planned)
-	if agents == nil {
-		agents = map[claim.Agent]claim.Role{}
+		r.log.Warn("sandbox runtime: a launch cannot read its issue's claims; its pod gets the slots of its plan's agents and none of a claim its plan does not name, whose start waits for the pod's update round",
+			"claim", launching, "err", err)
 	}
 	for _, c := range claims {
 		slot, ok := c.Token.Slot()
@@ -161,7 +158,7 @@ func (r *Runtime) slotAgents(ctx context.Context, issue string) (map[claim.Agent
 		}
 		agents[slot] = c.Role
 	}
-	return agents, nil
+	return agents
 }
 
 func (r *Runtime) agentSlots(ctx context.Context, issue string, roles []claim.Role, agents map[claim.Agent]claim.Role) ([]claim.Agent, error) {
