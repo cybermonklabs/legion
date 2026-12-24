@@ -12,8 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Run is one check run at a head, as a CI record keeps it: the listener's in legacy serving mode,
-// Dispatch's in event mode (cievents.SelectionInput).
+// Run is one check run at a head, as the reader that selects took it: from GitHub's listing (the
+// legacy results read), the listener's CI record (the legacy settler and gate) or Dispatch's (the
+// event mode, cievents.SelectionInput).
 type Run struct {
 	ID          int64
 	Name        string

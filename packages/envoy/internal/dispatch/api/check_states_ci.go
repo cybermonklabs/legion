@@ -63,80 +63,116 @@ type ciWholeReads struct {
 	ask, clear []checkStatePRRow
 }
 
-func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, ciExpiry, ciWholeReads, error) {
-	type provedCheck struct {
-		check displaymodel.CheckBlock
-		name  string
-	}
-	var proved []provedCheck
+type checkStatesRead struct {
+	proved  []checkStatesProved
+	at      delivery.NewestHead
+	subject string
+	current bool
+	numbers []int
+}
+
+type checkStatesProved struct {
+	check displaymodel.CheckBlock
+	name  string
+}
+
+func checkStatesReadOf(head checkStateHead) (checkStatesRead, map[string]checkStateCI, error) {
+	var read checkStatesRead
 	for _, check := range head.checks {
 		if validCICheck(check, len(check.Results) > 0) {
-			name := docs.CheckAttributesOfBlock(check).CICheck
-			proved = append(proved, provedCheck{check: check, name: name})
+			read.proved = append(read.proved, checkStatesProved{check: check, name: docs.CheckAttributesOfBlock(check).CICheck})
 		}
 	}
-	if len(proved) == 0 {
-		return nil, ciExpiry{}, ciWholeReads{}, nil
+	if len(read.proved) == 0 {
+		return read, nil, nil
 	}
-	words := lineWords{}
-	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
+	read.at = delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	labels := make([]string, 0, len(head.pullRequests))
-	numbers := make([]int, 0, len(head.pullRequests))
-	current := false
+	read.numbers = make([]int, 0, len(head.pullRequests))
 	for _, pr := range head.pullRequests {
-		current = current || !pr.isFormer
-		if slices.Contains(numbers, pr.number) {
+		read.current = read.current || !pr.isFormer
+		if slices.Contains(read.numbers, pr.number) {
 			continue
 		}
-		if len(numbers) == 0 || pr.number < at.Number {
-			at.Number = pr.number
+		if len(read.numbers) == 0 || pr.number < read.at.Number {
+			read.at.Number = pr.number
 		}
 		labels = append(labels, "#"+strconv.Itoa(pr.number))
-		numbers = append(numbers, pr.number)
+		read.numbers = append(read.numbers, pr.number)
 	}
-	subject := head.repo
+	read.subject = head.repo
 	if len(labels) > 0 {
-		subject += " " + joinAnd(labels)
+		read.subject += " " + joinAnd(labels)
 	}
-	unread := func(detail string) map[string]checkStateCI {
-		answers := make(map[string]checkStateCI, len(proved))
-		for _, p := range proved {
-			answers[p.check.BlockID] = checkStateCI{ci: ciUnconcluded(p.check, p.name, &at, model.CIStateUnread, ciCaseReadFailed,
-				text.HeadRunes(detail, ciUnreadDetailRunes), words)}
+	if head.mapFailed != nil {
+		return read, read.unread(fmt.Sprintf("Dispatch could not read the CI checks map of %s: %v.", head.repo, head.mapFailed)), head.mapFailed
+	}
+	return read, nil, nil
+}
+
+func (r checkStatesRead) unread(detail string) map[string]checkStateCI {
+	answers := make(map[string]checkStateCI, len(r.proved))
+	for _, p := range r.proved {
+		answers[p.check.BlockID] = checkStateCI{ci: ciUnconcluded(p.check, p.name, &r.at, model.CIStateUnread, ciCaseReadFailed,
+			text.HeadRunes(detail, ciUnreadDetailRunes), lineWords{})}
+	}
+	return answers
+}
+
+func (r checkStatesRead) names() []string {
+	names := make([]string, 0, len(r.proved))
+	for _, p := range r.proved {
+		names = append(names, p.name)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+func (r checkStatesRead) answers(selected map[string]cichecks.Answer, byID map[int64]*ciRun) map[string]checkStateCI {
+	answers := make(map[string]checkStateCI, len(r.proved))
+	for _, p := range r.proved {
+		ci, result := ciAnswerOfSelection(p.check, p.name, r.at, selected[p.name], byID, lineWords{}, ciCaseReadFailed)
+		if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
+			ci.Case = ciCaseFailure
 		}
-		return answers
+		answers[p.check.BlockID] = checkStateCI{ci: ci, result: result}
+	}
+	return answers
+}
+
+func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, ciExpiry, ciWholeReads, error) {
+	read, mapUnread, err := checkStatesReadOf(head)
+	if len(read.proved) == 0 || err != nil {
+		return mapUnread, ciExpiry{}, ciWholeReads{}, err
 	}
 	var expiry ciExpiry
-	if head.mapFailed != nil {
-		return unread(fmt.Sprintf("Dispatch could not read the CI checks map of %s: %v.", head.repo, head.mapFailed)), expiry, ciWholeReads{}, head.mapFailed
-	}
 	owner, name, named := strings.Cut(head.repo, "/")
 	if !named {
 		err := fmt.Errorf("the repository %q names no owner", head.repo)
-		return unread(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s: %v.", subject, head.sha, err)), expiry, ciWholeReads{}, err
+		return read.unread(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s: %v.", read.subject, head.sha, err)), expiry, ciWholeReads{}, err
 	}
 	if records == nil {
-		return unread(fmt.Sprintf("Dispatch runs with no CI bucket, so it holds no record of %s at %s.", subject, head.sha)), expiry, ciWholeReads{}, nil
+		return read.unread(fmt.Sprintf("Dispatch runs with no CI bucket, so it holds no record of %s at %s.", read.subject, head.sha)), expiry, ciWholeReads{}, nil
 	}
-	reads, failed := readCIRecords(ctx, records, owner, name, numbers, head.sha)
+	reads, failed := readCIRecords(ctx, records, owner, name, read.numbers, head.sha)
 	var overflowed error
 	held := make(map[int]cistore.State, len(reads))
 	deadlines := make(map[int]prExpiry, len(reads))
-	for _, read := range reads {
+	for _, recordRead := range reads {
 		switch {
-		case read.overflow != nil:
-			deadlines[read.number] = prExpiry{earliest: read.overflow.ExpiresAt, latest: read.overflow.LastExpiresAt, multiKey: read.overflow.MultiKey}
+		case recordRead.overflow != nil:
+			deadlines[recordRead.number] = prExpiry{earliest: recordRead.overflow.ExpiresAt, latest: recordRead.overflow.LastExpiresAt, multiKey: recordRead.overflow.MultiKey}
 			if overflowed == nil {
-				overflowed = read.overflow
+				overflowed = recordRead.overflow
 			}
-		case read.held:
-			deadlines[read.number] = prExpiry{earliest: read.state.ExpiresAt, latest: read.state.LastExpiresAt, multiKey: read.state.MultiKey}
-			held[read.number] = read.state
+		case recordRead.held:
+			deadlines[recordRead.number] = prExpiry{earliest: recordRead.state.ExpiresAt, latest: recordRead.state.LastExpiresAt, multiKey: recordRead.state.MultiKey}
+			held[recordRead.number] = recordRead.state
 		}
 	}
 	for _, pr := range head.pullRequests {
-		deadline, read := deadlines[pr.number]
-		if !read {
+		deadline, found := deadlines[pr.number]
+		if !found {
 			continue
 		}
 		if expiry.byPR == nil {
@@ -147,32 +183,16 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 	}
 	switch {
 	case failed != nil:
-		return unread(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s: %v.", subject, head.sha, failed)), expiry, ciWholeReads{}, failed
+		return read.unread(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s: %v.", read.subject, head.sha, failed)), expiry, ciWholeReads{}, failed
 	case overflowed != nil:
-		return unread(fmt.Sprintf("The listener's CI record of %s at %s overflowed, so it holds no whole run list there.", subject, head.sha)), expiry, ciWholeReads{}, overflowed
+		return read.unread(fmt.Sprintf("The listener's CI record of %s at %s overflowed, so it holds no whole run list there.", read.subject, head.sha)), expiry, ciWholeReads{}, overflowed
 	case len(held) == 0:
-		return unread(fmt.Sprintf("The listener's CI bucket holds no record of %s at %s.", subject, head.sha)), expiry, ciWholeReads{}, nil
+		return read.unread(fmt.Sprintf("The listener's CI bucket holds no record of %s at %s.", read.subject, head.sha)), expiry, ciWholeReads{}, nil
 	}
 	recorded := ciRecordedHeadOf(reads)
-
-	names := make([]string, 0, len(proved))
-	for _, p := range proved {
-		names = append(names, p.name)
-	}
-	slices.Sort(names)
-	names = slices.Compact(names)
-	selected, byID := ciSelectRecorded(recorded, head.ciMap, names, current, at)
-	answers := make(map[string]checkStateCI, len(proved))
-	needsRead := !recorded.RunsWhole
-	for _, p := range proved {
-		answer := selected[p.name]
-		needsRead = needsRead || len(answer.Missing) > 0
-		ci, result := ciAnswerOfSelection(p.check, p.name, at, answer, byID, words, ciCaseReadFailed)
-		if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
-			ci.Case = ciCaseFailure
-		}
-		answers[p.check.BlockID] = checkStateCI{ci: ci, result: result}
-	}
+	names := read.names()
+	selected, byID := ciSelectRecorded(recorded, head.ciMap, names, read.current, read.at)
+	needsRead := !recorded.RunsWhole || slices.ContainsFunc(names, func(name string) bool { return len(selected[name].Missing) > 0 })
 
 	var whole ciWholeReads
 	for _, pr := range head.pullRequests {
@@ -189,74 +209,20 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 			whole.ask = append(whole.ask, row)
 		}
 	}
-	return answers, expiry, whole, nil
+	return read.answers(selected, byID), expiry, whole, nil
 }
 
 func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cievents.DispatchChecks, head checkStateHead) (map[string]checkStateCI, error) {
-	type provedCheck struct {
-		check displaymodel.CheckBlock
-		name  string
-	}
-	var proved []provedCheck
-	for _, check := range head.checks {
-		if validCICheck(check, len(check.Results) > 0) {
-			proved = append(proved, provedCheck{check: check, name: docs.CheckAttributesOfBlock(check).CICheck})
-		}
-	}
-	if len(proved) == 0 {
-		return nil, nil
-	}
-	words := lineWords{}
-	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
-	labels := make([]string, 0, len(head.pullRequests))
-	named := make(map[int]bool, len(head.pullRequests))
-	current := false
-	for _, pr := range head.pullRequests {
-		current = current || !pr.isFormer
-		if named[pr.number] {
-			continue
-		}
-		named[pr.number] = true
-		if len(labels) == 0 || pr.number < at.Number {
-			at.Number = pr.number
-		}
-		labels = append(labels, "#"+strconv.Itoa(pr.number))
-	}
-	subject := head.repo
-	if len(labels) > 0 {
-		subject += " " + joinAnd(labels)
-	}
-	unread := func(detail string) map[string]checkStateCI {
-		answers := make(map[string]checkStateCI, len(proved))
-		for _, p := range proved {
-			answers[p.check.BlockID] = checkStateCI{ci: ciUnconcluded(p.check, p.name, &at, model.CIStateUnread, ciCaseReadFailed,
-				text.HeadRunes(detail, ciUnreadDetailRunes), words)}
-		}
-		return answers
-	}
-	if head.mapFailed != nil {
-		return unread(fmt.Sprintf("Dispatch could not read the CI checks map of %s: %v.", head.repo, head.mapFailed)), head.mapFailed
+	read, mapUnread, err := checkStatesReadOf(head)
+	if len(read.proved) == 0 || err != nil {
+		return mapUnread, err
 	}
 	recorded, err := evidence.Read(ctx, head.repo, head.sha)
 	if err != nil {
-		return unread(ciRecordUnreadDetail(subject, head.sha, err)), err
+		return read.unread(ciRecordUnreadDetail(read.subject, head.sha, err)), err
 	}
-	names := make([]string, 0, len(proved))
-	for _, p := range proved {
-		names = append(names, p.name)
-	}
-	slices.Sort(names)
-	names = slices.Compact(names)
-	selected, byID := ciSelect(recorded, dispatch, head.ciMap, names, current, at)
-	answers := make(map[string]checkStateCI, len(proved))
-	for _, p := range proved {
-		ci, result := ciAnswerOfSelection(p.check, p.name, at, selected[p.name], byID, words, ciCaseReadFailed)
-		if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
-			ci.Case = ciCaseFailure
-		}
-		answers[p.check.BlockID] = checkStateCI{ci: ci, result: result}
-	}
-	return answers, nil
+	selected, byID := ciSelect(recorded, dispatch, head.ciMap, read.names(), read.current, read.at)
+	return read.answers(selected, byID), nil
 }
 
 func ciSelect(recorded cievents.Head, dispatch cievents.DispatchChecks, ciMap cichecks.Map, names []string, current bool, head delivery.NewestHead) (map[string]cichecks.Answer, map[int64]*ciRun) {

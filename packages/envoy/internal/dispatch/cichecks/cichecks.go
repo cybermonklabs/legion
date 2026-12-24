@@ -126,9 +126,6 @@ func Parse(content []byte) (Map, error) {
 		if err := checkName("apps", name); err != nil {
 			return Map{}, err
 		}
-		if err := refuseSelfDependent("apps", name); err != nil {
-			return Map{}, err
-		}
 		if id := raw.Apps[name]; id <= 0 {
 			return Map{}, fmt.Errorf("%s: apps[%q]: App id must be a positive integer, got %d", Path, name, id)
 		}
@@ -152,9 +149,6 @@ func Parse(content []byte) (Map, error) {
 			if target == oldName {
 				return Map{}, fmt.Errorf("%s: checks[%q]: old name must not map to itself", Path, oldName)
 			}
-			if err := refuseSelfDependent(fmt.Sprintf("checks[%q]", oldName), target); err != nil {
-				return Map{}, err
-			}
 			if _, alsoOld := raw.Checks[target]; alsoOld {
 				return Map{}, fmt.Errorf("%s: checks[%q]: mapped name %q is also an old name", Path, oldName, target)
 			}
@@ -168,9 +162,6 @@ func Parse(content []byte) (Map, error) {
 		if err := checkName("workflows", name); err != nil {
 			return Map{}, err
 		}
-		if err := refuseSelfDependent("workflows", name); err != nil {
-			return Map{}, err
-		}
 		workflow := raw.Workflows[name]
 		if len(workflow) == 0 || len(workflow) > MaxWorkflowPathBytes {
 			return Map{}, fmt.Errorf("%s: workflows[%q]: workflow file must be 1 to %d bytes, got %d", Path, name, MaxWorkflowPathBytes, len(workflow))
@@ -181,6 +172,10 @@ func Parse(content []byte) (Map, error) {
 		if strings.ContainsFunc(workflow, unicode.IsControl) {
 			return Map{}, fmt.Errorf("%s: workflows[%q]: workflow file %q must not contain a control character", Path, name, workflow)
 		}
+	}
+
+	if err := refuseSelfDependentIn(raw); err != nil {
+		return Map{}, err
 	}
 
 	if creator := raw.StatusCreator; creator != nil {
@@ -299,7 +294,7 @@ func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, 
 		if creatorLogin != nil && creatorID != nil {
 			read.StatusCreator = &StatusCreator{Login: *creatorLogin, ID: *creatorID}
 		}
-		if namesSelfDependent(read) {
+		if refuseSelfDependentIn(read) != nil {
 			continue
 		}
 		heads[repo] = read
@@ -325,23 +320,25 @@ func refuseSelfDependent(section, name string) error {
 	return nil
 }
 
-func namesSelfDependent(m Map) bool {
-	for name := range m.Apps {
-		if contracts.SelfDependentCheck(name) {
-			return true
+func refuseSelfDependentIn(m Map) error {
+	for _, name := range slices.Sorted(maps.Keys(m.Apps)) {
+		if err := refuseSelfDependent("apps", name); err != nil {
+			return err
 		}
 	}
-	for _, targets := range m.Checks {
-		if slices.ContainsFunc(targets, contracts.SelfDependentCheck) {
-			return true
+	for _, oldName := range slices.Sorted(maps.Keys(m.Checks)) {
+		for _, target := range m.Checks[oldName] {
+			if err := refuseSelfDependent(fmt.Sprintf("checks[%q]", oldName), target); err != nil {
+				return err
+			}
 		}
 	}
-	for name := range m.Workflows {
-		if contracts.SelfDependentCheck(name) {
-			return true
+	for _, name := range slices.Sorted(maps.Keys(m.Workflows)) {
+		if err := refuseSelfDependent("workflows", name); err != nil {
+			return err
 		}
 	}
-	return false
+	return nil
 }
 
 func checkName(section, name string) error {

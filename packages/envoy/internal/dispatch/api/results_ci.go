@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -107,16 +108,27 @@ func (g *ciGate) noteAbsent(check string, ciOK bool) {
 }
 
 func (s *server) readLineWordsAndCIServing(ctx context.Context) (lineWords, bool, error) {
-	if !s.deps.StagedCI {
-		words, err := s.readLineWords(ctx, s.deps.Store.Pool)
-		return words, true, err
-	}
 	var keys []string
-	var event bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select array(select key from projects), serving from ci_lane_serving`).Scan(&keys, &event); err != nil {
-		return lineWords{}, false, fmt.Errorf("read the CI serving mode: %w", err)
+	event, err := readCIServing(ctx, s.deps.Store.Pool, s.deps.StagedCI, `array(select key from projects)`, &keys)
+	if err != nil {
+		return lineWords{}, false, fmt.Errorf("read the project keys and the CI serving mode: %w", err)
 	}
 	return lineWordsFor(keys, s.deps.Origins), event, nil
+}
+
+func readCIServing(ctx context.Context, q queryer, staged bool, terms string, dest ...any) (bool, error) {
+	if !staged {
+		if terms == "" {
+			return true, nil
+		}
+		return true, q.QueryRow(ctx, `select `+terms).Scan(dest...)
+	}
+	if terms != "" {
+		terms += ", "
+	}
+	var event bool
+	err := q.QueryRow(ctx, `select `+terms+cievents.ServingSelect).Scan(append(dest, &event)...)
+	return event, err
 }
 
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, int, error) {
@@ -173,18 +185,21 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	if err != nil {
 		return nil, 0, err
 	}
-	if window, ok := mergebot.WindowCIServingOf(ctx); gate != nil && ok && window.Repo != "" && window.Event != event {
+	if windowEvent, ok := mergebot.WindowCIServingOf(ctx); gate != nil && ok && windowEvent != event {
 		return nil, 0, errors.New("the CI serving mode changed after the merge window read the head")
 	}
+	asked := slices.Sorted(maps.Keys(names))
 	var atHeads []ciAtHead
+	listenerHeads := 0
 	switch {
 	case len(heads) == 0:
 	case event:
-		atHeads, err = s.readCIRecordAt(ctx, reader, issueKey, heads, names, gate)
+		atHeads, err = s.readCIRecordAt(ctx, reader, issueKey, heads, asked, gate)
 	case gate != nil:
-		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names, gate)
+		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, asked, gate)
+		listenerHeads = len(heads)
 	default:
-		atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, names)
+		atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, asked)
 	}
 	if err != nil {
 		return nil, 0, err
@@ -249,7 +264,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead, words)
 		answers[p.check.BlockID] = atHead
 	}
-	return answers, len(heads), nil
+	return answers, listenerHeads, nil
 }
 
 type ciAtHead struct {
@@ -265,36 +280,49 @@ func (*ciGate) skips(at string, head delivery.NewestHead) bool {
 	return head.HeadSHA != at
 }
 
-func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, names map[string]struct{}, gate *ciGate) ([]ciAtHead, error) {
+func (s *server) ciAtHeadsOf(ctx context.Context, at string, heads []delivery.NewestHead, gate *ciGate) ([]ciAtHead, map[string]cichecks.Map, int, error) {
 	atHeads := make([]ciAtHead, len(heads))
 	var repos []string
+	read := 0
 	for index, head := range heads {
-		if gate != nil && gate.skips(reader.at, head) {
+		if gate != nil && gate.skips(at, head) {
 			atHeads[index].skipped = true
-		} else if key := refs.RepoKey(head.Repo); !slices.Contains(repos, key) {
+			continue
+		}
+		read++
+		if key := refs.RepoKey(head.Repo); !slices.Contains(repos, key) {
 			repos = append(repos, key)
 		}
 	}
-	if len(repos) == 0 {
-		return atHeads, nil
+	if read == 0 {
+		return atHeads, nil, 0, nil
 	}
-	var counts accesslog.CIHeads
-	defer func() { accesslog.NoteCIHeads(ctx, counts) }()
 	ciMaps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, repos)
 	if err != nil {
 		for index := range atHeads {
 			if !atHeads[index].skipped {
 				atHeads[index].mapErr = err
-				counts.Failed++
 			}
 		}
+	}
+	return atHeads, ciMaps, read, err
+}
+
+func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, asked []string, gate *ciGate) ([]ciAtHead, error) {
+	atHeads, ciMaps, read, err := s.ciAtHeadsOf(ctx, reader.at, heads, gate)
+	if read == 0 {
+		return atHeads, nil
+	}
+	var counts accesslog.CIHeads
+	defer func() { accesslog.NoteCIHeads(ctx, counts) }()
+	if err != nil {
+		counts.Failed = read
 		return atHeads, nil
 	}
 	attributed, err := reader.attributedHeads(ctx, issueKey)
 	if err != nil {
 		return nil, err
 	}
-	asked := slices.Sorted(maps.Keys(names))
 	evidence := s.deps.ciEvidence()
 	for index, head := range heads {
 		at := &atHeads[index]
@@ -323,20 +351,22 @@ func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, i
 	return atHeads, nil
 }
 
+func ciRecordCannotDecide(answer cichecks.Answer, gap string) (string, bool) {
+	switch {
+	case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:
+		return "earlier attempts not recorded", true
+	case answer.Case == cichecks.CaseReadFailed:
+		return gap, true
+	}
+	return "", false
+}
+
 func (s *server) logEventRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {
 	for _, name := range slices.Sorted(maps.Keys(answers)) {
-		answer := answers[name]
-		var fact string
-		switch {
-		case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:
-			fact = "earlier attempts not recorded"
-		case answer.Case == cichecks.CaseReadFailed:
-			fact = "a gap of the record"
-		default:
-			continue
+		if fact, ok := ciRecordCannotDecide(answers[name], "a gap of the record"); ok {
+			s.log().Info("dispatch: merge gate: Dispatch's CI record cannot decide a check", "issue", issueKey,
+				"repo", head.Repo, "head", head.HeadSHA, "check_run", name, "fact", fact, "detail", answers[name].Detail)
 		}
-		s.log().Info("dispatch: merge gate: Dispatch's CI record cannot decide a check", "issue", issueKey,
-			"repo", head.Repo, "head", head.HeadSHA, "check_run", name, "fact", fact, "detail", answer.Detail)
 	}
 }
 
@@ -347,31 +377,15 @@ func ciOpenCurrent(head delivery.NewestHead, attributed []delivery.AttributedHea
 	})
 }
 
-func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, names map[string]struct{}, gate *ciGate) ([]ciAtHead, error) {
-	atHeads := make([]ciAtHead, len(heads))
-	var repos []string
-	for index, head := range heads {
-		if gate.skips(reader.at, head) {
-			atHeads[index].skipped = true
-		} else if key := refs.RepoKey(head.Repo); !slices.Contains(repos, key) {
-			repos = append(repos, key)
-		}
-	}
-	if len(repos) == 0 {
-		return atHeads, nil
-	}
-	ciMaps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, repos)
-	if err != nil {
-		for index := range atHeads {
-			atHeads[index].mapErr = err
-		}
+func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, asked []string, gate *ciGate) ([]ciAtHead, error) {
+	atHeads, ciMaps, read, err := s.ciAtHeadsOf(ctx, reader.at, heads, gate)
+	if read == 0 || err != nil {
 		return atHeads, nil
 	}
 	attributed, err := reader.attributedHeads(ctx, issueKey)
 	if err != nil {
 		return nil, err
 	}
-	asked := slices.Sorted(maps.Keys(names))
 	for index, head := range heads {
 		at := &atHeads[index]
 		if at.skipped {
@@ -404,22 +418,16 @@ func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, 
 }
 
 func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, pulls []int, answers map[string]cichecks.Answer, gap string) {
+	if gap == "" {
+		gap = "suite facts missing"
+	}
 	for _, name := range slices.Sorted(maps.Keys(answers)) {
 		answer := answers[name]
-		var fact string
-		switch {
-		case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:
-			fact = "earlier attempts not recorded"
-		case answer.Case != cichecks.CaseReadFailed:
-			continue
-		case gap != "":
-			fact = gap
-		default:
-			fact = "suite facts missing"
+		if fact, ok := ciRecordCannotDecide(answer, gap); ok {
+			s.log().Info("dispatch: merge gate: the listener's CI record cannot decide a check", "issue", issueKey,
+				"repo", head.Repo, "pull_requests", pulls, "head", head.HeadSHA, "check_run", name, "fact", fact,
+				"missing_suites", answer.Missing, "detail", answer.Detail)
 		}
-		s.log().Info("dispatch: merge gate: the listener's CI record cannot decide a check", "issue", issueKey,
-			"repo", head.Repo, "pull_requests", pulls, "head", head.HeadSHA, "check_run", name, "fact", fact,
-			"missing_suites", answer.Missing, "detail", answer.Detail)
 	}
 }
 
@@ -455,22 +463,11 @@ func ciSelectRecorded(recorded ciRecordedHead, ciMap cichecks.Map, names []strin
 		RunsWhole: recorded.RunsWhole, Repo: head.Repo, Place: ciHeadPlace(head)}, names), byID
 }
 
-func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, names map[string]struct{}) ([]ciAtHead, error) {
-	atHeads := make([]ciAtHead, len(heads))
-	repos := make([]string, 0, len(heads))
-	for _, head := range heads {
-		if key := refs.RepoKey(head.Repo); !slices.Contains(repos, key) {
-			repos = append(repos, key)
-		}
-	}
-	ciMaps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, repos)
+func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, asked []string) ([]ciAtHead, error) {
+	atHeads, ciMaps, _, err := s.ciAtHeadsOf(ctx, reader.at, heads, nil)
 	if err != nil {
-		for index := range atHeads {
-			atHeads[index].mapErr = err
-		}
 		return atHeads, nil
 	}
-	asked := slices.Sorted(maps.Keys(names))
 	reads := s.readCIHeads(ctx, heads, asked, ciMaps)
 	attributed, err := reader.attributedHeads(ctx, issueKey)
 	if err != nil {

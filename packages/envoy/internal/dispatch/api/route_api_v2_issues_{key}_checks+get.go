@@ -140,7 +140,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"every name) reads unread for read_failed whatever its runs say, " +
 			"and its detail names the gap, where a gap of a suite the record knows touches only a name whose CI " +
 			"App is that suite's App; so does every name at a head the record holds no row of, or only commit " +
-			"statuses of, and a name whose GitHub Actions suite's facts the record lacks. A name the record " +
+			"statuses of, and a name whose GitHub Actions suite's facts the record lacks. So in event mode a run that " +
+			"has not concluded reads unread for read_failed, not no_result for not_completed, while its check suite has " +
+			"not completed, and no_result for not_completed, its detail naming the run, once the suite's completion " +
+			"reaches the record before the run's own. A name the record " +
 			"holds a commit status of and no check run of reads unread for read_failed, since a commit status " +
 			"proves no check: a status never decides a check, and no gap a status alone holds keeps a check run " +
 			"from deciding one. ci's line, on " +

@@ -1,8 +1,3 @@
-// gate_results_record_test.go holds the merge bot's results read at a head (GateReader.ResultsAt)
-// to its CI evidence: a check CI proves is answered, before the CI serving switch, from the
-// listener's CI record of the issue's pull requests at that head and, after it, from Dispatch's CI
-// record of that head, by the one selection the routes and the settler apply, and no check run is
-// listed at GitHub for it.
 package api
 
 import (
@@ -91,7 +86,8 @@ func (r gateRig) gateCheckAt(t *testing.T, head, blockID string) displaymodel.Ch
 
 // TestTheGateAnswersCIFromTheRecordAndAsksGitHubForNone reads c1 at three of twelve open heads,
 // each head's record holding the run of the row. The answer comes from Dispatch's CI record: a
-// success passes, and a failure or a run still running fails, and GitHub is asked for no CI.
+// success passes, and a failure or a run still running fails, and GitHub is asked for no CI. No read
+// writes the line that counts the reads of the listener's CI record, which only legacy serving reads.
 func TestTheGateAnswersCIFromTheRecordAndAsksGitHubForNone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -105,7 +101,7 @@ func TestTheGateAnswersCIFromTheRecordAndAsksGitHubForNone(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newTwelveHeadGateRig(t)
+			r, logs := newTwelveHeadGateRig(t).logged()
 			for _, number := range []int{70, 71, 72} {
 				deliverCIRuns(t, r.github.record, r.repo, gateHeadOf(number), []map[string]any{row.run(number)})
 			}
@@ -114,6 +110,9 @@ func TestTheGateAnswersCIFromTheRecordAndAsksGitHubForNone(t *testing.T) {
 				if err != nil || !got.Read || !slices.Equal(got.Failing, row.failing) {
 					t.Errorf("#%d at its head: the gate answers %+v (%v); want read, failing %v", number, got, err, row.failing)
 				}
+			}
+			if held := logs.Lines("dispatch: merge gate: read the listener's CI record at a head"); held != "" {
+				t.Errorf("three reads at a head in event serving wrote the listener's read line: %s", held)
 			}
 			r.github.requireNoCIRead(t, "three reads at a head")
 		})

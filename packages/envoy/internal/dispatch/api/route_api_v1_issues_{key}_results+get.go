@@ -316,7 +316,10 @@ var _ = declareRoute(routeDecl{
 		"that head, and in event mode from its own CI record of that head, and sends GitHub no request for a suite's facts. " +
 		"In event mode a name a gap of the record " +
 		"touches reads read_failed whatever its runs say, and every name at a head the record holds no row of " +
-		"reads read_failed. Dispatch reads no check runs and no CI record if the issue has no check that CI proves.\n\n" +
+		"reads read_failed. So in event mode a run that has not concluded reads read_failed, not not_completed, while its " +
+		"check suite has not completed, and reads no_result with the case not_completed, its detail naming the run, once " +
+		"the suite's completion reaches the record before the run's own. " +
+		"Dispatch reads no check runs and no CI record if the issue has no check that CI proves.\n\n" +
 		"A before_merge check that carries ci_repo is read at the heads of the issue's pull requests in that repository " +
 		"alone. Dispatch compares the names without case and trims one trailing .git as GitHub does. On a " +
 		"read without ?at=, the check reads the heads it applies to as above. Each choice is made " +

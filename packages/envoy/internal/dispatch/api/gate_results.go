@@ -72,14 +72,14 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	}
 	counted, reads := ciRecordReadsCounted(ctx)
 	gate := newCIGate(repo, number)
-	body, _, ciHeads, err := g.s.readIssueChecks(counted, issueKey, head, gate, nil)
+	body, _, listenerHeads, err := g.s.readIssueChecks(counted, issueKey, head, gate, nil)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	if ciHeads > 0 {
+	if listenerHeads > 0 {
 		watches, gets := reads()
 		g.s.log().Info("dispatch: merge gate: read the listener's CI record at a head", "issue", issueKey, "repo", repo,
-			"number", number, "head", head, "ci_heads", ciHeads, "watches", watches, "gets", gets)
+			"number", number, "head", head, "ci_heads", listenerHeads, "watches", watches, "gets", gets)
 	}
 	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, gate.heads, gate.ciOKAbsent)
 	if err != nil {

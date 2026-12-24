@@ -2740,11 +2740,14 @@ export const dispatchToolSpecs = [
       "fact made before the CI lane's latest activation that no backfill read since covered, or no activation " +
       "of the lane, or its suspension, which touches every name. " +
       "A gap of a suite the record knows touches only a name whose CI App is that suite's App. " +
+      "So after the switch a run that has not concluded reads read_failed, not not_completed, while " +
+      "its check suite has not completed; once the suite's completion reaches the record before the " +
+      "run's own, the run reads no result with the case not_completed, and the reading names the run. " +
       "Every name at a head that the record holds no row of, or only commit statuses of, reads " +
       "read_failed too, and so does a name the record holds a commit status of and no check run of, " +
       "since a commit status proves no check: a status never decides a check, and no gap a status " +
-      "alone holds keeps a check run from deciding one. No read after the switch " +
-      "answers the case github_unreadable, which only events stored by older releases hold. " +
+      "alone holds keeps a check run from deciding one. In legacy serving, a read of GitHub's check " +
+      "runs that fails reads the case github_unreadable; no read after the switch answers that case. " +
       "A run of a name counts only by the CI App of that name: " +
       "the App that the repository's .dispatch/ci-checks.yaml names for the name under apps, else " +
       "the file's app_id, else GitHub Actions (App 15368); a run of that name by any other App " +
