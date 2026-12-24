@@ -44,7 +44,7 @@ theorem frozenParentSettlesFromAlreadyDraining (r : Runner Original) (boot : Boo
 
 noncomputable section Witness
 
-private def parentDuty : ParentDutyKey := ⟨⟨0, 0⟩, ⟨1, 0⟩, .childOverdue, 0⟩
+private def parentDuty : ParentDutyKey := ⟨⟨0, 0⟩, ⟨1, 0⟩, .childOverdue, 0, 0⟩
 private def rootRow : Issue :=
   { row := ⟨.in_progress, true, ⟨2, 0⟩⟩
     closeBasis := {issueRevision := 2, results := put (fun _ => none) ⟨0, 2⟩ (some .holds)} }
@@ -131,21 +131,22 @@ private theorem linkedOpenAt (s : RuleRunner.State)
       (world s).dispatch.issues 0 = some { rootRow with modeEpoch := 1 })
     (childRow : (world s).dispatch.issues 1 = some { row := ⟨.todo, true, ⟨1, 0⟩⟩ })
     (outside : 1 ∉ (world s).daemon.slots)
+    (generation : (world s).dispatch.parentLinkGeneration 1 = 0)
     (owed : (fleet s).engine.owed parentDuty = some ⟨1, 2⟩)
     (decision : (fleet s).engine.decisions parentDuty = none)
     (cancelled : (fleet s).engine.cancelledChoices parentDuty = none) :
     DutyOpen s parentDuty.parent (.parent parentDuty) := by
   refine ⟨rfl, ⟨childLink, ?_⟩, ⟨_, owed⟩, decision, cancelled⟩
   rcases parentRow with row | row <;>
-    exact ⟨_, _, row, childRow, rfl, rfl, Or.inl rfl, fun _ => outside⟩
+    exact ⟨_, _, row, childRow, rfl, rfl, Or.inl rfl, fun _ => outside, generation.symm⟩
 
 private theorem recordedParentOpen (merge : OpaqueMerge.State) :
     DutyOpen (parentRecorded merge) parentDuty.parent (.parent parentDuty) :=
-  linkedOpenAt _ rfl (.inl rfl) rfl (by change 1 ∉ ([0] : List IssueId); decide) rfl rfl rfl
+  linkedOpenAt _ rfl (.inl rfl) rfl (by change 1 ∉ ([0] : List IssueId); decide) rfl rfl rfl rfl
 
 private theorem heldParentOpen (merge : OpaqueMerge.State) :
     DutyOpen (proposed merge 3) parentDuty.parent (.parent parentDuty) :=
-  linkedOpenAt _ rfl (.inr rfl) rfl (by change 1 ∉ ([0] : List IssueId); decide) rfl rfl rfl
+  linkedOpenAt _ rfl (.inr rfl) rfl (by change 1 ∉ ([0] : List IssueId); decide) rfl rfl rfl rfl
 
 private theorem eligibleBeforeFence (merge : OpaqueMerge.State) (i : Nat) (known : i ≤ 2) :
     NativeDutyDrain.eligible (parentRecorded merge).fleet 0 (proposedDuty i) = some (proposedDebt i) := by
@@ -390,7 +391,7 @@ theorem frozenParentCarryWitness (merge : OpaqueMerge.State) :
     (by decide : 25 ≤ 33) fence prior current inside unreplaced (heldParentOpen merge) cutover installed
   have observed : DutyOpen (r.state 34) parentDuty.parent (.parent parentDuty) :=
     ⟨rfl, ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, (by intro _ h; cases h with
-      | tail _ impossible => cases impossible)⟩, ⟨_, rfl⟩, rfl, rfl⟩
+      | tail _ impossible => cases impossible), rfl⟩, ⟨_, rfl⟩, rfl, rfl⟩
   have named : DutyFenceAt r parentDuty.parent.issue 0 24 := ⟨fence.1, fence.2.1, .a1, fence.2.2⟩
   obtain ⟨snapshot, belongs, _, captured⟩ := nativeFenceSnapshotsExactDuty r rfl named current prior
   have snapshots (k : Nat) (lo : 24 < k) (hi : k ≤ 33) :
