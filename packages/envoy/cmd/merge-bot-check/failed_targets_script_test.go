@@ -64,8 +64,8 @@ case "$command" in
           'let t = "` + gazelleLabel + `" in kind("source file", deps($t)) + buildfiles(deps($t))')
             printf '%s\n' //:BUILD.bazel
             ;;
-          'set("` + scriptFailedTarget + `") intersect rdeps(set("` + scriptFailedTarget + `"), //:tree)') ;;
-          'set("` + scriptOtherTarget + `" "` + gazelleLabel + `") intersect rdeps(set("` + scriptOtherTarget + `" "` + gazelleLabel + `"), //:tree)')
+          'set("` + scriptFailedTarget + `") intersect rdeps(set("` + scriptFailedTarget + `"), set(//:tree //:gazelle_sources))') ;;
+          'set("` + scriptOtherTarget + `" "` + gazelleLabel + `") intersect rdeps(set("` + scriptOtherTarget + `" "` + gazelleLabel + `"), set(//:tree //:gazelle_sources))')
             printf '%s\n' '` + gazelleLabel + `'
             ;;
           *) echo "stand-in bazel: no label answer for the query $query" >&2; exit 2 ;;

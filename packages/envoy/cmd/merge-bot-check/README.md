@@ -536,9 +536,10 @@ reads says why, and nothing lands on it.
 
 The file records the leg's canonical Bazel command options and lists defects of the leg
 separately from those of each target. `--tree FILE` marks targets that a Bazel query shows depend
-on `//:tree`. `--outputs DIR` reads each target's `test.log`: `<n>.label` identifies the target,
-`<n>.log` holds its output, and `<n>.cut` means the log is incomplete. The writer records one
-part per Gazelle diff hunk, Biome diagnostic or failed Go test case, and one part for the
+on `//:tree` or `//:gazelle_sources`. `--outputs DIR` reads each target's `test.log`:
+`<n>.label` identifies the target, `<n>.log` holds its output, and `<n>.cut` means
+the log is incomplete. The writer records one part per Gazelle diff hunk, Biome
+diagnostic or failed Go test case, and one part for the
 whole output of other targets. The leg copies at most 8 MiB per log and marks longer logs
 as cut. It copies no sharded or missing log. A missing or cut log, or a line the parser
 cannot place, yields no records. Named paths come only from Gazelle or Biome records
@@ -547,7 +548,7 @@ To fit the reader's size limit, the writer drops records and named paths before 
 any target. If needed, it also drops the other optional version-2 evidence. Without
 `leg_defects`, the reader uses the file's `complete` value as written.
 
-`untouched` runs in ci-ok (`.github/scripts/ci-ok-untouched.sh`):
+`untouched` runs in ci-ok on merge groups and staging pushes (`.github/scripts/ci-ok-untouched.sh`):
 
 ```sh
 bazel run --config=ci //packages/envoy/cmd/merge-bot-check -- untouched --run <run id> \

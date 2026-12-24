@@ -10,6 +10,40 @@ source "$script_dir/test-lib.sh"
 work=$(mktemp -d)
 trap 'chmod -R u+w -- "$work"; rm -rf "$work"' EXIT
 
+if [ "${1:-}" = --failed-targets-graph ]; then
+  cd "$script_dir/../.."
+  real_bazel=$(command -v "${BAZEL:-bazel}")
+  graph_temp="$work/graph"
+  mkdir -p "$work/bin" "$graph_temp/leg/ordinary" "$graph_temp/ci-targets"
+  cat > "$work/bin/bazel" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+shift
+case "$1" in
+  info) printf '%s\n' "$RUNNER_TEMP/absent-logs" ;;
+  query)
+    if [[ $(< "${2#--query_file=}") == *' intersect rdeps('* ]]; then
+      exec "$REAL_BAZEL" query "$2" --output=label
+    fi
+    ;;
+  run) printf '%s\n' 'writer called' > "$RUNNER_TEMP/writer-called" ;;
+  *) exit 2 ;;
+esac
+STUB
+  chmod +x "$work/bin/bazel"
+  printf '%s\n' '{"targets":[{"label":"//:gazelle_test","outcome":"FAIL","complete":true},{"label":"//.github/scripts:check_biome_tree","outcome":"FAIL","complete":true},{"label":"//:bazel_pins","outcome":"FAIL","complete":true}]}' > "$graph_temp/leg/ordinary/verdict.json"
+  printf '%s\n' '{"Tools":[]}' > "$graph_temp/ci-targets/ci-executed.json"
+  : > "$graph_temp/runtime.bazelrc"
+  PATH="$work/bin:$PATH" REAL_BAZEL="$real_bazel" RUNNER_TEMP="$graph_temp" LEGION_BASE_SHA='' \
+    CI_COMPARISON_KIND=none bash "$script_dir/leg-failed-targets.sh" test-arm64 1 "$graph_temp/runtime.bazelrc"
+  labels=$(LC_ALL=C sort "$graph_temp/leg-failed-work/tree.txt")
+  check "the real graph marks Gazelle and Biome, not bazel_pins" \
+    "$(is "$labels" $'//.github/scripts:check_biome_tree\n//:gazelle_test')"
+  check "the leg then invokes the writer" "$(is "$(cat "$graph_temp/writer-called")" 'writer called')"
+  summary "the failed-target collector's real Bazel graph query"
+  exit
+fi
+
 has() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
 count() { grep -cF -- "$2" <<<"$1" || true; }
 
@@ -364,7 +398,7 @@ case "$command" in
         ;;
     esac
     case "${query//\"/}" in
-      'set(//:gazelle_test //b:b_test) intersect rdeps(set(//:gazelle_test //b:b_test), //:tree)')
+      'set(//:gazelle_test //b:b_test) intersect rdeps(set(//:gazelle_test //b:b_test), set(//:tree //:gazelle_sources))')
         printf '%s\n' //:gazelle_test
         exit 0
         ;;

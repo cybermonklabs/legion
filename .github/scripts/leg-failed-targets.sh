@@ -71,8 +71,8 @@ fi
 : > "$work/tree.txt"
 if [ -n "$labels" ]; then
   failed_set="set(${labels# })"
-  rc_query "failed targets that depend on //:tree" \
-    "$failed_set intersect rdeps($failed_set, //:tree)" > "$work/tree.txt"
+  rc_query "failed targets that depend on workspace sources" \
+    "$failed_set intersect rdeps($failed_set, set(//:tree //:gazelle_sources))" > "$work/tree.txt"
   printf '%s\n' "$failed_set" > "$work/rules.query"
   bazel --bazelrc="$rc" query --query_file="$work/rules.query" --output=streamed_jsonproto \
     --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=tags,local \
