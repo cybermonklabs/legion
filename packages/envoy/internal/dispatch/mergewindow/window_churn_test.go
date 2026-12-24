@@ -158,16 +158,17 @@ func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 // answered=0 and admissions=[]: 1,026 open pull requests (read at 23:45Z), two of them members of a
 // group the merge bot merges, about which every subject asks, and 16,281 conflict questions at
 // each base. The base moves 11 times, 9 to 25 s apart on the evaluator's clock, as it moved from
-// 23:12:36Z to 23:14:37Z, once during each pass but the last: a request at the new base reaches the
-// real conflict worker while the pass's first conflict request is in it, that request's answer held
-// until the move arrives, as the forward-merge request did at 23:13:46Z. The worker reads the
-// origin over http. The first lazy fetch of each base's contents, the one the step-2 merge of that
-// base with a member in flight starts, which every subject's question about that member shares,
-// the origin holds and answers nothing to. Each pass must end by itself, before its deadline on the
-// evaluator's clock, with answers, and admit the top-ranked ready pull request, and every subject
-// must be judged in one of any two passes in a row. No wall clock bounds a pass: the test moves the
-// evaluator's clock to the deadline only once the test's own deadline has come. With no stall bound
-// and no deadline, the first pass waits on the held fetch to its deadline and admits none.
+// 23:12:36Z to 23:14:37Z. The worker reads the origin over http. The first lazy fetch of each
+// base's contents, the one the step-2 merge of that base with a member in flight starts, which
+// every subject's question about that member shares, the origin holds and answers nothing to. Once
+// it holds that fetch, during each pass but the last, a request at the next base goes to the real
+// conflict worker, as the forward-merge request did at 23:13:46Z, and the worker must install the
+// new base while a conflict request of the pass is in it with its answers still to come. Each pass
+// must end by itself, before its deadline on the evaluator's clock, with answers, and admit the
+// top-ranked ready pull request, and every subject must be judged in one of any two passes in a
+// row. No wall clock bounds a pass: the test moves the evaluator's clock to the deadline only once
+// the test's own deadline has come. With no stall bound and no deadline, the first pass waits on
+// the held fetch to its deadline and admits none.
 func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -208,55 +209,51 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	o.Push(t, work, shas...)
 	bases, heads := shas[1:len(gaps)+2], shas[len(gaps)+2:]
 	origin := o.ServeStalling(t)
-	for _, base := range bases {
-		origin.StallOnce(o.Git(t, work, "rev-parse", base+":churn.txt"))
+	holding := make([]<-chan struct{}, len(bases))
+	for k, base := range bases {
+		holding[k] = origin.HoldOnce(o.Git(t, work, "rev-parse", base+":churn.txt"))
 	}
 
 	worker := conflicts.NewHandler(t.TempDir(), origin.URL, 16)
 	if err := conflicts.SetStallBound(worker, time.Second); err != nil {
 		t.Fatal(err)
 	}
+	baseMoves := func() []conflicts.BaseMove {
+		stats, _ := conflicts.Stats(worker, mergewindowtest.Repo)
+		return stats.BaseMoves
+	}
 	var mu sync.Mutex
-	var startMove func()
-	inWork := 0
+	movedUnder := map[string]bool{}
 	var answered atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conflict := r.URL.Path == "/v1/conflicts"
-		var start func()
-		if conflict {
-			mu.Lock()
-			inWork++
-			start, startMove = startMove, nil
-			mu.Unlock()
-			defer func() {
-				mu.Lock()
-				inWork--
-				mu.Unlock()
-			}()
-		}
 		rec := httptest.NewRecorder()
-		if start == nil {
+		if r.URL.Path != "/v1/conflicts" {
 			worker.ServeHTTP(rec, r)
 		} else {
-			held := &heldAnswer{ResponseRecorder: rec, answering: make(chan struct{}), gate: make(chan struct{})}
-			served := make(chan struct{})
-			go func() {
-				defer close(served)
-				worker.ServeHTTP(held, r)
-			}()
-			select {
-			case <-held.answering:
-			case <-served:
+			body, err := io.ReadAll(r.Body)
+			var req conflicts.Request
+			if err == nil {
+				err = json.Unmarshal(body, &req)
 			}
-			start()
-			close(held.gate)
-			<-served
-		}
-		var res conflicts.Response
-		if r.URL.Path == "/v1/conflicts" && json.Unmarshal(rec.Body.Bytes(), &res) == nil {
-			for _, a := range res.Answers {
-				if a.Verdict != conflicts.VerdictError {
-					answered.Add(1)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			entered := len(baseMoves())
+			worker.ServeHTTP(&firstWrite{ResponseRecorder: rec, first: func() {
+				if len(baseMoves()) > entered {
+					mu.Lock()
+					movedUnder[req.Base] = true
+					mu.Unlock()
+				}
+			}}, r)
+			var res conflicts.Response
+			if json.Unmarshal(rec.Body.Bytes(), &res) == nil {
+				for _, a := range res.Answers {
+					if a.Verdict != conflicts.VerdictError {
+						answered.Add(1)
+					}
 				}
 			}
 		}
@@ -282,10 +279,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			prs = append(prs, pull(n, issueAt("ACME", 100+n), head, changesRequested))
 		}
 	}
-	arrived := make(chan string, len(bases)+1)
 	base := bases[0]
-	var passBase string
-	movesDuringWork := 0
 	snapshot := func(at string) mergewindow.Snapshot {
 		s := window(prs...)
 		s.Repo, s.BaseSHA, s.Bot = mergewindowtest.Repo, at, bot
@@ -297,8 +291,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		passBase = base
-		return snapshot(passBase), nil
+		return snapshot(base), nil
 	}
 	var admissions []mergewindow.Admission
 	judged := map[int]bool{}
@@ -314,43 +307,32 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			}
 		}
 	}
-	moverServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		var req conflicts.Request
-		if err := json.Unmarshal(body, &req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		mu.Lock()
-		if passBase != "" && inWork > 0 && slices.Index(bases, req.Base) > slices.Index(bases, passBase) {
-			movesDuringWork++
-		}
-		mu.Unlock()
-		arrived <- req.Base
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		worker.ServeHTTP(w, r)
-	}))
+	moverServer := httptest.NewServer(worker)
 	t.Cleanup(moverServer.Close)
 	mover := conflicts.NewClient(moverServer.URL, moverServer.Client())
-	move := func(at string) {
+	move := func(at string) <-chan struct{} {
+		moved := make(chan struct{})
 		go func() {
+			defer close(moved)
 			_, _ = mover.Conflicts(t.Context(), conflicts.Request{Repo: mergewindowtest.Repo, Base: at,
 				Questions: []conflicts.Question{{Head: heads[0], Protected: heads[top-1]}}})
 		}()
+		return moved
 	}
 	giveUp := testwait.Context(t)
-	awaitArrival := func() {
+	installed := 0
+	awaitInstalled := func(moved <-chan struct{}, at int) {
 		select {
-		case <-arrived:
+		case <-moved:
 		case <-giveUp.Done():
+			t.Fatalf("the request at base %d did not end before the test's deadline", at)
 		}
+		if moves := baseMoves(); len(moves) != installed+1 || moves[installed].Error != "" {
+			t.Fatalf("after the request at base %d the worker records the base moves %+v, want %d, the last with no error", at, moves, installed+1)
+		}
+		installed++
 	}
-	move(bases[0])
-	awaitArrival()
+	awaitInstalled(move(bases[0]), 1)
 
 	var unjudged [][]int
 	heldAdmitting := 0
@@ -358,14 +340,6 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		mu.Lock()
 		base = bases[pass-1]
 		admissions, judged = nil, map[int]bool{}
-		startMove = nil
-		if pass < len(bases) {
-			next := bases[pass]
-			startMove = func() {
-				move(next)
-				awaitArrival()
-			}
-		}
 		mu.Unlock()
 		before, heldBefore := answered.Load(), origin.Held()
 		started := time.Now()
@@ -373,10 +347,20 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		go func() {
 			defer close(done)
 			h.Pass()
-			mu.Lock()
-			passBase = ""
-			mu.Unlock()
 		}()
+		var moved <-chan struct{}
+		if pass < len(bases) {
+			select {
+			case <-holding[pass-1]:
+			case <-done:
+			case <-giveUp.Done():
+			}
+			select {
+			case <-holding[pass-1]:
+				moved = move(bases[pass])
+			default:
+			}
+		}
 		timedOut := false
 		select {
 		case <-done:
@@ -385,13 +369,11 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			h.Clock.Advance(5 * time.Minute)
 			<-done
 		}
-		mu.Lock()
-		startMove = nil
-		mu.Unlock()
 		held := origin.Held() - heldBefore
 		took := time.Since(started)
 		mu.Lock()
 		admitted := numbers(admissions)
+		movedDuring := movedUnder[base]
 		var missing []int
 		for n := 1; n <= open; n++ {
 			if !judged[n] {
@@ -407,10 +389,16 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		if timedOut {
 			t.Fatalf("pass %d did not end by itself before the test's deadline: it waited for its own deadline on the evaluator's clock", pass)
 		}
+		if pass < len(bases) {
+			if moved == nil {
+				t.Fatalf("pass %d ended before the origin held its lazy fetch of base %d's contents", pass, pass)
+			}
+			awaitInstalled(moved, pass+1)
+		}
 		if held > 0 {
 			heldAdmitting++
 		}
-		t.Logf("pass %d: took %v, answered %d questions, admitted %d pull requests while the origin held %d of its fetches, left %d subjects not judged", pass, took, answered.Load()-before, len(admitted), held, len(missing))
+		t.Logf("pass %d: took %v, answered %d questions, admitted %d pull requests while the origin held %d of its fetches, left %d subjects not judged, the worker installed the next base during its conflict work: %t", pass, took, answered.Load()-before, len(admitted), held, len(missing), movedDuring)
 		if pass >= 2 {
 			for _, n := range unjudged[pass-2] {
 				if slices.Contains(missing, n) {
@@ -422,11 +410,16 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			h.Clock.Advance(gaps[pass-1] * time.Second)
 		}
 	}
+	moved := 0
 	mu.Lock()
-	moved := movesDuringWork
+	for _, b := range bases[:len(bases)-1] {
+		if movedUnder[b] {
+			moved++
+		}
+	}
 	mu.Unlock()
 	if moved != len(bases)-1 {
-		t.Fatalf("%d of the %d base moves reached the conflict worker while an evaluator pass's conflict request was in it, want every one", moved, len(bases)-1)
+		t.Fatalf("%d of the %d base moves were installed in the conflict worker while a conflict request of the pass at the older base was in it with its answers still to come, want every one", moved, len(bases)-1)
 	}
 	if heldAdmitting == 0 {
 		t.Fatal("no pass admitted while the origin held one of its fetches: no pass's question shared a stalled merge")
@@ -441,24 +434,18 @@ func numbers(admissions []mergewindow.Admission) []int {
 	return out
 }
 
-type heldAnswer struct {
+type firstWrite struct {
 	*httptest.ResponseRecorder
-	answering chan struct{}
-	gate      chan struct{}
-	once      sync.Once
+	once  sync.Once
+	first func()
 }
 
-func (h *heldAnswer) hold() {
-	h.once.Do(func() { close(h.answering) })
-	<-h.gate
+func (f *firstWrite) WriteHeader(code int) {
+	f.once.Do(f.first)
+	f.ResponseRecorder.WriteHeader(code)
 }
 
-func (h *heldAnswer) WriteHeader(code int) {
-	h.hold()
-	h.ResponseRecorder.WriteHeader(code)
-}
-
-func (h *heldAnswer) Write(b []byte) (int, error) {
-	h.hold()
-	return h.ResponseRecorder.Write(b)
+func (f *firstWrite) Write(b []byte) (int, error) {
+	f.once.Do(f.first)
+	return f.ResponseRecorder.Write(b)
 }
