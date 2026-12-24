@@ -590,6 +590,24 @@
   "notes": "From S25 (edit unchanged; batch tE). Expect rewritten to the cursor row; the old testwait text is gone at 888dfacb."
  },
  {
+  "id": "t26b",
+  "check": "c-senders-skip",
+  "control": "26. Take the owner lock for a post left to release 1: the pass waits on the held lock, and its row fails. (t26b: the lock taken only for a post an issue owns, so the ownerless carried post, whose notice comes first, does not refuse the pass before it reaches the issue-owned post's notice; reviewer R11.)",
+  "pkg": "./internal/dispatch/outbox",
+  "run": "^TestTheOutboxLeavesARelease1PostAlone$",
+  "edits": [
+   {
+    "file": "packages/envoy/internal/dispatch/outbox/role_expiry_notices.go",
+    "old": "\tif attempts.laterRelease {\n\t\tif err := recordKeptDeliveryEnd(ctx, tx, post, notice); err != nil {\n\t\t\treturn nil, false, err\n\t\t}\n",
+    "new": "\tif attempts.laterRelease {\n\t\tif attempts.owner.IssueKey != nil {\n\t\t\tif err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {\n\t\t\t\treturn nil, false, err\n\t\t\t}\n\t\t}\n\t\tif err := recordKeptDeliveryEnd(ctx, tx, post, notice); err != nil {\n\t\t\treturn nil, false, err\n\t\t}\n"
+   }
+  ],
+  "expect": [
+   "the expiry pass stands at notice"
+  ],
+  "notes": "From S25 (edit unchanged; batch tE). Expect rewritten to the cursor row; the old testwait text is gone at 888dfacb."
+ },
+ {
   "id": "t27",
   "check": "c-senders-skip",
   "control": "27. Let the prune delete a release-1 post's row: the row that reads it after 73 hours fails.",
