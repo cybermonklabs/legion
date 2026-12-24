@@ -1,44 +1,3 @@
-// Package daemon is the daemon's composed step. It gives each event to the core that owns it and
-// holds the one table of obligations that every core opens, closes and withdraws through the effects
-// Open, Close and Moot of internal/core. Like every core it reads no clock, database, network or
-// random source and starts no goroutine; the runner applies each event and carries out its effects.
-//
-// # The obligation table
-//
-// An obligation is work the daemon owes, named by its ID: the kind, the subject and the episode the
-// core gave it. The table holds each open obligation as an Entry, and for each kind and subject the
-// highest episode it opened (Highest). StepTable applies one TableEvent to the Table. Time is the
-// runner's monotone time in milliseconds, carried by each event.
-//
-//   - Open at t makes one entry, created at t, when its episode is above the Highest of its kind and
-//     subject, or none was opened; its episode becomes that Highest. An Open at or below it makes
-//     nothing: it is a replay. Its work point is its Until where that is nonzero, else t plus the work
-//     limit of its Bound; its deadline the work point plus the budget P = s/2 + n + 4r, its alert
-//     point the deadline minus 2r and its outage point the deadline minus r. The step asks the runner
-//     for a point event at each of its three points. An Open with no Until and a Bound no core names
-//     is refused: it makes no entry, and the step answers RefuseOpen.
-//   - A point event at or after its point, of an entry, acts once: the work point answers
-//     AtWorkPoint; the alert point answers IssueAlert, which writes the entry on its issue and posts
-//     one alert, tells no agent, the controller included, and comes whatever the owner's turns read;
-//     and the outage point puts the entry in the open outage item, opening the next item where none
-//     is open.
-//   - The owner is never told at the work point itself. The composed step gives AtWorkPoint to the
-//     core that opened the entry, applies the Close or Moot that core answers, and then gives the
-//     table an owner check; an owner check of an entry whose work point came tells its owner, once.
-//     So a wait that its core ends at its work point, such as a declared wait's wake, tells no one.
-//   - A Close must have an outcome valid for its kind; invalid outcomes are refused. Notice
-//     obligations have no valid Close: they end only by withdrawal in this slice, since no event
-//     carries a notice until the session feed returns with the stop route. Other entries end by a
-//     valid Close or a withdrawing Moot. When the last entry of an outage ends, the item ends. A
-//     valid Close or withdrawing Moot of an unheld ID is late at or below its Highest and refused
-//     above it. An invalid Moot is refused.
-//   - The table takes no restart: no field lives only in memory, and the runner tells no core that
-//     it started again.
-//
-// No event moves an entry's deadline or a point, and no event lowers a Highest, so an episode that
-// ended is never opened again. Every list keeps the order of its appends, StepTable returns nil for
-// each list it empties and for no effects, and an effect's ID is minted from the table: the next
-// effect takes LastEffect+1.
 package daemon
 
 import (
@@ -47,8 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// Limits are the composed step's allowances and the work limit of each core.Bound. The proofs hold
-// for every value; DefaultLimits holds the proposed ones.
 type Limits struct {
 	Runner      core.Time
 	Turn        core.Time
@@ -67,7 +24,6 @@ func DefaultLimits() Limits {
 	}
 }
 
-// Work is the work limit of b, and whether a core names b.
 func (l Limits) Work(b core.Bound) (core.Time, bool) {
 	switch b {
 	case core.StartBound:
@@ -78,14 +34,10 @@ func (l Limits) Work(b core.Bound) (core.Time, bool) {
 	return 0, false
 }
 
-// Budget is the escalation budget P = s/2 + n + 4r from an obligation's work point to its deadline:
-// the owner's start s/2 and its turn n, one r for the owner's act, and one r each for the alert and
-// the outage item (R7).
 func (l Limits) Budget() core.Time {
 	return l.Start/2 + l.Turn + 4*l.Runner
 }
 
-// ID names one obligation.
 type ID struct {
 	Kind    string
 	Subject string
@@ -101,8 +53,6 @@ func withdrawing(by core.Withdrawal) bool {
 	return false
 }
 
-// Entry is one open obligation. WorkDue says its work point came; Outage is the outage item it
-// joined, 0 none.
 type Entry struct {
 	ID          ID
 	Owner       string
@@ -117,16 +67,12 @@ type Entry struct {
 	Outage      int64
 }
 
-// Highest is the highest episode of one kind and subject that the table opened.
 type Highest struct {
 	Kind    string
 	Subject string
 	Episode int64
 }
 
-// Table is one project's open obligations in the order they opened, and the Highest of each kind
-// and subject in the order first opened. Outage is the outage item open now, 0 none; LastOutage the
-// last item opened.
 type Table struct {
 	Entries    []Entry
 	Highest    []Highest
@@ -135,7 +81,6 @@ type Table struct {
 	LastEffect core.EffectID
 }
 
-// Point names one of an entry's three points.
 type Point string
 
 const (
@@ -144,7 +89,6 @@ const (
 	PointOutage Point = "outage"
 )
 
-// TableEventKind names the kind of a TableEvent; the field of that kind carries its payload.
 type TableEventKind string
 
 const (
@@ -155,7 +99,6 @@ const (
 	TableOwnerCheck TableEventKind = "owner_check"
 )
 
-// TableEvent is one input of the table. Ref names the entry of a point or an owner check.
 type TableEvent struct {
 	Kind  TableEventKind
 	At    core.Time
@@ -186,32 +129,18 @@ func OwnerCheckEvent(at core.Time, ref ID) TableEvent {
 	return TableEvent{Kind: TableOwnerCheck, At: at, Ref: ref}
 }
 
-// TableEffectKind names the kind of a TableEffect.
 type TableEffectKind string
 
 const (
-	// AskPoint asks the runner for a point event of Ref's Point at At.
-	AskPoint TableEffectKind = "ask_point"
-	// AtWorkPoint tells the core that opened Ref that its work point came.
+	AskPoint    TableEffectKind = "ask_point"
 	AtWorkPoint TableEffectKind = "work_point"
-	// OwnerNotice tells To, Ref's owner, that Ref is open after its work point.
 	OwnerNotice TableEffectKind = "owner_notice"
-	// IssueAlert writes Ref, open at its alert point, on its issue and gives the
-	// deployment's alert route one alert of it. It names no recipient: no agent carries it, and the
-	// project's controller is not told.
-	IssueAlert TableEffectKind = "issue_alert"
-	// OutageJoin puts Ref in the project's outage item Item.
-	OutageJoin TableEffectKind = "outage_join"
-	// OutageEnd ends the outage item Item: no entry of it is open.
-	OutageEnd TableEffectKind = "outage_end"
-	// RefuseOpen answers an Open of Ref that names no work limit: no Until and a Bound no core names.
-	RefuseOpen TableEffectKind = "refuse_open"
-	// RefuseEnd answers a Close or Moot of Ref, an episode above its Highest: one the table never
-	// opened.
-	RefuseEnd TableEffectKind = "refuse_end"
-	// RefuseMoot answers a Moot of Ref whose By names no withdrawing event; it changes nothing.
-	RefuseMoot TableEffectKind = "refuse_moot"
-	// RefuseClose rejects a Close whose outcome is invalid for its obligation kind.
+	IssueAlert  TableEffectKind = "issue_alert"
+	OutageJoin  TableEffectKind = "outage_join"
+	OutageEnd   TableEffectKind = "outage_end"
+	RefuseOpen  TableEffectKind = "refuse_open"
+	RefuseEnd   TableEffectKind = "refuse_end"
+	RefuseMoot  TableEffectKind = "refuse_moot"
 	RefuseClose TableEffectKind = "refuse_close"
 )
 
@@ -225,7 +154,6 @@ type TableEffect struct {
 	Item  int64
 }
 
-// StepTable applies e to t under l.
 func StepTable(l Limits, t Table, e TableEvent) (Table, []TableEffect) {
 	st := &stepping{t: t}
 	switch e.Kind {

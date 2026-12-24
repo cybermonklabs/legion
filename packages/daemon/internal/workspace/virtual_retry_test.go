@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// An init retry of a virtual provision ends where a first provision of the same refs would: these
-// cases each stop a first attempt partway, change the world it left, and hold the retry to the
-// answer an ordinary checkout gives, which is the control.
-
-// failAt is a runner whose first command that matches fails as a process failure would, after
-// which it runs every command: one interrupted init attempt.
 type failAt struct {
 	Runner
 	matches func(Command) bool
@@ -32,13 +26,6 @@ func (r failAt) Run(ctx context.Context, command Command) (Result, error) {
 	return r.Runner.Run(ctx, command)
 }
 
-// A same-pod retry after a virtual provision that failed once it had registered the workspace,
-// with vwsd now unavailable, checks out instead: the earlier attempt's directory at the virtual
-// path, this issue's own workspace of the shared clone and no mount, is taken away before the
-// link, and every further retry ends, whether vwsd is still unavailable or ready again, at the
-// checkout the link names, never in a loop of failed links. The control is a directory at the
-// virtual path that is no workspace of the clone: the retry refuses it, makes no checkout, and
-// leaves it as it was.
 func TestASamePodRetryAfterAFailedVirtualProvisionChecksOut(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -110,10 +97,6 @@ func TestASamePodRetryAfterAFailedVirtualProvisionChecksOut(t *testing.T) {
 	})
 }
 
-// A retry of a virtual provision on the clone an interrupted attempt left follows a default branch
-// renamed in between, as a checkout does: the local HEAD and origin/HEAD name the new default,
-// whether the first attempt failed at its last configuration or ended whole. The control is an
-// ordinary checkout of the same refs.
 func TestAVirtualRetryFollowsADefaultBranchRenamedSinceTheLastAttempt(t *testing.T) {
 	t.Parallel()
 	for _, interrupted := range []bool{true, false} {
@@ -158,10 +141,6 @@ func TestAVirtualRetryFollowsADefaultBranchRenamedSinceTheLastAttempt(t *testing
 	}
 }
 
-// An issue branch deleted from GitHub between an attempt that stopped before registration and its
-// retry is no start of the retry's workspace: the retry registers the workspace at the default
-// branch and its read lists no work, as an ordinary checkout's retry on the same clone does, which
-// is the control.
 func TestAVirtualRetryStartsNoBranchDeletedBeforeRegistration(t *testing.T) {
 	t.Parallel()
 	for _, virtual := range []bool{false, true} {
@@ -215,9 +194,6 @@ func TestAVirtualRetryStartsNoBranchDeletedBeforeRegistration(t *testing.T) {
 	}
 }
 
-// A clone left before its first workspace registration holds fetched issue commits but no role's
-// work. If origin deletes that branch before retry, start at the default branch and do not count
-// the fetched commits as unpublished work. Locally made side heads must still hold the release.
 func TestProvisionRetryAfterOriginDeletesAnUnregisteredBranch(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -276,9 +252,6 @@ func TestProvisionRetryAfterOriginDeletesAnUnregisteredBranch(t *testing.T) {
 	}
 }
 
-// Pruning can reparent a later import onto the initial workspace operation.
-// Origin holding a local commit only at that later import is not initial-fetch provenance.
-// Both release reads must retain the local file and description without evolution history.
 func TestReleaseReadsPreserveLocalWorkAfterProvenancePruning(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"retain-initial-drop-local-creation", "drop-only-initial-import", "drop-all-provenance", "reparent-later-import"} {

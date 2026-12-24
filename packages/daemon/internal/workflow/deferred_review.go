@@ -22,13 +22,6 @@ func (e *Engine) technicalReviewReadOwed(s TaskScope, reviewer record.PhaseRow, 
 	return !owed
 }
 
-// ConflictReviewer is the reviewer's own phases row for pr's task, as store holds it in tx, and
-// false where that task's reviewer's step does not run where it stands (TaskScope.reviewOpen: in
-// reviewing, or at a join whose reviewer's step runs) or the record holds no issue of pr. The task's
-// scope (pullRequestScopeIn) selects the task whose branch pr is on, else the task that merges.
-// taskReviewer reads the role's row where that task stands, as mergeability weighs the conflict
-// it confirms. Every planned step, including one of a plan of one task, reads its own row; a run
-// with no plan rows reads the role's row now.
 func ConflictReviewer(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (record.PhaseRow, bool, error) {
 	issue, err := store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
@@ -121,10 +114,6 @@ func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, s TaskScope, r 
 		Summary: by, Reason: r.reason, Topic: topic})
 }
 
-// HasDeferredReviewDue lets the daemon skip an entry sweep when no review needs it: it answers
-// whether the sweep acts on any due wait (dueWait.acts), and reads no further than the first one.
-// The sweep reads the waits again in its fact's own transaction, so the gate reads a wait's pull
-// request only where acts needs it, and the sweep's read of every other is the only one.
 func HasDeferredReviewDue(ctx context.Context, tx pgx.Tx, records record.Store, project string, at time.Time) (bool, error) {
 	waits, err := dueWaits(ctx, tx, records, project, at)
 	if err != nil {

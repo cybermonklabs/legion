@@ -91,12 +91,6 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 	}
 }
 
-// A long READY packet posts whole and reads back byte for byte. Dispatch bounds a comment body
-// block by block, so a 40,000-unit packet of ordinary paragraphs is taken; its comment.created
-// event carries only the first part of it and says so (body_truncated), which leaves the outbox's
-// marker off the end of the event's body. The runner reads such a body from the comment itself,
-// so the row run again after a crash before its finish finds its own marker and posts nothing,
-// and the issue holds exactly one comment.
 func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -373,9 +367,6 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 	}
 }
 
-// A post Dispatch refuses the same way on every attempt — one block of the body over Dispatch's
-// own block bound — is no retry's to repair. The row finishes and its issue's architect is told
-// Dispatch's own refusal, rather than the row climbing its backoff for ever and telling nobody.
 func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -421,11 +412,6 @@ func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDis
 	}
 }
 
-// A done write posts its reason on the issue before it writes the status, and the reason here is
-// one block over Dispatch's own block bound, which Dispatch refuses on every attempt. Against the
-// real server: no comment is on the issue, the status is set all the same, and the issue's
-// architect is told what was refused and that the status stands. Without that, the daemon's
-// record would read done while the Dispatch issue kept the status it had, and nobody would know.
 func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -484,9 +470,6 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 	}
 }
 
-// The daemon's Dispatch client names itself to a real Dispatch: the access-log line of its call
-// carries the User-Agent `legion-daemon/(devel)`, which a build no release stamps (this test
-// binary) sends, and the /api/v2 path of the issue's row, which the client reads one issue on.
 func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	t.Parallel()
 	served := &syncBuffer{}
@@ -541,11 +524,6 @@ func textLogValue(line, key string) string {
 	return rest
 }
 
-// The daemon's board lane publishes an issue's role sessions to a real Dispatch built from this
-// tree, and the route stores them: the tester's ready claim is the one holder Dispatch lists. Once
-// the claim retires, the next publication sends the empty set and the tester's session leaves the
-// list. The first read is made before the lane runs, so the holder Dispatch lists after it is the
-// publication's own and not a set something else wrote.
 func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -623,16 +601,6 @@ func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.R
 	return read.Holders
 }
 
-// A result's stored role is the one its session holds in the set the daemon last published, and a
-// session whose claim ended records with no role once the daemon publishes the end. Against a real
-// Dispatch built from this tree: the issue's Verification document holds one check, a ready tester
-// claim with session ses-tester is published, and a pass ses-tester records through the results
-// route, naming no role, is stored as the tester's. The claim retires and the daemon publishes the
-// set again, and the next pass is stored with no role, under a pull-request line that says so.
-//
-// The control is the pass recorded after the retirement and before its publication: Dispatch still
-// holds the set that names ses-tester, so it is stored as the tester's. What moves the stored role
-// is the publication, not the retirement in the daemon's own database.
 func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)

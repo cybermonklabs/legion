@@ -55,10 +55,6 @@ func (t fakeDispatchTool) Close() error {
 	return nil
 }
 
-// An answer whose model calls dispatch posts its reply as any answer does: the loop opens the
-// answer's dispatch tool as the agent's session for the question, hands it to the model loop
-// beside gh, and closes it once the answer is done. A loop with no dispatch tool, a daemon that
-// found no dispatch command, hands the model loop none.
 func TestAnAnswerThatCallsDispatchPostsItsReply(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -101,17 +97,6 @@ func TestAnAnswerThatCallsDispatchPostsItsReply(t *testing.T) {
 	}
 }
 
-// The dispatch tool an answer opens is handed where the loop posts that answer's reply
-// (dispatchtool.Place), so the tool refuses a write the model aims there: for a reply in a comment
-// thread, a person's reply on the agent's ask, their answer to the ask and a mention, the ask and
-// the comments the hand-off names, and every comment the thread held when the answer started,
-// read once, the agent's own earlier comment among them: a mention under an ask is handed that ask
-// and its replies, and a mention that is a thread's root the thread read by its own id; for a post
-// of the agent's direct conversation, the post and every comment of its thread; for a message, the
-// comment of the message's id; and for an Envoy message, the session that sent it, which a comment
-// to that session reaches. A thread read that fails costs the answer nothing: the tool is handed
-// the hand-off's comments, a direct post's included, and one warning names the question and the
-// error.
 func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
 	const unreadRoot, unreadDirectRoot = "c0000000-0000-4000-8000-000000000006", "c0000000-0000-4000-8000-000000000007"
 	r := newRig(t)
@@ -200,10 +185,6 @@ func TestTheDispatchToolIsHandedWhereTheAnswerIsPosted(t *testing.T) {
 	}
 }
 
-// A question the daemon stopped while a dispatch call ran is answered again on restart with that
-// call recorded as of unknown outcome, in the dispatch tool's own words, and never looked up on
-// GitHub, which holds nothing of Dispatch's: the gh call of unknown outcome beside it is looked up
-// as before.
 func TestARestartRecordsAnUnknownDispatchCallAndLooksNothingUp(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -241,9 +222,6 @@ func TestARestartRecordsAnUnknownDispatchCallAndLooksNothingUp(t *testing.T) {
 	}
 }
 
-// An answer that passed a bound after it ran writes is the daemon's reply naming each, the
-// dispatch writes beside the gh ones: every dispatch call that ran a command but a read, and no
-// read and no call the tool refused.
 func TestAFaultedAnswerNamesItsDispatchWrites(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -280,9 +258,6 @@ func TestAFaultedAnswerNamesItsDispatchWrites(t *testing.T) {
 	}
 }
 
-// A question forwarded to the running agent names each call the loop already made with its tool,
-// in its text and its payload, so a dispatch write is never read as a gh one. The claim starts
-// during the answer, which the daemon ends for it (answer.Ended).
 func TestAForwardedQuestionNamesEachCallsTool(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)

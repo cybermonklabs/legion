@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// sendOwnWrite keeps the row of a write whose answer is a 5xx or was lost, since that write may
-// have landed (own_status_write.go). The route's log and answer must keep that uncertainty, as they
-// do for KEY_COMMITTED: neither may say that Dispatch refused the write or that nothing was written.
-// So it is for every other answer whose row sendOwnWrite keeps: a 4xx that names no key back, a
-// 408 or a 429, KEY_IN_FLIGHT, an ISSUE_CHANGED that names no key back, which the route answers 409
-// as Dispatch's own, KEY_REUSED, and a fresh refusal of the same write sent again under the key of
-// its standing row, which proves nothing of that row's first request.
 func TestAStatusWriteThatMayHaveLandedClaimsNeitherARefusalNorNoWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -96,19 +89,6 @@ func TestAStatusWriteThatMayHaveLandedClaimsNeitherARefusalNorNoWrite(t *testing
 
 const writeBackUnsettledLine = "api: an acceptance's fact did not take, and Dispatch did not settle the write of its status back, which may have landed; the act's set-back stands for the outbox"
 
-// The other answers of the daemon's own status writes keep to the same rule: an answer whose write
-// may have landed says so and claims no refusal, and an answer whose write was never sent names
-// what failed in its place, not the write. rerun_child's and release_children's write that a 5xx
-// answers is answered as set_status's (the test above), with the line of a write whose outcome
-// the daemon cannot tell; release_children's also names the children the request wrote before it,
-// and so does its write that KEY_COMMITTED answers, with that answer's own words and the same next
-// step.
-// set_status's read before its write that fails sent no write: its answer names that read, with
-// the read's code, and its line is the one of a write that did not land. A sign_off whose fact
-// fails and whose write back a 5xx answers names that write back as one that may have landed,
-// with a line of its own, and its set-back stands for the outbox. A sign_off whose reading
-// another status write holds names the fence of that write, or the read after it, that failed,
-// under DISPATCH_FAILED whatever code that call carries: Dispatch refused no write of it.
 func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t *testing.T) {
 	t.Parallel()
 	failedAfterCommit := &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "the server failed after its commit"}

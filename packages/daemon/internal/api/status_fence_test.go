@@ -62,11 +62,6 @@ var fencedRows = []fencedRow{
 	}},
 }
 
-// The controller's set_status carries the sequence of the reading it decided on, and the daemon
-// writes at that sequence: a person's icebox that lands between the controller's reading and its
-// todo is kept, the route answers 409 ISSUE_CHANGED naming the issue, and the record and the
-// outbox take nothing. The wire row goes through the real client, so the sequence is the member
-// Dispatch reads, expected_sequence.
 func TestAControllerStatusWriteOverAPersonsNewerMoveIsRefusedIssueChanged(t *testing.T) {
 	t.Parallel()
 	for _, row := range fencedRows {
@@ -103,8 +98,6 @@ func TestAControllerStatusWriteOverAPersonsNewerMoveIsRefusedIssueChanged(t *tes
 	}
 }
 
-// The same write with no move between the reading and the write lands at the reading's sequence,
-// and the record takes it in the request, at the sequence of the write's own event.
 func TestAControllerStatusWriteWithNoMoveBetweenLands(t *testing.T) {
 	t.Parallel()
 	for _, row := range fencedRows {
@@ -136,12 +129,6 @@ func TestAControllerStatusWriteWithNoMoveBetweenLands(t *testing.T) {
 	}
 }
 
-// A set_status whose expectedSequence is not the issue's last_seq in Dispatch, one below it or one
-// above it, is refused by the route's read of Dispatch, which shows the issue at another sequence,
-// before any write: the route answers 409 ISSUE_CHANGED saying that the sequence is not the issue's
-// last_seq, because the issue changed after the reading at it or it is no sequence of the issue,
-// and nothing is written: Dispatch shows the issue as before the call, and the record and the
-// outbox take nothing of it.
 func TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -184,10 +171,6 @@ func TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged(t *testin
 	}
 }
 
-// A set_status that carries no sequence, or one below 1, is a request with a blank field, refused
-// first as every blank field is: 400 MISSING_FIELD naming expectedSequence, before anything is
-// read or written. Go's int64 cannot tell an absent member from 0, and Dispatch takes a write with
-// no expected_sequence as unfenced, so neither may reach the write.
 func TestASetStatusWithNoSequenceWritesNothing(t *testing.T) {
 	t.Parallel()
 	for _, grant := range controllerGrantMints {
@@ -212,13 +195,6 @@ func TestASetStatusWithNoSequenceWritesNothing(t *testing.T) {
 	}
 }
 
-// The one status writer of the routes (setDispatchStatus) writes only at the sequence of a reading.
-// A reading at no sequence, below 1, is refused 500 STATUS_WRITE_UNFENCED and nothing is written:
-// Dispatch takes a write with no expected_sequence as unfenced, and would write it over a person's
-// move. Its one line names the route, the issue, the caller and the sequence it had. set_status
-// refuses such a request before the writer (TestASetStatusWithNoSequenceWritesNothing), so the
-// writer is called directly for it and for rerun_child; release_children reaches the writer with
-// the reading its own Dispatch read answered, which here carries no sequence.
 func TestAStatusWriteWithNoSequenceIsRefusedUnfenced(t *testing.T) {
 	t.Parallel()
 	unfenced := func(t *testing.T, h *harness, statuses *statusRecorder, answer *httptest.ResponseRecorder, want statusCall, shown dispatch.Issue) {
@@ -282,13 +258,6 @@ const (
 	secondReleased = "LEGION-302"
 )
 
-// release_children writes each child at the sequence of its own reading in the request, the one it
-// judged the child on. A person's icebox that lands on the second child of a wave after the release
-// read it is kept: the release answers 409 ISSUE_CHANGED naming that child and the child written
-// before it, and what the request did before the refused write stands, which the architect's call
-// of the same wave again finishes: the first child's write, the record of a child that was already
-// todo, and an adoption. The record takes nothing from the refused write. The same wave with no
-// move writes both children at their own readings.
 func TestReleaseChildrenOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T) {
 	t.Parallel()
 	refusedSecond := func(t *testing.T, h *harness, statuses *statusRecorder, architect liveClaim) string {
@@ -375,10 +344,6 @@ func TestReleaseChildrenOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T)
 	})
 }
 
-// A release that wrote its first child before a held row refuses its second child still discloses
-// the first write in its 409. Only the second child has no status request or new intent: the
-// daemon fences its earlier writer without changing its row or asker. The same-wave retry guidance
-// and the accounting of earlier writes are shared with Dispatch's sequence refusal.
 func TestReleaseChildrenDisclosesAnEarlierWriteWhenAHeldChildRefusesTheWave(t *testing.T) {
 	t.Parallel()
 	h, statuses := releaseHarness(t, true)
@@ -460,11 +425,6 @@ func rerunHarness(t *testing.T) (*harness, *statusRecorder, liveClaim, record.Is
 	return h, statuses, architect, *recordedChild(t, h, statusChild)
 }
 
-// rerun_child reads the child from Dispatch in its request. A person's icebox that Dispatch shows
-// and the record has not taken yet stops the rerun: the reading shows another status than the
-// record's, so the route answers 409 ISSUE_CHANGED naming both statuses and writes nothing. The
-// answer sends the architect to the child in Dispatch (dispatch read), and not to read_record,
-// which withholds the record's Dispatch status.
 func TestRerunChildOverAMoveTheRecordHasNotTakenIsRefusedIssueChanged(t *testing.T) {
 	t.Parallel()
 	h, statuses, architect, before := rerunHarness(t)
@@ -489,9 +449,6 @@ func TestRerunChildOverAMoveTheRecordHasNotTakenIsRefusedIssueChanged(t *testing
 	}
 }
 
-// rerun_child writes at the sequence of its own reading of the child, so a person's icebox that
-// lands after that reading is kept: Dispatch refuses the write, the route answers 409 ISSUE_CHANGED
-// naming the child, and the record takes nothing from the refused write.
 func TestRerunChildOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T) {
 	t.Parallel()
 	h, statuses, architect, before := rerunHarness(t)
@@ -512,11 +469,6 @@ func TestRerunChildOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T) {
 	}
 }
 
-// A comment on a done child, and a role-holder change, move its Dispatch sequence and no status
-// event follows them, so the record's sequence stays at its last status event. The rerun fences on
-// its own reading in the request, not on the record's sequence, so it lands at the reading's
-// sequence and starts the child's next run. A fence on the record's sequence would refuse it with
-// no retry that clears it.
 func TestRerunChildAfterACommentOnTheChildLands(t *testing.T) {
 	t.Parallel()
 	h, statuses, architect, _ := rerunHarness(t)

@@ -11,27 +11,20 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, ReactNode, RefObject } from "react";
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useEffectEvent,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, NavigationType, useNavigationType } from "react-router-dom";
 
-import { projectIssuesQuery, projectIssuesQueryKey, userStateQuery } from "../../api/queries";
+import { type BoardReadScope, boardPageQuery, boardProjectKey } from "../../api/board-reads";
+import { projectLabelsQuery, userStateQuery } from "../../api/queries";
 import type { IssueSummary, UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { ControlRow } from "../../components/ControlRow";
 import { EmptyState } from "../../components/EmptyState";
+import { useFocusLossOwner } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { Pill, StatusPill } from "../../components/Pill";
@@ -69,6 +62,9 @@ import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { useUserPreference } from "../shell/userPreference";
+import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
+import { useBoardCellRead } from "./board-cell-read";
+import { useBoardClaimRoster } from "./board-claim-roster";
 import {
   announceMove,
   type BoardFocus,
@@ -81,15 +77,15 @@ import {
   type BoardColumn,
   type BoardLane,
   dropTarget,
-  groupIssuesByLane,
-  groupIssuesByStatus,
   type IssueStatus,
+  issueStatuses,
   laneColumnId,
   laneDropTarget,
   laneFromKey,
   laneKey,
   laneLabel,
   type PriorityLane,
+  priorityLanes,
   statusLabel,
 } from "./board-model";
 import { useBoardMoves } from "./board-moves";
@@ -98,6 +94,7 @@ import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
 import { LabelsGroup, OpenedLabelsContext } from "./LabelsGroup";
 import { issueIsUnread, UnreadDot } from "./UnreadDot";
+import { usePriorityPick } from "./usePriorityPick";
 
 const boardCollisionDetection: CollisionDetection = (args) => {
   const pointerCollisions = pointerWithin(args);
@@ -212,14 +209,29 @@ function IssueCard({
 const BoardColumnView = memo(function BoardColumnView({
   column,
   lane,
+  scope,
   userState,
 }: {
   column: BoardColumn;
   lane?: PriorityLane;
   userState: UserState | undefined;
+  scope: BoardReadScope;
 }): ReactNode {
   const { isOver, setNodeRef } = useDroppable({
     id: lane === undefined ? `status:${column.status}` : laneColumnId(column.status, lane),
+  });
+  const root = useRef<HTMLElement>(null);
+  const end = useRef<HTMLButtonElement>(null);
+  const setRoot = useCallback(
+    (node: HTMLElement | null) => {
+      root.current = node;
+      setNodeRef(node);
+    },
+    [setNodeRef]
+  );
+  const read = useBoardCellRead(root, end, scope.project, scope.filters, {
+    status: column.status,
+    ...(lane === undefined ? {} : { lane }),
   });
 
   return (
@@ -228,7 +240,7 @@ const BoardColumnView = memo(function BoardColumnView({
       className={`w-72 shrink-0 snap-start ${boardFocusRing}`}
       data-board-column={column.status}
       data-board-lane={lane === undefined ? undefined : laneKey(lane)}
-      ref={setNodeRef}
+      ref={setRoot}
       tabIndex={-1}
     >
       <header
@@ -239,10 +251,12 @@ const BoardColumnView = memo(function BoardColumnView({
           className={`flex items-center justify-between gap-2 text-base font-semibold ${textPrimaryOnSurface}`}
         >
           <StatusPill>{statusLabel(column.status)}</StatusPill>
-          <Pill>{column.issues.length}</Pill>
+          <Pill>{column.total ?? "–"}</Pill>
         </div>
       </header>
-      {column.issues.length === 0 ? (
+      {column.total !== 0 && column.issues.length === 0 ? (
+        <LoadingSkeleton label={`Loading ${statusLabel(column.status)} cards`} />
+      ) : column.issues.length === 0 ? (
         <div
           className={`mt-3 min-h-40 rounded-xl border border-dashed px-3 py-6 text-center text-xs ${textMutedOnCanvas} ${
             isOver ? selectedCardBorder : borderStrong
@@ -268,6 +282,20 @@ const BoardColumnView = memo(function BoardColumnView({
           </div>
         </SortableContext>
       )}
+      {read.hasMore ? (
+        <button
+          className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm ${borderDefault} ${boardFocusRing}`}
+          data-board-next
+          disabled={read.loadingMore}
+          onClick={() => {
+            void read.loadMore({ cancelRefetch: false });
+          }}
+          ref={end}
+          type="button"
+        >
+          Load more {statusLabel(column.status)} cards
+        </button>
+      ) : null}
     </section>
   );
 });
@@ -277,13 +305,15 @@ const BoardLaneRow = memo(function BoardLaneRow({
   dragging,
   isCollapsed,
   userState,
+  scope,
 }: {
   boardLane: BoardLane;
   dragging: boolean;
   isCollapsed: (status: IssueStatus) => boolean;
   userState: UserState | undefined;
+  scope: BoardReadScope;
 }): ReactNode {
-  const count = boardLane.columns.reduce((total, column) => total + column.issues.length, 0);
+  const count = boardLane.columns.reduce((total, column) => total + (column.total ?? 0), 0);
   const drawsCard = boardLane.columns.some(
     (column) => column.issues.length > 0 && !isCollapsed(column.status)
   );
@@ -293,7 +323,7 @@ const BoardLaneRow = memo(function BoardLaneRow({
         className={`mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide ${textSecondaryOnSurface}`}
       >
         {laneLabel(boardLane.lane)}
-        <Pill>{count}</Pill>
+        <Pill>{boardLane.columns.every((column) => column.total !== undefined) ? count : "–"}</Pill>
       </h2>
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label is given only with role="group", while the lane draws no card and keeps its Tab stop */}
       <div
@@ -307,12 +337,18 @@ const BoardLaneRow = memo(function BoardLaneRow({
         <div className="flex w-max items-stretch gap-4">
           {boardLane.columns.map((column) =>
             isCollapsed(column.status) ? (
-              <CollapsedColumn column={column} key={column.status} lane={boardLane.lane} />
+              <CollapsedColumn
+                column={column}
+                key={column.status}
+                lane={boardLane.lane}
+                scope={scope}
+              />
             ) : (
               <BoardColumnView
                 column={column}
                 key={column.status}
                 lane={boardLane.lane}
+                scope={scope}
                 userState={userState}
               />
             )
@@ -346,23 +382,36 @@ export function IssueBoard({
 }): ReactNode {
   const queryClient = useQueryClient();
   const openedLabels = useOpenedGroups();
-  const allIssues = useQuery(projectIssuesQuery(project, []));
-  const filters = useIssueFilters(allIssues.data);
-  const { activeFilterCount, activeFilters, labels, matches, setLabels } = filters;
-  const queryKey = projectIssuesQueryKey(project, labels);
-  const labelledIssues = useQuery({
-    ...projectIssuesQuery(project, labels),
-    enabled: labels.length > 0,
-  });
-  const issues = labels.length === 0 ? allIssues : labelledIssues;
-  const userState = useQuery(userStateQuery());
-  const availableLabels = useMemo(
-    () =>
-      [...new Set((allIssues.data ?? []).flatMap((issue) => issue.labels ?? []))].sort(
-        (left, right) => left.localeCompare(right)
-      ),
-    [allIssues.data]
+  const filters = useIssueFilters();
+  const { activeFilterCount, activeFilters, labels, setLabels } = filters;
+  const scope = useMemo<BoardReadScope>(
+    () => ({
+      project,
+      lanes,
+      filters: {
+        ...(labels.length > 0 ? { label: [...labels] } : {}),
+        ...(filters.search.trim() === "" ? {} : { q: filters.search.trim() }),
+        ...(filters.needsYou ? { open_asks: true } : {}),
+        ...(filters.unread ? { unread: true } : {}),
+        ...(filters.unclaimed ? { claim: "takeable" } : {}),
+        ...(filters.roots ? { roots: true } : {}),
+      },
+    }),
+    [
+      project,
+      lanes,
+      labels,
+      filters.search,
+      filters.needsYou,
+      filters.unread,
+      filters.unclaimed,
+      filters.roots,
+    ]
   );
+  const projection = useBoardProjection(scope);
+  useBoardClaimRoster(project, filters.unclaimed);
+  const moveView = useMemo(() => boardMoveView(queryClient, scope), [queryClient, scope]);
+  const userState = useQuery(userStateQuery());
   const noIdentityFiltersExpanded = labels.length > 0;
   const [filtersExpanded, setFiltersExpanded] = useUserPreference(
     "project.issue-filters",
@@ -371,16 +420,17 @@ export function IssueBoard({
     { failed: noIdentityFiltersExpanded, pending: noIdentityFiltersExpanded }
   );
   const filterPanel = useNestedPanels<"labels">(filtersExpanded);
+  const labelsPanel = filterPanel("labels");
+  const { data: availableLabels = [] } = useQuery({
+    ...projectLabelsQuery(project),
+    enabled: filtersExpanded,
+  });
   const [pressedOpen, setPressedOpen] = useState(false);
   const openFilterPanel = (open: boolean) => {
     setPressedOpen(open);
     if (open !== filtersExpanded) setFiltersExpanded(open);
   };
-  const isVisible = useCallback(
-    (issue: IssueSummary) => matches(issue, userState.data?.[issue.key]?.last_read_seq ?? 0),
-    [matches, userState.data]
-  );
-  const { error, moveCard, moveCardToLane, question } = useBoardMoves(project, labels, isVisible);
+  const { error, moveCard, moveCardToLane, question } = useBoardMoves(project, moveView);
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } })
@@ -390,7 +440,7 @@ export function IssueBoard({
   const clickBelongsToDrop = useRef(false);
   const { pathname } = usePageAddress();
   const pushed = useNavigationType() === NavigationType.Push;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the Board's mount is the trigger (`ProjectPage` keys it by its project); its lanes, opening press and address are read as they stand
+  // ProjectPage remounts the Board when its project changes. Record the first load at that mount.
   useEffect(
     () =>
       startFirstLoad(
@@ -430,32 +480,31 @@ export function IssueBoard({
     clickBelongsToDrop.current = true;
     setDragging(false);
   };
-  const columns = useMemo(
-    () => (issues.data === undefined ? [] : groupIssuesByStatus(issues.data.filter(isVisible))),
-    [issues.data, isVisible]
-  );
-  const boardLanes = useMemo(
-    () =>
-      !lanes || issues.data === undefined ? [] : groupIssuesByLane(issues.data.filter(isVisible)),
-    [lanes, issues.data, isVisible]
-  );
+  const columnsForLane = (lane?: PriorityLane): BoardColumn[] =>
+    issueStatuses.map((status) => {
+      const view =
+        projection.snapshot[boardCellId({ status, ...(lane === undefined ? {} : { lane }) })];
+      return { status, issues: view?.cards ?? [], total: view?.count };
+    });
+  const columns = lanes ? [] : columnsForLane();
+  const boardLanes = lanes
+    ? priorityLanes.map((lane) => ({ lane, columns: columnsForLane(lane) }))
+    : [];
   const onDragEnd = ({ active, over }: DragEndEvent) => {
     landCard();
-    const current = queryClient.getQueryData<IssueSummary[]>(queryKey);
-    if (over === null || current === undefined) {
-      return;
-    }
-    const visible = current.filter(isVisible);
+    if (over === null) return;
+    const key = String(active.id);
+    const visible = moveView.cards();
     if (lanes) {
-      const target = laneDropTarget(visible, String(active.id), String(over.id));
+      const target = laneDropTarget(visible, key, String(over.id));
       if (target !== undefined) {
-        void moveCardToLane(String(active.id), target.status, target.lane, target.insertionIndex);
+        moveWithFocus(key, target, target.lane, "drag");
       }
       return;
     }
-    const target = dropTarget(visible, String(active.id), String(over.id));
+    const target = dropTarget(visible, key, String(over.id));
     if (target !== undefined) {
-      void moveCard(String(active.id), target.status, target.insertionIndex);
+      moveWithFocus(key, target, undefined, "drag");
     }
   };
   const isCollapsed = useCallback(
@@ -465,6 +514,7 @@ export function IssueBoard({
   const [announcement, setAnnouncement] = useState("");
   const moveFocus = useRef<{
     key: string;
+    column: string;
     held: Element;
     scrolled: boolean;
     at: readonly number[];
@@ -472,35 +522,46 @@ export function IssueBoard({
     press: object;
     ended: boolean;
   } | null>(null);
+  const focusedPriority = useRef<{ element: Element; key: string } | null>(null);
+  const followsPriorityPick = usePriorityPick();
   const lastPressedKey = useRef<string | null>(null);
   const questionTookFocusFrom = useRef<Element | null>(null);
   const boardNode = (selector: string) => boardRef.current?.querySelector<HTMLElement>(selector);
-  const projectReads = { queryKey: projectIssuesQueryKey(project, []) };
-  const readsOut = useIsFetching(projectReads);
-  const drawnList = useRef<readonly IssueSummary[] | undefined>(undefined);
+  const projectReads = { queryKey: boardProjectKey(project) };
+  const nextFocus = useRef<{
+    held: HTMLElement;
+    column: string;
+    shown: number;
+    move?: { key: string; status: IssueStatus; lane: PriorityLane | undefined };
+  } | null>(null);
+  const neighbourPress = useRef<object | null>(null);
   const laneColumnSelector = (status: IssueStatus, laneId: string | null): string =>
     laneId === null
       ? `[data-board-column="${status}"]`
       : `[data-board-column="${status}"][data-board-lane="${laneId}"]`;
-  const handFocusToClaimedCard = useEffectEvent(() => {
-    drawnList.current = issues.data;
+  const readPriorityLoss = (): boolean => {
+    const lost = focusedPriority.current;
+    if (lost === null || lost.element.isConnected || !focusOnDocument()) return false;
+    if (!followsPriorityPick(lost)) return false;
+    focusedPriority.current = null;
+    const trigger = boardNode(`[data-board-card="${lost.key}"]`)?.querySelector<HTMLElement>(
+      PRIORITY_TRIGGER_SELECTOR
+    );
+    if (trigger == null) return false;
+    trigger.focus();
+    return document.activeElement === trigger;
+  };
+  const readMoveFocusLoss = (): boolean => {
     const claim = moveFocus.current;
-    if (claim === null) return;
+    if (claim === null) return readPriorityLoss();
     const stands =
       document.activeElement === claim.held || (!claim.held.isConnected && focusOnDocument());
     if (!stands) {
       moveFocus.current = null;
-      return;
+      return readPriorityLoss();
     }
     const reading = queryClient.isFetching(projectReads) > 0;
-    const now = (queryClient.getQueryData<IssueSummary[]>(queryKey) ?? []).find(
-      (issue) => issue.key === claim.key
-    );
-    const cell = now?.status as IssueStatus | undefined;
-    const rail =
-      now !== undefined && cell !== undefined && isVisible(now) && isCollapsed(cell)
-        ? boardNode(laneColumnSelector(cell, lanes ? laneKey(issuePriority(now).level) : null))
-        : undefined;
+    const rail = boardNode(claim.column);
     const landing = boardNode(`[data-board-card="${claim.key}"]`) ?? rail ?? null;
     if (landing !== null && landing !== document.activeElement) {
       claim.held = landing;
@@ -509,11 +570,32 @@ export function IssueBoard({
       claim.at = claim.where();
     }
     if (claim.ended && !reading) moveFocus.current = null;
-  });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the board's draws and the end of its reads are the trigger - `columns` and `boardLanes` draw the cards, `isCollapsed` draws Icebox and Done as rails or as columns, and `readsOut` ends the claim of a move whose last read drew nothing - and the hand-off reads the claim from its ref and the rest as that draw left it
-  useEffect(() => {
-    handFocusToClaimedCard();
-  }, [columns, boardLanes, isCollapsed, readsOut]);
+    return landing !== null && document.activeElement === landing;
+  };
+  useFocusLossOwner(boardRef, readMoveFocusLoss);
+
+  useLayoutEffect(() => {
+    readMoveFocusLoss();
+  }, [columns, boardLanes, isCollapsed, projection.reading]);
+  useLayoutEffect(() => {
+    const next = nextFocus.current;
+    if (next === null) return;
+    if (document.activeElement !== next.held) {
+      nextFocus.current = null;
+      return;
+    }
+    const cards = boardNode(next.column)?.querySelectorAll<HTMLElement>(CARD_SELECTOR);
+    const firstNew = cards?.[next.shown];
+    if (firstNew !== undefined) {
+      nextFocus.current = null;
+      if (next.move === undefined) {
+        firstNew.focus();
+      } else {
+        const { key, status, lane } = next.move;
+        moveWithFocus(key, { status, insertionIndex: next.shown }, lane, "keys");
+      }
+    }
+  }, [projection.snapshot]);
   const focusedLaneColumns = (laneId: string | null): BoardColumn[] =>
     lanes && laneId !== null
       ? (boardLanes.find((entry) => laneKey(entry.lane) === laneId)?.columns ?? [])
@@ -544,7 +626,26 @@ export function IssueBoard({
   const rove = (key: RoveKey) => {
     const laneId = currentLaneId();
     const laneColumns = focusedLaneColumns(laneId);
-    const target = focusTarget(laneColumns, isCollapsed, currentFocus(), key);
+    const active = currentFocus();
+    const cell =
+      active === null ? undefined : laneColumns.find(({ status }) => status === active.status);
+    if (
+      key === "j" &&
+      active !== null &&
+      cell !== undefined &&
+      active.index !== null &&
+      active.index === cell.issues.length - 1
+    ) {
+      const column = laneColumnSelector(active.status, laneId);
+      const more = boardNode(`${column} [data-board-next]:not(:disabled)`);
+      const held = document.activeElement;
+      if (more != null && held instanceof HTMLElement) {
+        nextFocus.current = { held, column, shown: cell.issues.length };
+        more.click();
+        return;
+      }
+    }
+    const target = focusTarget(laneColumns, isCollapsed, active, key);
     const issue =
       target.index === null
         ? undefined
@@ -562,38 +663,98 @@ export function IssueBoard({
     }
     const laneId = currentLaneId();
     const laneColumns = focusedLaneColumns(laneId);
+    const lane = laneId === null ? undefined : laneFromKey(laneId);
+    const from = laneColumns.find((column) => column.issues.some((card) => card.key === key));
+    if (direction === "down" && from?.issues.at(-1)?.key === key) {
+      const column = laneColumnSelector(from.status, laneId);
+      const more = boardNode(`${column} [data-board-next]:not(:disabled)`);
+      const held = document.activeElement;
+      if (more != null && held instanceof HTMLElement) {
+        nextFocus.current = {
+          held,
+          column,
+          shown: from.issues.length,
+          move: { key, status: from.status, lane },
+        };
+        more.click();
+        return;
+      }
+    }
     const target = keyboardMove(laneColumns, key, direction);
     if (target === undefined) {
       return;
     }
+    const arrival = laneColumns.find((column) => column.status === target.status);
+    if (
+      (direction === "prev" || direction === "next") &&
+      arrival?.issues.length === 0 &&
+      arrival.total !== 0
+    ) {
+      const press = {};
+      neighbourPress.current = press;
+      const address = { status: target.status, ...(lane === undefined ? {} : { lane }) };
+      void queryClient.fetchInfiniteQuery(boardPageQuery(project, scope.filters, address)).then(
+        () => {
+          if (neighbourPress.current === press && cardAround(document.activeElement) === pressed) {
+            moveWithFocus(key, target, lane, "keys");
+          }
+        },
+        () => {
+          if (neighbourPress.current === press)
+            setAnnouncement("Could not load the move destination.");
+        }
+      );
+      return;
+    }
+    neighbourPress.current = null;
+    moveWithFocus(key, target, lane, "keys");
+  };
+  function moveWithFocus(
+    key: string,
+    target: { status: IssueStatus; insertionIndex: number },
+    lane: PriorityLane | undefined,
+    madeBy: "drag" | "keys"
+  ): void {
+    const pressed = boardNode(`[data-board-card="${key}"]`);
     const press = {};
     lastPressedKey.current = key;
     if (moveFocus.current?.key !== key) moveFocus.current = null;
-    const scrollBox = pressed.closest('[data-layout-scroll="board"]');
-    const scroller = whatScrolls(pressed);
+    const scrollBox = pressed?.closest('[data-layout-scroll="board"]');
+    const scroller = pressed == null ? null : whatScrolls(pressed);
     const where = () => [window.scrollX, whereTheReaderIs(scroller), scrollBox?.scrollLeft ?? 0];
     const pressedAt = where();
     const movedSince = (at: readonly number[]) =>
       where().some((now, index) => Math.abs(now - (at[index] ?? now)) > 1);
-    const lane: PriorityLane | undefined = laneId === null ? undefined : laneFromKey(laneId);
     const inTheCard = (node: Element | null) =>
       node !== null && cardAround(node)?.dataset.boardCard === key;
     const claim = () => (moveFocus.current?.press === press ? moveFocus.current : null);
     const ours = (node: Element | null): node is Element =>
       inTheCard(node) || (node !== null && node === claim()?.held);
     const claimFocus = (held: Element, scrolled: boolean) => {
-      moveFocus.current = { at: where(), ended: false, held, key, press, scrolled, where };
+      moveFocus.current = {
+        at: where(),
+        column: laneColumnSelector(target.status, lane === undefined ? null : laneKey(lane)),
+        ended: false,
+        held,
+        key,
+        press,
+        scrolled,
+        where,
+      };
     };
     const placed = () => {
-      const column = (queryClient.getQueryData<IssueSummary[]>(queryKey) ?? []).filter(
-        (issue) =>
-          issue.status === target.status &&
-          isVisible(issue) &&
-          (lane === undefined || issuePriority(issue).level === lane)
-      );
-      const position = column.findIndex((issue) => issue.key === key);
-      if (position !== -1) {
-        setAnnouncement(announceMove(key, target.status, position + 1, column.length));
+      if (madeBy === "keys") {
+        const column = moveView
+          .cards()
+          .filter(
+            (issue) =>
+              issue.status === target.status &&
+              (lane === undefined || issuePriority(issue).level === lane)
+          );
+        const position = column.findIndex((issue) => issue.key === key);
+        if (position !== -1) {
+          setAnnouncement(announceMove(key, target.status, position + 1, column.length));
+        }
       }
       const active = document.activeElement;
       const stood = ours(active) ? active : questionTookFocusFrom.current;
@@ -619,13 +780,11 @@ export function IssueBoard({
     void moved.finally(() => {
       const own = claim();
       if (own === null) return;
-      const drawOwed =
-        queryClient.isFetching(projectReads) > 0 ||
-        queryClient.getQueryData(queryKey) !== drawnList.current;
+      const drawOwed = queryClient.isFetching(projectReads) > 0 || !own.held.isConnected;
       if (drawOwed) own.ended = true;
       else moveFocus.current = null;
     });
-  };
+  }
   const focusedCard = () => cardAround(document.activeElement) !== null;
   const copyFocusedCard = (form: "key" | "reference") => {
     const key = cardAround(document.activeElement)?.dataset.boardCard;
@@ -794,6 +953,7 @@ export function IssueBoard({
         className="mb-4"
         search={{
           label: "Search issues",
+          maxLength: 200,
           onChange: filters.setSearch,
           placeholder: "Search by key or title",
           value: filters.search,
@@ -802,7 +962,7 @@ export function IssueBoard({
           children: () => (
             <>
               <MultiSelect
-                {...filterPanel("labels")}
+                {...labelsPanel}
                 emptyMessage="No labels yet."
                 label="Labels"
                 onChange={setLabels}
@@ -829,7 +989,7 @@ export function IssueBoard({
           stacked: true,
         }}
       />
-      <UnclaimedUnchecked reason={filters.unclaimedUnchecked} />
+      <UnclaimedUnchecked reason={projection.claimWarning} />
     </>
   );
   const questionDialog =
@@ -839,12 +999,20 @@ export function IssueBoard({
         <ParentStatusDialog question={question} />
       </>
     );
-  const body = issues.isPending ? (
-    <LoadingSkeleton label="Loading board" />
-  ) : issues.isError ? (
-    <p className={textSecondaryOnSurface}>Could not load board.</p>
-  ) : (
-    <section aria-label="Project board" className="min-w-0" ref={boardRef}>
+  const body = (
+    <section
+      aria-busy={projection.loading}
+      aria-label={projection.loading ? "Loading project board" : "Project board"}
+      className="min-w-0"
+      onFocusCapture={(event) => {
+        const { target } = event;
+        const key = target.matches(PRIORITY_TRIGGER_SELECTOR)
+          ? cardAround(target)?.dataset.boardCard
+          : undefined;
+        focusedPriority.current = key === undefined ? null : { element: target, key };
+      }}
+      ref={boardRef}
+    >
       {error === undefined ? null : (
         <div
           aria-live="assertive"
@@ -857,21 +1025,23 @@ export function IssueBoard({
       <p aria-label="Board announcements" aria-live="polite" className="sr-only" role="status">
         {announcement}
       </p>
-      {issues.data.length === 0 ? (
-        labels.length === 0 ? (
-          <EmptyState
-            elementTiming="board-empty"
-            label="Empty project board"
-            message="No issues in this project."
-          />
-        ) : (
-          <EmptyState
-            elementTiming="board-empty"
-            label="No matching project issues"
-            message="No issues match these filters."
-          />
-        )
-      ) : (
+      {projection.empty ? (
+        <EmptyState
+          elementTiming="board-empty"
+          label={activeFilterCount === 0 ? "Empty project board" : "No matching project issues"}
+          message={
+            activeFilterCount === 0
+              ? "No issues in this project."
+              : "No issues match these filters."
+          }
+        />
+      ) : null}
+      {projection.error === null ? null : (
+        <p className={textSecondaryOnSurface} role="alert">
+          Could not load some board columns.
+        </p>
+      )}
+      <div hidden={projection.empty}>
         <DndContext
           accessibility={{
             screenReaderInstructions: {
@@ -893,6 +1063,7 @@ export function IssueBoard({
                   dragging={dragging}
                   isCollapsed={isCollapsed}
                   key={laneKey(boardLane.lane)}
+                  scope={scope}
                   userState={userState.data}
                 />
               ))}
@@ -907,11 +1078,12 @@ export function IssueBoard({
               <div className="flex w-max items-stretch gap-4">
                 {columns.map((column) =>
                   isCollapsed(column.status) ? (
-                    <CollapsedColumn column={column} key={column.status} />
+                    <CollapsedColumn column={column} key={column.status} scope={scope} />
                   ) : (
                     <BoardColumnView
                       column={column}
                       key={column.status}
+                      scope={scope}
                       userState={userState.data}
                     />
                   )
@@ -920,7 +1092,7 @@ export function IssueBoard({
             </div>
           )}
         </DndContext>
-      )}
+      </div>
     </section>
   );
   return (

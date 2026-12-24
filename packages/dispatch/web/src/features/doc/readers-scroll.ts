@@ -17,21 +17,46 @@ function keyOf(event: Event): string | undefined {
   return event instanceof KeyboardEvent ? event.key : undefined;
 }
 
-let thePagesOwnScroll: (scroll: Event) => boolean = () => false;
+let thePagesOwnScroll: (box: HTMLElement | null, mark: number) => boolean = () => false;
 
-export function knowThePagesOwnScroll(test: (scroll: Event) => boolean): void {
+let pageScrollsRecorded: () => number = () => 0;
+
+export function knowThePagesOwnScroll(
+  test: (box: HTMLElement | null, mark: number) => boolean,
+  count: () => number
+): void {
   thePagesOwnScroll = test;
+  pageScrollsRecorded = count;
 }
 
 let aPressIsHeld = false;
+let pressBeganAt = 0;
+let pageScrollsAtTheLastScroll = 0;
 let watchesFollowingThePress = 0;
+
+function heardAScroll(): void {
+  pageScrollsAtTheLastScroll = pageScrollsRecorded();
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("scroll", heardAScroll, { capture: true, passive: true });
+}
 
 function pressed(): void {
   aPressIsHeld = true;
+  pressBeganAt = pageScrollsAtTheLastScroll;
 }
 
 function letGo(): void {
   aPressIsHeld = false;
+}
+
+export function thePageMovedIt(box: HTMLElement | null): boolean {
+  return thePagesOwnScroll(box, aPressIsHeld ? pressBeganAt : 0);
+}
+
+export function aPressIsHeldNow(): boolean {
+  return aPressIsHeld;
 }
 
 export function followThePress(): () => void {
@@ -88,7 +113,8 @@ const THE_READERS_INPUTS: readonly ReadersInput[] = [
     does: "moves the reader",
     heard: "scroll",
     input: "a scroll while a press is held: a drag on the scroll bar, a selection dragged on",
-    is: (event) => aPressIsHeld && !thePagesOwnScroll(event),
+    is: (event) =>
+      aPressIsHeld && !thePageMovedIt(event.target instanceof HTMLElement ? event.target : null),
   },
   {
     does: "unknown until it moves",

@@ -46,14 +46,6 @@ func phaseStartTask(t *testing.T, pool *pgxpool.Pool, role claim.Role, at phase.
 	return tasks[0]
 }
 
-// The task the daemon gives each phase worker of a view says in one sentence that the issue's
-// requirements are the parts of the ancestor's requirements its Delivers: line names, and that
-// Dispatch's Coverage line for the issue, "the spec marks no requirements", is no gap, since the
-// issue's checks count in the ancestor's Coverage. It says so whether an ancestor's approval or a
-// person's approval of the view's own spec opened its step: the planner's, the implementer's, the
-// tester's and the reviewer's, each as its phase starts, and the resume of a phase under way. The
-// task is built from the record's view fact alone, so an issue whose registration recorded none
-// carries no such sentence.
 func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 	t.Parallel()
 	alice := dispatch.Actor{Kind: "user", ID: "alice"}
@@ -118,8 +110,6 @@ func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 	}
 }
 
-// The production check's task names a view's ancestor's requirements as every phase task does, in
-// the line after its first, and the check of an issue that is no view names none.
 func TestTheProductionCheckTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

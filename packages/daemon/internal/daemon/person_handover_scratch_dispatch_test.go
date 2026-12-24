@@ -1121,26 +1121,6 @@ func (r *personHandoverRig) cleaned(key string) {
 	})
 }
 
-// A2. A person's legion label on an unrecorded root in triage is that person's handover, and the
-// daemon queues the root's todo itself; a session's label is the controller's triage wake, as it
-// always was. The cap is one slot, held throughout by a root a session labelled and the person set
-// todo, so every root the daemon queues stands visibly in admission.waiting.
-//
-//  1. a session's labelled root is set todo by the person and takes the one slot;
-//  2. the person creates a root, which Dispatch starts in triage, and adds the legion label: within
-//     60 s Dispatch shows it todo, the newest issue.updated of its log is the daemon's own write
-//     under legion-daemon:<project>, admission.waiting names it, no controller notice of kind
-//     triage names it, and the daemon logged the one queue, from source event;
-//  3. the same two writes as a session — the create, then the label — leave the root in triage and
-//     queue exactly one triage notice, the row the label's event produces, which is the anchor;
-//  4. on that root the person comments, then adds an unrelated label beside the legion label: it
-//     stays in triage, the edit's event queuing a second triage notice (the anchor), since the
-//     newest event that added the legion label is still the session's, and the comment between
-//     them is an event of another kind, which the setter reads past;
-//  5. the root of step 2, which the daemon recorded, is moved back to triage by the person and then
-//     retitled by the person: no todo is written, the daemon's mirror of Dispatch standing at the
-//     retitle's own sequence, no handover row is queued, and the one queue of step 2 is all the log
-//     holds.
 func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 1)
@@ -1199,40 +1179,6 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	t.Logf("the recorded root %s, moved back to triage and retitled by the person, got no todo:\n%s", handed.Key, body)
 }
 
-// A3. A person's approval of the primary document of a parked labelled root with no parent is that
-// person's handover, and the daemon queues the root's todo itself, whether the root is unrecorded
-// or recorded from an earlier run; nothing else a person approves, and nothing a session does, is.
-// The cap is one slot, held from step 2 on by a running root whose architect registered its gate,
-// so every root the daemon queues stands in admission.waiting. Every labelled root is created by a
-// session, so its label hands nothing over (A2), and the person parks it in backlog: the parked
-// labelled unrecorded root A3 starts from.
-//
-//  1. a labelled root the person set todo takes the slot, its architect registers its gate, and
-//     the person parks it in backlog: a recorded root with a gate from its earlier run, whose tree's
-//     cleanup the proof waits out;
-//  2. a second labelled root takes the slot for good, its architect registering its gate: the
-//     running root;
-//  3. a parked labelled root: the shared token's approval of its spec is refused 403
-//     OAUTH_SCOPE_REQUIRED, since that token holds no scope at all; a session
-//     uploads a second document, which the person approves, and the daemon applies that approval
-//     writing nothing; the person then approves the spec itself, and within 60 s Dispatch shows the
-//     root todo under the daemon's actor, admission.waiting names it, and the log holds the one
-//     queue from source approval;
-//  4. the person approves the spec of a parked root nobody handed to Legion: nothing;
-//  5. the person approves the spec of a parked labelled child, under that root: nothing;
-//  6. the person approves the running root's registered gate document: its gate opens as today,
-//     the state's design gate approved at that version, and no handover is queued;
-//  7. the carried case: on a parked labelled root the person writes an ask block into the spec;
-//     the person approves it, which queues the root (todo, waiting), and parks it again; the
-//     person then answers the block, which writes one version that changes only the block's
-//     server-owned attributes, and Dispatch carries their approval to it in their name; a reading
-//     of the answer is then written inside the answered block, and Dispatch carries the approval
-//     on to the version that reading wrote: the daemon applies each carry writing nothing;
-//  8. the recorded parked root of step 1, its spec revised by the person, is approved by the person
-//     at the new version: todo within 60 s, admission.waiting names it, and no design-approved
-//     notice is queued for it, since its own gate only records the approval;
-//  9. the root of step 3, parked again by the person and its spec revised by the person, is
-//     approved again by the person at the new version: todo again, a second queue.
 func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 1)
@@ -1387,23 +1333,6 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 		forged.Key, forgedID)
 }
 
-// A4. The boot listing queues a person's label the daemon's Dispatch consumer never sees. The
-// premise is intake's consumer policy (D6): createConsumer makes a durable consumer with no stored
-// stream position under DeliverNewPolicy (intake/consume.go), so a daemon booted for the first time
-// after a person's label never receives that label's event, and only the boot listing, which
-// reads every status, can see the root. A consumer created to start at the stream's first message
-// instead would deliver the event, and this proof would read the queue from source event.
-//
-//  1. before any daemon boots, the person creates a root in triage and adds the legion label;
-//  2. the daemon boots: its listing finds the labelled triage root nobody recorded and whose label
-//     the person set, and queues its todo — one log line from source listing — which its outbox
-//     writes under the daemon's actor and which its consumer, live by then, records;
-//  3. the daemon stops and boots again on the same store and configuration: its listing finds the
-//     root recorded, queues no second row and logs no second line, and Dispatch holds the one todo
-//     write of the daemon's.
-//
-// It shows the boot path. It does not show a daemon down for longer than the event stream keeps a
-// message.
 func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 1)
@@ -1463,20 +1392,6 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	t.Logf("the second boot found %s recorded and wrote nothing more", booted.Key)
 }
 
-// A5. An approval an agent makes with a personal token of the person's, holding the approve
-// scope, is that person's approval: Dispatch records it under the person's own actor, with the
-// act naming the token beside it, so the daemon queues the parked labelled root as that person's
-// handover exactly as their own approval at a browser does (A3). The daemon tells the two apart
-// nowhere: it reads the review's actor, which is a person either way (dispatch.Actor carries its
-// kind and its id and nothing else), which is the consequence this proof pins.
-//
-//  1. a labelled root the person set todo takes the cap's one slot and keeps it, so a queued root
-//     stands visibly in admission.waiting;
-//  2. the person mints a personal token holding person and approve, as they do at the dashboard;
-//  3. a session's labelled root is parked in backlog, and its spec is approved with that token:
-//     Dispatch answers an approved review in the person's name, and within 60 s it shows the root
-//     todo under the daemon's own actor, admission.waiting names it, the daemon logged the one
-//     queue from source approval and left no handover row in its outbox.
 func TestPersonHandoverIsQueuedForAnApprovalMadeWithThePersonsTokenAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 1)

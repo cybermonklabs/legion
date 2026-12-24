@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A step on an ancestor's basis answers words of its own (dispatch://INFRA-3320, R2): a step a
-// basis opened reads `open_on_basis`, never `approved`, with the root's version registered as its
-// `approvedVersion` and the ancestor's approval beside it, and a step that waits on the ancestor's
-// open request reads `pending_on_basis`, never `waiting`, with the person's approval of the root's
-// own earlier version, where it holds one, and the request beside it. Once the wait ends, or a new
-// version of the root's document closes the basis, the step reads as registered on the root's own
-// document with no basis, and its `approvedVersion` is the person's approval it kept, never the
-// version the basis opened.
 func TestGatedStepsAnswerAStepOnAnAncestorsBasisInItsOwnWords(t *testing.T) {
 	t.Parallel()
 	approvedAt := time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
@@ -65,20 +57,6 @@ func TestGatedStepsAnswerAStepOnAnAncestorsBasisInItsOwnWords(t *testing.T) {
 	}
 }
 
-// A plugin below gateBasisContract reads `gatedSteps[].status` with an enum of the four words
-// before it, and a strict one refuses the whole body for a key it does not name. So a caller
-// below it is served no `treeRuns` on any issue, and no `gatedSteps` on an issue any step of
-// which reads `open_on_basis` or `pending_on_basis` — neither `waiting` nor `approved` is true of
-// such a step — while every other issue keeps its gated steps and every key beside them, its
-// `designGate` among them. That holds for each way a caller below it reaches the daemon: one that
-// states a number between shapedAnswersContract and this contract, which is served the shape of
-// the nearest recorded contract at or below it (recordedContractAtOrBelow: one of the entries of
-// SupportedContracts below this contract, none of which carries `treeRuns` or a step on a basis),
-// one that states shapedAnswersContract itself, and one that states nothing from a pod whose claims
-// record a contract below shapedAnswersContract, the newest a pod reading places (podContracts). A
-// caller at the contract is served both: every root's `treeRuns`, and the two steps with their
-// basis, whether it states the contract or asks from a pod whose claims record it, which no pod
-// reading counts.
 func TestACallerBelowTheGateBasisContractIsServedNoTreeRunsAndNoStepOnABasis(t *testing.T) {
 	t.Parallel()
 	state := populatedState(t)

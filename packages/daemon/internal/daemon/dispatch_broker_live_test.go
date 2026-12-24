@@ -1,47 +1,5 @@
 //go:build e2e
 
-// The rig of dispatch://INFRA-4425's checks K2, K3 and K4, and of dispatch://INFRA-4799's C2:
-// every Dispatch client a Legion deployment runs, writing with a credential the secrets broker
-// issued, and a tool's reads through `dispatch proxy`, against a real broker, a real Dispatch and
-// the real clients. scripts/e2e/dispatch-broker.sh runs it.
-//
-// Nothing of the credential path is stood in for. The broker is packages/envoy's own
-// (ciphertest.NewRig, its real handlers on a real Postgres), with the exchange accounts that rig
-// lists. Dispatch is the real server this checkout builds (startScratchDispatchOn), on a database of
-// its own, reading each broker token back through that broker's introspection with the token of
-// the account the rig lists for Dispatch (DISPATCH_AGENT_SECRETS_URL and
-// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE). As in production, the clients call Dispatch at one
-// address and Dispatch's DISPATCH_SERVER_URL names another: every client calls a recording proxy
-// in front of Dispatch, DISPATCH_SERVER_URL is a public-looking origin nothing dials, and
-// DISPATCH_PROOF_ORIGINS names the proxy's address, so a proof's htu names an origin Dispatch was
-// told it is reached at. The proxy is the run's request log: each request's time, route,
-// Authorization scheme, a digest of its token and the answer's status and code. Each broker token
-// it sees is read back once at the broker's introspection (ciphertest.Rig.Introspect), for the
-// expiry the tables print beside the write.
-//
-// What is stood in for lies outside the credential path, each as the real one with nothing to
-// report answers, but for one role. The Envoy listener Dispatch delivers a message through knows
-// no session (rigListener), so a person's direct message to a role's session is recorded for that
-// session, which is what lets the role reply to it with a picture. It names one role's holder,
-// rigDaemonRole's: P's daemon's own session, so a person's message to that role and a mention of
-// it are each recorded for the one session the daemon's broker token proves, which is what lets
-// the daemon reply to each. GitHub knows no installation of Dispatch's GitHub App (rigGitHub),
-// whose key is a throwaway made for the run, so the daemon's read of whether the App is installed
-// is answered false rather than refused for want of an App.
-//
-// The clients are the real ones. The daemon's is t-4's boot (dispatchCredential, with the pod
-// identity of the rig's DaemonExchangeAccount in a token file of its own) and the client it builds,
-// internal/dispatch's HTTPClient. A role is an ExchangeRolesAccount pod whose session the
-// daemon's own account registered at the broker with the thumbprint of the role's key, a key.pem
-// written as `agent-secrets keygen` writes one; its environment is the DISPATCH_ and AGENT_SECRETS_
-// variables the launch golden pod-with-dispatch-broker.json names, read from that file and filled
-// with the rig's values, so the rig and the launch cannot drift apart. The `dispatch` command is
-// packages/envoy-client/bin/dispatch.ts under bun in that environment, and the long-lived clients
-// are scripts/e2e/dispatch-broker-clients.ts: one process holding the client the `dispatch`
-// command builds and the client the pi-envoy plugin builds. C2's tool is a Python standard-library
-// client the test writes (proxyClient), which `dispatch proxy` runs as its command.
-//
-// Each test writes its tables to TMPDIR and logs the file's path.
 package daemon
 
 import (
@@ -1229,26 +1187,6 @@ func decodedFact(fact intake.Fact, err error) string {
 	return fmt.Sprintf("a %T", fact)
 }
 
-// TestTheDaemonWritesAsItselfOnlyInItsProject is K2. "Only in its project" is the name of #4392's
-// check, whose rule held a token that names a project to the writes of that project; it is no
-// longer the rule (dispatch://INFRA-4799's R8), and the name stays because C3's run names it.
-// Under dispatch_token_broker the daemon's own client, with the identity of P's daemon account,
-// posts a comment (PostComment, its one conversation write) on an issue of P and on an issue
-// of Q; on that issue of Q it also sets a status and writes a step record, its rating, a plan and
-// the role holders, the writes of a daemon that runs a claim on another project's issue (legion
-// claims spawn); it sets a status on its own issue of P; and the daemon's intake decodes the status
-// events of both issues as the boot catch-up decodes Dispatch's event log
-// (intake.DecodeDispatchEvent over EventsAfter). `dispatch whoami` runs in a role's environment of
-// P. The result names each request's Authorization scheme and each answer's status, the decodes,
-// whoami's output, and the names of the role's variables that hold DISPATCH.
-//
-// Controls: every write on P and on Q is accepted, each checked on its own so that a run shows
-// the answer to every one; a write of the same client whose proof names an origin outside
-// DISPATCH_PROOF_ORIGINS is refused 401 BROKER_TOKEN_PROOF_INVALID, so an accepted write is the
-// token's and not a proof check left open; the status event on P's issue decodes as the daemon's
-// own write, and each event of Q's issue as no fact, since the intake reads no other project's
-// events; whoami names the project the role's token names; and with the setting off
-// whoami says it runs under the shared token.
 func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
@@ -1424,24 +1362,6 @@ const k3Lifetime = 420 * time.Second
 
 var k3Writes = []time.Duration{0, 60 * time.Second, 300 * time.Second, 450 * time.Second}
 
-// TestEveryClientRenewsAndStopsOnARefusal is K3: with the broker's access tokens living 420 s,
-// three long-lived clients - the dispatch command's client and the pi-envoy plugin's, held in
-// scripts/e2e/dispatch-broker-clients.ts, each writing a comment, and the daemon's, writing a
-// comment - each write at their start, after 60 s, after 300 s and after 450 s; the result
-// holds each write's time, status and the expiry of the token it carried. Then each subject token
-// file is rewritten with a token for an account the rig does not list, so the exchange is refused
-// for good; each client tries one more write once the token it holds has expired, and the
-// `dispatch` command runs one write in a process of its own; the result holds each client's
-// message, that command's exit status and the proxy's record from the refusal on.
-//
-// Controls: for each client the writes at the start and at 60 s carry the same token, so a client
-// that trades for every write fails; its writes carry at least two tokens, and its write at 450 s
-// comes after the expiry of the token its first carried, so renewal is told from one trade per
-// write; after the refusal each message names the broker's refusal, the command's exit status is
-// not 0, and the proxy records no request at all from the refusal on.
-//
-// It takes about fifteen minutes, so it runs only when LEGION_E2E_TOKEN_RENEWAL=1.
-//
 //nolint:paralleltest // its clients write at fixed moments of a 420 s token's life (k3Writes after its start, k3Lifetime), steps the wall clock orders, which the load of a rig beside it could push past a renewal.
 func TestEveryClientRenewsAndStopsOnARefusal(t *testing.T) {
 	if os.Getenv("LEGION_E2E_TOKEN_RENEWAL") != "1" {
@@ -1924,37 +1844,6 @@ func holdsReply(replies []dispatch.Comment, session, text string) error {
 	return fmt.Errorf("the thread holds no reply of session %s with %q: %+v", session, text, replies)
 }
 
-// TestARoleWritesEveryKindWithItsOwnToken is K4: with a role's broker token for P, one write of
-// each kind R8 names, through the dispatch command and through the pi-envoy plugin's client, on
-// an issue of P - handoff-write, result, comment, message, comment --reply-to-ask on an ask the
-// script opens with ask, artifact and doc-edit, claim and claim --release, and the session's own
-// conversation file, a picture uploaded to /agents/<session>/artifacts through the client's
-// agentArtifact (the call `dispatch message --in-reply-to` makes for a picture); three writes of
-// the dispatch command on objects of Q, which a token that names one project makes as a
-// credential that names none does (dispatch://INFRA-4799's R8): a comment on Q's issue, a
-// blocked_by link from P's issue to Q's, and a new title of Q's issue; and with the daemon's token
-// for P, one call of each method of internal/dispatch's client, its replies made as P's daemon's
-// own session: to the delivery of the person's message to rigDaemonRole on the daemon's issue and
-// of the person's mention of that role there, each recorded for that session, in that comment's
-// thread, and on the thread of the ask the plugin opens. The result is a table: the write, the
-// route, the status. A row of it that is not 2xx fails the test, and is a defect to report.
-//
-// Control: the same scripts with a token of OtherProjectAccount (project Q), whose entry fixes the
-// session other-project-worker. A token that names one project writes another project's objects
-// (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
-// only a Legion daemon's session writes: the daemon's script's step record, its rating, its
-// experiment, its commits, its plan and its attestation are refused 403 STEP_WRITER, and its
-// role holders 403 ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session;
-// its clear of P's controller is refused 403 ROLE_HOLDER_FORBIDDEN, because only P's daemon or a
-// person clears it;
-// its join and end of P's outage are refused 403 PROJECT_SCOPE, because P's /api/v2 outage route
-// takes a token of P alone; its step handoff, which names a step's session, is refused 403
-// HANDOFF_FORBIDDEN, because only the daemon of the issue's own project writes one; and its four
-// replies, each made as P's daemon's session as the script's are, are refused 403
-// ACTOR_SESSION_MISMATCH, because its token proves other-project-worker. The table names each
-// request that names no issue, which this control cannot tell apart: the conversation file's
-// upload to the caller's own session among them. Its upload to the role of P's session, another
-// session's conversation, is refused 403 SESSION_SCOPE, which the control shows too.
 func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
@@ -2283,32 +2172,6 @@ func (r *dispatchBrokerRig) openDocument(name string, credential func(target str
 	return answer
 }
 
-// TestARoleOpensADocumentWithItsOwnToken runs against the real Dispatch through the proxy
-// DISPATCH_PROOF_ORIGINS names: the document socket GET /ws/doc/<room> admits a broker-issued token
-// with its DPoP proof, opens it read-only, since a token's connection writes nothing and a program
-// writes a document through POST /api/v1/artifacts/{id}/edits, and refuses the shared bearer and a
-// request with no credential before the upgrade, as JSON naming its process. Each token's upgrade
-// carries what the daemon's own Dispatch client puts on GET <proxy>/ws/doc/<room>: the
-// Authorization and DPoP headers of its token transport (presentedBy), so each proof is fresh and
-// names the upgrade's own method and URL. The room is socket-notes.md, a document the rig's setup
-// adds to the daemon's issue of P. The upgrade's schema_version and the token message both carry
-// the version GET /api/v1/schema/blocks answers, the schema this server serves, so the fleet would
-// admit a person's page writable. Once a socket opens, the test sends the room its token message
-// and reads the scope the room grants.
-//
-// The rows, in order, and why each is there:
-//   - The daemon's token of P: 101, X-Dispatch-Process and the scope readonly. It is the
-//     admission itself, and the control of every row after it: the 101 names the process.
-//   - OtherProjectAccount's daemon token, of Q, on the same document: 101 and readonly. P is a
-//     public project, which the rig makes no other, so the token of another project sees the
-//     document and opens its socket, read-only as every token's is.
-//   - The shared bearer alone: 401 DOC_SOCKET_CREDENTIAL_REFUSED as JSON, naming the process the
-//     101 named. The door the shared bearer once opened stays shut, and says why.
-//   - No credential: 401 NO_IDENTITY as JSON, naming the same process.
-//
-// Each answer is logged and written to the table before any row is judged. The first row fails
-// with Fatalf, since every later row is read against it: on a server whose document socket takes
-// the sign-in cookie alone, the run stops there, at that server's plain-text 401 "unauthorized".
 func TestARoleOpensADocumentWithItsOwnToken(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
@@ -2529,38 +2392,6 @@ type proxyClientRun struct {
 	Error   string  `json:"error"`
 }
 
-// TestTheProxyServesAToolRunWithOneTradeForEachRenewal is dispatch://INFRA-4799's C2. With the
-// broker's access tokens living 420 s, `dispatch proxy` runs in a role's environment of P with
-// proxyClient as its command, which reaches Dispatch through the proxy's unix socket alone. The
-// client reads back 64 KiB of random bytes the role uploaded to P's issue as a file, at GET
-// /api/v1/artifacts/<id>/versions/1; posts one comment on that issue twice under one
-// Idempotency-Key; and for 480 s, longer than two renewal periods of a token of that lifetime,
-// 420 s, since the proxy renews a token at its half life, reads pages of P's issues and of each
-// issue's events, the reads INFRA-4430's work-cost makes, starting one request each 100 ms at
-// most. Each token the run presents is read back at the broker's introspection when it is first
-// presented, while it is live (commandIntrospecting). The result is a table: T, the proxy run's
-// wall time; L, the lifetime; the proxy's exit line; the client's requests and their answers; the
-// requests the recording proxy holds of the role's session from the mark on; and each token
-// presented from the mark on, by its digest, with its session, when it was first and last
-// presented and when it expired. It prints no token.
-//
-// Controls: the run exits 0; every read answers 200 and the client makes at least 2,000
-// requests; the bytes read back hash as the bytes uploaded; both comment POSTs answer 201, the
-// second replayed (Idempotency-Replayed: ?1), and the issue holds the comment once; the run
-// outlives two renewal periods of the first token, T > L; the distinct tokens the role's session
-// presented from the mark on, m′, are exactly 3 and at most 1 + T / (L / 2 - 0.5 s), so the proxy
-// traded for its first token and once for each of its two renewals, and never once for each
-// request; each token after the first was first presented no earlier than the half life of the
-// token before it, that token's expiry less L / 2 (less proxyHalfLifeSlack), and before that
-// token's expiry, so the proxy renewed each of the first two tokens at its half life; each token
-// was presented only before its own expiry; and the exit line's m is m′, its n the requests the
-// recording proxy holds of that session from the mark on, and its r 0. The same proxy in the
-// role's environment without dispatch_token_broker, where DISPATCH_TOKEN_FILE stands in place of
-// DISPATCH_TOKEN_BROKER, exits 2 naming DISPATCH_TOKEN_BROKER, runs no command (touch <marker>),
-// and sends Dispatch nothing.
-//
-// It takes about nine minutes past the rig's start, so it runs only when LEGION_E2E_PROXY=1.
-//
 //nolint:paralleltest // it holds each renewal to the half life of a 420 s token (proxyLifetime, within proxyHalfLifeSlack) and the run's trades to proxyTradeBound, wall-clock bounds the load of a rig beside it could push past.
 func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	if os.Getenv("LEGION_E2E_PROXY") != "1" {

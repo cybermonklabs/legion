@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
-// uv puts a package into a .venv from its cache, and with the two on one filesystem it hardlinks
-// them unless told to copy. The worker container keeps uv's cache on the issue's volume beside every
-// workspace on it (TestUvKeepsItsPythonsAndCacheOnTheIssueVolume), so a hardlinked install
-// would hand one agent's in-place edit inside its .venv to the cache and to every other .venv on
-// the volume that installed the package: the shared-inode failure TestBunCacheHomeIsMountedFromNoVolume
-// keeps bun's cache from. Installed with the worker container's UV_LINK_MODE by the uv the image
-// ships, no file of the .venv is an inode the cache holds. The same install with
-// UV_LINK_MODE=hardlink shares them, so the check sees the failure it guards.
 func TestUvCacheSharesNoInodeWithAVenv(t *testing.T) {
 	t.Parallel()
 	uv := testbin.UV(t)
@@ -40,7 +32,6 @@ func TestUvCacheSharesNoInodeWithAVenv(t *testing.T) {
 	}
 }
 
-// writeWheel writes demo 1.0, a one-module wheel uv installs from its path with no index.
 func writeWheel(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "demo-1.0-py3-none-any.whl")
@@ -69,9 +60,6 @@ func writeWheel(t *testing.T) string {
 	return path
 }
 
-// uvSharedInodes makes a .venv and a uv cache beside it on one filesystem, as a workspace and the
-// tree's cache are on the tree volume, installs wheel into the .venv under linkMode (uv's default
-// when empty), and returns the installed package's files that are inodes the cache also holds.
 func uvSharedInodes(t *testing.T, uv, wheel, linkMode string) []string {
 	t.Helper()
 	dir := t.TempDir()

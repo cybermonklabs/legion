@@ -162,8 +162,6 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 	transport.check(t, fmt.Sprintf("legion-LEGION-outbox-%d", id))
 }
 
-// A real Dispatch has claimed the request key but its first message insert is held by a table
-// lock. The outbox must retry that in-flight answer, then replay the same committed request.
 func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 	t.Parallel()
 	d := startScratchDispatchOn(t, scratchDispatchOptions{})

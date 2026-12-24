@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// Event wraps an issue's workflow event for the composed step.
 func Event(issue string, event workflow.Event) composed.WorkflowEvent {
 	return composed.WorkflowCoreEvent(issue, event)
 }
@@ -45,14 +44,6 @@ func (c composedCore) project(ctx context.Context, tx pgx.Tx, subject string) (s
 	return issue.Project, nil
 }
 
-// LockComposition takes the project barrier and then the project row before the runner locks its
-// subject. The barrier is the fact's own where the apply runs in a fact or in the runner's own
-// transaction (treelock.Ensure); a transaction store.TransactScoped did not open is refused
-// (treelock.ErrNotRunner), so no apply of the core skips the pool's fact gate. A project with no
-// row gets one whose table mints its effects, and so its points, above every point id the runner
-// spent for the project: a point is applied once by its key (point:<project>:<id>), and the
-// runner's spent keys outlive the table (the way back of 20261217084904 drops the table alone), so
-// a table started at 0 would ask points whose keys are already spent, which then fire nothing.
 func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error) {
 	if err := treelock.Ensure(ctx, tx); err != nil {
 		return 0, fmt.Errorf("take the project barrier for the composed fact: %w", err)
@@ -84,8 +75,6 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 	return now, nil
 }
 
-// At gives the composed step the event at runner time at, and answers the source time the event
-// carried, which the runner stores beside the runner time (corerun.Core.At).
 func (composedCore) At(event composed.WorkflowEvent, at core.Time) (composed.WorkflowEvent, core.Time) {
 	var source core.Time
 	switch event.Part {
@@ -151,11 +140,12 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {
 		return composed.WorkflowState{}, nil, err
 	}
+	if err := c.keepAcceptedRows(ctx, tx, subject, effects); err != nil {
+		return composed.WorkflowState{}, nil, err
+	}
 	return next, effects, nil
 }
 
-// SaveAt persists the project table, the issue state, the live projection of each obligation and
-// the cancellation of ended points in the same transaction as the effects.
 func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at core.Time, was, next composed.WorkflowState) error {
 	project, err := c.project(ctx, tx, subject)
 	if err != nil {
@@ -257,9 +247,6 @@ func (c composedCore) Effect(effect composed.WorkflowEffect) corerun.Effect {
 	return corerun.Effect{Kind: string(effect.Part), Auxiliary: true, Carry: true}
 }
 
-// Carry gives a workflow effect to the core's own carrier (Core.Carry), a stop's notice among them,
-// which the outbox publishes as it publishes every notice of the core's; and a table effect to its
-// carrier (carryTable).
 func (c composedCore) Carry(ctx context.Context, tx pgx.Tx, subject string, at core.Time, effect composed.WorkflowEffect) error {
 	switch effect.Part {
 	case composed.PartWorkflow:
@@ -362,8 +349,9 @@ func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project, issu
 }
 
 func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {
-	var body []byte
-	if err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body); err != nil {
+	body := []byte("{}")
+	err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return composed.WorkflowState{}, err
 	}
 	state, err := decodeProjectState(body)
@@ -386,11 +374,6 @@ func decodeProjectState(body []byte) (composed.WorkflowState, error) {
 	return state, nil
 }
 
-// PointEvent is the event of point p, read under its project's and its issue's locks: the table's
-// point event of p's obligation, carrying p's due time as its source time, the time it fell due,
-// which the runner stores beside the runner time it applies it at. A point whose obligation the
-// project's table holds no more (closed or mooted since the point was asked) answers false: its row
-// finishes with nothing done.
 func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, p corerun.Point) (composed.WorkflowEvent, bool, error) {
 	row, err := c.Core.issue(ctx, tx, p.Issue)
 	if err != nil {
@@ -419,9 +402,6 @@ func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, p corerun.Point
 	return composed.WorkflowTableEvent(composed.PointEvent(p.Due, ref, composed.Point(p.Point))), true, nil
 }
 
-// PointOf is the point the outbox row of issue carries (record.CorePoint), as the runner delivers
-// it (corerun.Runner.DeliverPoint). A point of another core is refused: this runner applies no
-// event of it.
 func PointOf(issue string, p record.CorePoint) (corerun.Point, error) {
 	if p.Core != Name {
 		return corerun.Point{}, fmt.Errorf("point %d of %s is the %s core's, not the %s core's", p.ID, issue, p.Core, Name)

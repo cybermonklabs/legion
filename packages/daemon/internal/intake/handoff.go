@@ -18,28 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Handoff is one message the listener handed off, the listener's own body for it
-// (listenerwire.LegionHandoff): the topic it was for (the agent's own,
-// notifications.agent.<session> or its form under a project, notifications.agent.<PROJECT or
-// _>.<session>, or its role's, notifications.role.<token>), the agent session it is for (the
-// session addressed, or the role's newest, whichever form the topic took), that session's role
-// token, the Legion project token, and the Envoy envelope exactly as it would have been delivered
-// to the agent.
 type Handoff = listenerwire.LegionHandoff
 
-// HandoffEnvelope is the Envoy envelope a hand-off carries (listenerwire.Envelope, EnvelopeSchema
-// in packages/contracts/src/envelope.ts): who sent it (Source, SourceSession, Sender), its identity
-// (EventID, DedupeKey), the topic it was published to, its text (PayloadSummary, and Payload: the
-// whole text of a long message, or the JSON a Dispatch delivery carries, which Dispatch decodes),
-// and its reply correlation (InReplyTo).
 type HandoffEnvelope = listenerwire.Envelope
 
-// HandoffSender is the listener's stamp of an envelope's sending session
-// (listenerwire.EnvelopeSender).
 type HandoffSender = listenerwire.EnvelopeSender
 
-// DecodeHandoff reads a hand-off and checks what the daemon relies on: a target session, a role
-// token, a project, and an envelope with its event id, source, topic and dedupe key.
 func DecodeHandoff(data []byte) (Handoff, error) {
 	var h Handoff
 	if err := json.Unmarshal(data, &h); err != nil {
@@ -54,13 +38,8 @@ func DecodeHandoff(data []byte) (Handoff, error) {
 	return h, nil
 }
 
-// DispatchActor is a Dispatch writer as an event names it (dispatch.Actor): a person ("user", their
-// login), an agent ("session", its session id), or Dispatch itself ("system"). Only a person's act
-// is a decision on an agent's ask (dispatch.Actor.Person).
 type DispatchActor = dispatch.Actor
 
-// DispatchDelivery is a targeted send's delivery: the attempt the recipient replies through, the
-// mode it was sent in, and for a mention the comment and the mention's target.
 type DispatchDelivery struct {
 	Attempt   int    `json:"attempt"`
 	Mode      string `json:"mode"`
@@ -68,29 +47,17 @@ type DispatchDelivery struct {
 	Target    string `json:"target,omitempty"`
 }
 
-// DispatchMention is one mention a comment carries: its target and the session it resolved to.
 type DispatchMention struct {
 	Target    string  `json:"target"`
 	SessionID *string `json:"session_id"`
 }
 
-// DispatchAnswer is a person's answer to an ask as ask.answered carries it (Dispatch's AskAnswer):
-// who answered, the options they selected, and their text, nil when they wrote none.
 type DispatchAnswer struct {
 	User     string   `json:"user"`
 	Selected []string `json:"selected"`
 	Text     *string  `json:"text"`
 }
 
-// DispatchPayload is a Dispatch event's payload as the loop decodes it. The loop reads the
-// message's, comment's or ask's id, its issue, its text, a comment's thread (ReplyTo, and AskID
-// for a reply on an ask), a comment's mentions, whom an ask waits on after a reply, and an ask's
-// kind (`question`, or `approval` for a document's review request) and answer. Of a comment it
-// also reads the owners that choose the route its answer goes to: its document (ArtifactID), and
-// the session whose direct conversation holds it (DirectSessionID), each nil where the payload
-// holds null or no such member; and whether it lists a delivery attempt (Deliveries), which every
-// post of a direct conversation does but a Define side question. It reads none of Author (an
-// ask's), Target and InReplyTo (a message's), which the payload carries beside them.
 type DispatchPayload struct {
 	ID              string            `json:"id"`
 	IssueKey        *string           `json:"issue_key"`
@@ -109,9 +76,6 @@ type DispatchPayload struct {
 	Answer          *DispatchAnswer   `json:"answer"`
 }
 
-// DispatchEvent is a Dispatch event as an envelope's payload carries it: its id, its type, who
-// acted, its issue and project, and its payload; Delivery is set when it came in a targeted send's
-// frame ({event, delivery}), nil for a bare event on a follower or author route.
 type DispatchEvent struct {
 	ID       int64           `json:"id"`
 	Type     string          `json:"type"`
@@ -122,33 +86,12 @@ type DispatchEvent struct {
 	Delivery *DispatchDelivery
 }
 
-// HandsTurnBack says whether the event is a person's reply on an ask that leaves the next move
-// with the ask's agent: a comment on an ask (AskID) by a person whose ask_waiting_on is not
-// `human`. Dispatch hands an open ask to the agent at every reply of a person (`agent`); a reply
-// under an answered or resolved ask records no turn (empty), and is the only answer a person can
-// still give there. A person's reply that leaves the ask with the human is their own hand-back of
-// an approval request, which hands nothing back.
 func (e DispatchEvent) HandsTurnBack() bool {
 	return e.Type == "comment.created" && e.Payload.AskID != nil && e.Actor.Person() && e.Payload.AskWaitingOn != "human"
 }
 
-// AnswerMarker opens the marker the daemon's answer loop closes every reply it posts in a stopped
-// agent's name with, `<!-- legion-answer:<id> -->` (answerloop's answerMark), and every body its
-// dispatch tool posts (dispatchtool.Mark). Two readers need it: the loop, which never answers a
-// hand-off carrying it and reads an ask's thread for it before posting there again, and the
-// decoder, which reads no fact from a session's comment carrying it (decodeDispatchFact), so that
-// an answer the loop posts moves nothing in the workflow. Both read it on a Dispatch event only
-// where a session wrote it, since the loop posts in a session's name alone: a person's comment
-// that holds it, such as one quoting the loop's reply, is that person's. A comment or message
-// event carries at most the first contracts.DispatchEventBodyMax units of a body
-// (dispatchtool.EventBodyMax), and a marker at the end of a longer body is not in it, so every
-// marked body is kept within the bound: the loop cuts a reply it posts on Dispatch to fit with its
-// marker (answerloop's withinEvent), and the dispatch tool refuses a body too long for its marker
-// to fit.
 const AnswerMarker = "<!-- legion-answer:"
 
-// DispatchOf decodes a Dispatch envelope's payload: a targeted send's {event, delivery} frame, or
-// the bare event Dispatch's outbox publishes. Either way, an event that names no type is refused.
 func DispatchOf(e HandoffEnvelope) (DispatchEvent, error) {
 	if e.Source != "dispatch" {
 		return DispatchEvent{}, fmt.Errorf("an envelope from %q is not Dispatch's", e.Source)
@@ -173,20 +116,8 @@ func DispatchOf(e HandoffEnvelope) (DispatchEvent, error) {
 	return event, nil
 }
 
-// HandoffHandler takes one hand-off: a nil error once it is handled, so the delivery is
-// acknowledged, with dropped true for one it logged and let go with nothing recorded (a hand-off
-// for a conversation the daemon does not hold, or one that asks nothing and carries nothing it
-// keeps), which a replay closes as no fact (replayHandoff); an error to have it delivered again
-// at the delay its delivery count earns, and given up once the intake's bound is reached
-// (consumeHandoff). raw is the hand-off as published.
 type HandoffHandler func(ctx context.Context, handoff Handoff, raw []byte) (dropped bool, err error)
 
-// Handoffs is the project's durable hand-off consumer: the Legion project token its subjects and
-// its hand-offs name (claim.ProjectToken of the intake's project), the naming its consumer is
-// selected through (consumerNaming, under the same mode and cutover marker as the intake's other
-// durables), its consumer, and the run each of its deliveries is settled on (consumerRun), which
-// keeps its failures and its give-ups where the intake keeps its own, under the logical name
-// whichever generation delivers them. Its failure sweep runs every failureSweepEvery.
 type Handoffs struct {
 	token    string
 	names    consumerNaming
@@ -194,18 +125,6 @@ type Handoffs struct {
 	run      consumerRun
 }
 
-// OpenHandoffs creates or updates the project's durable hand-off consumer on
-// listenerwire.LegionHandoffSubject(<P>, ">"), P the Legion project token of spec's project
-// (claim.ProjectToken), as OpenConsumers does its own, through the same naming and cutover gates
-// (openConsumerNaming, spec.Names). On fixed names one it creates starts at the stream time pool
-// keeps for it, or at the next hand-off when it keeps none, and one that exists keeps its
-// position; on fresh names its selection record settles the name and the start, as for the
-// intake's other durables (durable_names.go). spec is the intake's own (the ConsumerSpec
-// OpenConsumers takes), so a hand-off the loop keeps failing on is handled as an intake message
-// that keeps failing is, under this consumer's own name: delivered again at the same delays, given
-// up under the same bound, kept in the same record and counted in the same notice
-// (consumeHandoff), and replayed through the loop (GiveUps). Only the bound on one handling
-// differs: AckWait, where an intake message's is HandlerLimit.
 func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec) (*Handoffs, error) {
 	if pool == nil {
 		return nil, errors.New("the hand-off consumer needs the Postgres pool its failures are kept in")
@@ -238,8 +157,6 @@ func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 	return &Handoffs{token: token, names: names, consumer: consumer, run: run}, nil
 }
 
-// Close releases the generation connections opened by OpenHandoffs. The caller owns the
-// connection passed to OpenHandoffs and stops Run before calling Close.
 func (h *Handoffs) Close() {
 	if h != nil && h.names != nil {
 		h.names.close()
@@ -251,8 +168,6 @@ func (h *Handoffs) failureSweep() *failureSweep {
 		names: []string{handoffConsumerName(h.token)}}
 }
 
-// Run hands every hand-off to handle until ctx ends (consumeHandoff), and beside it sweeps the
-// consumer's open failures it moved past (failureSweep), as Consumers.Run does for the intake's.
 func (h *Handoffs) Run(ctx context.Context, handle HandoffHandler) error {
 	group, running := errgroup.WithContext(ctx)
 	group.Go(func() error { return h.consume(running, handle) })

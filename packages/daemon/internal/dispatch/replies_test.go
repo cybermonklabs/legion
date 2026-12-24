@@ -24,14 +24,6 @@ func strictBody(t *testing.T, r *http.Request, into any) {
 	}
 }
 
-// Each answer is written as the agent's own session, on the route and with exactly the fields that
-// route's handler takes (packages/envoy/internal/dispatch/api: replyMessage, replyComment,
-// createComment, the last for a reply on an ask's thread and for one in a comment's thread; and the
-// direct-reply route of a post of a direct conversation, under /api/v2, with only the members the
-// delegated operation direct-reply allows). The client writes as the daemon's session (WritesAs),
-// as it does under dispatch_token_broker, and the answers name the agent's session all the same.
-// Dispatch answers a direct reply 201 with the reply it stored, and a repeat of it 200 with that
-// first reply: each is the answer stored.
 func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 	var got []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +127,6 @@ func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 	}
 }
 
-// An ask reads with its author and every reply, for the loop's read-back before an ask-thread post.
 func TestAnAskReadsWithItsAuthorAndReplies(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
@@ -157,9 +148,6 @@ func TestAnAskReadsWithItsAuthorAndReplies(t *testing.T) {
 	}
 }
 
-// A comment reads with every reply in its thread, oldest first, each with its id, its author and
-// its body: what the answer loop decides a reply in that thread by, and reads back before it
-// posts there.
 func TestACommentReadsWithItsThread(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)

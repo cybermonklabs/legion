@@ -8,24 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A root another tree handed to Legion, holding the row it took in the tree it left, stands in
-// the waiting line and its promotion opens the tree of its own, taking no second row.
-//
-// The line drops a queued root that holds a row (record.Waiting's second loop), because a root
-// the daemon has already started and a person has set back to todo is a queued root too, and
-// promoting it again would start a second architect. The carried root is the other half of that
-// branch and must not be dropped: an issue holds its row from the moment the daemon starts it
-// while it stands in a phase that keeps one (record.KeepsSlot), and a queued root keeps it even
-// while it waits on another issue (the release for a wait leaves a queued root out), so a root
-// arriving from another tree in a phase that keeps a slot carries the row of the tree it left
-// while the tree of its own has still to be opened. Dropped from the line it is promoted by
-// nothing, and the release keeps its row (record.NeedsSlot is true of it, since a queued root
-// makes a live tree of its own), and the repair of a worker with no task passes it over (it reads
-// a start already queued for the phase it stands in). So it would wait on this tick and on every
-// tick after it, with nothing to end the wait.
-//
-// The cap is 2 and the one row held is this root's own, so a free row stands throughout: a pass
-// that leaves the tree closed cannot be the cap doing it.
 func TestACarriedRootHoldingItsRowStandsInTheLineAndOpensItsTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -57,11 +39,6 @@ func TestACarriedRootHoldingItsRowStandsInTheLineAndOpensItsTree(t *testing.T) {
 	assertWaiting(t, pool, nil)
 }
 
-// A root another tree handed to Legion in accepting, retro or merging holds no row of that tree,
-// since those phases keep none: the release takes it back before the hand-over writes the root of
-// its own, and no pass grants it another (record.KeepsSlot). It reaches the line as the other
-// half of the same branch — a queued root holding no row — and its promotion opens its tree
-// whatever the cap says, which is the whole of what the rule costs such a root.
 func TestACarriedRootPastItsReviewHoldsNoRowAndStillOpensItsTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -86,15 +63,6 @@ func TestACarriedRootPastItsReviewHoldsNoRowAndStillOpensItsTree(t *testing.T) {
 	assertWaiting(t, pool, nil)
 }
 
-// A root the daemon has already started, which a person set back to todo, stays out of the
-// waiting line and is promoted no second time.
-//
-// It is a queued root by the record — it stands at admitted in todo, its design gate has never
-// opened and it carries no run — and only the row it holds keeps it out of the line. Its
-// architect is writing the spec, and a second promotion would open an open tree and start a
-// second architect. The one mark that tells it from a root that arrived from another tree is
-// HandedOverFrom, which is empty here, so the line's skip of a queued root holding a row reads
-// that mark and this root keeps the skip.
 func TestAStartedRootSetBackToTodoHoldingItsRowIsNotPromotedAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

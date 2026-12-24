@@ -69,13 +69,6 @@ func seedArchitectClaimIn(t *testing.T, pool *pgxpool.Pool, tree, issue string, 
 	}
 }
 
-// A child's own architect is told, at each launch's ready, the child and every issue under it:
-// the catch-up is queued on the child, states the child's generation and the launch, names no
-// gate (a child registers none) and no decision (a decision kept while nobody could hear it is the
-// tree's, and stays its root architect's), and its reason names the child. Its parent and its
-// sibling are not its own. A relaunch drops the catch-up its earlier launch never had delivered,
-// so the agent is given one, the current one. A child that is out of the workflow or done, and a
-// child of a lingering tree, is told nothing.
 func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 	t.Parallel()
 	const told = "gen=2 launch=%d gates= issues=LEGION-2,LEGION-3 reason=the issues under LEGION-2, which you own, at generation 2 as the daemon records them now; start or resume your issue as your role says"
@@ -152,13 +145,6 @@ func TestASubArchitectsReadyIsToldItsOwnSubtree(t *testing.T) {
 	})
 }
 
-// An issue in accepting waits for the acceptance of the architect that owns it: the one the
-// phase-finished notice that moved it there reaches, which is its own architect while that claim
-// holds its role, and else the nearest architect above it that does. So a root's catch-up names
-// no accepting child whose own architect holds its role — running, or released by the idle rule
-// and woken by the next wake — and that architect's catch-up names it instead; and the root's
-// does name a child directly under it whose architect has failed, retired or been suspended, or
-// never started, since that child's acceptance then walks up to the root's.
 func TestARootsCatchUpNamesOnlyTheAcceptancesItsArchitectOwns(t *testing.T) {
 	t.Parallel()
 	const root = "the tree of LEGION-1 at generation 1 as the daemon records it now; start or resume it as your role says"

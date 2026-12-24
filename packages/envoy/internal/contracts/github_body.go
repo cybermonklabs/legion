@@ -5,11 +5,6 @@ import (
 	"strings"
 )
 
-// GithubBodyHeadroom is what the listener leaves free under the hub's max payload on an envelope
-// that carries GitHub's body: an envelope whose encoding is above the max payload less this goes
-// as its marker (GithubBodyMarker). The session relay republishes a stored message with headers of
-// its own and drops one the hub then refuses as too large (cmd/listener's session relay), so a
-// body stored whole within this of the limit would reach no session.
 const GithubBodyHeadroom = 8 << 10
 
 var githubBodyEvents = []string{
@@ -40,13 +35,6 @@ func githubBodyOtherRepository(event string, body map[string]any) string {
 	return ""
 }
 
-// GithubBodyMarker is item, an envelope of input's delivery that carries GitHub's body, as the
-// marker of a body the hub cannot take whole or of one that holds another repository's object
-// (githubBodyOtherRepository): its body left out, and in its place
-// github_body_omitted naming why (reason), the body's size in bytes (bodyBytes), the delivery, its
-// repository as the subject reads it, and the delivery's object (githubBodyObject). Its topic, key,
-// summary and capped payload stay item's, so a reader of the payload reads the marker as it read
-// the envelope, and a reader of the body reads the named object from GitHub once.
 func GithubBodyMarker(item Envelope, input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
 	owner, repo := githubRepo(input.Body)
 	marker := githubBodyObject(input.Event, input.Body)

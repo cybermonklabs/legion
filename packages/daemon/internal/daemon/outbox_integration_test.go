@@ -89,10 +89,6 @@ func TestOutboxRetryBacksOffFailedEffect(t *testing.T) {
 	}
 }
 
-// The boot sweep alone recovers what a restart finds in the outbox, with no wake and no poll: a due
-// row no one leased, and a row a runner that died mid-run left under a lease nobody holds, run as
-// soon as the lease has lapsed; a row due later runs when its moment comes on the clock, and the
-// sweep's tick before then leaves it alone.
 func TestOutboxRestartDrainsDueThenExpiredLeaseRows(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -321,9 +317,6 @@ func (d *blockingDispatch) count() int {
 	return d.writes
 }
 
-// One issue's status writes reach Dispatch in the order the workflow made them. Before, a newer row
-// ran while an older one backed off, found the board at a status it did not expect, took that for a
-// human's change and finished unwritten; the older row then wrote, leaving the board a phase behind.
 func TestOutboxWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -348,13 +341,6 @@ func TestOutboxWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.T
 	}
 }
 
-// A status Dispatch refuses outright — the issue is gone, or the status is one it will not take —
-// can never be written, and an issue's status writes run one at a time: retried forever, it held
-// every later status of that issue behind it, so nothing the workflow decided afterwards ever
-// reached the board. The refused row is finished, its architect is told that the status did not
-// land (statusWriteRefused), and the issue's later writes run. What each of them then does is the
-// ordinary rule: this one finds the board at a status neither its own nor the one it was made
-// from, takes that for someone else's move, and leaves it.
 func TestAPermanentlyRefusedStatusWriteDoesNotHoldBackTheIssuesLaterWrites(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -398,14 +384,6 @@ func TestAPermanentlyRefusedStatusWriteDoesNotHoldBackTheIssuesLaterWrites(t *te
 	}
 }
 
-// Only Dispatch's own refusal of the write is permanent. A revoked or expired token is answered
-// 401 or 403 and says nothing about the write — an operator restores it and the same body is
-// taken — and a 4xx carrying no Dispatch error code came from whatever sits in front of Dispatch,
-// not from Dispatch judging the write. A 409 PARENT_CONTENDED says a concurrent reparent moved
-// the issue's parent while the write waited for its locks, so nothing was applied and the same
-// body is taken once the reparents stop. Reading any of them as permanent dropped every later
-// status of that issue for good, which is the one outcome this outbox exists to prevent. Each
-// case names the arm that saves it, so deleting one fails here.
 func TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -619,24 +597,6 @@ func (d *boardDispatch) PutDesignGates(context.Context, string, []dispatch.Desig
 	return nil
 }
 
-// A person's handover row (dispatch://LEGION-755) is the one status row that brings its issue
-// into the workflow rather than moving one along inside it: a todo observed at the `triage` a
-// person's legion label found, or at the `backlog` or `icebox` their approval of a parked root's
-// spec found, marked PersonHandover. When Dispatch refuses its fenced write because an event
-// landed between the row's read and that write (ISSUE_CHANGED) — an interleaved comment, an edit
-// — the retry is judged by the handover's own rule, that the label is still there
-// (personHandoverStands), and nothing of the re-read is applied.
-//
-// Judged by statusStillWanted instead, whose record.OutOfWorkflow is true for exactly those three
-// statuses, every such row was dropped without writing and logged as having left a workflow its
-// issue had never entered; and the read applied on the triage path told admission the label was
-// nobody's — a read of Dispatch names no actor, so it carries no LabelSetter — which queued a
-// `triage` wake for a root the controller is told to leave alone.
-//
-// The runner holds a real pool and the two handlers that would queue that wake (workflow.New and
-// admit.New, the pair the hand-over tests wire): with a nil pool applyRead returns before applying
-// anything, so the wake assertion would hold whether the retry applies its read or not. The cases
-// share the pool and take a key each, so one case's wake is never read for another's.
 func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T) {
 	t.Parallel()
 	const dropped = "outbox: a person's handover is not written; the label is gone"
@@ -694,15 +654,6 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 	}
 }
 
-// The daemon's re-assert of its own status over one a session wrote is the other row queued at a
-// status the issue is not meant to be at (workflow's sessionStatusWrite): the session set the
-// issue done, backlog or icebox, the record kept the daemon's status, and this row sets Dispatch
-// back. One interleaved change — the agent's next comment is enough — refuses its first write, and
-// the retry must write again. Before, it asked the ordinary rule, whose record.OutOfWorkflow is
-// true for exactly those three statuses, so the re-assert was dropped and the session's own close
-// stood; and the retry applied its read, which carries no actor, so the engine took the session's
-// close for a person's, lingered the tree and freed its slot. Neither happens now: the read
-// decides whether to write and nothing else.
 func TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -756,13 +707,6 @@ func TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing
 	}
 }
 
-// Every kind of status row has a rule its retry is judged by, and the value ruleFor answers for
-// the kind carries it. A kind added without one reaches ruleFor's default and fails its row
-// rather than being judged by another kind's rule, which is the mistake this case exists to make
-// loud. The kinds are read from record.StatusRowKinds rather than written out here, so a kind
-// added to that list and left out of the switch is asked here too; and each is asked for real,
-// against a record and a read that stand, so none may answer with that refusal — except a kind
-// whose first attempt finishes its row, which cannot reach a retry at all and says so.
 func TestEveryStatusRowKindHasAStillWantedRule(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -801,17 +745,6 @@ func TestEveryStatusRowKindHasAStillWantedRule(t *testing.T) {
 
 const probeStatusRowKind = record.StatusRowKind("probe")
 
-// A kind record.StatusRowKinds names and ruleFor has no value for fails its row, naming the
-// kind, on both paths a status row takes — its first attempt, and the retry an ISSUE_CHANGED
-// refusal sends it to — and reaches Dispatch with no write at all. Until the two decisions were
-// folded onto one value, such a row matched no branch of the first attempt and fell through to
-// the tail every ordinary row ends with: it wrote its status and answered nil, and only the
-// retry, which most rows never make, named it. The retry is handed the rule its caller resolved
-// for the row, so the retry's case resolves it the way the first attempt does (ruleFor) and
-// fails on that resolution, which is where a kind with no rule stops the row on that path. The
-// list and the switch are made to disagree from this file rather than in the production list, so
-// the hole is probed without one being left open.
-//
 //nolint:paralleltest // it writes the package variable record.StatusRowKinds, which parallel tests read.
 func TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting(t *testing.T) {
 	listed := record.StatusRowKinds
@@ -879,11 +812,6 @@ func writesOf(client dispatch.Client) (statuses, handOvers []string) {
 	}
 }
 
-// A status row whose kind nothing has a rule for never runs quietly. The kind is refused where
-// the row is built (record's validateOutboxPayload), and one already in the outbox — hand-written,
-// or left by a release whose rows migration 20261102003600 did not reach — fails its run naming
-// the kind it carries, where a row of no mark was once read as ordinary and judged by the
-// ordinary rule. Both kinds go through execute, the path every row of the outbox takes.
 func TestAStatusRowOfAnUnknownKindFailsNamingItsKind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -914,14 +842,6 @@ func TestAStatusRowOfAnUnknownKindFailsNamingItsKind(t *testing.T) {
 	}
 }
 
-// A dispatch_status row the release before this one queued carries the three old marks and no
-// kind. Migration 20261102003600 gives it the kind its marks named, and this is what the outbox
-// then makes of such a row: it decodes, it carries the kind the marks named, and it is judged by
-// the rule of that kind rather than by the ordinary one, which for three of the four would read
-// backwards. The rows are queued in the old shape and the migration's own statement is applied to
-// them, since this package's pool is migrated to the head before a test can write a row of the
-// old shape; the migration's place in the order, at the schema before it, is held by the store's
-// TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600.
 func TestAMigratedStatusRowRunsUnderItsOwnRule(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1032,8 +952,6 @@ func (d *refusedOnceDispatch) SetStatusAt(ctx context.Context, issue dispatch.Is
 	return d.outboxDispatch.SetStatusAt(ctx, issue, status)
 }
 
-// SetStatusMarked is this stand-in's own SetStatusAt too: without it the embedded stand-in's own
-// would take the write, unrefused.
 func (d *refusedOnceDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
@@ -1048,11 +966,6 @@ func triageWakes(t *testing.T, pool *store.Pool, issue string) int {
 	return wakes
 }
 
-// A failed transaction is one row's failure, never the runner's end: a Postgres restart drops the
-// pool's connections, and the outbox has to keep draining once they are back. A claim that fails
-// leaves the row due for the sweep, whose next tick runs it; a row whose finish fails keeps its
-// lease, under which no sweep runs it, and the sweep after the lease lapses runs it again. The
-// row's effect is written once before the failed finish and once after.
 func TestOutboxRunSurvivesAFailedClaimAndAFailedFinish(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1147,8 +1060,6 @@ func (s *flakyOutboxStore) failedFinishes() int {
 	return s.finishesFailed
 }
 
-// An outbox tree_close row (lingerExpired enqueues one for every claim of the tree) is the one
-// supervise request that ends the tree's root claim; the supervisor refuses any other stop of a root.
 func TestOutboxTreeCloseRowEndsTheTreesRootClaim(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1181,11 +1092,6 @@ func TestOutboxTreeCloseRowEndsTheTreesRootClaim(t *testing.T) {
 	}
 }
 
-// The daemon wires treeClosable into every claim's machine whenever a workflow is configured, and
-// the workflow closes a tree whose linger expired while it still holds that tree's issue record —
-// the very record treeClosable refuses on. So the two must not meet: a workflow tree_close is the
-// workflow's own decision and is never put to treeClosable, while the operator's close of the same
-// tree is refused. Without this wiring in the test, a predicate that refused both looked green.
 func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1229,13 +1135,6 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	}
 }
 
-// The daemon wires stepStands into every claim's machine, and one path a delivery takes rewrites
-// the delivery: a prompt acknowledged and then refused takes the task back, unconfirmed and
-// unread, under the id it keeps (supervise.promptFailed). That is exactly the state a late foreign
-// turn leaves behind, which is the state this drop exists for, so the workflow's own task must
-// still be dropped after the rewrite once its issue has left the phase the task was queued for. A
-// predicate that reads anything the retry rewrites answers this wrong in production and green in a
-// test that skips it.
 func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1316,10 +1215,6 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	}
 }
 
-// A start whose task meets the claim's own pending delivery — a claim a retry relaunched still
-// holds the task it was relaunched with, until that turn ends — waits: the row stays and runs again
-// on the outbox's backoff, and its first attempt is logged as a wait (wait.ErrWaiting), never as a
-// failed row.
 func TestOutboxStartWaitingOnThePendingDeliveryIsNotAFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

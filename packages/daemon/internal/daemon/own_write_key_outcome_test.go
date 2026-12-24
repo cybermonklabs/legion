@@ -348,23 +348,6 @@ func runExpiredKeyRetry(t *testing.T, asker claim.Role, committed bool) {
 		[]causalRouteAction{{write: 0, kind: "write"}, {write: 1, kind: "write"}, {write: 1, kind: "own"}, {write: 0, kind: "echo"}, {write: 1, kind: "echo"}})
 }
 
-// A status write a caller asked for whose answer never reached its route, and a second request of
-// that same write, the same status asked by the same asker at the same reading, which the route
-// sends again under the original's key (record.OwnWriteAsker.SameWrite). The second request's real
-// read of the child is taken before the original write goes and held, so the route's own check of
-// the caller's reading passes and the request reaches Dispatch at that stale reading. Before it is
-// released, the original key's row in Dispatch's own request_keys is aged past the key's window: a
-// day's wait. Dispatch then takes the key as unused, runs the request afresh and refuses it
-// ISSUE_CHANGED, naming the key back and not replayed, and keeps that run's own row. The refusal is
-// a verdict on the repeat alone and says nothing of the original request, so the route answers 409
-// and keeps the original's row with its asker, and no request is recorded. The issue's event log
-// settles the row once a later write's own fact would pass over it (catchUpOwnWrites, from the
-// route's prepareObserved). An original that committed is applied as its own event with its
-// asker: its request stands exactly once, carried by the change it opened, the later todo only
-// reasserts that change's status, and the consumer's late delivery of either event changes
-// nothing. An original Dispatch refused left a message and no status event past its reading, so
-// the log drops its row and the later write's request stands alone. Each request then meets its
-// asker's withdrawal and close rules (assertCausalRequests).
 func TestAnExpiredKeysFreshRefusalKeepsTheOriginalRequestAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -575,11 +558,6 @@ func (d *lateCloseRefusal) SetStatusAtKeyed(ctx context.Context, read dispatch.I
 	return d.Client.SetStatusAtKeyed(ctx, read, status, key)
 }
 
-// A refused close_root undoes its own Dispatch close: directly where the write back reaches
-// Dispatch, else through the queued set-back. Where a person closes the parent after the daemon's
-// close and before its undo, Dispatch keeps both closed and answers the undo with the child as it
-// stands (dispatch.StatusKept): the daemon writes nothing back, leaves no set-back queued, and
-// keeps no row of its own status write that the child's next event would take as the daemon's.
 func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 	t.Parallel()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
@@ -687,21 +665,6 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 	}
 }
 
-// The root architect's close_root of an admitted root, judged by the real workflow, over a real
-// Dispatch where the root's document owes its settlement of an ask block. Dispatch settles the
-// document before the close's status transaction (issue_patch.go's settleIssueBeforeClose): that
-// commit opens the ask, appends ask.opened and marks the request's key committed, so the status
-// transaction finds the issue past the close's reading and refuses it ISSUE_CHANGED, writing no
-// status. The first answer is then lost as a crash after the commit loses it (loseScratchAnswer),
-// and the route's own retry of the same request under the same key meets Dispatch's KEY_COMMITTED:
-// a commit of the key's request that is not its status. The route reads the issue's event log,
-// finds no status change of the daemon's and answers 502 DISPATCH_FAILED, the status uncertain: the
-// close's row at its reading and its set-back stand, no close is recorded, the root stays admitted
-// in its slot, no request is made, and Dispatch shows the root open. The consumer's delivery of
-// what Dispatch did commit changes none of it. The close made again is a new request under a new
-// key at Dispatch's reading now: it lands, the workflow takes the close, which drops the set-back,
-// and the done's own event, once delivered, takes both rows. Dispatch's log after the first
-// reading then holds one status change, the daemon's done.
 func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r, artifact := newKeyCommittedRig(t)

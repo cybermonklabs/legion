@@ -17,27 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Kind is where a question came from, which says where its answer is posted.
 type Kind string
 
 const (
-	// KindMessage is a Dispatch message sent to the agent (on an issue, or on its conversation
-	// page), answered through the delivery attempt's reply route.
-	KindMessage Kind = "message"
-	// KindMention is a Dispatch comment delivered to the agent through a delivery attempt of its
-	// own, answered through that attempt: a comment mentioning the agent on an issue or a
-	// document, at the comment reply route, and a post of the agent's direct conversation or a
-	// carried post to its role that no session owns yet (Origin.Direct), at the direct-reply route.
-	KindMention Kind = "mention"
-	// KindAskReply is a comment on the thread of an ask the agent opened, or a person's answer to
-	// that ask, answered on that thread.
-	KindAskReply Kind = "ask_reply"
-	// KindThreadReply is a reply in a comment thread that mentions nobody and follows the agent's
-	// comment: the newest comment before it is the agent's, or a person's in a thread whose root is
-	// the agent's (commentSkip). It is answered in that thread, and may ask nothing.
+	KindMessage     Kind = "message"
+	KindMention     Kind = "mention"
+	KindAskReply    Kind = "ask_reply"
 	KindThreadReply Kind = "thread_reply"
-	// KindEnvoy is another agent's Envoy message, answered by a direct message back to its sender.
-	KindEnvoy Kind = "envoy"
+	KindEnvoy       Kind = "envoy"
 )
 
 func answerMark(id string) string { return intake.AnswerMarker + id + " -->" }
@@ -48,9 +35,6 @@ const answerDedupePrefix = "legion-answer:"
 
 const outboxDedupePrefix = "legion-outbox:"
 
-// Origin is a question as its hand-off carries it: where it came from and its identity, its text,
-// who asked and where (for the model, and for the controller when it is passed on), whether the
-// agent may reply it asks nothing, and what posting its answer needs.
 type Origin struct {
 	Kind          Kind
 	Identity      string
@@ -71,9 +55,6 @@ type Origin struct {
 	EventID       string
 }
 
-// Verdict is what a hand-off is: a question to answer, an answer of the loop's own to give back to
-// the agent it was sent to (Delivery), a decision to pass to Decisions (a person's answer or reply
-// on the agent's ask that also asks something is both), or neither, Because says why.
 type Verdict struct {
 	Question *Origin
 	Delivery *Origin
@@ -90,46 +71,16 @@ const (
 	wakesFollower handoffWake = "follower"
 )
 
-// Reader reads what Classify decides a hand-off by: an ask's author (Dispatch.AskThread), and the
-// thread of a comment a reply is in (Dispatch.Thread).
 type Reader interface {
 	AskThread(ctx context.Context, askID string) (dispatch.AskThread, error)
 	Thread(ctx context.Context, commentID string) (dispatch.Thread, error)
 }
 
-// QuestionID is a question's own id: 32 hex digits of a hash of the project, its identity and the
-// role token of the agent it was handed to, the same however often it is handed off and whichever
-// conversation of that agent answers it.
 func QuestionID(project, identity, token string) string {
 	sum := sha256.Sum256([]byte(project + "\x00" + identity + "\x00" + token))
 	return hex.EncodeToString(sum[:16])
 }
 
-// Classify decides, before any model call, what a hand-off for conv is. Answered: a Dispatch
-// message sent to the agent; a comment that mentions it (its mention's delivery); a post of its
-// direct conversation, or a carried post to its role that no session owns yet (its delivery,
-// directReply); a comment on the thread of an ask it opened (a follower that did not open the ask
-// answers nothing); a reply in a comment thread that mentions nobody, which the one agent the
-// thread names answers (commentSkip) and which may ask nothing; another agent's Envoy message,
-// which may ask nothing. A decision (Decision), whose question part, if any, is answered too and
-// may ask nothing: a person's answer to a question the agent asked, and a person's reply on the
-// thread of an ask it opened that hands the ask back to it (intake.DispatchEvent.HandsTurnBack).
-// Never: a root comment that does not mention the agent, a Define side question (a direct post
-// whose payload lists no delivery attempt), an edit, a resolution, a delivery receipt, a
-// claim, an issue event, the agent's own hand-back of an approval request to the person, an
-// answer to an approval request (its document's review reaches the architect), a reply the agent
-// already got (*.answered), the daemon's own notices and posts, the broker's (source envoy), and
-// anything carrying the loop's own marker (its dedupe key, the `<!-- legion-answer:` marker, a
-// Legion footer with an `answer` key), which an agent's message carrying it is given back to that
-// agent's session for instead (Delivery). A Dispatch event carries the loop's marker or footer only
-// where a session wrote it, as holdsAnswer reads a thread: the loop and its tools post in a stopped
-// agent's session alone, so a person's words that hold either, such as a reply quoting the loop's
-// answer, are that person's. Of the hand-offs never answered, a Dispatch
-// event that is not the daemon's own post, not the loop's own answer, not a review of the agent's
-// approval request and not an act of the agent's own session, and a message of a source no agent
-// answers, are the agent's own all the same (wakesAgent, or wakesFollower on an ask it follows and
-// did not open), which an agent whose claim is released is given through Wakes. The ask's author
-// and the reply's thread are read from Dispatch.
 func Classify(ctx context.Context, h intake.Handoff, conv store.AgentConversation, reader Reader) (Verdict, error) {
 	env := h.Envelope
 	switch {
@@ -361,13 +312,6 @@ func directIdentity(comment string, attempt int) string {
 	return "dispatch:" + comment + "/attempt/" + strconv.Itoa(attempt)
 }
 
-// ReadOrigin reads what a question's hand-off says about it, without reading anything else: its
-// kind, identity, text, asker and where to post its answer. It is how the loop reads a recorded
-// question's hand-off again. A Dispatch asker is `<kind>:<id>` (`user:<login>`, or
-// `session:<id>`); an Envoy asker is `session:<id>`, followed by the session's title in brackets
-// when the listener stamped one on the envelope. An ask a reply or an answer was made on is named
-// as the agent's own, as every question's is: Classify answers no reply on an ask the agent only
-// follows, and no answer to one.
 func ReadOrigin(h intake.Handoff) (Origin, error) { return readOrigin(h, false) }
 
 func readOrigin(h intake.Handoff, followed bool) (Origin, error) {

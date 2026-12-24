@@ -102,16 +102,6 @@ type requestWindow struct {
 	want    func(read, now record.Issue, nowEntry record.StepEntry, fact intake.Fact) *intake.Refusal
 }
 
-// The routes of sign_off, request_backward_move and retry_or_escalate judge their requester on
-// reads of the record taken before the fact lock (api's architectForIssue and architectOwns), and
-// read the issue's generation, and for accepting the run of its step. Between that read and the
-// fact an adoption can take the sub-architect's own issue out of the tree, a person can move the
-// issue under a sibling's sub-architect, a person's todo can re-enter the issue at its next
-// generation, and a move back can send the work back so that accepting starts again. The fact
-// judges each again on the record it reads (Engine.Apply) and refuses, unspent, with nothing moved:
-// ISSUE_OUTSIDE_TREE, ISSUE_NOT_OWNED, the request's own STALE_GENERATION, and for accepting its
-// STALE_ENTRY. Each control is the same request with no change between the read and the fact, and
-// it moves the issue.
 func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	t.Parallel()
 	for _, request := range architectsRequests {
@@ -204,22 +194,6 @@ func staleEntryOf(fact intake.Fact, now record.StepEntry) *intake.Refusal {
 		describe(move.Entry), move.Issue, move.Issue, describe(now))}
 }
 
-// The same requests on an issue held for its plan (record.HoldPlanSinks), whose answer names the
-// plan's tasks and their needs: the record judges each request before the hold does (Engine.apply:
-// requestRefusal, then sinksHeldCall), and so does the sign_off route's judgement before it writes
-// (SignOffRefusal). LEGION-211 is the target above, at implementing, with a second task z beside
-// its task a and an empty stored needs array for both (seedSecondSink), so the boot holds it. An
-// adoption that took the sub-architect's own issue out of the tree answers ISSUE_OUTSIDE_TREE, and
-// a fact of the generation before the one the issue stands at answers the request's own
-// STALE_GENERATION, each unspent with nothing changed and none of the hold's words; the control,
-// the owning architect's request of the generation the issue stands at, with the open run its
-// route read (record.Store.OpenStep), answers 409 PLAN_SINKS_HELD. The move back is the one
-// exception to the stale row: its request names no generation for the record to judge, since the
-// workflow core fences it, and the core steps nothing of a held issue, so a held issue answers its
-// stale fact 409 PLAN_SINKS_HELD before any stale fence, as the control does.
-// Each route's fact is built as the route builds it (api's signOff, phaseBackward, phaseRetry and
-// stopTask). close_root, whose route sends it for a tree's root alone, is
-// TestACloseOfAHeldRootIsJudgedOnTheRecordBeforeTheHold.
 func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testing.T) {
 	t.Parallel()
 	requests := []struct {
@@ -300,19 +274,6 @@ func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testi
 	}
 }
 
-// The root architect's close_root of a root held for its plan (record.HoldPlanSinks) is judged on
-// the record before the hold, as every architect's request is (Engine.apply: requestRefusal, then
-// sinksHeldCall), and the close_root route's judgement before it writes (CloseRootRefusal) judges
-// it in the same order. LEGION-208, a root at implementing at generation 2, holds the plan of
-// tasks a and z with an empty stored needs array each (seedSecondSink), so the boot holds it. A
-// close of generation 1 answers CLOSE_STALE_GENERATION, unspent with nothing changed and none of the
-// hold's words, where a generation of 0 is a request of an issue its route read unrecorded, which
-// requestRefusal does not judge stale. The control, its architect's close of the generation the
-// root stands at, answers 409 PLAN_SINKS_HELD, where the route's judgement without the hold went
-// on to read the held root's branches, which this test's close carries none of, and answered
-// CLOSE_BRANCHES_UNREAD. The close has no lost-owner window: an adoption that moves a root moves
-// the root architect's own issue into the adopting tree with it, and the architect of an issue is
-// an architect of its tree and owns that issue (record.ArchitectOfTree, record.ArchitectAbove).
 func TestACloseOfAHeldRootIsJudgedOnTheRecordBeforeTheHold(t *testing.T) {
 	t.Parallel()
 	for _, stale := range []bool{false, true} {

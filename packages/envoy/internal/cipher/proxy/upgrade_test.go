@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/upgrade_test.go
-//
-// A WebSocket upgrade on a bound host: the swap reaches the upgrade request's own headers, the
-// Upgrade and Connection headers survive it, and once the service answers 101 the two
-// connections are joined and bytes pass both ways until either side closes. Two things end such
-// a connection: the idle limit, which is the command's own connection's and so one the proxy
-// already bounds, and the grant behind it, which no request on that connection reads again - so
-// the proxy reads it for the connection itself and closes the connection when the grant stops
-// carrying it.
 package proxy
 
 import (

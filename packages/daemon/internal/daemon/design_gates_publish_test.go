@@ -396,18 +396,6 @@ func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 	}
 }
 
-// The document each of an issue's design-gate steps records reaches Dispatch because the write
-// that moved those pairs queued the publication, whichever path made it
-// (record.PublishChangedGates). Three paths are driven here, and each is the real one:
-//
-//  1. an architect's registration, which is the path that binds a step to a document and so the
-//     one that most often moves the pairs. The publication carries the issue's whole set as the
-//     write left it, not the one row the registration touched, so a tree gated on two steps is
-//     published with both once its architect has registered both;
-//  2. a review or version that does not change whether all required gates are open;
-//  3. the carry of a finished root's gate onto a child admitted as a root of its own (admit's
-//     readmit). It is the one path that gives an issue a gate without its architect registering
-//     anything, so what Dispatch learns of the child's documents, it learns here or nowhere.
 func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 	t.Parallel()
 	const root, criteria, spec = "LEGION-100", "artifact-criteria", "artifact-spec"
@@ -480,19 +468,6 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 		gatePublished{Issue: child, Gates: wire(carried...), Open: new(true)})
 }
 
-// Each entry of a publication says whether its row holds the issue's tree (record.GateDocuments),
-// by the rule every reader of the gate applies: the steps the tree is gated on, record.TreeSteps
-// over the deployment's steps and the root's rows. Dispatch's advice reads that answer to name the
-// gates a new version of an approved document closes, rather than working it out from the
-// project's gated steps, and the two deployments here are the two where that list and the rule
-// part. Under a deployment of spec alone the architect registers its root's Verification document
-// as criteria, a step the project's list does not name, and that row holds the tree beside the
-// spec's. Under `gates.design: off` each registration records its row and approves it at once, and
-// no row holds anything, the spec's included.
-//
-// A row an older daemon queued says nothing of it, and is sent so: null, which Dispatch answers by
-// the project's list as it answered every row before, so the daemon and Dispatch deploy in either
-// order.
 func TestDesignGatesPublishSaysWhetherEachRowHoldsItsTree(t *testing.T) {
 	t.Parallel()
 	const root, criteria, spec = "LEGION-100", "artifact-criteria", "artifact-spec"
@@ -538,15 +513,6 @@ func TestDesignGatesPublishSaysWhetherEachRowHoldsItsTree(t *testing.T) {
 	})
 }
 
-// Clearing a generation publishes the remaining documents and the evaluated tree gate.
-//
-// The three deletes are the three the daemon makes, each driven here through the fact that makes
-// it: an adoption, which moves a queued root and its whole tree into a live tree and clears each
-// member's generation (workflow.Engine.Adopt); a re-admission, which starts a new generation of
-// the root's whole tree (workflow.Engine.ClearTreeGeneration); and a child set back to todo under
-// a live tree, which clears its own run alone (workflow.Engine.ReenterChild). Each tree holds
-// more than one member, so a clear that published the issue it was keyed by rather than the
-// issues it emptied would be caught.
 func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 	t.Parallel()
 	empty := []dispatch.DesignGateDocument{}
@@ -635,17 +601,6 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 	})
 }
 
-// The executor writes the issue's whole set onto the issue's Dispatch row, and what becomes of the
-// row is decided by Dispatch's answer alone (the outbox's publishDesignGates, permanentRefusal).
-//
-// Only the route's own 404 ISSUE_NOT_FOUND ends the row: an issue Dispatch does not know is one it
-// will not know on the retry either. Every other answer is one the row rides out, and the 404 a
-// Dispatch whose release has no design-gates route answers is the one that matters most: its
-// router writes that refusal under the code NOT_FOUND, so a rule reading the status alone, or
-// reading every coded 4xx as final, would drop every publication of a deployment whose daemon came
-// up first, which is exactly what the retry lets happen in either order. The route's own 400
-// INVALID_ISSUE, a coded refusal the shared rule calls final (dispatch.PermanentRefusal), keeps
-// the row too: an operator repairs it by changing the gate whose document is missing.
 func TestGatePublicationExecutorSendsTheSetAndRetriesARefusal(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"

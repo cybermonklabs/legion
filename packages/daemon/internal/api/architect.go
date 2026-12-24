@@ -30,22 +30,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// EmptyResponse is every accepted mutating route whose caller needs no result beyond success.
 type EmptyResponse struct{}
 
-// GateRegisterRequest records the document version an architect asked a human to approve, for one
-// step of the tree's design gate. Step is the step the document is for, which a deployment that
-// gates one step alone may leave out; the deployment's list says which steps it takes, with
-// criteria beside a list that names spec and not criteria (registeredStep), and each step binds
-// to a document of its own (gateRegister).
-//
-// BasisArtifactID, BasisVersion and Reason name a basis: the same step's document of an ancestor on
-// the issue's Dispatch child_of chain, at its latest version, where Dispatch reports a person's
-// approval standing for that version, whatever version the person approved (R5 of
-// dispatch://INFRA-6065), or where an open approval request asks a person to approve it, and the
-// architect's reason, which the daemon posts on the issue (dispatch://INFRA-3320, R1). The three
-// come together or not at all (refuseBasisInput), and the daemon checks the basis against what
-// Dispatch shows before it records it (registrationBasis).
 type GateRegisterRequest struct {
 	GrantID         string            `json:"grantId"`
 	Issue           string            `json:"issue"`
@@ -57,40 +43,19 @@ type GateRegisterRequest struct {
 	Reason          string            `json:"reason,omitempty"`
 }
 
-// GateRegisterResponse confirms the gate registration fact committed.
 type GateRegisterResponse struct{}
 
-// WaveReleaseRequest asks an architect to move selected children in its tree to todo.
 type WaveReleaseRequest struct {
 	GrantID string   `json:"grantId"`
 	Issues  []string `json:"issues"`
 }
 
-// WaveReleaseResponse answers release_children. A release is accepted whatever the children's
-// links say, so released is every issue the request named, each once, in the order the request
-// first named it: no child of a wave is lost, and the architect is never asked to send the request
-// again. started and held then say what the release did with each of them: started compares each
-// child's record read before the request's writes with its record read after them
-// (startedByRelease), and held is judged from the blockers Dispatch showed the request, against
-// the mirror (blockers.UnfinishedOf) — the same list the child's own todo event carries — not from
-// the child's record.
-//
-// started names children whose first phase began since the request's first read. held names
-// children that did not start because they wait on unfinished issues, and names those issues.
-// A child withheld by a closed design gate is in released alone until the gate opens.
-// If a child joins a line the last rank decision does not cover, the daemon reads the next
-// decision outside the request's transaction. The pass that applies it can start the child
-// when a slot is free. The response lists the child in started only if that start commits
-// before the request reads the child again. Otherwise the child is in released alone.
-// The lists follow the request's order.
 type WaveReleaseResponse struct {
 	Released []string    `json:"released"`
 	Started  []string    `json:"started"`
 	Held     []HeldChild `json:"held"`
 }
 
-// MarshalJSON keeps `released`, `started` and `held` arrays on the wire, empty rather than `null`:
-// the plugin's parse of this answer refuses a null where it reads an array.
 func (wr WaveReleaseResponse) MarshalJSON() ([]byte, error) {
 	type wire WaveReleaseResponse
 	out := wire(wr)
@@ -106,26 +71,8 @@ func (wr WaveReleaseResponse) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// HeldChild is one released child the daemon did not start, and the issues it waits on that are
-// not done — the keys of its Dispatch blocked-by links, including any the daemon has not yet
-// observed as an issue of its own. It is record.BlockedIssue, the row the state's `blocked` and
-// a tick controller notice carry: one issue and what it waits on, declared once below all three
-// and validated by the one schema the plugin reads them all through. Its own MarshalJSON is what
-// keeps `blockedBy` an array here too, empty rather than `null`. A held child never carries the
-// row's `cycle` (record.BlockedIssue.Cycle): releaseOutcome builds it from the child's blocked_by
-// links alone, and the children-first judgement that names a cycle is the state's and the tick's.
 type HeldChild = record.BlockedIssue
 
-// PhaseBackwardRequest asks a phase worker to return its own issue to an earlier phase, or an
-// architect to return an issue it owns from accepting. An architect may own more issues than its
-// own, so it names the issue; a phase worker's grant names its own, so issue may be left out and,
-// when given, must be the grant's. ReturnTo names the step of the task the move returns to by its
-// place, 1 for its first: the workflow judges it as it judges a failed step's, and to must be the
-// phase that step runs as. Task names the task of the issue's plan the architect's move is of
-// (intake.BackwardMove.Task), optional: one that names none is of the one task at accepting. A
-// phase worker's move is of the task of the step its claim's agent runs, so its task may be left
-// out and, when given, must be that one (TASK_NOT_GRANTS). An issue with no plan rows holds no
-// task, and either move that names one there is refused (TASK_NOT_AT_PHASE).
 type PhaseBackwardRequest struct {
 	GrantID  string      `json:"grantId"`
 	To       phase.Phase `json:"to"`
@@ -135,18 +82,8 @@ type PhaseBackwardRequest struct {
 	Task     string      `json:"task,omitempty"`
 }
 
-// PhaseBackwardResponse confirms the phase-backward fact committed.
 type PhaseBackwardResponse struct{}
 
-// PhaseRetryRequest records the retry-or-escalate choice of the architect that owns a held issue.
-// Reason is why the architect made it, and both decisions carry it: a retry writes it into the
-// task the restarted role is given and into the daemon's own log line for the release, and an
-// escalation sends it to the controller in the held notice, beside the cause that hold already
-// names (record.Notice.Escalation). A request naming none leaves the daemon's own words in the
-// restarted role's task and the escalation's notice without the field, so it is optional. Task
-// is the held task of the issue's plan the decision is of (intake.RetryOrEscalate.Task), optional
-// too: a request that names none is of the one held task, and the workflow refuses it where two
-// or more are held (TASK_REQUIRED), and a named task that is not held (TASK_NOT_AT_PHASE).
 type PhaseRetryRequest struct {
 	GrantID  string                         `json:"grantId"`
 	Issue    string                         `json:"issue"`
@@ -155,30 +92,22 @@ type PhaseRetryRequest struct {
 	Task     string                         `json:"task,omitempty"`
 }
 
-// PhaseRetryResponse confirms the retry-or-escalate fact committed.
 type PhaseRetryResponse struct{}
 
-// SignOffRequest records the owning architect's acceptance of an issue in accepting. Task names
-// the task of the issue's plan it accepts (intake.SignOff.Task), optional: one that names none is
-// of the one task at accepting.
 type SignOffRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
 	Task    string `json:"task,omitempty"`
 }
 
-// SignOffResponse confirms the sign-off fact committed.
 type SignOffResponse struct{}
 
-// RootCloseRequest is a root architect's close of its tree before the tree's first phase starts,
-// with the reason posted on the issue.
 type RootCloseRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
 	Reason  string `json:"reason"`
 }
 
-// ChildRequest names the child of the architect's tree that rerun_child runs again.
 type ChildRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`

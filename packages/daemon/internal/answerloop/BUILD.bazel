@@ -45,7 +45,6 @@ go_test(
     data = [
         "//packages/contracts:src/dispatch-api-constants.ts",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":answerloop"],
     env_inherit = ["LEGION_TEST_OMP"],  # keep
     race = "on",  # keep

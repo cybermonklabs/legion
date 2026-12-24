@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// OwnWrite is one of the daemon's status writes fenced on a reading, as WriteOwnStatus makes it:
-// a route's write for its caller (api's sendOwnWrite), an acceptance's request (api's
-// sendAcceptance), or an outbox row's write (the daemon's outbox ownWrite).
 type OwnWrite struct {
 	Asker            record.OwnWriteAsker
 	RetakesSameWrite bool
@@ -23,12 +20,8 @@ type OwnWrite struct {
 	DropFailed       func(row record.OwnWriteAsker, err error)
 }
 
-// ErrOwnWriteUnrecorded is WriteOwnStatus's answer, wrapped with the cause, where it could not
-// record the write's row: nothing was sent.
 var ErrOwnWriteUnrecorded = errors.New("could not record the row of the status write")
 
-// OwnWriteHeld is WriteOwnStatus's answer where another write's row holds the reading (Held): a
-// write that may still land, whose asker no other write may take, so nothing was sent.
 type OwnWriteHeld struct{ Held record.OwnWriteAsker }
 
 func (e *OwnWriteHeld) Error() string {
@@ -36,17 +29,6 @@ func (e *OwnWriteHeld) Error() string {
 		e.Held.Issue, e.Held.Status, e.Held.ReadingSeq, cmp.Or(e.Held.Person, string(e.Held.Requester), "the daemon itself"))
 }
 
-// WriteOwnStatus makes write by the protocol each of the daemon's fenced status writes follows. The
-// write is in flight in this daemon's registry (store.InFlight) from before its row is recorded
-// until WriteOwnStatus returns, after any delete of its row, so an event of its issue that would
-// take its asker waits for its answer. Its row is recorded in a transaction of its own that commits
-// before the write goes (record.Store.RecordOwnWriteAsker), so the write's event takes no asker
-// another writer recorded below it. That transaction names read committed rather than taking the
-// database's default level: the record reads the row its insert waited on in a statement after the
-// insert, which sees that row only with a snapshot of its own, and at repeatable read the insert
-// fails to serialize once that row commits. Send's answer that the write never lands deletes the
-// row (record.Store.DropOwnWriteAsker); every other answer keeps it for the write's event. A nil
-// pool (a test's server) records and tracks nothing and sends the write as recorded.
 func WriteOwnStatus(ctx context.Context, pool *store.Pool, records record.Store, write OwnWrite) error {
 	var inFlight *store.InFlight
 	if pool != nil {
@@ -80,10 +62,6 @@ func WriteOwnStatus(ctx context.Context, pool *store.Pool, records record.Store,
 	return err
 }
 
-// FenceOwnWrite posts held's fence as a comment on its issue (record.OwnWriteAsker.Fence): held is
-// a status write whose row holds the reading another of the daemon's writes is due at, and which
-// has not settled, so after the fence's comment.created event it has landed or never will, and the
-// issue's next reading is past it.
 func FenceOwnWrite(ctx context.Context, client dispatch.Client, held record.OwnWriteAsker) error {
 	if err := client.PostComment(ctx, held.Issue, held.Fence(), ""); err != nil {
 		return fmt.Errorf("post the fence of the unsettled status write of %s to %s at sequence %d: %w", held.Issue, held.Status, held.ReadingSeq, err)

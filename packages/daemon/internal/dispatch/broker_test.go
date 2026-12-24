@@ -1,13 +1,3 @@
-// broker_test.go drives the client under dispatch_token_broker against the real secrets broker
-// (packages/envoy's own httptest server, mounted through ciphertest.NewRig) and a stand-in for
-// Dispatch that records what reaches it. It skips without BROKER_TEST_DATABASE_URL (the rig's own
-// skip), except on GitHub Actions, where its Bazel target's own Postgres service sets it and a skip
-// would hide that it stopped (newBrokerRig).
-//
-// It is the only file of this package that imports anything under github.com/sjawhar/envoy/...,
-// and only through the public facades, because Go's internal-package rule refuses this module an
-// import under github.com/sjawhar/envoy/internal/...: the client itself takes a RoundTripper and
-// imports none of it.
 package dispatch
 
 import (
@@ -33,8 +23,8 @@ import (
 
 func newBrokerRig(t *testing.T) *ciphertest.Rig {
 	t.Helper()
-	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: this package's Bazel test starts its own Postgres service, which sets it")
+	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && (os.Getenv("TEST_SRCDIR") != "" || os.Getenv("GITHUB_ACTIONS") == "true") {
+		t.Fatal("BROKER_TEST_DATABASE_URL is unset; the target's PostgreSQL service sets it")
 	}
 	return ciphertest.NewRig(t)
 }

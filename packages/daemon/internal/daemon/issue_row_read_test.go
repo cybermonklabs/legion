@@ -78,11 +78,6 @@ func (d *catchUpOverHTTP) DeliveryRank(_ context.Context, project string, return
 	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, nil)}, nil
 }
 
-// The boot's catch-up of a root reads the root's latest sequence from the root's row alone, so a
-// root whose detail Dispatch cannot answer inside the catch-up's bound is caught up all the same:
-// the question its architect opened while the daemon was down is mirrored and declared, and the
-// cursor moves to the sequence the row shows. A catch-up that read the detail would wait out the
-// bound on that read, and the boot's probe would fail on it at every attempt.
 func TestTheBootCatchUpReadsARootsRowWhenItsDetailCannotBeRead(t *testing.T) {
 	t.Parallel()
 	reads := rowOnlyDispatch(t, map[string]string{
@@ -160,10 +155,6 @@ func (d *statusOverHTTP) NoticeBodiesSince(ctx context.Context, key string, sinc
 	return d.fake.NoticeBodiesSince(ctx, key, since)
 }
 
-// An outbox status write reads its issue from the issue's row alone, before its write, after the
-// post of its reason, and after Dispatch refuses the write as changed, so the write lands on an
-// issue whose detail Dispatch cannot answer inside the write's deadline. A write that read the
-// detail would wait out that deadline on its first read and return its error, at every attempt.
 func TestAStatusWriteReadsTheIssuesRowWhenItsDetailCannotBeRead(t *testing.T) {
 	t.Parallel()
 	const row = `{"key":"LEGION-208","project":"LEGION","title":"LEGION-208","status":"todo","rank":"A","labels":["legion"],"last_seq":4}`

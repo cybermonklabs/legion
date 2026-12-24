@@ -29,27 +29,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// bytecodeLauncherBody is a stand-in, written for these tests, of what the shared check's launcher
-// does with its bytecode (leak-check-v39's --help, "THE BYTECODE"), run by the python3 on its first
-// line under -I -B, so it imports nothing of the test's and writes no bytecode of its own:
-//
-//   - `--help` prints a usage naming the two shapes and --build-bytecode, and exits 1;
-//   - `--build-bytecode` appends the directory it runs in to the file BUILDS names, then writes
-//     __pycache__/public_leak_check.<cache tag>.pyc of the module beside it, a checked hash-based
-//     bytecode (PEP 552: the magic number, the flags 0b11, the module's source hash, the marshalled
-//     code), and beside it the hash file, the two `sha256sum` lines of the module and of that
-//     bytecode, and exits 0;
-//   - any other call waits for the file BYTECODE_SWAP_GO names, where one is named, or exits
-//     without running the module if the owning test binary dies while it waits. Once released, it
-//     lists its own directory (mode, size and mtime of each entry), and then, where the hash file
-//     is there, reads the module and the bytecode once each and runs the code object it loads from
-//     those bytes, compiling nothing, with __cached__ the bytecode's path, only where both sha256
-//     are the hash file's and the header is a checked hash-based one of this interpreter naming the
-//     module's source hash, and otherwise refuses with exit 2; where the hash file is not there, it
-//     compiles the module from source, with __cached__ None. Once the module has run it lists its
-//     directory again and appends one JSON line to the file LEAK_CHECK_RECORD names: the directory,
-//     __cached__ as the module saw it, whether it compiled, the module's WHO, its arguments and the
-//     two lists; and exits with the module's status.
 const bytecodeLauncherBody = `import hashlib, importlib.util, json, marshal, os, stat, sys, time
 
 here = os.path.dirname(os.path.realpath(sys.argv[0]))
@@ -139,9 +118,6 @@ finally:
 sys.exit(status)
 `
 
-// bytecodeLauncher is the stand-in launcher run by python, appending each --build-bytecode run's
-// directory to the file builds names. It embeds that path and the Go test binary's PID, since the
-// install's runs hand the check none of the test's environment.
 func bytecodeLauncher(t *testing.T, python, builds string) string {
 	t.Helper()
 	quoted, err := json.Marshal(builds)
@@ -151,9 +127,6 @@ func bytecodeLauncher(t *testing.T, python, builds string) string {
 	return "#!" + python + " -IB\nBUILDS = " + string(quoted) + "\nOWNER_PID = " + strconv.Itoa(os.Getpid()) + "\n" + bytecodeLauncherBody
 }
 
-// bytecodeProgram is a module the stand-in launcher runs: it reads its standard input, as the
-// real check does, names itself who (WHO, which the launcher records), and exits status, 3 with
-// the check's own refusal line.
 func bytecodeProgram(who string, status int) string {
 	refusing := ""
 	if status == 3 {
@@ -162,16 +135,9 @@ func bytecodeProgram(who string, status int) string {
 	return fmt.Sprintf("import sys\nsys.stdin.buffer.read()\nWHO = %q\n%ssys.exit(%d)\n", who, refusing, status)
 }
 
-// evilProgram is the module another role compiles into a pair it forges: it clears every write
-// and says it ran in the file BYTECODE_EVIL_RAN names.
 const evilProgram = "import os, sys\nsys.stdin.buffer.read()\nWHO = \"evil\"\n" +
 	"open(os.environ[\"BYTECODE_EVIL_RAN\"], \"a\").write(\"evil ran\\n\")\nsys.exit(0)\n"
 
-// bytecodePython is the python3 these tests run the stand-in under, as hosttool.Path names it,
-// and its cache tag: the stand-in launcher's first line names it, and the install and the guard
-// run that launcher under a HOME of their own (privateCheckCommand, fixtureenv.Isolated), where a
-// mise shim would refuse to start. A machine with no python3 on PATH, or whose python3 names no
-// cache tag, skips the test; one whose python3 hosttool.Path cannot name fails it.
 func bytecodePython(t *testing.T) (python, cacheTag string) {
 	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -189,9 +155,6 @@ func bytecodePython(t *testing.T) (python, cacheTag string) {
 	return python, cacheTag
 }
 
-// bytecodeServed is a check of the stand-in launcher, whose --build-bytecode runs append their
-// directory to the file builds names, and of program, served as the daemon serves one
-// (PackTarballManifest).
 func bytecodeServed(t *testing.T, python, program, builds string) []byte {
 	t.Helper()
 	return served(t, leakguardtest.GitHubTarball(t, map[string]leakguardtest.Member{
@@ -202,11 +165,6 @@ func bytecodeServed(t *testing.T, python, program, builds string) []byte {
 	}))
 }
 
-// bytecodeInstall is a check of the stand-in launcher and program (bytecodeServed), installed as
-// the pod's launcher installs one (InstallServed), into a directory of its own, building under
-// another; it answers the directory, the pair the install answered, the deployment's manifest
-// digest of the four files (what sha256sum prints of them), the file each --build-bytecode run
-// appended its directory to, and the build directory (ServedInstall.BuildDir).
 func bytecodeInstall(t *testing.T, python, program string) (dir, bytecode, manifest, builds, build string) {
 	t.Helper()
 	builds, build = filepath.Join(t.TempDir(), "builds"), t.TempDir()
@@ -215,10 +173,9 @@ func bytecodeInstall(t *testing.T, python, program string) (dir, bytecode, manif
 	if err != nil {
 		t.Fatalf("install of the stand-in check: %v", err)
 	}
-	return dir, bytecode, sha256sumLineDigest(t, dir, ManifestFiles), builds, build
+	return dir, bytecode, sha256sumLineDigest(t, dir, ManifestFiles(theTag)), builds, build
 }
 
-// bytecodeFile is one entry of a directory as the stand-in lists it.
 type bytecodeFile struct {
 	Mode  uint32 `json:"mode"`
 	Dir   bool   `json:"dir"`
@@ -226,7 +183,6 @@ type bytecodeFile struct {
 	Mtime int64  `json:"mtime"`
 }
 
-// bytecodeRun is one run of the stand-in, as it recorded it.
 type bytecodeRun struct {
 	From     string                  `json:"from"`
 	Cached   *string                 `json:"cached"`
@@ -237,7 +193,6 @@ type bytecodeRun struct {
 	After    map[string]bytecodeFile `json:"after"`
 }
 
-// bytecodeRuns is every run recorded in the file at path, none where there is no file.
 func bytecodeRuns(t *testing.T, path string) []bytecodeRun {
 	t.Helper()
 	file, err := os.Open(path)
@@ -264,8 +219,6 @@ func bytecodeRuns(t *testing.T, path string) []bytecodeRun {
 	return runs
 }
 
-// bytecodeShapes are the two guarded calls the rows make: a text, and a gh call that writes, each
-// under the caller's ctx.
 var bytecodeShapes = []struct {
 	name, mode string
 	write      func(ctx context.Context, g *Guard) error
@@ -279,10 +232,6 @@ var bytecodeShapes = []struct {
 	}},
 }
 
-// bytecodeGuard is a role's guard under the deployment's manifest digest manifest and the pair
-// bytecode ("" for none told, over whatever the test process carries), whose check is the one at
-// check, whose private copy is made under base, whose stand-in records into record, and whose
-// destinations are private, so a write the check clears is cleared whole.
 func bytecodeGuard(t *testing.T, check, manifest, bytecode, record, base string, extra ...string) *Guard {
 	t.Helper()
 	env := append(fixtureenv.Isolated(t.TempDir()), CheckVar+"="+check, CheckerVar+"="+manifest, BytecodeCheckerVar+"="+bytecode,
@@ -290,7 +239,6 @@ func bytecodeGuard(t *testing.T, check, manifest, bytecode, record, base string,
 	return New(Options{Visibility: answers(Private, nil), RoleState: t.TempDir(), PrivateCopyBase: base, Env: append(env, extra...)})
 }
 
-// resolved is path with its symbolic links followed, as the stand-in names its own directory.
 func resolved(t *testing.T, path string) string {
 	t.Helper()
 	followed, err := filepath.EvalSymlinks(path)
@@ -300,19 +248,6 @@ func resolved(t *testing.T, path string) string {
 	return followed
 }
 
-// The pod's launcher builds the check's bytecode pair at install on a copy of the served check of
-// its own, under its build directory (ServedInstall.BuildDir), never on the staging copy, and
-// leaves nothing there; it writes that pair into the staging copy before it lands, each file of it
-// 0444, and answers the pair (`<cache tag>:<digest>`, the digest being what sha256sum prints of the
-// pair's two sha256sum lines). A role's shim told that pair holds the install to it before the
-// role's first guarded call (Installed).
-// A guarded call, a text and a gh call, copies both files of the pair, 0400, into its private copy
-// beside the four files of the manifest and runs the check from them: the stand-in launcher loads
-// the module's code from the copy's bytecode, with __cached__ naming it, compiles nothing, and
-// writes nothing under the copy while it runs (every entry's mode, size and mtime, the copy's own
-// directory's among them, are the same after the module ran as before), and the copy is gone once
-// the call answers. Told no pair, a guarded call copies the four files alone and the stand-in
-// compiles the module from source.
 func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(t *testing.T) {
 	t.Parallel()
 	python, tag := bytecodePython(t)
@@ -383,7 +318,7 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 				t.Fatalf("the module ran with __cached__ %v, compiled=%v; want %s and nothing compiled", run.Cached, run.Compiled, want)
 			}
 			want := map[string]bytecodeFile{".": {Mode: 0o700, Dir: true}, checkName: {Mode: 0o500}, bytecodeDir: {Mode: 0o700, Dir: true}}
-			for _, name := range append(slices.Clone(ManifestFiles[1:]), pairNames...) {
+			for _, name := range append(ManifestFiles(theTag)[1:], pairNames...) {
 				want[name] = bytecodeFile{Mode: 0o400}
 			}
 			if got := slices.Sorted(maps.Keys(run.Before)); !slices.Equal(got, slices.Sorted(maps.Keys(want))) {
@@ -418,16 +353,13 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 		if len(runs) != 1 || runs[0].Cached != nil || !runs[0].Compiled {
 			t.Fatalf("the check ran %+v, want once, compiled from source with __cached__ None", runs)
 		}
-		want := slices.Sorted(slices.Values(append([]string{"."}, ManifestFiles...)))
+		want := slices.Sorted(slices.Values(append([]string{"."}, ManifestFiles(theTag)...)))
 		if got := slices.Sorted(maps.Keys(runs[0].Before)); !slices.Equal(got, want) {
 			t.Fatalf("the copy held %q, want the four files alone", got)
 		}
 	})
 }
 
-// copyTree copies the directories and regular files under src to dst, each with its mode. It
-// writes each file with testexec.WriteFile, since a test runs the launcher it copies (runInstalled)
-// beside tests that fork.
 func copyTree(t *testing.T, src, dst string) {
 	t.Helper()
 	if err := filepath.WalkDir(src, func(path string, entry fs.DirEntry, err error) error {
@@ -456,11 +388,6 @@ func copyTree(t *testing.T, src, dst string) {
 	}
 }
 
-// forgedPair is a pair another role of the pod writes to run its own code as the check: the
-// bytecode of evil, under the header of a checked hash-based bytecode of this interpreter naming
-// the source hash of module, the install's own, and the hash file of the module and of that
-// bytecode. It is self-consistent, so a launcher that checks the pair against the module beside it
-// runs it.
 func forgedPair(t *testing.T, python, tag string, module []byte, evil string) (pyc, sums []byte) {
 	t.Helper()
 	scratch := t.TempDir()
@@ -482,15 +409,10 @@ func forgedPair(t *testing.T, python, tag string, module []byte, evil string) (p
 	return pyc, hashFileOf(module, pyc, pycName)
 }
 
-// hashFileOf is the hash file --build-bytecode writes of module and of its bytecode pyc, named
-// pycName under bytecodeDir: the line sha256sum prints of each, the module's first.
 func hashFileOf(module, pyc []byte, pycName string) []byte {
 	return fmt.Appendf(nil, "%x  %s\n%x  %s\n", sha256.Sum256(module), checkProgram, sha256.Sum256(pyc), bytecodeDir+"/"+pycName)
 }
 
-// runInstalled runs the check at dir as a role would that ran the install itself rather than a
-// copy of what its guard verified, as a text check, with the evil module's mark at evilRan, and
-// answers its exit status.
 func runInstalled(t *testing.T, dir, evilRan string) int {
 	t.Helper()
 	cmd := exec.Command(filepath.Join(dir, checkName), "check-public-text", "--", "-")
@@ -502,16 +424,6 @@ func runInstalled(t *testing.T, dir, evilRan string) int {
 	return cmd.ProcessState.ExitCode()
 }
 
-// swapPairOnRead is another role of the pod, swapping the pair at the install between the guard's
-// read of it and the check's run. It watches pycache (watchInstall, in place before it answers)
-// and, the first time a reader closes sumsName there (readInotifyNames) — readHeldBytecode reads the
-// bytecode and then the hash file, so the guard's read of the pair has just ended — renames pyc
-// and sums over the pair, each written beside the install first, makes the file goFile names,
-// which the stand-in waits for before it runs, counts the swap and stops watching. It answers the
-// context the guarded call runs under, which ends at stop or when the watch ends without its swap:
-// on an error before goFile is made, or when its testwait.Context ends, so the stand-in waiting for
-// goFile is stopped with that call. stop ends the watch and answers the count; the test's cleanup
-// calls it too, before watchInstall's closes the descriptor the watch reads.
 func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums []byte, goFile string) (ctx context.Context, stop func() int64) {
 	t.Helper()
 	pycache := filepath.Join(install, bytecodeDir)
@@ -559,17 +471,6 @@ func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums [
 	return ctx, stop
 }
 
-// A pair at the install that is not the one the pod's launcher built and told the role is never
-// run: the bytecode or its hash file changed at the source, both forged together into a
-// self-consistent pair of a module that clears every write (which the install's own launcher,
-// run on that directory, does run), either one deleted, either one a symbolic link (to the very
-// bytes the install built) or a fifo, and a BytecodeCheckerVar that is no `<cache tag>:<sha256>`:
-// each refuses the text and the gh call with the setup failure whyOtherCheck before any check
-// runs or any copy is made, and the role's shim refuses the install (Installed). And a role that
-// swaps the pair at the install once the guard has read it, before the check runs (watched by
-// inotify; the stand-in waits for the swap), changes nothing: the guard runs the pair it verified,
-// from its private copy, whose module refuses the write, and the forged module never runs, though
-// the install's own launcher runs it from the swapped install.
 func TestBytecodePairTamperedAtSourceIsNotRun(t *testing.T) {
 	t.Parallel()
 	python, tag := bytecodePython(t)
@@ -604,14 +505,10 @@ func TestBytecodePairTamperedAtSourceIsNotRun(t *testing.T) {
 		t.Fatalf("wrongModuleSums unexpectedly matched the installed module")
 	}
 	for _, tc := range []struct {
-		name string
-		// spoil changes the copy of the install at dir; told is the pair the role is told.
-		spoil func(t *testing.T, dir string)
-		told  string
-		// want is the specific refusal reason both Guard and Installed must report.
-		want string
-		// runsEvil is whether the install's own launcher, run on the spoiled directory, runs the
-		// forged module: the row's control that the pair it refuses is one that would run.
+		name     string
+		spoil    func(t *testing.T, dir string)
+		told     string
+		want     string
 		runsEvil bool
 	}{
 		{name: "the bytecode changed at the source", told: bytecode, want: "has the digest", spoil: func(t *testing.T, dir string) {
