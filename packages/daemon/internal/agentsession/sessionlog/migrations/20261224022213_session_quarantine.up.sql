@@ -14,8 +14,9 @@ alter table sessions
 drop index sessions_unfinished;
 create index sessions_runnable_id on sessions (id) where unfinished and not quarantined;
 create index sessions_unfinished on sessions (lease_expires_at) where unfinished and not quarantined;
-alter table sessions add check (not quarantined or (fault_reason is not null and fault_count > 0));
-alter table events add check (body_version >= 0);
+alter table sessions add constraint sessions_quarantine_reason_check
+    check (not quarantined or (fault_reason is not null and fault_count > 0)) not valid;
+alter table events add constraint events_body_version_check check (body_version >= 0) not valid;
 
 -- Do not let a still-running older binary take a quarantined session.
 create function public.agentsession_quarantine_fence() returns trigger

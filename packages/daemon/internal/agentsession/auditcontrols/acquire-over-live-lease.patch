@@ -1,12 +1,13 @@
 diff --git a/packages/daemon/internal/agentsession/sessionlog/pg.go b/packages/daemon/internal/agentsession/sessionlog/pg.go
 --- a/packages/daemon/internal/agentsession/sessionlog/pg.go
 +++ b/packages/daemon/internal/agentsession/sessionlog/pg.go
-@@ -337,7 +337,7 @@
- 		err := tx.QueryRow(ctx, pg.Write(`
+@@ -394,8 +394,8 @@
  			update sessions set lease_owner = $2, lease_epoch = lease_epoch + 1,
- 				lease_expires_at = clock_timestamp() + $3 * interval '1 microsecond'
--			where id = $1 and not quarantined and (lease_expires_at is null or lease_expires_at <= clock_timestamp())
-+			where id = $1 and not quarantined
- 			returning lease_epoch`, sid, owner, l.lease.Microseconds())).Scan(&epoch)
+ 				lease_expires_at = clock_timestamp() + $3 * interval '1 microsecond',
+ 				quarantined = false, quarantined_at = null
+-			where id = $1 and (lease_expires_at is null or lease_expires_at <= clock_timestamp())
++			where id = $1
+ 				and `+eligibleBuild("$4", "$5")+`
+ 			returning lease_epoch, old.quarantined`, sid, owner, l.lease.Microseconds(), l.revision, sessionFaultLimit)).Scan(&epoch, &wasQuarantined)
  		if errors.Is(err, pgx.ErrNoRows) {
  			return missingOr(ctx, tx, sid, ErrHeld)

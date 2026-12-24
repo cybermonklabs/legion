@@ -13,6 +13,11 @@ type sessionPanic struct {
 
 func (p *sessionPanic) Error() string { return "panic in " + p.site }
 
+func sharedStorePanic(site string) bool {
+	return strings.HasPrefix(site, "github.com/jackc/pgx/") ||
+		strings.HasPrefix(site, "github.com/sjawhar/legion/daemon/internal/platform/pg.")
+}
+
 // Each goroutine that runs session code must catch its own panic. The model
 // worker hands its result to the session supervisor; only that supervisor may
 // count the failure. Do not persist arbitrary panic values as client text.

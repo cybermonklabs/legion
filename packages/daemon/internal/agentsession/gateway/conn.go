@@ -398,10 +398,7 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 		return acp.NewSessionResponse{}, logError(sid, err)
 	}
 	snap, err := c.g.log.Load(ctx, sid)
-	if snap.Head.QuarantineReason != "" {
-		return acp.NewSessionResponse{}, quarantinedError(sid, snap.Head.QuarantineReason)
-	}
-	if err != nil {
+	if err != nil && snap.Head.QuarantineReason == "" {
 		return acp.NewSessionResponse{}, logError(sid, err)
 	}
 	c.stream(sid, snap.Head.HeadSeq+1)
@@ -430,8 +427,33 @@ func (c *conn) LoadSession(ctx context.Context, params acp.LoadSessionRequest) (
 		return acp.LoadSessionResponse{}, logError(sid, err)
 	}
 	snap, err := c.g.log.Load(ctx, sid)
-	if snap.Head.QuarantineReason != "" {
-		return acp.LoadSessionResponse{}, quarantinedError(sid, snap.Head.QuarantineReason)
+	if stop := snap.Head.UnreadableAt; stop > 0 {
+		r := c.newReplay(sid)
+		next := int64(1)
+		if afterSeq != nil && *afterSeq >= 0 && *afterSeq < stop {
+			next = *afterSeq + 1
+		}
+		for next < stop {
+			events, err := c.g.log.Range(ctx, sid, next, min(next+pageSize, stop)-1)
+			if err != nil {
+				return acp.LoadSessionResponse{}, logError(sid, err)
+			}
+			if len(events) == 0 {
+				break
+			}
+			for _, ev := range events {
+				if err := r.event(ctx, ev); err != nil {
+					return acp.LoadSessionResponse{}, err
+				}
+				next = ev.Seq + 1
+			}
+		}
+		c.stream(sid, snap.Head.HeadSeq+1)
+		resp := acp.LoadSessionResponse{}
+		if err := resp.Meta.Set(legionacp.KeyLoad, legionacp.LoadResult{HeadSeq: snap.Head.HeadSeq, ReplayStoppedAt: stop}); err != nil {
+			return acp.LoadSessionResponse{}, err
+		}
+		return resp, nil
 	}
 	if err != nil {
 		return acp.LoadSessionResponse{}, logError(sid, err)

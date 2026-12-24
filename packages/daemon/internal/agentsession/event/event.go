@@ -5,6 +5,7 @@ package event
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -34,13 +35,19 @@ type Event struct {
 	Raw     []byte
 }
 
+// ErrUnsupportedLayout means the reader does not support this event kind or version.
+var ErrUnsupportedLayout = errors.New("event layout unsupported by this reader")
+
 // CheckLayout refuses an event whose meaning this binary cannot interpret.
 func (e Event) CheckLayout() error {
-	if !e.Kind.Valid() || e.Kind == KindOutputChunk {
-		return fmt.Errorf("event seq %d: unknown log kind %q", e.Seq, e.Kind)
+	if !e.Kind.Valid() {
+		return fmt.Errorf("%w: seq %d has unknown log kind %q", ErrUnsupportedLayout, e.Seq, e.Kind)
+	}
+	if e.Kind == KindOutputChunk {
+		return fmt.Errorf("event seq %d: an output chunk is not an ordered event", e.Seq)
 	}
 	if e.Version != 0 {
-		return fmt.Errorf("event seq %d (%s): unsupported version %d", e.Seq, e.Kind, e.Version)
+		return fmt.Errorf("%w: seq %d (%s) has unsupported version %d", ErrUnsupportedLayout, e.Seq, e.Kind, e.Version)
 	}
 	return nil
 }

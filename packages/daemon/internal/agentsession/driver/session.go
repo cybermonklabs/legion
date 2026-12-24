@@ -35,6 +35,8 @@ type session struct {
 	head  sessionlog.Head
 	// historySeq is the last observed history revision, or -1 before any read.
 	historySeq int64
+	// faultSeq locates the replay operation that was in progress on failure.
+	faultSeq int64
 
 	// The window's durable definition. setupErr is recorded if a model cannot be called.
 	// bound is the session row's authority limit; base is the authority of this window.
@@ -123,8 +125,12 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err e
 	switch {
 	case errors.Is(err, errLeaseLost), s.isLost(err):
 		return nil
-	case ctx.Err() != nil && err != nil:
-		return nil
+	case ctx.Err() != nil:
+		err = nil // An orderly shutdown releases the lease without charging a fault.
+	}
+	if errors.Is(err, event.ErrUnsupportedLayout) {
+		d.cfg.Logger.Warn("driver: session needs a driver that reads its event layout", "session", sid, "error", err)
+		return nil // Keep the lease expiration as backoff for this reader.
 	}
 	bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseBound)
 	defer cancel()
@@ -134,8 +140,8 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err e
 		if isPanic {
 			d.cfg.Logger.Error("driver: recovered a session panic", "session", sid, "error", p, "stack", string(p.stack))
 		}
-		if !l.isLost() && s.historySeq >= 0 && (isPanic || errors.Is(err, sessionlog.ErrHistory)) {
-			if fault := d.cfg.Log.RecordSessionFault(bound, sid, epoch, s.historySeq, err.Error()); fault != nil {
+		if !l.isLost() && s.historySeq >= 0 && ((isPanic && !sharedStorePanic(p.site)) || errors.Is(err, sessionlog.ErrHistory)) {
+			if fault := d.cfg.Log.RecordSessionFault(bound, sid, epoch, s.historySeq, s.faultSeq, !isPanic, err.Error()); fault != nil {
 				return errors.Join(err, fmt.Errorf("record session fault: %w", fault))
 			}
 		}
@@ -235,6 +241,7 @@ func (s *session) resume() error {
 	loaded, err := s.log().Load(s.ctx(), s.id)
 	if loaded.Head.ID == s.id {
 		s.historySeq = loaded.Head.HeadSeq
+		s.faultSeq = loaded.Head.CheckpointSeq
 	}
 	if err != nil {
 		return fmt.Errorf("load: %w", err)
@@ -242,11 +249,11 @@ func (s *session) resume() error {
 	s.head = loaded.Head
 	s.workspace = loaded.Head.Spec.Workspace
 	if err := s.restoreReplay(loaded); err != nil {
-		return fmt.Errorf("%w: %w", sessionlog.ErrHistory, err)
+		return historyFault(err)
 	}
 	s.setup()
 	if err := s.replay(loaded); err != nil {
-		return fmt.Errorf("%w: %w", sessionlog.ErrHistory, err)
+		return historyFault(err)
 	}
 	rec, err := s.reconcile()
 	if err != nil {
@@ -284,6 +291,7 @@ func (s *session) restoreReplay(loaded sessionlog.Snapshot) error {
 	var floor int64
 	var baseFacts facts
 	if loaded.Checkpoint != nil {
+		s.faultSeq = loaded.Checkpoint.Seq
 		if err := loaded.Checkpoint.CheckLayout(); err != nil {
 			return err
 		}
@@ -580,6 +588,7 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	if ev.Seq <= s.fed {
 		return nil
 	}
+	s.faultSeq = ev.Seq
 	s.fed = ev.Seq
 	if s.liveOwn(ev) {
 		s.d.live.Committed(ev)
@@ -738,7 +747,7 @@ func (s *session) catchUp() error {
 	if s.model != nil {
 		for _, ev := range evs {
 			if err := ev.CheckLayout(); err != nil {
-				return fmt.Errorf("%w: %w", sessionlog.ErrHistory, err)
+				return historyFault(err)
 			}
 			s.scanned = ev.Seq
 			if ev.Kind == event.KindCancelRequested || ev.Kind == event.KindCloseRequested {
@@ -749,10 +758,17 @@ func (s *session) catchUp() error {
 	}
 	for _, ev := range evs {
 		if err := s.feed(ev, true, false); err != nil {
-			return fmt.Errorf("%w: %w", sessionlog.ErrHistory, err)
+			return historyFault(err)
 		}
 	}
 	return nil
+}
+
+func historyFault(err error) error {
+	if errors.Is(err, event.ErrUnsupportedLayout) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", sessionlog.ErrHistory, err)
 }
 
 // drain carries out the queued effects in order, stopping at the first that fails.

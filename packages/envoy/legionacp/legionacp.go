@@ -138,8 +138,9 @@ const (
 	// ErrSessionEnded refuses an input to a session that has ended, and answers a prompt whose
 	// session ended before a turn took its input.
 	ErrSessionEnded = "session_ended"
-	// ErrSessionQuarantined means the session is set aside until an operator releases it.
+	// ErrSessionQuarantined means the session is set aside and cannot take a prompt now.
 	ErrSessionQuarantined = "session_quarantined"
+	ErrUnsupportedEvent   = "unsupported_event"
 	// ErrSessionNotFound names a session id the harness does not hold.
 	ErrSessionNotFound = "session_not_found"
 	// ErrInvalidParams refuses a request whose params or _meta the gateway cannot take.
@@ -213,6 +214,8 @@ type WorkspaceRef struct {
 type LoadResult struct {
 	HeadSeq        int64 `json:"headSeq"`
 	FromCheckpoint bool  `json:"fromCheckpoint"`
+	// ReplayStoppedAt names the first unreadable event when replay is partial.
+	ReplayStoppedAt int64 `json:"replayStoppedAt,omitempty"`
 }
 
 // Usage is what a turn's model calls consumed.

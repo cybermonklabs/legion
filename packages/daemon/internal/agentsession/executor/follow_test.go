@@ -54,9 +54,6 @@ func TestAFollowerPanicDoesNotStopAnotherSessionsTool(t *testing.T) {
 	r.e = e
 	r.run("poison", "printf original")
 	r.awaitLog("after panic")
-	if r.record("poison") == nil {
-		t.Fatal("the watcher lost the record needed to reconcile the call")
-	}
 	other := *r
 	other.work = t.TempDir()
 	other.sid = r.log.session(t, other.work)
@@ -64,12 +61,8 @@ func TestAFollowerPanicDoesNotStopAnotherSessionsTool(t *testing.T) {
 	if got := text(other.result("healthy")); got != "healthy" {
 		t.Fatalf("other session's result: %q", got)
 	}
-	r.log.lease(t, r.sid, 2)
-	if _, err := e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: 2, Calls: []string{"poison"}}); err != nil {
-		t.Fatal(err)
-	}
 	if got := text(r.result("poison")); got != "original" {
-		t.Fatalf("reconciled output: %q", got)
+		t.Fatalf("retried watcher output: %q", got)
 	}
 }
 

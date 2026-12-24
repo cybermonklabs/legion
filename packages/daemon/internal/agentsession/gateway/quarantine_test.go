@@ -23,13 +23,20 @@ func TestQuarantineAnswersPendingPromptAndNewClients(t *testing.T) {
 	if p.answered() {
 		t.Fatal("control: prompt returned before any turn or quarantine")
 	}
-	const why = "event seq 1: unsupported version 99"
+	poison := mustEvent(t, event.KindInput, event.AuthorGateway, map[string]any{
+		"delivery_id": "poison", "items": "invalid items",
+	})
+	poisonSeq, _, err := r.log.AppendInput(r.ctx, sid, event.Person(testOwner), poison, sessionlog.AppendOpts{})
+	if err != nil || poisonSeq != seq+1 {
+		t.Fatalf("append poison: seq=%d error=%v", poisonSeq, err)
+	}
+	const why = "event seq 2: invalid input items"
 	for i := range 3 {
 		epoch, err := r.log.Acquire(r.ctx, sid, "driver")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := r.log.RecordSessionFault(r.ctx, sid, epoch, seq, why); err != nil {
+		if err := r.log.RecordSessionFault(r.ctx, sid, epoch, poisonSeq, poisonSeq, true, why); err != nil {
 			t.Fatal(err)
 		}
 		if i < 2 {
@@ -50,20 +57,32 @@ func TestQuarantineAnswersPendingPromptAndNewClients(t *testing.T) {
 	check(p.err)
 	fresh := r.dialStdio()
 	fresh.initialize()
-	_, err := fresh.conn.LoadSession(r.ctx, acp.LoadSessionRequest{SessionId: acp.SessionId(sid.String()), Cwd: "/work"})
-	check(err)
+	loaded, err := fresh.conn.LoadSession(r.ctx, acp.LoadSessionRequest{SessionId: acp.SessionId(sid.String()), Cwd: "/work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var load legionacp.LoadResult
+	if err := loaded.Meta.Get(legionacp.KeyLoad, &load); err != nil || load.ReplayStoppedAt != poisonSeq {
+		t.Fatalf("partial replay did not locate the poison: %+v, %v", load, err)
+	}
+	fresh.waitUntil("the readable input before the poisoned event", func() bool {
+		return strings.Contains(strings.Join(fresh.texts(sid, "user"), ""), "start work")
+	})
+	fresh.waitUntil("the quarantine reason on a fresh load", func() bool {
+		return strings.Contains(strings.Join(fresh.texts(sid, "agent"), ""), why)
+	})
 	newPrompt := fresh.prompt(sid, "new work", "new")
 	testwait.Eventually(t, "a new prompt to return without committing", newPrompt.answered)
 	check(newPrompt.err)
 	h, err := r.log.Head(r.ctx, sid)
-	if err != nil || h.HeadSeq != seq || h.State != sessionlog.StateOpen {
+	if err != nil || h.HeadSeq != poisonSeq || h.State != sessionlog.StateOpen {
 		t.Fatalf("quarantine changed the transcript: head=%d state=%s error=%v", h.HeadSeq, h.State, err)
 	}
 	state := actorExtension[legionacp.StateResult](fresh, legionacp.MethodState, legionacp.SessionParams{SessionID: sid.String()})
 	if state.QuarantineReason != why {
 		t.Fatalf("new client's state omits the reason: %+v", state)
 	}
-	if err := r.log.ClearQuarantine(r.ctx, sid); err != nil {
+	if err := r.log.ClearQuarantine(r.ctx, sid, event.Person(testOwner)); err != nil {
 		t.Fatal(err)
 	}
 	c.waitUntil("the live release notification", func() bool {
@@ -106,7 +125,7 @@ func TestQuarantineDoesNotOverwriteACommittedTurnEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := r.log.RecordSessionFault(r.ctx, sid, epoch, ended, "the next replay failed"); err != nil {
+		if err := r.log.RecordSessionFault(r.ctx, sid, epoch, ended, ended, false, "the next replay failed"); err != nil {
 			t.Fatal(err)
 		}
 		if i < 2 {

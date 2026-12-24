@@ -1,6 +1,7 @@
 package sessionlog
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -35,7 +37,7 @@ func TestQuarantineCountsOnlyDistinctLeasesOnUnchangedHistoryAndStopsTools(t *te
 	}
 	fault := func(epoch, revision int64) {
 		t.Helper()
-		if err := l.RecordSessionFault(ctx, sid, epoch, revision, "invalid replay"); err != nil {
+		if err := l.RecordSessionFault(ctx, sid, epoch, revision, revision, false, "invalid replay"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -103,8 +105,16 @@ func TestQuarantineCountsOnlyDistinctLeasesOnUnchangedHistoryAndStopsTools(t *te
 			break
 		}
 	}
-	if err := l.ClearQuarantine(ctx, sid); err != nil {
+	if err := l.ClearQuarantine(ctx, sid, testOwner); err != nil {
 		t.Fatal(err)
+	}
+	var actor string
+	var released time.Time
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select actor, released_at from session_quarantine_releases where session_id = $1`,
+			sid)).Scan(&actor, &released)
+	}); err != nil || actor != testOwner.String() || released.IsZero() {
+		t.Fatalf("operator release audit: actor=%q at=%v error=%v", actor, released, err)
 	}
 	check(0, false)
 	if got := acquire(); got <= fourth {

@@ -39,6 +39,9 @@ type Config struct {
 	Lease     time.Duration
 	Log       *slog.Logger
 	Operators []string
+	// DriverRevision is the running driver's build revision. Unstamped
+	// drivers share one revision so restarting them cannot reset the budget.
+	DriverRevision string
 }
 
 // PG is the Log over Postgres. Its pool reaches the database directly, not through a transaction
@@ -47,6 +50,7 @@ type PG struct {
 	pool      *pg.Pool
 	lease     time.Duration
 	operators []string
+	revision  string
 	// sweepPage is how many ids a sweep reads at a time; 0 is sweepPage.
 	sweepPage int
 }
@@ -66,7 +70,11 @@ func Open(ctx context.Context, dsn string, cfg Config) (*PG, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
 	}
-	return &PG{pool: pool, lease: cfg.Lease, operators: slices.Clone(cfg.Operators)}, nil
+	revision := cfg.DriverRevision
+	if revision == "" {
+		revision = "unversioned"
+	}
+	return &PG{pool: pool, lease: cfg.Lease, operators: slices.Clone(cfg.Operators), revision: revision}, nil
 }
 
 // Close releases the pool's connections.
@@ -381,13 +389,19 @@ func fence(epoch, now string) string {
 func (l *PG) Acquire(ctx context.Context, sid uuid.UUID, owner string) (int64, error) {
 	var epoch int64
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		var wasQuarantined bool
 		err := tx.QueryRow(ctx, pg.Write(`
 			update sessions set lease_owner = $2, lease_epoch = lease_epoch + 1,
-				lease_expires_at = clock_timestamp() + $3 * interval '1 microsecond'
-			where id = $1 and not quarantined and (lease_expires_at is null or lease_expires_at <= clock_timestamp())
-			returning lease_epoch`, sid, owner, l.lease.Microseconds())).Scan(&epoch)
+				lease_expires_at = clock_timestamp() + $3 * interval '1 microsecond',
+				quarantined = false, quarantined_at = null
+			where id = $1 and (lease_expires_at is null or lease_expires_at <= clock_timestamp())
+				and `+eligibleBuild("$4", "$5")+`
+			returning lease_epoch, old.quarantined`, sid, owner, l.lease.Microseconds(), l.revision, sessionFaultLimit)).Scan(&epoch, &wasQuarantined)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return missingOr(ctx, tx, sid, ErrHeld)
+		}
+		if err == nil && wasQuarantined {
+			return notifySessionState(ctx, tx, sid)
 		}
 		return err
 	})
