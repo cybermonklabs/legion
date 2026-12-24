@@ -31,14 +31,13 @@ import {
 import { type Complete, gatewayModel } from "./gateway";
 import type { ParsedQuestion } from "./question";
 import {
+  admit,
   type ExploreTable,
   ReaderError,
   type ReadRequest,
   type ReadResult,
   readModel,
-  tablesRead,
 } from "./read";
-import { checkExploratorySql } from "./sql-guard";
 
 const reads = [
   "count",
@@ -404,17 +403,11 @@ WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`,
     let explored: NonNullable<ReadResult["explore"]> | undefined;
     let copied: ExploreTable[] = [];
     for (let attempt = 0; !explored; attempt++) {
-      let checked: string;
+      let admitted = sql;
       try {
-        checked = checkExploratorySql(sql);
-      } catch (cause) {
-        if (attempt > 0 || !(cause instanceof HttpError)) throw cause;
-        sql = await writeSql(run, { sql, error: cause.message });
-        continue;
-      }
-      try {
-        const opened = tablesRead(run.deps.model, tables, [pullTable([])], checked);
-        readsPulls = opened.includes(pullTableName);
+        const plan = admit(run.deps.model, tables, [pullTable([])], sql);
+        admitted = plan.sql;
+        readsPulls = plan.tables.includes(pullTableName);
         if (readsPulls && !pulls)
           pulls = await readPulls(ctx, {
             issueKeys: allIssues(run) ? "all" : keysOf(result.results.keys),
@@ -422,7 +415,7 @@ WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`,
             number: 0,
             limit: 5_000,
           });
-        copied = tables.filter(({ name }) => opened.includes(name));
+        copied = tables.filter(({ name }) => plan.tables.includes(name));
         run.signal.throwIfAborted();
         explored = reader(run.deps.model, {
           generation: read.receipt.generation,
@@ -430,7 +423,7 @@ WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`,
           explore: {
             tables: copied,
             rows: readsPulls && pulls ? [pullTable(pulls.rows)] : [],
-            sql: checked,
+            sql: admitted,
             limit: 50,
           },
         }).explore;
@@ -448,12 +441,12 @@ WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`,
         if (cause instanceof ReaderError && cause.code === "invalid_sql") {
           if (attempt > 0)
             throw new HttpError(422, "invalid_sql", `The model's SQL failed: ${cause.message}`);
-          sql = await writeSql(run, { sql: checked, error: cause.message });
+          sql = await writeSql(run, { sql, error: cause.message });
           continue;
         }
         throw readerFailure(cause);
       }
-      sql = checked;
+      sql = admitted;
     }
     const used = readsPulls ? pulls : undefined;
     const summary = summarySchema.safeParse(

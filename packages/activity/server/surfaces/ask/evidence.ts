@@ -226,7 +226,8 @@ function dispatchLink(origin: string | undefined, issue: string, href: string | 
 function plain(markdown: string, max: number) {
   const text = markdown
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/[*_`#>~]+/g, "")
+    .replace(/\*\*|__|`|~~/g, "")
+    .replace(/^\s*(?:#{1,6}|>)\s+/gm, "")
     .replace(/\s+/g, " ")
     .trim();
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;

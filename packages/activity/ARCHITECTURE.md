@@ -192,9 +192,9 @@ Ask runs each question as a job.
 `POST /api/ask`, `/api/ask/status` and `/api/ask/cancel` are Ask's `mainRoutes`: they hold the job table and read nothing.
 `POST /api/ask` refuses a period or an all-projects request with 409, starts one Ask `surfaceProcess` per question, and answers at once.
 The child checks project, issue and session names against the snapshot before any model call, then plans, reads and answers.
-Its read model reads use one generation in one transaction; a newer generation restarts that step once, before any store read.
-Model-written SQL runs in the child on an in-memory copy of the tables that SQLite's plan for it opens (`EXPLAIN`, `tablesRead` in `server/surfaces/ask/read.ts`).
-A statement whose plan opens a write cursor is refused.
+Its read model reads use one generation in one transaction; a newer generation restarts that read once.
+Model-written SQL runs in the child on an in-memory copy of the tables that SQLite's plan for it opens.
+`admit` in `server/surfaces/ask/read.ts` accepts it only when it compiles as a subquery and its plan uses only read opcodes; `readModel` admits it again before it runs.
 The copy keeps temporary data in memory, and the result holds at most 50 rows and about 1 MB.
 Bun's SQLite does not enforce `PRAGMA hard_heap_limit`, so the main process kills a question's process when its resident memory passes 2 GiB.
 Cancel and the 90 s deadline also kill the child.

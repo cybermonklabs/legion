@@ -88,7 +88,9 @@ test("while an Ask store read is in flight the preview and Timeline answer withi
     const { id } = askJobSchema.parse(started.body);
     const read = await asked.promise;
     expect(read.searchParams.get("query_id")).toBe(`activity-ask-${id}-1`);
-    expect(Number(read.searchParams.get("max_execution_time"))).toBeLessThanOrEqual(90);
+    const limit = Number(read.searchParams.get("max_execution_time") ?? Number.NaN);
+    expect(limit).toBeGreaterThanOrEqual(1);
+    expect(limit).toBeLessThanOrEqual(90);
 
     const preview = await timed(at("/api/preview"));
     const timeline = await timed(at(`/api/timeline/summary?${selection}`));

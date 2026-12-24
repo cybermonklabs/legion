@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { type Model, openModel } from "../../model";
-import { ReaderError, type ReadRequest, readModel, tablesRead } from "./read";
+import { admit, ReaderError, type ReadRequest, readModel } from "./read";
 
 const temp = temporaryDirectories("activity-ask-read");
 const generation = "read-generation";
@@ -141,9 +142,9 @@ const given = [{ name: "pull_request_events", columns: ["number", "issue_key"], 
 
 // Fails if the tables come from the SQL text: a string literal or a CTE with a table's name
 // would then count as a read.
-test("tablesRead lists only the tables that SQLite's plan opens", () => {
+test("admit lists only the tables that SQLite's plan opens", () => {
   const model = fixture();
-  const read = (sql: string) => tablesRead(model, candidates, given, sql).sort();
+  const read = (sql: string) => admit(model, candidates, given, sql).tables.sort();
   expect(read("SELECT 'pull_request_events' AS label, count(*) AS n FROM issues")).toEqual([
     "issues",
   ]);
@@ -156,11 +157,41 @@ test("tablesRead lists only the tables that SQLite's plan opens", () => {
   ).toEqual(["issues", "pull_request_events", "session_links"]);
 });
 
-// Fails if a statement that writes, or one that does not compile, gets a table list.
-test("tablesRead refuses a write cursor and SQL that does not compile", () => {
+// Fails if anything but one read-only SELECT, VALUES or WITH statement is admitted. DELETE
+// without WHERE compiles to Clear and opens no write cursor, and ATTACH, VACUUM INTO and PRAGMA
+// open none either, so a check for write cursors alone misses all four.
+test("admit accepts one read-only statement and refuses everything else", () => {
   const model = fixture();
-  for (const sql of ["DELETE FROM issues RETURNING issue_key", "SELECT missing FROM issues"])
-    expect(failure(() => tablesRead(model, candidates, given, sql)).code).toBe("invalid_sql");
+  for (const sql of [
+    "DELETE FROM issues",
+    "DELETE FROM issues RETURNING issue_key",
+    "INSERT INTO issues VALUES ('DEMO-9', 'DEMO')",
+    "ATTACH DATABASE 'other.db' AS other",
+    "VACUUM INTO 'copy.db'",
+    "PRAGMA temp_store = 1",
+    "SELECT 1; DROP TABLE issues",
+    "SELECT load_extension('x')",
+    "SELECT missing FROM issues",
+  ])
+    expect(failure(() => admit(model, candidates, given, sql)).code).toBe("invalid_sql");
+  for (const sql of [
+    "SELECT 1 AS n -- a note",
+    "SELECT 1 AS n;",
+    "VALUES (1)",
+    "WITH x AS (SELECT 1 AS n) SELECT n FROM x",
+    "SELECT value FROM json_each('[1, 2]')",
+  ])
+    expect(admit(model, candidates, given, sql).sql).toStartWith(sql.replace(/;$/, ""));
+});
+
+// Fails if readModel runs SQL that admission did not check: VACUUM INTO writes a file even when
+// the database is query-only.
+test("readModel refuses exploration SQL that admission refuses, and writes no file", () => {
+  const model = fixture();
+  const target = join(temp(), "copy.db");
+  const error = failure(() => explore(model, `VACUUM INTO '${target}'`));
+  expect(error.code).toBe("invalid_sql");
+  expect(existsSync(target)).toBe(false);
 });
 
 // Fails if exploration returns more than about 1 MB of row data.
@@ -171,6 +202,21 @@ test("explore stops at the result byte cap and marks the result truncated", () =
   ).explore;
   expect(result?.rows.map(({ issue_key }) => issue_key)).toEqual(["DEMO-1"]);
   expect(result?.truncated).toBe(true);
+});
+
+// Fails if the cap counts characters: each "€" is one character and three bytes of UTF-8.
+test("the result cap counts UTF-8 bytes", () => {
+  const result = explore(
+    fixture(),
+    "SELECT issue_key, replace(hex(zeroblob(100000)), '0', '€') AS big FROM issues ORDER BY issue_key"
+  ).explore;
+  expect(result?.rows.map(({ issue_key }) => issue_key)).toEqual(["DEMO-1"]);
+  expect(result?.truncated).toBe(true);
+});
+
+// Fails if a blob reaches the answer as a byte array, which JSON turns into an object of numbers.
+test("a blob in the result reads as an SQLite hex literal", () => {
+  expect(explore(fixture(), "SELECT x'01ff' AS b").explore?.rows).toEqual([{ b: "x'01ff'" }]);
 });
 
 // Fails if model SQL can spill sorts and temporary tables to files (this SQLite build defaults to

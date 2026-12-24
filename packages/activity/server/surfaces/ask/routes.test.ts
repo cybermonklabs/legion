@@ -11,7 +11,7 @@ import type {
   SurfaceDependencies,
 } from "../../surface-modules";
 import { mainRoutes } from "./index";
-import { answer, type RunMessage, runJob } from "./job";
+import { answer, failureCode, type RunMessage, runJob } from "./job";
 import type { runQuery } from "./query";
 
 const time = Date.parse("2025-02-14T00:00:00.000Z");
@@ -349,4 +349,42 @@ test("a follow-up keeps the session its previous question named", async () => {
     }
   ).catch(() => undefined);
   expect(await seen.promise).toEqual([session]);
+});
+
+// Fails if a question whose process cannot start stays counted as active until the deadline.
+test("a question whose process cannot start fails at once and frees its place", async () => {
+  const handle = createHandler(
+    mainRoutes({
+      spawnSurface: () => {
+        throw new Error("spawn failed");
+      },
+    })
+  );
+  for (let round = 0; round < 3; round++) {
+    const response = await handle(request(`?${selection}`, alice, { question: "What happened?" }));
+    expect(response.status).toBe(200);
+    const job = askJobSchema.parse(await response.json());
+    expect(job).toMatchObject({ status: "failed", error: { code: "answer_unavailable" } });
+  }
+});
+
+// Fails if callers together can start more question processes than the service allows.
+test("the service runs at most eight question processes across all callers", async () => {
+  const { handle, children } = await service(() => Promise.withResolvers<never>().promise);
+  const statuses: number[] = [];
+  for (let caller = 0; caller < 5; caller++)
+    for (let question = 0; question < 2; question++)
+      statuses.push(
+        (
+          await handle(
+            request(`?${selection}`, `caller-${caller}@example.com`, { question: "What happened?" })
+          )
+        ).status
+      );
+  expect(statuses).toEqual([200, 200, 200, 200, 200, 200, 200, 200, 429, 429]);
+  expect(children).toHaveLength(8);
+});
+
+test("a bad pull request number keeps its own failure code", () => {
+  expect(failureCode("invalid_pull_number")).toBe("invalid_pull_number");
 });

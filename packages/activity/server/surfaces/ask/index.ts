@@ -30,6 +30,8 @@ const memoryCheckMs = 250;
 const retentionMs = 20 * 60_000;
 const maxRequestBytes = 32_768;
 const maxJobs = 256;
+/** Each question process can grow to the memory limit, so their number bounds Ask's memory. */
+const maxRunning = 8;
 const idParameter = [{ name: "id", required: true, description: "The Ask job ID." }];
 
 export const surfaceProcess: SurfaceProcess = {
@@ -178,7 +180,23 @@ export function mainRoutes(deps: MainRouteDependencies) {
       if (!update.success) return;
       handle(job, update.data, message);
     };
-    const child = deps.spawnSurface("ask", receive);
+    let child: SurfaceChild;
+    try {
+      child = deps.spawnSurface("ask", receive);
+    } catch (cause) {
+      console.error(
+        "Ask could not start a question process",
+        cause instanceof Error ? cause.name : "unknown error"
+      );
+      finish(job, {
+        status: "failed",
+        error: {
+          code: "answer_unavailable",
+          message: "Ask could not start the question's process. The result is unknown.",
+        },
+      });
+      return;
+    }
     job.child = child;
     job.watchdog = setInterval(() => {
       if ((child.residentBytes() ?? 0) > memoryLimitBytes)
@@ -231,9 +249,11 @@ export function mainRoutes(deps: MainRouteDependencies) {
   function admit(caller: string) {
     const now = performance.now();
     let active = 0;
+    let running = 0;
     let oldest: Job | undefined;
     for (const job of jobs.values()) {
       if (job.finished === undefined) {
+        running++;
         if (job.owner === caller) active++;
       } else if (now - job.finished >= retentionMs) {
         jobs.delete(job.id);
@@ -241,7 +261,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
         oldest = job;
       }
     }
-    if (active >= 2 || (jobs.size >= maxJobs && !oldest))
+    if (active >= 2 || running >= maxRunning || (jobs.size >= maxJobs && !oldest))
       throw new HttpError(429, "ask_busy", "Wait for an active question or cancel it.");
     if (jobs.size >= maxJobs && oldest) jobs.delete(oldest.id);
   }
@@ -251,6 +271,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
       path: "/api/ask",
       method: "POST",
       requestSchema: askInputSchema,
+      failures: { 429: "Too many active questions for this caller or for the service" },
       schema: askJobSchema,
       summary:
         "Start a question for the selected scope and window. A question that names another scope, project, period or an issue outside the selection fails with scope_conflict or window_conflict before any model call.",
@@ -303,6 +324,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
       method: "POST",
       usesSelection: false,
       parameters: idParameter,
+      failures: { 415: "Request must use Content-Type application/json" },
       schema: askJobSchema,
       summary:
         "Cancel your question. The service stops the question's process, which ends its model and store requests.",
@@ -325,6 +347,7 @@ export function routes(deps: SurfaceDependencies) {
         { name: "session", required: true, description: "The session ID." },
       ],
       schema: askTranscriptSchema,
+      failures: { 502: "The transcript store read failed" },
       summary:
         "Read the first transcript entries of a session linked to the selected issues, on the current snapshot.",
       handle: async ({ selection, signal, url }): Promise<AskTranscript> => {
@@ -338,7 +361,9 @@ export function routes(deps: SurfaceDependencies) {
           issue: deps.model.db
             .query<{ issue_key: string }, Record<string, string | number | null>>(
               `WITH ${read.scoped} SELECT m.issue_key FROM memberships m JOIN scoped USING (issue_key)
-               WHERE m.host = $host AND m.session_id = $session ORDER BY m.issue_key LIMIT 1`
+               WHERE m.host = $host AND m.session_id = $session
+                 AND m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)
+               ORDER BY m.issue_key LIMIT 1`
             )
             .get({ ...read.bindings, host: host.data, session: session.data })?.issue_key,
           coverage: readHostCoverage(deps.model.db, read, {

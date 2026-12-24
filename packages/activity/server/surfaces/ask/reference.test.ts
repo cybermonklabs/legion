@@ -50,6 +50,27 @@ test("publishes an authenticated guide and describes the real POST input", async
   });
 });
 
+// Fails if OpenAPI lists a route's own error statuses on every route, or leaves them out.
+test("OpenAPI lists a route's declared failures on that route only", async () => {
+  const handle = createHandler([
+    defineRoute({
+      path: "/api/busy",
+      schema: z.string(),
+      failures: { 429: "Too many active questions" },
+      handle: () => "busy",
+    }),
+    defineRoute({ path: "/api/plain", schema: z.string(), handle: () => "plain" }),
+  ]);
+  const document = await (
+    await handle(new Request(`${origin}/api/openapi.json`, { headers }))
+  ).json();
+  expect(document.paths["/api/busy"].get.responses[429].description).toBe(
+    "Too many active questions"
+  );
+  expect(document.paths["/api/plain"].get.responses[429]).toBeUndefined();
+  expect(document.paths["/api/plain"].get.responses[499]).toBeDefined();
+});
+
 test("a route without the selection documents and accepts only its declared query fields", async () => {
   const handle = createHandler([
     defineRoute({

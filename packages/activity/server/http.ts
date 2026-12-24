@@ -60,6 +60,8 @@ export type Route<T = unknown> = {
    * has workers, so a slow store cannot hold every worker. */
   readsStore?: true;
   usesSelection?: false;
+  /** Error statuses this route returns beyond the ones every route can return, for OpenAPI. */
+  failures?: Readonly<Record<number, string>>;
 };
 
 export function defineRoute<T>(route: Route<T>): Route<T> {
@@ -232,7 +234,6 @@ const genericFailures = {
     content: errorContent,
   },
   416: { description: "Window unavailable", content: errorContent },
-  429: { description: "Too many active requests", content: errorContent },
   499: { description: "The caller cancelled the request", content: errorContent },
   500: { description: "Internal error", content: errorContent },
   503: {
@@ -279,6 +280,12 @@ function routeOperation(route: Route): RouteOperation {
               },
             }
           : {}),
+        ...Object.fromEntries(
+          Object.entries(route.failures ?? {}).map(([status, description]) => [
+            status,
+            { description, content: errorContent },
+          ])
+        ),
       },
     },
   };

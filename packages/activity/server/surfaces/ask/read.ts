@@ -44,15 +44,24 @@ export class ReaderError extends Error {
 const resultBytes = 1_000_000;
 
 function size(value: unknown): number {
-  if (typeof value === "string") return value.length;
+  if (typeof value === "string") return Buffer.byteLength(value);
   if (value instanceof Uint8Array) return value.byteLength;
   return 8;
+}
+
+/** JSON turns a byte array into an object of numbers, so answers show a blob as SQLite writes it. */
+function hexBlobs(row: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [column, value] of Object.entries(row))
+    out[column] = value instanceof Uint8Array ? `x'${Buffer.from(value).toString("hex")}'` : value;
+  return out;
 }
 
 function bounded(
   rows: Iterable<Record<string, unknown>>,
   limit: number,
-  bytes = Number.POSITIVE_INFINITY
+  bytes = Number.POSITIVE_INFINITY,
+  map: (row: Record<string, unknown>) => Record<string, unknown> = (row) => row
 ): Rows {
   const kept: Record<string, unknown>[] = [];
   let used = 0;
@@ -60,7 +69,7 @@ function bounded(
     if (kept.length === limit) return { rows: kept, truncated: true };
     for (const [column, value] of Object.entries(row)) used += column.length + size(value);
     if (used > bytes) return { rows: kept, truncated: true };
-    kept.push(row);
+    kept.push(map(row));
   }
   return { rows: kept, truncated: false };
 }
@@ -100,14 +109,37 @@ function columnsOf(model: ReadModel, sql: string): string[] {
   }
 }
 
-/** Names the tables that the statement opens, from SQLite's own plan for it on an empty copy of
- * the candidate tables, so a string literal or a CTE with a table's name is not a read. */
-export function tablesRead(
+// The opcodes a read-only SELECT, VALUES or WITH statement compiles to. Insert, Delete and the
+// index writes appear only on ephemeral cursors here, because OpenWrite is not in the list.
+const readOpcodes = new Set(
+  `Abortable Add AddImm Affinity AggFinal AggInverse AggStep AggStep1 AggValue And BeginSubrtn
+  BitAnd BitNot BitOr Blob Cast Close ClrSubtype CollSeq Column ColumnsUsed Compare Concat Copy
+  Count CursorHint DecrJumpZero Delete Divide ElseEq EndCoroutine Eq Explain Filter FilterAdd
+  FinishSeek Found Function Ge Gosub Goto Gt Halt HaltIfNull IdxDelete IdxGE IdxGT IdxInsert IdxLE
+  IdxLT IdxRowid If IfEmpty IfNoHope IfNot IfNotZero IfNullRow IfPos Init InitCoroutine Insert
+  Int64 IntCopy Integer IsNull IsTrue IsType Jump Last Le Lt MakeRecord MemMax Move Multiply
+  MustBeInt Ne NewRowid Next NoConflict Noop Not NotExists NotFound NotNull Null NullRow Offset
+  OffsetLimit Once OpenAutoindex OpenDup OpenEphemeral OpenPseudo OpenRead Or Permutation Prev
+  PureFunc Real RealAffinity ReleaseReg Remainder ResetSorter ResultRow Return Rewind RowData
+  Rowid SCopy SeekEnd SeekGE SeekGT SeekHit SeekLE SeekLT SeekRowid SeekScan Sequence
+  SequenceTest ShiftLeft ShiftRight SoftNull Sort SorterCompare SorterData SorterInsert SorterNext
+  SorterOpen SorterSort String String8 Subtract Trace Transaction TypeCheck VCheck VColumn VFilter
+  VInitIn VNext VOpen Variable Yield ZeroOrNull`.split(/\s+/)
+);
+const deniedFunctions =
+  /^(?:load_extension|readfile|writefile|edit|fts3_tokenizer|sqlite_attach|sqlite_detach)\(/;
+
+/** Admits model SQL only when SQLite itself shows it is one statement that only reads: it must
+ * compile as a subquery, and its plan, compiled on an empty copy of the candidate tables, may use
+ * only read opcodes. Returns the statement to run and the tables its plan opens, so a string
+ * literal or a CTE with a table's name is not a read. */
+export function admit(
   model: ReadModel,
   tables: readonly ExploreTable[],
   given: readonly Pick<ExploreRows, "name" | "columns">[],
-  sql: string
-): string[] {
+  text: string
+): { sql: string; tables: string[] } {
+  const sql = text.trim().replace(/;\s*(?:--[^\n]*)?$/, "");
   using schema = new Database(":memory:");
   const create = (name: string, columns: readonly string[]) =>
     schema.run(`CREATE TABLE ${quote(name)} (${columns.map(quote).join(", ")})`);
@@ -121,21 +153,31 @@ export function tablesRead(
       .all()
       .map(({ rootpage, tbl_name }) => [rootpage, tbl_name])
   );
-  let program: { opcode: string; p2: number; p3: number }[];
+  type Step = { opcode: string; p2: number; p3: number; p4: unknown };
+  let program: Step[];
   try {
-    program = schema.query<{ opcode: string; p2: number; p3: number }, []>(`EXPLAIN ${sql}`).all();
+    // A subquery admits only one SELECT, VALUES or WITH statement; the newline ends a -- comment.
+    schema.prepare(`SELECT * FROM (\n${sql}\n)`).finalize();
+    program = schema.query<Step, []>(`EXPLAIN ${sql}`).all();
   } catch (cause) {
     if (cause instanceof SQLiteError) throw new ReaderError("invalid_sql", cause.message);
     throw cause;
   }
   const opened = new Set<string>();
-  for (const { opcode, p2, p3 } of program) {
-    if (opcode === "OpenWrite")
-      throw new ReaderError("invalid_sql", "The SQL must only read the tables.");
+  for (const { opcode, p2, p3, p4 } of program) {
+    const refused =
+      !readOpcodes.has(opcode) ||
+      (opcode === "Transaction" && p2 !== 0) ||
+      (/Func/.test(opcode) && deniedFunctions.test(String(p4)));
+    if (refused)
+      throw new ReaderError(
+        "invalid_sql",
+        `Use one SELECT statement that only reads the tables (SQLite step ${opcode} is not allowed).`
+      );
     const table = opcode === "OpenRead" && p3 === 0 ? roots.get(p2) : undefined;
     if (table) opened.add(table);
   }
-  return [...opened];
+  return { sql, tables: [...opened] };
 }
 
 /** Runs every statement, and copies every exploration table, inside one read of one generation. */
@@ -174,13 +216,14 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
   if (!explore) return { generation: request.generation, results: read.results };
   memory.run("PRAGMA query_only = ON");
   try {
-    const query = memory.query<Record<string, unknown>, []>(explore.sql);
+    const admitted = admit(model, explore.tables, explore.rows, explore.sql);
+    const query = memory.query<Record<string, unknown>, []>(admitted.sql);
     return {
       generation: request.generation,
       results: read.results,
       explore: {
         columns: query.columnNames,
-        ...bounded(query.iterate(), explore.limit, resultBytes),
+        ...bounded(query.iterate(), explore.limit, resultBytes, hexBlobs),
         counts: read.counts,
       },
     };

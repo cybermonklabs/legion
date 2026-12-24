@@ -52,6 +52,7 @@ export const askFailureCodes = [
   "invalid_sql",
   "answer_unavailable",
   "window_unavailable",
+  "invalid_pull_number",
 ] as const;
 
 const job = {

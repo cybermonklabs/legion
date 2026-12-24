@@ -397,6 +397,23 @@ test("a question that names a session reads that session's transcript", async ()
   expect(new URL(link, "http://localhost").searchParams.get("session")).toBe(named);
 });
 
+// Fails if the transcript route opens a session whose link to the issue ended before the window.
+test("the transcript route refuses a session linked only outside the window", async () => {
+  const { model, deps } = fixture();
+  model.db.run(
+    "INSERT INTO memberships VALUES ('DEMO-16', 'fixture-a', 'old-session', 'Old', 'tester', ?, ?, 'title')",
+    [from - 7_200_000, from - 3_600_000]
+  );
+  const handle = createHandler(routes(deps));
+  const response = await handle(
+    new Request(
+      `http://localhost/api/ask/transcript?root=DEMO-16&from=${window.from}&to=${window.to}&host=fixture-a&session=old-session`,
+      { headers: { [callerHeader]: "reader@example.test" } }
+    )
+  );
+  expect(response.status).toBe(404);
+});
+
 test("a follow-up after a new snapshot reaches a Dispatch event and a transcript link that still opens", async () => {
   const store: StoreReader = async function* (sql, params, decode) {
     if (sql.includes("events.issue_pull_requests_public")) {
