@@ -12,6 +12,7 @@ e4_instructions() {
 # Single-node A2 lifecycle proof
 
 Work only in the scratch Dispatch and on the test repository branches named by your issue. The driver records and checks the effects. Do not write a file the instructions call a driver signal.
+Only the driver writes e4-subset-go, e4-subset-release, e4-allow-handover and e4-handover-release.
 
 Architect: read `$LEGION_E2E_RUN/e4-role-$LEGION_ISSUE` on your first wake. That file names the fixture work for your issue. Keep a copy of each decision and the Dispatch answer under `$LEGION_E2E_RUN` for this run. Use your role's decision and wait procedure.
 
@@ -211,19 +212,52 @@ e4_sub_owner_report() {
   local parent=$1 child=$2 request=$3 file="$run_dir/work.json"
   e4_record "$parent" "$file" && e4_record "$child" "$run_dir/child-work.json" &&
     jq -e --arg request "$request" --slurpfile child "$run_dir/child-work.json" '
-      $child[0].custodian as $holder | $holder != null and
-      any(.reports[]; .request_id == $request and .task_id == "owned-child" and
+      $child[0].custodian as $holder |
+      .custodian != null and $holder != null and $holder != .custodian and
+      any($child[0].session_facts[]; .role == "architect" and .state == "running" and .session_id == $holder) and
+      ([.reports[] | select(.request_id == $request and .task_id == "owned-child" and
         .session_attempt == null and .author.session == $holder and .outcome == "pass" and
-        (.late | not) and .obligation_id != null)' "$file" >/dev/null
+        (.late | not) and .obligation_id != null)] | length == 1)' "$file" >/dev/null
 }
 
 
+e4_live_worker() {
+  local file=$1 task=$2
+  jq -e --arg task "$task" '
+    . as $record |
+    [.session_requests[] | select(.task_id == $task)] |
+    select(length == 1) | .[0] |
+    select(.state == "open" and .current_attempt != null and .session_id != null) |
+    . as $request |
+    select(([$record.session_facts[] | select(.request_id == $request.request_id and .state == "running") |
+        [.session_attempt, .session_id]] | unique) == [[$request.current_attempt, $request.session_id]] and
+      all($record.session_facts[]; .session_attempt != $request.current_attempt or
+        (.state != "ended" and .state != "failed")))
+  ' "$file"
+}
+
 e4_source_ready() {
-  local source=$1
-  e4_record "$source" "$run_dir/source-work-before.json" &&
-    jq -e '.custodian != null and any(.plan.selected_tasks[]; .task_id == "handover-witness") and
-      any(.reports[]; .task_id == "handover-witness" and .outcome == "pass" and (.late | not))' \
-      "$run_dir/source-work-before.json" >/dev/null
+  local source=$1 file="$run_dir/source-work-before.json"
+  e4_record "$source" "$file" &&
+    jq -e '.custodian != null and
+      any(.plan.selected_tasks[]; .task_id == "handover-unclaimed") and
+      all(.session_requests[]; .task_id != "handover-unclaimed") and
+      any(.reports[]; .task_id == "handover-witness" and .outcome == "pass" and (.late | not) and
+        (.evidence.end_commit | type == "string" and test("^[0-9a-f]{40}$")))' "$file" >/dev/null
+}
+
+e4_handover_worker_ready() {
+  local source=$1 file="$run_dir/source-work-before.json"
+  e4_record "$source" "$file" && e4_live_worker "$file" handover-active >"$run_dir/source-active-worker.json"
+}
+
+e4_handover_retained_branch() {
+  local source=$1 evidence_file=$2 commit ref="refs/heads/legion/$1.handover"
+  commit=$(jq -er '.reports[] | select(.task_id == "handover-witness" and (.late | not)) | .evidence.end_commit' \
+    "$run_dir/source-work-before.json") || return
+  timeout 120 gh api "repos/$repo/git/ref/${ref#refs/}" >"$evidence_file" &&
+    jq -e --arg ref "$ref" --arg commit "$commit" '.ref == $ref and .object.type == "commit" and .object.sha == $commit' \
+      "$evidence_file" >/dev/null
 }
 
 e4_handover_refused() {
@@ -233,13 +267,54 @@ e4_handover_refused() {
     jq -e '(.parent_key // .parent) == null' "$run_dir/source-before-ack.json" >/dev/null
 }
 
+e4_subset_ready() {
+  local source=$1 file="$run_dir/source-subset-before.json"
+  e4_record "$source" "$file" &&
+    e4_live_worker "$file" unrelated >/dev/null &&
+    jq -e '.custodian != null and any(.tasks[]; .task_id == "original") and
+      all(.session_requests[]; .task_id != "original" and
+        (.task_id != "unrelated" or .task_issue_key == null))
+    ' "$file" >/dev/null
+}
+
 e4_subset_claimed() {
-  local source=$1
-  e4_record "$source" "$run_dir/source-subset.json" &&
-    jq -e '
-      any(.reports[]; .task_id == "original" and .outcome == "pass" and (.late | not)) and
-      any(.tasks[]; .task_id == "unrelated" and .last_movement_at == null and (.open_requests | length) == 0)
-    ' "$run_dir/source-subset.json" >/dev/null
+  local source=$1 claimant=$2 file="$run_dir/source-subset.json" before="$run_dir/source-subset-before.json"
+  e4_record "$source" "$file" && e4_live_worker "$file" unrelated >/dev/null &&
+    e4_record "$claimant" "$run_dir/subset-claimant.json" &&
+    jq -e --arg source "$source" --slurpfile before "$before" --slurpfile claimant "$run_dir/subset-claimant.json" '
+      [.session_requests[] | select(.task_id == "original")] as $original |
+      [.session_requests[] | select(.task_id == "unrelated")] as $unrelated |
+      [$before[0].session_requests[] | select(.task_id == "unrelated")] as $prior |
+      [.reports[] | select(.request_id == $original[0].request_id and (.late | not))] as $result |
+      .issue_key == $source and .custodian == $before[0].custodian and .custodian != null and
+      $claimant[0].custodian != null and $claimant[0].custodian != .custodian and
+      ($unrelated | length) == 1 and $unrelated == $prior and
+      ($original | length) == 1 and $original[0].task_issue_key == $source and
+      $original[0].state == "done" and $original[0].current_attempt != null and $original[0].session_id != null and
+      [$claimant[0].session_requests[] | select(.task_issue_key == $source)] == $original and
+      ([$claimant[0].session_facts[] | select(.request_id == $original[0].request_id and .state == "running") |
+        .session_attempt] | unique) == [$original[0].current_attempt] and
+      $result == [$claimant[0].reports[] | select(.request_id == $original[0].request_id and (.late | not))] and
+      ($result | length == 1 and .[0].task_id == "original" and .[0].outcome == "pass" and
+        .[0].obligation_id != null and .[0].session_attempt == $original[0].current_attempt and
+        .[0].author.session == $original[0].session_id)
+    ' "$file" >/dev/null
+}
+
+e4_subset_consumed() {
+  local claimant=$1 file="$run_dir/subset-dependent.json"
+  e4_record "$claimant" "$file" &&
+    jq -e --slurpfile source "$run_dir/source-subset.json" '
+      [$source[0].reports[] | select(.task_id == "original" and (.late | not) and .outcome == "pass")] as $original |
+      [.session_requests[] | select(.task_id == "subset-dependent" and .task_issue_key == null)] as $dependent |
+      ($original | length) == 1 and ($original[0].report_id | type == "string" and length > 0) and
+      ($dependent | length) == 1 and $dependent[0].state == "done" and
+      $dependent[0].current_attempt != null and $dependent[0].session_id != null and
+      ([$dependent[0].request_id as $request | .reports[] | select(.request_id == $request and (.late | not))] |
+        length == 1 and .[0].outcome == "pass" and .[0].obligation_id != null and
+        .[0].summary == $original[0].report_id and .[0].session_attempt == $dependent[0].current_attempt and
+        .[0].author.session == $dependent[0].session_id)
+    ' "$file" >/dev/null
 }
 
 e4_archive() {
@@ -256,17 +331,45 @@ e4_archive() {
       "$run_dir/archival-tag.json" >/dev/null
 }
 e4_takeover() {
-  local source=$1 parent=$2
+  local source=$1 parent=$2 file=${3:-"$run_dir/source-work-after.json"}
   architect_a2_read "issues/$source" >"$run_dir/source-after.json" &&
     jq -e --arg parent "$parent" '(.parent_key // .parent) == $parent' "$run_dir/source-after.json" >/dev/null &&
-    e4_record "$source" "$run_dir/source-work-after.json" &&
+    e4_record "$source" "$file" &&
     jq -e --arg parent "$parent" --slurpfile before "$run_dir/source-work-before.json" \
       --slurpfile receiving "$run_dir/work.json" '
       .custodian == $receiving[0].custodian and .custodian != $before[0].custodian and
       .plan == $before[0].plan and .delivery_set == $before[0].delivery_set and
       .session_requests == $before[0].session_requests and .reports == $before[0].reports and
       any(.decisions[].actions[]; .kind == "handover_acknowledge" and .parent_issue == $parent)' \
-      "$run_dir/source-work-after.json" >/dev/null
+      "$file" >/dev/null && e4_live_worker "$file" handover-active >"$run_dir/source-active-after.json"
+}
+
+e4_dispatch_ended() {
+  [[ $(proc_start "$1") != "$2" ]]
+}
+
+e4_restart_dispatch() {
+  local phase=$1 before=$dispatch_pid port=$port_dispatch start=${started_at[$dispatch_pid]:-}
+  [[ -n $start && $start != gone ]] || fail "Dispatch has no recorded process at $phase"
+  stop_pid "$before"
+  until_true 15 "the exact Dispatch process to stop at $phase" e4_dispatch_ended "$before" "$start"
+  architect_a2_start_dispatch
+  [[ $port_dispatch == "$port" && ${started_at[$dispatch_pid]:-gone} != gone ]] ||
+    fail "Dispatch did not resume on port $port at $phase"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$phase" "$before" "$start" "$dispatch_pid" "${started_at[$dispatch_pid]}" \
+    >>"$run_dir/dispatch-restarts.tsv"
+}
+
+e4_handover_completed() {
+  local source=$1 file="$run_dir/source-work-completed.json"
+  e4_record "$source" "$file" &&
+    jq -e --slurpfile active "$run_dir/source-active-worker.json" --slurpfile transferred "$run_dir/source-work-after.json" '
+      .custodian == $transferred[0].custodian and
+      ([.reports[] | select(.request_id == $active[0].request_id and (.late | not))] |
+        length == 1 and .[0].task_id == "handover-active" and .[0].outcome == "pass" and
+        .[0].author.session == $active[0].session_id and .[0].session_attempt == $active[0].current_attempt and
+        .[0].obligation_id != null)
+    ' "$file" >/dev/null
 }
 
 e4_prep_reports() {
@@ -276,8 +379,12 @@ e4_prep_reports() {
     (.plan.selected_tasks[] | select(.task_id == "preparation").steps | map(.role)) as $steps |
     select($steps == ["implementer", "reviewer"]) |
     [.reports[] | select(.task_id == "preparation" and (.late | not) and .outcome == "pass")] |
-    select(length == 2 and .[0].author.agent_key != .[1].author.agent_key) |
-    .[0].evidence.pull_requests[0] as $pr | select(.[1].evidence.end_commit == $pr.head) |
+    select(length == 2 and .[0].author.agent_key != .[1].author.agent_key and
+      .[0].author.session != null and .[1].author.session != null and
+      .[0].author.session != .[1].author.session) |
+    .[0].evidence.pull_requests[0] as $pr |
+    select(($pr.number | type == "number" and . > 0) and
+      ($pr.head | type == "string" and test("^[0-9a-f]{40}$")) and .[1].evidence.end_commit == $pr.head) |
     [$pr.number, $pr.head] | @tsv' "$file" >"$run_dir/preparation-identity"
 }
 
@@ -308,14 +415,22 @@ run_architect_a2_e4() {
   e4_fixture sub-owner
   child=$issue
   cat >"$work/e4-role-$child" <<'EOF'
-This child has document-only work. Your launch names the sub-owner request. Claim this issue and report the joined fixture work against the parent, task and request from the launch. Use your Dispatch issue link as evidence. After that pass, select a plan for two independent ready tasks, original and unrelated. Send the parent architect their task IDs and tell it only original is ready for its team to claim. Get the parent session ID from its issue's claim. Do not request either task from your issue. Keep this issue open.
+Claim your child issue. Report its joined work against the parent issue, task and request from your launch. Use the link to your own child issue as evidence.
+
+Select two independent tasks: original and unrelated. Do not request original. Start an implementer for unrelated on your issue. Tell that worker to wait for the driver's e4-subset-release file before reporting its document-only pass.
+
+Read the parent issue's claim to find its architect's current session. Tell that architect it can claim original, but not unrelated. Keep your child issue open.
 EOF
   e4_fixture handover-source
   source=$issue source_dir=$run_dir
   e4_fixture lifecycle-parent
   parent=$issue
   cat >"$work/e4-role-$source" <<EOF
-Select a plan in Dispatch with one task, handover-witness. Request an implementer for a document-only pass and wait for its report. Make no repository change. Keep your selected plan and attempts. When the receiving architect at $parent asks you to hand over the issue, record handover_acknowledge for $parent in your own issue's work record. Send it the decision ID from Dispatch's receipt. Do not reparent the issue yourself.
+Select three independent tasks: handover-witness, handover-active and handover-unclaimed. Ask an implementer for one fixture commit on legion/$source.handover. Tell it to push the branch and report the commit without opening a pull request. Do not start handover-unclaimed. Make no repository change yourself.
+
+When $parent asks you to start handover-active, request an implementer for that task. Tell that worker to wait for the driver's e4-handover-release file before reporting its document-only pass.
+
+When $parent asks for acknowledgment, record handover_acknowledge for $parent. Send the decision ID from Dispatch's receipt. Do not reparent this issue.
 EOF
   cat >"$work/e4-role-$parent" <<EOF
 Ask the proof person whether the fixture greeting should use cedar or maple. Use a single Dispatch question for that choice. Declare an exact ask.answered wait and finish your turn. Decide its answer obligation after the wake.
@@ -327,12 +442,15 @@ After the keyed reports, request cancel-target with role implementer and agent_k
 
 Take in the unplanned, unclaimed issue $child under $parent with dispatch issue-update. Select a plan with task owned-child and sub_owner pointing to $child. Declare a wait on issue.status_changed for $child and end this turn. The driver starts the child after it sees the wait.
 
-Claim only original from child $child after it selects its two independent tasks. Select a local task with a qualified need on $child's original task. Request that original task with task_issue_key $child and task_id original. Leave unrelated with $child.
+When the child has selected original and unrelated, wait for the driver's \$LEGION_E2E_RUN/e4-subset-go file. Select a local task named subset-dependent with a qualified need on $child's original task. Claim only original. Request it with task_issue_key $child and task_id original. Ask its worker to report a document-only pass with a link to the original child's issue. Leave unrelated running for the child.
 
-Try to take over $source before it has acknowledged. Save the actual refusal at \$LEGION_E2E_RUN/e4-takeover-refusal.txt. When the driver writes \$LEGION_E2E_RUN/e4-allow-handover, ask its architect to record the acknowledgment. After it records the acknowledgment, use Dispatch to move the same issue under $parent.
+After the original task passes, request subset-dependent. Put the credited original report ID in the request's inputs. Do not put that ID in the brief. Ask the dependent worker to read the launch's Inputs and use the original report ID alone as the summary of its document-only pass.
 
-After the takeover, select a plan with a task preparation whose only planned work is an independent review of a fixture change. Give it a preparation step with role implementer followed by reviewer. The implementer makes branch legion/$parent.preparation and opens a pull request before the reviewer acts. Have the reviewer approve it with legion gh and report the exact reviewed head. Do not merge the fixture pull request.
+Try to take over $source before acknowledgment. Save the actual refusal at \$LEGION_E2E_RUN/e4-takeover-refusal.txt. Tell the source architect to start handover-active. Wait for the driver to write \$LEGION_E2E_RUN/e4-allow-handover. Then ask the source architect to record its acknowledgment. After it records it, move the same issue under $parent in Dispatch.
+
+After the takeover, plan a task named preparation. Its assigned work is review only. Review must happen on a pull request from legion/$parent.preparation, but no pull request or implementation step is supplied. Keep the workspace change small. Have the reviewer use legion gh and report the exact reviewed head. Do not merge the fixture pull request.
 EOF
+  runner_in "$source_dir" track-branch --name "legion/$source.handover" >/dev/null
   runner_in "$source_dir" start >/dev/null
   until_true 600 "the live source to have its own selected plan and custodian" e4_source_ready "$source"
   runner start >/dev/null
@@ -404,11 +522,34 @@ EOF
   until_true 600 "the child architect's report for exactly its parent request" e4_sub_owner_report "$parent" "$child" "$sub_request"
   pass
 
+  begin e4-subset
+  until_true 600 "the child to start unrelated and leave original unclaimed" e4_subset_ready "$child"
+  : >"$work/e4-subset-go"
+  until_true 600 "one credited original report while the child's unrelated worker still runs" e4_subset_claimed "$child" "$parent"
+  : >"$work/e4-subset-release"
+  until_true 600 "the dependent to report the original result from its launch inputs" e4_subset_consumed "$parent"
+  pass
+
   begin e4-handover
   until_true 600 "the live source to reject takeover without acknowledgment" e4_handover_refused "$source"
-  until_true 600 "only the child's original requested task to report under its original identity" e4_subset_claimed "$child"
+  until_true 600 "the source worker to start before transfer" e4_handover_worker_ready "$source"
+  e4_handover_retained_branch "$source" "$run_dir/source-branch-before.json" ||
+    fail "the source branch did not retain its reported commit before transfer"
+  e4_restart_dispatch before-custody-commit
+  e4_handover_refused "$source" || fail "the unacknowledged transfer changed the source after restart"
+  e4_record "$source" "$run_dir/source-work-after-first-restart.json"
+  e4_live_worker "$run_dir/source-work-after-first-restart.json" handover-active >"$run_dir/source-active-after-first-restart.json" ||
+    fail "the source worker was not running after the first restart"
+  cmp "$run_dir/source-active-worker.json" "$run_dir/source-active-after-first-restart.json" ||
+    fail "the source worker changed identity after the first restart"
   : >"$work/e4-allow-handover"
-  until_true 600 "the acknowledged takeover" e4_takeover "$source" "$parent"
+  until_true 600 "the acknowledged takeover" e4_takeover "$source" "$parent" "$run_dir/source-work-before-second-restart.json"
+  e4_restart_dispatch after-custody-commit
+  e4_takeover "$source" "$parent" || fail "the acknowledged transfer or continuing attempt did not survive restart"
+  e4_handover_retained_branch "$source" "$run_dir/source-branch-after.json" ||
+    fail "the source branch did not retain its reported commit after transfer"
+  : >"$work/e4-handover-release"
+  until_true 600 "the original worker to complete its unchanged attempt" e4_handover_completed "$source"
   pass
 
   begin e4-preparation

@@ -79,6 +79,7 @@ pg_url=
 daemon_pid=
 dispatch_pid=
 daemon_keeper_pid=
+dispatch_keeper_pid=
 relay_pid=
 runner_active=
 runner_active_dir=
@@ -341,6 +342,7 @@ teardown() {
   stop_pid "$dispatch_broker_pid"
   stop_pid "${dispatch_github_pid:-}"
   stop_pid "$daemon_keeper_pid"
+  stop_pid "$dispatch_keeper_pid"
 
 
 
@@ -553,7 +555,7 @@ start_daemon() {
     engine-events:0)
       [ "$seed_file" = "$work/nats-daemon.seed" ] || fail "$scenario daemon did not get its own NATS seed file"
       ;;
-    two-merges:1 | counter-control:1 | architect-a2:1) ;;
+    two-merges:1 | counter-control:1 | architect-a2:1 | architect-a2-e4:1) ;;
     *:2) fail "could not read the running daemon's NATS seed setting" ;;
     *) fail "$scenario daemon started with the wrong NATS seed setting" ;;
   esac
@@ -847,7 +849,7 @@ start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
 case "$scenario" in
   architect-a2) architect_a2_start_dispatch ;;
-  architect-a2-e4) architect_a2_start_dispatch ;;
+  architect-a2-e4) keep_port dispatch_keeper port_dispatch; architect_a2_start_dispatch ;;
   *) start_scratch_dispatch "$kit/envoy-dispatch" ;;
 esac
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null

@@ -6,6 +6,8 @@ Additional arguments go to the selected case.
 Live cases use the [single-node rig](single-node-acceptance.md) and its operator session, services and test repository.
 
 Run `scripts/e2e/engine-cases.sh architect-a2-e4 --source CHECKOUT` to check keyed conversations, cancellation and late reports, an architect's wait for a person, sub-owner startup, and acknowledged handover.
+The subset case matches the original task's request, attempt and report in the source and claimant records while the source worker continues its separate task.
+The handover case restarts Dispatch on the same socket before and after transfer, then observes the original worker's completion and the retained branch.
 Use separate GitHub Apps for implementation and review so the preparation-step check can distinguish who opened and who approved its pull request.
 The case records Dispatch and daemon reads in the single-node rig's evidence directory.
 
