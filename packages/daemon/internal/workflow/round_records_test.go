@@ -3,28 +3,27 @@ package workflow
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// taskRecordsAt keeps the round tests' report snapshots, but obtains every run identity from a
-// real insert. Their phase-row entries describe the run to seed, not a second worker resolver.
 func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow) taskRecords {
 	t.Helper()
 	rows = slices.Clone(rows)
 	slices.SortStableFunc(rows, func(a, b record.PhaseRow) int { return cmp.Compare(a.Entry, b.Entry) })
-	pool := migratedPool(t)
-	tx, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	tx, scoped := runnerTx(t, testpg.ForProject(migratedPool(t)))
 	records := record.NewStore()
 	kept := issue
 	if kept.Tree == "" {
@@ -164,12 +163,42 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 		t.Fatal(err)
 	}
 	if stored != nil {
-		// The current snapshot keeps the caller's line, not the historical report places.
 		current.Steps = stored.Steps
 	}
 	rows, err = records.Phases(t.Context(), tx, kept.Key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return taskRecords{Store: records, tx: tx, issue: &issue, plan: current, rows: rows}
+	return taskRecords{Store: records, tx: tx, scoped: scoped, issue: &issue, plan: current, rows: rows}
+}
+
+var errTestEnded = errors.New("the test ended")
+
+func runnerTx(t *testing.T, pool store.TxPool) (pgx.Tx, context.Context) {
+	t.Helper()
+	type opened struct {
+		ctx context.Context
+		tx  pgx.Tx
+	}
+	open, done, finished := make(chan opened, 1), make(chan struct{}), make(chan error, 1)
+	go func() {
+		finished <- store.TransactScoped(context.Background(), pool, "a round test's records", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			open <- opened{ctx: ctx, tx: tx}
+			<-done
+			return errTestEnded
+		})
+	}()
+	select {
+	case o := <-open:
+		t.Cleanup(func() {
+			close(done)
+			if err := <-finished; !errors.Is(err, errTestEnded) {
+				t.Errorf("the round test's records transaction ended with %v, want its rollback at the test's end", err)
+			}
+		})
+		return o.tx, o.ctx
+	case err := <-finished:
+		t.Fatalf("open the round test's records transaction through the runner: %v", err)
+		return nil, nil
+	}
 }

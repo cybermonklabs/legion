@@ -8,10 +8,6 @@ import (
 	extensionast "github.com/yuin/goldmark/extension/ast"
 )
 
-// itemContentColumn is the column item's content starts at as the browser editor's parser measures
-// it: where its first block's text does (browserTextColumn), except where the rest of the item's
-// marker line is blank or indented code, five columns or more, where it is one column past the
-// marker, however far in the first block then stands.
 func (l sourceLines) itemContentColumn(item ast.Node) int {
 	start := startOf(item)
 	line := l.starts[l.lineOf(start)]
@@ -87,10 +83,6 @@ func (l sourceLines) pastQuoteMarkers(position, count int) int {
 	return position
 }
 
-// browserTextColumn is the column block's text starts at as the browser editor's parser measures
-// it: on a footnote definition's first line, the definition's text starts where its later lines'
-// text does, four columns past where its container's content starts, whatever the spaces before
-// its `[^` and after its `]:`.
 func browserTextColumn(block ast.Node, lines sourceLines) int {
 	column := lines.textColumn(startOf(block))
 	definition, footnoted := ancestor[*extensionast.Footnote](block)
@@ -107,9 +99,6 @@ func browserTextColumn(block ast.Node, lines sourceLines) int {
 	return column - lines.textColumn(startOf(definition.FirstChild())) + base + 4
 }
 
-// sourceLines is where each line of a source starts, which of its lines indented code holds past
-// where goldmark ends the code (held): those are the code's, not blank, wherever a blank line is
-// counted (heldCodeLines).
 type sourceLines struct {
 	source []byte
 	starts []int
@@ -138,9 +127,6 @@ func (l sourceLines) text(line int) []byte {
 	return l.source[l.starts[line]:end]
 }
 
-// textColumn is the column the text from position on stands at on its line, past any spaces and
-// tabs, a tab advancing to the next multiple of four, as markdown measures indentation. Goldmark
-// starts a block indented four columns or more, an indented code block, at its line's start.
 func (l sourceLines) textColumn(position int) int {
 	for position < len(l.source) && (l.source[position] == ' ' || l.source[position] == '\t') {
 		position++
@@ -156,8 +142,6 @@ func (l sourceLines) blanksBefore(position int, blank func([]byte) bool) int {
 	return count
 }
 
-// tabWidth is how many columns a tab spans at most: every parser here advances to the next
-// multiple of four.
 const tabWidth = 4
 
 func (l sourceLines) blank(line int, blank func([]byte) bool) bool {
