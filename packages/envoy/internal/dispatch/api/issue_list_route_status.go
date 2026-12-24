@@ -69,7 +69,7 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 }
 
 func (s *server) boardClaimRoster(w http.ResponseWriter, r *http.Request) (routeRoster, bool) {
-	roster, err := s.readRouteRoster(r.Context())
+	roster, err := s.readRouteRosterForViewer(r.Context(), nil)
 	switch {
 	case err != nil:
 		s.writeHandlerError(w, r, err)
@@ -88,7 +88,7 @@ func (r routeRoster) blockingClaimHolders(now time.Time) []string {
 	blocked := make([]string, 0, len(r.entries))
 	for id, index := range r.entries {
 		session := r.sessions[index]
-		if !judgeClaim(session.State, session.LastSeen, now).takeable {
+		if !judgeClaim(r.state(id), session.LastSeen, now).takeable {
 			blocked = append(blocked, id)
 		}
 	}
