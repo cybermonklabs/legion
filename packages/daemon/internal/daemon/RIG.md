@@ -16,12 +16,12 @@ Each file's header says what it holds.
 | NATS | the real `nats-server` that `scripts/e2e/lib/live-daemon-proof.sh` pins (`nats_version`), or the one `LEGION_E2E_NATS_BIN` names, with JetStream, at a loopback address of its own, both its ports the kernel's pick, read back from its log | `r.nats` (`rigNATS`, `startRigNATS`) |
 | The grants | a client that presents no credential is `members`, the `no_auth_user`, holding `core.SessionPermissions`; the listener holds `core.ListenerHostPermissions(legion-rig)` and Dispatch `core.DispatchPermissions(legion-rig)`, all three read at `testenvoy.PinnedGrantsRevision`; the daemon holds this head's `natsgrant.Daemon`; the rig's own reads go through a user of the harness's that holds every subject | `rigGrants`, `readRigGrants`, `scripts/e2e/lib/live-rig-grants.go` |
 | `/connz` | the server's monitoring port, read with each connection's user | `r.nats.connections()`, `r.nats.userOf` |
-| Envoy | The listener release production pins (`testenvoy.PinnedRelease`), or the checkout's listener when the script selects `LIVE_RIG_LISTENER=checkout`. The rig provisions the latter's copied buckets before it starts. Both use the pinned grants and production's configured session age (`rigSessionAge`). | `testenvoy.PinnedBinary`, `r.nats.provisionCopiedBuckets`, `testenvoy.Start`, `r.listener` |
+| Envoy | the listener release production pins (`testenvoy.PinnedRelease`), or the checkout's listener when the script selects `LIVE_RIG_LISTENER=checkout`, whose copied buckets the rig provisions before it starts; both use the pinned grants and production's configured session age (`rigSessionAge`) | `testenvoy.PinnedBinary`, `r.nats.provisionCopiedBuckets`, `testenvoy.Start`, `r.listener` |
 | The listener's front | a reverse proxy every pane and the daemon reach the listener through, which can refuse one session's registrations | `r.front` (`rigFront`) |
 | The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged, but for the one `agent_end` line a proof arms it to drop (`dropTurnEnd`, below), and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
 | Sessions and plugins | each pane an Oh My Pi with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, in a profile of the run's own, which registers with the real listener and reaches NATS as `members` | `installProofPlugins`, `r.home`, `r.profile` |
 | The model | the driver's scripted stand-in (`paneStandin`), or the model gateway the run names, whichever the run took (`rigModelFor`) | `r.choice`, `r.model`, `r.standin` |
-| Dispatch | The daemon reads a stand-in by default. `rigOptions.dispatch` or `LIVE_RIG_DISPATCH=checkout` also starts a scratch Dispatch on the rig's NATS. The controller inbound rig points the daemon and its panes at that scratch server. | `r.board`, `r.scratch`, `startControllerInboundRig` |
+| Dispatch | the stand-in the daemon reads by default; `rigOptions.dispatch` or `LIVE_RIG_DISPATCH=checkout` also starts a scratch Dispatch on the rig's NATS, and the controller inbound rig points the daemon and its panes at that scratch server | `r.board`, `r.scratch`, `startControllerInboundRig` |
 | The run's mark | `LEGION_E2E_RUN`, the run's work directory, which `lib/live-rig.sh` exports; the panes are told it (`localRuntime.environment`), and the listener and the nats-server carry it from the driver | `rigRunEnv`, `marked_processes` |
 
 ## The inputs
@@ -66,8 +66,11 @@ Every other input it cannot use fails the test with the reason.
 | `LEGION_E2E_RUN` (`rigRunEnv`) | the run's mark | tells every pane it |
 | `TMPDIR` | the run's work directory | keeps its temporary directories there |
 
-An entry script whose proof starts a scratch Dispatch also exports `LEGION_E2E_REPO_ROOT`, the checkout testbuild builds that Dispatch from, since the driver runs from a directory where testbuild finds no checkout of its own. Configured Bazel tests use binaries built from their own tree: they refuse a `LEGION_E2E_PREBUILT_ENVOY` override, and a `LEGION_E2E_REPO_ROOT` other than the test's own copy of its declared files under `TEST_TMPDIR`, which a live proof's Bazel target (`scripts/e2e/lib/proofs.bzl`) runs its script from.
-The server runs in that checkout and serves its web files unless an explicit `scratchDispatchOptions.root` selects another; without either root input, it uses four directories above the working directory.
+An entry script whose proof starts a scratch Dispatch also exports `LEGION_E2E_REPO_ROOT`, the checkout testbuild builds that Dispatch from, since the driver runs from a directory where testbuild finds no checkout of its own.
+Configured Bazel tests use binaries built from their own tree:
+they refuse a `LEGION_E2E_PREBUILT_ENVOY` override, and a `LEGION_E2E_REPO_ROOT` other than the test's own copy of its declared files under `TEST_TMPDIR`, which a live proof's Bazel target (`scripts/e2e/lib/proofs.bzl`) runs its script from.
+The server runs in that checkout and serves its web files unless an explicit `scratchDispatchOptions.root` selects another;
+without either root input, it uses four directories above the working directory.
 An explicit `scratchDispatchOptions.binary`, including the one passed for checkout mode, uses an empty private database and migrates it on its first start.
 Without one, testbuild builds the server, or takes the one `LEGION_E2E_PREBUILT_ENVOY` names, and the server uses a private clone of the database this process's first boot migrated.
 
@@ -89,7 +92,8 @@ live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]]
 ```
 
 `scripts/e2e/live-rig-smoke.sh` is the one to copy.
-The role retry proof uses the same library without a separate entry script. From the checkout, with the inputs above set:
+The role retry proof uses the same library without a separate entry script.
+From the checkout, with the inputs above set:
 
 ```sh
 bash -c 'set -euo pipefail; root=$PWD; export LEGION_E2E_REPO_ROOT="$root"; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "live role retry" live-role-retry "^TestRoleClaimSurvivesLostAnswers$" "" pass standin'
@@ -103,7 +107,7 @@ The last line is `LABEL e2e: PASS in <n>s (evidence: <dir>)`, or `LABEL e2e: FAI
 | Check | What it holds |
 | :--- | :--- |
 | `prerequisites` | `go`, `git`, `bun`, `awk` and `python3` on PATH; `LEGION_TEST_PG_DSN` on a loopback host; the checkout's `node_modules`, which the driver packs the two plugins through; an executable `LEGION_OMP_PATH`; the model `MODEL` and the inputs give (`live_rig_model`); and a nats-server, named or built |
-| `pinned-listener` or `checkout-listener` | builds the selected listener and records the build information. Both modes render the NATS grants from the pinned grants tree. |
+| `pinned-listener` or `checkout-listener` | builds the selected listener and records the build information; both modes render the NATS grants from the pinned grants tree |
 | `checkout-dispatch` | for `LIVE_RIG_DISPATCH=checkout`, builds Dispatch with `testhooks` and records the build information |
 | `driver` | the daemon package's `-tags e2e` test binary (`build_daemon_driver`) |
 | `proof` | the driver, with `-test.run PATTERN` and an environment that holds none of the caller's own Envoy, Dispatch, NATS or Oh My Pi session variables; it fails when the pattern matched no test or the test skipped, and, with `EXPECT` `pass`, when the driver exited non-zero or printed no `--- PASS` line for the test |
@@ -168,11 +172,15 @@ func TestTheClaimIsReadyOnTheRigLive(t *testing.T) {
 }
 ```
 
-`startRig` calls `fixtureenv.Live(t)` first, then starts NATS, the listener and its front, the daemon's store, and scratch Dispatch where requested. It prepares the `legion` binary, the Oh My Pi profile with its model, the relay and the runtime. The proof starts the daemon after it prepares the fixture.
+`startRig` calls `fixtureenv.Live(t)` first, then starts NATS, the listener and its front, the daemon's store, and scratch Dispatch where requested.
+It prepares the `legion` binary, the Oh My Pi profile with its model, the relay and the runtime.
+The proof starts the daemon after it prepares the fixture.
 The role retry proof sets `rigOptions.headListener`; its build must name the checkout's commit and `vcs.modified=false`.
-`seed` records issues as the daemon holds them at its boot: each a root in its phase, holding its tree's admission slot with its lifecycle open, its worker's claim mid-launch, and the task the phase's start left pending on the claim, which the pane the boot launches again is sent once it reports ready.
+`seed` records issues as the daemon holds them at its boot:
+each a root in its phase, holding its tree's admission slot with its lifecycle open, its worker's claim mid-launch, and the task the phase's start left pending on the claim, which the pane the boot launches again is sent once it reports ready.
 A proof sets what else its daemon boots with on `r.cfg` before `boot`, as the smoke sets `r.cfg.ControllerLaunch` to `config.ControllerLaunchDaemon` and `r.cfg.ControllerWakeInterval` to 30 seconds, so the daemon launches the project's controller through the rig's runtime.
-`boot` starts the daemon on the top-level test, so a daemon a step restarts outlives that step, and a boot that fails, with a daemon that exits before it serves or does not answer `/healthz`, fails the test that is running at the assertion `daemon-boot`: inside a step, that step alone (`startDaemonLoggingFor`).
+`boot` starts the daemon on the top-level test, so a daemon a step restarts outlives that step, and a boot that fails, with a daemon that exits before it serves or does not answer `/healthz`, fails the test that is running at the assertion `daemon-boot`:
+inside a step, that step alone (`startDaemonLoggingFor`).
 `step(name, body)` runs one step as a subtest of its own, between its `== name` and `ok name (<s>s)` lines, and a step that fails does not stop the next.
 A step that fails prints `FAIL name at <assertion> (<s>s)`, naming the assertion `fails` gave, or `FAIL name at none of its named assertions (a wait or a read of its own) (<s>s)` where a read of the rig's, the runtime's, the daemon's or the nats-server's failed it (`step` in `rig_live_test.go` prints that text).
 While a step runs, the rig's reads fail that step rather than the whole run.
@@ -192,15 +200,26 @@ The reads a step makes:
 ### Controller inbound scenarios
 
 [`controller-inbound-rig.sh`](../../../../scripts/e2e/docs/controller-inbound-rig.md) runs the controller and root architect on the checkout's Envoy listener and Dispatch.
-`TestControllerInboundLive` runs each scenario registered in `controllerInboundScenarios` as its own subtest. Register a scenario from its own `controller_inbound_live_s<N>_test.go` file.
-`startControllerInboundRig(t, script, project, nil)` boots one project. Pass its result as the fourth argument to boot another project on the same listener, Dispatch and NATS.
-Each project has its own daemon, store and role processes. The helper waits for both role bindings and reads the daemon's published revision from Dispatch.
+`TestControllerInboundLive` runs each scenario registered in `controllerInboundScenarios` as its own subtest.
+Register a scenario from its own `controller_inbound_live_s<N>_test.go` file.
+`startControllerInboundRig(t, script, project, nil)` boots one project.
+Pass its result as the fourth argument to boot another project on the same listener, Dispatch and NATS.
+Each project has its own daemon, store and role processes.
+The helper waits for both role bindings and reads the daemon's published revision from Dispatch.
 
 - `r.person` and `r.agent(session)` make real Dispatch requests with a browser cookie and a broker credential bound to the session, respectively.
-- `r.observe(token)` binds to the transcript of the session that holds the claim. `snapshot(t)` reads all inputs. `await(t, match)` waits for a matching input.
+
+- `r.observe(token)` binds to the transcript of the session that holds the claim.
+  `snapshot(t)` reads all inputs.
+  `await(t, match)` waits for a matching input.
+
 - Each input exposes the full text, whether the transcript holds a card, and the event ID and deduplication key when the card records them.
-- `StartedTurn` requires a model reply on the input's transcript branch. Wait for the session to be idle before the action when a check needs to show that the action starts work.
-- Pass topics after the fourth argument only for a scenario that needs a controller to follow them. The helper waits for the real listener to list those topics.
+
+- `StartedTurn` requires a model reply on the input's transcript branch.
+  Wait for the session to be idle before the action when a check needs to show that the action starts work.
+
+- Pass topics after the fourth argument only for a scenario that needs a controller to follow them.
+  The helper waits for the real listener to list those topics.
 
 ## The pins and how they move
 
