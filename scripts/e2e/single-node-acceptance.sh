@@ -13,12 +13,13 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|architect-a2|engine-events|merger-submits --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|architect-a2|engine-events|merger-submits|engine-delivery --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
     '  counter-control: the counter'\''s own controls; takes no --expect' \
     '  architect-a2: one A2 issue, one protected merge and a verified close' \
     '  engine-events:  prove the daemon broker read and the NATS engine grant; takes no --expect' \
-    '  merger-submits: prove protected train delivery, or --expect held to withhold the bot check'
+    '  merger-submits: prove protected train delivery, or --expect held to withhold the bot check' \
+    '  engine-delivery: prove independent readiness, delivery and close on the protected train'
 }
 scenario='' source_root='' kit='' expect=''
 while [ "$#" -gt 0 ]; do
@@ -37,7 +38,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$scenario:$expect" in
-  two-merges:refused | two-merges:two-merges | counter-control: | architect-a2: | engine-events: | merger-submits: | merger-submits:held) ;;
+  two-merges:refused | two-merges:two-merges | counter-control: | architect-a2: | engine-events: | merger-submits: | merger-submits:held | engine-delivery:) ;;
   *) usage >&2; exit 2 ;;
 esac
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
@@ -46,7 +47,7 @@ source_root=$(cd "$source_root" && pwd -P)
 root=$(cd "$(dirname "$0")/../.." && pwd)
 check=setup
 fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
-if [ "$scenario" = merger-submits ]; then
+if [[ $scenario == merger-submits || $scenario == engine-delivery ]]; then
   # shellcheck source-path=SCRIPTDIR source=lib/rig-train.sh
   . "$root/scripts/e2e/lib/rig-train.sh"
   train_require_inputs
@@ -124,6 +125,10 @@ pass() { printf 'ok %s\n' "$check"; }
 . "$root/scripts/e2e/lib/architect-a2.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/merger-train-case.sh
 . "$root/scripts/e2e/lib/merger-train-case.sh"
+if [ "$scenario" = engine-delivery ]; then
+  . "$source_root/scripts/e2e/lib/architect-a2-e3.sh"
+  . "$root/scripts/e2e/lib/engine-delivery-case.sh"
+fi
 # shellcheck source-path=SCRIPTDIR source=lib/leftovers.sh
 . "$root/scripts/e2e/lib/leftovers.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
@@ -142,7 +147,7 @@ while IFS= read -r name; do session_unsets+=(-u "$name"); done < <(session_envir
 for name in $(compgen -e); do
   case $name in NATS_*) session_unsets+=(-u "$name") ;; esac
 done
-if [ "$scenario" = merger-submits ]; then
+if [[ $scenario == merger-submits || $scenario == engine-delivery ]]; then
   session_unsets+=(-u GOOGLE_APPLICATION_CREDENTIALS)
 fi
 
@@ -343,8 +348,11 @@ teardown() {
   stop_agents || { failed=1; echo "teardown: the run's agents were not all stopped (above)" >&2; }
   stop_runner || { failed=1; echo "teardown: the runner the driver waited on was not stopped (above)" >&2; }
   remove_run_github || { failed=1; echo "teardown: the run's GitHub objects were not all removed (above)" >&2; }
+  if [[ $scenario == engine-delivery ]]; then
+    engine_delivery_remove_refs || { failed=1; echo "teardown: a delivery fixture ref or pull request was not removed" >&2; }
+  fi
   stop_pid "$dispatch_pid"
-  if [ "$scenario" = merger-submits ]; then
+  if [[ $scenario == merger-submits || $scenario == engine-delivery ]]; then
     stop_pid "${merge_window_pid:-}"
     if [ "${#run_dirs[@]}" -gt 0 ]; then
       train_remove_stage_refs || { failed=1; echo "teardown: merge train refs were not all removed (logs/train-cleanup.log)" >&2; }
@@ -526,7 +534,7 @@ write_role_apps() {
 
 write_legion_config() {
   local out=${1:-"$work/legion.yaml"} runtime_token_file=${2:-}
-  if [ -z "$runtime_token_file" ] && { [ "${scenario:-}" = architect-a2 ] || [ "${scenario:-}" = merger-submits ]; }; then
+  if [ -z "$runtime_token_file" ] && [[ ${scenario:-} == architect-a2 || ${scenario:-} == merger-submits || ${scenario:-} == engine-delivery ]]; then
     runtime_token_file=$work/architect-a2-runtime-credential
   fi
   # Resolve toolchain defaults before the daemon and its panes switch to their scratch HOME.
@@ -559,7 +567,7 @@ start_daemon() {
     engine-events:0)
       [ "$seed_file" = "$work/nats-daemon.seed" ] || fail "$scenario daemon did not get its own NATS seed file"
       ;;
-    two-merges:1 | counter-control:1 | architect-a2:1 | merger-submits:1) ;;
+    two-merges:1 | counter-control:1 | architect-a2:1 | merger-submits:1 | engine-delivery:1) ;;
     *:2) fail "could not read the running daemon's NATS seed setting" ;;
     *) fail "$scenario daemon started with the wrong NATS seed setting" ;;
   esac
@@ -770,7 +778,7 @@ review_app_secret=${SINGLE_NODE_REVIEW_APP_SECRET:-}
 [[ $implement_app_id =~ ^[1-9][0-9]*$ ]] && [[ $implement_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
   fail "SINGLE_NODE_IMPLEMENT_APP_ID and SINGLE_NODE_IMPLEMENT_APP_SECRET must name the implement App and its broker github-app secret"
 one_app=no
-if [ "$scenario" = architect-a2 ] || [ "$scenario" = engine-events ] || [ "$scenario" = merger-submits ]; then
+if [[ $scenario == architect-a2 || $scenario == engine-events || $scenario == merger-submits || $scenario == engine-delivery ]]; then
   review_app_id=$implement_app_id
   review_app_secret=$implement_app_secret
   one_app=yes
@@ -796,7 +804,7 @@ read_app_logins
 realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
 require_proof_human
 gh repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof human's, cannot read $repo"
-if [ "$scenario" = merger-submits ]; then
+if [[ $scenario == merger-submits || $scenario == engine-delivery ]]; then
   command -v openssl >/dev/null || fail 'openssl is required to prove the merge-bot App installation'
   command -v go >/dev/null || fail 'Go is required to build the merge-window worker'
   train_preflight
@@ -848,7 +856,7 @@ start_docker_postgres
 note "Postgres on 127.0.0.1:$port_pg (container $rig_postgres_id)"
 dispatch_identity_start
 case "$scenario" in
-  architect-a2 | merger-submits) dispatch_broker_start "$project" ;;
+  architect-a2 | merger-submits | engine-delivery) dispatch_broker_start "$project" ;;
   *) dispatch_broker_start ;;
 esac
 claim_nats_host "$work" || fail "no loopback address could be claimed for NATS and the listener (above)"
@@ -857,7 +865,7 @@ start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
 case "$scenario" in
   architect-a2) architect_a2_start_dispatch ;;
-  merger-submits)
+  merger-submits | engine-delivery)
     if [ "$expect" = held ]; then train_start_dispatch off; else train_start_dispatch land; fi
     ;;
   *) start_scratch_dispatch "$kit/envoy-dispatch" ;;
@@ -876,6 +884,7 @@ case $scenario in
   counter-control) instructions_for_control ;;
   architect-a2) architect_a2_setup; architect_a2_instructions ;;
   merger-submits) train_case_setup ;;
+  engine-delivery) engine_delivery_setup ;;
   *) instructions_for_work ;;
 esac
 start_daemon
@@ -1008,6 +1017,7 @@ case $scenario in
   architect-a2) begin architect-a2; run_architect_a2; pass ;;
   engine-events) begin engine-events; run_engine_events; pass ;;
   merger-submits) begin merger-submits; run_merger_train_case; pass ;;
+  engine-delivery) begin engine-delivery; run_engine_delivery_case; pass ;;
 esac
 
 begin teardown

@@ -255,6 +255,11 @@ exports_files(
     visibility = ["//scripts:__pkg__"],
 )
 
+exports_files(
+    ["engine-delivery-case.sh"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # keep
 exports_files(
     ["kind-sandbox.sh"],
