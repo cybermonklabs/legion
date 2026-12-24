@@ -398,10 +398,10 @@ func TestASettlementNamesNoEditorOfAnUpdateItStoresAsNoChange(t *testing.T) {
 	_, typed := peerEdit(t, room, replaceRun("Second.", "Second, bob."))
 	typedApplied := make(chan error, 1)
 	var proceedTyped chan struct{}
-	service.afterForkRead = onFirst(artifactID, func() {
+	service.SetAfterFirstSpeculationForTest(sync.OnceFunc(func() {
 		go func() { typedApplied <- crdt.ApplyUpdateV1(room, typed, "peer") }()
 		proceedTyped = <-typedHeld
-	})
+	}))
 	written := make(chan error, 1)
 	go func() {
 		_, err := joinedReplaceText(service, artifactID, "First.\n", storedOrderAgent)
@@ -614,18 +614,24 @@ func requireNoneOfBob(t *testing.T, service *Service, artifactID string, alice, 
 	}
 }
 
-// An edit a browser commits after a write's fork read, before that read's drain delivers what the
-// room committed (OnReadPointDrainForTest), is past the read's commit position: the write's named
-// version holds none of it and names its author neither among its authors, nor as its editor, nor
-// on its edit notice, although the edit's update observer credits it before the version takes the
+// An edit a browser commits once a write's first operation has taken its read point
+// (SetAfterFirstSpeculationForTest) is past the read's commit position: the write's named version
+// holds none of it and names its author neither among its authors, nor as its editor, nor on its
+// edit notice, although the edit's update observer credits it before the version takes the
 // authors it lists.
 func TestAnEditCommittedAfterAWritesForkReadIsInNoneOfItsVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
-	landed := landOnReadDrain(t, service, artifactID, replaceRun("Second.", "Second, bob."))
+	var landed atomic.Bool
+	service.SetAfterFirstSpeculationForTest(func() {
+		if landed.CompareAndSwap(false, true) {
+			editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
+		}
+	})
+	testcleanup.Add(t, func() { service.SetAfterFirstSpeculationForTest(nil) })
 	agentWriteVersion(t, service, artifactID)
-	if !landed() {
-		t.Fatal("the write's fork read never reached its drain")
+	if !landed.Load() {
+		t.Fatal("the write's first operation never took its read point")
 	}
 	requireNoneOfBob(t, service, artifactID, alice, bob, "First, alice and the agent.\n\nSecond.\n")
 }
@@ -641,6 +647,34 @@ func TestAnEditCommittedAfterASnapshotsReadIsInNoneOfItsVersion(t *testing.T) {
 		t.Fatalf("the snapshot's read reached its drain = %t, snapshot = %#v, want both", landed(), snapshot)
 	}
 	requireNoneOfBob(t, service, artifactID, alice, bob, "First, alice.\n\nSecond.\n")
+}
+
+// An edit a browser commits once the write's read has run but before its first operation takes
+// its read point (afterForkRead) is inside that read point: writeDocument answers the document
+// again after the seam, so the operation meets the edit and the write's own transaction stores
+// it. A version that stores an update as a change names its editor, so the write's named version
+// holds bob's edit and names him among its authors and on its edit notice.
+func TestAnEditCommittedBeforeAWritesReadPointIsInItsVersionAndNamesItsEditor(t *testing.T) {
+	t.Parallel()
+	service, artifactID, _, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
+	var landed atomic.Bool
+	service.afterForkRead = func(room string) {
+		if room == artifactID && landed.CompareAndSwap(false, true) {
+			editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
+		}
+	}
+	testcleanup.Add(t, func() { service.afterForkRead = nil })
+	agentWriteVersion(t, service, artifactID)
+	if !landed.Load() {
+		t.Fatal("the write's read never reached afterForkRead")
+	}
+	requireLatestVersionMarkdown(t, service, artifactID, "First, alice and the agent.\n\nSecond, bob.\n")
+	if authors := latestVersionAuthors(t, service, artifactID); !slices.Contains(authors, bob) {
+		t.Errorf("the version lists %+v, want bob: it stores his edit as a change", authors)
+	}
+	if notice, named := readEditNotice(t, service, artifactID); !named || !slices.Contains(notice.editors, bob.ID) {
+		t.Errorf("the edit notice names %v (named %t), want bob among them: the version stores his edit as a change", notice.editors, named)
+	}
 }
 
 // retypeRunAsPeer is the update a browser synced from room sends when it deletes the text run
@@ -730,10 +764,11 @@ func underAnAgentWrite(t *testing.T, race agentWriteRace) (*Service, string, mod
 	return service, artifactID, raceAnAgentWrite(t, service, gated, artifactID, race)
 }
 
-// raceAnAgentWrite runs race in artifactID's room: bob, alone connected, applies race.update after
-// the agent's fork read (afterForkRead), and race.write commits and publishes. The room's own
-// append of bob's update is held (gatedAppends), so the update is still unstored once the write
-// has finished, and the write's shadow is still the room's. It answers bob.
+// raceAnAgentWrite runs race in artifactID's room: bob, alone connected, applies race.update once
+// the agent's first operation has taken its read point (SetAfterFirstSpeculationForTest), so the
+// operation does not meet it, and race.write commits and publishes. The room's own append of bob's
+// update is held (gatedAppends), so the update is still unstored once the write has finished, and
+// the write's shadow is still the room's. It answers bob.
 func raceAnAgentWrite(t *testing.T, service *Service, gated *gatedAppends, artifactID string, race agentWriteRace) model.Actor {
 	t.Helper()
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -741,15 +776,15 @@ func raceAnAgentWrite(t *testing.T, service *Service, gated *gatedAppends, artif
 	room := service.srv.GetDoc(artifactID)
 	update := race.update(t, room)
 	gated.hold()
-	service.afterForkRead = onFirst(artifactID, func() {
+	service.SetAfterFirstSpeculationForTest(sync.OnceFunc(func() {
 		if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
 			t.Errorf("apply bob's update to the room: %v", err)
 		}
-	})
+	}))
 	if err := race.write(service, artifactID); err != nil {
 		t.Fatalf("the agent's write: %v", err)
 	}
-	service.afterForkRead = nil
+	service.SetAfterFirstSpeculationForTest(nil)
 	return bob
 }
 
