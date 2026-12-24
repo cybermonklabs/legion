@@ -82,7 +82,6 @@ type Importer struct {
 	pushes  map[string]*pushedSource
 	ended   endedFlights
 
-	// failedTrees maps syncKey to the treeFailure of the tree it last read.
 	failedTrees sync.Map
 
 	afterFlightTaken func()

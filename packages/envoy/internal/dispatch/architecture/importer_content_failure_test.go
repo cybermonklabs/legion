@@ -31,10 +31,6 @@ func syncFailedEvents(events []string) int {
 	return count
 }
 
-// TestAnUnchangedTreeWhoseNotesFailToParseIsReadOnce: a sync that failed on
-// the notes of an architecture tree records the same failure again while the
-// tree's SHA stays the same, without listing the tree or reading its notes
-// (INFRA-3663).
 func TestAnUnchangedTreeWhoseNotesFailToParseIsReadOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -77,8 +73,6 @@ func TestAnUnchangedTreeWhoseNotesFailToParseIsReadOnce(t *testing.T) {
 	requireReadsSince(t, fake, "the sync of a changed tree", trees, blobs, 2, len(validFiles()))
 }
 
-// TestAGitHubReadFailureIsReadInFullOnTheNextSync: a failed GitHub read is
-// not a failure of the tree's notes, so the next sync reads the tree in full.
 func TestAGitHubReadFailureIsReadInFullOnTheNextSync(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

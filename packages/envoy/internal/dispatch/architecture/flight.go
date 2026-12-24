@@ -269,22 +269,11 @@ func (i *Importer) failed(ctx, parent context.Context, source loadedSource, impo
 	return updated, importErr
 }
 
-// treeFailure is the failure that the notes of one architecture tree gave: a
-// note or set over its size limit, or notes that do not parse. The same tree
-// always gives the same failure, so a sync that finds the tree unchanged records
-// it again without reading the notes. A failed GitHub read is not a treeFailure,
-// and neither is a failed projection, which also depends on the project's other
-// sources. The Importer keeps it in memory only: a release that changes the
-// parser starts new processes, and they read each tree again.
 type treeFailure struct {
 	treeSHA string
 	err     error
 }
 
-// knownTreeFailure returns the failure that the notes of the tree treeSHA gave
-// when this process last read them, or nil. It returns nil unless the source's
-// stored last_error is still that failure: after any other failure, recorded
-// by this process or another, the next sync reads the tree in full.
 func (i *Importer) knownTreeFailure(key string, source loadedSource, treeSHA string) error {
 	known, ok := i.failedTrees.Load(key)
 	if !ok || source.LastError == nil {

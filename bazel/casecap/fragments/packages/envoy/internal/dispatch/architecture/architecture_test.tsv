@@ -3,7 +3,6 @@
 ["TestACollidingComponentIDFailsTheImportingSourceAndNamesTheHolder"]	300
 ["TestACollisionRacedAcrossProcessesFailsOneSourceByName"]	300
 ["TestAFailureMetBeforeAnotherProcessesImportNeverMarksTheSourceFailed"]	300
-["TestAGitHubReadFailureIsReadInFullOnTheNextSync"]	300
 ["TestAHeldGitHubRateLimitEmitsOneSyncFailedEvent"]	300
 ["TestALeasedImportPassKeepsASupersededTrysFailureWhenItsRetryAsksGitHubNothing"]	300
 ["TestALeasedImportPassLogsGitHubRequestsForEveryEnabledSource"]	300
@@ -34,7 +33,6 @@
 ["TestAnImportPassSyncsEverySourceAndGoesOnPastAFailure"]	300
 ["TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing"]	300
 ["TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds"]	300
-["TestAnUnchangedTreeWhoseNotesFailToParseIsReadOnce"]	300
 ["TestArchitectureWriteRecipientsExcludeRefusedStaleFlight"]	300
 ["TestArchitectureWriteRecipientsLeaveEventlessFlightsEmpty"]	300
 ["TestArchitectureWriteRecipientsObserveCommittedFailures"]	300
