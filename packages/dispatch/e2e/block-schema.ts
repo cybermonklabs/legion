@@ -12,7 +12,7 @@ import {
 } from "./harness-processes";
 import { sql } from "./psql";
 import { expect } from "./test";
-import { openRoomProbe } from "./witness/room-probe";
+import { openRoomProbe, type RoomProbe } from "./witness/room-probe";
 
 export const ADDED_TYPE = "claim";
 
@@ -179,11 +179,12 @@ export async function whileKindCreatable<T>(
             ?.creatable_since ?? 1
       )
     );
-  const switchTo = async (creatable: number, written: () => void) => {
-    const probes = await Promise.all(
-      processes.map((process) => openRoomProbe(browser, process ?? "a", probedArtifactId, "alice"))
-    );
+  const switchTo = async (creatable: number, written: () => void = () => undefined) => {
+    const probes: RoomProbe[] = [];
     try {
+      for (const process of processes) {
+        probes.push(await openRoomProbe(browser, process ?? "a", probedArtifactId, "alice"));
+      }
       await expect
         .poll(
           () =>
@@ -217,9 +218,16 @@ export async function whileKindCreatable<T>(
     await switchTo(builtSchemaVersion, () => {
       lowered = true;
     });
-    return await act();
-  } finally {
-    if (lowered) await switchTo(shippedCreatable, () => undefined);
+    const result = await act();
+    await switchTo(shippedCreatable);
+    return result;
+  } catch (error) {
+    if (lowered) {
+      await writeCreatableSince("supertag", kind, shippedCreatable).catch((restore: unknown) => {
+        throw new AggregateError([error, restore], `${kind}'s creatable_since stays lowered`);
+      });
+    }
+    throw error;
   }
 }
 
