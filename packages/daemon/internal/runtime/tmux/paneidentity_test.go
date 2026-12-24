@@ -458,9 +458,6 @@ func TestAnAdoptedBrokerPaneKeepsItsRegistrationAndReleasesIt(t *testing.T) {
 	}
 }
 
-// An adopted broker pane that a later sweep no longer names (adoptExactly lets it go, as for a
-// claim retired between two sweeps) ends the registration the runtime keeps for it: its renewal
-// stops and the broker is told to release it, as when a watched pane is found gone.
 func TestAnAdoptedBrokerPaneLetGoReleasesItsRegistration(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
