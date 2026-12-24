@@ -65,7 +65,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 			return nil, false
 		}
 		for _, key := range earlier {
-			if !applied[key] {
+			if false && !applied[key] {
 				continue
 			}
 			refused, err := s.spentOnRefusal(r.Context(), p.issue.Key, key)
