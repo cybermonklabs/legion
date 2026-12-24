@@ -4,9 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 
 	"github.com/sjawhar/envoy/engineevent"
 )
+
+var key = regexp.MustCompile(`^rh_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func ValidKey(handle string) bool { return key.MatchString(handle) }
 
 type Work = engineevent.EngineRuntimeHandle
 
