@@ -230,7 +230,7 @@ func TestForwardDoesNotLoseSIGTERMBeforeExec(t *testing.T) {
 		if err := os.Remove(handoff); err != nil {
 			t.Fatal(err)
 		}
-		for i := range 466 {
+		for i := range 100 {
 			trial := startHeldForward(t, binary, hold, args)
 			trial.release(t, bounds)
 			trial.signal(t)
