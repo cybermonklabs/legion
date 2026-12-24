@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -138,16 +139,31 @@ func TestToolStartWireBudget(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	ctx := testwait.Context(t)
 	proxy, received := testdb.Counted(t, r.dsn)
-	counted, err := sessionlog.Open(ctx, proxy, sessionlog.Config{})
-	if err != nil {
-		t.Fatal(err)
+	// The driver and the executor each get one pooled connection through the proxy, as two
+	// processes do. The first step then prepares on that connection every statement the second
+	// uses; on a shared pool the second step's Write could land on a connection that has not
+	// prepared the append, and pay a Parse/Describe exchange (105 bytes) the count would include.
+	oneConnection := func() *sessionlog.PG {
+		u, err := url.Parse(proxy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		q.Set("pool_max_conns", "1")
+		u.RawQuery = q.Encode()
+		l, err := sessionlog.Open(ctx, u.String(), sessionlog.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(l.Close)
+		return l
 	}
-	t.Cleanup(counted.Close)
+	driverLog, executorLog := oneConnection(), oneConnection()
 	w := &startWindow{received: received}
 	if err := r.exec.Close(); err != nil {
 		t.Fatal(err)
 	}
-	r.execCfg.Log = executorWindowLog{log: counted, w: w}
+	r.execCfg.Log = executorWindowLog{log: executorLog, w: w}
 	r.openExecutor()
 	r.registerExecutor("http://127.0.0.1:1", "token")
 	r.agent("coder", "You code.")
@@ -160,7 +176,7 @@ func TestToolStartWireBudget(t *testing.T) {
 	}
 	// No renewal falls inside a window.
 	r.start("wire-driver", func(c *Config) {
-		c.Log = driverWindowLog{Log: counted, direct: r.log, w: w}
+		c.Log = driverWindowLog{Log: driverLog, direct: r.log, w: w}
 		c.Renew, c.Stop = 10*time.Second, 20*time.Second
 	})
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
