@@ -37,6 +37,8 @@ var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild"
 
 const exceptionPublishFailedLine = "listener exception publish failed"
 
+const listenerDurableOutcomesMetric = "envoy_listener_durable_outcomes_total"
+
 func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 	return err != nil && sessionLive
 }
@@ -67,6 +69,7 @@ type listenerDeliveryHandlerConfig struct {
 	roleReceipts               *metrics.Counter
 	roleKeptExpiryNotices      *metrics.Counter
 	roleKeptUndecodable        *metrics.Counter
+	outcomes                   *deliveryOutcomes
 	roleKeptSweepWalked        *metrics.Counter
 	roleKeptSweepPasses        *metrics.Counter
 	roleKeptSweepHoldAge       *metrics.Gauge

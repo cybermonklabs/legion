@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import { test as base, type Page } from "@playwright/test";
 
+import { stubProjects } from "../configurations";
 import { isLiveSocketUrl } from "../live-socket-watch";
 import { answerTo, type LiveClientFrame } from "./live-frames";
 import {
@@ -92,8 +93,13 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
         );
         await answerTheLiveSocket(page);
+        const unanswered: string[] = [];
+        await page.route(replayedRoutes, (route) => {
+          unanswered.push(`${route.request().method()} ${route.request().url()}`);
+          return route.abort();
+        });
         await page.routeFromHAR(retargetedHar, {
-          notFound: "abort",
+          notFound: "fallback",
           update: false,
           url: replayedRoutes,
         });
@@ -116,6 +122,20 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           }
         );
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
+        if (
+          unanswered.length > 0 &&
+          test.status !== "skipped" &&
+          stubProjects[test.project.name]?.engine !== "chromium"
+        ) {
+          throw new Error(
+            `${har} answers none of these requests, which ${test.project.name} made and the ` +
+              `replay aborted: record the row again in this project with \`bun run e2e:stub:record\`. ` +
+              "A request whose URL changes from run to run has no recording that answers it: make " +
+              "that read the same in every run, or keep the row out of the WebKit and Firefox " +
+              "projects.\n  " +
+              unanswered.join("\n  ")
+          );
+        }
         return;
       }
 

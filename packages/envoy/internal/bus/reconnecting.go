@@ -169,7 +169,7 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 		send = func() (T, error) {
 			var current <-chan struct{}
 			if !j.conn.IsClosed() {
-				current = lifeOf(j.conn).current()
+				current = lifeOf(j.conn).settled()
 			}
 			taken <- current
 			return call()
@@ -193,7 +193,7 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 	if owner.watchRead != nil {
 		watch = func() connWatch { return owner.watchRead(read) }
 	}
-	value, _, err := boundedBeside(ctx, owner.log, watch, send)
+	value, _, err := boundedBeside(ctx, owner.log, connWatch{}, watch, send)
 	if ctx.Err() != nil && err == ctx.Err() {
 		err = namedOn(ctx, j.conn, err)
 	}
@@ -232,6 +232,15 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 		return Reconnecting(err)
 	}
 	return reconnectingSend{refusal: err}
+}
+
+func namedHeldOn(ctx context.Context, held bool, conn *nats.Conn, err error) error {
+	if !held || err == nil {
+		return namedOn(ctx, conn, err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, ConnLockWait)
+	defer cancel()
+	return namedOn(bounded, conn, err)
 }
 
 func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {

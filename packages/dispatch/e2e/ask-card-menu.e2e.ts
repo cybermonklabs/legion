@@ -31,6 +31,7 @@ import { asUser } from "./users";
 const GROUPS = [
   [
     ["rewrite", "Rewrite", "r"],
+    ["rewrite-with-instructions", "Rewrite with instructions…", "⇧R"],
     ["hand-on", "Hand this question to…", "a"],
   ],
   [["decline", "Decline to answer", "n"]],
