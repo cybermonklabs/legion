@@ -30,7 +30,7 @@ func (state *startupState) configureWakes() {
 	appCfg, mergeWindow := state.appCfg, state.mergeWindow
 	listenerHub := state.listenerHub
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
-	var gitHubAuthorityWake, privateProjectsWake <-chan struct{}
+	var gitHubAuthorityWake, privateProjectsWake, eventStoreWake <-chan struct{}
 	if embedder != nil {
 		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
@@ -57,6 +57,9 @@ func (state *startupState) configureWakes() {
 	if appCfg != nil {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
 		gitHubAuthorityWake = listenerHub.Wake(store.GitHubAuthorityChannel)
+	}
+	if state.boot.ClickHouse.Enabled() {
+		eventStoreWake = listenerHub.Wake(api.EventsChannel)
 	}
 	if goingRunEvents := appCtx.APIDeps().GoingRunEvents; goingRunEvents != nil {
 		listenerHub.Handle(goingrun.EventsChannel, goingRunEvents.Notify)
@@ -118,6 +121,7 @@ func (state *startupState) configureWakes() {
 		announcerMembership:    announcerMembershipWake,
 		announcerAnnounced:     announcerAnnouncedWake,
 		privateProjects:        privateProjectsWake,
+		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
 	}
 }

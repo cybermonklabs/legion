@@ -100,7 +100,7 @@ func TestAnEditsLossCheckBesideAStaleRoomPublishedAfterItsForkRefusesNothing(t *
 	ops := []model.EditOp{{Op: "replace", Find: "Bravo", With: "Charlie"}}
 	agent := model.Actor{Kind: "session", ID: "agent"}
 	err := joinedWrite(service, func(ctx context.Context) error {
-		if _, err := service.ApplyOps(ctx, artifactID, ops, agent, nil); err != nil {
+		if _, err := service.ApplyOps(ctx, artifactID, ops, agent, madeAt(1)); err != nil {
 			return err
 		}
 		_, err := service.SnapshotVersion(ctx, artifactID, agent)

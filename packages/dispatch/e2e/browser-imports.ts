@@ -403,7 +403,6 @@ export function moduleClosure(
           }
           if (unit && specifier.startsWith(".")) {
             const exact = join(dirname(path), specifier);
-            // TypeScript does not resolve raw asset paths or Bun's extensionless .mjs imports.
             const file = [exact, `${exact}.mjs`].find((candidate) => read(candidate) !== undefined);
             if (file !== undefined) {
               direct.push(file);
@@ -537,7 +536,6 @@ function webUnitInputs(
     computedImports(path) {
       const module = relative(packageDir, path);
       if (!dynamic.has(module)) return [];
-      // e.g. design-rules.ts loads each source module under its declared rules/ directory.
       return (declared[module] ?? []).flatMap((named) =>
         named.endsWith("/")
           ? contentsOf(relative(root, resolve(packageDir, named)))

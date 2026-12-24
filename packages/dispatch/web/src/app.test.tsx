@@ -4,9 +4,10 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
-import { realClock, tick } from "./__tests__/fake-clock";
+import { realClock, settle, tick } from "./__tests__/fake-clock";
 import { nextFrame } from "./__tests__/frames";
 import { graphNode } from "./__tests__/graph-fixture";
+import { heldSession } from "./__tests__/held-session";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
 import { answerIssuePatches } from "./__tests__/send-answers";
@@ -1379,6 +1380,61 @@ test("the connection pill follows the live socket: none while it connects, Recon
     expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
   } finally {
     realClock();
+    random.mockRestore();
+    teardown();
+    sockets.restore();
+  }
+});
+
+test("the connection pill's Reload waits for the open document's save, holds while unsaved input shows, and a second press reloads", async () => {
+  const sockets = installFakeLiveSockets();
+  const teardown = await renderSignedIn(async () => ({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  }));
+  await waitFor(() => expect(sockets.sockets).toHaveLength(1));
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const random = spyOn(Math, "random").mockReturnValue(0.5);
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-pill-reload");
+  const refused = { unsaved: [{ from: 1, text: "refused by the store", to: 1 }] };
+  const press = () =>
+    user.click(
+      within(screen.getByTestId("connection-pill")).getByRole("button", { name: "Reload" })
+    );
+  try {
+    act(() => sockets.latest().open());
+    act(() => sockets.latest().drop(1006));
+    act(() => {
+      for (let ran = 0; ran < 120_000; ran += 500) {
+        jest.advanceTimersByTime(500);
+        const socket = sockets.latest();
+        if (socket.readyState === 0) socket.drop(1006);
+      }
+    });
+
+    await press();
+    expect(save.asked(), "the press asked the document's save").toBe(1);
+    expect(reload).not.toHaveBeenCalled();
+    await act(async () => {
+      save.answer(refused);
+      await settle();
+    });
+    expect(reload.mock.calls.length, "the first press reloads nothing").toBe(0);
+    expect(screen.getByTestId("connection-pill")).toHaveTextContent("not saved");
+
+    await press();
+    await act(async () => {
+      save.answer(refused);
+      await settle();
+    });
+    expect(reload).toHaveBeenCalledTimes(1);
+  } finally {
+    save.close();
+    realClock();
+    reload.mockRestore();
     random.mockRestore();
     teardown();
     sockets.restore();

@@ -63,6 +63,9 @@ func TestServedAddressTakesBrowserWritesAndSignIn(t *testing.T) {
 	}
 }
 
+// it, since no page is served there. A read there, and a write an agent's Authorization header
+// makes, with or without a cookie beside it, are answered as at the canonical Host: the API reads
+// such a write's Authorization header and not the cookie.
 func TestAFormerHostIsNotServed(t *testing.T) {
 	t.Parallel()
 	rig := newServedRig(t)
@@ -130,10 +133,28 @@ func TestAFormerHostIsNotServed(t *testing.T) {
 				} else if payload.Former != nil {
 					t.Errorf("whoami at active host %s unexpectedly reported former: %s", row.at, response.Body.String())
 				}
+				if !row.former && !signedIn && response.Body.String() != "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n" {
+					t.Errorf("signed-out whoami at active host %s changed the refusal: %s", row.at, response.Body.String())
+				}
 				if signedIn && payload.Login != rigGoogleEmail || !signedIn && payload.Code != "NO_IDENTITY" {
 					t.Errorf("whoami at %s changed the identity result: %s", row.at, response.Body.String())
 				}
 			}
+		}
+		refusedBearer := func(at string, withCookie bool) *httptest.ResponseRecorder {
+			request := httptest.NewRequest(http.MethodGet, "https://"+at+"/auth/whoami", nil)
+			request.Header.Set("Authorization", "Bearer not-a-token")
+			if withCookie {
+				request.AddCookie(cookie)
+			}
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, request)
+			return response
+		}
+		current := refusedBearer("a.example.test", false)
+		former := refusedBearer(host, true)
+		if current.Code != http.StatusUnauthorized || former.Code != current.Code || former.Body.String() != current.Body.String() {
+			t.Errorf("whoami with a refused bearer at former host %s: %d %s; current host: %d %s; want the same 401 refusal", host, former.Code, former.Body.String(), current.Code, current.Body.String())
 		}
 		socket := func(at, origin, authorization string) (int, string) {
 			request := httptest.NewRequest(http.MethodGet, "https://"+at+"/ws/doc/an-artifact", nil)
