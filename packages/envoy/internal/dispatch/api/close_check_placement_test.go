@@ -33,7 +33,9 @@ func TestVerifiedCloseUsesCheckPlacement(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig, caller, key, revision := newWorkLedgerRig(t)
+			options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			rig, caller, key, revision := newWorkLedgerRigOn(t, options)
 			ctx := t.Context()
 			if _, err := rig.database.Pool.Exec(ctx, `update issues set repo = $2 where key = $1`, key, repo); err != nil {
 				t.Fatal(err)
@@ -47,6 +49,7 @@ func TestVerifiedCloseUsesCheckPlacement(t *testing.T) {
 				sql  string
 				args []any
 			}{
+				{`insert into repository_protected_bases (repo, base_ref, source) values ($1, 'main', 'github_default')`, []any{repo}},
 				{`insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at) values ($1,$2,$3,$4,now())`, []any{repo, later, merge, tc.holdsMerge}},
 				{`insert into work_records(issue_key, record_revision) values ($1,1)`, []any{key}},
 				{`insert into work_delivery_sets(issue_key, record_revision, verification_version, delivers, pull_requests)
