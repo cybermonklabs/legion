@@ -474,6 +474,22 @@ func TestAnA2IssueClosesOnlyThroughItsArchitectsVerifiedClose(t *testing.T) {
 	}
 }
 
+func TestOnlyARequestThatCanChangeTheDeliveryObsoletesTheSet(t *testing.T) {
+	t.Parallel()
+	rig := newEngineRig(t, "a2")
+	rig.approveVerification(t)
+	rig.bindDeliverySet(t, 0, "repository", engineevent.EngineDeliveryPullRequest{Repo: "acme/widgets", Number: 7, TaskID: "t1"})
+	rig.decide(t, uuid.NewString(), requestDecision(1, sessionRequestAction(uuid.NewString(), "t1", "retro"),
+		sessionRequestAction(uuid.NewString(), "t1", "merger")))
+	if set := rig.record(t).DeliverySet; set == nil || set.Obsolete {
+		t.Fatalf("the delivery set reads %+v after a retro and a merger request, want it current", set)
+	}
+	rig.decide(t, uuid.NewString(), requestDecision(2, sessionRequestAction(uuid.NewString(), "t1", "implementer")))
+	if set := rig.record(t).DeliverySet; set == nil || !set.Obsolete {
+		t.Fatalf("the delivery set reads %+v after an implementer request for its task, want it obsolete", set)
+	}
+}
+
 func TestAReportIsCreditedOnlyToTheSessionItsCredentialProves(t *testing.T) {
 	t.Parallel()
 	rig := newEngineRig(t, "a2")

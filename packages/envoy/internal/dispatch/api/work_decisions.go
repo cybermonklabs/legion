@@ -143,17 +143,23 @@ func (s *server) requestSession(
 	ctx context.Context, tx pgx.Tx, issue workrecord.Issue, actor model.Actor, decisionID string, revision int64,
 	action engineevent.EngineSessionRequestAction, handle string,
 ) (model.Event, error) {
-	if _, err := tx.Exec(ctx, `update work_delivery_sets set invalidated_at_revision = $3
-		where issue_key = $1 and invalidated_at_revision is null
-		  and pull_requests @> jsonb_build_array(jsonb_build_object('task_id', $2::text))`,
-		issue.Key, action.TaskID, revision); err != nil {
-		return model.Event{}, err
+	if changesDelivery(action.Role) {
+		if _, err := tx.Exec(ctx, `update work_delivery_sets set invalidated_at_revision = $3
+			where issue_key = $1 and invalidated_at_revision is null
+			  and pull_requests @> jsonb_build_array(jsonb_build_object('task_id', $2::text))`,
+			issue.Key, action.TaskID, revision); err != nil {
+			return model.Event{}, err
+		}
 	}
 	return workrecord.AppendEvent(ctx, tx, s.deps.Events, issue, actor, engineevent.EventWorkSessionRequested, engineevent.WorkSessionRequestedPayload{
 		RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch, RecordRevision: revision,
 		DecisionID: decisionID, RequestID: action.ActionID, RuntimeHandle: handle, Role: action.Role, Model: action.Model,
 		TaskID: action.TaskID, WorkLabel: action.WorkLabel, AgentKey: action.AgentKey,
 	})
+func changesDelivery(role string) bool {
+	return role != "retro" && role != "merger"
+}
+
 }
 
 func refuseUnknownInputs(ctx context.Context, tx pgx.Tx, key string, inputs []engineevent.UUID) error {
