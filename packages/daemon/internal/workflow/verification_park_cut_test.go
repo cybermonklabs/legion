@@ -42,7 +42,7 @@ func TestAControllersParkOfAVerifyingIssueCutsTheTurnOfEachOfItsWorkers(t *testi
 				roles = append(roles, string(stop.Role))
 			}
 			slices.Sort(roles)
-			if want := []string{"implementer", "merger", "tester"}; !slices.Equal(roles, want) {
+			if want := []string{"architect", "implementer", "merger", "planner", "reviewer", "tester"}; !slices.Equal(roles, want) {
 				t.Fatalf("the controller's %s of %s in verifying ended the sessions of %v, want each of its workers' once: %v", status, waitChild, roles, want)
 			}
 		})
