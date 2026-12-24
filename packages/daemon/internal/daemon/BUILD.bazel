@@ -181,7 +181,6 @@ go_test(
     deadline = 120,  # keep
     embed = [":daemon"],
     env = _DAEMON_TEST_ENV,  # keep
-    package_test_files = False,  # keep
     race = "on",  # keep
     services = [
         "nats_jetstream_pool",

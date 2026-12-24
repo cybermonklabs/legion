@@ -71,6 +71,7 @@ go_test(
         "result_entry_test.go",
     ],
     data = [
+        "config_test.go",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
     ],
     embed = [":config"],

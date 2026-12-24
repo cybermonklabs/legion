@@ -143,7 +143,6 @@ def daemon_test_parts(daemon_test_env):
         deadline = 120,
         env = {"LEGION_TEST_PACKED_PLUGINS": "$(rlocationpath :daemon_step_models_chain_plugins)"},
         env_inherit = [],
-        package_test_files = False,
         services = [],
         tags = [
             "cpu:10",

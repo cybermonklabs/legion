@@ -126,7 +126,6 @@ go_test(
             "path": "$(rlocationpath :spec-check)",
         }],
     })},  # keep
-    package_test_files = False,  # keep
     shards = 3,
     tags = ["x86_64"],  # keep
     tools = [
@@ -207,7 +206,6 @@ go_test_part(
     data = [],
     deadline = 55,
     env = {},
-    package_test_files = False,
     tags = ["x86_64"],
     tools = [],
 )
@@ -246,5 +244,4 @@ go_test(
     srcs = ["cifiles_test.go"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/spec-check/spec-check_scanner_test.tsv",
     embed = [":spec-check_lib"],
-    package_test_files = False,
 )
