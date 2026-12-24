@@ -20,6 +20,7 @@ go_test(
     ],
     embed = [":dispatch-modules_lib"],
     package_test_files = False,
+    tools = ["go_sdk"],
 )
 
 go_library(
