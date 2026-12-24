@@ -16,7 +16,7 @@ import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceChannel, SurfaceDependencies } from "../../surface-modules";
 import { linksInWindow, type StoreTrace, selected } from "./evidence";
-import { runQuery, withPrior } from "./query";
+import { canBeFollowed, runQuery, withPrior } from "./query";
 import { checkQuestion, parseQuestion } from "./question";
 
 /** The main process sends one question to a fresh Ask child process after it reports ready. */
@@ -31,7 +31,7 @@ export const runMessageSchema = z.strictObject({
       focus: z.array(issueKeySchema),
       sessions: z.array(z.string().min(1)),
       sessionHost: z.string().min(1).nullable(),
-      verified: z.boolean(),
+      followable: z.boolean(),
     })
     .optional(),
   deadline: z.number().int().positive(),
@@ -46,6 +46,7 @@ export const updateSchema = z.discriminatedUnion("type", [
     answer: askResultSchema,
     sessions: z.array(z.string().min(1)),
     sessionHost: z.string().min(1).nullable(),
+    followable: z.boolean(),
   }),
   z.strictObject({
     type: z.literal("failed"),
@@ -128,7 +129,12 @@ export async function answer(
   { id, input, selection, prior, deadline }: RunMessage,
   onReading: () => void,
   query: typeof runQuery = runQuery
-): Promise<{ answer: AskResult; sessions: string[]; sessionHost: string | null }> {
+): Promise<{
+  answer: AskResult;
+  sessions: string[];
+  sessionHost: string | null;
+  followable: boolean;
+}> {
   const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
   const asked = parseQuestion(
     input.question,
@@ -180,7 +186,12 @@ export async function answer(
     );
     throw new HttpError(500, "answer_unavailable", "Ask could not build a valid answer.");
   }
-  return { answer: checked.data, sessions: parsed.sessions, sessionHost: parsed.sessionHost };
+  return {
+    answer: checked.data,
+    sessions: parsed.sessions,
+    sessionHost: parsed.sessionHost,
+    followable: checked.data.kind === "verified" && canBeFollowed(parsed, prior),
+  };
 }
 
 export async function runJob(

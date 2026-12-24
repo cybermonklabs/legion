@@ -374,8 +374,47 @@ test("a follow-up keeps the previous question's issue and refuses a changed sele
     focus: ["NEXT-3"],
     sessions: [],
     sessionHost: null,
-    verified: true,
+    followable: true,
   });
+});
+
+// Fails if "Show the transcript." after a scoped count carries the count's issue into a verified
+// follow-up: the count read no session, so only an investigation or a named-session answer may be
+// followed (acceptance hold at e68fd737, item 1).
+test("a follow-up after a count does not carry the count's issue", async () => {
+  const seen: string[][] = [];
+  const { handle, children } = await service(async (run) => {
+    seen.push(run.focus);
+    return {
+      kind: "verified",
+      text: "Fixture",
+      receipt: {
+        scope: run.selection.scope,
+        window,
+        label: "Fixture",
+        generation: "fixture",
+        publishedAt: new Date(time).toISOString(),
+        coverage: [
+          { source: "read model", host: null, through: null, state: "unknown", detail: null },
+        ],
+        refreshError: null,
+      },
+      focus: run.focus.length ? { named: run.focus, issues: run.focus.length } : null,
+      queries: [],
+      links: [],
+    };
+  });
+  const ask = async (question: string, previous?: string) => {
+    const started = askJobSchema.parse(
+      await (await handle(request(`?${selection}`, alice, { question, previous }))).json()
+    );
+    expect((await settle(handle, started.id)).status).toBe("complete");
+    return started.id;
+  };
+  const count = await ask("How many issues are under NEXT-3?");
+  await ask("Show the transcript.", count);
+  expect(children[1]?.message?.prior).toMatchObject({ focus: ["NEXT-3"], followable: false });
+  expect(seen).toEqual([["NEXT-3"], []]);
 });
 
 // Fails if a follow-up that names no session reads a session other than the one its previous
@@ -406,7 +445,7 @@ test("a follow-up keeps the session its previous question named", async () => {
         focus: [],
         sessions: [session],
         sessionHost: null,
-        verified: true,
+        followable: true,
       },
       deadline: Date.now() + 60_000,
     },
@@ -473,7 +512,7 @@ test("a second follow-up still reads the session the first question named", asyn
 test("only a verified evidence follow-up inherits the previous question's issue", async () => {
   const model = await readModel();
   const store: StoreReader = async function* () {};
-  const focusOf = async (question: string, verified: boolean) => {
+  const focusOf = async (question: string, followable: boolean) => {
     const seen = Promise.withResolvers<string[]>();
     await answer(
       { model, store, sources: createSources({}, store) },
@@ -487,7 +526,7 @@ test("only a verified evidence follow-up inherits the previous question's issue"
           focus: ["NEXT-3"],
           sessions: [],
           sessionHost: null,
-          verified,
+          followable,
         },
         deadline: Date.now() + 60_000,
       },
@@ -517,7 +556,7 @@ test("a follow-up checks its carried issue against the selection", async () => {
         id: "07859af4-4b77-4007-9390-d7017aaabe11",
         input: { question },
         selection: { scope: { kind: "roots", roots: ["DEMO-1", "NEXT-2"] }, window },
-        prior: { question: "Earlier.", focus, sessions: [], sessionHost: null, verified: true },
+        prior: { question: "Earlier.", focus, sessions: [], sessionHost: null, followable: true },
         deadline: Date.now() + 60_000,
       },
       () => undefined,

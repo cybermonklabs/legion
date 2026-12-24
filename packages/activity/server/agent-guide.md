@@ -75,7 +75,7 @@ To ask about one issue in the selection, write one of these questions with nothi
 
 ### Verified and exploratory answers
 
-`answer.kind` is `verified` when a server-owned read answered a question whose whole wording the server recognizes: a bare count ("How many issues are there?", "How many issues are under X?"), a pull request number ("Merged pull request number 31"), one of the one-issue questions above, a named session ("What did session S on host H do?"), and "Show the evidence." or "Show the transcript." right after a verified answer about one issue or one session. The server binds the selected issues and the window. Every other question runs as exploratory SQL, also when the model picks a server-owned read.
+`answer.kind` is `verified` when a server-owned read answered a question whose whole wording the server recognizes: a bare count ("How many issues are there?", "How many issues are under X?"), a pull request number ("Merged pull request number 31"), one of the one-issue questions above, a named session ("What did session S on host H do?"), and "Show the evidence." or "Show the transcript." right after a verified one-issue question, a verified named-session answer, or such a follow-up. The server binds the selected issues and the window. Every other question runs as exploratory SQL, also when the model picks a server-owned read. Each answer shows the scope and window it read in `answer.receipt`.
 
 `answer.kind` is `exploratory` when a model wrote the SQL. This happens when no server-owned read fits the question, or when you send `"mode":"exploratory"`. The SQL runs on a copy of the selection's rows only, so it cannot read outside the scope and window. These tables are available: `issues`, `issue_parents`, `session_links`, `session_activity`, `issue_events` and `pull_request_events`. Work time is not available. Check the SQL and the rows in `answer.queries` before you use an exploratory answer. Report it as a lead, not as a verified result.
 
@@ -91,7 +91,7 @@ Links in answers are web addresses: Dispatch comments, asks and artifacts as `ht
 
 ### Follow-ups, transcripts and cancel
 
-To ask a follow-up, send the new `question` and `previous` (the ID of the last completed question) with the same URL selection. Only "Show the evidence." and "Show the transcript." keep the issue and the session that the previous verified answer read, and Ask checks again that the issue is in the selection. Any other follow-up reads what it names, else the whole selection.
+To ask a follow-up, send the new `question` and `previous` (the ID of the last completed question) with the same URL selection. "Show the evidence." and "Show the transcript." keep the issue and the session of the previous answer only when that answer was a verified one-issue question, a verified named-session answer, or such a follow-up, and Ask checks again that the issue is in the selection. After a count or any other answer, and for any other follow-up, Ask reads what the question names, else the whole selection.
 
 A transcript link (`/api/ask/transcript?...&host=...&session=...`) reads the first 20 entries of that session on the current snapshot, with `truncated` when more exist. It stays valid after a new snapshot while the session is still linked to the selected issues. If the transcript store refuses the read, the link returns 503 `unavailable` with `Retry-After`: try it again after that many seconds. To read the rest, page through `GET /api/timeline/transcript` with its cursor.
 

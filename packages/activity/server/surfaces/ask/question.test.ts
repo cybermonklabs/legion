@@ -694,18 +694,18 @@ test("refuses all-time words and the team, tracker and neighbouring-tree scopes"
   expect(check("Which Dispatch events were asks?")).not.toThrow();
 });
 
-// Fails if a scope word inside a host name ("legion" in "legion-vlx") refuses a session question,
+// Fails if a scope word inside a host name ("store" in "store-west") refuses a session question,
 // which breaks the inspector's own "Ask about this session" question.
 test("a host name that contains a scope word does not refuse a session question", () => {
   const session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
-  for (const host of ["legion-vlx", "legion-linux", "worker-2"]) {
+  for (const host of ["store-west", "global-runner", "worker-2"]) {
     expect(check(`What did session ${session} on ${host} do?`)).not.toThrow();
     expect(
       parseQuestion(`What did session ${session} on ${host} do?`, projects, now).sessionHost
     ).toBe(host);
   }
   // A host named outside a session question is not blanked, so its scope word refuses (safe).
-  expect(check("Show me a transcript of a session on host legion-linux.")).toThrow(
+  expect(check("Show me a transcript of a session on host global-runner.")).toThrow(
     expect.objectContaining({ code: "scope_conflict" })
   );
   expect(check("Count issues across all of Legion.")).toThrow(
@@ -829,7 +829,7 @@ test("refuses project words in any case, sessions with no linked issue and unrea
   for (const question of [
     "What happened on DEMO-16?",
     "Investigate demo-16.",
-    `What did session ${session} on legion-vlx do?`,
+    `What did session ${session} on store-west do?`,
     "How many issues are in scope?",
   ])
     expect(check(question)).not.toThrow();

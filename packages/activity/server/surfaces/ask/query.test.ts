@@ -156,7 +156,7 @@ function ask(deps: SurfaceDependencies, question: string, options: Options = {})
   const prior: Prior | undefined = options.prior && {
     sessions: [],
     sessionHost: null,
-    verified: true,
+    followable: true,
     ...options.prior,
   };
   const { parsed, focus } = withPrior(asked, prior);
@@ -537,21 +537,36 @@ test("a count within a selected root reads that root, not the selection", async 
 });
 
 // Fails if a bare follow-up of an exploratory answer reads the previous population as verified
-// evidence (review-final B5), or if verified evidence follows an answer about two issues.
-test("an evidence follow-up of an exploratory, session or two-issue answer goes to the planner", async () => {
+// evidence (review-final B5), if verified evidence follows an answer about two issues, or if a
+// verified transcript follows a count, which read no session (acceptance hold at e68fd737).
+test("an evidence or transcript follow-up of an answer that cannot be followed goes to the planner", async () => {
   const { deps } = fixture();
-  for (const prior of [
-    { question: "Which issues are blocked?", focus: [], verified: false },
-    {
-      question: "What did session 1b4e28ba-2fa1-11d2-883f-0016d3cca427 do?",
-      focus: [],
-      sessions: ["1b4e28ba-2fa1-11d2-883f-0016d3cca427"],
-      verified: true,
-    },
-    { question: "How many issues are under DEMO-16 and DEMO-17?", focus: ["DEMO-16", "DEMO-17"] },
-  ]) {
+  const cases: [string, NonNullable<Options["prior"]>][] = [
+    [
+      "Show me the evidence.",
+      { question: "Which issues are blocked?", focus: [], followable: false },
+    ],
+    [
+      "Show me the evidence.",
+      {
+        question: "What did session 1b4e28ba-2fa1-11d2-883f-0016d3cca427 do?",
+        focus: [],
+        sessions: ["1b4e28ba-2fa1-11d2-883f-0016d3cca427"],
+        followable: true,
+      },
+    ],
+    [
+      "Show me the evidence.",
+      { question: "How many issues are under DEMO-16 and DEMO-17?", focus: ["DEMO-16", "DEMO-17"] },
+    ],
+    [
+      "Show the transcript.",
+      { question: "How many issues are under DEMO-16?", focus: ["DEMO-16"], followable: false },
+    ],
+  ];
+  for (const [question, prior] of cases) {
     const systems: string[] = [];
-    await ask(deps, "Show me the evidence.", {
+    await ask(deps, question, {
       prior,
       complete: async (system) => {
         systems.push(system.slice(0, 20));

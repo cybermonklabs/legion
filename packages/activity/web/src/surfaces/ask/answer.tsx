@@ -222,6 +222,8 @@ export function Answer({ answer, elapsedMs }: { answer: AskResult; elapsedMs: nu
         )}
         <span className="text-xs text-text-muted">{duration(elapsedMs)}</span>
       </div>
+      {/* The scope and window the server read for this answer, which can differ from the request. */}
+      <AskSelection selection={receipt} focus={focus} />
       {exploratory && (
         <p className="border-l-2 border-attention pl-2 text-xs text-text-muted">
           A model wrote the SQL for this answer over the selected rows. Check the query and rows
@@ -241,7 +243,6 @@ export function Answer({ answer, elapsedMs }: { answer: AskResult; elapsedMs: nu
           Evidence receipt · {queries.length} {queries.length === 1 ? "query" : "queries"}
         </summary>
         <div className="mt-2 space-y-2">
-          <AskSelection selection={receipt} focus={focus} />
           <CoverageNotice receipt={receipt} />
           <p className="text-xs text-text-muted" title={receipt.generation}>
             Generation {receipt.generation.slice(0, 8)}

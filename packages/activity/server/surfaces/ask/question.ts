@@ -170,7 +170,7 @@ const scopeWord =
 // "Where is X?", "Investigate X.".
 const oneIssueShape =
   /^(?:why\s+is\s+(\S+)\s+stuck|what\s+is\s+(\S+)\s+waiting\s+on|what\s+happened\s+on\s+(?:the\s+issue\s+)?(\S+?)|is\s+(\S+)\s+done|where\s+is\s+(\S+?)|investigate\s+(?:the\s+)?(?:issue\s+)?(\S+?))\s*[.?!]?$/i;
-// A project name and a number written apart ("VLX 5016", "VLX5016", "vlx_5016") is read as the key.
+// A project name and a number written apart ("DEMO 16", "DEMO16", "demo_16") is read as the key.
 const keyVariant = /\b([A-Za-z]+)[\s_/.]*([1-9]\d*)\b/g;
 // Other spellings that may name an issue: an unknown upper-case prefix and a number, or "issue 12".
 const otherKeyWording =
@@ -342,7 +342,7 @@ export function parseQuestion(
   now: number,
   exists: (keys: string[]) => string[] = (keys) => keys
 ): ParsedQuestion {
-  // Other hyphens and "VLX 5016" or "VLX5016" are normalized so a key written that way is still
+  // Other hyphens and "DEMO 16" or "DEMO16" are normalized so a key written that way is still
   // checked, and an abbreviation's dot ("excl. X") must not end the sentence that holds the key.
   const text = question
     .trim()
@@ -573,7 +573,7 @@ export function checkQuestion(
       `${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} not in the selected scope (${describeScope(scope)}).`
     );
   // A project the question names matches only a selection of that whole project: under roots,
-  // "VLX issues" would count only the selected part of VLX.
+  // "DEMO issues" would count only the selected part of DEMO.
   const project = parsed.projects.find(
     (name) => scope.kind !== "project" || scope.project !== name
   );

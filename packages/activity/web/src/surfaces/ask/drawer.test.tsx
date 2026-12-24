@@ -406,6 +406,24 @@ test("an answer's receipt names the generation it read", () => {
   expect(page.getByText("Generation b1c7f255").getAttribute("title")).toBe(generation);
 });
 
+// Fails if an answer keeps the scope and window it ran on inside the collapsed receipt, or shows
+// the requested selection instead of the server's (acceptance hold at e68fd737, item 2).
+test("each answer's header shows the scope and window from its own receipt", () => {
+  const page = renderAnswer({
+    ...answer,
+    receipt: {
+      ...receipt,
+      scope: { kind: "roots", roots: ["DEMO-9"] },
+      window: { from: "2025-01-02T00:00:00.000Z", to: "2025-01-03T00:00:00.000Z" },
+    },
+  });
+  const scope = page.getByText("DEMO-9");
+  expect(scope.closest("details")).toBeNull();
+  const from = page.getByText("2025-01-02 00:00:00.000 UTC");
+  expect(from.closest("details")).toBeNull();
+  expect(page.queryByText("DEMO-3 + DEMO-11")).toBeNull();
+});
+
 // Fails if an exploratory answer loses its badge or the note that a model wrote its SQL.
 test("an exploratory answer is marked as model-written SQL that is not verified", () => {
   const page = renderAnswer({ ...answer, kind: "exploratory" });

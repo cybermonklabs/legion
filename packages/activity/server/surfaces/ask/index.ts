@@ -58,6 +58,8 @@ type Job = {
   focus: string[];
   sessions: string[];
   sessionHost: string | null;
+  /** Whether "Show the evidence." or "Show the transcript." may follow this job's answer. */
+  followable: boolean;
   child?: SurfaceChild;
   timer?: Timer;
   watchdog?: Timer;
@@ -238,6 +240,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
         job.focus = update.answer.focus?.named ?? [];
         job.sessions = update.sessions;
         job.sessionHost = update.sessionHost;
+        job.followable = update.followable;
         finish(job, { status: "complete", answer: update.answer });
         return;
       case "failed":
@@ -301,7 +304,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
             focus: previous.focus,
             sessions: previous.sessions,
             sessionHost: previous.sessionHost,
-            verified: previous.state.answer.kind === "verified",
+            followable: previous.followable,
           };
         }
         checkQuestion(parseQuestion(input.question, new Set(), Date.now()), selection);
@@ -316,6 +319,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
           focus: [],
           sessions: [],
           sessionHost: null,
+          followable: false,
         };
         jobs.set(job.id, job);
         start(job, { id: job.id, input, selection, prior, deadline: Date.now() + deadlineMs });
