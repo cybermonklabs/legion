@@ -78,6 +78,20 @@ func TestGateResultsCarryTheCICase(t *testing.T) {
 				t.Fatalf("the gate hands over c1's ci case not_completed for %v, waiting for %v; want %v, waiting for %v",
 					results.NotCompleted, results.NotCompletedRuns, waiting, waitingRuns)
 			}
+			if row.reduced == "failed beside running" {
+				for _, other := range []struct{ repo, head string }{
+					{"acme/other", head},
+					{mergewindowtest.Repo, h.Origin.SHA("main")},
+				} {
+					unrelated := snapshot.PullRequests[i]
+					unrelated.ChecksHead = other.head
+					ctx := mergebot.WithSnapshotChecks(t.Context(), other.repo, unrelated)
+					got, err := gate.ResultsAt(ctx, issue, head, mergewindowtest.Repo, h.Origin.SHA("main"), 70)
+					if err != nil || !slices.Equal(got.NotCompleted, []string{"c1"}) || !slices.Equal(got.NotCompletedRuns, []string{"go-checks"}) {
+						t.Fatalf("an unrelated check snapshot at %s %s changed the gate result: %+v (%v)", other.repo, other.head, got, err)
+					}
+				}
+			}
 		})
 	}
 }
