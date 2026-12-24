@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  Dispatch keeps keyed 204 and array answers in the wire format older servers replay,
+  preserving empty 204 bodies and exact unpreferred array bytes, including their newline.
+  Recipient preferences still negotiate on newer servers without changing a key or running
+  its write again. Vary retains existing members and includes Prefer once. A migration
+  repairs already-stored recipient envelopes and normalizes concurrent writers of that
+  format, so image rollback needs no key deletion or newer rollback target.
+time: 2026-12-12T23:43:29Z
+custom:
+  Issue: keyed-write-rollback-representations

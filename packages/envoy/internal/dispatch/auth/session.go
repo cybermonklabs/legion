@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/hkdf"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -18,9 +17,11 @@ import (
 	"time"
 )
 
+// SessionMaxAgeSeconds is the lifetime in seconds of a newly issued session cookie.
+const SessionMaxAgeSeconds = 30 * 24 * 60 * 60
+
 const (
-	sessionMaxAgeSeconds = 30 * 24 * 60 * 60
-	sessionCookieName    = "dsession"
+	sessionCookieName = "dsession"
 	// sessionFormat leads every signed payload. The person's email is base64url-encoded so its
 	// dots cannot be read as the payload's separators; a cookie of the earlier shape, a bare
 	// GitHub login with three fields after it, has a part count of its own and never verifies.
@@ -108,10 +109,7 @@ func LoadOrCreateSigningKey(path string) (SigningKeys, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return SigningKeys{}, err
 	}
-	key, err := NewSigningKey()
-	if err != nil {
-		return SigningKeys{}, err
-	}
+	key := NewSigningKey()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return SigningKeys{}, fmt.Errorf("create signing key dir: %w", err)
 	}
@@ -121,14 +119,12 @@ func LoadOrCreateSigningKey(path string) (SigningKeys, error) {
 	return SingleSigningKey(key), nil
 }
 
-// NewSigningKey returns a fresh 32-byte base64url key: the key of a process that must not share
-// cookies with any other (cmd/dispatch's dev sign-in).
-func NewSigningKey() (string, error) {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("random: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
+// NewSigningKey returns a fresh 32-byte key as base64url text. LoadOrCreateSigningKey calls it to
+// make the key it keeps in the data directory, and cmd/dispatch's dev sign-in calls it for a key
+// of its own process.
+func NewSigningKey() string {
+	// Draw 256 bits for HMAC-SHA256, which uses the base64url text as the key.
+	return RandomToken("", 32)
 }
 
 func mac(payload, key string) []byte {
@@ -153,8 +149,13 @@ func (k SigningKeys) VerifyFor(purpose, payload, signature string) bool {
 }
 
 // anyKeySigned reports whether signature is the lowercase hex of macOf(key) for any key of the
-// set; a signature that is not hex is no key's.
+// set. Any other spelling is no key's: a signature that is not hex, and one in uppercase or mixed
+// case although it decodes to a key's MAC (hex.DecodeString reads either case). One signed value
+// thus has one accepted spelling, the lowercase every signer writes (hex.EncodeToString).
 func (k SigningKeys) anyKeySigned(signature string, macOf func(key string) []byte) bool {
+	if strings.ContainsFunc(signature, isNotLowercaseHex) {
+		return false
+	}
 	sigBytes, err := hex.DecodeString(signature)
 	if err != nil {
 		return false
@@ -166,6 +167,11 @@ func (k SigningKeys) anyKeySigned(signature string, macOf func(key string) []byt
 		matched = hmac.Equal(sigBytes, macOf(key)) || matched
 	}
 	return matched
+}
+
+// isNotLowercaseHex reports whether r is outside the digits hex.EncodeToString writes: 0-9 and a-f.
+func isNotLowercaseHex(r rune) bool {
+	return (r < '0' || r > '9') && (r < 'a' || r > 'f')
 }
 
 // purposeMAC is payload's HMAC-SHA256 under the key deriveKey derives from the signing key key
@@ -180,20 +186,21 @@ func purposeMAC(purpose, payload, key string) []byte {
 // by email, signed with keys' current key, Secure when secure is true (cmd/dispatch:
 // DISPATCH_INSECURE_COOKIE unset). keys must not be empty.
 func IssueSessionCookie(email string, generation int64, keys SigningKeys, secure bool) string {
-	expiry := time.Now().Add(time.Duration(sessionMaxAgeSeconds) * time.Second).UnixMilli()
+	return sessionCookieHeader(sessionCookieValue(email, generation, keys), secure)
+}
+
+// sessionCookieValue is the value of a 30-day session cookie of email at generation, signed with
+// keys' current key: the same v2 shape every build reads, which a principal cookie binds by its
+// exact bytes (IssuePrincipalSession).
+func sessionCookieValue(email string, generation int64, keys SigningKeys) string {
+	expiry := time.Now().Add(time.Duration(SessionMaxAgeSeconds) * time.Second).UnixMilli()
 	payload := sessionPayload(base64.RawURLEncoding.EncodeToString([]byte(email)), strconv.FormatInt(generation, 10), strconv.FormatInt(expiry, 10))
-	value := fmt.Sprintf("%s.%s", payload, hex.EncodeToString(mac(payload, keys.keys[0])))
-	attrs := []string{
-		fmt.Sprintf("%s=%s", sessionCookieName, value),
-		"HttpOnly",
-		"Path=/",
-		"SameSite=Strict",
-		fmt.Sprintf("Max-Age=%d", sessionMaxAgeSeconds),
-	}
-	if secure {
-		attrs = append(attrs, "Secure")
-	}
-	return strings.Join(attrs, "; ")
+	return fmt.Sprintf("%s.%s", payload, hex.EncodeToString(mac(payload, keys.keys[0])))
+}
+
+// sessionCookieHeader is the Set-Cookie header value that sets the session cookie to value.
+func sessionCookieHeader(value string, secure bool) string {
+	return cookieHeader(sessionCookieName, value, SessionMaxAgeSeconds, secure)
 }
 
 func sessionPayload(encodedEmail, generation, expiry string) string {
@@ -203,24 +210,16 @@ func sessionPayload(encodedEmail, generation, expiry string) string {
 // ClearSessionCookie returns a Set-Cookie header value that immediately
 // invalidates the dsession cookie, Secure when secure is true.
 func ClearSessionCookie(secure bool) string {
-	attrs := []string{
-		fmt.Sprintf("%s=", sessionCookieName),
-		"HttpOnly",
-		"Path=/",
-		"SameSite=Strict",
-		"Max-Age=0",
-	}
-	if secure {
-		attrs = append(attrs, "Secure")
-	}
-	return strings.Join(attrs, "; ")
+	return cookieHeader(sessionCookieName, "", 0, secure)
 }
 
-// Session is the signed browser session identity, the person's email, and its server-revocable
-// generation.
+// Session is the signed browser session identity, the person's email, its server-revocable
+// generation, and when the cookie stops verifying: the expiry it signs, 30 days after the sign-in
+// that issued it.
 type Session struct {
 	Login      string
 	Generation int64
+	Expires    time.Time
 }
 
 // VerifySession validates the dsession cookie value and returns its signed session generation on
@@ -248,7 +247,7 @@ func VerifySession(value string, keys SigningKeys) (Session, bool) {
 	if err != nil || len(email) == 0 {
 		return Session{}, false
 	}
-	return Session{Login: string(email), Generation: generation}, true
+	return Session{Login: string(email), Generation: generation, Expires: time.UnixMilli(expiry)}, true
 }
 
 // SessionFromRequest returns the valid signed session identity, its cookie signed with any key of

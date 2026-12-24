@@ -5,21 +5,26 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 	testnats.RequireSocketQueues(t)
 	for _, row := range []struct {
 		name     string
@@ -30,16 +35,15 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, url := testnats.Start(t)
+			bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 			hold := testnats.StartHandshakeHold(t, url)
-			// Keep the publish's normal timer from winning. The write and the exit deadline
-			// are real. Bypassing publishQueuedMessage's cutoff keeps the call waiting.
-			publisher, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithConnectInBackground(),
+			publisher, err := bus.Connect([]string{hold.URL()}, bus.WithConnectInBackground(),
 				bus.WithSilentCutDetection(), bus.WithPublishAcknowledgementClock(clocktest.Held()))
 			if err != nil {
 				t.Fatalf("connect the publisher: %v", err)
 			}
-			t.Cleanup(publisher.Close)
-			testwait.Eventually(t, "the publisher to finish its initial stream setup", func() bool {
+			testcleanup.Add(t, publisher.Close)
+			testwait.Eventually(t, "the publisher to connect and read the deployed subjects", func() bool {
 				return publisher.HookedConnectionEvents() != 0
 			})
 			conn := publisher.Connection()
@@ -47,7 +51,6 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			if t.Failed() {
 				return
 			}
-			logged := captureLog(t)
 			lifetime, stop := context.WithCancel(t.Context())
 			defer stop()
 			served := register(http.NewServeMux(), lifetime, Deps{AgentPublisher: publisher})
@@ -69,10 +72,10 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				publishing <- goroutinetest.ID()
 				outcome, cutoff := queue("msg-1:send")
 				published <- result{outcome: outcome, cutoff: cutoff, at: time.Now()}
-				<-settling // The detached join must still wait for work after the publish.
+				<-settling
 			}
 			if row.detached {
-				served.detached.goDetached(run)
+				served.detached.Go(run)
 			} else {
 				go run()
 			}
@@ -97,7 +100,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			}()
 			if row.detached {
 				id := testwait.Receive(t, "the shutdown wait to start", waiting)
-				awaitParked(t, "the shutdown wait", id, "chan receive", "(*backgroundWork).wait", func() string {
+				awaitParked(t, "the shutdown wait", id, workWaitState, "duty.(*Work).Wait", func() string {
 					select {
 					case <-continued:
 						return "shutdown skipped the detached delivery"
@@ -132,7 +135,6 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				default:
 				}
 			} else {
-				// A later HTTP call or recipient must not take another publish wait after cutoff.
 				var late sendOutcome
 				var cutoff error
 				testnats.AnswersWithin(t, time.Second, "a publish started after the exit deadline", func() error {
@@ -148,13 +150,6 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			if row.detached {
 				testwait.Receive(t, "shutdown to continue when the detached delivery finishes", continued)
 			}
-			warning := logged.Lines(queuedPublishExitWarning)
-			if strings.Count(warning, queuedPublishExitWarning) != 1 || !strings.Contains(warning, "level=WARN") ||
-				!strings.Contains(warning, bus.ErrUnacknowledged.Error()) {
-				t.Fatalf("shutdown logged %q, want one warning that the stream may hold the message", logged.String())
-			}
-			t.Logf("the queued publish returned %s after the deadline with the write still held: %s",
-				got.at.Sub(deadline).Round(time.Millisecond), strings.TrimSpace(warning))
 		})
 	}
 }

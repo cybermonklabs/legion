@@ -1,5 +1,3 @@
-20261123165139_experiment_assignment_plan adds `experiment_assignments.plan` and touches none of the six, so the block holds over it and leaves the column standing, which the earlier release names in no statement; a rollback past it takes `plan` out of `legion.yaml` first ([Rolling back the release whose experiment sets how each issue is done](#rolling-back-the-release-whose-experiment-sets-how-each-issue-is-done)).
-
 # Rolling back the release whose experiment sets how each issue is done
 
 This release lets a variant of an experiment name `plan` (`projects.<KEY>.experiments.<name>.variants[].plan`), and its migration `20261123165139_experiment_assignment_plan.up.sql` adds the column `experiment_assignments.plan`, where each draw records the word of the arm it drew.
@@ -14,5 +12,9 @@ What the rollback costs: an issue drawn into an arm whose `plan` is `default` be
 Rolling forward does not undo that: such an issue's row still reads `default`, so a run that started on its owner's plan while the earlier release ran goes on with that plan, since its first step does not run again.
 From then on its owner can change only the text of a running task of that plan.
 Each other later version of the plan and each `stop_task` on the issue is answered `409 PLAN_NOT_TAKEN`.
-That lasts until the issue's next run, whose first step passes the plan over, or until the issue leaves the workflow, which ends the run.
+At the issue's next run, the first step passes over a plan without implementation work and takes the default steps.
+If that would leave out unmerged work, Legion keeps the plan, whether its current or former owner gave it, and tells the current owner why the default steps did not run.
+The issue record marks a recorded first-step selection as `ownerPlanSelected: true` beside the original draw, even if a later run takes the default steps.
+`legion state` does not count the issue under the default plan.
+Leaving the workflow ends the run.
 Rolling forward again also costs the window the other way: an issue the earlier release drew while it ran reads the empty word afterwards and runs as an issue with no experiment does.

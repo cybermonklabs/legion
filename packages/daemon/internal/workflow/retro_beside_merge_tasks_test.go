@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldParentOfTwoTasks seeds LEGION-208, a parent whose plan holds two tasks, on the line of the
-// retro beside the merge, which its run's row of run_retros records (MarkRunStarted, as its start
-// writes it for a run of this release): task a, `implementer`, done at its step on the issue's own
-// branch legion/LEGION-208, whose pull request #42 merged; and task b, `implementer reviewer`,
-// which needs a and so is the task that merges, at its review on its own branch
-// legion/LEGION-208.b, whose pull request #45 is open. heldParentChild is in implementing beneath
-// it. b's review is approved, which holds the parent from merging for its children
-// (holdBeforeRetro), and the child's done releases it (StartHeldRetro). It answers the store, the
-// engine and the outbox mark taken before the release.
 func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -38,7 +29,7 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 			return err
 		}
 		for _, task := range []string{"b", "a"} {
-			branch, err := st.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, task)
+			branch, err := st.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, st, root.Key, root.Generation, task))
 			if err != nil {
 				return err
 			}
@@ -68,8 +59,6 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	return pool, engine, mark
 }
 
-// laterTaskText writes version 2 of the plan of key at generation, which gives task the text text
-// and keeps every other task, its steps and where each stands as the store holds them (PutPlan).
 func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task, text string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -92,16 +81,6 @@ func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 	})
 }
 
-// The release of a parent held for its children on a plan of two tasks (heldParentOfTwoTasks)
-// reads the pull request of the task that merges, b's #45, and not the pull request on the issue's
-// own branch, task a's #42, which merged: the parent moves into merging with b at its merge, the
-// merger's start names #45 and b's plan task, and the retro beside it names #45 too. The merge a
-// move into merging finds made (record.MergedInMerging, mergeClosesAtMove) is b's, which is open,
-// so the merger starts and nothing closes.
-//
-// The fault it catches is the release reading the issue's own pull request
-// (record.Store.PullRequestRow), which on a plan of several tasks is another task's (its control:
-// a's merged #42 starts no merger, and the release closes the issue on a's merge).
 func TestTheReleaseOfAHeldParentOfTwoTasksNamesTheMergingTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -123,21 +102,6 @@ func TestTheReleaseOfAHeldParentOfTwoTasksNamesTheMergingTasksPullRequest(t *tes
 	}
 }
 
-// The retro beside the merge of a run whose plan holds two tasks (heldParentOfTwoTasks) is the
-// retro of the task that merges: its start names b's plan task and b's own branch
-// legion/LEGION-208.b, as the merger's start beside it does, and its text's working copy line
-// names b's working copy (rs.walk.Branch). The retro is a task of no phase, whose delivery adopts
-// no working copy, so the start's branch is the branch its delivery says it works on
-// (supervise.Delivery.BranchOf). A later version that gives b another text reaches the retro at
-// its send: the send reads the plan of the retro's run and rewrites the retro's owner's part with
-// the text in force of the task its start names (the daemon's taskText and withTextInForce,
-// SentTask), and a's text stays out of it.
-//
-// The fault it catches is a retro start that names no plan task and no branch, which on a plan of
-// several tasks names the issue's own branch, another task's, as the branch its delivery works on,
-// and whose send names no task, so SentTask answers it as it was composed (its control:
-// handRetroTask queues the start with neither, and the start names neither, and the send carries
-// "Do b." still).
 func TestTheRetroBesideTheMergeOfTwoTasksIsTheMergingTasks(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

@@ -5,9 +5,12 @@
  *  (`me/replies` and its read marks), the reader's last read of the issue and the event log past
  *  it, and the records each write the rows send is stored as, which a recording would freeze. */
 
+import { randomUUID } from "node:crypto";
+
 import { DISPATCH_WRITING_BOXES } from "@legion/contracts";
 import type { Locator, Page, Response } from "@playwright/test";
 
+import type { LiveServerFrame } from "../web/src/api/types";
 import { plainDelivery } from "../web/src/features/conversation/delivery";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
@@ -17,18 +20,20 @@ import {
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
   createComment,
   createIssue,
   createMessage,
+  createProject,
   getAsk,
   getComment,
   getMessage,
   listComments,
 } from "./api";
 import { literal } from "./dashboard-support";
-import { nextFrames } from "./frames";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { replyRowId } from "./inbox-threads";
 import {
   contentsPane,
@@ -59,6 +64,7 @@ import {
 import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer, composerTarget, outlineEnd, panelEntry, replyFromRow } from "./issue-page-l";
 import { historyItem } from "./issue-page-m";
+import { withIssuePage } from "./issue-page-option";
 import {
   agentsPages,
   allFirstPages,
@@ -112,6 +118,7 @@ import {
   seedParties,
   seedThreads,
   showNextControl,
+  TESTER,
   THREADS,
   type ThreadRecord,
   type ThreadsSeed,
@@ -126,71 +133,48 @@ import {
   threadsView,
   waitingPages,
 } from "./issue-page-threads";
+import { isLiveSocket } from "./live-socket-watch";
 import { refPicker } from "./ref-picker";
 import { expect, test } from "./test";
-import { type ApiRequest, expectLoadSettled, watchApiRequests } from "./traffic";
+import {
+  type ApiRequest,
+  expectNothingLater,
+  expectQueriesSettled,
+  watchApiRequests,
+  watchLoad,
+} from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
-/**
- * The Threads view of the new issue page (dispatch://INFRA-5704), read on the real stack. Each
- * row is one row of the Verification document's "The browser file", under its title, and each
- * reading the Verification document's "Owed" paragraph lists is a `test.skip` of its own, tagged
- * `@owed`, with an annotation naming the work it waits for.
- *
- * Each row but row 14 turns the new page on with `phase` (`e2e/issue-page.ts`, which calls
- * `withIssuePage`), seeds its own issue under a fresh project key (`seedThreads`), and reads what
- * it expects from the server's records through the API (`e2e/issue-page-threads.ts`), never
- * from a count written here. Each row's first reading of Threads is an assertion of its own, so
- * at the stack base, which draws no Threads, each row fails there and not on its deadline.
- *
- * The rows read the view only through the contract `e2e/issue-page-threads.ts` states. Rows
- * tagged `@phone` also run in the `iphone` project at its own viewport; the others read 1440 px
- * and, where R2 names it, 390 px.
- */
-
-/** The widths the rows read, the width from which the view row is a toolbar of toggles
- *  (`IssuePresets.tsx`), and the width from which the list and the main column stand side by
- *  side (R2). */
 const DESKTOP_WIDTH = 1440;
 const PHONE_WIDTH = 390;
 const TOOLBAR_FROM = 1280;
 const SIDE_BY_SIDE_FROM = 1024;
 
-/** The widths R2 holds the view to one direction of scrolling at. */
 const SCROLL_WIDTHS = [320, 390, 1024, 1440, 1920] as const;
 
-/** The most requests under `/api/` a cold load sends (R15, root R21). */
 const COLD_LOAD_AT_MOST = 40;
 
-/** The widths a row reads in the project it runs in: the phone's alone in the `iphone`
- *  project, and both in the desktop one. */
 function rowWidths(): number[] {
   return test.info().project.name === "iphone" ? [PHONE_WIDTH] : [DESKTOP_WIDTH, PHONE_WIDTH];
 }
 
-/** The seed with the second issue, for the rows that read it. */
 function seedWithSecond(): Promise<ThreadsSeed> {
   return seedThreads({ second: true });
 }
 
-/** The seed with New thread's parties: the planner live and the reviewer's stopped role. */
 async function seedWithParties(): Promise<ThreadsSeed> {
   const seed = await seedThreads();
   await seedParties(seed);
   return seed;
 }
 
-/** The URL of `path`, as a pattern a page's address ends with. */
 function endsWith(path: string): RegExp {
   return new RegExp(`${literal(path)}$`);
 }
 
-/** The names of the view row's controls, in the order drawn: the toggles' names from 1280 px up,
- *  and the words of the one control's menu choices below, without the signal after them. */
 async function viewRowNames(page: Page): Promise<string[]> {
   await presetRow(page).waitFor();
-  // The view row is mounted and chooses toggles or one chooser synchronously from viewport width.
   if ((await presetChooser(page).count()) === 0) {
     return (await presetToggles(page).locator("[data-preset-name]").allTextContents()).map((name) =>
       name.trim()
@@ -209,8 +193,6 @@ async function viewRowNames(page: Page): Promise<string[]> {
   return names;
 }
 
-/** Fails unless the Threads control carries `count` in R1's words: as its description from
- *  1280 px up, and in its menu item's name below. */
 async function expectThreadsCount(page: Page, width: number, count: number): Promise<void> {
   const at = `at ${width} px`;
   if (width >= TOOLBAR_FROM) {
@@ -232,9 +214,6 @@ async function expectThreadsCount(page: Page, width: number, count: number): Pro
   await expect(openMenu(page)).toHaveCount(0);
 }
 
-/** Fails where Threads draws what R1 leaves out of it: the outline, the Contents pane, the
- *  children's section, the three sentences, a version control, and the foot's box and read mark
- *  (R16). */
 async function expectOnlyThreads(page: Page, where: string): Promise<void> {
   await expect(tree(page), `${where} draws the outline`).toHaveCount(0);
   await expect(contentsPane(page), `${where} draws the Contents pane`).toHaveCount(0);
@@ -258,9 +237,6 @@ async function expectOnlyThreads(page: Page, where: string): Promise<void> {
   await expect(outlineEnd(page), `${where} draws the issue's read mark`).toHaveCount(0);
 }
 
-/** Fails unless R2's layout holds at `width` with the record `id` opened and closed: from
- *  1024 px up the list at the left and the main column beside it, with its one line and then the
- *  record; below, the list alone, then the record alone with the control back to the list. */
 async function expectLayout(page: Page, key: string, width: number, id: string): Promise<void> {
   const at = `at ${width} px`;
   await expect(threadsList(page), `Threads draws no list ${at}`).toBeVisible();
@@ -301,7 +277,6 @@ async function expectLayout(page: Page, key: string, width: number, id: string):
   await expect(openedRecord(page)).toHaveCount(0);
 }
 
-/** The id of the record a `201` answer holds. */
 async function createdId(response: Response): Promise<string> {
   const body: unknown = await response.json();
   if (typeof body !== "object" || body === null || !("id" in body) || typeof body.id !== "string") {
@@ -310,8 +285,6 @@ async function createdId(response: Response): Promise<string> {
   return body.id;
 }
 
-/** Fails where an element of the view scrolls sideways or the page is wider than its viewport
- *  (R2, root R18). */
 async function expectOneDirection(page: Page, where: string): Promise<void> {
   const sideways = await threadsView(page).evaluate((view) =>
     [view, ...view.querySelectorAll("*")]
@@ -328,14 +301,12 @@ async function expectOneDirection(page: Page, where: string): Promise<void> {
   await assertPageFits(page);
 }
 
-/** Presses `t` and then `t`, with the focus on the page itself. */
 async function chordTT(page: Page): Promise<void> {
   await focusThePage(page);
   await page.keyboard.press("t");
   await page.keyboard.press("t");
 }
 
-/** Every record of every thread of All, by the record's id. */
 async function recordsById(
   key: string
 ): Promise<ReadonlyMap<string, { readonly record: ThreadRecord; readonly thread: ServerThread }>> {
@@ -346,12 +317,10 @@ async function recordsById(
   return records;
 }
 
-/** The ids of each page's rows. */
 function pageIds(pages: readonly ChoicePage[]): string[][] {
   return pages.map((page) => page.rows.map((record) => record.id));
 }
 
-/** Waits for the answer to `method` on `path` (a path with no query), and answers it. */
 function answerTo(page: Page, method: string, path: string) {
   return page.waitForResponse(
     (response) =>
@@ -359,8 +328,6 @@ function answerTo(page: Page, method: string, path: string) {
   );
 }
 
-/** Writes `words` into the box `box` and sends it, and answers the id of the record the server
- *  stored and the body the page sent, read from the `POST` to `path`. */
 async function sendFromBox(
   page: Page,
   box: Locator,
@@ -377,8 +344,6 @@ async function sendFromBox(
   return { id: await createdId(response), sent };
 }
 
-/** The GETs of `requests` that read one thread of `ids` through its own route, as Dashboard's
- *  thread item reads it (`threadQuery`): an ask, a comment thread or an issue message. */
 function threadReads(
   requests: readonly ApiRequest[],
   key: string,
@@ -395,8 +360,6 @@ function threadReads(
     });
 }
 
-/** The entries of `record` in the order an opened record draws them: each reply after the entry
- *  it answers and that entry's earlier replies, with its depth (R9). */
 function preorder(record: ThreadRecord): { readonly id: string; readonly depth: number }[] {
   const children = new Map<string, ThreadRecord["entries"][number][]>();
   for (const entry of record.entries.slice(1)) {
@@ -413,8 +376,6 @@ function preorder(record: ThreadRecord): { readonly id: string; readonly depth: 
   return order.filter((entry) => !entry.id.includes("#"));
 }
 
-/** Fails unless the opened record draws `record`'s entries in R9's order and depth, each reply to
- *  the right of the entry it answers, each with its time. */
 async function expectEntriesDrawn(page: Page, record: ThreadRecord, where: string): Promise<void> {
   const expected = preorder(record);
   const drawn = await drawnEntries(page);
@@ -440,8 +401,6 @@ async function expectEntriesDrawn(page: Page, record: ThreadRecord, where: strin
   }
 }
 
-/** Every text of the view that is no value: each visible text node outside `[data-author-text]`
- *  and `time`, and each placeholder. */
 function viewWords(page: Page): Promise<string[]> {
   return threadsView(page).evaluate((view) => {
     const found: string[] = [];
@@ -460,14 +419,7 @@ function viewWords(page: Page): Promise<string[]> {
   });
 }
 
-// =============================================================================================
-// Row 1
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed, then at each width four loads with the view row's presses and
-// chords, a record opened and closed and Dashboard read at rest; at 1440 px a reply target held in
-// Conversation, each counted thread opened until its read mark is written, and five widths read
-// for scrolling.
 test("Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on me @phone", async ({
   browser,
 }) => {
@@ -482,7 +434,6 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, presetPath(key, "conversation"));
 
-      // R1: the control after Decisions, named Threads, in root R2's order.
       const names = await viewRowNames(page);
       expect(
         names.slice(
@@ -492,11 +443,8 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
         `the view row ${at} holds no control named Threads right after Decisions`
       ).toEqual([PRESET_NAMES.decisions, THREADS]);
 
-      // Its count is the rows of Waiting on me, in R1's words, and not the read's total, which
-      // holds the daemon's thread.
       await expectThreadsCount(page, width, counted);
 
-      // A press opens Threads at its own address, with All on, and nothing R1 leaves out.
       await pressThreads(page);
       await expect(page, `the Threads control ${at} did not open /threads`).toHaveURL(
         endsWith(threadsPath(key))
@@ -510,12 +458,8 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
       await expectRowsDrawn(page, `Threads ${at}`);
       await expectOnlyThreads(page, `Threads at rest ${at}`);
 
-      // R2: the list and the record side by side from 1024 px, and in turn below.
       await expectLayout(page, key, width, firstRecord);
 
-      // A press while Threads is on returns to Conversation. The one control's menu keeps the
-      // view that is on when its item is chosen, so below 1280 px the Conversation item is the
-      // press that leaves Threads.
       if (width >= TOOLBAR_FROM) {
         await threadsToggle(page).click();
       } else {
@@ -527,7 +471,6 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
       );
       await expect(threadsView(page), `Conversation ${at} draws Threads`).toHaveCount(0);
 
-      // t t does what a press does: it opens Threads, and again returns to Conversation.
       if (width >= TOOLBAR_FROM) await expectOpeningLanded(page);
       await chordTT(page);
       await expect(page, `t t did not open Threads ${at}`).toHaveURL(endsWith(threadsPath(key)));
@@ -537,10 +480,6 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
         endsWith(presetPath(key, "conversation"))
       );
 
-      // R16: Dashboard at rest draws neither the box at the foot nor the issue's read mark. B
-      // holds Dashboard and INFRA-5702's fix of its foot, so a row that read this alone would
-      // pass at B; read here, once R1's control is proved, the row fails at B on its own
-      // assertion, as c-before-after asks of every row but row 14.
       await gotoIssue(page, presetPath(key, "dashboard"));
       await expectActivePreset(page, PRESET_NAMES.dashboard);
       await expect(composer(page), `Dashboard at rest draws the box ${at}`).toBeHidden();
@@ -549,7 +488,6 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
     if (test.info().project.name === "iphone") return;
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
 
-    // R16: a reply target held in Conversation draws no box in Threads.
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
     const remark = await focusRow(page, seed.comments.remark);
@@ -563,8 +501,6 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
     ).toBeHidden();
     await expect(outlineEnd(page), "Threads draws the read mark with a held target").toHaveCount(0);
 
-    // R2: one direction of scrolling from 320 px to 1920 px, with the list and with the record
-    // whose root's first line is the longest.
     for (const width of SCROLL_WIDTHS) {
       await page.setViewportSize(viewportAt(width));
       await loadThreads(page, key);
@@ -576,15 +512,33 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
     }
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
 
-    // The count draws nothing at 0: each counted thread opened, its newest record first, until
-    // the read mark is written.
+    await page.clock.install();
     const records = await recordsById(key);
     const threads = new Map([...records.values()].map(({ thread }) => [thread.id, thread]));
     for (const row of waiting.rows) {
       const newest = threads.get(row.thread_id)?.records[0];
       expect(newest, `${row.thread_id} of Waiting on me is in no page of All`).toBeDefined();
-      const marked = answerTo(page, "PUT", `/api/v1/me/threads/${row.thread_id}/read`);
+      let answered = false;
+      const marked = answerTo(page, "PUT", `/api/v1/me/threads/${row.thread_id}/read`).then(
+        (response) => {
+          answered = true;
+          return response;
+        }
+      );
       await loadThreads(page, key, newest?.id);
+      await expect(openedRecord(page).locator("[data-thread-read]").first()).toBeAttached();
+      await expect
+        .poll(
+          async () => {
+            if (!answered) await page.clock.runFor(DWELL_MS);
+            return answered;
+          },
+          {
+            intervals: [50, 50, 100, 100, 250],
+            message: `the read mark of ${row.thread_id} was not written`,
+          }
+        )
+        .toBe(true);
       await marked;
     }
     await gotoIssue(page, presetPath(key, "conversation"));
@@ -596,12 +550,7 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
   });
 });
 
-// =============================================================================================
-// Row 2
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed, then every page of All drawn and read against every page of the
-// three routes.
 test("All merges the three pages by last activity, 20 at a time, and says how many are left", async ({
   browser,
 }) => {
@@ -631,7 +580,6 @@ test("All merges the three pages by last activity, 20 at a time, and says how ma
     const every = drawn.pages.flat();
     expect(new Set(every).size, "All draws a record on two pages").toBe(every.length);
 
-    // What All holds and leaves out (R3).
     expect(every, "All draws no row of the open ask").toContain(seed.asks.open);
     expect(every.indexOf(seed.messages.second), "All puts the unread first").toBeLessThan(
       every.indexOf(seed.messages.first)
@@ -647,12 +595,7 @@ test("All merges the three pages by last activity, 20 at a time, and says how ma
   });
 });
 
-// =============================================================================================
-// Row 3
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed with the resolved question, then every page of Waiting on me, Mine
-// and Agents drawn, each read against its own route's pages and the requests the page sent.
 test("Mine, Waiting on me and Agents each list their own threads from their own reads", async ({
   browser,
 }) => {
@@ -660,22 +603,17 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
   const seedWithResolvedQuestion = () => seedThreads({ resolved: true });
   await phase(browser, seedWithResolvedQuestion, async (page, seed) => {
     const key = seed.key;
-    const reads = watchApiRequests(page);
+    const reads = await watchLoad(page);
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
     expect(
       await threadsView(page).locator(SELECTORS.choices).getByRole("button").allTextContents(),
       "the four choices are not drawn in R2's order"
     ).toEqual(CHOICE_ORDER.map((choice) => CHOICES[choice]));
-    await expectLoadSettled(reads);
+    await expectNothingLater(page, reads, () => expectRowsDrawn(page, "All"));
     const held = await allFirstPages(key);
 
-    // Waiting on me: the rows of `me/replies` less the daemon's, in the route's order, each
-    // drawn from a page the view holds, else from its thread's own read.
     const waiting = await waitingPages(key, seed.project);
-    // The resolved question: the route lists it by its newest reply, below the reader's remark,
-    // while its resolution, newer than every other entry of either thread, makes its last
-    // activity the newer, so the route's order and last activity's order differ.
     const resolved = seed.asks.resolved ?? "";
     const routeOrder = waiting.rows.map((row) => row.thread_id);
     expect(routeOrder, "the route lists no row of the reader's remark").toContain(
@@ -722,7 +660,9 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
     expect(waitingIds, "Waiting on me draws the Legion daemon's thread").not.toContain(
       seed.messages.daemon
     );
-    await expectLoadSettled(reads);
+    await expectNothingLater(page, reads, () =>
+      expect(threadsView(page).locator(SELECTORS.choices)).toBeVisible()
+    );
     const unheld = new Set(
       waiting.rows.map((row) => row.thread_id).filter((thread) => !held.has(thread))
     );
@@ -735,8 +675,6 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
       "Waiting on me does not read each thread no page holds once"
     ).toBe(Math.min(unheld.size, 20));
 
-    // Mine: the three pages with `author=` the reader, less the records the reader did not
-    // write in, 20 rows a page while 20 are left.
     const mine = await minePages(key);
     reads.reset();
     await pickChoice(page, "mine");
@@ -775,7 +713,6 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
       "Mine reads a page with no author="
     ).toBe(true);
 
-    // Agents: `messages?person=none` alone, and the thread between agents alone.
     const agents = await agentsPages(key);
     reads.reset();
     await pickChoice(page, "agents");
@@ -807,13 +744,7 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
   });
 });
 
-// =============================================================================================
-// Row 4
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed with the second issue's 205 events, then at each width every page of
-// All drawn and every row read against the server's records, a record opened, and the second
-// issue's list read.
 test("each row draws its kind, its first line, who is in it, its last activity and its count of new writes @phone", async ({
   browser,
 }) => {
@@ -826,7 +757,6 @@ test("each row draws its kind, its first line, who is in it, its last activity a
       await loadThreads(page, key);
       await drawEveryPage(page, `All ${at}`);
       const [records, reads] = await Promise.all([recordsById(key), markReads(key)]);
-      // Every page of All has already settled in drawEveryPage above before this read runs.
       const drawn = await drawnRows(page);
       for (const row of drawn) {
         const known = records.get(row.id);
@@ -849,7 +779,6 @@ test("each row draws its kind, its first line, who is in it, its last activity a
         expect(row.mark, `${where} counts other than its new writes`).toBe(expected.mark);
       }
 
-      // The marks the Verification document names.
       const markOfRow = (id: string) => drawn.find((row) => row.id === id)?.mark ?? null;
       if (width === rowWidths()[0]) {
         expect(markOfRow(seed.messages.first), "the first message thread's mark").toBe("2");
@@ -868,7 +797,6 @@ test("each row draws its kind, its first line, who is in it, its last activity a
         "Waits on you"
       );
 
-      // The longest first line is cut at a word in script, and by no style.
       const long = threadRow(page, seed.messages.second).locator(SELECTORS.firstLine);
       const longText = ((await long.textContent()) ?? "").replace(/\s+/g, " ").trim();
       expect(longText.endsWith("…"), `the long first line ${at} is drawn whole in the DOM`).toBe(
@@ -882,7 +810,6 @@ test("each row draws its kind, its first line, who is in it, its last activity a
       );
       expect(styled, `the long first line ${at} is cut by a style`).toBe(false);
 
-      // The first message thread's mark goes once the reader opens it.
       if (width === rowWidths()[0]) {
         const marked = answerTo(page, "PUT", `/api/v1/me/threads/${seed.messages.first}/read`);
         await openRow(page, key, seed.messages.first);
@@ -896,8 +823,6 @@ test("each row draws its kind, its first line, who is in it, its last activity a
       }
     }
 
-    // The second issue: more than 200 events past the reader's last read, so the count of the
-    // note, whose write is one of them, carries "+".
     const second = seed.second;
     expect(second, "the seed wrote no second issue").not.toBeNull();
     if (second === null) return;
@@ -919,13 +844,7 @@ test("each row draws its kind, its first line, who is in it, its last activity a
   });
 });
 
-// =============================================================================================
-// Row 5
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed, then every page of All drawn, four records opened, one reply sent
-// from a record a reply with a quote begins and read back after a reload, and two records' links
-// to their nodes followed.
 test("a reply with a quote begins its own record, and a thread on a deleted node keeps its row with a mark", async ({
   browser,
 }) => {
@@ -933,8 +852,6 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
     const { comments, messages } = seed;
-    // Each record of `linked` is one that a reply with a quote begins: `id` is the record's,
-    // `post` its node's, and `segment` the route segment of that node's address.
     const linked = [
       { id: comments.postQuote, post: comments.post, segment: "comments" },
       { id: messages.quotingReply, post: messages.quoting, segment: "messages" },
@@ -943,7 +860,6 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
     await loadThreads(page, key);
     await drawEveryPage(page, "All");
 
-    // The post and the record its quoting reply begins are two rows, the reply in one of them.
     for (const { id: quote, post } of linked) {
       await expect(
         threadRow(page, quote),
@@ -971,13 +887,6 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
       "the reply with a quote inside a record on text begins a row of its own"
     ).toHaveCount(0);
 
-    // Each record drawn opened: the quoting record with its quoted words above its root, the
-    // post's without the quoting reply's entries, and the record on text with the reply that
-    // joined it. A record that a quoting reply begins links to its node, where a view draws that
-    // node (R8): the post or the message that reply answers, which Conversation's outline draws.
-    // The post's own record is on no text, and the link of the comment on the spec's text is owed
-    // until dispatch://INFRA-1253's node anchor is on the base, so neither draws a link. Each
-    // record of `linked` draws one.
     const nodeLinks = new Map(
       linked.map(({ id, post, segment }) => [id, `/issues/${key}/${segment}/${post}`] as const)
     );
@@ -1012,7 +921,6 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
       await expect(openedRecord(page)).toHaveCount(0);
     }
 
-    // A reply sent from the quoting record's box at its foot is drawn in it after a reload.
     await openRow(page, key, comments.postQuote);
     const reply = await sendFromBox(
       page,
@@ -1028,9 +936,6 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
     const stored = (await getComment(comments.post)).replies?.find((one) => one.id === reply.id);
     expect(stored?.answers, "the reply is stored answering another entry").toBe(comments.postQuote);
 
-    // Each link opens the view that draws its node, Conversation, with the focus on the post or
-    // the message its record's quoting reply answers. Each record is loaded at its own address
-    // before its link is followed.
     for (const { id, post } of linked) {
       await loadThreads(page, key, id);
       await openedRecord(page).locator(SELECTORS.nodeLink).click();
@@ -1057,7 +962,6 @@ test.skip("a reply with a quote begins its own record, and a thread on a deleted
   },
 }, async ({ browser }) => {
   await phase(browser, seedThreads, async (page, seed) => {
-    // The server's comment page with the node anchor: the threads whose node is gone.
     const page1 = await readAs<{
       readonly threads: readonly {
         readonly comment: {
@@ -1093,12 +997,7 @@ test.skip("a reply with a quote begins its own record, and a thread on a deleted
   });
 });
 
-// =============================================================================================
-// Row 6
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed, then at each width two records opened, two replies sent from the
-// first message thread and read back after a reload, and its read mark waited on.
 test("an opened thread draws each reply under the entry it answers, with one box at its foot, and marks the thread read @phone", async ({
   browser,
 }) => {
@@ -1114,7 +1013,6 @@ test("an opened thread draws each reply under the entry it answers, with one box
       await expectRowsDrawn(page, `All ${at}`);
       const opened = new Set<string>();
 
-      // The first message thread: each reply under the entry it answers, to every depth.
       const records = await recordsById(key);
       const record = records.get(first)?.record;
       expect(record, "the first message thread is in no page of All").toBeDefined();
@@ -1140,9 +1038,6 @@ test("an opened thread draws each reply under the entry it answers, with one box
         `a message ${at} carries Edit`
       ).toEqual([]);
 
-      // The read mark, read before the reader writes in the thread, since a write of the
-      // reader's own moves the server's mark too: the PUT once the newest entry has stood on
-      // screen, and no mark on the row after a reload.
       if (marked !== null) {
         await marked;
         await loadThreads(page, key);
@@ -1154,8 +1049,6 @@ test("an opened thread draws each reply under the entry it answers, with one box
         await openRow(page, key, first);
       }
 
-      // A reply control opens a box under its entry, one at a time, and its reply is drawn
-      // under that entry.
       await recordEntry(page, first).getByRole("button", { exact: true, name: REPLY }).click();
       await expect(recordBox(page, first)).toHaveCount(1);
       await recordEntry(page, firstAgentReply)
@@ -1216,7 +1109,6 @@ test("an opened thread draws each reply under the entry it answers, with one box
         "the foot's reply is stored answering another entry"
       ).toBe(first);
 
-      // The reader's own comment carries Edit, and no other entry does.
       await loadThreads(page, key);
       await expectRowsDrawn(page, `All ${at}`);
       await openRow(page, key, seed.comments.remark);
@@ -1230,7 +1122,6 @@ test("an opened thread draws each reply under the entry it answers, with one box
         `an entry ${at} that is not the reader's carries Edit`
       ).toEqual([seed.comments.remark]);
 
-      // The read mark: a PUT only for a thread opened, and one for the first message thread.
       const puts = reads.requests
         .filter((sent) => sent.method === "PUT")
         .map(
@@ -1279,12 +1170,7 @@ test.skip("an opened thread draws each reply under the entry it answers, with on
   });
 });
 
-// =============================================================================================
-// Row 7
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed, then the open ask opened, answered in its ask body, and read until
-// the server holds it settled.
 test("an open ask opened in Threads draws the ask body, its replies and one box", async ({
   browser,
 }) => {
@@ -1295,7 +1181,7 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
     const record = (await recordsById(key)).get(ask)?.record;
     expect(record, "the open ask is in no page of All").toBeDefined();
     if (record === undefined) return;
-    const reads = watchApiRequests(page);
+    const reads = await watchLoad(page);
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
     await openRow(page, key, ask);
@@ -1306,10 +1192,9 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
       openedRecord(page).locator(`${SELECTORS.box}, [data-ask-answer]`),
       "the open ask draws other than one box"
     ).toHaveCount(1);
-    await expect(body.locator("[data-ask-answer]"), "the ask body draws no answer box").toHaveCount(
-      1
+    await expectNothingLater(page, reads, () =>
+      expect(body.locator("[data-ask-answer]"), "the ask body draws no answer box").toHaveCount(1)
     );
-    await expectLoadSettled(reads);
     expect(
       reads.requests.filter(
         (sent) =>
@@ -1319,7 +1204,6 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
       "the open ask's replies are read through GET /api/v1/asks/{id}"
     ).toEqual([]);
 
-    // Answered in the ask body, the ask settles, and its record's foot draws a reply box.
     await body.locator("[data-ask-answer]").fill("Yes, leave them out.");
     await body.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect
@@ -1335,12 +1219,7 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
   });
 });
 
-// =============================================================================================
-// Row 8
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed with two parties, then New thread opened twice, each send read back
-// from the server, an agent's reply written through the API, and the Inbox opened.
 test("New thread sends a message to an agent, and the agent's reply comes back in that thread @phone", async ({
   browser,
 }) => {
@@ -1359,15 +1238,13 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
     if (live === undefined || stopped === undefined) return;
     const reads = watchApiRequests(page);
     await loadThreads(page, key);
-    await expectRowsDrawn(page, "All");
-    await expectLoadSettled(reads);
+    await expectQueriesSettled(page, reads, () => expectRowsDrawn(page, "All"));
 
     for (const [party, delivery] of [
       [live, plainDelivery([live.capabilities])],
       [stopped, "aside"],
     ] as const) {
       const words = `A new thread to ${party.title}.`;
-      // On pass one the list is open; on pass two the previous loop settled on the opened record.
       if (width < SIDE_BY_SIDE_FROM && (await backToList(page).count()) > 0) {
         await backToList(page).click();
       }
@@ -1382,7 +1259,6 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
       const box = panel.getByRole("textbox", { exact: true, name: NEW_THREAD_BOX });
       await expect(box, "New thread puts no caret in its box").toBeFocused();
 
-      // The chooser lists the parties the `@` picker offers, each an agent, with a filter.
       const chooser = panel.getByRole("listbox", { exact: true, name: CHOOSER });
       await expect(chooser.getByRole("option").first()).toBeVisible();
       const offered = await chooser
@@ -1431,7 +1307,6 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
         "New thread's chooser reads what the @ picker does not"
       ).toEqual([]);
 
-      // Send writes a root message with the target and the delivery, and opens its thread.
       const answered = answerTo(page, "POST", `/api/v1/issues/${key}/messages`);
       await send.click();
       const response = await answered;
@@ -1455,7 +1330,6 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
         "the stored message carries another delivery"
       ).toBe(delivery);
 
-      // The agent's reply comes back in the thread, with no reload.
       const reply = await createMessage(
         key,
         { body: "On my way.", in_reply_to: id },
@@ -1466,7 +1340,6 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
         "the agent's reply is not drawn in the thread"
       ).toBeVisible();
 
-      // The thread is the first row of All and of Mine.
       if (width < SIDE_BY_SIDE_FROM) await backToList(page).click();
       for (const choice of ["all", "mine"] as const) {
         await pickChoice(page, choice);
@@ -1477,7 +1350,6 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
           .toBe(id);
       }
       if (party === live) {
-        // The Inbox lists the thread by its own rule.
         await page.goto("/");
         await expect(
           page.locator(`[data-inbox-row="${replyRowId(id)}"]`),
@@ -1522,12 +1394,7 @@ test.skip("New thread sends a message to an agent, and the agent's reply comes b
   });
 });
 
-// =============================================================================================
-// Row 9
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed with the live planner, then each box of Threads the writing list
-// names typed into, and one comment with a mention sent and read back.
 test("@ in a box that writes a comment names an agent, and a box that writes a message offers no @", async ({
   browser,
 }) => {
@@ -1537,8 +1404,6 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
 
-    // The comment box of the reader's remark: `@` lists the parties, and the agent chosen is
-    // stored in the comment's mentions.
     await openRow(page, key, seed.comments.remark);
     const commentBox = recordBox(page, "foot");
     await commentBox.getByRole("textbox", { exact: true, name: REPLY_BOX }).fill("@");
@@ -1560,14 +1425,12 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
       "the comment sent from Threads stores no mention of the agent chosen"
     ).toContain("role:planner");
 
-    // The message box of the first message thread offers no `@`.
     await page.goBack();
     await openRow(page, key, seed.messages.first);
     await recordBox(page, "foot").getByRole("textbox", { exact: true, name: REPLY_BOX }).fill("@");
     await nextFrames(page);
     await expect(refPicker(page), "@ in a message box of Threads opens the picker").toHaveCount(0);
 
-    // New thread's box offers no `@`.
     await loadThreads(page, key);
     await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
     await newThreadPanel(page)
@@ -1575,8 +1438,6 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
       .fill("@");
     await expect(refPicker(page), "@ in New thread's box opens the picker").toHaveCount(0);
 
-    // Each box the writing list names under Threads: a covered one writes a comment and carries
-    // the picker behind every trigger, and one that writes a message carries none (R11).
     const rows = DISPATCH_WRITING_BOXES.filter((row) =>
       row.files.some((file) => file.includes("/features/issue-page/threads/"))
     );
@@ -1594,7 +1455,6 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
         await openRow(page, key, seed.comments.remark);
         scope = openedRecord(page);
       } else if (write === "comment-edit") {
-        // The edit box opens only from Edit on the reader's own comment, as a reader opens it.
         await openRow(page, key, seed.comments.remark);
         await recordEntry(page, seed.comments.remark)
           .getByRole("button", { exact: true, name: EDIT })
@@ -1630,35 +1490,27 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
   });
 });
 
-// =============================================================================================
-// Row 10
-// =============================================================================================
-
-/** One address of R12 and what it opens: its record, under which choice. */
 interface Address {
   readonly path: string;
   readonly record: string;
   readonly under: Choice;
-  /** The message the address names, which holds the focus. */
   readonly focus?: string;
 }
 
 // SLOW(>=2s): the whole seed with the second issue, then eleven loads of R12's addresses, six
-// rows followed by their links, and the record closed by Back and by Escape.
 test("/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list", async ({
   browser,
 }) => {
   test.setTimeout(300_000);
   await phase(browser, seedWithSecond, async (page, seed) => {
     const key = seed.key;
-    const reads = watchApiRequests(page);
+    const reads = await watchLoad(page);
     const [allFirst, agentsFirst] = await Promise.all([allPages(key), agentsPages(key)]);
     const heldRows = {
       agents: new Set(pageIds(agentsFirst.slice(0, 1)).flat()),
       all: new Set(pageIds(allFirst.slice(0, 1)).flat()),
     };
 
-    // `/threads`: Threads with All on and no record open.
     await gotoIssue(page, threadsPath(key));
     await expectThreadsDrawn(page, "/threads");
     await expect(choiceButton(page, "all"), "/threads opens with All off").toHaveAttribute(
@@ -1667,7 +1519,6 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
     );
     await expect(openedRecord(page), "/threads opens a record").toHaveCount(0);
 
-    // `/threads/<id>` of each kind of id, and `/messages/<id>` of the two kinds no view draws.
     const addresses: Address[] = [
       { path: threadsPath(key, seed.asks.open), record: seed.asks.open, under: "all" },
       { path: threadsPath(key, seed.comments.remark), record: seed.comments.remark, under: "all" },
@@ -1726,7 +1577,6 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
       }
     }
 
-    // The same records by their rows' links.
     let opened = 0;
     for (const address of addresses.slice(0, 6)) {
       await loadThreads(page, key);
@@ -1740,9 +1590,6 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
       `row 10 opened ${opened} held records by their rows' links, expected at least 1`
     ).toBeGreaterThan(0);
 
-    // `/messages/<id>` of a thread the outline draws opens there, as `main` opens it; the message
-    // of the thread the Legion daemon began opens Details at the history, marked and on screen
-    // (root R20, dispatch://INFRA-3948 R4).
     const outlinePath = buildIssuePath({ id: seed.messages.first, key, kind: "message" });
     await gotoIssue(page, outlinePath);
     await expect(
@@ -1770,8 +1617,6 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
     );
     await expect(turn, `${daemonPath} leaves its turn off screen`).toBeInViewport();
 
-    // An id of another issue's thread, and an id that is no UUID, name no record of this issue;
-    // the second is refused before any read.
     const second = seed.second;
     expect(second, "the seed wrote no second issue").not.toBeNull();
     for (const id of [second?.note ?? "", "not-a-thread"]) {
@@ -1784,14 +1629,14 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
       ).toBeVisible();
       await expect(openedRecord(page), `/threads/${id} opens a record`).toHaveCount(0);
     }
-    await expectLoadSettled(reads);
+    await expectNothingLater(page, reads, () =>
+      expect(threadsMain(page).getByText(NOT_FOUND_LINE, { exact: true })).toBeVisible()
+    );
     expect(
       reads.requests.filter((sent) => sent.path.includes("/not-a-thread")),
       "an id that is no UUID is looked up"
     ).toEqual([]);
 
-    // Back returns to the list, and so does Escape with no caret in a box; with a caret, Escape
-    // leaves the record and the words.
     const target = [...heldRows.all][0] ?? "";
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
@@ -1861,10 +1706,6 @@ test.skip("/threads, /threads/<id> and the address of a message only Threads dra
     ).toBeVisible();
   });
 });
-
-// =============================================================================================
-// Row 11
-// =============================================================================================
 
 // SLOW(>=2s): the whole seed, then every page of each choice drawn, and the outline read.
 test("an agent's note and a thread between agents are drawn in Threads and nowhere else on the page", async ({
@@ -1939,21 +1780,13 @@ test("an agent's note and a thread between agents are drawn in Threads and nowhe
   });
 });
 
-// =============================================================================================
-// Row 12
-// =============================================================================================
-
-/** Where the page keeps what `watchListRows` records, until `seenListRows` reads it. */
 const ROWS_SEEN = "threadsRowsSeen";
 
-/** What the page keeps under `ROWS_SEEN`: the observer, and the list's row ids at each change. */
 interface RowsSeen {
   readonly observer: MutationObserver;
   readonly seen: string[][];
 }
 
-/** Starts recording the ids of the rows the list draws at every change of the page, so a row
- *  that goes and is drawn again between two of a row's readings is still seen gone (R14). */
 async function watchListRows(page: Page): Promise<void> {
   await page.evaluate(
     ({ key, list, row }) => {
@@ -1964,7 +1797,6 @@ async function watchListRows(page: Page): Promise<void> {
         );
       const observer = new MutationObserver(() => seen.push(read()));
       observer.observe(document.body, { characterData: true, childList: true, subtree: true });
-      // The window holds the recording under a name of the row's own, which no type declares.
       const held = window as unknown as Record<string, RowsSeen>;
       held[key] = { observer, seen };
     },
@@ -1972,10 +1804,8 @@ async function watchListRows(page: Page): Promise<void> {
   );
 }
 
-/** Stops the recording `watchListRows` started, and answers each list of row ids it recorded. */
 async function seenListRows(page: Page): Promise<string[][]> {
   return page.evaluate((key) => {
-    // The same name `watchListRows` wrote the recording under.
     const held = window as unknown as Record<string, RowsSeen | undefined>;
     held[key]?.observer.disconnect();
     return held[key]?.seen ?? [];
@@ -1983,7 +1813,6 @@ async function seenListRows(page: Page): Promise<string[][]> {
 }
 
 // SLOW(>=2s): the whole seed, then All's second page drawn, a record of it opened, an agent's
-// reply written through the API and the reader's own reply sent, each waited on in the list.
 test("a write that lands while Threads is open is drawn with no reload, and the rows paged to stay", async ({
   browser,
 }) => {
@@ -2009,14 +1838,11 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
       pageIds(expected.slice(0, 2)).flat()
     );
     await openRow(page, key, target.id);
-    // The rows of the second page drawn before the write, which the list draws at every moment
-    // from the write until the row moves (R14), and not only where it comes to rest.
     const secondPageDrawn = paged.slice(expected[0]?.rows.length ?? 0);
     let replyId = "";
     let seen: string[][] = [];
     await watchListRows(page);
     try {
-      // Another's write: an agent's reply, through the API.
       const reply = await createComment(
         key,
         { body: "A reply while the list is open.", reply_to: target.id },
@@ -2029,7 +1855,6 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
         })
         .toBe(target.id);
     } finally {
-      // seenListRows disconnects the mutation observer and returns snapshots already recorded before the poll settled.
       seen = await seenListRows(page);
     }
     expect(seen.length, "the list drew nothing as the agent's reply landed").toBeGreaterThan(0);
@@ -2056,7 +1881,6 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
     ).toEqual([]);
     await expect(recordEntry(page, replyId), "the open record draws no new reply").toBeVisible();
 
-    // The reader's own write, from the open record: its row stays first with no mark.
     const own = await sendFromBox(
       page,
       recordBox(page, "foot"),
@@ -2084,11 +1908,6 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
   });
 });
 
-// =============================================================================================
-// Row 13
-// =============================================================================================
-
-/** One read of the cold load, by what the six reads of R15 are. */
 const SIX_READS = {
   asks: (url: URL, key: string) =>
     url.pathname === `/api/v1/issues/${key}/asks` &&
@@ -2123,7 +1942,6 @@ const SIX_READS = {
   state: (url: URL) => url.pathname === "/api/v1/me/state",
 } as const;
 
-/** A request as one string of its method, path and sorted query, so two loads compare. */
 function readKey(sent: ApiRequest): string {
   const url = new URL(sent.path, "http://dispatch");
   const query = [...url.searchParams]
@@ -2133,37 +1951,125 @@ function readKey(sent: ApiRequest): string {
   return `${sent.method} ${url.pathname}${query === "" ? "" : `?${query}`}`;
 }
 
+function isStatesRead(sent: ApiRequest): boolean {
+  return new URL(sent.path, "http://dispatch").pathname === "/api/v1/agents/states";
+}
+
+function expectDrawnStatesReads(
+  gets: readonly ApiRequest[],
+  drawn: readonly string[],
+  what: string,
+  at: (url: URL) => string
+) {
+  expect(
+    gets
+      .map((sent) => new URL(sent.path, "http://dispatch"))
+      .filter((url) => url.pathname === "/api/v1/agents")
+      .map((url) => url.search),
+    `${what} reads the full agents list`
+  ).toEqual([]);
+  for (const sent of gets.filter(isStatesRead)) {
+    const url = new URL(sent.path, "http://dispatch");
+    expect(
+      url.searchParams.getAll("id").filter((id) => !drawn.includes(id)),
+      `${at(url)} names a session the page does not draw`
+    ).toEqual([]);
+  }
+}
+
+function expectStatesReads(gets: readonly ApiRequest[], drawn: readonly string[], what: string) {
+  const urls = gets.filter(isStatesRead).map((sent) => new URL(sent.path, "http://dispatch"));
+  const same = (set: readonly string[], ids: readonly string[]) =>
+    set.length === ids.length && set.every((id) => ids.includes(id));
+  const sets: string[][] = [];
+  for (const url of urls) {
+    const ids = url.searchParams.getAll("id");
+    if (!sets.some((set) => same(set, ids))) sets.push(ids);
+  }
+  const named = (index: number, ids: readonly string[]) =>
+    `${what}: states read ${index + 1} (${ids.join(", ")})`;
+  expectDrawnStatesReads(gets, drawn, what, (url) => {
+    const ids = url.searchParams.getAll("id");
+    return named(
+      sets.findIndex((set) => same(set, ids)),
+      ids
+    );
+  });
+  for (const url of urls) {
+    expect(url.searchParams.getAll("role"), `${what}: a states read names a role`).toEqual([]);
+  }
+  expect(sets.length, `${what} reads no states of the sessions it draws`).toBeGreaterThan(0);
+  sets.forEach((ids, index) => {
+    expect(
+      (sets[index - 1] ?? []).filter((id) => !ids.includes(id)),
+      `${named(index, ids)} leaves out an id of the read before it`
+    ).toEqual([]);
+  });
+  expect(
+    drawn.filter((id) => !(sets.at(-1) ?? []).includes(id)),
+    `${what}: the last states read leaves out a session the page draws`
+  ).toEqual([]);
+}
+
+function expectOpeningStatesReads(
+  gets: readonly ApiRequest[],
+  drawn: readonly string[],
+  roles: readonly string[],
+  what: string
+) {
+  const at = (url: URL) => `${what}: a states read (${url.search})`;
+  expectDrawnStatesReads(gets, drawn, what, at);
+  for (const sent of gets.filter(isStatesRead)) {
+    const url = new URL(sent.path, "http://dispatch");
+    const ids = url.searchParams.getAll("id");
+    expect(
+      drawn.filter((id) => !ids.includes(id)),
+      `${at(url)} leaves out a session the list still draws`
+    ).toEqual([]);
+    expect(
+      url.searchParams.getAll("role").filter((role) => !roles.includes(role)),
+      `${at(url)} names a role the page does not draw`
+    ).toEqual([]);
+  }
+}
+
 // SLOW(>=2s): the whole seed, then a cold load of /plan and one of /threads, each read until it
-// settles, and two rows opened, each read until its read mark is answered.
 test("opening Threads sends six reads and none for each row", async ({ browser }) => {
   test.setTimeout(240_000);
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
 
-    // The same issue's Plan view, cold, in a tab of its own: what the page sends beside Threads.
     const plan = await page.context().newPage();
-    const planReads = watchApiRequests(plan);
-    await gotoIssue(plan, presetPath(key, "plan"));
-    await expectLoadSettled(planReads);
+    const planReads = await watchLoad(plan);
+    await expectNothingLater(plan, planReads, () => gotoIssue(plan, presetPath(key, "plan")));
     const planKeys = new Set(
       planReads.requests.filter((sent) => sent.method === "GET").map(readKey)
     );
     await plan.close();
 
-    // `/threads`, cold, in a tab of its own.
     const cold = await page.context().newPage();
-    const reads = watchApiRequests(cold);
+    const reads = await watchLoad(cold);
+    const markEvents: string[] = [];
+    cold.on("websocket", (socket) => {
+      if (!isLiveSocket(socket)) return;
+      socket.on("framereceived", ({ payload }) => {
+        const frame = JSON.parse(String(payload)) as LiveServerFrame;
+        if (frame.type === "event" && frame.event.type === "user_thread_state.updated") {
+          markEvents.push(frame.event.payload.thread_id ?? "");
+        }
+      });
+    });
     await loadThreads(cold, key);
-    await expectRowsDrawn(cold, "a cold load of /threads");
-    await expectLoadSettled(reads);
-    const gets = reads.requests.filter((sent) => sent.method === "GET");
+    await expectNothingLater(cold, reads, () => expectRowsDrawn(cold, "a cold load of /threads"));
+    const all = reads.requests.filter((sent) => sent.method === "GET");
+    expectStatesReads(all, [PLANNER.id, TESTER.id, REVIEWER.id], "a cold load of /threads");
+    const gets = all.filter((sent) => !isStatesRead(sent));
     for (const [name, matches] of Object.entries(SIX_READS)) {
       expect(
         gets.filter((sent) => matches(new URL(sent.path, "http://dispatch"), key)).length,
         `a cold load of /threads sends other than one ${name} read`
       ).toBe(1);
     }
-    // Each read the Plan view does not send, named by the read of R15 it is, else by its path.
     const named = (sent: ApiRequest) => {
       const url = new URL(sent.path, "http://dispatch");
       const read = Object.entries(SIX_READS).find(([, matches]) => matches(url, key));
@@ -2198,11 +2104,19 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
       `a cold load of /threads sent more than ${COLD_LOAD_AT_MOST} requests under /api/: ${JSON.stringify(reads.byRoute())}`
     ).toBeLessThanOrEqual(COLD_LOAD_AT_MOST);
 
-    // The first row opened sends the read mark's read and its PUT, and the second its PUT alone.
-    // Each window opens once the page has gone quiet, so the reads a mark that landed sets off -
-    // its own refresh of the unread threads and its event's - fall before the next press.
-    for (const [at, thread] of [seed.messages.first, seed.comments.remark].entries()) {
-      await expectLoadSettled(reads);
+    const opened = [seed.messages.first, seed.comments.remark] as const;
+    for (const [at, thread] of opened.entries()) {
+      const before = at === 0 ? undefined : opened[at - 1];
+      await expectQueriesSettled(cold, reads, async () => {
+        if (before !== undefined) {
+          await expect
+            .poll(() => markEvents.includes(before), {
+              message: `the live socket brought no event of row ${at}'s read mark`,
+            })
+            .toBe(true);
+        }
+        await expect(threadRow(cold, thread).getByRole("link")).toBeVisible();
+      });
       reads.reset();
       const marked = answerTo(cold, "PUT", `/api/v1/me/threads/${thread}/read`);
       await threadRow(cold, thread).getByRole("link").click();
@@ -2212,8 +2126,15 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
         window.filter((sent) => sent.method === "PUT").map((sent) => sent.path),
         `opening row ${at + 1} sends other than its one read mark`
       ).toEqual([`/api/v1/me/threads/${thread}/read`]);
+      const gets = window.filter((sent) => sent.method === "GET");
+      expectOpeningStatesReads(
+        gets,
+        [PLANNER.id, TESTER.id, REVIEWER.id],
+        at === 0 ? ["planner"] : [],
+        `opening row ${at + 1}`
+      );
       expect(
-        window.filter((sent) => sent.method === "GET").map(readKey),
+        gets.filter((sent) => !isStatesRead(sent)).map(readKey),
         `opening row ${at + 1} sends other reads than the read mark's`
       ).toEqual(at === 0 ? [`GET /api/v1/me/replies?issue=${key}&limit=200`] : []);
       await cold.goBack();
@@ -2223,24 +2144,12 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
   });
 });
 
-// =============================================================================================
-// Row 14
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed and one more issue opened on today's page, then two loads of
-// /threads addresses, each on a page of its own read until it settles and the search bar opened
-// over it, and one of today's Dashboard, every item drawn.
 test("with the setting off, today's page draws for /threads what main draws", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
   const seed = await seedThreads();
-  // The one item the reader opens before the /threads loads: another issue, on today's page. The
-  // context is new, so Recents holds that issue alone, and the seeded issue is opened at no
-  // address of today's page before the Dashboard below: a recent item naming it is one a
-  // /threads load added. Recents is the context's `localStorage`, so it carries from page to
-  // page. Each load is a page of its own, watched from before its navigation, so a read that
-  // another document left out when it was replaced is no read of this load's.
   const earlier = await createIssue({ project: seed.project, title: "An issue opened before" });
   const context = await asUser(browser, READER);
   try {
@@ -2248,11 +2157,12 @@ test("with the setting off, today's page draws for /threads what main draws", as
     await first.setViewportSize(viewportAt(DESKTOP_WIDTH));
     const firstTraffic = watchApiRequests(first);
     await first.goto(`/issues/${earlier.key}`);
-    await expect(
-      first.getByTestId("margin-sheet"),
-      "the earlier issue's page draws no review column"
-    ).toBeVisible();
-    await expectLoadSettled(firstTraffic);
+    await expectQueriesSettled(first, firstTraffic, () =>
+      expect(
+        first.getByTestId("margin-sheet"),
+        "the earlier issue's page draws no review column"
+      ).toBeVisible()
+    );
     await first.close();
     for (const path of [threadsPath(seed.key), threadsPath(seed.key, seed.messages.first)]) {
       const page = await context.newPage();
@@ -2260,7 +2170,6 @@ test("with the setting off, today's page draws for /threads what main draws", as
       const traffic = watchApiRequests(page);
       const margin = page.getByTestId("margin-sheet");
       const bar = page.getByRole("dialog", { name: "Search" });
-      // A recent item's row reads its issue's key, and then the title once the issue is read.
       const recent = bar.getByRole("group", { name: "Recent" });
       await page.goto(path);
       await expect(
@@ -2268,11 +2177,9 @@ test("with the setting off, today's page draws for /threads what main draws", as
         `today's page draws for ${path} other than main's page not found`
       ).toHaveText("Page not found");
       await expect(page.locator("[data-issue-page]"), `${path} draws the new page`).toHaveCount(0);
-      // The shell around it is main's too. Once the load has settled - the margin's code fetched
-      // and every read the page sends answered - no margin column stands at 1440 px, and the
-      // search bar opened over the page lists the earlier issue among the reader's recent items
-      // but not this one, and acts on no issue.
-      await expectLoadSettled(traffic);
+      await expectQueriesSettled(page, traffic, () =>
+        expect(page.getByRole("heading", { level: 1 })).toHaveText("Page not found")
+      );
       await expect(
         margin,
         "the shell draws the margin column beside the not-found page of a /threads address"
@@ -2295,7 +2202,6 @@ test("with the setting off, today's page draws for /threads what main draws", as
       await page.close();
     }
 
-    // Today's Dashboard links each thread item to the thread's own address.
     const page = await context.newPage();
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
     await page.goto(`/issues/${seed.key}/dashboard`);
@@ -2304,7 +2210,6 @@ test("with the setting off, today's page draws for /threads what main draws", as
     const waiting = panel.getByRole("region", { exact: true, name: "Waiting on you" });
     await expect(waiting).toBeVisible();
     const next = waiting.getByRole("button", { name: /^Show the next five/ });
-    // Today's Dashboard renders Waiting on you only after its single replies read has settled.
     while ((await next.count()) > 0) {
       await next.click();
     }
@@ -2326,10 +2231,6 @@ test("with the setting off, today's page draws for /threads what main draws", as
     await context.close();
   }
 });
-
-// =============================================================================================
-// Row 15
-// =============================================================================================
 
 // SLOW(>=2s): the whole seed, then three cold loads of /threads/<id>, each read until it settles.
 test("a cold load of /threads/<id> stays within 40 requests, for a record past All's first pages and for an id that names no record", async ({
@@ -2354,20 +2255,21 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
       { id: nobody, thread: null, what: "an id that names no record" },
     ]) {
       const cold = await page.context().newPage();
-      const reads = watchApiRequests(cold);
+      const reads = await watchLoad(cold);
       await loadThreads(cold, key, load.id);
-      if (load.id === nobody) {
-        await expect(
-          threadsMain(cold).getByText(NOT_FOUND_LINE, { exact: true }),
-          `a cold load of ${load.what} draws no line for an address it cannot find`
-        ).toBeVisible();
-      } else {
-        await expect(
-          openedRecord(cold),
-          `a cold load of ${load.what} opens no record`
-        ).toHaveAttribute("data-thread-record", load.id);
-      }
-      await expectLoadSettled(reads);
+      await expectNothingLater(cold, reads, async () => {
+        if (load.id === nobody) {
+          await expect(
+            threadsMain(cold).getByText(NOT_FOUND_LINE, { exact: true }),
+            `a cold load of ${load.what} draws no line for an address it cannot find`
+          ).toBeVisible();
+        } else {
+          await expect(
+            openedRecord(cold),
+            `a cold load of ${load.what} opens no record`
+          ).toHaveAttribute("data-thread-record", load.id);
+        }
+      });
       const paths = reads.requests
         .filter((sent) => sent.method === "GET")
         .map((sent) => new URL(sent.path, "http://dispatch").pathname);
@@ -2396,12 +2298,7 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
   });
 });
 
-// =============================================================================================
-// Row 16
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed with the parties, then at each width every choice drawn, a record
-// opened and New thread opened, each read for the view's words.
 test("every word that Threads draws outside the text of an entry is in the page's declared list @phone", async ({
   browser,
 }) => {
@@ -2447,12 +2344,7 @@ test("every word that Threads draws outside the text of an entry is in the page'
   });
 });
 
-// =============================================================================================
-// Row 17
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed, then two replies sent in Threads and read in Conversation, and one
-// sent in Conversation and read in Threads, each read back from the server.
 test("a thread is one record: a reply sent in Threads is drawn in Conversation, and one sent in Conversation is drawn in Threads", async ({
   browser,
 }) => {
@@ -2462,8 +2354,6 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
 
-    // In Threads: a reply to the reader's remark from its foot, and one to the reader's reply in
-    // the open ask's thread from that entry's reply control.
     await openRow(page, key, seed.comments.remark);
     const toRemark = await sendFromBox(
       page,
@@ -2495,8 +2385,6 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
       seed.asks.openReply
     );
 
-    // In Conversation, each under its entry. The outline folds a thread's replies into its
-    // parent's row, so every branch is opened before a reply's row is read.
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
     await unfoldEveryBranch(page);
@@ -2515,7 +2403,6 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
         .toBe(parent);
     }
 
-    // A reply sent in Conversation, drawn in the record in Threads.
     const words = "A reply from Conversation to the remark.";
     await replyFromRow(page, seed.comments.remark, words);
     await expect
@@ -2557,4 +2444,100 @@ test.skip("a thread is one record: a reply sent in Threads is drawn in Conversat
       `the margin beside the node draws no reply ${reply.id} sent in Threads`
     ).toBeVisible();
   });
+});
+
+// SLOW(>=2s): seeds the thread matrix and holds the message read through the reader's first Tab.
+test("a message address whose record opens after Tab keeps the focus on the reader's control", async ({
+  browser,
+}) => {
+  const seed = await seedThreads();
+  const note = seed.messages.note;
+  const reader = await asUser(browser, READER);
+  try {
+    await withIssuePage(reader, READER);
+    const page = await reader.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const released = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${seed.key}/messages`,
+      async (route) => {
+        if (route.request().method() === "GET") {
+          held += 1;
+          await released.promise;
+        }
+        await route.continue();
+      }
+    );
+    const address = buildIssuePath({ id: note, key: seed.key, kind: "message" });
+    await gotoIssue(page, address);
+    await expect.poll(() => held).toBeGreaterThan(0);
+    expect(new URL(page.url()).pathname).toBe(address);
+    await expect(threadsView(page)).toHaveCount(0);
+    const skip = page.getByRole("link", { exact: true, name: "Skip to content" });
+    await skip.focus();
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Tab");
+    await page.evaluate(() => document.activeElement?.setAttribute("data-reader-placed", ""));
+    const placed = page.locator("[data-reader-placed]");
+    await expect(placed).toHaveCount(1);
+    await expect(placed).toBeFocused();
+    await expect(issuePage(page).locator("[data-reader-placed]")).toHaveCount(0);
+    released.resolve();
+    await expect.poll(() => new URL(page.url()).pathname).toBe(threadsPath(seed.key, note));
+    await expect(openedRecord(page)).toHaveAttribute("data-thread-record", note);
+    await expect(recordEntry(page, note)).toHaveCount(1);
+    await nextFrames(page);
+    await expect(placed).toBeFocused();
+    await nextFrames(page);
+    await expect(placed).toBeFocused();
+  } finally {
+    await reader.close();
+  }
+});
+
+// SLOW(>=2s): seeds an issue, loads Threads, then turns off the new issue page in a second tab.
+test("an issue page choice another tab stores, under the focus at a Threads address, leaves the focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  const project = `P${randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase()}`;
+  await createProject({ key: project, name: "Issue page choice" });
+  const { key } = await createIssue({ project, title: "A page identity another tab moves" });
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await gotoIssue(page, threadsPath(key));
+    await expectThreadsDrawn(page, threadsPath(key));
+    const newThread = threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD });
+    await newThread.focus();
+    await expect(newThread, "New thread took no focus").toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    const second = await alice.newPage();
+    await second.setViewportSize({ height: 900, width: 1440 });
+    await second.goto("/settings");
+    const choice = second
+      .getByRole("region", { name: "Preview" })
+      .getByRole("checkbox", { exact: true, name: "New issue page" });
+    await expect(choice, "Settings says the new issue page is off").toBeChecked();
+    await choice.uncheck();
+    await expect(choice, "Settings kept the new issue page on").not.toBeChecked();
+
+    await expect(issuePage(page), "the first tab still draws the new issue page").toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { exact: true, level: 1, name: "Page not found" }),
+      "the first tab draws no not-found page at the Threads address"
+    ).toBeVisible();
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab's issue page choice redrew the Threads address under the focus"
+    );
+  } finally {
+    await alice.close();
+  }
 });

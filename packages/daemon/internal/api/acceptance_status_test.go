@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -25,15 +26,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// acceptanceJudge is a stand-in for the workflow's judgement of sign_off and close_root
-// (AcceptanceJudge): refusal, nil to take each act; laterStep, a sign-off its plan moves to a
-// later step, which accepts nothing; err, when set, the judgement's error, a read of the record
-// under it that failed; and every issue it was asked of, each asked in a read-only transaction,
-// which judged records, with the fact it was handed.
 type acceptanceJudge struct {
 	refusal   *intake.Refusal
 	laterStep bool
@@ -58,16 +57,11 @@ func (j *acceptanceJudge) CloseRootRefusal(_ context.Context, tx pgx.Tx, fact in
 	return j.judge(tx, "close_root", fact.Issue, fact), j.err
 }
 
-// newAcceptanceHarness is newArchitectHarness with judge as the workflow's judgement of sign_off
-// and close_root, and written as the sign-off's seam, each nil for none. Dispatch shows the tree
-// root LEGION-208 in needs_review at sequence 7, and the record has taken that event.
 func newAcceptanceHarness(t *testing.T, judge AcceptanceJudge, written func(context.Context, string)) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	return newAcceptanceHarnessOn(t, judge, written, nil)
 }
 
-// newAcceptanceHarnessOn is newAcceptanceHarness whose server takes locks as the daemon's issue
-// locks (Options.IssueLocks), nil for a set of the server's own.
 func newAcceptanceHarnessOn(t *testing.T, judge AcceptanceJudge, written func(context.Context, string), locks *issuelock.Locks) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -77,15 +71,13 @@ func newAcceptanceHarnessOn(t *testing.T, judge AcceptanceJudge, written func(co
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(), Handlers: []intake.Handler{facts}, Dispatch: statuses,
 		Acceptance: judge, AfterSignOffStatusWrite: written, IssueLocks: locks, AcceptanceRetryWait: time.Millisecond,
+		Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	recordSaw(t, h, "LEGION-208", "needs_review", "needs_review", 7)
 	return h, facts, statuses
 }
 
-// recordSaw sets what the daemon's record of key holds of Dispatch: own, the status the daemon
-// holds the issue at (record.Issue.Status), and shown at seq, the status and the sequence of the
-// newest Dispatch event the record has taken (DispatchStatus, LastDispatchSeq).
 func recordSaw(t *testing.T, h *harness, key, own, shown string, seq int64) {
 	t.Helper()
 	if _, err := h.store.Pool().Exec(t.Context(), "update issues set status = $2, dispatch_status = $3, last_dispatch_seq = $4 where key = $1",
@@ -94,12 +86,8 @@ func recordSaw(t *testing.T, h *harness, key, own, shown string, seq int64) {
 	}
 }
 
-// sign_off and close_root write their status in Dispatch, asking it to refuse the write over an
-// open child of another project, before they apply their fact: the judgement the workflow makes
-// read-only comes first, and its refusal writes nothing; Dispatch's refusal is SIGNOFF_CHILD_OPEN
-// naming each such child with its project and status, and applies nothing; and the sign-off's seam
-// runs once the write has landed and before the fact.
 func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
+	t.Parallel()
 	judge := &acceptanceJudge{}
 	var seen []string
 	var h *harness
@@ -118,7 +106,6 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 		return answer.Code, refused(t, answer, answer.Code, "SIGNOFF_CHILD_OPEN")
 	}
 
-	// The workflow refuses: nothing is written.
 	judge.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "SIGNOFF_OUTSIDE_ACCEPTING", Message: "LEGION-208 is in phase planning"}
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
 		http.StatusConflict, "SIGNOFF_OUTSIDE_ACCEPTING")
@@ -130,7 +117,6 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 	}
 	judge.refusal = nil
 
-	// Dispatch refuses over an open child of another project: nothing is applied.
 	statuses.foreignOpen = map[string][]dispatch.ForeignChild{"LEGION-208": {{Key: "OTHR-5", Project: "OTHR", Status: "triage"}, {Key: "OTHR-7", Project: "OTHR", Status: "in_progress"}}}
 	status, message := signOff()
 	if status != http.StatusConflict || !strings.Contains(message, "OTHR-5 (OTHR, triage), OTHR-7 (OTHR, in_progress)") || !strings.Contains(message, "Sign off again") {
@@ -141,7 +127,6 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 	}
 	statuses.foreignOpen = nil
 
-	// Taken: retro is written, then the seam runs, then the fact applies.
 	if status, message := signOff(); status != http.StatusOK {
 		t.Fatalf("the sign-off = %d %q, want 200", status, message)
 	}
@@ -151,12 +136,14 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 	if want := []string{"LEGION-208 retro with "}; !reflect.DeepEqual(seen, want) {
 		t.Fatalf("the seam saw %q, want Dispatch at retro and no fact applied yet: %q", seen, want)
 	}
-	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.SignOff{Issue: "LEGION-208", By: architect.token}) {
-		t.Fatalf("facts = %#v, want the sign-off", got)
+	entry := openStepOf(t.Context(), t, h, "LEGION-208")
+	if entry == (record.StepEntry{}) {
+		t.Fatal("the record of LEGION-208 holds no open run of a step; the sign-off names none and this proves nothing of it")
+	}
+	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.SignOff{Issue: "LEGION-208", By: architect.token, Generation: treeGeneration, Entry: entry}) {
+		t.Fatalf("facts = %#v, want the sign-off naming the run %+v", got, entry)
 	}
 
-	// close_root is judged as its own act and refused by Dispatch the same way, naming its act.
-	// The record takes the sign-off's retro, as the sign-off's own fact makes the daemon's take it.
 	recordSaw(t, h, "LEGION-208", "retro", "retro", 8)
 	statuses.foreignOpen = map[string][]dispatch.ForeignChild{"LEGION-208": {{Key: "OTHR-6", Project: "OTHR", Status: "backlog"}}}
 	answer := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "reason": "moot"}, nil)
@@ -169,10 +156,8 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 	}
 }
 
-// A fact that does not take after its status was written writes back the status Dispatch showed
-// before the write, unless the record no longer holds the issue in the workflow: then something
-// closed it since, and the done or the retro Dispatch shows stands.
 func TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
 	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "SIGNOFF_RESTING_ROOT_IN_WORKFLOW", Message: "LEGION-300 rests on LEGION-208"}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -182,12 +167,7 @@ func TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack(t *testing.T) {
 		t.Fatalf("Dispatch writes = %+v, want retro and then needs_review written back: %+v", statuses.writes, want)
 	}
 
-	if err := store.Transact(context.Background(), h.store.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(context.Background(), "update issues set phase = $2, status = 'done' where key = $1", "LEGION-208", string(phase.Done))
-		return err
-	}); err != nil {
-		t.Fatalf("take LEGION-208 out of the workflow: %v", err)
-	}
+	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.Status = phase.Done, "done" })
 	statuses.writes = nil
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
 		http.StatusConflict, "SIGNOFF_RESTING_ROOT_IN_WORKFLOW")
@@ -196,13 +176,8 @@ func TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack(t *testing.T) {
 	}
 }
 
-// An acceptance's write is sent under a key of its own, and an answer that settles nothing is sent
-// again under the same key and bytes, which Dispatch's keyed layer answers with how the first
-// attempt ended. A write whose answer was lost after Dispatch took it is answered landed by the
-// repeat, which runs nothing again, and the act goes on to its fact. A write Dispatch never
-// settles within the act is answered 502 with nothing applied, and its set-back stands, for the
-// outbox to fence the request and undo it if it landed.
 func TestAnAcceptanceWhoseAnswerWasLostIsSentAgainUnderItsKey(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	signOff := func() *httptest.ResponseRecorder {
@@ -210,7 +185,6 @@ func TestAnAcceptanceWhoseAnswerWasLostIsSentAgainUnderItsKey(t *testing.T) {
 		return h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
 	}
 
-	// Dispatch took the write and its answer was lost: the repeat under the key answers it landed.
 	statuses.lostAnswer = errors.New("read the answer of PATCH /api/v1/issues/LEGION-208: unexpected EOF")
 	if answer := signOff(); answer.Code != http.StatusOK {
 		t.Fatalf("the sign-off whose write landed and whose answer was lost = %d: %s, want 200", answer.Code, answer.Body)
@@ -219,7 +193,6 @@ func TestAnAcceptanceWhoseAnswerWasLostIsSentAgainUnderItsKey(t *testing.T) {
 		t.Fatalf("acceptance writes %q, facts %#v and %d keyed runs; want the one retro, run once, and its sign-off applied", statuses.acceptances, facts.recorded(), statuses.keyedRuns)
 	}
 
-	// Dispatch settles nothing within the act: nothing is applied, and the request's set-back stands.
 	h, facts, statuses = newAcceptanceHarness(t, nil, nil)
 	architect = newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.err = errors.New("dial tcp 127.0.0.1:8080: i/o timeout")
@@ -230,13 +203,8 @@ func TestAnAcceptanceWhoseAnswerWasLostIsSentAgainUnderItsKey(t *testing.T) {
 	setBackQueued(t, h, "LEGION-208", "retro", "needs_review", 7)
 }
 
-// A message lands between the act's read and its repeat. The repeat carries the first request's
-// key and bytes, so it cannot be fenced at the newer sequence: where the first attempt never ran,
-// Dispatch runs the repeat and refuses it ISSUE_CHANGED, a verdict on that request, so it never
-// lands; the act reads again, finds the status it read, and sends a new request under a new key at
-// the newer sequence, which lands. Where the first attempt landed and its answer was lost, the
-// repeat is answered landed, and the act runs nothing again.
 func TestAMessageBetweenTheReadAndTheRepeatChangesNothingAKeySettles(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                 string
 		firstLanded          bool
@@ -253,8 +221,6 @@ func TestAMessageBetweenTheReadAndTheRepeatChangesNothingAKeySettles(t *testing.
 				if attempt != 1 {
 					return dispatch.Issue{}, false, nil
 				}
-				// The first attempt: it lands or not, its answer is lost, and a message then moves
-				// the issue's sequence without changing its status.
 				if tc.firstLanded {
 					written := statuses.write(write.Issue, write.Status)
 					statuses.acceptances = append(statuses.acceptances, write.Issue+"="+write.Status)
@@ -281,9 +247,6 @@ func TestAMessageBetweenTheReadAndTheRepeatChangesNothingAKeySettles(t *testing.
 	}
 }
 
-// setBackQueued fails the test unless the one outbox row of issue is the set-back of an act's
-// request (queueSetBack): old written back over act, a record.ReassertStatusRow observed at seq,
-// the sequence the request was fenced on, and carrying nothing of the request's key.
 func setBackQueued(t *testing.T, h *harness, issue, act, old string, seq int64) {
 	t.Helper()
 	if rows := outboxRowsOf(t, h, issue); rows != 1 {
@@ -297,10 +260,8 @@ func setBackQueued(t *testing.T, h *harness, issue, act, old string, seq int64) 
 	}
 }
 
-// An acceptance's key fits Dispatch's bound on a key (dispatch.IdempotencyKeyMax, generated from
-// packages/contracts), for the longest act name and a long issue key, and two keys of one act
-// differ, since each names one request.
 func TestAnAcceptanceKeyFitsDispatchsBound(t *testing.T) {
+	t.Parallel()
 	act := acceptAct{act: "close_root", issue: "LONGPROJECTKEY-1234567"}
 	first, second := acceptanceKey(act), acceptanceKey(act)
 	if len(first) > dispatch.IdempotencyKeyMax || first == second {
@@ -308,11 +269,8 @@ func TestAnAcceptanceKeyFitsDispatchsBound(t *testing.T) {
 	}
 }
 
-// A refusal that names no key back is no verdict of Dispatch's keyed layer on the request, so its
-// code must not decide the act: an unechoed 409 FOREIGN_CHILD_OPEN is answered 502
-// DISPATCH_FAILED, not SIGNOFF_CHILD_OPEN "nothing was written", and the request's set-back stays
-// queued, since the write may still land.
 func TestAnUnechoedRefusalIsNoVerdictOnTheRequest(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.beforeAcceptance = func(dispatch.AcceptanceWrite, int) (dispatch.Issue, bool, error) {
@@ -327,12 +285,8 @@ func TestAnUnechoedRefusalIsNoVerdictOnTheRequest(t *testing.T) {
 	setBackQueued(t, h, "LEGION-208", "retro", "needs_review", 7)
 }
 
-// KEY_COMMITTED says a transaction of the key's request committed, which a close's settlement of
-// its documents does before its status. Where the issue's event log after the request's sequence
-// shows no status change of the daemon's, the status may still commit, so the request is answered
-// unsettled and its set-back stands, for the outbox's fence to settle; where it shows the daemon's
-// change, the write landed and the act goes on.
 func TestAKeyCommittedWithNoStatusChangeKeepsTheSetBack(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.beforeAcceptance = func(dispatch.AcceptanceWrite, int) (dispatch.Issue, bool, error) {
@@ -346,9 +300,8 @@ func TestAKeyCommittedWithNoStatusChangeKeepsTheSetBack(t *testing.T) {
 	setBackQueued(t, h, "LEGION-208", "retro", "needs_review", 7)
 }
 
-// Dispatch's refusal of the exact request means it never lands, so its set-back is deleted: left,
-// the outbox would post a fence on the issue for a write that is not coming.
 func TestAnAcceptanceDeletesItsSetBackWhereDispatchRefusedTheWrite(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := newAcceptanceHarness(t, nil, nil)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.foreignOpen = map[string][]dispatch.ForeignChild{"LEGION-208": {{Key: "OTHR-5", Project: "OTHR", Status: "triage"}}}
@@ -359,12 +312,8 @@ func TestAnAcceptanceDeletesItsSetBackWhereDispatchRefusedTheWrite(t *testing.T)
 	}
 }
 
-// The set-back of each request is queued before the act's write, so the write never lands with
-// nothing to undo it. A close_root whose fact is refused and whose write back fails too leaves
-// Dispatch at done for an issue the daemon still runs, which the status repair passes over: the
-// set-back stands, for the outbox to run once the act releases the issue. A write back that lands
-// deletes it, and a sign-off sees it queued already when its write has landed (the seam).
 func TestAnAcceptanceQueuesItsSetBackBeforeItsWrite(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
 	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "CLOSE_AFTER_PHASE_STARTED", Message: "LEGION-208 started its first phase"}
 	statuses.writeBackErr = errors.New("dial tcp 127.0.0.1:8080: i/o timeout")
@@ -402,12 +351,8 @@ func TestAnAcceptanceQueuesItsSetBackBeforeItsWrite(t *testing.T) {
 	}
 }
 
-// A sign-off whose plan moves the issue to a later step (`implementer acceptance:owner reviewer`)
-// accepts nothing, so nothing is written in Dispatch ahead of it and nothing is recorded to settle: its
-// fact is applied as any fact, and its transition's status row writes the next step's status.
-// Written ahead, retro would stand in Dispatch for an issue the daemon has not accepted, refusing
-// every registration on it and ending other projects' waits on it.
 func TestASignOffBeforeAnotherStepWritesNothingAhead(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newAcceptanceHarness(t, &acceptanceJudge{laterStep: true}, nil)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	if answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil); answer.Code != http.StatusOK {
@@ -418,17 +363,12 @@ func TestASignOffBeforeAnotherStepWritesNothingAhead(t *testing.T) {
 	}
 }
 
-// The judgement meets the fences of the architect's request before anything is written: a
-// sign-off on a generation the issue left since its route read it is refused
-// SIGNOFF_STALE_GENERATION, and Dispatch is not written.
 func TestAnAcceptanceTheRequestFenceRefusesWritesNothing(t *testing.T) {
+	t.Parallel()
 	h, statuses := newWorkflowAcceptanceHarness(t, func(context.Context, *harness, *workflow.Engine) {})
-	// The route reads generation 1; a generation of 0 is one the fence does not judge.
 	if _, err := h.store.Pool().Exec(t.Context(), "update issues set generation = 1 where key = 'LEGION-208'"); err != nil {
 		t.Fatalf("put LEGION-208 on generation 1: %v", err)
 	}
-	// A new generation of the issue commits after the route read the record and before its
-	// judgement, as a re-parent or a new run does: at the route's read of Dispatch.
 	statuses.beforeRead = func(ctx context.Context, issue string) {
 		statuses.beforeRead = nil
 		if _, err := h.store.Pool().Exec(ctx, "update issues set generation = generation + 1 where key = $1", issue); err != nil {
@@ -446,22 +386,15 @@ func TestAnAcceptanceTheRequestFenceRefusesWritesNothing(t *testing.T) {
 	}
 }
 
-// newWorkflowAcceptanceHarness is newAcceptanceHarness with the workflow itself as the judgement
-// and as the handler of each fact, and LEGION-208 recorded in accepting at generation 1, as an
-// admitted issue is, so a sign-off is taken or refused as the daemon takes it. written is the
-// sign-off's seam, given the harness and the engine. Dispatch shows LEGION-208 in needs_review at
-// sequence 7, and the record has taken that event.
 func newWorkflowAcceptanceHarness(t *testing.T, written func(ctx context.Context, h *harness, engine *workflow.Engine)) (*harness, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	statuses := &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", Status: "needs_review", LastSeq: 7}}}
 	seedTree(t, h, "LEGION-208")
-	if _, err := h.store.Pool().Exec(t.Context(), "update issues set phase = $1, generation = 1, status = 'needs_review', dispatch_status = 'needs_review', last_dispatch_seq = 7 where key = 'LEGION-208'",
-		string(phase.Accepting)); err != nil {
-		t.Fatalf("put LEGION-208 in accepting: %v", err)
-	}
+	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })
+	recordSaw(t, h, "LEGION-208", "needs_review", "needs_review", 7)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Grants: credential.New(nil), Pool: h.store.Pool(), Record: records, Handlers: []intake.Handler{engine}, Dispatch: statuses,
@@ -470,7 +403,6 @@ func newWorkflowAcceptanceHarness(t *testing.T, written func(ctx context.Context
 	return h, statuses
 }
 
-// recordedPhase is the phase the daemon records issue in.
 func recordedPhase(t *testing.T, h *harness, issue string) phase.Phase {
 	t.Helper()
 	var at string
@@ -480,23 +412,26 @@ func recordedPhase(t *testing.T, h *harness, issue string) phase.Phase {
 	return phase.Phase(at)
 }
 
-// Two sign-offs of one issue can both pass the judgement before either records. Here the other
-// one's fact takes the issue to retro while this one waits between its Dispatch write and its own
-// fact, which the workflow then refuses: the run of accepting it read no longer stands
-// (SIGNOFF_STALE_ENTRY, the fence every architect's request about that run meets). Dispatch keeps
-// the retro the daemon records, not the needs_review this sign-off read before its write.
-func TestASignOffThatLosesToAnotherLeavesTheAcceptanceInDispatch(t *testing.T) {
-	h, statuses := newWorkflowAcceptanceHarness(t, func(ctx context.Context, h *harness, engine *workflow.Engine) {
-		// The other sign-off is built as the route builds it: its architect's claim and the run of
-		// accepting it read (openStep).
-		var entry record.StepEntry
-		if err := store.TransactWith(ctx, h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			entry, err = record.NewStore().OpenStep(ctx, tx, "LEGION-208")
-			return err
-		}); err != nil {
-			t.Fatalf("read the run LEGION-208 stands in: %v", err)
+func openStepOf(ctx context.Context, t *testing.T, h *harness, issue string) record.StepEntry {
+	t.Helper()
+	var entry record.StepEntry
+	if err := store.TransactWith(ctx, h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		recorded, err := record.NewStore().Issue(ctx, tx, issue)
+		if err != nil || recorded == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", issue, err, recorded != nil)
 		}
+		entry, err = record.NewStore().OpenStep(ctx, tx, issue, recorded.Generation, "")
+		return err
+	}); err != nil {
+		t.Fatalf("read the run %s stands in: %v", issue, err)
+	}
+	return entry
+}
+
+func TestASignOffThatLosesToAnotherLeavesTheAcceptanceInDispatch(t *testing.T) {
+	t.Parallel()
+	h, statuses := newWorkflowAcceptanceHarness(t, func(ctx context.Context, h *harness, engine *workflow.Engine) {
+		entry := openStepOf(ctx, t, h, "LEGION-208")
 		result, err := intake.ApplyFact(ctx, h.store.Pool(), "api", "the-other-sign-off",
 			intake.SignOff{Issue: "LEGION-208", By: rootArchitect208, Entry: entry}, engine)
 		if err != nil || result.Refusal != nil {
@@ -514,18 +449,12 @@ func TestASignOffThatLosesToAnotherLeavesTheAcceptanceInDispatch(t *testing.T) {
 	}
 }
 
-// The control of the race above, on the same workflow: the sign-off's fact is refused for an issue
-// beneath it that entered the workflow after the judgement, the record still holds the issue in
-// accepting, and Dispatch gets back the needs_review it showed before the write.
 func TestASignOffRefusedInPlaceWritesBackTheStatusItReplaced(t *testing.T) {
+	t.Parallel()
 	h, statuses := newWorkflowAcceptanceHarness(t, func(ctx context.Context, h *harness, _ *workflow.Engine) {
 		parent := "LEGION-208"
-		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: "LEGION-208", Project: testProject, Title: "LEGION-209", Parent: &parent, Phase: phase.Planning, Status: "in_progress"})
-		}); err != nil {
-			t.Fatalf("record LEGION-209 beneath LEGION-208: %v", err)
-		}
+		recordtest.Seed(t, h.store.Pool(), record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: "LEGION-208", Project: testProject, Title: "LEGION-209", Parent: &parent, Generation: 1, Status: "in_progress"}, phase.Planning)
 	})
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
@@ -538,17 +467,14 @@ func TestASignOffRefusedInPlaceWritesBackTheStatusItReplaced(t *testing.T) {
 	}
 }
 
-// The admission pass can move the issue from accepting to awaiting_children between the judgement
-// and the fact, which the workflow then refuses. The record holds no acceptance, and a phase that
-// waits writes no status of its own (workflow.PhaseStatus), so only the write back takes Dispatch
-// off the retro that every other project's daemon reads as an acceptance.
 func TestASignOffRefusedAfterAnotherMoveWritesBackTheStatusItReplaced(t *testing.T) {
+	t.Parallel()
 	var h *harness
 	h, facts, statuses := newAcceptanceHarness(t, nil, func(ctx context.Context, issue string) {
-		if _, err := h.store.Pool().Exec(ctx, `update issues set phase = $2, children_wait_start = 'testing', children_wait_task = 'Run the tests.',
-			children_wait_reason = 'OTHR-5 is open', children_wait_since = now() where key = $1`, issue, string(phase.AwaitingChildren)); err != nil {
-			t.Fatalf("move %s to awaiting_children: %v", issue, err)
-		}
+		setIssue(t, h, issue, func(stands *record.Issue) {
+			stands.Phase = phase.AwaitingChildren
+			stands.ChildrenWait = &record.ChildrenWait{Start: phase.Testing, Task: "Run the tests.", Reason: "OTHR-5 is open", Since: time.Now()}
+		})
 	})
 	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "WAITING_ON_CHILDREN", Message: "LEGION-208 waits on its children"}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -559,10 +485,8 @@ func TestASignOffRefusedAfterAnotherMoveWritesBackTheStatusItReplaced(t *testing
 	}
 }
 
-// A person closes the issue in Dispatch after the sign-off's retro write and before the event of
-// that close reaches the daemon, and the sign-off's fact is then refused. Dispatch no longer shows
-// the sign-off's own write, so nothing is written back over the person's done.
 func TestARefusedSignOffLeavesAPersonsLaterCloseInDispatch(t *testing.T) {
+	t.Parallel()
 	var statuses *statusRecorder
 	h, facts, shown := newAcceptanceHarness(t, nil, func(_ context.Context, issue string) {
 		statuses.moved(issue, "done")
@@ -577,11 +501,8 @@ func TestARefusedSignOffLeavesAPersonsLaterCloseInDispatch(t *testing.T) {
 	}
 }
 
-// An event that leaves the status as the sign-off wrote it, a message on the issue, moves the
-// sequence between the write and the write back. The write back is refused at the write's sequence
-// (ISSUE_CHANGED), reads the issue again, finds the sign-off's retro still there, and writes back
-// at the sequence it read.
 func TestARefusedSignOffWritesBackOverAnEventThatKeptItsStatus(t *testing.T) {
+	t.Parallel()
 	var statuses *statusRecorder
 	h, facts, shown := newAcceptanceHarness(t, nil, func(_ context.Context, issue string) {
 		moved := statuses.issues[issue]
@@ -598,11 +519,8 @@ func TestARefusedSignOffWritesBackOverAnEventThatKeptItsStatus(t *testing.T) {
 	}
 }
 
-// A sign-off whose caller goes away after its retro write finishes the act all the same: the write
-// landed in Dispatch, so a caller leaving must not undo it. Its fact is applied, and Dispatch keeps
-// the retro the daemon then records; a fact the workflow refuses still writes the status back,
-// since that write back repairs what the daemon itself wrote in Dispatch.
 func TestASignOffWhoseCallerWentAwayAfterItsWriteFinishesTheAct(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		refusal *intake.Refusal
@@ -642,13 +560,8 @@ func TestASignOffWhoseCallerWentAwayAfterItsWriteFinishesTheAct(t *testing.T) {
 	}
 }
 
-// Two acceptances of one issue run one after the other: the second reads Dispatch, is judged and
-// writes only once the first has settled, so it never reads the first one's write as the status
-// to write back. The second is seen blocked on the issue's lock through issuelock.Locks.Waiting
-// while the first stands between its own write and its fact, so the test times no window: either
-// the second writes or ends while the first holds the lock, which fails at once, or it is seen
-// waiting on that lock.
 func TestASecondAcceptanceOfAnIssueWaitsForTheFirstToSettle(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	overlapped := make(chan struct{}, 1)
 	second := make(chan *httptest.ResponseRecorder, 1)
@@ -674,14 +587,12 @@ func TestASecondAcceptanceOfAnIssueWaitsForTheFirstToSettle(t *testing.T) {
 			if issue != "LEGION-208" {
 				t.Errorf("the second sign-off waited on the lock of %s, want LEGION-208", issue)
 			}
-			// The first's fact has the daemon take its retro, which the stand-in handler does not
-			// record: the second then reads a retro the record holds, not a move it has not taken.
 			if _, err := h.store.Pool().Exec(context.Background(),
 				"update issues set status = 'retro', dispatch_status = 'retro', last_dispatch_seq = 8 where key = 'LEGION-208'"); err != nil {
 				t.Errorf("record LEGION-208's retro: %v", err)
 			}
-		case <-time.After(time.Minute):
-			t.Error("the second sign-off neither wrote, ended nor waited on the issue's lock within a minute")
+		case <-testwait.Context(t).Done():
+			t.Error("the second sign-off neither wrote, ended nor waited on the issue's lock before the test binary's deadline")
 		}
 	}, locks)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -689,21 +600,14 @@ func TestASecondAcceptanceOfAnIssueWaitsForTheFirstToSettle(t *testing.T) {
 	if first := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": grants[0], "issue": "LEGION-208"}, nil); first.Code != http.StatusOK {
 		t.Fatalf("the first sign-off = %d %s, want 200", first.Code, first.Body)
 	}
-	select {
-	case answer := <-second:
-		if answer.Code != http.StatusOK {
-			t.Fatalf("the second sign-off = %d %s, want 200", answer.Code, answer.Body)
-		}
-	case <-time.After(time.Minute):
-		t.Fatal("the second sign-off did not end within a minute of the first")
+	if answer := testwait.Receive(t, "the second sign-off to end after the first", second); answer.Code != http.StatusOK {
+		t.Fatalf("the second sign-off = %d %s, want 200", answer.Code, answer.Body)
 	}
 	if want := []string{"LEGION-208=retro", "LEGION-208=retro"}; !reflect.DeepEqual(statuses.acceptances, want) {
 		t.Fatalf("acceptance writes = %q, want %q", statuses.acceptances, want)
 	}
 }
 
-// movedWhileJudged is a judgement of sign_off and close_root before which move runs: what someone
-// does in Dispatch after the route read the issue and before the route's own write.
 type movedWhileJudged struct {
 	AcceptanceJudge
 	move func(ctx context.Context, issue string)
@@ -719,12 +623,8 @@ func (j movedWhileJudged) CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact 
 	return j.AcceptanceJudge.CloseRootRefusal(ctx, tx, fact)
 }
 
-// A person moves the issue in Dispatch after the route read it and before the route's own write:
-// closes it under a sign-off, parks it under a close_root. The route writes at the sequence of its
-// read, so Dispatch refuses the write, nothing is written over the person's move and nothing is
-// recorded, and the route answers 409 ISSUE_CHANGED naming the status the person set. The control
-// of each act moves nothing, and the act is taken.
 func TestAnAcceptanceWritesNothingOverAPersonsMoveSinceItsRead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, route, writes, moved string
 		body                       map[string]any
@@ -773,10 +673,8 @@ func TestAnAcceptanceWritesNothingOverAPersonsMoveSinceItsRead(t *testing.T) {
 	}
 }
 
-// An event that leaves the status as the route read it, a message, moves the sequence between the
-// read and the write. Dispatch refuses the write at the read's sequence; the route reads the issue
-// again, finds the status it read there, and writes at that read's sequence.
 func TestAnAcceptanceWritesAtANewReadOverAnEventThatKeptTheStatus(t *testing.T) {
+	t.Parallel()
 	var statuses *statusRecorder
 	judge := movedWhileJudged{AcceptanceJudge: &acceptanceJudge{}, move: func(_ context.Context, issue string) {
 		moved := statuses.issues[issue]
@@ -795,29 +693,18 @@ func TestAnAcceptanceWritesAtANewReadOverAnEventThatKeptTheStatus(t *testing.T) 
 	}
 }
 
-// A person moved the issue in Dispatch before the route read it, and the daemon has not taken that
-// move yet: Dispatch shows, past the newest event the record took, a status that is neither the one
-// that event showed nor the one the daemon holds the issue at, and its log names someone other than
-// the daemon as the one who changed it. The route writes nothing over the move and records nothing,
-// and answers 409 ISSUE_CHANGED naming the status Dispatch shows and who moved it. Written over, a
-// person's close would be reopened as retro, and its event, once taken, would take the record out
-// of the workflow while Dispatch kept the retro, which no repair puts back. A status the daemon
-// itself holds the issue at, which Dispatch shows before its echo comes back, the daemon's own
-// earlier write whose event is still on its way, and an event that kept the status, a message, are
-// no such move: the act is taken over each.
 func TestAnAcceptanceWritesNothingOverAPersonsMoveTheDaemonHasNotTaken(t *testing.T) {
+	t.Parallel()
 	closeBody := map[string]any{"reason": "The human decided no change is needed."}
 	person := statusEvent{seq: 8, kind: "user", id: "alice"}
 	daemon := statusEvent{seq: 8, kind: "session", id: dispatch.DaemonSession("LEGION-208")}
 	for _, tc := range []struct {
 		name, route, writes string
 		body                map[string]any
-		// own, saw and sawSeq are what the record holds (recordSaw); shows and at are what
-		// Dispatch shows when the route reads it, and log is its status changes after sawSeq.
-		own, saw, shows string
-		sawSeq, at      int64
-		log             []statusEvent
-		moved           bool
+		own, saw, shows     string
+		sawSeq, at          int64
+		log                 []statusEvent
+		moved               bool
 	}{
 		{name: "sign_off over a person's close", route: "/legion/v1/signoff", writes: "retro",
 			own: "needs_review", saw: "needs_review", sawSeq: 7, shows: "done", at: 8, log: []statusEvent{person}, moved: true},
@@ -864,10 +751,8 @@ func TestAnAcceptanceWritesNothingOverAPersonsMoveTheDaemonHasNotTaken(t *testin
 	}
 }
 
-// Dispatch's refusal of the write that lacks Dispatch's own body, a proxy's 5xx in front of it,
-// names no code (dispatch.Error.Code is empty). The route still answers a code a caller can branch
-// on, DISPATCH_FAILED, and records nothing; a refusal Dispatch coded keeps its code.
 func TestAnAcceptanceWriteRefusedWithNoCodeAnswersDispatchFailed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  *dispatch.Error
@@ -889,23 +774,15 @@ func TestAnAcceptanceWriteRefusedWithNoCodeAnswersDispatchFailed(t *testing.T) {
 	}
 }
 
-// With Dispatch's parent status rule on (R24), close_root's flagged done is refused 409
-// PARENT_STATUS_CONFLICT, ahead of the open-child check, naming every issue that holds the rule
-// with its relation. Over the daemon's real Dispatch client, against a stand-in Dispatch that
-// answers so, close_root answers 409 SIGNOFF_CHILD_OPEN naming the children, an iceboxed child of
-// another project among them, and not the parent; it applies no fact, writes nothing back and
-// leaves the record as it was. With the rule off, a flagged write is refused FOREIGN_CHILD_OPEN,
-// which TestAnAcceptanceIsWrittenInDispatchBeforeItsFact pins.
 func TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *testing.T) {
+	t.Parallel()
 	var patches []map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		// Dispatch's keyed layer names a keyed request's key back on every answer.
 		if key := r.Header.Get(dispatch.IdempotencyKeyHeader); key != "" {
 			w.Header().Set(dispatch.IdempotencyKeyHeader, key)
 		}
 		switch {
-		// The daemon reads one issue through its row (dispatch.Client.IssueRow).
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/LEGION-208" && r.URL.RawQuery == "exclude=artifacts":
 			_, _ = w.Write([]byte(`{"key":"LEGION-208","title":"LEGION-208","status":"todo","last_seq":7}`))
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/LEGION-208":
@@ -930,7 +807,7 @@ func TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *tes
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(), Handlers: []intake.Handler{facts},
-		Dispatch: dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", nil)), Acceptance: &acceptanceJudge{},
+		Dispatch: dispatch.New(server.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil)), Acceptance: &acceptanceJudge{},
 	}).Handler
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	recordSaw(t, h, "LEGION-208", "todo", "todo", 7)
@@ -953,5 +830,94 @@ func TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *tes
 	if err := h.store.Pool().QueryRow(t.Context(), "select status, dispatch_status, last_dispatch_seq from issues where key = 'LEGION-208'").Scan(&status, &shown, &seq); err != nil ||
 		status != "todo" || shown != "todo" || seq != 7 {
 		t.Fatalf("the record of LEGION-208 = %s, %s at %d (%v), want todo, todo at 7 as it was", status, shown, seq, err)
+	}
+}
+
+func seedSinksPlan(t *testing.T, h *harness, oneSink bool) {
+	t.Helper()
+	const key = "LEGION-208"
+	version := record.PlanVersion{Issue: key, Generation: treeGeneration, Version: 5, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+		GivenBy: rootArchitect208, GivenAt: time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)}
+	tasks := []record.PlanTask{
+		{Issue: key, Generation: treeGeneration, Task: "a", PlanVersion: 5, BlockText: "Task a.", State: record.TaskWaiting},
+		{Issue: key, Generation: treeGeneration, Task: "b", PlanVersion: 5, BlockText: "Task b.", State: record.TaskWaiting},
+	}
+	steps := []record.PlanStep{
+		{Issue: key, Generation: treeGeneration, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-a"},
+		{Issue: key, Generation: treeGeneration, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-b"},
+	}
+	if oneSink {
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: treeGeneration, Task: "z", PlanVersion: 5, BlockText: "Task z.",
+			Needs: []string{"a", "b"}, State: record.TaskWaiting})
+		steps = append(steps, record.PlanStep{Issue: key, Generation: treeGeneration, Task: "z", Position: 1, Role: "implementer",
+			Type: "implementation", Agent: "implementer-z"})
+	}
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "delete from plan_tasks where issue = $1 and generation = $2", key, int64(treeGeneration)); err != nil {
+			return err
+		}
+		return record.NewStore().PutPlan(ctx, tx, version, tasks, steps)
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+}
+
+func TestTheSignOffAndCloseRoutesOfAHeldPlanAnswerTheHold(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		oneSink bool
+	}{
+		{name: "held"},
+		{name: "control: one sink", oneSink: true},
+	} {
+		t.Run("sign_off: "+tc.name, func(t *testing.T) {
+			h, statuses := newWorkflowAcceptanceHarness(t, func(context.Context, *harness, *workflow.Engine) {})
+			seedSinksPlan(t, h, tc.oneSink)
+			rows := outboxRowsOf(t, h, "LEGION-208")
+			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+			answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
+			heldAnswer := answer.Code == http.StatusConflict && strings.Contains(answer.Body.String(), "PLAN_SINKS_HELD")
+			switch {
+			case !tc.oneSink && (!heldAnswer || !strings.Contains(answer.Body.String(), "registers a new version of the plan (register_plan)")):
+				t.Fatalf("the owning architect's sign_off of the held LEGION-208 = %d %s, want 409 PLAN_SINKS_HELD with the words that name the version",
+					answer.Code, answer.Body)
+			case tc.oneSink && heldAnswer:
+				t.Fatalf("the sign_off of the one-sink LEGION-208 = %d %s, want no answer of the hold", answer.Code, answer.Body)
+			}
+			if !tc.oneSink && (len(statuses.writes) != 0 || outboxRowsOf(t, h, "LEGION-208") != rows) {
+				t.Fatalf("Dispatch writes %+v and %d outbox rows (%d before), want none written: the hold is answered before anything is written",
+					statuses.writes, outboxRowsOf(t, h, "LEGION-208"), rows)
+			}
+		})
+		t.Run("close_root: "+tc.name, func(t *testing.T) {
+			github := newHeldRootGitHub(t)
+			github.compareStatus = http.StatusInternalServerError
+			h, statuses, architect := heldRootWorkflowHarness(t, github)
+			seedSinksPlan(t, h, tc.oneSink)
+			rows := outboxRowsOf(t, h, "LEGION-208")
+			answer := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
+				"grantId": architect.grant(t), "issue": "LEGION-208", "reason": "The person answered: close it.",
+			}, nil)
+			if tc.oneSink {
+				refused(t, answer, http.StatusBadGateway, "CLOSE_BRANCHES_UNREAD")
+				if len(github.paths()) == 0 {
+					t.Fatalf("the close of the one-sink LEGION-208 asked GitHub nothing, want its branches read")
+				}
+			} else {
+				if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "PLAN_SINKS_HELD") ||
+					!strings.Contains(answer.Body.String(), "registers a new version of the plan (register_plan)") {
+					t.Fatalf("the owning architect's close_root of the held LEGION-208 = %d %s, want 409 PLAN_SINKS_HELD with the words that name the version",
+						answer.Code, answer.Body)
+				}
+				if paths := github.paths(); len(paths) != 0 {
+					t.Fatalf("the close of the held LEGION-208 asked GitHub for %q, want nothing: the hold is answered before the branches are read", paths)
+				}
+			}
+			if len(statuses.writes) != 0 || len(statuses.acceptances) != 0 || outboxRowsOf(t, h, "LEGION-208") != rows {
+				t.Fatalf("Dispatch writes %+v, acceptances %q and %d outbox rows (%d before), want none written", statuses.writes, statuses.acceptances,
+					outboxRowsOf(t, h, "LEGION-208"), rows)
+			}
+		})
 	}
 }

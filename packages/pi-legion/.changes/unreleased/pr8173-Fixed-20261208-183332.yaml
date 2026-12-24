@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Skill-scenario jobs and label checkouts install workspace dependencies without lifecycle scripts, preserving their frozen-lockfile and forced-install choices.
+time: 2026-12-08T18:33:32Z
+custom:
+  Issue: pr8173

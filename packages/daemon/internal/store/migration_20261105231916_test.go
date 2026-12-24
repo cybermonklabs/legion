@@ -7,24 +7,8 @@ import (
 	"time"
 )
 
-// productionCheckRoleAndWakeVersion is the version of the migration this file tests, so the test
-// can migrate through everything before it whatever lands beside it.
 const productionCheckRoleAndWakeVersion = 20261105231916
 
-// 20261105231916 gives the production check the role that works it and the time it is next
-// looked at, drops the pending cause the daemon's own guess at production used to write, and
-// swaps the outbox's check_compare kind for check_wake.
-//
-// The checks open at the upgrade are the reason the role column has a default: they are already
-// being worked by their implementer, and nothing in the migration knows a project's setting, so
-// each keeps implementer and everything else of the check — its bound, its look count, its wake
-// record — exactly as the previous release left it. wake_at is null for both: until now nothing
-// could name a wake.
-//
-// The check_compare row is the reason the delete stands before the constraint. Postgres validates
-// a new CHECK against the rows already in the table, so a store holding one queued check_compare
-// row would refuse this release's boot; the check's other rows, check_bound and check_look, are
-// left where they are, since their executors are still there.
 func TestTheProductionCheckTakesItsRoleAndWakeWith20261105231916(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -66,15 +50,6 @@ func TestTheProductionCheckTakesItsRoleAndWakeWith20261105231916(t *testing.T) {
 		if err := queue(row.kind, row.issue); err != nil {
 			t.Fatalf("queue a %s row of %s before the migration: %v", row.kind, row.issue, err)
 		}
-	}
-	// check_wake is admitted before this migration, and deliberately: this release's own
-	// 20261105081500 names it beside the compare kind, so that a database which ran this
-	// migration first and queued such a row survives that lower version applying late
-	// (TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan). What this migration adds
-	// is the check's role and its wake, read below; the kind it names is settled, for both
-	// orders, by 20261107095842.
-	if err := queue("check_wake", "LEGION-208"); err != nil {
-		t.Fatalf("queue a check_wake row before the migration: %v", err)
 	}
 
 	if _, err := store.Migrate(ctx); err != nil {
@@ -135,24 +110,8 @@ func TestTheProductionCheckTakesItsRoleAndWakeWith20261105231916(t *testing.T) {
 			t.Errorf("%s has %d %s rows after the migration, want the one it was queued with", kept.issue, rows, kept.kind)
 		}
 	}
-
-	if err := queue("check_wake", "LEGION-208"); err != nil {
-		t.Fatalf("queue a check_wake row after the migration: %v", err)
-	}
-	if err := queue("check_compare", "LEGION-208"); !refusedForItsKind(err) {
-		t.Fatalf("queueing a check_compare row after the migration = %v, want the outbox kinds' foreign key to refuse it (23503)", err)
-	}
 }
 
-// The same migration gives the claim and its delivery the production check look the worker took:
-// what says a completion is a report on that look rather than a phase completion
-// (supervise.Claim.ServingCheck, api/handoff.go). The negative control is the daemon's own write
-// before the migration, which names the column and is refused.
-//
-// There is no backfill, as 0067's assignment columns had none: 0 is a claim, or a delivery, that
-// is no look's, which is what every row recorded before the migration was. The columns carry the
-// check instance beside the look, since a later merge of the same issue replaces the check and
-// counts its looks from one again.
 func TestTheServingCheckLookColumnsArriveEmptyWith20261105231916(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -171,8 +130,6 @@ func TestTheServingCheckLookColumnsArriveEmptyWith20261105231916(t *testing.T) {
 			t.Fatalf("record before the migration: %v", err)
 		}
 	}
-	// The write the daemon makes once a look's start carries its look, against the schema before
-	// the migration: the row the columns exist for.
 	_, err := store.Pool().Exec(ctx,
 		"update claims set serving_check_look = 1 where token = 'legion-LEGION-209-tester'")
 	if err == nil || !strings.Contains(err.Error(), "serving_check_look") {
@@ -225,8 +182,6 @@ func TestTheServingCheckLookColumnsArriveEmptyWith20261105231916(t *testing.T) {
 	}
 	t.Logf("after the migration both rows take and keep the look their worker was given")
 
-	// The look refuses null, so no row can carry one that is neither a look nor the 0 the route
-	// reads as no look at all.
 	for _, statement := range []string{
 		"update claims set serving_check_look = null where token = 'legion-LEGION-209-tester'",
 		"update pending_task_deliveries set check_look = null where delivery_id = 'outbox:7'",

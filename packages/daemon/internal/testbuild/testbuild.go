@@ -1,34 +1,33 @@
-// Package testbuild builds a command of this checkout's envoy module once per test process,
-// however many of a package's tests run it. A `go build` of cmd/dispatch is seconds on a warm
-// build cache and most of a minute on a cold one, and the tests that run a real Dispatch or a real
-// listener paid it once each.
-//
-// It is an ordinary package rather than a _test.go file so every test package can import it; Go
-// cannot share test-only code across packages. The binaries go into one directory of the process,
-// which Main removes: a test's own temporary directory is gone before the next test runs.
 package testbuild
 
 import (
+	"debug/buildinfo"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime/debug"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
-// RootEnv names the checkout whose packages/envoy is built. A driver that runs one checkout's
-// tests against another's sources sets it (internal/daemon's handoff records live proof); unset,
-// the checkout the test runs in is built.
 const RootEnv = "LEGION_E2E_REPO_ROOT"
 
-// shared is this test process's build directory and the build of each command. Main sets main
-// before the package's tests run; EnvoyBinary refuses to run without it, since only Main removes
-// the directory.
+const PrebuiltEnv = "LEGION_E2E_PREBUILT_ENVOY"
+
+const (
+	dispatchCommand = "./cmd/dispatch"
+	dispatchTestTag = "testhooks"
+)
+
 var shared struct {
 	main bool
 
@@ -37,19 +36,16 @@ var shared struct {
 	builds map[string]*build
 }
 
-// build is one command's binary, built on first use.
 type build struct {
 	once sync.Once
 	path string
 	err  error
 }
 
-// EnvoyBinary is the path of the envoy module's command — "./cmd/dispatch", "./cmd/listener" —
-// built once per test process and gone when the process ends.
 func EnvoyBinary(t testing.TB, command string) string {
 	t.Helper()
 	if !shared.main {
-		t.Fatal("testbuild.EnvoyBinary needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(m.Run)) }")
+		t.Fatal("testbuild.EnvoyBinary needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(func() int { return testwait.Run(m) })) }")
 	}
 	built := memo(command)
 	built.once.Do(func() { built.path, built.err = buildEnvoy(command) })
@@ -59,13 +55,13 @@ func EnvoyBinary(t testing.TB, command string) string {
 	return built.path
 }
 
-// Main runs a package's tests and removes the directory their binaries were built into, answering
-// run's code — 1 instead of 0 when the removal failed, so a directory left behind is a red run.
-//
-// It takes run rather than *testing.M so a package that has a TestMain of its own composes the
-// two:
-//
-//	func TestMain(m *testing.M) { os.Exit(testbuild.Main(func() int { return testnats.Main(m) })) }
+func Dir() (string, error) {
+	if !shared.main {
+		return "", errors.New("testbuild.Dir needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(m.Run)) }")
+	}
+	return buildDir()
+}
+
 func Main(run func() int) int {
 	shared.main = true
 	code := run()
@@ -84,7 +80,6 @@ func Main(run func() int) int {
 	return code
 }
 
-// memo is command's build, the same one for every caller of this process.
 func memo(command string) *build {
 	shared.mu.Lock()
 	defer shared.mu.Unlock()
@@ -97,10 +92,17 @@ func memo(command string) *build {
 	return shared.builds[command]
 }
 
-// buildEnvoy builds command into the process's build directory and logs one line naming it and
-// how long it took: a run that logs two of one command has lost the memoisation this package
-// exists for.
 func buildEnvoy(command string) (string, error) {
+	if binary, configured, err := bazelBinary(command, os.Getenv); configured {
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(os.Stderr, "testbuild: took %s from Bazel runfiles\n", command)
+		return binary, nil
+	}
+	if prebuilt := os.Getenv(PrebuiltEnv); prebuilt != "" {
+		return prebuiltBinary(prebuilt, command)
+	}
 	module, err := envoyModule()
 	if err != nil {
 		return "", err
@@ -111,15 +113,103 @@ func buildEnvoy(command string) (string, error) {
 	}
 	binary := filepath.Join(dir, path.Base(command))
 	started := time.Now()
-	build := exec.Command("go", "build", "-C", module, "-o", binary, command)
-	if output, err := build.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("build %s in %s: %v\n%s", command, module, err, output)
+	args := []string{"build", "-C", module, "-o", binary}
+	if command == dispatchCommand {
+		args = append(args, "-tags", dispatchTestTag)
+	}
+	build := exec.Command("go", append(args, command)...)
+	if _, err := testgo.Output(build); err != nil {
+		return "", fmt.Errorf("build %s in %s: %v", command, module, err)
 	}
 	fmt.Fprintf(os.Stderr, "testbuild: built %s in %s\n", command, time.Since(started).Round(time.Millisecond))
 	return binary, nil
 }
 
-// buildDir is the one directory this process builds into, made on first use.
+func prebuiltBinary(prebuilt, command string) (string, error) {
+	binary := filepath.Join(prebuilt, path.Base(command))
+	if info, err := os.Stat(binary); err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return "", fmt.Errorf("%s names %s, which holds no executable %s", PrebuiltEnv, prebuilt, path.Base(command))
+	}
+	if command == dispatchCommand {
+		info, err := buildinfo.ReadFile(binary)
+		if err != nil || !builtWithTesthooks(info) {
+			reason := "was built without -tags " + dispatchTestTag
+			if err != nil {
+				reason = fmt.Sprintf("has no build settings to read (%v)", err)
+			}
+			return "", fmt.Errorf("%s names %s, whose dispatch %s: build it in packages/envoy with `go build -tags %s -o %s %s`",
+				PrebuiltEnv, prebuilt, reason, dispatchTestTag, binary, dispatchCommand)
+		}
+	}
+	fmt.Fprintf(os.Stderr, "testbuild: took %s from %s (%s)\n", command, prebuilt, PrebuiltEnv)
+	return binary, nil
+}
+
+func builtWithTesthooks(info *debug.BuildInfo) bool {
+	for _, setting := range info.Settings {
+		if setting.Key == "-tags" && slices.Contains(strings.Split(setting.Value, ","), dispatchTestTag) {
+			return true
+		}
+	}
+	return false
+}
+
+func bazelBinary(command string, getenv func(string) string) (string, bool, error) {
+	if getenv("LEGION_TEST_BUILD_BAZEL") == "" {
+		return "", false, nil
+	}
+	if root := getenv(RootEnv); root != "" && !ownTree(root, getenv("TEST_TMPDIR")) {
+		return "", true, fmt.Errorf("%s selects the checkout %s, but Bazel uses binaries from its own tree; run the live proof outside Bazel, or name the test's own copy of its files under TEST_TMPDIR", RootEnv, root)
+	}
+	if getenv(PrebuiltEnv) != "" {
+		return "", true, fmt.Errorf("%s selects other binaries, but Bazel uses binaries from its own tree", PrebuiltEnv)
+	}
+	var variable string
+	switch command {
+	case "./cmd/dispatch":
+		variable = "LEGION_TEST_BUILD_DISPATCH"
+	case "./cmd/listener":
+		variable = "LEGION_TEST_BUILD_LISTENER"
+	case "./cmd/dev-oidc-issuer":
+		variable = "LEGION_TEST_BUILD_OIDC_ISSUER"
+	case "./internal/testnats/cmd/natsd":
+		variable = "LEGION_TEST_BUILD_NATSD"
+	case "./internal/testnats/cmd/fixturebuckets":
+		variable = "LEGION_TEST_BUILD_FIXTUREBUCKETS"
+	default:
+		return "", true, fmt.Errorf("no Bazel runfile declared for %s", command)
+	}
+	root, relative := getenv("TEST_SRCDIR"), getenv(variable)
+	if root == "" || relative == "" {
+		return "", true, fmt.Errorf("Bazel runfile for %s requires TEST_SRCDIR and %s", command, variable)
+	}
+	binary, err := Runfile(root, relative)
+	if err != nil {
+		return "", true, fmt.Errorf("Bazel runfile for %s: %w", command, err)
+	}
+	return binary, true, nil
+}
+
+func ownTree(root, tmp string) bool {
+	if tmp == "" || !filepath.IsAbs(root) {
+		return false
+	}
+	relative, err := filepath.Rel(filepath.Clean(tmp), filepath.Clean(root))
+	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
+}
+
+func Runfile(root, relative string) (string, error) {
+	binary := filepath.Join(root, filepath.FromSlash(relative))
+	info, err := os.Stat(binary)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return "", fmt.Errorf("%s is not an executable file", binary)
+	}
+	return binary, nil
+}
+
 func buildDir() (string, error) {
 	shared.mu.Lock()
 	defer shared.mu.Unlock()
@@ -134,8 +224,6 @@ func buildDir() (string, error) {
 	return dir, nil
 }
 
-// envoyModule is the packages/envoy of RootEnv's checkout, or of the one holding the test's
-// working directory.
 func envoyModule() (string, error) {
 	root := os.Getenv(RootEnv)
 	if root == "" {
@@ -160,4 +248,12 @@ func envoyModule() (string, error) {
 		return "", fmt.Errorf("resolve the envoy module: %w", err)
 	}
 	return module, nil
+}
+
+func ProvisionFixtureBuckets(t testing.TB, natsURL string) {
+	t.Helper()
+	binary := EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets")
+	if output, err := exec.Command(binary, "-url", natsURL).CombinedOutput(); err != nil {
+		t.Fatalf("fixturebuckets could not provision %s with the buckets a listener copies: %v\n%s", natsURL, err, output)
+	}
 }

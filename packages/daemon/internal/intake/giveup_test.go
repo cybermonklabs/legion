@@ -20,25 +20,41 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// fakeDelivery is one delivery of a stored message as a durable consumer hands it to
-// consumeMessage: a fake is the only way to choose JetStream's delivery count, to make one
-// termination fail, or to read the record at the moment the message is terminated. It keeps what
-// consumeMessage asked of JetStream, and every call it does not define fails the row by the call's
-// name (unexpectedMessage).
+func TestClearingAnIntakeFailureCountsAsSupervision(t *testing.T) {
+	t.Parallel()
+	pool := testpg.ForProject(migratedPool(t)).(*store.Pool)
+	remade := &remadeFailures{seqs: map[remadeFailure]struct{}{{consumer: "consumer", seq: 1}: {}}}
+	run := consumerRun{pool: pool, spec: ConsumerSpec{Project: "CAPTURE", Logger: slog.Default()}, remade: remade}
+	metadata := &jetstream.MsgMetadata{Consumer: "consumer", Sequence: jetstream.SequencePair{Stream: 1}, Timestamp: time.Now()}
+	before := pool.PG().ClassCounts()
+	run.cleared(context.Background(), metadata)
+	after := pool.PG().ClassCounts()
+	if remade.has("consumer", 1) {
+		t.Fatal("the completed clear did not forget the failure")
+	}
+	supervise := after[pg.ClassSupervise].Wait.Count - before[pg.ClassSupervise].Wait.Count
+	facts := after[pg.ClassFacts].Wait.Count - before[pg.ClassFacts].Wait.Count
+	if supervise != 1 || facts != 0 {
+		t.Fatalf("intake failure clear acquisitions: supervise=%d facts=%d, want 1 and 0", supervise, facts)
+	}
+}
+
 type fakeDelivery struct {
 	unexpectedMessage
-	subject  string
-	data     []byte
-	headers  nats.Header
-	metadata jetstream.MsgMetadata
-	// termFails is how many terminations fail before one is taken.
+	subject   string
+	data      []byte
+	headers   nats.Header
+	metadata  jetstream.MsgMetadata
 	termFails int
-	// onTerm runs at each termination, before it is answered.
-	onTerm func()
+	onTerm    func()
 
 	mu    sync.Mutex
 	acks  int
@@ -48,8 +64,6 @@ type fakeDelivery struct {
 
 var _ jetstream.Msg = (*fakeDelivery)(nil)
 
-// newDelivery is the first delivery by consumer, to the row t runs, of the message stored at
-// stored as stream sequence seq.
 func newDelivery(t testing.TB, consumer, subject string, data []byte, seq uint64, stored time.Time) *fakeDelivery {
 	return &fakeDelivery{unexpectedMessage: unexpectedMessage{t: t}, subject: subject, data: data, metadata: jetstream.MsgMetadata{
 		Sequence: jetstream.SequencePair{Stream: seq, Consumer: seq}, NumDelivered: 1, Consumer: consumer,
@@ -57,8 +71,6 @@ func newDelivery(t testing.TB, consumer, subject string, data []byte, seq uint64
 	}}
 }
 
-// deliveredAgain is the same message delivered for the n-th time to the same row, with nothing
-// asked of it yet.
 func (d *fakeDelivery) deliveredAgain(n uint64) *fakeDelivery {
 	again := &fakeDelivery{unexpectedMessage: d.unexpectedMessage, subject: d.subject, data: d.data, headers: d.headers,
 		metadata: d.metadata, onTerm: d.onTerm}
@@ -104,54 +116,45 @@ func (d *fakeDelivery) Term() error {
 	return nil
 }
 
-// asked is what consumeMessage asked of JetStream for d: how many acknowledgements and
-// terminations it took, and the delay of each nak.
 func (d *fakeDelivery) asked() (acks, terms int, naks []time.Duration) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.acks, d.terms, append([]time.Duration(nil), d.naks...)
 }
 
-// consumeDelivery runs consumeMessage on d as consumeConsumer does: d's metadata parsed once and
-// handed on with it.
 func consumeDelivery(ctx context.Context, d *fakeDelivery, run consumerRun, handlers ...Handler) bool {
 	metadata, _ := d.Metadata()
 	return consumeMessage(ctx, d, metadata, run, handlers)
 }
 
-// productionRun is the Dispatch durable of project CAPTURE as the daemon runs it: the spec
-// normalizedSpec gives the NakDelay the daemon's connect sets (1 s) and nothing else of the
-// bound, on a stream that keeps a message for notificationStreamMaxAge, with now as its clock.
-func productionRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, now func() time.Time) consumerRun {
+func productionRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, clock Clock) consumerRun {
 	t.Helper()
 	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", Repositories: capturedRepositories, NakDelay: time.Second,
-		Logger: slog.New(slog.NewTextHandler(logs, nil)), Now: now})
+		Logger: slog.New(slog.NewTextHandler(logs, nil)), Clock: clock, ReadDispatchEvent: readCapturedEvent,
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the production run")})
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
-	return consumerRun{spec: spec, repositories: spec.Repositories, pool: pool, maxAge: notificationStreamMaxAge, names: &issueNames{},
-		remade: &remadeFailures{}, dropped: newDroppedSettlements()}
+	return consumerRun{spec: spec, repositories: spec.Repositories, pool: testpg.ForProject(pool), maxAge: notificationStreamMaxAge, names: &issueNames{},
+		remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}
 }
 
-// notificationStreamMaxAge is how long production's notification stream keeps a message, its
-// MaxAge: Envoy sets it to the stream's 72-hour duplicate window, streamDuplicateWindow in
-// packages/envoy/internal/bus/stream.go, which this module cannot import. The daemon reads the
-// stream's own MaxAge at OpenConsumers; the production schedule is held to this copy of it.
 const notificationStreamMaxAge = 72 * time.Hour
 
-// The delay before a failed message's next delivery doubles from NakDelay with each delivery and
-// stops at NakDelayCap; no delivery count overflows it, and a count of 0, a delivery whose
-// metadata did not parse, waits the cap.
 func TestTheNakDelayDoublesFromNakDelayToItsCap(t *testing.T) {
 	t.Parallel()
-	production, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", NakDelay: time.Second})
+	production, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", NakDelay: time.Second,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the nak delay's spec"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the nak delay's spec")})
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
 	if production.NakDelayCap != 5*time.Minute {
 		t.Fatalf("the cap a spec that sets none gets = %s, want 5m", production.NakDelayCap)
 	}
-	short := ConsumerSpec{NakDelay: 20 * time.Millisecond, NakDelayCap: 160 * time.Millisecond}
+	short := ConsumerSpec{NakDelay: 20 * time.Millisecond, NakDelayCap: 160 * time.Millisecond,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the nak delay's spec"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the nak delay's spec")}
 	for _, row := range []struct {
 		spec      ConsumerSpec
 		delivered uint64
@@ -190,13 +193,6 @@ func TestTheNakDelayDoublesFromNakDelayToItsCap(t *testing.T) {
 	}
 }
 
-// The bound, row by row: a decoded message is given up once JetStream has delivered it 21 times
-// and its first failure is an hour old, decided after the failure; before its handler runs when
-// the delivery before it did not end in a recorded failure; and at once when the stream would
-// delete it before its next delivery, a delivery a daemon stop ended included, on a context the
-// stop does not end. A stop alone gives nothing up by the count and the hour and writes no
-// failure. The values are the production ones: count 21, hour 1 h, margin 1 min, the stream's
-// 72 hours.
 func TestTheGiveUpRule(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -204,24 +200,19 @@ func TestTheGiveUpRule(t *testing.T) {
 	consumer := dispatchConsumerName("CAPTURE")
 	const subject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
 	captured := capturedIssueUpdatedEnvelope(t)
+	feed := capturedFeed(t)
 	retained := notificationStreamMaxAge - 30*time.Second
 	for i, row := range []struct {
-		name      string
-		delivered uint64
-		// seeded is whether the deliveries before this one left an open failure: its first failure
-		// firstAgo before now, and ended the last delivery that ended in a recorded failure.
-		seeded   bool
-		firstAgo time.Duration
-		ended    int
-		// storedAgo is how long before now the stream stored the message.
-		storedAgo time.Duration
-		// retryLater is the wait the handler's failure names, 0 for none.
+		name       string
+		delivered  uint64
+		seeded     bool
+		firstAgo   time.Duration
+		ended      int
+		storedAgo  time.Duration
 		retryLater time.Duration
-		// stop is a daemon stop ending the delivery: the consumer's context is done when the
-		// handler returns.
-		stop bool
-		// succeeds is a handler that applies the fact; every other row's fails.
-		succeeds bool
+		stop       bool
+		succeeds   bool
+		held       bool
 
 		handled bool
 		nak     time.Duration
@@ -239,18 +230,25 @@ func TestTheGiveUpRule(t *testing.T) {
 		{name: "a wait past the stream's age", delivered: 5, seeded: true, ended: 4, retryLater: 80 * time.Hour, handled: true, reason: record.GiveUpRetention},
 		{name: "a stop at the bound", delivered: 21, seeded: true, firstAgo: time.Hour, ended: 20, stop: true, handled: true, nak: 5 * time.Minute},
 		{name: "a stop the stream deletes before the next delivery", delivered: 1, storedAgo: retained, stop: true, handled: true, reason: record.GiveUpRetention},
+		{name: "a recorder a kept review holds back past the bound", delivered: 30, seeded: true, firstAgo: 3 * time.Hour, ended: 29, held: true, handled: true,
+			nak: 5 * time.Minute},
+		{name: "a recorder a kept review holds back, which the stream deletes before the next delivery", delivered: 30, seeded: true, firstAgo: 3 * time.Hour,
+			ended: 29, storedAgo: retained, held: true, handled: true, reason: record.GiveUpRetention},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seq := uint64(100 + i)
 			stored := now.Add(-row.storedAgo)
-			// Each row's fact is an event of its own, so the one that applies is no duplicate of
-			// another row's.
-			eventID := fmt.Sprintf("dispatch-rule-%d", i)
-			data := envelopeWithID(t, captured, eventID)
+			id := int64(4100 + i)
+			eventID := fmt.Sprintf("dispatch-%d", id)
+			data := feed.renumbered(t, captured, id)
 			message := record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject, StreamSeq: seq, StoredAt: stored,
 				Payload: data, EventSource: "dispatch", EventID: eventID}
 			if row.seeded {
 				seedFailure(t, pool, message, row.ended, row.delivered-1, now.Add(-row.firstAgo))
+			}
+			var reviewID int64
+			if row.held {
+				reviewID = keepReviewRow(t, pool, message, "review-"+eventID, now)
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -265,11 +263,16 @@ func TestTheGiveUpRule(t *testing.T) {
 					return Result{}, nil
 				case row.retryLater > 0:
 					return Result{}, &RetryLater{After: row.retryLater, Err: errors.New("GitHub's rate limit")}
+				case row.held:
+					return Result{}, &KeptReviewHold{PullRequest: PullRequestLink{Repo: "sjawhar/legion", Number: 42}, Source: "github", EventID: "review-" + eventID,
+						Err: errors.New("GitHub answered 502"), rowID: reviewID}
 				}
 				return Result{}, errors.New("the handler fails")
 			})
 			delivery := newDelivery(t, consumer, subject, data, seq, stored).deliveredAgain(row.delivered)
-			consumeDelivery(ctx, delivery, productionRun(t, pool, &lockedBuffer{}, func() time.Time { return now }), handler)
+			run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
+			run.spec.ReadDispatchEvent = feed.read
+			consumeDelivery(ctx, delivery, run, handler)
 
 			if handled := calls == 1; handled != row.handled {
 				t.Errorf("the handler ran %d times, want it run: %t", calls, row.handled)
@@ -305,13 +308,20 @@ func TestTheGiveUpRule(t *testing.T) {
 					t.Fatalf("the first failure = %s, want %s", got.FirstFailedAt, want)
 				}
 			}
+			if row.held {
+				var marker *int64
+				if err := pool.QueryRow(context.Background(), `select held_review_id from intake_failures where consumer = $1 and stream_seq = $2`,
+					consumer, seq).Scan(&marker); err != nil {
+					t.Fatalf("read the hold: %v", err)
+				}
+				if marker == nil || *marker != reviewID {
+					t.Fatalf("the failure's hold = %v, want the kept review %d whose read failed", marker, reviewID)
+				}
+			}
 		})
 	}
 }
 
-// seedFailure writes the open failure the deliveries before this one left of message: its first
-// failure at first, the last delivery that ended in a recorded failure ended, and delivered the
-// count the last of them saw.
 func seedFailure(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessage, ended int, delivered uint64, first time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -330,8 +340,6 @@ func seedFailure(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessage,
 	}
 }
 
-// envelopeWithID is the Envoy envelope data with its event id and dedupe key both id, which the
-// fact it decodes to is applied under (envoyEnvelope.factID): the same event made another one.
 func envelopeWithID(t *testing.T, data []byte, id string) []byte {
 	t.Helper()
 	var envelope map[string]any
@@ -346,17 +354,13 @@ func envelopeWithID(t *testing.T, data []byte, id string) []byte {
 	return out
 }
 
-// boundRun is productionRun with the bound at its least: the first failed delivery reaches the
-// count, and no hour is waited. A test sets the zero hour after normalizedSpec, whose zero is the
-// production hour.
-func boundRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, now func() time.Time) consumerRun {
+func boundRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, clock Clock) consumerRun {
 	t.Helper()
-	run := productionRun(t, pool, logs, now)
+	run := productionRun(t, pool, logs, clock)
 	run.spec.GiveUpDeliveries, run.spec.GiveUpAfter = 1, 0
 	return run
 }
 
-// failingHandler is a handler whose every application fails, counting them in calls.
 func failingHandler(calls *int) Handler {
 	return handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
 		*calls++
@@ -364,8 +368,6 @@ func failingHandler(calls *int) Handler {
 	})
 }
 
-// registerCaptureController records CAPTURE's controller as registered, as `legion controller
-// start` and its session's registration leave the row ControllerSession reads.
 func registerCaptureController(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	token, err := claim.ProjectToken("CAPTURE")
@@ -378,8 +380,6 @@ func registerCaptureController(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// giveUpNotices is how many intake-gave-up notices the outbox holds and the count the highest
-// of them carries.
 func giveUpNotices(t *testing.T, pool *pgxpool.Pool) (notices, count int) {
 	t.Helper()
 	if err := pool.QueryRow(context.Background(), `select count(*), coalesce(max((payload->>'count')::int), 0) from outbox
@@ -390,14 +390,13 @@ func giveUpNotices(t *testing.T, pool *pgxpool.Pool) (notices, count int) {
 	return notices, count
 }
 
-// A RetryLater wait longer than the doubled nak delay takes its place, whole, with no cap; a
-// shorter one leaves the doubled delay. The nak line names the delay and the delivery count.
 func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
+	feed := capturedFeed(t)
 	for i, row := range []struct {
 		name      string
 		delivered uint64
@@ -410,9 +409,11 @@ func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logs := &lockedBuffer{}
-			data := envelopeWithID(t, captured, fmt.Sprintf("dispatch-wait-%d", i))
+			data := feed.renumbered(t, captured, int64(4200+i))
 			delivery := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", data, uint64(200+i), now).deliveredAgain(row.delivered)
-			consumeDelivery(context.Background(), delivery, productionRun(t, pool, logs, func() time.Time { return now }),
+			run := productionRun(t, pool, logs, clocktest.New(now))
+			run.spec.ReadDispatchEvent = feed.read
+			consumeDelivery(context.Background(), delivery, run,
 				handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
 					return Result{}, &RetryLater{After: row.wait, Err: errors.New("GitHub's rate limit")}
 				}))
@@ -425,23 +426,20 @@ func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
 	}
 }
 
-// A message is terminated only once its give-up record has committed: the termination of each
-// kind of give-up finds the record committed, read through a connection of its own.
 func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
+	feed := capturedFeed(t)
 	for i, row := range []struct {
-		name string
-		data []byte
-		// production runs at the production bound, which a first failure does not reach.
+		name       string
+		data       []byte
 		production bool
 		storedAgo  time.Duration
-		// stopFirst ends the first delivery with a daemon stop, and the second is the one decided.
-		stopFirst bool
-		reason    record.IntakeGiveUpReason
+		stopFirst  bool
+		reason     record.IntakeGiveUpReason
 	}{
 		{name: "a give-up at the bound", reason: record.GiveUpBound},
 		{name: "a give-up before the handler, after a delivery that did not end", stopFirst: true, reason: record.GiveUpDidNotEnd},
@@ -453,13 +451,14 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 			seq := uint64(300 + i)
 			data := row.data
 			if data == nil {
-				data = envelopeWithID(t, captured, fmt.Sprintf("dispatch-term-%d", i))
+				data = feed.renumbered(t, captured, int64(4300+i))
 			}
-			clock := func() time.Time { return now }
+			clock := clocktest.New(now)
 			run := boundRun(t, pool, &lockedBuffer{}, clock)
 			if row.production {
 				run = productionRun(t, pool, &lockedBuffer{}, clock)
 			}
+			run.spec.ReadDispatchEvent = feed.read
 			first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", data, seq, now.Add(-row.storedAgo))
 			delivery := first
 			if row.stopFirst {
@@ -485,17 +484,13 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 	}
 }
 
-// A termination that fails leaves a committed give-up: the message comes back, and its next
-// delivery is terminated with no handling, no second record and no second count in the
-// controller's notice. A consumer made again at an older stored time delivers it once more with a
-// count of 1: it fails, and is terminated with its record left as it was.
 func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	registerCaptureController(t, pool)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
-	run := boundRun(t, pool, &lockedBuffer{}, func() time.Time { return now })
+	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	calls := 0
 	handler := failingHandler(&calls)
 	first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 400, now.Add(-time.Minute))
@@ -533,9 +528,6 @@ func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *te
 	}
 }
 
-// While PostgreSQL refuses the record, a failing message is naked at the delay its count earns and
-// never terminated, a message that does not decode as well; once the record can be written, a
-// later delivery records it and terminates it.
 func TestWhileTheRecordCannotBeWrittenTheMessageIsNakedAndRecordedLater(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
@@ -549,9 +541,9 @@ func TestWhileTheRecordCannotBeWrittenTheMessageIsNakedAndRecordedLater(t *testi
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			raw := migratedPool(t)
-			pool := &failingRecordPool{TxPool: raw}
+			pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
 			pool.refuse.Store(true)
-			run := boundRun(t, pool, &lockedBuffer{}, func() time.Time { return now })
+			run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 			calls := 0
 			first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", row.data, 500, now.Add(-time.Minute))
 			for delivered := uint64(1); delivered <= 2; delivered++ {
@@ -582,17 +574,13 @@ func TestWhileTheRecordCannotBeWrittenTheMessageIsNakedAndRecordedLater(t *testi
 	}
 }
 
-// A give-up whose commit fails takes back the failure its transaction recorded, so the failure is
-// recorded again, alone, before the nak: the open failure ends at that delivery with its error,
-// and the next delivery runs its handler, rather than giving the message up as a delivery that
-// did not end, with a stop or a crash for its cause that never happened.
 func TestAGiveUpWhoseCommitFailsStillRecordsTheDeliverysFailure(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	raw := migratedPool(t)
-	pool := &failingRecordPool{TxPool: raw}
-	run := boundRun(t, pool, &lockedBuffer{}, func() time.Time { return now })
+	pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
+	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	calls := 0
 	first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 800, now.Add(-time.Minute))
 	pool.refuseNextCommit.Store(true)
@@ -619,15 +607,12 @@ func TestAGiveUpWhoseCommitFailsStillRecordsTheDeliverysFailure(t *testing.T) {
 	}
 }
 
-// A give-up is logged once, at error, with the delivery count; a lost termination's next delivery
-// logs none. An error longer than the record keeps is in the log whole, in storetext.LogWhole's
-// parts, while the give-up line carries it as the record does.
 func TestAGiveUpIsLoggedOnceAtError(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	logs := &lockedBuffer{}
-	run := boundRun(t, pool, logs, func() time.Time { return now })
+	run := boundRun(t, pool, logs, clocktest.New(now))
 	long := strings.Repeat("the database refused the write; ", 100)
 	first := newDelivery(t, dispatchConsumerName("CAPTURE"), "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 600, now.Add(-time.Minute))
 	first.termFails = 1
@@ -654,14 +639,11 @@ func TestAGiveUpIsLoggedOnceAtError(t *testing.T) {
 	}
 }
 
-// The production values give a failing message up before the stream deletes it: with the
-// daemon's NakDelay of 1 s and the defaults normalizedSpec gives the rest of the bound, the 20
-// delays before the 21st delivery are 3,811 s, so the count and the hour meet there; and 21
-// deliveries each held for the longest handler limit, the delays and the hour stay under the
-// stream's 72 hours less the margin.
 func TestTheProductionScheduleGivesUpBeforeTheStreamDeletesTheMessage(t *testing.T) {
 	t.Parallel()
-	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", NakDelay: time.Second})
+	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", NakDelay: time.Second,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the production schedule's spec"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the production schedule's spec")})
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
@@ -683,17 +665,12 @@ func TestTheProductionScheduleGivesUpBeforeTheStreamDeletesTheMessage(t *testing
 	}
 }
 
-// Another project's issue event is no fact, decided from its subject before the envelope is read,
-// so an envelope that is not JSON is no error of this daemon's in either form of the name. The
-// daemon's own event that does not decode is an error, and so is a name in neither form, which no
-// project's key reads (errIssueNameInNeitherForm).
 func TestAnotherProjectsIssueEventIsNoFactBeforeItsPayloadIsRead(t *testing.T) {
 	t.Parallel()
 	captured := capturedIssueUpdatedEnvelope(t)
 	for _, row := range []struct {
-		subject string
-		data    []byte
-		// fails is a decode that answers an error; neither, one that names a name in neither form.
+		subject        string
+		data           []byte
 		fails, neither bool
 	}{
 		{subject: "notifications.dispatch.issue.LEGION-7.issue.updated", data: []byte(`{`)},

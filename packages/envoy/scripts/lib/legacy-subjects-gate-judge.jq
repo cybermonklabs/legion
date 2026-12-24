@@ -1,22 +1,8 @@
 include "legacy-subjects-gate-forms";
 include "legacy-subjects-gate-publishers";
 
-# The longest a listener's newest log line of its counter may come before the reading began: the
-# listener logs one every minute (cmd/listener startLegacySubjectsLog), so an older one is a
-# listener that stopped logging it.
 def log_line_bound: 180;
 
-# The facts a second reading reads beside the three surfaces, each one `true`, `false` or
-# `unknown` in the record, and each line of it naming the fact first:
-#   (a1) the pins: the release gate's census of pinned builds (daemon-release-gate.sh --clients)
-#        shows every pin at or after the commit from which every client writes only new-form names;
-#   (a2) the running clients: every connection the census of every hub server lists names its
-#        build in its connection name (forms' build_token), at or after that commit;
-#   (a3) the publishers: every user of the hub that may publish a notification subject (publishers'
-#        can_publish_notifications) runs a listener pin of the release gate's census
-#        (daemon-release-gate.sh --listeners) at or after that commit, by the operator's map;
-#   (b)  every consumer of the stream has acknowledged the last old-form message it takes;
-#   (c)  the stream holds no old-form message.
 def fact_names: {a1: "(a1) the pins", a2: "(a2) the running clients", a3: "(a3) the publishers", b: "(b) the consumers", c: "(c) the stream"};
 
 def subject_matches($filter):
@@ -47,11 +33,6 @@ def hours: (. / 360 | floor) / 10;
 
 def last_line: split("\n") | map(select(length > 0)) | last;
 
-# masked_urls is a NATS_URLS as a line prints it: in each URL, split at commas as the listener
-# splits them (internal/config Load), everything before its last @ after the scheme, if it has one,
-# is masked (masked_userinfo). printable masks a URL with a scheme in any text; this also masks one
-# with none, which the listener's NATS client dials with its default scheme, so no line prints a
-# credential a listener's environment holds.
 def masked_urls:
   split(",")
   | map(sub("^(?<s>([A-Za-z][A-Za-z0-9+.-]*://)?)(?<i>[\\s\\S]*)@"; "\(.s)\(.i | masked_userinfo)@"))
@@ -71,11 +52,6 @@ def read_name:
   else .leg | printable
   end;
 
-# answer reads one Job line's standard output as the JetStream API answer of type $kind: the
-# parsed answer, or {problem} naming the read and why it is not one (the read's exit status, its
-# error text, an answer that is no JSON object, of another type, or carrying the server's error).
-# The parameter is not called $type: jq binds a parameter's name as a filter too, which would
-# stand in for the builtin type inside this body.
 def answer($kind):
   read_name as $read
   | if .rc != 0 then {problem: "\($read): \(cli_failure)"}
@@ -110,11 +86,6 @@ def subject_page:
     else .
     end;
 
-# paging_problem is why the pages of one list, in the order they were read, are not one reading
-# of one list, or null: the server's count differs between them, or a page does not start at the
-# last item of the page before (the Job asks each page from there, and the server sorts the list
-# by name), so the list moved between two reads and an item may have been passed over unseen.
-# names is each page's item names, in order.
 def paging_problem(names):
   . as $pages
   | ([$pages[] | .total] | unique) as $totals
@@ -131,12 +102,6 @@ def paging_problem(names):
           end) // null
     end;
 
-# read_listener judges one listener's reading, the listener named $id: {id, unknown} when the read
-# or its counter cannot be judged, else {id} with $fields, its start, its counts and its machine.
-# A listener's start-time gauge names its machine (label machine, its ENVOY_MACHINE_ID): a listener
-# outside the cluster must name the machine the operator gave it, since only that shows the URL
-# serves that machine and not another listener, and a pod that names one must name its container's
-# ENVOY_MACHINE_ID; a pod that names none is held to its container's.
 def read_listener($id; $fields):
   if (.read.ok | not) then {id: $id, unknown: "\($id): \(.read.error // "no answer" | printable)"}
   else (.read.text | metrics) as $m
@@ -153,19 +118,26 @@ def same_listener($l):
   if $l.kind == "pod" then .kind == "pod" and .uid == $l.uid and .container == $l.container
   else .kind == "outside" and .name == $l.name end;
 
-# old_filters is a consumer's filters that only an old-form name matches: old-form filters whose
-# new-form twin the consumer does not also filter.
 def old_filters:
   ([.config.filter_subject // empty] + (.config.filter_subjects // [])) as $filters
   | [$filters[] | select(type == "string") | select(old_form) | select(has_twin($filters) | not)];
+
+def durable_name:
+  if (.name | contains("~") | not) then {logical: .name}
+  else (.name | sub("~[^~]*$"; "")) as $cut
+    | (.config.metadata | if type == "object" then .["envoy.logical"] else null end) as $meta
+    | if $meta == $cut then {logical: $cut}
+      elif $meta == null then {why: "it carries no metadata envoy.logical, which names the durable a fresh name is made for"}
+      else {why: "its metadata envoy.logical is \($meta | printable), not \($cut | printable), the name before its last ~"}
+      end
+  end;
+
+def daemon_dispatch: durable_name | .logical // "" | test("^legion-go-.+-dispatch$");
 
 . as $in
 | ($in.job.lines // []) as $jl
 | ($jl | map(select(.leg == "end")) | length > 0) as $whole
 
-# --- the listeners --------------------------------------------------------------------------------
-# A listener in the cluster is read from its log's newest line of its counter (the gate's read of
-# the pod), which must be recent: a listener logs one every minute.
 | ($in.pods | map(
     if .read.ok and ((.read.at | type) != "number" or .read.at < $in.started_at - log_line_bound) then
       .read = {ok: false, error: "its newest \"listener legacy subjects\" log line was logged at \(.read.at | if type == "number" then todate else "an unread time" end), more than \(log_line_bound / 60) minutes before this reading began, though a listener logs one every minute: its counter now cannot be read"}
@@ -191,11 +163,6 @@ def old_filters:
    end) as $keys
 | ($jl | map(select(.leg == "interest"))) as $records
 | ($jl | map(select(.leg == "interest_unread"))) as $unreadkeys
-# Each record read: gone (deleted between the list and the read, as a session's record is when the
-# session ends), unknown with the reason, or the old-form topics it holds. The session's own agent
-# subject in the old form is not counted: the listener writes it into every record itself until the
-# old form is refused (the subscribe route, store.CountStoredLegacyTopics), so it names no caller
-# still on the old form.
 | [$records[] | . as $r
     | if .rc != 0 then
         if (.err | test("key not found")) then {key: .arg, gone: true}
@@ -236,8 +203,6 @@ def old_filters:
 | ($stream.value.state.first_ts // null) as $firstts
 | ([$consumers[] | select(.name | startswith("listener-")) | .config.inactive_threshold // 0 | select(type == "number" and . > 0)] | min) as $lapsens
 | ($stream.value.state.last_seq // null) as $lastseq
-# The last message of each old-form subject, as the Job read it by last_by_subj: {seq, time}, gone
-# (no message found: its messages expired between the list and the read), or {problem}.
 | ($jl | map(select(.leg == "old_last")
     | {key: .arg, value: (
         (.out | try fromjson catch null) as $raw
@@ -248,16 +213,11 @@ def old_filters:
           else {seq: $a.value.message.seq, time: ($a.value.message.time // null)}
           end)})
    | from_entries) as $oldlast
-# The newest old-form message the stream holds, of those whose last message was read, and how many
-# old-form subjects' last message was not: beyond the Job's cap (old_last_skipped), or a read that
-# failed. These name what a reading found and decide no verdict: a first reading shuts on no
-# old-form subject, and a second shuts on every one.
 | ([$oldlast | to_entries[] | select(.value.seq) | {subject: .key, seq: .value.seq, time: .value.time}] | max_by(.seq)) as $newestold
 | ($jl | map(select(.leg == "old_last_skipped")) | first // null) as $skippedline
 | ({cap: ($skippedline.arg // null), skipped: ($skippedline.out // "0" | tonumber? // 0),
     failed: ([$oldlast[] | select(.problem)] | length)}) as $unreadlast
 
-# --- what each surface holds ----------------------------------------------------------------------
 | [
     if $in.pods_error then {unknown: "the listeners in the cluster: \($in.pods_error | printable)"}
     elif ($in.pods | length) == 0 then {unknown: "no listener container runs in any namespace of the cluster (an image whose path ends legion/envoy running its own entrypoint, envoy-listener): a reading that found none read nothing"}
@@ -282,7 +242,7 @@ def old_filters:
        ($consumerpages | last | .value.total) as $total
        | if ($consumers | length) != $total then {unknown: "the stream's consumers: the list read \($consumers | length) distinct of the \($total) the server counts"} else empty end
      else empty end),
-    (if $consumersread and ($consumers | map(select(.name | test("^legion-go-.+-dispatch$"))) | length) == 0 then
+    (if $consumersread and ($consumers | map(select(daemon_dispatch)) | length) == 0 then
        {unknown: "the stream's consumers: no Legion daemon consumer (legion-go-<project>-dispatch) is on the stream, so the daemons' consumers were not read"}
      else empty end),
     ($consumers[]
@@ -293,26 +253,23 @@ def old_filters:
     (if $consumersread and all($consumers[]; old_filters | length == 0) then
        {pass: "no consumer of the stream's \($consumers | length) filters a name only the old form matches (\($consumers | map(select(.name | startswith("legion-go-"))) | length) of them are Legion daemons')"}
      else empty end),
-    # Every listener that has served on the bus, by its durable (bus.ListenerDurable), bound now or
-    # not: one whose counter this reading did not read is a reader the counter leg could not see.
-    # A durable outlives its listener for its inactive_threshold, so a listener that is offline,
-    # asleep or restarting is named here too.
     (if $consumersread then
        ([$listeners[] | select(.unknown | not) | .machine | strings | gsub(" "; "-")]) as $machines
        | $consumers[]
        | select(.name | startswith("listener-"))
-       | (.name | ltrimstr("listener-")) as $m
-       | select(($machines | index($m)) == null)
-       | if .push_bound == true then
-           {unknown: "listener machine \($m | printable) is bound to its durable \(.name | printable) on the bus, and no listener this reading read serves as that machine: name it with --listener \($m | printable)=<url> if it runs outside the cluster, or, if it runs in the cluster and dials the bus by another address, name that NATS_URLS with --bus-alias"}
+       | durable_name as $d
+       | if $d.why then
+           {unknown: "listener durable \(.name | printable) has a fresh name (a ~ and a suffix), and \($d.why), so this reading cannot tell which machine it serves: no listener takes such a consumer for its durable (consumernames.Names.Owns), so find what made it with nats consumer info ENVOY_NOTIFICATIONS \(.name | printable)"}
          else
-           {unknown: "listener machine \($m | printable) has its durable \(.name | printable) on the bus and is not bound to it now (offline, asleep or restarting; last active \(.delivered.last_active // "never" | printable)), and no listener this reading read serves as that machine: what it counted while it ran cannot be read; read again while it runs, naming it with --listener \($m | printable)=<url> if it runs outside the cluster, or its NATS_URLS with --bus-alias if it runs in the cluster and dials the bus by another address"}
+           ($d.logical | ltrimstr("listener-")) as $m
+           | select(($machines | index($m)) == null)
+           | if .push_bound == true then
+               {unknown: "listener machine \($m | printable) is bound to its durable \(.name | printable) on the bus, and no listener this reading read serves as that machine: name it with --listener \($m | printable)=<url> if it runs outside the cluster, or, if it runs in the cluster and dials the bus by another address, name that NATS_URLS with --bus-alias"}
+             else
+               {unknown: "listener machine \($m | printable) has its durable \(.name | printable) on the bus and is not bound to it now (offline, asleep or restarting; last active \(.delivered.last_active // "never" | printable)), and no listener this reading read serves as that machine: what it counted while it ran cannot be read; read again while it runs, naming it with --listener \($m | printable)=<url> if it runs outside the cluster, or its NATS_URLS with --bus-alias if it runs in the cluster and dials the bus by another address"}
+             end
          end
      else empty end),
-    # A listener container on another bus that serves as the machine of a listener this reading
-    # read (a load-test stack's listener given a machine of the bus's, or a --bus-alias that names
-    # another bus): the durable listener-<machine> on the bus can be either's, so the census above
-    # takes the one read for the one not read, and what the one not read counted is never read.
     (($in.other_bus // [])[]
       | select(.machine | type == "string")
       | . as $o
@@ -320,18 +277,9 @@ def old_filters:
       | [$listeners[] | select(.unknown | not) | select((.machine | strings | gsub(" "; "-")) == $m) | .id] as $read
       | select(($read | length) > 0)
       | {unknown: ("listener pod \($o.ns)/\($o.pod) container \($o.container), on another bus (NATS_URLS \($o.urls // "unset" | masked_urls)) and not read, serves as machine \($o.machine), as \($read | join(" and ")), which this reading read, does: the durable listener-\($m) on the bus can be either's, so this reading cannot show which one it counted; give --bus-alias only a NATS_URLS that reaches the bus's NATS servers, and give a listener on another bus a machine of its own" | printable)}),
-    # A listener container on another bus whose ENVOY_MACHINE_ID is no literal value (set through
-    # valueFrom, holding a $(VAR) reference Kubernetes expands, possibly set through envFrom, or
-    # not set at all): the gate cannot read its machine, so it cannot tell whether that machine is
-    # one a listener this reading read serves as, which the rule above holds to; it is UNKNOWN, as
-    # anything the gate cannot read is. A literal value is read trimmed, as the listener reads it.
     (($in.other_bus // [])[]
       | select(.machine | type != "string")
       | {unknown: ("listener pod \(.ns)/\(.pod) container \(.container), on another bus (NATS_URLS \(.urls // "unset" | masked_urls)) and not read, \(if .machine_from == "valueFrom" then "sets ENVOY_MACHINE_ID through valueFrom" elif .machine_from == "reference" then "sets ENVOY_MACHINE_ID with a $(VAR) reference, which Kubernetes expands" elif .machine_from == "envFrom" then "sets no ENVOY_MACHINE_ID of its own and takes envFrom, which may set it" else "sets no ENVOY_MACHINE_ID" end), so its machine cannot be read and whether a listener this reading read serves as that machine cannot be told; set ENVOY_MACHINE_ID on it as a literal value" | printable)}),
-    # A listener container, on the bus or on another, that lists ENVOY_MACHINE_ID or NATS_URLS more
-    # than once: the kubelet takes the last entry of a name and the gate reads the first, so the
-    # machine it runs as, or the bus it dials, is not the one the gate read. UNKNOWN, naming every
-    # value (a NATS_URLS masked).
     ((($in.pods // []) + ($in.other_bus // []))[]
       | . as $l
       | ($l.duplicates // [])
@@ -381,13 +329,6 @@ def old_filters:
       | {shut: "the interest record of session \(.key | printable) holds \(.old | map(printable) | join(", ")), in an old form", record: {key: .key, old: .old}})
   ] as $found
 
-# A first reading shuts on no old-form name it finds: old-form messages the stream still holds, and
-# interest records and consumer filters still in an old form, are what the rename leaves behind
-# until every producer and reader has moved. It names each (FOUND), records the stream's last
-# sequence, the newest old-form message and every counter, and the second reading, a window
-# later, shuts on any old-form message the stream still holds, any counter that moved, and any
-# interest record or consumer filter still in an old form. The newest old-form message is the
-# newest of those the Job read; the line says how many old-form subjects' last message it did not.
 | ((if $unreadlast.skipped > 0 then ["\($unreadlast.skipped) beyond the \($unreadlast.cap // "?" | printable) the Job reads"] else [] end)
    + (if $unreadlast.failed > 0 then ["\($unreadlast.failed) whose read failed"] else [] end)) as $unreadparts
 | (if ($unreadparts | length) > 0 then "; the last message of \($unreadlast.skipped + $unreadlast.failed) old-form subject(s) was not read (\($unreadparts | join(", "))), so the newest named is the newest of those read" else "" end) as $unreadnote
@@ -407,17 +348,10 @@ def old_filters:
          elif $e.verdict != "complete" then {unknown: "the first reading, taken \($e.read_at), did not read every surface; take a new first reading"}
          elif ($e.stream.last_seq | type) != "number" then {unknown: "the first reading recorded no last stream sequence, so the old-form messages published after it cannot be told; take a new first reading"}
          else empty end,
-         # The second reading's log lines must all be later than the first's: a listener logs its
-         # counter every minute, and the gate takes a line up to log_line_bound old.
          if $gap < log_line_bound then {shut: "\($gap) s passed between the first reading's end (\($e.finished_at | todate)) and this one, less than the \(log_line_bound) s a listener's counter line may be old, so this reading may read a first reading's own line; read again at or after \(($e.finished_at + log_line_bound) | todate)"} else empty end,
-         # The stream must be the one the first reading read, or an old-form name published before
-         # it was made anew cannot be seen.
          if $streamid != null and ($e.stream.id // null) == null then {unknown: "the first reading recorded no identity of the stream (envoy_stream_id), so this reading is not shown to read the same stream; take a new first reading"}
          elif $streamid != null and $e.stream.id != $streamid then {unknown: "the stream is not the one the first reading read: its envoy_stream_id was \($e.stream.id | printable) and is \($streamid | printable), so it was made anew between the readings and what it held then is gone; take a new first reading"}
          else empty end,
-         # A listener's durable outlives its listener for its inactive_threshold alone: past it, a
-         # listener that served between the readings and then stopped may have left no durable to
-         # name it, and would be in neither reading.
          if $lapsens != null and $gap > ($lapsens / 1000000000) then {unknown: "\($gap | hours) h passed between the readings, longer than a listener's durable outlives its listener (\($lapsens / 1000000000 | hours) h unbound, its inactive_threshold): a listener that served between them and stopped may have left no durable to name it; take a new first reading and read again sooner"} else empty end,
          ($listeners[] | select(.unknown | not) | . as $now
            | ($e.listeners // [] | map(select(same_listener($now))) | first // null) as $then
@@ -440,16 +374,8 @@ def old_filters:
        ]
    end) as $compared
 
-# --- the five facts, at a second reading ------------------------------------------------------
-# Each entry names its fact (fact); a fact is false where any of its entries shuts, unknown where
-# none shuts and any cannot be read, and true otherwise. A census that enumerates nothing (no pin,
-# no connection, no publisher, no consumer) is unknown, never true.
 | ($in.facts // {}) as $fi
 | ($fi.new_form_commit // null) as $commit
-# What the stream holds now, family by family: each family whole (every page read, joined, and as
-# many subjects as the server counts) or not, its subjects, and whether a whole read of a family
-# every issue event or every send passes through saw nothing (empty), which the surface above reads
-# as UNKNOWN, so the facts that read the stream do too.
 | ([["notifications.dispatch.issue.>", "notifications.agent.>", "notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.kept.>"][]
     | . as $family
     | ($subjectpages | map(select(.family == $family))) as $pages
@@ -461,14 +387,6 @@ def old_filters:
        empty: ($read and ($subjects | length) == 0 and ($family == "notifications.dispatch.issue.>" or $family == "notifications.agent.>"))}]) as $families
 | ([$families[] | select(.whole and .empty) | .family]) as $emptyfamilies
 | ([$families[] | .subjects[] | select(old_form)] | unique) as $oldnow
-# (a3) the publishers: every user of the hub that may publish a notification subject, each static
-# user of its auth.conf and, behind its auth callout, each entry of the auth service whose kind's
-# grant publishes one, runs a listener pin the release gate's census passed, by the operator's map
-# (--publisher <identity>=<pin key>). Whether a kind's grant publishes one is the gate's list
-# (lib/legacy-subjects-gate-callout-publishers.json, which natscallout's test holds to the grants),
-# and an entry of a kind the list does not classify, which a broker newer than this checkout can
-# admit, is unknown. It is read beside the facts so the record keeps the map it judged: each entry
-# as the operator gave it, with its key's verdict.
 | (if $in.earlier == null then null else
     ($fi.a3 // {}) as $p
     | ([$p.lines // [] | .[] | strings]) as $ll
@@ -531,9 +449,6 @@ def old_filters:
        else {fact: "a1", unknown: "\(fact_names.a1): daemon-release-gate.sh --clients \($commit) did not read every pin (exit \($a.rc // "?")): \(($unklines | if length > 0 then .[:3] | map(ltrimstr("UNKNOWN: ")) | join("; ") else "its last line is \($last)" end) | printable)"}
        end),
 
-    # (a2) the running clients: every connection of every hub server, by the census of
-    # connections ($SYS.REQ.SERVER.PING.CONNZ, which each server answers for the account the census
-    # connection sits in), each of whose names must end with its build.
     ($fi.census // {}) as $census
     | ($fi.hub // {}) as $hub
     | ($census.lines // [] | map(select(.leg == "census"))) as $clines
@@ -561,11 +476,6 @@ def old_filters:
              end]) as $problems
          | ([$cpages[] | .replies[] | objects | {server: .server.name, total: .data.total}] | group_by(.server)
             | map(select((map(.total) | unique | length) > 1) | "hub server \(.[0].server | printable) counted \(map(.total | tostring) | unique | join(" then ")) connections between the census's pages, so the list moved while it was read; read again")) as $moved
-         # Each next page is asked from the last connection of the page before (census.sh), and a
-         # server lists its open connections by id, so a page after a full one must begin with the
-         # connection that page ended on. A connection that closes below the page read and one that
-         # opens above it leave the count unchanged and shift every later connection down by one, so
-         # one would pass onto the page already read unseen; the shift is read here instead.
          | ([[$cpages[] | .replies[] | objects
              | select((.data.offset | type) == "number" and (.data.total | type) == "number" and (.data.connections | type) == "array")
              | {server: .server.name, offset: .data.offset, total: .data.total, cids: [.data.connections[] | objects | .cid]}]
@@ -582,11 +492,14 @@ def old_filters:
              | ([$cpages[] | .replies[] | {server: .server.name, end: (.data.offset + (.data.connections | length)), total: .data.total}]
                 | group_by(.server) | map(select((map(.end) | max) < .[0].total) | .[0].server)) as $unpaged
              | ([$conns[] | select(.name != $census.name)]) as $clients
-             | ([$clients[] | select((.name | build_token) == null)]) as $unnamed
-             | ([$clients[] | select((.name | build_token) != null) | . + {build: (.name | build_token)}] | group_by(.build)) as $bybuild
+             | ([$clients[] | select(.authorized_user // "" | test("^clickhouse/U[A-Z2-7]{55}$"))]) as $readers
+             | ([$clients[] | select(.authorized_user // "" | test("^clickhouse/U[A-Z2-7]{55}$") | not)]) as $writers
+             | ([$writers[] | select((.name | build_token) == null)]) as $unnamed
+             | ([$writers[] | select((.name | build_token) != null) | . + {build: (.name | build_token)}] | group_by(.build)) as $bybuild
              | (def who: "\(.name // "" | printable) (server \(.server | printable), cid \(.cid)\(if .authorized_user then ", user \(.authorized_user | printable)" else "" end))";
                if ($unpaged | length) > 0 then [{fact: "a2", unknown: "\(fact_names.a2): the census of hub server(s) \($unpaged | map(printable) | join(", ")) was not read to its end"}]
                elif ($clients | length) == 0 then [{fact: "a2", unknown: "\(fact_names.a2): the census of \($expected | length) hub server(s) (\($expected | map(printable) | join(", "))) enumerated no connection but its own, and a census that read nothing passes nothing"}]
+               elif ($writers | length) == 0 then [{fact: "a2", unknown: "\(fact_names.a2): the census of \($expected | length) hub server(s) (\($expected | map(printable) | join(", "))) enumerated no connection but its own and \($readers | length) of the event store's reader, and a census that read nothing passes nothing"}]
                else
                  (if ($unnamed | length) > 0 then [{fact: "a2", unknown: "\(fact_names.a2): \($unnamed | length) connection(s) name no build: \($unnamed[:5] | map(who) | join("; "))\(if ($unnamed | length) > 5 then "; …" else "" end)"}] else [] end)
                  + [$bybuild[] | .[0].build as $b | ($fi.builds[$b] // {verdict: "unknown", detail: "its build was not judged"}) as $v
@@ -594,29 +507,20 @@ def old_filters:
                        elif $v.verdict == "shut" then {fact: "a2", shut: "\(fact_names.a2): \(length) connection(s) run \($b | printable), \($v.detail | printable): \(.[:3] | map(who) | join("; "))\(if length > 3 then "; …" else "" end)"}
                        else {fact: "a2", unknown: "\(fact_names.a2): \(length) connection(s) run \($b | printable), which could not be judged against \($commit // "?"): \($v.detail | printable)"}
                        end]
-                 | if length == 0 then [{fact: "a2", pass: "\(fact_names.a2): every one of the \($clients | length) connection(s) on the \($expected | length) hub server(s) (\($expected | map(printable) | join(", "))) names a build at or after \($commit), \($bybuild | length) build(s): \($bybuild | map(.[0].build | printable) | join(", "))"}] else . end
+                 | if length == 0 then [{fact: "a2", pass: "\(fact_names.a2): every one of the \($writers | length) connection(s) on the \($expected | length) hub server(s) (\($expected | map(printable) | join(", "))) names a build at or after \($commit), \($bybuild | length) build(s): \($bybuild | map(.[0].build | printable) | join(", "))\(if ($readers | length) > 0 then "; and \($readers | length) connection(s) are the event store's reader (user clickhouse/<user key>), which builds no subject" else "" end)"}] else . end
                end)
            end
        end)[],
 
     $a3.entries[],
 
-    # (b) the consumers: each consumer of the stream has acknowledged the last old-form message it
-    # takes, the newest message of the old-form subjects its filters match (its ack floor's stream
-    # sequence at or after it): one that has not would still be handed an old-form message once
-    # the code that reads the old form is gone. A stream that holds no old-form message hands none.
-    # legacy-subjects-purge.sh purges on this fact, so every read the surface lines above call
-    # UNKNOWN makes it unknown too: a log cut short, a consumer the server could not read, a list
-    # shorter than the server's count, a list with no Legion daemon's consumer on it, and a family a
-    # whole read of which saw nothing. A consumer this fact does not read is one whose old-form
-    # messages the purge would take unacknowledged.
     ([$oldnow[] | {subject: ., last: $oldlast[.]}]) as $oldlasts
     | (if ($whole | not) then {fact: "b", unknown: "\(fact_names.b): the NATS reads' log ends before its last read, so what they read is not whole"}
        elif ($consumerpages | length) == 0 or ($consumersread | not) or $consumerpaging then {fact: "b", unknown: "\(fact_names.b): the stream's consumers were not read whole"}
        elif ($missingconsumers | length) > 0 then {fact: "b", unknown: "\(fact_names.b): the server could not read \($missingconsumers | length) consumer(s) of the stream (\($missingconsumers[:5] | map(printable) | join(", "))), so what they acknowledged is not known"}
        elif ($consumers | length) != ($consumerpages | last | .value.total) then {fact: "b", unknown: "\(fact_names.b): the list read \($consumers | length) distinct consumer(s) of the \($consumerpages | last | .value.total) the server counts, so what the others acknowledged is not known"}
        elif ($consumers | length) == 0 then {fact: "b", unknown: "\(fact_names.b): the stream lists no consumer, and a census that read nothing passes nothing"}
-       elif ($consumers | map(select(.name | test("^legion-go-.+-dispatch$"))) | length) == 0 then {fact: "b", unknown: "\(fact_names.b): no Legion daemon consumer (legion-go-<project>-dispatch) is on the stream, so the daemons' consumers were not read"}
+       elif ($consumers | map(select(daemon_dispatch)) | length) == 0 then {fact: "b", unknown: "\(fact_names.b): no Legion daemon consumer (legion-go-<project>-dispatch) is on the stream, so the daemons' consumers were not read"}
        elif ($families | all(.whole) | not) then {fact: "b", unknown: "\(fact_names.b): the stream's subjects were not read whole, so its old-form messages are not known"}
        elif ($emptyfamilies | length) > 0 then {fact: "b", unknown: "\(fact_names.b): the stream's subjects under \($emptyfamilies | join(", ")) read none, so the read saw nothing and its old-form messages are not known"}
        elif any($oldlasts[]; (.last.seq | type) != "number" and (.last.gone | not)) then {fact: "b", unknown: "\(fact_names.b): the last message of \([$oldlasts[] | select((.last.seq | type) != "number" and (.last.gone | not))] | length) old-form subject(s) was not read, so the last old-form message a consumer takes is not known"}
@@ -655,11 +559,6 @@ def old_filters:
     lines: (
       [if $identity then "IDENTITY: " + $identity else empty end]
       + [$listeners[] | select(.unknown | not) | "READ: \(.id): \(if .counts == {} then "no old-form name counted" else (.counts | to_entries | map("\(.key | printable) \(.value)") | join(", ")) end) since its start \(if .start then (.start | todate) else "(no start-time gauge)" end)"]
-      # A listener container on another bus than the listener Deployment's (a load-test stack's,
-      # on its own NATS) is no listener of the bus this reading is about; one on this bus that
-      # is missed leaves its durable unread, which the census names. The line names its machine,
-      # which the census names too, and how to read it when its NATS_URLS is another address of
-      # this bus. Each NATS_URLS is printed with any credential in it masked.
       + [($in.bus_aliases // []) as $aliases
         | ($in.other_bus // [])[]
         | "SKIP: listener pod \(.ns)/\(.pod) container \(.container) is on another bus (NATS_URLS \(.urls // "unset" | masked_urls)), not the listener Deployment's \($in.bus // "" | masked_urls)\(if ($aliases | length) > 0 then " or a --bus-alias (\($aliases | join(", ")))" else "" end), and is not read (machine \(.machine // "unset"); if its NATS_URLS reaches the same NATS servers, name it with --bus-alias)" | printable]
@@ -670,8 +569,6 @@ def old_filters:
     ),
     found: ($foundlines | length),
     last_seq: $lastseq,
-    # When to read again: past the age a listener's newest counter line may have (log_line_bound),
-    # so that each listener's line at the second reading comes after the one this reading read.
     again: ($in.finished_at + log_line_bound),
     record: {
       gate: "legacy-subjects-gate",
@@ -680,8 +577,6 @@ def old_filters:
       started_at: $in.started_at,
       finished_at: $in.finished_at,
       read_at: ($in.started_at | todate),
-      # A first reading that read every surface, and a second that opened, are each a complete
-      # reading: the next first reading.
       verdict: (if $verdict == "open" or $verdict == "clean" then "complete" else $verdict end),
       compared_with: (if $in.earlier == null then null else $in.earlier.read_at end),
       identity: {said: $said, credential: $credential},
@@ -694,10 +589,6 @@ def old_filters:
       interests_old: [$found[] | select(.record) | .record],
       shut: [$shut[] | .shut],
       unknown: [$unknown[] | .unknown],
-      # What each fact read at a second reading, which legacy-subjects-purge.sh reads before it
-      # purges anything, and the operator's map of publishers as given, each entry with the verdict
-      # its pin key read (a3), with the hub's users that may publish a notification subject; null at
-      # a first reading.
       facts: (if $in.earlier == null then null
         else $factverdicts + {new_form_commit: $commit, last_old_seq: $lastoldseq, census_name: ($fi.census.name // null),
           publishers: {map: [$a3.map[] | {identity, key, verdict}], users: $a3.users}} end)

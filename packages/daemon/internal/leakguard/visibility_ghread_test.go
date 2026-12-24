@@ -14,15 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-// readsAndEnvironment is the sh with which a stand-in real gh writes, to the file at path, its
-// arguments on the first line and then its whole environment, one entry a line, which
-// readArgvAndEnvironment reads back.
 func readsAndEnvironment(path string) string {
 	return "printf 'argv=%s\\n' \"$*\" > " + shQuote(path) + "\nenv >> " + shQuote(path) + "\n"
 }
 
-// readArgvAndEnvironment is the arguments and the environment a stand-in wrote with
-// readsAndEnvironment, and fails the test where it wrote nothing.
 func readArgvAndEnvironment(t *testing.T, path string) (string, []string) {
 	t.Helper()
 	content, err := os.ReadFile(path)
@@ -33,15 +28,8 @@ func readArgvAndEnvironment(t *testing.T, path string) (string, []string) {
 	return strings.TrimPrefix(first, "argv="), strings.Split(strings.TrimSuffix(rest, "\n"), "\n")
 }
 
-// Where the caller names the gh of the guard's own reads (Options.GhRead), as cmd/legion's `legion
-// gh` and `legion leak-check` do, the REST read and the GraphQL read each run the program the
-// caller answers for the read's repository, with gh's arguments as ever and with the environment
-// the caller answered, whole: the guard adds none of its own names to it, and the gh on the
-// environment's PATH never runs. The caller is handed the repository and the environment the
-// guard would have started `gh` from PATH with (Guard.env, ghReadEnv on top), which is what a
-// `legion gh` started for the read read its own from. Here the REST read meets a spent core limit,
-// and the GraphQL read, made the same way, answers private.
 func TestAVisibilityReadRunsTheGhTheCallerAnswersWithTheEnvironmentItAnswers(t *testing.T) {
+	t.Parallel()
 	bin, records := t.TempDir(), t.TempDir()
 	onPath := filepath.Join(records, "gh-on-path")
 	writeProgram(t, bin, "gh", "echo ran >> "+shQuote(onPath)+"\nexit 1\n")
@@ -106,32 +94,18 @@ func TestAVisibilityReadRunsTheGhTheCallerAnswersWithTheEnvironmentItAnswers(t *
 	}
 }
 
-// The caller's refusal of the gh of the guard's REST read is read as `legion gh`'s refusal of the
-// same read is (TestOnlyLegionGhsRefusalOfTheOwnerIsReadWithNoCredential): an OwnerNotServedError
-// alone, for the owner of the repository read, lowercased as `legion gh` names it, and for the
-// bundle LEGION_GH_OWNERS_DIR names, sends the read to ls-remote with no credential, and an owner
-// spelled in capitals is read at the URL as it was spelled. Every other refusal is the setup
-// failure it was, naming the read and the refusal, and git never runs, although the stand-in git
-// would answer public: the refusal of another owner or of another bundle, the refusal where the
-// guard's environment names no bundle, a configured rename's refusal, which holds an
-// OwnerNotServedError inside a longer one (ghroute.DirFor), and any other refusal.
-// No gh runs for any of them, and the GraphQL read is never asked for.
 func TestAVisibilityReadTheCallerRefusesForAnUnservedOwnerIsReadWithNoCredential(t *testing.T) {
+	t.Parallel()
 	const owners = "/var/run/invented/gh"
 	notServed := &OwnerNotServedError{Owner: "invented-org", OwnersDir: owners}
 	rename := fmt.Errorf("the configured rename invented-org/invented-repo -> moved-org/invented-repo serves invented-org/invented-repo from moved-org's gh directory, and %w; GitHub holds the repository under the name it moved to, so no other token of this bundle reaches it",
 		&OwnerNotServedError{Owner: "moved-org", OwnersDir: owners})
 	for _, tc := range []struct {
-		name string
-		// slug is the repository read, theRepo where it is empty; refused is what the caller
-		// answers; env is what the guard's environment holds beyond the test's own,
-		// LEGION_GH_OWNERS_DIR=owners where it is nil.
+		name    string
 		slug    string
 		refused error
 		env     []string
-		// public is whether the read answers public through ls-remote; a read that does not
-		// fails naming the read and the refusal.
-		public bool
+		public  bool
 	}{
 		{name: "the refusal of the owner", refused: notServed, public: true},
 		{name: "the refusal of an owner spelled in capitals", slug: "Invented-Org/invented-repo", refused: notServed, public: true},

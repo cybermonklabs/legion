@@ -18,7 +18,6 @@ import {
   startFakeGitHubActions,
 } from "./fake-github-actions";
 
-/** These are manual probes, not the scheduled or ordinary-CI refusal suite. */
 export const PROBE_OUTCOMES = {
   standalone: { status: 201, code: null },
   nonancestor: { status: 403, code: "COMMIT_NOT_THE_CHECK_RUNS" },
@@ -35,6 +34,7 @@ const CALLED = ".github/workflows/formal-models-deep-called.yaml";
 const OTHER = ".github/workflows/formal-models-other-manual.yaml";
 const COMMIT = /^[0-9a-f]{40}$/;
 const DECIMAL = /^[1-9][0-9]*$/;
+const ORIGIN_LABEL = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
 const OBSERVED =
   "Intentionally failing result-proof fixture. This is a transport probe, not model proof.";
 const PERSON = "probe@example.com";
@@ -78,7 +78,7 @@ export interface ProofOptions {
   readonly check: string;
   readonly context: ProbeContext;
   readonly receipt: string;
-  readonly audience: string;
+  readonly audience?: string;
   readonly defaultBranch: string;
   readonly negativeRef?: string;
   readonly negativeCommit?: string;
@@ -103,7 +103,8 @@ Other options:
   --default-branch <branch>  Expected real default branch (default: main)
   --negative-ref <ref>       Real refs/heads/... for nonancestor, offdefault and checkrun-mismatch
   --negative-commit <sha>    Pinned head of that real ref, not an invented commit
-  --audience <audience>      Proof-only OIDC audience (default: dispatch-actions-result-proof)
+  --audience <audience>      OIDC audience (default: the candidate's DISPATCH_SERVER_URL);
+                             an http(s) origin is also passed as DISPATCH_SERVED_ORIGINS
   --local-forged            Forged-token smoke only, with explicitly marked fixture run claims
   --help                    Print this text without starting processes
 
@@ -117,7 +118,6 @@ drops its fresh database, and removes its scratch on success or failure. It star
 A failure before both checkouts and the output path are validated writes no receipt.
 `;
 
-/** Parses nonsecret configuration. Credentials are environment inputs, never command arguments. */
 export function proofOptions(args: string[]): ProofOptions | undefined {
   if (args.length === 1 && args[0] === "--help") return undefined;
   const stringOptions = [
@@ -169,8 +169,7 @@ export function proofOptions(args: string[]): ProofOptions | undefined {
     check: required("check"),
     context: context as ProbeContext,
     receipt: path.resolve(required("receipt")),
-    audience:
-      typeof values.audience === "string" ? values.audience : "dispatch-actions-result-proof",
+    ...(typeof values.audience === "string" ? { audience: values.audience } : {}),
     defaultBranch: typeof values["default-branch"] === "string" ? values["default-branch"] : "main",
     ...(typeof values["negative-ref"] === "string" ? { negativeRef: values["negative-ref"] } : {}),
     ...(typeof values["negative-commit"] === "string"
@@ -190,8 +189,8 @@ export function proofOptions(args: string[]): ProofOptions | undefined {
     throw new Error("--repository must be owner/name");
   if (options.sandboxCommit === options.checkedAncestor)
     throw new Error("A must be strictly older than B");
-  if (options.audience === "" || options.defaultBranch === "")
-    throw new Error("audience and default branch must not be empty");
+  if (options.audience === "") throw new Error("audience must not be empty");
+  if (options.defaultBranch === "") throw new Error("default branch must not be empty");
   if (options.localForged && context !== "forged-token")
     throw new Error("--local-forged is only for forged-token");
   if (["nonancestor", "offdefault", "checkrun-mismatch"].includes(context)) {
@@ -207,15 +206,51 @@ export function proofOptions(args: string[]): ProofOptions | undefined {
   return options;
 }
 
-/** Only equality/presence booleans leave the token decoder. The candidate still verifies it. */
-export function claimChecks(options: ProofOptions, claims: RunClaims): Record<string, boolean> {
+function audienceOrigin(audience: string): string | undefined {
+  const origin = audience.endsWith("/") ? audience.slice(0, -1) : audience;
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+  if (parsed.origin !== origin || parsed.port === "0") return undefined;
+  const labels = parsed.hostname.split(".");
+  return labels.every(
+    (label) =>
+      label.length <= 63 &&
+      ORIGIN_LABEL.test(label) &&
+      (label.slice(2, 4) !== "--" || label.startsWith("xn--"))
+  )
+    ? origin
+    : undefined;
+}
+
+export function audienceEnvironment(audience: string | undefined): Record<string, string> {
+  if (audience === undefined) return {};
+  const origin = audienceOrigin(audience);
+  return origin === undefined
+    ? { DISPATCH_RESULTS_OIDC_AUDIENCE: audience }
+    : { DISPATCH_RESULTS_OIDC_AUDIENCE: origin, DISPATCH_SERVED_ORIGINS: origin };
+}
+
+export function proofAudience(audience: string | undefined, serverUrl: string): string {
+  return audience === undefined ? serverUrl : (audienceOrigin(audience) ?? audience);
+}
+
+export function claimChecks(
+  options: ProofOptions,
+  claims: RunClaims,
+  audience: string
+): Record<string, boolean> {
   const ref =
     options.context === "offdefault" ? options.negativeRef : `refs/heads/${options.defaultBranch}`;
   const caller = options.context === "other-workflow" ? OTHER : DEEP;
   const job = options.context === "reusable" ? CALLED : caller;
   return {
     issuer_is_github: claims.iss === GITHUB_ACTIONS_ISSUER,
-    audience_matches: claims.aud === options.audience,
+    audience_matches: claims.aud === audience,
     repository_matches: claims.repository === options.repository,
     event_is_manual: claims.event_name === "workflow_dispatch",
     ref_matches_context: claims.ref === ref,
@@ -235,7 +270,6 @@ export function claimChecks(options: ProofOptions, claims: RunClaims): Record<st
   };
 }
 
-/** A local signature with genuine-issuer claims. This function never starts an issuer. */
 export function forgeActionsToken(claims: RunClaims, kid: string): string {
   const key = generateKeyPairSync("rsa", { modulusLength: 2048 });
   return signJwt(key.privateKey, claims, kid);
@@ -289,7 +323,6 @@ interface Receipt {
   cleanup_complete: boolean;
 }
 
-/** Compares the complete database transition, not a result listing at one commit. */
 export function requireProbeOutcome(
   context: ProbeContext,
   actual: { status: number; code: string | null },
@@ -303,7 +336,6 @@ export function requireProbeOutcome(
     throw new Error("the probe stored an unexpected total row count");
 }
 
-/** Checks the statement returned by the existing client, not just the SQL identity columns. */
 export function requireStoredProbe(
   options: ProofOptions,
   claims: RunClaims,
@@ -427,9 +459,9 @@ async function runnerToken(
 
 async function localForgedClaims(
   options: ProofOptions,
+  audience: string,
   stopped: AbortSignal
 ): Promise<{ token: string; claims: RunClaims; kid: string }> {
-  // Select a genuine published key id: signature verification, not a missing-key shortcut, must refuse it.
   let kid: string;
   try {
     const discovery = await fetch(`${GITHUB_ACTIONS_ISSUER}/.well-known/openid-configuration`, {
@@ -465,7 +497,7 @@ async function localForgedClaims(
   const workflow = `${options.repository}/${DEEP}@${ref}`;
   const claims = ClaimsSchema.parse({
     iss: GITHUB_ACTIONS_ISSUER,
-    aud: options.audience,
+    aud: audience,
     sub: `repo:${options.repository}:ref:${ref}`,
     iat: now,
     nbf: now,
@@ -530,7 +562,6 @@ async function clientResults(
   }
 }
 
-/** Runs the real candidate. The sole artifact is an allow-listed, credential-free receipt. */
 export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
   const receipt: Receipt = {
     kind: "actions-result-probe",
@@ -641,8 +672,6 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     work = mkdtempSync(path.join(tmpdir(), "actions-result-proof-"));
     const proofWork = work;
     releases.push(async () => {
-      // Cleanup must finish even when the run's signal has already aborted.
-      // The shared removal handles Go's read-only module cache without following links.
       const removal = Bun.spawn(
         [
           process.execPath,
@@ -664,7 +693,6 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
       type: "pkcs8",
       format: "pem",
     });
-    // The check-run id comes from the genuine token below. The adapter consults this value lazily.
     let checkRunId = "";
     github = startFakeGitHubActions({
       installations: { [options.repository]: 7 },
@@ -699,7 +727,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
         GOFLAGS: "-mod=readonly -buildvcs=true",
       },
       env: {
-        DISPATCH_RESULTS_OIDC_AUDIENCE: options.audience,
+        ...audienceEnvironment(options.audience),
         DISPATCH_GITHUB_API_BASE: github.url,
         DISPATCH_APP_CLIENT_ID: "Iv1.probefixture",
         DISPATCH_APP_PEM_B64: String(appKey),
@@ -708,7 +736,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     });
     const candidate = stack;
     releases.push(() => candidate.stop());
-    // The build must not change either source tree. A cached binary from another checkout is never selected.
+    const audience = proofAudience(options.audience, stack.url);
     await Promise.all([
       confirmCheckout(options.candidateCheckout, options.candidateCommit, stopped.signal),
       confirmCheckout(options.driverCheckout, options.driverCommit, stopped.signal),
@@ -731,11 +759,11 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     });
     receipt.stage = "job identity";
     const identity = await (options.localForged
-      ? localForgedClaims(options, stopped.signal)
-      : runnerToken(options.audience, stopped.signal));
+      ? localForgedClaims(options, audience, stopped.signal)
+      : runnerToken(audience, stopped.signal));
     const { claims } = identity;
     checkRunId = claims.check_run_id;
-    receipt.claims = claimChecks(options, claims);
+    receipt.claims = claimChecks(options, claims, audience);
     receipt.commits.reporting = claims.sha;
     receipt.commits.workflow = claims.workflow_sha;
     receipt.commits.job_workflow = claims.job_workflow_sha;
@@ -782,7 +810,6 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
         if (code.success) receipt.request.actual.code = code.data.code;
       }
     } finally {
-      // Count even after a transport failure or malformed answer. Neither can satisfy a refusal.
       receipt.request.after_total_rows = await count();
     }
     if (receipt.request.actual === null) throw new Error();
@@ -858,7 +885,6 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     receipt.outcome = "passed";
     receipt.stage = "complete";
   } catch {
-    // Never print unfiltered exceptions, response bodies, child logs or environment values.
     receipt.outcome = "failed";
   } finally {
     receipt.metadata_reads = github?.reads ?? [];
@@ -866,7 +892,6 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
       () => true,
       () => false
     );
-    // A rejected start owns its own teardown. With no returned handle, do not certify it here.
     receipt.cleanup_complete = cleanupComplete && (work === undefined || stack !== undefined);
     if (!cleanupComplete) {
       receipt.outcome = "failed";

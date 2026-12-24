@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `DISPATCH_TEST_POOL_IDLE`, a test-only setting refused without `DISPATCH_TEST_HOOKS=1`, retires
+  idle Postgres connections in a Dispatch test process's shared pool and every separate pool copied
+  from its configuration after its positive Go duration (`MaxConnIdleTime`) with
+  `HealthCheckPeriod` set to `max(idle/5, 1s)`. Unset, the parsed pgxpool configuration and production's
+  pool sizes are unchanged; set alongside `DISPATCH_TEST_POOL_BUDGET`, both apply independently.
+time: 2026-12-10T18:02:41Z
+custom:
+  Issue: test-pool-idle

@@ -7,4 +7,6 @@
 -- GitHub. It is taken with repo when the daemon first records the issue and never changes after.
 -- SQL cannot know it for an existing row, so the next boot reads it from GitHub before it subscribes
 -- (workflowRuntime's backfillRepositories); the record store refuses an empty one from then on.
+--
+-- It carries no way back.
 alter table issues add column github_repo text not null default '';

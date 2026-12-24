@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -665,8 +664,8 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 	return steps, nil
 }
 
-// runCoverage runs Cover once at start, and the identity steps and the step that records issue
-// sources (recordIssueSources) every identityRecheckInterval (jittered) after it, for as long as
+// runCoverage runs the coverage pass (Cover) once at start, then repeats the identity and
+// recordIssueSources steps after each duty.Jittered(identityRecheckInterval) wait, for as long as
 // the process runs. Writes reach the queue through their triggers in their own transactions, so
 // the rest of the pass - what no trigger saw - has nothing new to find until the next boot.
 //
@@ -808,6 +807,9 @@ var notIndexedPositions = func() map[string]int {
 // from pg_stat_user_tables over a weekday hour of the agents' peak load.
 const coverageDeltaBound = 100000
 
+// CoverageDeltaBound returns the most unfolded delta rows the search coverage report reads.
+func CoverageDeltaBound() int { return coverageDeltaBound }
+
 // ErrCoverageNotFilled is what Coverage answers while no fill of the coverage counts has ended
 // since the migration that made them (search_coverage_filled holds no row): the counts loop fills
 // them in the background after the server listens (RunCounts), and until a fill ends the counts
@@ -920,7 +922,8 @@ const coverageRollbackTimeout = 2 * time.Second
 
 // ErrCoverageTimedOut is what Coverage answers, wrapped around Postgres's own error, when Postgres
 // ended the coverage statement at its bound (coverageStatementTimeout) while the caller still
-// waited for it: nothing was counted, and a later call may answer.
+// waited for it: the statement did not finish, so the counts are unknown, and a later call may
+// answer.
 var ErrCoverageTimedOut = errors.New("the coverage statement ran past its statement_timeout")
 
 // CoverageStatementTimeout is the bound Coverage holds its statement to, as Go writes a duration
@@ -935,8 +938,7 @@ func CoverageStatementTimeout() string {
 // coverageStatementTimeout's doing, or an operator's pg_cancel_backend, which counted nothing
 // either. A caller whose own context ended gets the error of that, not a timeout of the server's.
 func coverageFailed(ctx context.Context, err error) error {
-	var pgErr *pgconn.PgError
-	if ctx.Err() == nil && errors.As(err, &pgErr) && pgErr.Code == "57014" {
+	if store.ReadCancellation(ctx, err) == store.TimedOut {
 		return fmt.Errorf("search coverage: %w: %w", ErrCoverageTimedOut, err)
 	}
 	return fmt.Errorf("search coverage: %w", err)

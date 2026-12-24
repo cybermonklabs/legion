@@ -1,10 +1,3 @@
-// POST /v1/roles/set decides a soft claim on one read of the role's claim record, and
-// store.Registry.SetRoleWithPrevious reads that record again and writes against the second read.
-// The cases here land another claim between the two, which is the race the route's own
-// precondition exists for: a soft claim that states no if_claim_revision is written against the
-// revision the route decided on, so a record replaced under it refuses the write rather than
-// letting it overwrite a claim the route never saw.
-
 package main
 
 import (
@@ -17,34 +10,23 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// roleClaimRetryRig is one listener's claim route over a bus reached through a relay, beside a
-// registry on a connection of its own. Its one trick is landsDuringTheClaimsWrite: the relay
-// holds the first protocol line naming the claimant's own interest key, which
-// store.Registry.SetRoleWithPrevious sends after it has read the role's claim and before it
-// writes one, and lands a claim of the second registry's there. So the record the route decided
-// on is gone by the time the write reaches the bucket, with nothing timed and nothing slept.
 type roleClaimRetryRig struct {
 	t        *testing.T
 	relay    *listenerRelay
 	registry *store.Registry
 	sessions *session.SessionRegistry
-	// outside is the registry the interloping claim is made through, on a connection straight to
-	// the server: the relay's goroutine is held while the hook runs, so a hook writing over the
-	// listener's own connection would wait for itself.
-	outside *store.Registry
-	set     http.Handler
-	raced   atomic.Bool
+	outside  *store.Registry
+	set      http.Handler
+	raced    atomic.Bool
 }
 
-// newRoleClaimRetryRig registers every session in sessionIDs as live and returns the route over
-// the stores they live in. A session the caller leaves out is one nothing is live under, which is
-// a holder a soft claim may supersede.
 func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig {
 	t.Helper()
 	relay := startListenerRelay(t, testnats.URL(t))
@@ -52,6 +34,7 @@ func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
@@ -73,7 +56,8 @@ func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig
 		t.Fatalf("open the registry the interloping claim is made through: %v", err)
 	}
 	waitForRegistry(t, outside)
-	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
+	holdDeliveryBounds(deps.delivery)
 	return &roleClaimRetryRig{
 		t:        t,
 		relay:    relay,
@@ -84,23 +68,16 @@ func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig
 	}
 }
 
-// landsDuringTheClaimsWrite makes winner the holder of role at the one moment that matters: after
-// the claim claimant is about to make has been decided and read, and before its write reaches the
-// bucket. The trigger is the claimant's own interest key, whose first line the route sends from
-// inside store.Registry.SetRoleWithPrevious (UpsertWithin), which is past that call's read of the
-// claim; the registration this route refreshes before it is a session bucket write and names no
-// interest key, so nothing earlier in the request matches.
 func (r *roleClaimRetryRig) landsDuringTheClaimsWrite(claimant, winner, role string) {
 	r.t.Helper()
 	r.relay.pause("$KV."+bus.InterestBucket+"."+claimant, 1, func() {
-		if _, err := r.outside.SetRole(winner, "other-machine", role, false); err != nil {
+		if _, _, err := r.outside.SetRole(winner, "other-machine", role, false); err != nil {
 			r.t.Errorf("the claim that lands under the one being made: %v", err)
 		}
 		r.raced.Store(true)
 	})
 }
 
-// claim posts body to /v1/roles/set and returns the answer.
 func (r *roleClaimRetryRig) claim(body string) *httptest.ResponseRecorder {
 	r.t.Helper()
 	recorder := httptest.NewRecorder()
@@ -113,8 +90,6 @@ func (r *roleClaimRetryRig) claim(body string) *httptest.ResponseRecorder {
 	return recorder
 }
 
-// standingClaim is the claim the role bucket holds, read through the registry the route reads it
-// through: its holder and the revision a conditional claim must name.
 func (r *roleClaimRetryRig) standingClaim(role string) store.RoleClaim {
 	r.t.Helper()
 	claim, err := r.registry.RoleClaim(r.t.Context(), role)
@@ -124,17 +99,6 @@ func (r *roleClaimRetryRig) standingClaim(role string) store.RoleClaim {
 	return claim
 }
 
-// A claim landing between the route's read and the write that follows it takes the role out from
-// under the decision the route made: the record it weighed is gone, and its write is refused
-// rather than overwriting a claim it never saw. The claimant asked nothing about revisions, so
-// that refusal is no answer for it - the route reads the claim again, weighs the whole thing
-// again on what stands now, and tries once more.
-//
-// Deciding again is what this case is about, and the two decisions differ: the first finds the
-// role unheld and supersedes nobody, the second finds it held by a session nothing is live under
-// and supersedes that holder. A route that kept its first decision and merely rewrote it against
-// the new revision would be refused the role as held; one that never tried again would answer the
-// revision mismatch. This claim lands, and the role ends up with the claimant.
 func TestARoleClaimWhoseRecordIsReplacedUnderItIsDecidedAgainOnTheRecordThatStands(t *testing.T) {
 	t.Parallel()
 	const (
@@ -161,12 +125,6 @@ func TestARoleClaimWhoseRecordIsReplacedUnderItIsDecidedAgainOnTheRecordThatStan
 	}
 }
 
-// A claim that states its own if_claim_revision is a scheduler sequencing its lookup and its
-// claim into one decision, and the revision it names is its own precondition. So the race above,
-// made by such a claimant, ends the other way: the revision it sequenced on is gone, that is the
-// answer it asked for, and the route neither reads the claim again nor weighs it again. Deciding
-// again would take the role, since nothing is live under the session the winning claim names -
-// which is exactly the answer this caller did not ask for.
 func TestARoleClaimStatingItsOwnRevisionIsRefusedWhenItsRecordMovesAndIsNeverDecidedAgain(t *testing.T) {
 	t.Parallel()
 	const (
@@ -176,7 +134,7 @@ func TestARoleClaimStatingItsOwnRevisionIsRefusedWhenItsRecordMovesAndIsNeverDec
 		role     = "legion-retry-caller-precondition"
 	)
 	rig := newRoleClaimRetryRig(t, claimant)
-	if _, err := rig.outside.SetRole(seeded, "other-machine", role, false); err != nil {
+	if _, _, err := rig.outside.SetRole(seeded, "other-machine", role, false); err != nil {
 		t.Fatalf("seed %s's claim on %s: %v", seeded, role, err)
 	}
 	required := rig.standingClaim(role).Revision

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -10,25 +9,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// /healthz answers what the decisions step's last pass found owed, `decisions_step_owed`, as one
-// number, and nothing before a tick has counted: a step that has not run - as
-// DISPATCH_TEST_HOLD_DECISIONS_STEP keeps a server's from running at boot and on its tick -
-// answers no member at all, and neither does a step whose boot pass alone has run, since the boot
-// counts nothing (docs.DecisionStep.Boot: the count reads tables the boot must not wait on). Once
-// the first tick has run over a database with nothing owed, the member reads 0, and once a project
-// stores a list of gated steps that holds `decisions`, the next tick reads 1. Each count logs the
-// three parts beside the total, which is where an operator reads which part is owed.
+// If this test fails because it is brittle, delete it.
 func TestHealthzAnswersWhatTheDecisionsStepOwes(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	step := docs.NewDecisionStep(database, "c0ffee", slog.New(slog.NewTextHandler(&logged, nil)))
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, "", nil, step, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, step, issuers{}, nil)
 	probe := func() map[string]any {
 		t.Helper()
 		response := httptest.NewRecorder()

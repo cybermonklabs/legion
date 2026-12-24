@@ -1,11 +1,18 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags e2e
 
 go_library(
     name = "dispatch",
     srcs = [
+        "blocker_evidence.go",
         "client.go",
+        "forward_merges.go",
         "keyed.go",
         "keyed_generated.go",
+        "outage.go",
+        "replies.go",
         "types.go",
         "wire.go",
     ],
@@ -13,47 +20,84 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/tlsalert",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/tlsalert",
     ],
+)
+
+exports_files(
+    ["composed_previous_reader_test.go.in"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 go_test(
     name = "dispatch_test",
     srcs = [
+        "approval_readers_test.go",
         "artifact_changes_test.go",
         "broker_test.go",
+        "client_issue_test.go",
         "client_plan_test.go",
         "client_results_test.go",
         "client_step_test.go",
         "client_test.go",
         "credential_tail_test.go",
+        "forward_merges_test.go",
         "hash_gate_test.go",
+        "issue_event_test.go",
         "keyed_test.go",
         "links_test.go",
         "marked_status_write_test.go",
+        "outage_test.go",
         "priority_test.go",
+        "project_event_test.go",
+        "replies_test.go",
         "resolved_test.go",
+        "review_kind_test.go",
+        "status_kept_test.go",
         "unreachable_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+        "//packages/contracts:fixtures/approval-readers/daemon-approval-reads.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v1-artifact.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v1-reviews.json",  # keep
+        "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     ],
     embed = [":dispatch"],
+    services = ["postgres"],
+    tags = [
+        "x86_64",
+    ],  # keep
     deps = [
+        "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/clock/clocktest",
+        "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/store/storetext",
+        "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/reviews/prekind-artifact.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+    ],
+)
+
 # keep
 exports_files(
     [
@@ -64,7 +108,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_resolved_any",
@@ -75,11 +118,17 @@ filegroup(
     ],
 )
 
-# The file packages/contracts/scripts/gen-go.ts writes here and its --check compares, read by
-# relative path by //packages/contracts's tests (its _GO_READS).
 # keep
 filegroup(
     name = "reads_contracts",
     srcs = ["keyed_generated.go"],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_drop_client_issue",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":dispatch",
+    patch = "//scripts:e2e/controls/composed-workflows/drop-client-issue.patch",
 )

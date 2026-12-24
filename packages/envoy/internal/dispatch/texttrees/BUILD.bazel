@@ -12,16 +12,25 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//pgtype",
     ],
 )
 
 go_test(
     name = "texttrees_test",
-    srcs = ["texttrees_test.go"],
+    srcs = [
+        "generic_plan_locks_test.go",
+        "texttrees_test.go",
+    ],
+    embed = [":texttrees"],
+    services = ["postgres"],
     deps = [
-        ":texttrees",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

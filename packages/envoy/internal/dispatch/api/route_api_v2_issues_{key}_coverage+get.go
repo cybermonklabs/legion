@@ -3,13 +3,14 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/coverage", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/issues/{key}/coverage"),
+		Sight: sightPath,
+		Read:  declaredRead("GET /api/v1/issues/{key}/coverage"),
 		Description: "What each requirement of the issue's spec lacks. " +
 			"A requirement is a `requirement` block of the spec; requirements lists them in document " +
 			"order, each with its reference, its words - a link's text, never its target, and each dispatch:// address " +
@@ -20,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"spec (spec_artifact_id \"\") or a spec that marks none. Nothing is ever refused for a gap. 404 ISSUE_NOT_FOUND.",
 		Handler:  s.getIssueCoverageV2,
 		Resource: "coverage", Kind: kindReport,
-		Shape:    routeShape{Status: http.StatusOK, Response: model.IssueCoverage{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: displaymodel.IssueCoverage{}},
 		Refusals: documentRefusals(undeclaredKeyRefusal, issueMissingRefusal),
 	}
 })

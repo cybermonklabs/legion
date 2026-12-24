@@ -1,24 +1,15 @@
 //go:build !race
 
-// This file holds the settlement that stamps more blocks than ygo's default pending queue of
-// 100,000, which the race build does not compile. The regression is an update of more items than
-// that queue holds, so the test cannot stamp fewer blocks, and under the race detector it grew the
-// binary by about 2.7 GB (envoy-go-race-docs job 137302424274, whose memory sampler ran it alone).
-// The test starts no goroutine of its own: the settlement runs once, on its goroutine. The
-// settlement's concurrent paths stay under the detector in the package's other settlement tests.
-// envoy-go-race-impossible's step "Test what the race build cannot run at all or at full size"
-// runs it at full size.
-
 package docs
 
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A settlement stamps a block id on every block that lacks one, in one update it broadcasts to the
@@ -28,15 +19,15 @@ import (
 // decoding it (refuseUpdateItemCap), and ygo's check of the broadcast takes no pending queue
 // (reearth/ygo#268, in the pinned fork); a decode of it at ygo's default queue refuses it, which
 // fails the room on every reload, and the document is never stamped.
+//
+//nolint:paralleltest // run alone with no race detector it peaked at 1,948,600 KiB resident (a gVisor pod), and beside the package's other tests it would add that heap to theirs.
 func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
-	// Not parallel: run alone with no race detector it peaked at 1,948,600 KiB resident (a gVisor
-	// pod), and beside the package's other tests it would add that heap to theirs.
 	service, artifactID := newTestService(t)
-	// The settlement runs below, once, on the test's own goroutine.
-	service.settle = time.Hour
+	service.settle = stagedAhead
+	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
-	const blocks = 150_000
+	const blocks = 100_001
 	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)
 		transact(func(txn *crdt.Transaction) {
@@ -63,18 +54,28 @@ func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
 	if after := versions(); after != before+1 {
 		t.Fatalf("the settlement wrote %d versions, want 1", after-before)
 	}
+	if service.srv.GetDoc(artifactID) == nil {
+		t.Fatal("the settled room is not resident, so its blocks would be read from the store")
+	}
 	if stamped, err := service.Blocks(ctx, artifactID); err != nil || len(stamped) != blocks+1 {
 		t.Fatalf("the settled document has %d blocks with ids (%v), want %d", len(stamped), err, blocks+1)
 	}
-	stored, err := NewPgVersioned(service.store).Load(ctx, artifactID)
+	persist := NewPgVersioned(service.store)
+	head, err := persist.Head(ctx, artifactID)
+	if err != nil {
+		t.Fatalf("read the settled document's head: %v", err)
+	}
+	if err := service.Evict(testwait.Context(t), artifactID); err != nil {
+		t.Fatalf("evict the settled room: %v", err)
+	}
+	stored, err := persist.LoadDocument(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("load the stored history: %v", err)
 	}
-	durable := newDocumentCopy()
-	if err := crdt.ApplyUpdateV1(durable, stored.Update, nil); err != nil {
-		t.Fatalf("decode the stored history: %v", err)
+	if got := stored.Stamp.Version; got != int64(head) {
+		t.Fatalf("eviction moved the stored head from %d to %d", head, got)
 	}
-	tree, err := treeOf(durable)
+	tree, err := treeOf(stored.Doc)
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}

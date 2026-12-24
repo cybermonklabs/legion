@@ -1,0 +1,310 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := db.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	progressAt := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := db.Pool.QueryRow(ctx, `select progress_at from meaning_vectors_fill`).Scan(&at); err != nil {
+			t.Fatalf("read the fill's progress_at: %v", err)
+		}
+		return at
+	}
+	last := progressAt()
+	moves := func(what string, act func()) {
+		t.Helper()
+		before := databaseNow(t, db.Pool)
+		act()
+		after := databaseNow(t, db.Pool)
+		at := progressAt()
+		if at.Before(before) || at.After(after) || !at.After(last) {
+			t.Fatalf("after %s progress_at reads %s, want a time inside the change, from %s to %s, and after the last change's %s",
+				what, at.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano), after.Format(time.RFC3339Nano), last.Format(time.RFC3339Nano))
+		}
+		last = at
+	}
+	stays := func(what string, act func()) {
+		t.Helper()
+		act()
+		if at := progressAt(); !at.Equal(last) {
+			t.Fatalf("after %s, which changes none of kind, id, done and paused, progress_at reads %s, want the last change's %s",
+				what, at.Format(time.RFC3339Nano), last.Format(time.RFC3339Nano))
+		}
+	}
+	batch := func() MeaningVectorsFillBatchResult {
+		t.Helper()
+		result, err := db.FillMeaningVectorsBatch(ctx)
+		if err != nil {
+			t.Fatalf("fill batch: %v", err)
+		}
+		return result
+	}
+
+	exec(`alter table embeddings disable trigger meaning_vectors_insert`)
+	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
+		values ('issue', 'LABL-1', 'test', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
+	exec(`alter table embeddings enable trigger meaning_vectors_insert`)
+
+	moves("the fill set back to its start, paused for a backup", func() {
+		exec(`update meaning_vectors_fill set kind = '', id = '', done = false, paused = true, requires_backup = true, backup_ref = null`)
+	})
+	stays("the backup recorded alone", func() { exec(`update meaning_vectors_fill set backup_ref = 'test backup'`) })
+	stays("a pause of the paused fill", func() { exec(`update meaning_vectors_fill set paused = true`) })
+	stays("batches of the paused fill, through the store and by the function itself", func() {
+		for range 3 {
+			if _, err := db.FillMeaningVectorsBatch(ctx); !errors.Is(err, ErrMeaningVectorsFillPaused) {
+				t.Fatalf("batch of the paused fill: %v, want %v", err, ErrMeaningVectorsFillPaused)
+			}
+		}
+		var written int64
+		var done, paused bool
+		if err := db.Pool.QueryRow(ctx, `select written, done, paused from meaning_vectors_fill_batch(200)`).Scan(&written, &done, &paused); err != nil || written != 0 || done || !paused {
+			t.Fatalf("meaning_vectors_fill_batch of the paused fill: wrote %d, done %t, paused %t, error %v; want nothing written, paused", written, done, paused, err)
+		}
+		var copies int
+		if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where kind = 'issue' and id = 'LABL-1'`).Scan(&copies); err != nil || copies != 0 {
+			t.Fatalf("LABL-1 has %d copies (%v) after batches of the paused fill, want none: its copy is the work the paused fill still owes", copies, err)
+		}
+	})
+	moves("the resume", func() { exec(`update meaning_vectors_fill set paused = false`) })
+	moves("a pause and then a resume in one transaction", func() {
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		change := func(what, sql string) time.Time {
+			t.Helper()
+			var clock, at time.Time
+			if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&clock); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, sql); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+			if err := tx.QueryRow(ctx, `select progress_at from meaning_vectors_fill`).Scan(&at); err != nil {
+				t.Fatal(err)
+			}
+			if at.Before(clock) {
+				t.Fatalf("after %s inside a transaction progress_at reads %s, before the clock's %s read ahead of it in the same transaction",
+					what, at.Format(time.RFC3339Nano), clock.Format(time.RFC3339Nano))
+			}
+			return at
+		}
+		paused := change("the pause", `update meaning_vectors_fill set paused = true`)
+		if resumed := change("the resume", `update meaning_vectors_fill set paused = false`); !resumed.After(paused) {
+			t.Fatalf("the resume read progress_at %s, not after the pause's %s in the same transaction",
+				resumed.Format(time.RFC3339Nano), paused.Format(time.RFC3339Nano))
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	for _, want := range []struct {
+		kind, id string
+		written  int64
+		done     bool
+	}{
+		{"comment_block", "", 0, false},
+		{"document_block", "", 0, false},
+		{"issue", "", 0, false},
+		{"issue", "LABL-1", 1, false},
+		{"message_block", "", 0, false},
+		{"message_block", "", 0, true},
+	} {
+		var result MeaningVectorsFillBatchResult
+		moves(fmt.Sprintf("the batch to kind %q, id %q, done %t", want.kind, want.id, want.done), func() { result = batch() })
+		var kind, id string
+		var done bool
+		if err := db.Pool.QueryRow(ctx, `select kind, id, done from meaning_vectors_fill`).Scan(&kind, &id, &done); err != nil {
+			t.Fatal(err)
+		}
+		if kind != want.kind || id != want.id || done != want.done || result.Written != want.written || result.Done != want.done {
+			t.Fatalf("batch: kind %q, id %q, done %t, wrote %d (result done %t); want kind %q, id %q, done %t, wrote %d",
+				kind, id, done, result.Written, result.Done, want.kind, want.id, want.done, want.written)
+		}
+	}
+	moves("the cursor set back before LABL-1, with the fill done", func() { exec(`update meaning_vectors_fill set kind = 'issue', id = ''`) })
+	exec(`delete from meaning_vectors where kind = 'issue' and id = 'LABL-1'`)
+	stays("a batch of the done fill", func() {
+		if result := batch(); !result.Done || result.Written != 0 {
+			t.Fatalf("batch of the done fill: %+v, want done and nothing written", result)
+		}
+	})
+	moves("done cleared", func() { exec(`update meaning_vectors_fill set done = false`) })
+	moves("the batch that copies LABL-1 again", func() {
+		if result := batch(); result.Done || result.Written != 1 {
+			t.Fatalf("batch after done was cleared: %+v, want LABL-1 copied", result)
+		}
+	})
+	stays("requires_backup changed alone", func() { exec(`update meaning_vectors_fill set requires_backup = false`) })
+	moves("the pause", func() { exec(`update meaning_vectors_fill set paused = true`) })
+	stays("an update that writes kind, id, done and paused with the values they hold", func() {
+		exec(`update meaning_vectors_fill set kind = kind, id = id, done = done, paused = paused`)
+	})
+	moves("the row deleted and inserted again in one transaction", func() {
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `delete from meaning_vectors_fill`); err != nil {
+			t.Fatal(err)
+		}
+		var clock, at time.Time
+		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&clock); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRow(ctx, `insert into meaning_vectors_fill (done, paused, requires_backup) values (false, true, false)
+			returning progress_at`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		if at.Before(clock) {
+			t.Fatalf("the inserted row reads progress_at %s, before the clock's %s read ahead of the insert in the same transaction",
+				at.Format(time.RFC3339Nano), clock.Format(time.RFC3339Nano))
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+const meaningVectorsFillProgressVersion = 20261221001222
+
+func TestTheFillProgressMigrationLocksOneTable(t *testing.T) {
+	t.Parallel()
+	requireMigrationsTakeNoAccessExclusiveLock(t, meaningVectorsFillProgressVersion, []migrationLockSpec{{
+		"20261221001222_meaning_vectors_fill_progress_at.up.sql",
+		map[string][]string{"meaning_vectors_fill": {"AccessExclusiveLock", "RowExclusiveLock", "ShareRowExclusiveLock"}},
+		[]string{"meaning_vectors_fill"},
+	}}, []string{"embeddings", "meaning_vectors"})
+}
+
+func TestTheFillProgressMigrationStampsTheRowNoEarlierThanAChangeItWaitedFor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openMigratedTestStore(t, migrationBefore(t, meaningVectorsFillProgressVersion))
+	text, err := migrationFiles.ReadFile("migrations/20261221001222_meaning_vectors_fill_progress_at.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill
+		set kind = 'issue', id = '', done = false, paused = false, requires_backup = false`); err != nil {
+		t.Fatalf("start the fill: %v", err)
+	}
+	connect := func(what string) *pgx.Conn {
+		t.Helper()
+		conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatalf("connect the %s: %v", what, err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	holderConn, migrationConn := connect("holder"), connect("migration")
+	const attempts = 5
+	for attempt := 1; ; attempt++ {
+		holder, err := holderConn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := holder.Exec(ctx, `update meaning_vectors_fill
+			set kind = 'issue', id = '', done = false, paused = false, requires_backup = false`); err != nil {
+			t.Fatalf("reset the fill's cursor in the holder: %v", err)
+		}
+		var written int64
+		var done, paused bool
+		if err := holder.QueryRow(ctx, `select written, done, paused from meaning_vectors_fill_batch(200)`).
+			Scan(&written, &done, &paused); err != nil || done || paused {
+			t.Fatalf("run the holder's fill batch: written=%d done=%t paused=%t error=%v", written, done, paused, err)
+		}
+		var moved bool
+		if err := holder.QueryRow(ctx, `select (kind, id) is distinct from ('issue', '') from meaning_vectors_fill`).Scan(&moved); err != nil || !moved {
+			t.Fatalf("the holder's fill batch moved its cursor=%t error=%v", moved, err)
+		}
+		migration, err := migrationConn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid := migrationConn.PgConn().PID()
+		applied := make(chan error, 1)
+		go func() {
+			_, err := migration.Exec(ctx, string(text))
+			applied <- err
+		}()
+		timedOut := false
+		testwait.Until(t, "the migration to wait for meaning_vectors_fill's lock", func() (bool, bool) {
+			if len(applied) == 1 {
+				err := <-applied
+				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) && attempt < attempts {
+					timedOut = true
+					return true, true
+				}
+				t.Fatalf("the migration's statements returned (%v) before it was seen waiting for the holder's lock", err)
+			}
+			var waiting bool
+			if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks where pid = $1 and not granted)`, pid).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			return waiting, waiting
+		})
+		if timedOut {
+			_ = holder.Rollback(ctx)
+			_ = migration.Rollback(ctx)
+			t.Logf("attempt %d: the migration's lock_timeout ended its wait before it was seen waiting; trying again", attempt)
+			continue
+		}
+		var committed time.Time
+		if err := holder.QueryRow(ctx, `select clock_timestamp()`).Scan(&committed); err != nil {
+			t.Fatal(err)
+		}
+		if err := holder.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		err = testwait.Receive(t, "the migration's statements to return once the holder committed", applied)
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) && attempt < attempts {
+			_ = migration.Rollback(ctx)
+			t.Logf("attempt %d: the migration's lock_timeout ended its wait before the holder committed; trying again", attempt)
+			continue
+		}
+		if err != nil {
+			_ = migration.Rollback(ctx)
+			t.Fatalf("apply the migration on attempt %d: %v", attempt, err)
+		}
+		if err := migration.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		after := databaseNow(t, db.Pool)
+		var at time.Time
+		if err := db.Pool.QueryRow(ctx, `select progress_at from meaning_vectors_fill`).Scan(&at); err != nil {
+			t.Fatalf("read the fill's progress_at: %v", err)
+		}
+		if at.Before(committed) || at.After(after) {
+			t.Fatalf("the row that stood before the column reads progress_at %s, want no earlier than %s, when the change the migration waited for committed, and no later than %s, after the migration",
+				at.Format(time.RFC3339Nano), committed.Format(time.RFC3339Nano), after.Format(time.RFC3339Nano))
+		}
+		return
+	}
+}

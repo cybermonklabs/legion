@@ -1,13 +1,3 @@
-// delivery_live_hub_resolved_test.go holds the delivery views and their live hub to J1 and J3 of
-// dispatch://INFRA-5793 (check j-c-delivery). An issue with no priority of its own works at the
-// priority of the nearest issue above it that has one, so the views' unowned P0 list and the hub's
-// set of the open P0 issues, which marks every view that shows that list when one of them changes,
-// hold such an issue when that priority is 0. A write that moves an issue's resolved priority
-// appends a quiet issue.updated on it, which wakes nobody and which the hub reads as it reads every
-// issue event; and each view recompute reads the set afresh, so a priority written with no event
-// shows at the next fresh read.
-//
-// The tests need DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
 import (
@@ -18,22 +8,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// hubDeliverySeed is j-c-delivery's seed in project HUB, each issue filed through the API by
-// alice, whose browser sign-in holds p0: R2, a root at P2, with an open child C1 that has no
-// priority of its own; R0, a root at P0, with a middle M2 at its own P2 whose open child M2c has
-// none; and R1, a root at P1, with a middle M0 at its own P0 whose open child M0c has none. So C1
-// takes P2 from R2, M2c P2 from M2 and M0c P0 from M0, where a rule of the root alone would read
-// M2c as a P0 and M0c as a P1. Each child is named by a pull request merged in the last hours,
-// which every timeline and measures view of the last days shows.
 type hubDeliverySeed struct {
 	r2, c1, r0, m2, m2c, r1, m0, m0c string
 	names                            issueNames
 }
 
-// seedHubDelivery writes the hub tests' delivery settings and hubDeliverySeed, before any view
-// subscribes.
 func seedHubDelivery(t *testing.T, rig *hubRig) hubDeliverySeed {
 	t.Helper()
 	seedHubSettings(t, rig.database)
@@ -61,8 +43,6 @@ func seedHubDelivery(t *testing.T, rig *hubRig) hubDeliverySeed {
 	return seed
 }
 
-// subscribeDeliveryViews subscribes conn to the timeline of the last 7 days ("t") and the measures
-// of the last 28 ("m"), and answers the snapshot each sub holds and each sub's kind.
 func subscribeDeliveryViews(t *testing.T, rig *hubRig, conn *fakeLiveConn) (held map[string]json.RawMessage, kinds map[string]string) {
 	t.Helper()
 	kinds = map[string]string{"t": deliveryLiveTimeline, "m": deliveryLiveMeasures}
@@ -75,9 +55,6 @@ func subscribeDeliveryViews(t *testing.T, rig *hubRig, conn *fakeLiveConn) (held
 	return held, kinds
 }
 
-// deltasQueued is every delta conn holds now, by sub in the order the hub sent them, past the
-// freshness verdicts among them. Read after settle, which returns once every frame the hub owed
-// its subs is queued on them, it is everything the hub sent for what the test wrote before it.
 func (c *fakeLiveConn) deltasQueued(t *testing.T) map[string][]DeliveryLiveDelta {
 	t.Helper()
 	deltas := map[string][]DeliveryLiveDelta{}
@@ -97,23 +74,17 @@ func (c *fakeLiveConn) deltasQueued(t *testing.T) map[string][]DeliveryLiveDelta
 	}
 }
 
-// p0Want is whether an issue is on the unowned P0 list and in the hub's open-P0 set after a write.
 type p0Want struct {
 	key string
 	p0  bool
 }
 
-// TestTheDeliveryViewsCountAnInheritedP0 (H1): on the delivery seed, the hub's open-P0 set, the
-// unowned P0 list of each view's snapshot and that of GET /api/v1/delivery/measures hold M0c,
-// which takes P0 from M0, and not M2c, which takes P2 from M2 under a P0 root. A rule of the root
-// alone holds them the other way round.
 func TestTheDeliveryViewsCountAnInheritedP0(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)
 	seed := seedHubDelivery(t, rig)
 	conn := newFakeLiveConn()
 	held, kinds := subscribeDeliveryViews(t, rig, conn)
-	// The hub reads its open-P0 set as it takes its event feed, which settle waits for.
 	rig.settle(t)
 	fresh := freshUnownedP0(t, rig.handler, held["m"])
 	for _, want := range []p0Want{{seed.m0c, true}, {seed.m2c, false}} {
@@ -132,16 +103,6 @@ func TestTheDeliveryViewsCountAnInheritedP0(t *testing.T) {
 	}
 }
 
-// TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents (H2): on the delivery seed, under
-// alice's browser sign-in, which holds p0: R2's priority raised to 0; then an issue Y with no
-// priority, whose open child Yc has none, moved under R0; then M0's own priority cleared, so M0
-// and M0c take P1 from R1. After each write a fresh GET /api/v1/delivery/measures, the hub's
-// open-P0 set and each view's next deltas count C1; then Y and Yc; then neither M0 nor M0c.
-//
-// The hub's set is read first with the views' next recompute held at its begin, so it holds what
-// the write's events told the hub and nothing a recompute read. The events on the issues the write
-// did not write (C1, Yc, M0c) are quiet, so a hub that takes only the events that wake a session
-// fails there. The views' deltas come once the recompute is let go, and land on GET /measures.
 func TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents(t *testing.T) {
 	t.Parallel()
 	var pause *notePause
@@ -214,11 +175,6 @@ func TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents(t *testing.T) {
 	}
 }
 
-// TestAPriorityChangeWithNoEventShowsAtTheNextFreshRead (H3): R2's priority set to 0 by direct
-// SQL, with no event, as a write that a process of the build before serves leaves C1. A new
-// subscription's snapshot, a fresh read, and GET /api/v1/delivery/measures then count C1, and so
-// does the hub's open-P0 set, which every view recompute reads afresh: a set kept from events
-// alone never hears of C1.
 func TestAPriorityChangeWithNoEventShowsAtTheNextFreshRead(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)
@@ -245,19 +201,11 @@ func TestAPriorityChangeWithNoEventShowsAtTheNextFreshRead(t *testing.T) {
 	}
 }
 
-// p0SetSeed is the issues of HUB a row of the hub's P0 set starts from, each filed through the
-// API by alice: root, at its own P0; mid under it and child under mid, neither with a priority of
-// its own, so both take P0 from root; other, at its own P1; and low under other, with none, which
-// takes P1.
 type p0SetSeed struct {
 	root, mid, child, other, low string
 	names                        issueNames
 }
 
-// newP0SetRig starts a hub whose notes the test can hold (pauseNotes) on p0SetSeed, with one view
-// subscribed: the measures of the last 28 days. That view shows the unowned P0 list and names no
-// issue, so an issue event marks it exactly when the issue is in the hub's P0 set before or after
-// the event (deliveryView.showsIssue).
 func newP0SetRig(t *testing.T) (*hubRig, *notePause, p0SetSeed) {
 	t.Helper()
 	var pause *notePause
@@ -277,8 +225,6 @@ func newP0SetRig(t *testing.T) (*hubRig, *notePause, p0SetSeed) {
 	return rig, pause, seed
 }
 
-// require fails the test unless the hub's P0 set holds key exactly when want does, at the moment
-// when names.
 func (s p0SetSeed) require(t *testing.T, rig *hubRig, when, key string, want bool) {
 	t.Helper()
 	if got := rig.isP0(key); got != want {
@@ -286,9 +232,6 @@ func (s p0SetSeed) require(t *testing.T, rig *hubRig, when, key string, want boo
 	}
 }
 
-// setOwnPriority writes key's own priority by direct SQL and appends no event, so the database
-// answers what the event a row then appends says, and a recompute's read agrees with it; or, in a
-// row that appends none, holds what only a fresh read can find.
 func setOwnPriority(t *testing.T, rig *hubRig, key string, priority *int) {
 	t.Helper()
 	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set priority = $2 where key = $1`, key, priority); err != nil {
@@ -296,8 +239,6 @@ func setOwnPriority(t *testing.T, rig *hubRig, key string, priority *int) {
 	}
 }
 
-// heardEvent appends event through the server's broker (appendHubEvent) and waits for the hub to
-// have applied it: the "event" note of its id, which receive makes once applyEventLocked has run.
 func (r *hubRig) heardEvent(t *testing.T, event model.Event) {
 	t.Helper()
 	since := r.mark()
@@ -307,35 +248,22 @@ func (r *hubRig) heardEvent(t *testing.T, event model.Event) {
 	})
 }
 
-// holdRecomputes holds the views' next recompute at its begin until the caller lets it go or the
-// test ends, so what the test reads of the hub's P0 set meanwhile is what events told the hub, and
-// no recompute's read.
 func holdRecomputes(t *testing.T, pause *notePause) *pausePoint {
 	t.Helper()
 	point := pause.at(recomputeBegin(""))
-	t.Cleanup(point.proceed)
+	testcleanup.Add(t, point.proceed)
 	return point
 }
 
-// resolvedPayload is an issue event's payload as the server writes it, cut to what the hub
-// reads: the key, the status, the own priority, and resolved_priority and priority_from, each
-// present, null included.
 func resolvedPayload(key, status string, own, resolved *int, from *string) map[string]any {
 	return map[string]any{"key": key, "status": status, "priority": own, "resolved_priority": resolved, "priority_from": from}
 }
 
-// olderPayload is an issue event's payload as a server that writes no resolved_priority writes it,
-// cut the same way: no resolved_priority key and no priority_from key.
 func olderPayload(key, status string, own *int) map[string]any {
 	return map[string]any{"key": key, "status": status, "priority": own}
 }
 
-// TestTheHubsP0SetFollowsEachEventAndRead (H4): one subtest per row of the plan's state table "The
-// hub's P0 set". Each row's issue event is appended through the server's broker (appendHubEvent),
-// with the views' recompute held at its begin (pauseNotes) while the row reads the set, so the set
-// holds what the event told the hub; the row first writes by direct SQL what the event says, so a
-// recompute that reads later agrees. The rows of a read make one with a merged pull request, which
-// marks the measures view.
+// If this test fails because it is brittle, delete it.
 func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -364,7 +292,6 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 					t.Parallel()
 					rig, pause, seed := newP0SetRig(t)
 					seed.require(t, rig, "before the event", seed.child, true)
-					// root's own priority is what child resolves to, from root, or none at all.
 					setOwnPriority(t, rig, seed.root, resolved)
 					var from *string
 					if resolved != nil {
@@ -389,8 +316,6 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 		{"in, then a quiet event of the resolved fields alone with resolved_priority 0: in, and the views that show it marked", func(t *testing.T) {
 			rig, pause, seed := newP0SetRig(t)
 			seed.require(t, rig, "before the quiet event", seed.child, true)
-			// mid takes a P0 of its own, so child's priority comes from mid rather than root and
-			// stays 0: the event names priority_from alone, as a write to mid appends it on child.
 			setOwnPriority(t, rig, seed.mid, new(0))
 			point := holdRecomputes(t, pause)
 			quiet := resolvedPayload(seed.child, "todo", nil, new(0), &seed.mid)
@@ -416,8 +341,6 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			seed.require(t, rig, "after the event", seed.child, false)
 		}},
 		{"in, then a payload with no resolved_priority key and its own priority null: in", func(t *testing.T) {
-			// A server that writes no resolved_priority edits child, which still has no priority of
-			// its own: the payload cannot say what child resolves to, so the hub keeps what it knew.
 			rig, pause, seed := newP0SetRig(t)
 			seed.require(t, rig, "before the event", seed.child, true)
 			holdRecomputes(t, pause)
@@ -483,7 +406,7 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			seed.require(t, rig, "before the read", seed.low, false)
 			start := rig.mark()
 			point := pause.at(noteIs("recompute read"))
-			t.Cleanup(point.proceed)
+			testcleanup.Add(t, point.proceed)
 			upsertPR(t, rig.database, hubPR(1, rig.clock.Now().Add(-2*time.Hour)))
 			point.wait(t, "recompute read")
 			setOwnPriority(t, rig, seed.other, new(0))

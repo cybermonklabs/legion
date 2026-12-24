@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The architect prompt moves each dependent of a child it folds to the issue that takes the
+  child's work: it adds that issue with `dispatch issue blocker add` first, then removes the child
+  with `dispatch issue blocker remove`, so the dependent always has a blocker.
+  The rule for ending a child (`record.EndChildRule`), which the daemon's refusals and notices over
+  children carry, moves each issue blocked_by a folded child onto the carrier the same way: with
+  `dispatch issue blocker add` first, then `dispatch issue blocker remove`. The plan validator's
+  refusal of a task that needs a task of another issue names `dispatch issue blocker add` as what
+  makes the blocked_by link between the two issues.
+time: 2026-12-12T03:14:38Z
+custom:
+    Issue: LINUX-3556

@@ -7,13 +7,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Slot bindings can outlive a pull request's membership in the current set. Their lookup must
-// read open, closed and merged rows without including another issue or another number.
 func TestTheSlotBindingLookupReadsOnlyItsIssuesNumberInEveryState(t *testing.T) {
+	t.Parallel()
 	ctx, records, st := t.Context(), NewStore(), migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-208")))
-		must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-209")))
+		must(t, writeIssue(ctx, tx, records, issueFixture("LEGION-208")))
+		must(t, writeIssue(ctx, tx, records, issueFixture("LEGION-209")))
 		for _, pr := range []PullRequest{
 			{Issue: "LEGION-208", Repo: "acme/open", Number: 42, State: PullRequestOpen},
 			{Issue: "LEGION-208", Repo: "acme/closed", Number: 42, State: PullRequestClosed},

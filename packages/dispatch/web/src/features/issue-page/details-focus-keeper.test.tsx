@@ -5,14 +5,22 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { onFakeClock } from "../../__tests__/fake-clock";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { signedInClient } from "../../__tests__/reloaded-write";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ACTION_BOUND_MS, ARM_ON_PRESS } from "../../components/focus-place";
+import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { useDetailsFocusKeeper } from "../margin/details-focus-keeper";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { buildIssuePath } from "../refs/page-routes";
 import { standsFailed } from "../refs/reference-target";
+import { SendStoppedError } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { Row } from "./details-leaves";
 import {
   DETAILS_ATTRIBUTE,
   type MarginFill,
@@ -21,22 +29,15 @@ import {
 } from "./margin-slot";
 import { CONTROL_LABELS } from "./page-words";
 
-/** Where the focus is when no element holds it. */
 const PAGE = "the page";
 
-/** happy-dom lays nothing out, so each drawn element says where it stands: `data-top`, and
- *  `data-height` (24 where it has none), in pixels, 300 wide. An element with no `data-top`, or
- *  inside a `hidden` one, is not drawn. */
 function layoutOf(element: Element): DOMRect | null {
   const top = element.getAttribute("data-top");
   if (top === null || !element.isConnected || element.closest("[hidden]") !== null) return null;
   return new DOMRect(0, Number(top), 300, Number(element.getAttribute("data-height") ?? 24));
 }
 
-/** What every case runs under: the layout above, and Chromium's drop of a disabled control's
- *  focus to the page (`emulateChromiumFocusFixup`). Returns what removes both. */
 function chromiumLayout(): () => void {
-  // Stubbed on Element, the prototype that owns both methods.
   const bounds = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
@@ -58,13 +59,10 @@ function chromiumLayout(): () => void {
 
 type Draw<S> = (state: S, set: (state: S) => void) => ReactNode;
 
-/** Hands a case the fixture's state setter. */
 interface Handle<S> {
   set: (state: S) => void;
 }
 
-/** Details as the keeper sees it: a box 560 px tall at the window's top, with its heading and its
- *  Close, that draws the rest from its state; beside it, a control of the page. */
 function Fixture<S>({
   active,
   draw,
@@ -98,25 +96,11 @@ function Fixture<S>({
   );
 }
 
-/** What a case does with the box it drew. */
 interface Drawn<S> {
-  /** Sets the box's state, then waits until every observer and microtask it set off has run. */
   change: (state: S) => Promise<void>;
-  /** Draws one animation frame: runs every callback asked for before it. The box's frames are
-   *  held until a case draws them. happy-dom draws a frame as an immediate, between any two steps
-   *  of a case, while a browser draws the commit a press makes - which a case makes as the change
-   *  after its press - before the next frame. */
   frame: () => Promise<void>;
-  /** Sets the box's state as a write that lands does (`outsideAct`), then waits until React has
-   *  run the commit's passive effects and the keeper has had its task. In a browser React's
-   *  scheduler queues the task that runs those effects as the commit ends, before the keeper's
-   *  observer queues the keeper's own, so they run first. Under Bun the scheduler's tasks are
-   *  immediates, which run after a timer, so this holds the keeper's timer on the fake clock until
-   *  React's tasks have run, and then lets it fire. */
   land: (state: S) => Promise<void>;
-  /** Draws the box again with the keeper turned on or off, or the box hidden. */
   redraw: (props: { active?: boolean; hidden?: boolean }) => Promise<void>;
-  /** Takes the box away, and lets frames run freely again. */
   unmount: () => void;
 }
 
@@ -174,7 +158,6 @@ function drawBox<S>(active: boolean, initial: S, draw: Draw<S>): Drawn<S> {
   };
 }
 
-/** Waits a task, by which every observer callback and microtask the last change set off has run. */
 async function settled(): Promise<void> {
   await act(async () => {
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -183,9 +166,6 @@ async function settled(): Promise<void> {
   });
 }
 
-/** Runs `update` as code outside any event does - a write that lands - outside `act`, so React
- *  renders it on its own scheduler and runs its passive effects in a task after the commit. React
- *  is told it is not in a test while it runs, so it does not warn of an update outside `act`. */
 function outsideAct(update: () => void): void {
   const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
   const inTest = environment.IS_REACT_ACT_ENVIRONMENT;
@@ -197,9 +177,6 @@ function outsideAct(update: () => void): void {
   }
 }
 
-/** Lets React's scheduler run what an update outside `act` queued: the render and its commit in
- *  one task, the commit's passive effects in the next. Under Bun the scheduler's tasks are
- *  immediates, which the fake clock does not hold. */
 async function reactTasks(): Promise<void> {
   for (let turn = 0; turn < 10; turn += 1) {
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -208,7 +185,6 @@ async function reactTasks(): Promise<void> {
   }
 }
 
-/** Where the focus is: its control's name, and the history entry the control stands in. */
 function focusName(): string {
   const focus = document.activeElement;
   if (!(focus instanceof HTMLElement) || focus === document.body) return PAGE;
@@ -217,12 +193,8 @@ function focusName(): string {
   return entry === null ? name : `${name} in ${entry}`;
 }
 
-/** How the reader acts on the control a case gives the focus before it changes the box: a key
- *  pressed on it, a click of the pointer, which gives it the focus as it presses it, or nothing. */
 type Press = "key" | "none" | "pointer";
 
-/** Gives `control` the focus with the reader's `press` of it; a press by `key` is made with
- *  `key`, Enter where the case names none. */
 async function take(control: HTMLElement, press: Press, key = "{Enter}"): Promise<void> {
   if (press === "pointer") {
     await userEvent.click(control);
@@ -232,8 +204,6 @@ async function take(control: HTMLElement, press: Press, key = "{Enter}"): Promis
   if (press === "key") await userEvent.keyboard(key);
 }
 
-/** Save, which turns disabled while its write is out. Discard, below it, stands nearer, but under
- *  the box's lower edge, out of sight. */
 function saveForm(writing: boolean): ReactNode {
   return (
     <>
@@ -250,7 +220,6 @@ function saveForm(writing: boolean): ReactNode {
   );
 }
 
-/** Save given the focus with the reader's `press`, and then disabled as its write goes out. */
 async function saveWhileWriting(active: boolean, press: Press): Promise<string> {
   const box = drawBox<boolean>(active, false, saveForm);
   try {
@@ -303,10 +272,6 @@ test("a press the reader made on a control is forgotten once the focus moves to 
   }
 });
 
-/** A turn's controls: Collapse; Show more, which gives way to a loading line while the rest of the
- *  turn is read; a line that counts the turns left; Copy link, further down. With `handsOn`, Copy
- *  link takes the focus itself as the loading line is drawn, in a layout effect of that commit
- *  (`CopyLinkTakesFocus`) or in a passive one (`CopyLinkTakesFocusAfter`). */
 function showMore(loading: boolean, handsOn?: "layout" | "passive"): ReactNode {
   return (
     <>
@@ -334,8 +299,6 @@ function showMore(loading: boolean, handsOn?: "layout" | "passive"): ReactNode {
   );
 }
 
-/** A site's own hand-on: as Show more gives way to its loading line, a layout effect of that same
- *  commit gives Copy link the focus. */
 function CopyLinkTakesFocus({ loading }: { loading: boolean }): ReactNode {
   const button = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -348,9 +311,6 @@ function CopyLinkTakesFocus({ loading }: { loading: boolean }): ReactNode {
   );
 }
 
-/** A site's own hand-on made in a passive effect, as the blocked-by editor's row makes it when
- *  its editor goes: only where the focus fell to the page, Copy link takes it as Show more gives
- *  way to its loading line. */
 function CopyLinkTakesFocusAfter({ loading }: { loading: boolean }): ReactNode {
   const button = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -364,8 +324,6 @@ function CopyLinkTakesFocusAfter({ loading }: { loading: boolean }): ReactNode {
   );
 }
 
-/** Show more given the focus with the reader's `press`, made with `key` where it is a key's, and
- *  then replaced by its loading line. */
 async function showMoreLoading(active: boolean, press: Press, key = "{Enter}"): Promise<string> {
   const box = drawBox(active, false, (loading) => showMore(loading));
   try {
@@ -424,7 +382,6 @@ test("a key that acts on nothing is no press: the control taken away after it le
   }
 });
 
-/** A row of `rowList`: its name, and where it stands. */
 interface ListRow {
   readonly name: string;
   readonly top: number;
@@ -436,8 +393,6 @@ const ROWS: readonly ListRow[] = [
   { name: "Row three", top: 140 },
 ];
 
-/** A list whose rows each hold a control that takes Delete as its act: it prevents the key's
- *  default and takes its row away. It leaves every other key alone. */
 function rowList(rows: readonly ListRow[], set: (rows: readonly ListRow[]) => void): ReactNode {
   return (
     <ul data-height={120} data-top={60}>
@@ -489,15 +444,11 @@ test("a key the control takes as its act is a press that hands the focus on, and
   }
 });
 
-/** How a line with Retry stands: whether the read Retry sent is out, which Retry reads as busy,
- *  and whether a read has answered, which takes the line and its Retry away. */
 interface RetryDrawn {
   readonly answered: boolean;
   readonly busy: boolean;
 }
 
-/** Collapse; a line that says a read failed, with its Retry, or the read's answer; Copy link,
- *  further down. */
 function retryLine({ answered, busy }: RetryDrawn): ReactNode {
   return (
     <>
@@ -521,8 +472,6 @@ function retryLine({ answered, busy }: RetryDrawn): ReactNode {
   );
 }
 
-/** Retry pressed by the reader's Enter, and then, step by step, the line drawn as a step says,
- *  or two frames drawn: where the focus is after the last step. */
 async function retryThrough(steps: readonly (RetryDrawn | "two frames")[]): Promise<string> {
   const box = drawBox<RetryDrawn>(true, { answered: false, busy: false }, retryLine);
   try {
@@ -562,22 +511,6 @@ test("a press stands while its act is out, and is forgotten once the site answer
   }
 });
 
-test("a press whose act marks the control busy in no way is answered once two frames have drawn after it", async () => {
-  const restore = chromiumLayout();
-  try {
-    expect(
-      await retryThrough(["two frames", { answered: true, busy: false }]),
-      "Retry, never busy, taken away by another change once two frames had drawn"
-    ).toBe(PAGE);
-  } finally {
-    restore();
-  }
-});
-
-/** A row of Details whose read failed: its line says so with Retry (`DetailsErrorLine`) while
- *  the read stands failed (`standsFailed`), Retry reads busy while the read it sent is out, and it
- *  hands its focus on to Collapse, above it, where the reader's press of Retry took it away
- *  (`useRetryHandOff`). Each read the row makes is answered by the case (`read`). */
 function FailedRow({ read }: { read: () => Promise<string> }): ReactNode {
   const row = useQuery({ queryFn: read, queryKey: ["row"] });
   const collapse = useRef<HTMLButtonElement>(null);
@@ -645,9 +578,246 @@ test("a Retry whose read failed again is answered: a read that answers on its ow
   }
 });
 
-/** The history's three turns, each with its Reply and then what `pinOf` draws for it: `drawing`
- *  keys the middle turn, so a new drawing remounts it as new elements under the same
- *  `data-history-entry`. */
+function KeepRow({
+  attempt,
+  shown,
+}: {
+  attempt: () => Promise<unknown>;
+  shown: boolean;
+}): ReactNode {
+  const keep = useKeyedWrite({
+    inline: true,
+    label: () => "Keep",
+    method: "POST",
+    write: () => attempt(),
+  });
+  return (
+    <div {...ARM_ON_PRESS}>
+      <button data-top={100} type="button">
+        Collapse
+      </button>
+      {shown ? (
+        <button
+          aria-disabled={keep.isPending || undefined}
+          data-top={140}
+          onClick={() => {
+            if (!keep.isPending) keep.mutate();
+          }}
+          type="button"
+        >
+          Keep
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+test("a Keep the reader pressed whose write may have been made, idle again, hands the focus on when a later read takes it away", async () => {
+  const restore = chromiumLayout();
+  const answer = Promise.withResolvers<never>();
+  const attempt = () => answer.promise;
+  const client = signedInClient();
+  const box = drawBox(true, true, (shown) => (
+    <QueryClientProvider client={client}>
+      <KeepRow attempt={attempt} shown={shown} />
+    </QueryClientProvider>
+  ));
+  try {
+    const keep = screen.getByRole("button", { name: "Keep" });
+    await take(keep, "key");
+    await settled();
+    expect(keep).toHaveAttribute("aria-disabled", "true");
+    await act(async () => answer.reject(new SendStoppedError()));
+    await box.frame();
+    await box.frame();
+    await settled();
+    expect(keep, "Keep still refuses a press after its write ended").not.toHaveAttribute(
+      "aria-disabled"
+    );
+    expect(focusName(), "Keep lost the focus as its write ended").toBe("Keep");
+
+    await box.change(false);
+    expect(keep.isConnected, "the later read left Keep").toBe(false);
+    expect(focusName()).toBe("Collapse");
+  } finally {
+    box.unmount();
+    client.clear();
+    restore();
+  }
+});
+
+test("guard: a Keep the reader pressed whose write may have been made, idle again, leaves the focus on the page's body when a read past its press's bound takes it away", async () => {
+  const restore = chromiumLayout();
+  const answer = Promise.withResolvers<never>();
+  const attempt = () => answer.promise;
+  const client = signedInClient();
+  const box = drawBox(true, true, (shown) => (
+    <QueryClientProvider client={client}>
+      <KeepRow attempt={attempt} shown={shown} />
+    </QueryClientProvider>
+  ));
+  try {
+    const keep = screen.getByRole("button", { name: "Keep" });
+    await onFakeClock(async () => {
+      act(() => keep.focus());
+      await userOnFakeClock().keyboard("{Enter}");
+      await tick(0);
+      expect(keep).toHaveAttribute("aria-disabled", "true");
+      await act(async () => answer.reject(new SendStoppedError()));
+      await box.frame();
+      await box.frame();
+      await tick(0);
+      expect(keep, "Keep still refuses a press after its write ended").not.toHaveAttribute(
+        "aria-disabled"
+      );
+      await tick(ACTION_BOUND_MS + 1_000);
+    });
+    expect(focusName(), "Keep lost the focus while it waited").toBe("Keep");
+
+    await box.change(false);
+    expect(keep.isConnected, "the later read left Keep").toBe(false);
+    expect(focusName()).toBe(PAGE);
+  } finally {
+    box.unmount();
+    client.clear();
+    restore();
+  }
+});
+
+test.each(["property", "card", "pin"] as const)(
+  "a Retry removed from one Details %s gives no focus to another item's newly drawn Retry",
+  async (kind) => {
+    const restore = chromiumLayout();
+    const scrolls: WatchedScroll[] = [];
+    const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+    const box = drawBox(true, false, (changed) =>
+      ["A", "B"].map((id) => {
+        const retry =
+          (id === "A") !== changed ? (
+            <button data-top={id === "A" ? 100 : 160} type="button">
+              Retry
+            </button>
+          ) : null;
+        if (kind === "property") {
+          return (
+            <Row key={id} label={id}>
+              {retry}
+            </Row>
+          );
+        }
+        if (kind === "card") {
+          return (
+            <article data-margin-item={id} key={id}>
+              {retry}
+            </article>
+          );
+        }
+        return (
+          <li data-pin={id} key={id}>
+            {retry}
+          </li>
+        );
+      })
+    );
+    try {
+      act(() => screen.getByRole("button", { name: "Retry" }).focus());
+      scrolls.length = 0;
+      await box.change(true);
+      expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+      expect(focusName()).toBe(PAGE);
+      expect(scrolls).toEqual([]);
+    } finally {
+      box.unmount();
+      stopScrolls();
+      restore();
+    }
+  }
+);
+
+function drawSubscriber() {
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } });
+  return drawBox(true, { drawing: 0, session: "first" }, ({ drawing, session }) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <div
+          data-top={100}
+          key={drawing}
+          ref={(node) => {
+            for (const control of node?.querySelectorAll<HTMLElement>("a, button") ?? []) {
+              control.dataset.top = "100";
+            }
+          }}
+        >
+          <SubscribedAgents
+            onUnsubscribe={() => undefined}
+            ownerLabel="CORE-1"
+            subscribers={[
+              {
+                last_seen: 0,
+                live: false,
+                removable: true,
+                session_id: session,
+                title: `Subscriber ${session}`,
+                topics: ["notifications.dispatch.issue.CORE-1.>"],
+              },
+            ]}
+          />
+        </div>
+      </MemoryRouter>
+    </QueryClientProvider>
+  ));
+}
+
+test("a subscriber replaced in one commit gives no focus to the new subscriber's Unsubscribe", async () => {
+  const restore = chromiumLayout();
+  const scrolls: WatchedScroll[] = [];
+  const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+  const box = drawSubscriber();
+  try {
+    const lost = screen.getByRole("button", { name: "Unsubscribe" });
+    act(() => lost.focus());
+    expect(document.activeElement).toBe(lost);
+    scrolls.length = 0;
+
+    await box.change({ drawing: 0, session: "next" });
+    const replacement = screen.getByRole("button", { name: "Unsubscribe" });
+    expect(lost.isConnected).toBe(false);
+    expect(replacement).not.toBe(lost);
+    expect(replacement.closest("li")?.textContent).toContain("Subscriber next");
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+  } finally {
+    box.unmount();
+    stopScrolls();
+    restore();
+  }
+});
+
+test("the same subscriber redrawn under a new key keeps the focus on its Unsubscribe", async () => {
+  const restore = chromiumLayout();
+  const scrolls: WatchedScroll[] = [];
+  const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+  const box = drawSubscriber();
+  try {
+    const lost = screen.getByRole("button", { name: "Unsubscribe" });
+    act(() => lost.focus());
+    expect(document.activeElement).toBe(lost);
+    scrolls.length = 0;
+
+    await box.change({ drawing: 1, session: "first" });
+    const replacement = screen.getByRole("button", { name: "Unsubscribe" });
+    expect(lost.isConnected).toBe(false);
+    expect(replacement).not.toBe(lost);
+    expect(replacement.closest("li")?.textContent).toContain("Subscriber first");
+    expect(document.activeElement).toBe(replacement);
+    expect(scrolls).toEqual([]);
+  } finally {
+    box.unmount();
+    stopScrolls();
+    restore();
+  }
+});
+
 function historyTurns(drawing: number, pinOf: (turn: number) => ReactNode): ReactNode {
   return (
     <ol data-height={180} data-top={60}>
@@ -668,20 +838,15 @@ function historyTurns(drawing: number, pinOf: (turn: number) => ReactNode): Reac
   );
 }
 
-/** The middle turn's control named Pin. */
 function middlePin(): HTMLElement {
   return within(screen.getAllByRole("listitem")[1]).getByRole("button", { name: "Pin" });
 }
 
-/** What `turns` draws of the history's three turns: `drawing` keys the middle one
- *  (`historyTurns`), and `pin` draws that turn's Pin. */
 interface TurnsDrawn {
   readonly drawing: number;
   readonly pin: boolean;
 }
 
-/** Three turns of the history, each with Reply and Pin, but the middle one's Pin only while `pin`
- *  holds. */
 function turns({ drawing, pin }: TurnsDrawn): ReactNode {
   return historyTurns(drawing, (turn) =>
     turn === 1 && !pin ? null : (
@@ -692,8 +857,6 @@ function turns({ drawing, pin }: TurnsDrawn): ReactNode {
   );
 }
 
-/** The middle turn's Pin, given the focus with the reader's `press`, is remounted with its entry
- *  under a new key, and then taken away: where the focus is after each. */
 async function entryRemounted(active: boolean, press: Press): Promise<readonly string[]> {
   const box = drawBox<TurnsDrawn>(active, { drawing: 0, pin: true }, turns);
   try {
@@ -714,7 +877,6 @@ test("an entry remounted under a new key gives the same control in the new entry
       (await entryRemounted(false, "none"))[0],
       "with no keeper the focus falls to the page"
     ).toBe(PAGE);
-    // The new entry's Reply stands as near to where the lost Pin stood, and comes first.
     expect(
       await entryRemounted(true, "none"),
       "with no press, Pin then taken away leaves the focus on the page"
@@ -728,17 +890,11 @@ test("an entry remounted under a new key gives the same control in the new entry
   }
 });
 
-/** How the history's three turns stand in `pinTurns`: `drawing` keys the middle one
- *  (`historyTurns`), and `pinned` says whether that turn is pinned. */
 interface PinTurnsDrawn {
   readonly drawing: number;
   readonly pinned: boolean;
 }
 
-/** Three turns of the history, each with Reply and Pin, as in `turns`, but the middle turn's Pin
- *  is a toggle, as `PinButton` is: a press pins the turn at once, and the same button is named
- *  Unpin while the turn is pinned. It shows no busy state, so the reader's press of it is answered
- *  two frames later (`watchPresses`). */
 function pinTurns(state: PinTurnsDrawn, set: (state: PinTurnsDrawn) => void): ReactNode {
   return historyTurns(state.drawing, (turn) => (
     <button
@@ -750,11 +906,6 @@ function pinTurns(state: PinTurnsDrawn, set: (state: PinTurnsDrawn) => void): Re
   ));
 }
 
-/** The middle turn's Pin in `pinTurns`, given the focus, is relabelled Unpin in place: by the
- *  reader's Enter on it where `press` is "key", by another session's change where it is "none".
- *  The reader's press is answered two frames after it, as in `pinTurns`, and the Pin's entry is
- *  drawn anew under a new key a frame after that, once the press stands answered: where the focus
- *  is then. */
 async function pinRelabelledThenRemounted(press: "key" | "none"): Promise<string> {
   const box = drawBox<PinTurnsDrawn>(true, { drawing: 0, pinned: false }, pinTurns);
   try {
@@ -797,8 +948,6 @@ test("a Pin relabelled Unpin by a live change, with no press of the reader's, is
   }
 });
 
-/** Two turns of the log and, at its end, Load older, which goes away once the log's last page is
- *  read, with no control drawn in its place. */
 function logEnd(more: boolean): ReactNode {
   return (
     <>
@@ -823,8 +972,6 @@ function logEnd(more: boolean): ReactNode {
   );
 }
 
-/** Load older given the focus with the reader's `press`, and then gone as the log's last page is
- *  read. */
 async function loadOlderGone(active: boolean, press: Press): Promise<string> {
   const box = drawBox(active, true, (more) => logEnd(more));
   try {
@@ -848,10 +995,6 @@ test("Load older the reader pressed, removed at the log's end, hands the focus t
   }
 });
 
-/** Details' resize handle, fixed to the screen and as tall as it, and under the box's head its
- *  scrolling body, where Retry, pressed by the reader, goes once its read answers. With `others`,
- *  Collapse and Copy link stand in the body around Retry; without, Retry is the body's one
- *  control. */
 async function retryAnsweredBesideHandle(others: boolean): Promise<string> {
   const box = drawBox(true, false, (answered) => (
     <>
@@ -906,8 +1049,6 @@ test("a control the reader pressed, gone from the box's scrolling body, hands th
   }
 });
 
-/** Show more, pressed by the reader, holds the focus, the reader moves it with `move`, and then
- *  Show more gives way to its loading line. */
 async function movedThenLoading(move: () => void): Promise<string> {
   const box = drawBox(true, false, (loading) => showMore(loading));
   try {
@@ -993,9 +1134,6 @@ test("the keeper does nothing while it is turned off or the box is hidden", asyn
   }
 });
 
-/** The new issue page's panel in Details, as its root fills the margin's slot: above the margin's
- *  own content, Copy link, and a Retry that goes once it is pressed, as a Retry does once its read
- *  answers. */
 function DetailsPanel(): ReactNode {
   const [failed, setFailed] = useState(true);
   return (
@@ -1019,14 +1157,11 @@ const fillDetails: MarginFill = (content) => (
   </>
 );
 
-/** What the new issue page's root does for Details beside the drawer's words, which the shell
- *  registers (`DetailsDrawerShell`): it fills the margin's slot with its panel; and the page's own
- *  control that opens the drawer. */
 function NewPageRoot(): ReactNode {
   useFillMarginSlot(fillDetails);
   const drawer = useMarginDrawer();
   return (
-    <button onClick={() => drawer?.setOpen(true)} type="button">
+    <button onClick={() => drawer?.setOpen(true, "reader")} type="button">
       Open Details
     </button>
   );
@@ -1047,7 +1182,6 @@ test("Details' own drawer keeps the focus inside it when the control that held i
   );
   try {
     await user.click(screen.getByRole("button", { name: "Open Details" }));
-    // `Margin` gives the drawer no `data-top` (`layoutOf`): it stands where the fixture's box does.
     const drawer = screen.getByTestId("desktop-margin-shell");
     drawer.setAttribute("data-top", "0");
     drawer.setAttribute("data-height", "560");

@@ -1,6 +1,3 @@
-/** The one agent component every surface draws, and the three sessions the rows are read over.
- *  Shared by `agent-name.e2e.ts` and the rows of that family which run against a recording
- *  (`agent-name.stub.e2e.ts`). */
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { type FakeSession, setLiveSessions, setSessionLive } from "./agents";
@@ -15,12 +12,8 @@ import {
   patchIssue,
 } from "./api";
 import { marginCard } from "./editor";
-// One agent component draws every agent the app shows (dispatch://INFRA-440): its current name,
-// whether it is running, and a link to its live conversation. These rows hold it to that in the
-// four places the issue names - "Claimed by", a Conversation turn, an Inbox ask card and a margin
-// comment - for a running agent and one that is not running, at desktop and phone width.
+import { clickWithRendererDiagnosis } from "./settled";
 
-// Ids that differ in their first eight characters, so their short ids differ too.
 export const runId = "e2e-run-agent";
 export const stopId = "e2e-stop-agent";
 export const untitledId = "e2e-untitled";
@@ -60,11 +53,6 @@ export interface Seeded {
   stopComment: string;
 }
 
-/** Real session writes from three sessions while all three are listed, then two of them leave
- *  the listener's list before any page loads. The running agent's claim is written with a
- *  personal token, so its label carries the owner suffix. The writes no row reads in order - the
- *  two claims, the three messages, the two asks - go together; the two margin comments stay in
- *  order behind them, since each anchors into the same spec. */
 export async function seed(): Promise<Seeded> {
   await createProject({ key: "AGT", name: "Agents" });
   const runIssue = await createIssue({
@@ -140,7 +128,6 @@ export function agentIn(scope: Locator, id: string): Locator {
   return scope.locator(`[data-agent-name="${id}"]`).first();
 }
 
-/** The component in `scope` for `id`: the name it shows, its state mark, and its live link. */
 export async function expectAgent(
   scope: Locator,
   id: string,
@@ -171,6 +158,9 @@ export function messageTurn(page: Page, id: string): Locator {
 
 export async function openMarginThread(page: Page, commentId: string): Promise<Locator> {
   const card = marginCard(page, commentId);
-  await card.locator('button[aria-expanded="false"]').first().click();
+  await clickWithRendererDiagnosis(
+    "the margin thread",
+    card.locator('button[aria-expanded="false"]').first()
+  );
   return card;
 }

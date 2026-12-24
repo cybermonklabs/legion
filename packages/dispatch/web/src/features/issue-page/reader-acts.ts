@@ -1,21 +1,101 @@
-/** A reader's own acts, any of which ends the page's own placing of the focus - the tree's
- *  (`IssueTree.tsx`), and the caret's in the row being edited (`useNodeEditing.ts`): a key, a
- *  press, a wheel and a touch. */
-export const READER_ACTS = ["keydown", "pointerdown", "wheel", "touchstart"] as const;
+import {
+  createContext,
+  createElement,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
+import { useNavigate } from "react-router-dom";
 
-/** A controller the reader's first act (`READER_ACTS`, read on the window in the capture phase)
- *  aborts, calling `then` after it. Aborted any other way, it calls nothing. */
-export function abortOnReaderAct(then?: () => void): AbortController {
-  const acts = new AbortController();
-  for (const type of READER_ACTS) {
-    window.addEventListener(
-      type,
-      () => {
-        acts.abort();
-        then?.();
-      },
-      { capture: true, signal: acts.signal }
+import { useDelayedFocus } from "../../components/reader-acts";
+import { dialogOpenWithin } from "../shell/useDialog";
+import { DETAILS_ATTRIBUTE } from "./margin-slot";
+import { type ContinuedFollowing, noteActsFollowing, useFollowing } from "./slots/following";
+import type { IssuePageChoice } from "./stored-choice";
+import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
+
+type ReaderActs = RefObject<AbortController | undefined>;
+
+const FollowingReaderActs = createContext<ReaderActs | undefined>(undefined);
+
+export function FollowingReaderActsProvider({
+  children,
+  choice,
+}: {
+  children: ReactNode;
+  choice?: IssuePageChoice;
+}): ReactNode {
+  const inherited = useContext(FollowingReaderActs);
+  const following = useFollowing();
+  const own = useRef<AbortController | undefined>(undefined);
+  return createElement(
+    FollowingReaderActs.Provider,
+    { value: inherited ?? own },
+    inherited === undefined
+      ? createElement(FollowingReaderActsWatch, { choice, into: own, key: following })
+      : null,
+    children
+  );
+}
+
+function FollowingReaderActsWatch({
+  choice,
+  into,
+}: {
+  choice: IssuePageChoice | undefined;
+  into: ReaderActs;
+}): null {
+  const watch = useDelayedFocus();
+  const following = useFollowing();
+  const opened = useRef(choice);
+  const changed = useRef(false);
+  useLayoutEffect(() => {
+    if (choice !== opened.current) changed.current = true;
+    if (changed.current) return;
+    const landing = watch(
+      (into) =>
+        (into instanceof Element &&
+          into.matches(
+            `main, ${TAB_STOP_ROW}, [role="tree"], ${FAILED_READ_RETRY}, aside[${DETAILS_ATTRIBUTE}] [data-testid="details-close"], [data-testid="issue-history"], [data-details-row="collaborators"] button`
+          )) ||
+        detailsDialogOpeningFocus(into)
     );
-  }
+    noteActsFollowing(landing, following);
+    into.current = landing;
+    return () => landing.abort();
+  }, [choice, following, into, watch]);
+  return null;
+}
+
+export function useFollowingReaderActs(): ReaderActs {
+  const acts = useContext(FollowingReaderActs);
+  if (acts === undefined) throw new Error("the issue page has no following's reader-act watch");
   return acts;
+}
+
+export function ContinuedRedirect({ to }: { readonly to: string }): null {
+  const following = useFollowing();
+  const acts = useFollowingReaderActs();
+  const navigate = useNavigate();
+  useEffect(() => {
+    const state: ContinuedFollowing = {
+      continuedFrom: { address: to, expired: acts.current?.signal.aborted === true, following },
+    };
+    navigate(to, { replace: true, state });
+  }, [acts, following, navigate, to]);
+  return null;
+}
+
+export function detailsDialogOpeningFocus(into: Node): boolean {
+  return (
+    into instanceof HTMLElement &&
+    into ===
+      document.querySelector(
+        `aside[${DETAILS_ATTRIBUTE}][role="dialog"][aria-modal="true"]:not([hidden])`
+      ) &&
+    !dialogOpenWithin([into])
+  );
 }

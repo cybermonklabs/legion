@@ -3,4 +3,6 @@
 -- ordering rules' look at an issue's older rows, the role runs the state report reads — is by issue;
 -- outbox_due, on (next_at, id), serves none of them. The id follows so a lane's rows come in queue
 -- order from the index.
+--
+-- It carries no way back.
 create index outbox_issue on outbox (issue, id);

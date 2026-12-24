@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// A continuation can be null or refused after the first page already identified
-// an approved pull request. Either answer must retain that subject as unread.
 func TestTesterIncompleteReviewAnswersKeepNewSubjects(t *testing.T) {
 	t.Parallel()
 	for _, refused := range []bool{false, true} {
@@ -54,6 +52,7 @@ func TestTesterIncompleteReviewAnswersKeepNewSubjects(t *testing.T) {
 				fake.app.mux.ServeHTTP(w, req)
 			}})
 			err := r.Pass(t.Context())
+			t.Logf("%s: pass error: %v", name, err)
 			if continued != 1 || (err != nil) != refused {
 				t.Fatalf("continuations=%d, pass error=%v, refused=%t", continued, err, refused)
 			}

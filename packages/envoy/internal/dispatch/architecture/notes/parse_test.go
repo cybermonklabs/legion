@@ -26,9 +26,6 @@ func TestParseValidTree(t *testing.T) {
 	}
 }
 
-// The front-matter closer is a line that is exactly `---`: an empty block is
-// defaults, CRLF files close, a horizontal rule in the body is body, and a
-// `---` inside a YAML block scalar stays inside the block.
 func TestParseFrontMatterDelimiters(t *testing.T) {
 	t.Parallel()
 	model, err := Parse(map[string][]byte{
@@ -45,6 +42,28 @@ func TestParseFrontMatterDelimiters(t *testing.T) {
 		{ID: "crlf", Title: "Windows", Prose: "body\r\n"},
 		{ID: "empty", Title: "empty", Prose: "Just prose.\n"},
 		{ID: "rule", Title: "Rule", Prose: "intro\n\n---\n\nmore\n"},
+	}
+	if !reflect.DeepEqual(model.Components, want) {
+		t.Fatalf("components = %#v\nwant %#v", model.Components, want)
+	}
+}
+
+func TestParseFrontMatterBehindAByteOrderMark(t *testing.T) {
+	t.Parallel()
+	model, err := Parse(map[string][]byte{
+		"api.md":    []byte("\ufeff---\ntitle: HTTP API\nparent: server\n---\nThe API surface.\n"),
+		"crlf.md":   []byte("\ufeff---\r\ntitle: Windows\r\n---\r\nbody\r\n"),
+		"server.md": []byte("\ufeffThe server.\n"),
+		"twice.md":  []byte("\ufeff\ufeff---\ntitle: Twice\n---\nbody\n"),
+	})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	want := []Component{
+		{ID: "api", Title: "HTTP API", Prose: "The API surface.\n", Parent: "server"},
+		{ID: "crlf", Title: "Windows", Prose: "body\r\n"},
+		{ID: "server", Title: "server", Prose: "\ufeffThe server.\n"},
+		{ID: "twice", Title: "twice", Prose: "\ufeff\ufeff---\ntitle: Twice\n---\nbody\n"},
 	}
 	if !reflect.DeepEqual(model.Components, want) {
 		t.Fatalf("components = %#v\nwant %#v", model.Components, want)

@@ -1,5 +1,6 @@
 import {
   DELIVERY_DUPLICATE_WINDOW_HOURS,
+  NO_LIVE_SESSION,
   RECEIPT_TIMEOUT_CAUSE,
   SETTLED_DELIVERY_STATES,
 } from "../../../packages/contracts/src/dispatch-api";
@@ -97,9 +98,7 @@ export type ClassName = "delivered" | "not-delivered" | "unknown";
 export interface Verdict {
   readonly class: ClassName;
   readonly cause: string;
-  /** Why a verdict is unknown: the unknown_reason of each unknown pair. */
   readonly why?: string;
-  /** What a delivered pair rests on: `transcript` or `btw_reply:<reply id>`. */
   readonly evidence?: string;
 }
 
@@ -193,6 +192,16 @@ export const CAUSES: Readonly<Record<string, CauseEntry>> = {
       `session does not run again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours, since the ` +
       `stream drops a message ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours old.`,
   },
+  "mention-kept": {
+    meaning:
+      "The mention is of a role that no live session held. The Envoy listener took it and kept " +
+      "it on the role's kept lane for the first session that holds the role live, within one " +
+      "hour of keeping it. That session reads it when it takes the role.",
+    fix:
+      "Nothing to fix: the mention is kept for the role, not thrown away. When no session takes " +
+      "it within that hour, the listener drops it, and Dispatch records the attempt failed with " +
+      "no envelope, so a person can retry it.",
+  },
   "not-running": {
     meaning:
       "Dispatch sent the comment to the session, and the transcript store's recorded start and " +
@@ -208,15 +217,14 @@ export const CAUSES: Readonly<Record<string, CauseEntry>> = {
   },
 };
 
-/** A mention delivery's error, as the rule of its `mention-failed` cause. */
+const SESSION_NOT_LIVE = new RegExp(`^${NO_LIVE_SESSION}\\b|session not found|not live`, "i");
+
 export function mentionErrorClass(error: string): "session-not-live" | "receipt-timeout" | "other" {
-  if (/^no live session\b|session not found|not live/i.test(error)) return "session-not-live";
+  if (SESSION_NOT_LIVE.test(error)) return "session-not-live";
   if (error === RECEIPT_TIMEOUT_CAUSE) return "receipt-timeout";
   return "other";
 }
 
-/** A cause's parts: `not-addressed:<a>+<b>` is `not-addressed:<a>` and `not-addressed:<b>`;
- *  any other cause is its one part. */
 function causeParts(cause: string): string[] {
   return cause.startsWith("not-addressed:")
     ? cause
@@ -228,8 +236,6 @@ function causeParts(cause: string): string[] {
 
 const CAUSE_RANKS = new Map(Object.keys(CAUSES).map((cause, index) => [cause, index]));
 
-/** The CAUSES entry of one part of a cause. Every cause the report builds has one; a part without
- *  one is a bug, so it throws rather than leaving an empty cell or an arbitrary order. */
 function causePart(part: string): { rank: number; entry: CauseEntry } {
   const rank = CAUSE_RANKS.get(part);
   const entry = CAUSES[part];
@@ -255,21 +261,12 @@ export function describeCause(cause: string): CauseEntry {
   };
 }
 
-/** One pair, judged alone from its receipts.tsv status. A not_received pair gets the first cause
- *  that applies: never-published; not-addressed, when it was owed, the outbox did not send it,
- *  and no mention attempt was sent, queued or failed; mention-failed; mention-queued, when the
- *  listener stored the newest attempt for a session that was not running; not-running, when
- *  published_at is outside the checked session's times; else running-no-row. */
 function judgePair(comment: Comment, pair: Pair): Verdict {
   const { receipt } = pair;
   if (receipt.status === "received") return { ...DELIVERED, evidence: receipt.evidence };
   if (receipt.status === "unknown")
     return { class: "unknown", cause: "", why: receipt.unknownReason };
   if (comment.publishedAt === "") return notDelivered("never-published");
-  // A mention attempt that settled - sent, queued (stored for a session the listener knows that
-  // was not running) or failed - is a delivery Dispatch tried, so the pair is not-addressed only
-  // when no attempt settled. A queued pair has not reached the session yet, so it is not
-  // delivered either.
   const settled = (SETTLED_DELIVERY_STATES as readonly string[]).includes(pair.mentionState);
   if (pair.reasons.length > 0 && !pair.addressed && !settled) {
     return notDelivered(`not-addressed:${pair.reasons.join("+")}`);
@@ -277,7 +274,10 @@ function judgePair(comment: Comment, pair: Pair): Verdict {
   if (pair.mentionState === "failed") {
     return notDelivered(`mention-failed:${mentionErrorClass(pair.mentionError)}`);
   }
-  if (pair.mentionState === "queued") return notDelivered("mention-queued");
+  if (pair.mentionState === "queued") {
+    const kept = pair.target.startsWith("role:") && pair.mentionAttemptSessionId === "";
+    return notDelivered(kept ? "mention-kept" : "mention-queued");
+  }
   const at = comment.publishedUs ?? 0;
   const running =
     receipt.startedUs !== undefined &&
@@ -363,7 +363,6 @@ export interface Report {
   readonly comments: readonly Judged[];
   readonly commentCounts: Counts;
   readonly pairCounts: Counts;
-  /** The listed=false rows: sessions that took a comment in and are no target, by comment. */
   readonly unlisted: readonly Receipt[];
 }
 

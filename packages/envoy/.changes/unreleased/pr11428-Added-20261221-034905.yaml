@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch can publish finished check runs by name without replacing merge-window runs, while sharing the installation write limit.
+time: 2026-12-21T03:49:05.223170337Z
+custom:
+    Issue: pr11428

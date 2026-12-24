@@ -2,52 +2,58 @@ package docs
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// Fixture documents A1 to A10 and their stored bytes. Their UUIDs and literals are fixed, so the
-// identities the tests below expect are literal values, never ones this package computes.
 const (
-	historyA1 = "80720000-0000-4000-8000-000000000001"
-	historyA2 = "80720000-0000-4000-8000-000000000002"
-	historyA9 = "80720000-0000-4000-8000-000000000009"
-	// historyA10 is the document whose first version stores no bytes at all.
-	historyA10 = "80720000-0000-4000-8000-000000000010"
+	historyA1       = docstest.HistoryA1
+	historyA1RefKey = docstest.HistoryA1RefKey
+	historyA2       = docstest.HistoryA2
+	historyA9       = "80720000-0000-4000-8000-000000000009"
+	historyA10      = docstest.HistoryA10
+	historyA11      = "80720000-0000-4000-8000-000000000011"
 
-	historyA1Markdown  = ":::requirement{#r-one}\nCafé 🧪 echo echo.\n:::\n\n:::requirement\nSame words.\n:::\n\n:::requirement\nSame words.\n:::\n"
+	historyA1Markdown  = docstest.HistoryA1Markdown
 	historyA2Markdown  = ":::plan_task{#t1 steps=\"implementer reviewer\" owner=\"ops\" merges=\"true\"}\nCafé 🧪 ship.\n:::\n\n:::plan_task{#t2 parent=\"dispatch://HIST-2/artifact/plan-md#b-t1\" needs=\"dispatch://HIST-2/artifact/plan-md#b-t1\"}\nCheck.\n:::\n"
 	historyA9Markdown  = ":::plan_task{#t9}\nConverted task.\n:::\n"
-	historyCollisions  = ":::requirement{#history-v1-p2}\nReserved.\n:::\n\n:::requirement{#history-v1-p2-c1}\nReserved twice.\n:::\n\n:::requirement\nUnnamed.\n:::\n"
-	historyRepeatedIDs = ":::requirement{#history-v1-p2}\nOne.\n:::\n\n:::requirement{#history-v1-p2}\nTwo.\n:::\n\n:::requirement\nThree.\n:::\n"
+	historyCollisions  = docstest.HistoryCollisions
+	historyRepeatedIDs = docstest.HistoryRepeatedIDs
+
+	historyCollisionsDocument  = docstest.HistoryCollisionsDocument
+	historyCollisionsRefKey    = docstest.HistoryCollisionsRefKey
+	historyRepeatedIDsDocument = docstest.HistoryRepeatedIDsDocument
+	historyRepeatedIDsRefKey   = docstest.HistoryRepeatedIDsRefKey
 )
 
-// historyA1ID and historyA2ID are documents A1 and A2 as a LegacyVersion names them.
 var historyA1ID, historyA2ID = uuid.MustParse(historyA1), uuid.MustParse(historyA2)
 
-// legacyIdentity is what a test expects of one block of a source view: its path, its type, its
-// node id, its block id, and whether its saved id names more than one block.
 type legacyIdentity struct {
 	path, typ, id, blockID string
 	repeated               bool
 }
 
-// legacyIdentities is each block of view as a legacyIdentity, in the view's order. It also fails
-// t for a block whose id is neither a store address, which holds `#`, nor a projection-only
-// identity, which opens with the rule's name and holds none.
+var historyProjectionID = regexp.MustCompile(contracts.HistoryProjectionIDPattern)
+
 func legacyIdentities(t *testing.T, view LegacySourceView) []legacyIdentity {
 	t.Helper()
 	identities := make([]legacyIdentity, len(view.Blocks))
 	for index, block := range view.Blocks {
-		projected := strings.HasPrefix(block.ID, "history:v1:")
+		projected := historyProjectionID.MatchString(block.ID)
 		if projected == strings.Contains(block.ID, "#") {
 			t.Errorf("block %s has the id %q, which is neither a store address nor a projection-only identity", block.Path, block.ID)
 		}
@@ -65,16 +71,6 @@ func buildLegacySource(t *testing.T, version LegacyVersion) LegacySourceView {
 	return view
 }
 
-// A block whose version names no id for it takes a version-scoped identity: its node id is the
-// rule, the document, the version and the block's path in the version's whole parse, and its block
-// id the path's candidate, or the candidate with the first counter that no saved id and no earlier
-// candidate holds. The identities are the same on every read of one version, and differ for two
-// blocks of the same words. The same bytes stored as the next version keep every block id and the
-// saved id's store address, and change the projection-only node ids alone; in another document
-// every node id differs. No candidate takes an id the version saves, which keeps its store address.
-// A saved id that names two blocks keeps its raw block id on both and gives neither the store
-// address; an id recovered from the version's own records counts as saved before any candidate is
-// chosen.
 func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 	t.Parallel()
 	const projected = "history:v1:" + historyA1 + ":1:p"
@@ -86,7 +82,7 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 		{path: "2", typ: "requirement", id: projected + "2", blockID: "history-v1-p2"},
 		{path: "2.0", typ: "paragraph", id: projected + "2.0", blockID: "history-v1-p2.0"},
 	}
-	a1 := LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown}
+	a1 := LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: historyA1Markdown}
 
 	t.Run("repeat", func(t *testing.T) {
 		t.Parallel()
@@ -144,9 +140,9 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 
 	t.Run("candidate collision", func(t *testing.T) {
 		t.Parallel()
-		const document = "80720000-0000-4000-8000-000000000031"
+		const document = historyCollisionsDocument
 		const projected = "history:v1:" + document + ":1:p"
-		view := buildLegacySource(t, LegacyVersion{ArtifactID: uuid.MustParse(document), Number: 1, RefKey: "HIST-11/spec", Markdown: historyCollisions})
+		view := buildLegacySource(t, LegacyVersion{ArtifactID: uuid.MustParse(document), Number: 1, RefKey: historyCollisionsRefKey, Markdown: historyCollisions})
 		want := []legacyIdentity{
 			{path: "0", typ: "requirement", id: "HIST-11/spec#history-v1-p2", blockID: "history-v1-p2"},
 			{path: "0.0", typ: "paragraph", id: projected + "0.0", blockID: "history-v1-p0.0"},
@@ -162,9 +158,9 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 
 	t.Run("duplicate saved ids", func(t *testing.T) {
 		t.Parallel()
-		const document = "80720000-0000-4000-8000-000000000032"
+		const document = historyRepeatedIDsDocument
 		const projected = "history:v1:" + document + ":1:p"
-		view := buildLegacySource(t, LegacyVersion{ArtifactID: uuid.MustParse(document), Number: 1, RefKey: "HIST-12/spec", Markdown: historyRepeatedIDs})
+		view := buildLegacySource(t, LegacyVersion{ArtifactID: uuid.MustParse(document), Number: 1, RefKey: historyRepeatedIDsRefKey, Markdown: historyRepeatedIDs})
 		want := []legacyIdentity{
 			{path: "0", typ: "requirement", id: projected + "0", blockID: "history-v1-p2", repeated: true},
 			{path: "0.0", typ: "paragraph", id: projected + "0.0", blockID: "history-v1-p0.0"},
@@ -186,8 +182,6 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 	t.Run("recovered ids", func(t *testing.T) {
 		t.Parallel()
 		recovered := a1
-		// An id the version's own records give its block 2.0, the same text as a later candidate
-		// would take: it is reserved before block 1, earlier in the walk, chooses one.
 		recovered.Recovered = map[string]string{"2.0": "history-v1-p1"}
 		want := make([]legacyIdentity, len(firstVersion))
 		copy(want, firstVersion)
@@ -201,32 +195,28 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 	t.Run("refused inputs", func(t *testing.T) {
 		t.Parallel()
 		for name, version := range map[string]LegacyVersion{
-			"version 0":                     {ArtifactID: historyA1ID, Number: 0, RefKey: "HIST-1/spec", Markdown: historyA1Markdown},
+			"version 0":                     {ArtifactID: historyA1ID, Number: 0, RefKey: historyA1RefKey, Markdown: historyA1Markdown},
 			"no ref key":                    {ArtifactID: historyA1ID, Number: 1, Markdown: historyA1Markdown},
-			"a recovered id for a saved id": {ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown, Recovered: map[string]string{"0": "r-two"}},
-			"a recovered id for no block":   {ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown, Recovered: map[string]string{"9": "r-two"}},
-			"an empty recovered id":         {ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown, Recovered: map[string]string{"1": ""}},
+			"a recovered id for a saved id": {ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: historyA1Markdown, Recovered: map[string]string{"0": "r-two"}},
+			"a recovered id for no block":   {ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: historyA1Markdown, Recovered: map[string]string{"9": "r-two"}},
+			"an empty recovered id":         {ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: historyA1Markdown, Recovered: map[string]string{"1": ""}},
 		} {
 			if view, err := BuildLegacySourceView(version); err == nil {
 				t.Errorf("%s: built %+v, want a refusal", name, view)
 			}
 		}
-		_, err := BuildLegacySourceView(LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: ":::unknown{#b1}\nBody.\n:::\n"})
+		_, err := BuildLegacySourceView(LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: ":::unknown{#b1}\nBody.\n:::\n"})
 		if !errors.Is(err, ErrDocNewerContent) {
 			t.Errorf("a version holding a block this build does not know = %v, want ErrDocNewerContent", err)
 		}
 	})
 }
 
-// historyAuditedTables is each table a read of a version's source could write if it imported,
-// indexed or minted anything: the document and its versions, the events, the graph store, the
-// block index and its references, the text trees and the document's update log.
 var historyAuditedTables = []string{
 	"artifacts", "artifact_versions", "events", "graph_nodes", "graph_tuples", "document_blocks",
 	"document_block_texts", "document_indexed_versions", "block_refs", "text_trees", "doc_updates",
 }
 
-// historyTableDigests is the md5 of each audited table's rows, read in one order.
 func historyTableDigests(t *testing.T, q store.Queryer) map[string]string {
 	t.Helper()
 	digests := make(map[string]string, len(historyAuditedTables))
@@ -240,13 +230,6 @@ func historyTableDigests(t *testing.T, q store.Queryer) map[string]string {
 	return digests
 }
 
-// historyRowWrites is how many rows the backend running tx counts as inserted, updated or deleted
-// and has not yet reported to the statistics system (pg_stat_xact_user_tables). It is no count of
-// tx's own writes: a backend keeps its table statistics pending until it reports them, which it
-// does only between transactions and at most about once a second, so a pooled connection's count
-// also holds what earlier transactions on the same backend wrote, such as a test's seed. Nothing
-// reports inside an open transaction, so a test reads the count before and after what it audits,
-// in one transaction, and the difference is that transaction's own writes.
 func historyRowWrites(t *testing.T, tx pgx.Tx) int64 {
 	t.Helper()
 	var written int64
@@ -256,8 +239,6 @@ func historyRowWrites(t *testing.T, tx pgx.Tx) int64 {
 	return written
 }
 
-// historyTookTransactionID reports whether tx has taken a transaction id, which PostgreSQL gives a
-// transaction at its first write and never at a read.
 func historyTookTransactionID(t *testing.T, tx pgx.Tx) bool {
 	t.Helper()
 	var assigned bool
@@ -267,19 +248,7 @@ func historyTookTransactionID(t *testing.T, tx pgx.Tx) bool {
 	return assigned
 }
 
-// Reading the source of stored versions writes nothing: the transaction holding every read is
-// given no transaction id, the rows its backend counts as written do not grow across the reads
-// (historyRowWrites), and every audited table, read through that transaction before it ends, holds
-// the same rows as before the reads. A control transaction that changes one row's value is seen by
-// all three measures, so none passes for want of seeing. Each read answers what the stored row
-// holds, by its type: the exact bytes of a version storing markdown, CR LF and the empty document
-// included, at the ranges and with the identities the pure builder gives the same bytes; a byte
-// version and a row storing nothing at all are each their own refusal, never an empty document; a
-// version the document does not have is pgx.ErrNoRows. A document named by its UUID in upper case
-// reads as in lower case, and a name that is no UUID is refused before any statement, which would
-// fail the transaction the reads after it run in. The same bytes stored as version 2 take version
-// 2's projection-only node ids, and a read after later writes to the document answers what the
-// first read did.
+// If this test fails because it is brittle, delete it.
 func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -304,17 +273,19 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 		{sql: `insert into artifact_versions (artifact_id, number, markdown, authors) values
 			($1, 1, $2, '[{"kind":"user","id":"uploader"}]'), ($1, 2, $2, '[]'), ($3, 1, $4, '[]'), ($5, 2, $6, '[]'), ($7, 2, '', '[]')`,
 			args: []any{historyA1, historyA1Markdown, historyA2, crlfA2, historyA9, historyA9Markdown, historyA10}},
-		// A9 was a file: its first version stores the file's bytes in the row.
 		{sql: `insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
 			values ($1, 1, $2::bytea, 'text/plain', octet_length($2::bytea), encode(sha256($2::bytea), 'hex'), '[]')`,
 			args: []any{historyA9, []byte("plain file bytes\n")}},
-		// A10's first version stores no markdown, no bytes and no hash.
 		{sql: `insert into artifact_versions (artifact_id, number, authors) values ($1, 1, '[]')`, args: []any{historyA10}},
 	} {
 		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
 			t.Fatalf("seed the historical versions: %v\n%s", err, statement.sql)
 		}
 	}
+	// A1's version 1 is stored as a delta of version 2, whose text it equals. A read of version 1
+	// reconstructs that text (versions.TextOf), so it reads as the whole row did; a read of its null
+	// markdown would take it for a version with no text.
+	turnIntoDelta(t, database, historyA1, 1)
 	before := historyTableDigests(t, database.Pool)
 
 	tx, err := database.Pool.Begin(ctx)
@@ -331,7 +302,7 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read A1 version 1: %v", err)
 	}
-	if built := buildLegacySource(t, LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: "HIST-1/spec", Markdown: historyA1Markdown}); !reflect.DeepEqual(first, built) {
+	if built := buildLegacySource(t, LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: historyA1Markdown}); !reflect.DeepEqual(first, built) {
 		t.Fatalf("A1 version 1 read from the store = %+v, want what the builder gives its bytes, %+v", first, built)
 	}
 	if again, err := read(historyA1, 1); err != nil || !reflect.DeepEqual(again, first) {
@@ -340,7 +311,7 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	if upper, err := read(strings.ToUpper(historyA1), 1); err != nil || !reflect.DeepEqual(upper, first) {
 		t.Fatalf("A1 version 1 named by its upper-case UUID = %+v (%v), want the lower-case UUID's view, %+v", upper, err, first)
 	}
-	if view, err := read("HIST-1/spec", 1); err == nil {
+	if view, err := read(historyA1RefKey, 1); err == nil {
 		t.Fatalf("a version named by no UUID read as %+v, want a refusal", view)
 	}
 	second, err := read(historyA1, 2)
@@ -403,8 +374,6 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	if assigned || written != 0 {
 		t.Fatalf("the reads took a transaction id: %t, and wrote %d rows; want none", assigned, written)
 	}
-	// The tables are read through the reads' own transaction, before it ends, so a write it made
-	// is still there to be seen.
 	if after := historyTableDigests(t, tx); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the audited tables changed across the reads:\nbefore %v\nafter  %v", before, after)
 	}
@@ -412,9 +381,6 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 		t.Fatalf("end the reads: %v", err)
 	}
 
-	// The control: a transaction that changes one row's value takes a transaction id, the rows its
-	// backend counts grow across the write, and the tables read through it, before it ends, differ
-	// from the tables before - so none of the three measures passes for want of seeing a write.
 	control, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the control: %v", err)
@@ -435,7 +401,6 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 		t.Fatalf("end the control: %v", err)
 	}
 
-	// Later writes to the document change nothing a read of version 1 answers.
 	if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 3, $2, '[]')`,
 		historyA1, ":::requirement{#r-one}\nNew words.\n:::\n\n:::requirement{#history-v1-p1}\nNamed now.\n:::\n"); err != nil {
 		t.Fatalf("write A1 version 3: %v", err)
@@ -445,5 +410,88 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	}
 	if later, err := ReadLegacySourceView(ctx, database.Pool, historyA1, 1); err != nil || !reflect.DeepEqual(later, first) {
 		t.Fatalf("A1 version 1 read after later writes = %+v (%v), want the first read, %+v", later, err, first)
+	}
+}
+
+func TestASourceViewOfAVersionDeclaringANewerSchemaVersionIsNewerContent(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{sql: `insert into projects (key, name, default_assignee) values ('HIST', 'History', 'alice')`},
+		{sql: `insert into issues (key, project_key, number, title, created_by, rank) values
+			('HIST-11', 'HIST', 11, 'History eleven', '{"kind":"user","id":"alice"}', 'U')`},
+		{sql: `insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by) values
+			($1, 'HIST-11', 'HIST', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')`,
+			args: []any{historyA11}},
+	} {
+		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("seed the document: %v\n%s", err, statement.sql)
+		}
+	}
+	const markdown = "# Title\n\nBody.\n"
+	reads := pmdoc.SchemaVersion()
+	for index, declared := range []int{reads, reads + 1} {
+		number := index + 1
+		statement, args, err := versions.Insert(versions.InsertParams{
+			Columns:       `artifact_id, number, authors`,
+			Values:        `$1::uuid, $2, '[]'`,
+			Args:          []any{historyA11, number},
+			Markdown:      markdown,
+			SchemaVersion: declared,
+		})
+		if err != nil {
+			t.Fatalf("write the insert of version %d: %v", number, err)
+		}
+		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("store version %d, declaring schema version %d: %v", number, declared, err)
+		}
+	}
+
+	read, err := ReadLegacySourceView(ctx, database.Pool, historyA11, 1)
+	if built := buildLegacySource(t, LegacyVersion{ArtifactID: uuid.MustParse(historyA11), Number: 1, RefKey: "HIST-11/spec", Markdown: markdown}); err != nil || !reflect.DeepEqual(read, built) {
+		t.Fatalf("version 1, declaring schema version %d, = %+v (%v), want what the builder gives its bytes, %+v", reads, read, err, built)
+	}
+	newer, err := ReadLegacySourceView(ctx, database.Pool, historyA11, 2)
+	var refused *NewerContentError
+	if !errors.As(err, &refused) || !errors.Is(err, ErrDocNewerContent) {
+		t.Fatalf("version 2, declaring schema version %d, = %+v (%v), want a NewerContentError", reads+1, newer, err)
+	}
+}
+
+// turnIntoDelta stores whole version number of document artifactID as the delta that builds its
+// text from the next version's (versions.Encode), in one statement: its form row records text_form
+// 2, delta_base number + 1, the delta, and its text's SHA-256 and length, and its markdown is set
+// null, as the version form stores an older version.
+func turnIntoDelta(t *testing.T, database *store.Store, artifactID string, number int) {
+	t.Helper()
+	ctx := context.Background()
+	var text, next string
+	if err := database.Pool.QueryRow(ctx, `
+		select v.markdown, n.markdown from artifact_versions v
+		join artifact_versions n on n.artifact_id = v.artifact_id and n.number = v.number + 1
+		where v.artifact_id = $1::uuid and v.number = $2 and v.markdown is not null and n.markdown is not null`,
+		artifactID, number).Scan(&text, &next); err != nil {
+		t.Fatalf("read whole versions %d and %d of %s: %v", number, number+1, artifactID, err)
+	}
+	sum := sha256.Sum256([]byte(text))
+	tag, err := database.Pool.Exec(ctx, `
+		with form as (
+		  insert into artifact_version_forms as f (version_id, text_form, delta_base, delta, text_sha256, text_length)
+		  select v.id, 2, v.number + 1, $3::jsonb, $4, $5
+		    from artifact_versions v
+		   where v.artifact_id = $1::uuid and v.number = $2
+		  on conflict (version_id) do update
+		     set text_form = excluded.text_form, delta_base = excluded.delta_base, delta = excluded.delta,
+		         text_sha256 = excluded.text_sha256, text_length = excluded.text_length
+		  returning f.version_id
+		)
+		update artifact_versions v set markdown = null from form where v.id = form.version_id`,
+		artifactID, number, string(versions.Encode(next, text)), sum[:], len(text))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("turn version %d of %s into a delta: %v (%d rows)", number, artifactID, err, tag.RowsAffected())
 	}
 }

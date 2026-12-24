@@ -6,7 +6,6 @@ For their own steps, see [**Rolling back**](20261201022639_project_controller_pu
 
 20261201022640_controller_publication_revision adds `controllers.publication_revision`, a non-null `bigint` that starts at 1 on existing rows.
 Capability mints, registrations, and broker-enabled boots advance the revision on the daemon's controller row.
-It touches none of the phase-entry block's six columns.
 Leave the revision column in place on rollback.
 An earlier daemon can change the registered session without advancing the revision.
 When the publisher returns on the same database, its boot advances the revision before it sends the new session.
@@ -36,7 +35,7 @@ Boot can advance a restored revision even if the stored session belongs to a ret
 
 4. If the existing row's revision is lower than the value from `GET`, an authorized database operator can raise it.
    Keep all publishers stopped.
-   Connect to the [daemon's database](../kubernetes.md#reaching-the-daemons-database-by-hand) with `psql`.
+   Connect to the [daemon's database](../kubernetes/reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) with `psql`.
    Set `dispatch_revision` with `\set dispatch_revision <revision-from-GET>`.
    Set `daemon_project` with `\set daemon_project <lower-case-project-key>`.
    Run this statement:

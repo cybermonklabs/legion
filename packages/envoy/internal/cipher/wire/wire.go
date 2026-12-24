@@ -1,80 +1,17 @@
-// Package wire is the broker's response shapes: the JSON bodies the routes Dispatch relays
-// answer with, each declared once here and exported so that Dispatch's OpenAPI emitter can name
-// the shapes its relay routes answer. Dispatch relays them with relayBrokerResponse
-// (packages/envoy/internal/dispatch/api/credential_requests.go), which writes the broker's bytes
-// unparsed, so the shape a generated client is given has to be named from the broker's own
-// declaration rather than read off the relay. It also holds how long the broker works on one
-// request (RequestDeadline, RequestWriteMargin), which cmd/cipherd serves by and a caller of the
-// broker can count on, so the two read one figure, and the shorter bounds of the routes whose
-// callers give up before RequestDeadline (ReleaseDeadline, RelayedDeadline, OAuthDeadline).
-//
-// It is a leaf: data and its doc comments, importing nothing of the broker's API package and
-// nothing holding a store, an OAuth client or a database.
 package wire
 
 import "time"
 
-// RequestDeadline is how long the broker lets one request's handler work: cmd/cipherd ends each
-// request's context this long after its handler starts (requestDeadline, withRequestDeadline), so
-// no write a handler makes under that context begins after it. It is the outer bound of every
-// route; a route whose callers give up sooner ends inside it, at its own bound (ReleaseDeadline,
-// RelayedDeadline, OAuthDeadline).
 const RequestDeadline = 45 * time.Second
 
-// RequestWriteMargin is the time past RequestDeadline that the broker's server gives a handler
-// that honours its context to finish what it already began and write its answer: cmd/cipherd's
-// http.Server WriteTimeout is the two together (writeTimeout). WriteTimeout bounds the writing of
-// that answer, not the broker's database: a COMMIT the handler sent before RequestDeadline is over
-// when that database completes it, which no deadline here ends, and a cancel does not undo a commit
-// the database already received. A caller may count on the broker's database completing such a
-// commit within this margin, and so on a write the broker began for a request being over within
-// RequestDeadline + RequestWriteMargin of the handler's start, whether or not that caller is still
-// waiting for the answer.
 const RequestWriteMargin = 15 * time.Second
 
-// HeaderApproverBrowser is set to "true" by Dispatch when it relays a lookup or decision from
-// a human caller. The broker accepts it only from a caller with the relaysDecisions power.
 const HeaderApproverBrowser = "Dispatch-Approver-Browser"
 
-// ReleaseDeadline is how long the broker lets a release of a grant's values (POST
-// /v1/grants/{id}/values) and a reread of a secret (POST /v1/secrets/{name}/reread) work, from
-// the moment the broker's API package starts the route: authentication, the hold step and the
-// handler. Their callers give up after 30 seconds: agent-secrets and agent-secrets-helper
-// (leasetime.RenewClientTimeout) and every client of internal/cipherclient (HTTPClient). Below
-// that, a store or an upstream that stalls ends the request as the broker's own
-// context.DeadlineExceeded while its caller still waits, so the handler writes its failure line
-// and the answer is counted failed. A caller that leaves first ends it as context.Canceled, which
-// writes no line and is counted cancelled; at or past the callers' timeout every stalled request
-// would end that way, and a store that stalls on every request would leave no line at all.
-//
-// It bounds a third thing, the airlock's grant reads (internal/cipher/proxy's grantReads): every
-// grant read and the hold check of one request on the proxy port, from the moment its handler
-// starts, but for the two that come after the proxy has read the command's body or called an
-// upstream, each from its own start; and those of each check of a call the proxy carries, from
-// the check's start, since what the proxy reads is that same release. Their callers are the
-// commands an agent runs through the airlock, whose timeouts are their own or none, so it is this
-// bound that ends a read the store stalls as the broker's own context.DeadlineExceeded, with the
-// proxy's ERROR line, rather than at the command's leaving, which writes the proxy's line at
-// INFO. It bounds no call the proxy carries to a service, nor a tunnel.
 const ReleaseDeadline = 25 * time.Second
 
-// RelayedDeadline is how long the broker lets two routes Dispatch's server relays work: the list
-// of what waits on a person (GET /v1/pending) and a person's revoke of a grant (POST
-// /v1/grants/{id}/revoke-by-approver). Their one caller is Dispatch's broker client, which gives
-// each call 5 seconds (internal/dispatch/cipher's CallTimeout). It is below that timeout for the
-// reason ReleaseDeadline is below its callers': a store that stalls ends the request as the
-// broker's own context.DeadlineExceeded, with its failure line, before Dispatch gives up.
 const RelayedDeadline = 4 * time.Second
 
-// OAuthDeadline is how long the broker lets its OAuth provider's device authorization (POST
-// /v1/oauth/device_authorization), token endpoint (POST /v1/oauth/token) and revocation (POST
-// /v1/oauth/revoke) work. The shortest of their callers' timeouts is internal/oidc's TokenTimeout,
-// 10 seconds, which bounds each call of Dispatch's sign-in code flow to a broker that is its
-// issuer; the TypeScript cipher-client gives a device login's calls 15 seconds and a trade more,
-// and the Go clients 30 seconds (leasetime.RenewClientTimeout, internal/cipherclient's
-// HTTPClient). It is below the shortest for the reason ReleaseDeadline is below its callers': a
-// store that stalls ends the request as the broker's own context.DeadlineExceeded, with its
-// failure line, before the caller gives up.
 const OAuthDeadline = 8 * time.Second
 
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still
@@ -140,8 +77,10 @@ type DismissResponse struct {
 	DismissedAt time.Time `json:"dismissed_at"`
 }
 
-// ApproverGrantResp is one grant in GET /v1/grants?approver=<login>: a grant on a session the login
-// operates, automatic or approved by anyone, or a grant the login approved on anyone's session.
+// ApproverGrantResp is one grant in GET /v1/grants?approver=<login>: a live grant, on any session,
+// whose recorded approver is the login or a group that lists the login, or a live grant of a
+// session that acts for the login now, automatic or approved. The list holds no other grant. It is
+// not the set of grants the login may revoke by id: the revoke route decides that by its own rule.
 type ApproverGrantResp struct {
 	// The grant's id, which the revoke route takes.
 	GrantID string `json:"grant_id"`
@@ -155,11 +94,13 @@ type ApproverGrantResp struct {
 	Enrollment RecordEnrollmentResp `json:"enrollment"`
 	// The secrets it covers.
 	Names []string `json:"names"`
-	// The person who approved it; null for an automatic grant. It is who the grant belongs to,
-	// which is what the revoke rule reads (requests.Machine.RevokeByApprover's mayRevoke), and
-	// for a grant the model judge approved it is the record's own approver — the owner, or
-	// "anyone" for a shared secret — in whose stead the judge decided. Who decided it is
-	// DecidedBy, which for such a grant is the judge and not this person.
+	// The grant's recorded approver: a person's login, a group as "group:<address>", or "anyone";
+	// null for an automatic grant. For a grant the model judge approved it is the record's own
+	// approver — the owner, a group, or "anyone" for a shared secret — in whose stead the judge
+	// decided. The revoke rule reads it (requests.Machine.RevokeByApprover's mayRevoke), and so does
+	// the grant list, which lists a grant to the person or group members it names but never through
+	// "anyone". Who decided it is DecidedBy, which for a judged grant is the judge and not this
+	// approver.
 	Approver *string `json:"approver"`
 	// Who decided the request this grant rests on (requests.decided_by): the approving person's
 	// own login, or "judge:<model id>" where the model judge approved it. Null for an automatic
@@ -174,7 +115,8 @@ type ApproverGrantResp struct {
 
 // ApproverGrantsResponse is GET /v1/grants's answer.
 type ApproverGrantsResponse struct {
-	// The live grants of the named person's sessions, and those the person approved, newest first.
+	// The named person's live grants, newest first: each one whose recorded approver is the person
+	// or a group that lists them, and each one of a session that acts for them now.
 	Grants []ApproverGrantResp `json:"grants"`
 }
 
@@ -195,8 +137,10 @@ type LauncherCredentialResp struct {
 	// (google.MachineSubject); null for every login a person approved.
 	Subject *string `json:"subject"`
 	// For a person's pod login, the person it acts for. A person's pod login is the token login
-	// of a Kubernetes ServiceAccount that BROKER_POD_OPERATORS maps to a person, and this is that
-	// person as the setting maps the account now. Only that person lists and revokes the login.
+	// of a pod that acts for a person: one whose Kubernetes ServiceAccount BROKER_POD_OPERATORS
+	// maps to a person, and this is that person as the setting maps the account now; or one of a
+	// role namespace of BROKER_PERSON_ROSTER_GROUPS, and this is the person its owner label named
+	// at its login. Only that person lists and revokes the login.
 	// Null for every other login, a service's and a person's own machine's among them.
 	Person *string `json:"person"`
 	// The login of the person who approved the login (anyone signed in may have approved a service's
@@ -321,7 +265,6 @@ type PersonSubjectRevokedResponse struct {
 	ApprovalSessions int `json:"approval_sessions"`
 }
 
-// The states PersonSubjectRevokedResponse.State answers.
 const (
 	PersonSubjectRevoked    = "revoked"
 	PersonSubjectSuperseded = "superseded"
@@ -375,7 +318,6 @@ type RecordDecisionResp struct {
 	CredentialID *string `json:"credential_id"`
 }
 
-// KindPersonSignInApprove is a box sign-in's request for Dispatch's approve scope.
 const KindPersonSignInApprove = "person_signin_approve"
 
 // RecordResponse is a credential-request record as POST /v1/machine-logins/lookup answers it.
@@ -454,3 +396,46 @@ type MachineLookupRequest struct {
 	// The XXXX-XXXX confirmation code the machine shows, as the approver typed it.
 	Code string `json:"code" required:"true"`
 }
+
+// AppOperationRequest is POST /v1/github/app-operations's body: the one GitHub App operation a
+// caller asks the broker to make, and that operation's own arguments. Each argument belongs to the
+// operations its comment names and is refused beside any other. The broker decides the App, signs
+// its JSON Web Token and builds the request GitHub is sent, so the body names none of them: a
+// field this type does not declare, a URL, an App id, a header, a permission or a payload to sign
+// among them, is refused.
+type AppOperationRequest struct {
+	// The operation: getApp, listInstallations, getInstallation, getRepositoryInstallation,
+	// listHookDeliveries, getHookDelivery or redeliverHookDelivery.
+	Operation string `json:"operation" required:"true"`
+	// The page of installations to read, from 1 (listInstallations).
+	Page int `json:"page,omitempty"`
+	// How many entries a page holds, 1 to 100 (listInstallations and listHookDeliveries).
+	PerPage int `json:"per_page,omitempty"`
+	// The installation's id, from 1 (getInstallation).
+	InstallationID int64 `json:"installation_id,omitempty"`
+	// The login of the repository's owner (getRepositoryInstallation).
+	Owner string `json:"owner,omitempty"`
+	// The repository's name (getRepositoryInstallation).
+	Repo string `json:"repo,omitempty"`
+	// The cursor of a page after the first, as the rel="next" link of the page before it names it,
+	// sent to GitHub as that one query value; absent for the first page (listHookDeliveries).
+	Cursor string `json:"cursor,omitempty"`
+	// The delivery's id, from 1 (getHookDelivery and redeliverHookDelivery).
+	DeliveryID int64 `json:"delivery_id,omitempty"`
+}
+
+const (
+	AppOperationGetApp                    = "getApp"
+	AppOperationListInstallations         = "listInstallations"
+	AppOperationGetInstallation           = "getInstallation"
+	AppOperationGetRepositoryInstallation = "getRepositoryInstallation"
+	AppOperationListHookDeliveries        = "listHookDeliveries"
+	AppOperationGetHookDelivery           = "getHookDelivery"
+	AppOperationRedeliverHookDelivery     = "redeliverHookDelivery"
+)
+
+const HeaderUpstream = "Cipher-Upstream"
+
+const UpstreamGitHub = "github"
+
+const AppOperationAnswerLimit = 4 << 20

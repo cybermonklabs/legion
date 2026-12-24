@@ -11,13 +11,14 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/measures",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/githubapp",
     ],
 )
 
 go_test(
     name = "measures_test",
+    size = "small",  # keep
     srcs = [
         "measures_test.go",
         "parts_test.go",
@@ -26,13 +27,14 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":measures"],
+    race = "on",  # keep
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/ordertest",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [

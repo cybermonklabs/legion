@@ -42,7 +42,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	ctx := context.Background()
 	since := f.now.Add(-72 * time.Hour)
 
-	inventory, err := List(ctx, f.database.Pool, answersReader, since, false)
+	inventory, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
 	if err != nil {
 		t.Fatalf("list the reader's answers: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	} {
 		step.edit()
 		f.send()
-		listed, err := List(ctx, f.database.Pool, answersReader, since, false)
+		listed, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
 		if err != nil {
 			t.Fatalf("list the reader's answers after %s: %v", step.name, err)
 		}
@@ -178,7 +178,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 // holds something.
 //
 // The twelve reads run at once, each on a connection of its own from the fixture's pool, which
-// store.Open sizes far above twelve (sharedPoolSize, 64), so none waits for another. Each pair is
+// store.Open sizes far above twelve (store.sharedPoolSize), so none waits for another. Each pair is
 // then compared on the test's goroutine, the one that may fail t, in the order the sessions and
 // windows are listed.
 func requireMainsRows(t *testing.T, f *answersFixture, step string) {
@@ -203,7 +203,9 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 	for i := range comparisons {
 		each := &comparisons[i]
 		reads.Go(func() { each.want, each.wantErr = queryAnswerRows(f.database, mainQuery, each.session, each.since) })
-		reads.Go(func() { each.got, each.gotErr = queryAnswerRows(f.database, query, each.session, each.since) })
+		reads.Go(func() {
+			each.got, each.gotErr = queryAnswerRows(f.database, query, each.session, each.since, serverVisibility)
+		})
 	}
 	reads.Wait()
 	for _, each := range comparisons {
@@ -222,18 +224,20 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 
 // sameAnswerRows holds got, what query answered as subject, to want, what mainQuery answered: the
 // same columns, and the same rows in the same order, each column the same bytes the server sent
-// and null only where main's is. The command outcome column has no counterpart in main's
-// query. row_answer, the ask row's own answer beside answer, is held to main's answer before it
-// is removed: query reads answer off the ask's node (R3) where main's read the row's. It fails t
+// and null only where main's is. The command outcome and targeted columns have no counterpart in
+// main's query. row_answer, the ask row's own answer beside answer, is held to main's answer before
+// it is removed: query reads answer off the ask's node (R3) where main's read the row's. It fails t
 // through Errorf for each difference, and answers false where no row can be compared.
 func sameAnswerRows(t testing.TB, subject string, got, want answerRows) bool {
 	t.Helper()
-	outcome := got.column("command_outcome")
-	if outcome < 0 {
-		t.Errorf("%s answers no command_outcome column", subject)
-		return false
+	for _, added := range []string{"command_outcome", "targeted"} {
+		index := got.column(added)
+		if index < 0 {
+			t.Errorf("%s answers no %s column", subject, added)
+			return false
+		}
+		got = got.without(index)
 	}
-	got = got.without(outcome)
 	rowAnswer, answer := got.column("row_answer"), want.column("answer")
 	if rowAnswer < 0 || answer < 0 || got.columns[rowAnswer] != "row_"+want.columns[answer] {
 		t.Errorf("%s answers the columns %v, want main's %v with a row_answer of the type of main's answer", subject, got.columns, want.columns)
@@ -298,9 +302,9 @@ func (r answerRows) without(index int) answerRows {
 
 // readAnswerRows runs statement for session since since, bound as List binds the read, and fails
 // t where the read fails.
-func readAnswerRows(t *testing.T, database *store.Store, statement, session string, since time.Time) answerRows {
+func readAnswerRows(t *testing.T, database *store.Store, statement, session string, since time.Time, viewer ...string) answerRows {
 	t.Helper()
-	answered, err := queryAnswerRows(database, statement, session, since)
+	answered, err := queryAnswerRows(database, statement, session, since, viewer...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,8 +314,12 @@ func readAnswerRows(t *testing.T, database *store.Store, statement, session stri
 // queryAnswerRows runs statement for session since since, bound as List binds the read, and
 // answers why where the read fails, for a caller that reads off the test's goroutine, which alone
 // may fail the test (requireMainsRows).
-func queryAnswerRows(database *store.Store, statement, session string, since time.Time) (answerRows, error) {
-	rows, err := database.Pool.Query(context.Background(), statement, session, since, agentTopic(session))
+func queryAnswerRows(database *store.Store, statement, session string, since time.Time, viewer ...string) (answerRows, error) {
+	args := []any{session, since, agentTopic(session)}
+	for _, seen := range viewer {
+		args = append(args, seen)
+	}
+	rows, err := database.Pool.Query(context.Background(), statement, args...)
 	if err != nil {
 		return answerRows{}, fmt.Errorf("read %s's answers: %w", session, err)
 	}
@@ -341,8 +349,9 @@ func queryAnswerRows(database *store.Store, statement, session string, since tim
 // TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex holds both answers reads (query
 // and commandQuery) to reading only the reader's deliveries in the window through destinationsIndex.
 // The plans are the generic plan that a prepared statement settles on
-// (explaintest.AnalyzedGenericPlan) and a plan made for the values of the read, both run and
-// measured, with sequential scans off and no other setting (explaintest.GenericPlan).
+// (explaintest.AnalyzedGenericPlan) and a plan made for the values of the read
+// (explaintest.AnalyzedPlanUnder), both run and measured, with sequential scans off and no other
+// setting.
 //
 // Under each plan, the read must read events through destinationsIndex alone, but for
 // answer_events' read through askPayloadIndex (readsTheSessionsWindow). That Bitmap Index Scan
@@ -356,7 +365,10 @@ func queryAnswerRows(database *store.Store, statement, session string, since tim
 //
 // The control is main's text, which reads events_person_words_with_declines and filters the
 // array on its rows: the check of the read of events, run on it, must fail under each plan, and
-// the test fails when it passes, since the check would then be one that cannot fail.
+// the test fails when it passes, since the check would then be one that cannot fail. That check
+// reads each node's type, relation, index and index condition, never what a run measured, so the
+// control's two plans are the same plans explained and not run (explaintest.GenericPlan,
+// explainedUnder): a run of main's read filters every person's event in the window.
 func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -370,6 +382,9 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	}
 	since := f.now.Add(-72 * time.Hour)
 	topic := agentTopic(answersReader)
+	const memberVisibility = `{"person":"alice","open":true,"private":true,"sees":["AN"]}`
+	f.exec(`insert into projects (key, name, default_assignee, visibility) values ('HIDDEN', 'Private work', 'bob', 'private')`)
+	f.send()
 	delivered := f.delivered(answersReader, since)
 	t.Logf("the fixture delivered %d events of a person of the five types to %s in the window", delivered, answersReader)
 	connection, err := f.database.Pool.Acquire(ctx)
@@ -378,26 +393,36 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	}
 	defer connection.Release()
 	arguments := []any{answersReader, since, topic}
-	parameters, literals := benchtime.PreparedArguments(t, "the answers read", arguments...)
 
 	texts := []struct {
 		name, statement    string
 		control            bool
 		failedReceiptScans int
+		viewer             string
 	}{
-		{"the legacy answers read", query, false, 0},
-		{"the command-capable answers read", commandQuery, false, 1},
-		{"main's answers read", mainQuery, true, 0},
+		{"the legacy answers read", query, false, 0, serverVisibility},
+		{"the command-capable answers read", commandQuery, false, 1, serverVisibility},
+		{"the member's answers read", query, false, 0, memberVisibility},
+		{"main's answers read", mainQuery, true, 0, ""},
 	}
 	for number, text := range texts {
+		args := arguments
+		if !text.control {
+			args = append(args, text.viewer)
+		}
+		parameters, literals := benchtime.PreparedArguments(t, "the answers read", args...)
+		genericPlan, planUnder := explaintest.AnalyzedGenericPlan, explaintest.AnalyzedPlanUnder
+		if text.control {
+			genericPlan, planUnder = explaintest.GenericPlan, explainedUnder
+		}
 		plans := []struct {
 			name string
 			plan json.RawMessage
 		}{
-			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("answers_read_%d", number),
+			{"the generic plan", genericPlan(t, ctx, connection, fmt.Sprintf("answers_read_%d", number),
 				text.statement, parameters, literals, "set local enable_seqscan = off")},
-			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, text.statement,
-				[]string{"set local enable_seqscan = off"}, arguments...)},
+			{"the plan for its values", planUnder(t, ctx, f.database.Pool, text.statement,
+				[]string{"set local enable_seqscan = off"}, args...)},
 		}
 		for _, plan := range plans {
 			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
@@ -426,14 +451,42 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 						subject, read.Scan.Rows, read.Bitmap.Rows, read.Scan.RowsRemovedByFilter, plan.plan)
 				}
 			}
-			if unkeyed := explaintest.ScansWithoutIndexCond(t, plan.plan); len(unkeyed) > 0 {
-				t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan.plan)
-			}
+			requireKeyedAnswersPlan(t, plan.plan, subject)
 		}
 	}
 }
 
-// readsTheSessionsWindow holds plan, an analyzed plan of an answers read, to its read of events.
+func requireKeyedAnswersPlan(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+		t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan)
+	}
+}
+
+// explainedUnder is explaintest.AnalyzedPlanUnder's plan explained and not run: the plan Postgres
+// makes for statement with the values arguments, under settings, the `set local` statements the
+// caller names, in a transaction of db that it rolls back (EXPLAIN (FORMAT JSON)).
+func explainedUnder(t testing.TB, ctx context.Context, db explaintest.Beginner, statement string, settings []string, arguments ...any) json.RawMessage {
+	t.Helper()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plan's transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	for _, setting := range settings {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
+		t.Fatalf("explain the statement: %v", err)
+	}
+	return explaintest.OnePlan(t, raw)
+}
+
+// readsTheSessionsWindow holds plan, a plan of an answers read, run or only explained, to its read
+// of events, by each node's type, relation, index and index condition alone.
 // The destination arm is one Bitmap Heap Scan through destinationsIndex, whose Index Cond
 // names both published_destinations and created_at. The other event reads are answer_events'
 // per-ask probes and failed_receipt_ids' scan of the session's failed receipts in the window.

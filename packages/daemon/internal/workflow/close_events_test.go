@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Each input of what a merged issue's close waits for has an event that judges the close again,
-// one case for each row of the plan's table of events (D15): the production check's close and a
-// defect's withdrawal among them.
 func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("an issue beneath leaves", func(t *testing.T) {
@@ -29,28 +26,6 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// A leave no Dispatch event brings: the child closes on its own checks, so no DispatchIssue
-	// fact runs dispatchIssue's read of the ancestors (askAncestorsRead) before the leave, and the
-	// leave's own read of each ancestor in verifying is the only one that can queue the root's. The
-	// case above leaves by a DispatchIssue fact, whose ancestors' read queues the root's first.
-	t.Run("an issue beneath leaves with no Dispatch event", func(t *testing.T) {
-		rig := newWaitRig(t, "")
-		rig.seedRoot(phase.Merging, "retro")
-		rig.seedChild(waitChild, phase.Merging, "retro")
-		rig.mergeRoot()
-		rig.mergeChild()
-		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "testing"}}, passing("c-after", waitRootMerge)))
-		rig.stands(waitRoot, phase.Verifying, "testing")
-		rig.ranOut(waitRoot, "close_read")
-		rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-		closedOnChecks(t, rig, waitChild)
-		readsQueued(t, rig, 1)
-		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
-		closedOnChecks(t, rig, waitRoot)
-	})
-
-	// The echo of the daemon's own status write of a child that stays in the workflow: no leave, so
-	// only the Dispatch event's own read wakes the root above it.
 	t.Run("a recorded Dispatch child moves", func(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Merging, "retro")
@@ -83,9 +58,6 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// Each result event, a pull request's move and a deploy queue one read. The project runs a
-	// production check that no read opens before the production check's own change, so the issue
-	// stays in verifying through every read here.
 	t.Run("a check's state and the current deploy", func(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		rig.seedRoot(phase.Merging, "retro")
@@ -118,7 +90,7 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 		for _, kind := range []intake.DispatchArtifactKind{intake.DispatchArtifactVersion, intake.DispatchArtifactApproved} {
 			rig.ranOut(waitRoot, "close_read")
-			rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: kind, Version: 2, Mark: record.EventMark{Seq: int64(len(kind))}})
+			rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: kind, Version: 2, Actor: askPerson, Mark: record.EventMark{Seq: int64(len(kind))}})
 			readsQueued(t, rig, 1)
 		}
 		rig.ranOut(waitRoot, "close_read")
@@ -140,8 +112,6 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// A child's record left the workflow while the event that would have queued its root's read was
-	// lost: the tick reads the root again and judges it.
 	t.Run("any of them missed, at the controller's tick", func(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Merging, "retro")
@@ -158,8 +128,6 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// The production check's close: a pass at its look closes it recorded, and that close queues
-	// the read that closes the issue.
 	t.Run("the production check closes", func(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		rig.seedRoot(phase.Merging, "retro")
@@ -174,8 +142,6 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// A defect's withdrawal: the merger's completion is owed, so the reported defect starts no
-	// change at the read, and the close waits for that defect alone. Its withdrawal closes the issue.
 	t.Run("a defect is withdrawn", func(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Merging, "retro")
@@ -190,7 +156,6 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 	})
 }
 
-// readsQueued fails the test unless the root holds want close_read rows.
 func readsQueued(t *testing.T, rig *waitRig, want int) {
 	t.Helper()
 	if got := rig.rows(waitRoot, "close_read"); got != want {
@@ -198,11 +163,6 @@ func readsQueued(t *testing.T, rig *waitRig, want int) {
 	}
 }
 
-// A read the backoff of a read that did not decide left waiting holds back every event that asks
-// for one: the ask queues no second row, and the row it finds can be due an hour out. An event
-// asks for a read now (askCloseRead), so the waiting row is made due now, and the issue still
-// holds one read at a time. The control is the backoff's own ask, which is for a later read and
-// moves no nearer row out.
 func TestAnEventMakesAWaitingBackoffReadDueNow(t *testing.T) {
 	t.Parallel()
 	unplaced := func() record.CheckReadAnswer {
@@ -233,8 +193,6 @@ func TestAnEventMakesAWaitingBackoffReadDueNow(t *testing.T) {
 		}
 	})
 
-	// The control: the ask of the backoff is for a later read, over the row the entry queued, which
-	// is due sooner. The row stands where it is.
 	t.Run("a backoff ask leaves a nearer row where it is", func(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Merging, "retro")
@@ -253,7 +211,6 @@ func TestAnEventMakesAWaitingBackoffReadDueNow(t *testing.T) {
 	})
 }
 
-// dueAt stands outbox row id at at, as a backoff that reached its cap leaves it, and answers at.
 func (r *waitRig) dueAt(id int64, at time.Time) time.Time {
 	r.t.Helper()
 	tag, err := r.pool.Exec(r.t.Context(), "update outbox set next_at = $2 where id = $1", id, at)

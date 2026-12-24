@@ -1,12 +1,19 @@
 import { expect, jest, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
+import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, NetworkError } from "../../api/client";
+import { ApiError, answerAskRequest, NetworkError } from "../../api/client";
 import type { Artifact, Ask, InboxRow } from "../../api/types";
+import { requestRefusalKey, takeFormRefusalFocus, useRefusalSurface } from "../doc/form-refusals";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
@@ -85,8 +92,6 @@ const waitingDocuments = [
   },
 ];
 
-// Past SEND_DEADLINE_MS, the Inbox's Approve shows S2 with Stop trying and no Retry, and leaves
-// that state once the approval lands.
 test("unknown outcome: past SEND_DEADLINE_MS the Inbox Approve shows Still sending with Stop trying and no Retry, and leaves it when the approval lands", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -113,19 +118,16 @@ test("unknown outcome: past SEND_DEADLINE_MS the Inbox Approve shows Still sendi
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
 
-    // Before SEND_DEADLINE_MS neither S2 nor Stop trying nor Retry is shown.
     await tick(SEND_DEADLINE_MS - 1_000);
     expect(screen.queryByText(S2_APPROVAL)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Stop trying" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 
-    // Past SEND_DEADLINE_MS: S2 in a status region with Stop trying and no Retry.
     await tick(1_000);
     expect(screen.getByRole("status").textContent).toBe(S2_APPROVAL);
     expect(screen.getByRole("button", { name: "Stop trying" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 
-    // Once the approval lands, it leaves S2 and reports the answered ask.
     landing = Promise.withResolvers<Ask>();
     await tick(30_000);
     await act(async () => {
@@ -141,8 +143,6 @@ test("unknown outcome: past SEND_DEADLINE_MS the Inbox Approve shows Still sendi
   }
 });
 
-// After Stop trying, the Inbox's Approve shows S3 with Retry, and Retry sends under the original
-// Idempotency-Key and lands the approval.
 test("unknown outcome: after Stop trying the Inbox Approve shows S3 and Retry keeps the original Idempotency-Key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -198,10 +198,6 @@ test("unknown outcome: after Stop trying the Inbox Approve shows S3 and Retry ke
   }
 });
 
-// After a reload that interrupted a sent approval pressed more than KEPT_SEND_RESUME_MS before,
-// ApprovalRequestReview shows S3 as plain text, and Pending changes shows the same write as one
-// row with no alert of its own, whether the review is drawn or not. Its Retry sends under the
-// original key, and once the approval lands both the note and the row go.
 test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve shows S3 beside one Pending changes row with no alert, and Retry keeps the original key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -210,7 +206,6 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
   const pending = Promise.withResolvers<Ask>();
   const answerAsk = answerAskAnswers().mockImplementation(() => pending.promise);
 
-  // Page 1: press Approve so the real request goes out and is kept in sessionStorage.
   const beforeClient = signedInClient();
   const before = render(
     <QueryClientProvider client={beforeClient}>
@@ -238,7 +233,6 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
     before.unmount();
   }
 
-  // Page 2 (after reload): restore the kept entry into sessionStorage and resume.
   const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
   const answered: string[] = [];
 
@@ -258,8 +252,6 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
 
   const page = render(renderPage(true));
   try {
-    // The review shows S3 as plain text (no alert or status role at load); Pending changes shows
-    // the same write as one row with no alert.
     const note = await screen.findByText(S3_APPROVAL);
     expect(note).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -270,16 +262,12 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
       within(corner).getByText(/^Not confirmed: Approval of spec\.md and verification\.md/)
     ).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
-    // Discard on the review's line and on the row: each drops the one write.
     expect(screen.getAllByRole("button", { name: "Discard" })).toHaveLength(2);
 
-    // With the review gone, Pending changes still names it, and nothing on the page is an alert.
     page.rerender(renderPage(false));
     expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
     expect(screen.queryByRole("alert")).toBeNull();
 
-    // Drawn again, the review takes it up again as plain text, and Retry sends one request under
-    // the original key.
     page.rerender(renderPage(true));
     const again = await screen.findByText(S3_APPROVAL);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -307,9 +295,6 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
   }
 });
 
-// After a reload interrupted an approval before any request went out (carried === null),
-// ApprovalRequestReview says S4 ("Not sent: this page was closed before your approval went out.")
-// with the same-key sentence, and Retry sends it.
 test("nothing went out: a kept approval interrupted before any request went out says Not sent and its Retry sends it", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -317,8 +302,6 @@ test("nothing went out: a kept approval interrupted before any request went out 
   const doc = leadDocument();
   const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
 
-  // Page 1: another tab's sign-out holds alice's writes so pressing Approve keeps the request with
-  // nothing sent (`carried: null`).
   const beforeClient = signedInClient();
   const beforeWrites = writesOf(beforeClient);
   beforeWrites.holdFor("alice");
@@ -349,7 +332,6 @@ test("nothing went out: a kept approval interrupted before any request went out 
     before.unmount();
   }
 
-  // Page 2 (after reload): resume the unsent kept write and draw the request review.
   const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
   const answered: string[] = [];
   const after = render(
@@ -391,10 +373,6 @@ test("nothing went out: a kept approval interrupted before any request went out 
   }
 });
 
-// A kept Approve the column made again is the column's own press in all but name while it is
-// out: Approve says Approving… and takes no press, so no second approval goes under a new key.
-// Dispatch's refusal of it is said once, by the column: Pending changes, drawn beside it, holds
-// no row of the refused write.
 test("a kept approval's Retry holds Approve as Approving… while it is out, and Dispatch's refusal of it is said once, by the column", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -402,7 +380,6 @@ test("a kept approval's Retry holds Approve as Approving… while it is out, and
   const doc = leadDocument();
   const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
 
-  // Page 1: Approve goes out, and Dispatch never answers it.
   const beforeClient = signedInClient();
   const before = render(
     <QueryClientProvider client={beforeClient}>
@@ -426,7 +403,6 @@ test("a kept approval's Retry holds Approve as Approving… while it is out, and
     before.unmount();
   }
 
-  // Page 2, after the reload: the column beside Pending changes.
   const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
   const page = render(
     <QueryClientProvider client={afterClient}>
@@ -473,9 +449,6 @@ test("a kept approval's Retry holds Approve as Approving… while it is out, and
   }
 });
 
-// A Retry pressed on the column's own kept Approve is a press in the page: Dispatch's refusal of
-// it is the column's one alert, in Dispatch's words, inside the column and not in Pending changes,
-// which holds no row of the refused write (b-c-refused-retry).
 test("a kept approval's refused own Retry is the column's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -483,7 +456,6 @@ test("a kept approval's refused own Retry is the column's one alert, in Dispatch
   const doc = leadDocument();
   const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
 
-  // Page 1: Approve goes out, and Dispatch never answers it.
   const beforeClient = signedInClient();
   const before = render(
     <QueryClientProvider client={beforeClient}>
@@ -507,7 +479,6 @@ test("a kept approval's refused own Retry is the column's one alert, in Dispatch
     before.unmount();
   }
 
-  // Page 2, after the reload: the column beside Pending changes.
   const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
   const page = render(
     <QueryClientProvider client={afterClient}>
@@ -548,3 +519,97 @@ test("a kept approval's refused own Retry is the column's one alert, in Dispatch
     realClock();
   }
 });
+
+for (const moved of [true, false]) {
+  const outcome = moved
+    ? "owes no focus after a move inside main; a later same-key stand-in takes none"
+    : "keeps its permission without a move and hands the refusal's focus to Approve";
+  test(`a kept approval's Retry pressed with WebKit's focus on main ${outcome}`, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const ask = approvalRow();
+    const doc = leadDocument();
+    const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await keptBeforeReload({
+      label: "Approval of spec.md and verification.md",
+      request: answerAskRequest(ask.id, {
+        expected_edited_at: ask.edited_at,
+        selected: ["Approve"],
+      }),
+      subject: `approval:${ask.id}`,
+    });
+    const retried = Promise.withResolvers<Ask>();
+    answerAsk.mockReturnValue(retried.promise);
+    const { client, writes } = reloadWith(key, kept);
+    const draw = (review: boolean, elsewhere: boolean) => (
+      <QueryClientProvider client={client}>
+        <main tabIndex={-1}>
+          {review ? (
+            <ApprovalRequestReview
+              artifact={doc}
+              ask={ask}
+              documents={waitingDocuments}
+              onAnswered={() => undefined}
+            />
+          ) : (
+            <div data-testid="stand-in">
+              <button type="button">Approve</button>
+            </div>
+          )}
+          {elsewhere ? <button type="button">Another question</button> : null}
+        </main>
+      </QueryClientProvider>
+    );
+    const page = render(draw(true, true));
+    try {
+      const note = await screen.findByText(S3_APPROVAL);
+      act(() => screen.getByRole("main").focus());
+      const retry = within(note.parentElement as HTMLElement).getByRole("button", {
+        name: "Retry",
+      });
+      retry.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+      await user.click(retry);
+      expect(document.activeElement).toBe(screen.getByRole("main"));
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+      expect(answerAsk.mock.calls[1]?.[2].key).toBe(key);
+      if (moved) {
+        act(() => screen.getByRole("button", { name: "Another question" }).focus());
+        page.rerender(draw(true, false));
+        expect(document.activeElement).toBe(document.body);
+      }
+      await act(async () => {
+        retried.reject(specFormRefusal());
+      });
+      expect((await screen.findByRole("alert")).textContent).toBe(specFormRefusalBody.error);
+
+      page.rerender(draw(false, !moved));
+      const replacement = renderHook(useRefusalSurface);
+      try {
+        const root = screen.getByTestId("stand-in");
+        const approve = within(root).getByRole("button", { name: "Approve" });
+        act(() => {
+          if (
+            takeFormRefusalFocus(requestRefusalKey(ask.id), replacement.result.current, root, {
+              kind: "answerForm",
+              restoreDisabled: false,
+            })
+          ) {
+            approve.focus();
+          }
+        });
+        if (moved) {
+          expect(document.activeElement).toBe(document.body);
+          expect(approve).not.toHaveFocus();
+        } else {
+          expect(approve).toHaveFocus();
+        }
+      } finally {
+        replacement.unmount();
+      }
+    } finally {
+      writes.clear();
+      page.unmount();
+      realClock();
+    }
+  });
+}

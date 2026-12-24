@@ -6,30 +6,16 @@ import (
 	"testing"
 )
 
-// keepsNoWorkspaceVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const keepsNoWorkspaceVersion = 20261123050533
 
-// keepsNoWorkspaceRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const keepsNoWorkspaceRelease = "the release that keeps no saved workspace"
 
-// toldPodVersion is the version of the migration that adds idle_release_declines.told_pod, whose
-// way back a rollback past keepsNoWorkspaceVersion runs first.
 const toldPodVersion = 20261125023041
 
-// podReplacementsVersion is the version of the migration that adds pod_replacements, whose way
-// back a rollback past keepsNoWorkspaceVersion runs before toldPodVersion's.
 const podReplacementsVersion = 20261125023100
 
-// podReplacementHoldVersion is the version of the migration that adds pod_replacements.pause_hold_id,
-// whose way back a rollback past keepsNoWorkspaceVersion runs first of all, before
-// podReplacementsVersion's.
 const podReplacementHoldVersion = 20261129151407
 
-// The release before's two writes of workspace_bundles, as its store made them: the save's insert
-// (PutWorkspaceBundle), which names every column the save wrote, and the take's record of an
-// attempt (TakeWorkspaceBundleForRestore), which writes the three attempt columns together.
 const (
 	bundleInsertBefore = `insert into workspace_bundles (issue, release_id, source_pod_uid, bundle, size_bytes, at, head, tips, bookmarks)
 		values ('LEGION-1', 7, 'pod-uid-1', '\x5041434b'::bytea, 4, now(), 'f2f134541b30dfa5160a5d1ce5e17b76c967c661',
@@ -38,9 +24,6 @@ const (
 		where issue = 'LEGION-1'`
 )
 
-// workspaceBundlesShape is workspace_bundles as the catalog reads it: each column with its type,
-// whether it takes null and its default, and each constraint with its definition, in name order.
-// A table the way back makes again is the release before's table when the two read alike.
 const workspaceBundlesShape = `select c.column_name || ' ' || c.data_type || ' ' || c.is_nullable || ' ' || coalesce(c.column_default, '-')
 	from information_schema.columns c where c.table_schema = 'public' and c.table_name = 'workspace_bundles'
 	union all
@@ -48,15 +31,6 @@ const workspaceBundlesShape = `select c.column_name || ' ' || c.data_type || ' '
 	where k.conrelid = 'public.workspace_bundles'::regclass
 	order by 1`
 
-// 20261123050533 drops workspace_bundles, where the release before saved an idle release's
-// unpushed work, makes idle_release_declines, where this release records the release its check
-// declined, and adds issue_releases.turn_start, the newest turn a release's mark was taken at. The
-// way back, the last paragraph of the migration's header (migrations.WayBack), is what an operator
-// runs with every daemon stopped before pinning the release before: it makes workspace_bundles
-// again, empty, in the shape that release reads and writes, drops idle_release_declines and
-// turn_start and deletes the migration's version row. So the release before's save and take land
-// again with every column and constraint they had, and a roll forward runs the migration once
-// more: the table goes and idle_release_declines and turn_start come back.
 func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -127,10 +101,10 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 		values ('legion', 'LEGION-1', 1, 18, 20, 22, 3, 'implementer', now(), now() - interval '1 hour')`)
 	t.Logf("the migration dropped workspace_bundles with its row and made idle_release_declines")
 
-	// A rollback past this release runs the way back of each migration above it first, newest first:
-	// the hold a record of a pod replacement names, the records of pod replacements, then the told
-	// pod of a decline, so their version rows go and the roll forward makes the table and adds the
-	// columns again.
+	exec(wayBackOf(t, workspaceNoReaderVersion, workspaceNoReaderRelease))
+	if exists("workspace_no_reader_observations") || exists("workspace_release_confirmations") {
+		t.Fatal("after its way back the records of a pod no path can read exist, want them dropped")
+	}
 	exec(wayBackOf(t, podReplacementHoldVersion, "the pause hold of a pod replacement's record"))
 	if holdColumn() {
 		t.Fatal("after its way back pod_replacements.pause_hold_id exists, want it dropped")
@@ -145,7 +119,6 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 		t.Fatalf("after the way back workspace_bundles exists = %t, idle_release_declines exists = %t, turn_start exists = %t, version applied = %t; want the first back and the other three gone",
 			exists("workspace_bundles"), exists("idle_release_declines"), turnStart(), versionApplied())
 	}
-	// The mark a daemon of this release wrote stays, in the shape the release before reads.
 	if rows := rowsAsText(t, store, `select issue from issue_releases`); !reflect.DeepEqual(rows, []string{"LEGION-1"}) {
 		t.Fatalf("issue_releases after the way back holds %v, want the one mark written before it", rows)
 	}
@@ -176,8 +149,11 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 	t.Logf("the way back made workspace_bundles again in the release before's shape, dropped idle_release_declines and turn_start and deleted the version row")
 
 	applied, err := store.Migrate(ctx)
-	if err != nil || applied != 4 {
-		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the four the way backs re-armed", applied, err)
+	if err != nil || applied != 5 {
+		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the five the way backs re-armed", applied, err)
+	}
+	if !exists("workspace_no_reader_observations") || !exists("workspace_release_confirmations") {
+		t.Fatal("after the roll forward the records of a pod no path can read are missing, want them made again")
 	}
 	if !exists("pod_replacements") || !holdColumn() {
 		t.Fatalf("after the roll forward pod_replacements exists = %t, pause_hold_id stands = %t; want the table made again with the column",

@@ -8,25 +8,13 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// IssuePodContract answers the contract the live pod of an issue's Sandbox records its maker at,
-// and whether a pod a launch would keep is there to read, by the one reading relaunch keeps a pod
-// by (podLiveness): a launch then keeps that pod, so the daemon holds a reviewer by what that pod
-// records, and a pod the launch would replace is none. Each row is a fresh rig with the issue's
-// pod launched, changed in one way: a Sandbox whose template records the contract and one whose
-// template records none, both live; a suspended Sandbox, an ended pod and a pod whose init
-// container failed, none live; and a pod its node has not started past the boot timeout, which a
-// launch replaces on an ephemeral volume and keeps on a kept volume within the kept volume's
-// longer bound (startBound), and replaces on a kept volume past that bound too.
 func TestTheIssuePodsContractIsReadAsALaunchKeepsThePod(t *testing.T) {
 	t.Parallel()
 	const boot = 120 * time.Second
 	for _, tc := range []struct {
-		name string
-		// unstarted is how long after its creation the read finds a pod its node never started,
-		// 0 for a pod that started; kept is whether the issue keeps its volume.
-		unstarted time.Duration
-		kept      bool
-		// change is what the row does to the launched Sandbox or pod, named name.
+		name            string
+		unstarted       time.Duration
+		kept            bool
 		change          func(t *testing.T, g *rig, name string)
 		live, annotated bool
 	}{
@@ -119,8 +107,6 @@ func TestTheIssuePodsContractIsReadAsALaunchKeepsThePod(t *testing.T) {
 	}
 }
 
-// editStoredSandbox rewrites the Sandbox name in the API's tracker with edit and waits until the
-// runtime's store holds what stored checks, which what says.
 func editStoredSandbox(t *testing.T, g *rig, name, what string, edit func(*unstructured.Unstructured), stored func(*unstructured.Unstructured) bool) {
 	t.Helper()
 	object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)

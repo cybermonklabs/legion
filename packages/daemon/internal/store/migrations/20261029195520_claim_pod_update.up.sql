@@ -17,6 +17,8 @@
 -- worker's word, which the daemon records and verifies nothing of.
 -- claims.update_told_at is when the operator's side was last told about this round, so the same
 -- round is not reported again every sweep.
+--
+-- It carries no way back.
 alter table claims add column update_round text not null default '';
 alter table claims add column update_reasons text not null default '';
 alter table claims add column update_opened_at timestamptz;

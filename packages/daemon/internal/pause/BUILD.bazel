@@ -8,8 +8,10 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store",
+        "//packages/daemon/internal/treelock",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -22,9 +24,14 @@ go_test(
         "pause_test.go",
     ],
     embed = [":pause"],
+    services = ["postgres"],
+    tags = [
+        "x86_64",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/supervise",

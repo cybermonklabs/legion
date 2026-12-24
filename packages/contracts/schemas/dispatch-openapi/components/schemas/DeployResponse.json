@@ -2,6 +2,9 @@
   "properties": {
     "deploy": {
       "$ref": "#/components/schemas/Deploy"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [
