@@ -69,7 +69,7 @@ go_test(
         "writer_encoder_test.go",
     ],
     data = [
-        "//:go_work",  # keep
+        "//:go.work",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":graphstore"],
