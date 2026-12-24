@@ -147,7 +147,7 @@
             }
           ]
         },
-        "pluginContract": 46,
+        "pluginContract": 193,
         "updateState": "none",
         "step": {
           "at": "2126-10-06T18:03:01Z",
@@ -198,7 +198,7 @@
                 }
               ]
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none",
             "step": {
               "at": "2126-10-06T18:03:01Z",
@@ -357,7 +357,7 @@
     "external": true,
     "sessionId": "ses_controller",
     "registeredAt": "2126-10-06T18:01:41Z",
-    "pluginContract": 46
+    "pluginContract": 193
   },
   "agentSecretsLogin": {
     "state": "issued"
@@ -757,7 +757,7 @@
       "stalled": false
     }
   ],
-  "lowestPluginContract": 46,
+  "lowestPluginContract": 193,
   "intakeGiveUps": {
     "consumers": [],
     "newest": []

@@ -4,21 +4,16 @@
     "routes": [
       "GET /legion/v1/state"
     ],
-    "since": 46,
+    "since": 193,
     "noBody": false,
     "typedSettings": [
       {
-        "key": "max_fix_attempts",
-        "since": 46,
-        "until": 58
-      },
-      {
         "key": "worker_boot_timeout_seconds",
-        "since": 46
+        "since": 193
       },
       {
         "key": "review_round_cap",
-        "since": 86
+        "since": 193
       }
     ]
   },
@@ -43,7 +38,7 @@
     "routes": [
       "POST /legion/v1/claims/register"
     ],
-    "since": 46,
+    "since": 193,
     "noBody": false
   },
   {
@@ -51,7 +46,7 @@
     "routes": [
       "POST /legion/v1/claims/register"
     ],
-    "since": 46,
+    "since": 193,
     "noBody": false
   },
   {
@@ -62,7 +57,7 @@
       "POST /legion/v1/claims/exit",
       "POST /legion/v1/claims/activity"
     ],
-    "since": 46,
+    "since": 193,
     "noBody": true
   },
   {
@@ -70,7 +65,7 @@
     "routes": [
       "POST /legion/v1/claims/release-records"
     ],
-    "since": 48,
+    "since": 193,
     "noBody": false
   },
   {
@@ -78,7 +73,7 @@
     "routes": [
       "POST /legion/v1/grants"
     ],
-    "since": 46,
+    "since": 193,
     "noBody": false
   },
   {
@@ -86,7 +81,7 @@
     "routes": [
       "POST /legion/v1/handoff/complete"
     ],
-    "since": 46,
+    "since": 193,
     "noBody": false
   },
   {
@@ -101,7 +96,7 @@
       "POST /legion/v1/roots/close",
       "POST /legion/v1/children/rerun"
     ],
-    "since": 46,
+    "since": 193,
     "noBody": false
   },
   {
@@ -109,7 +104,7 @@
     "routes": [
       "POST /legion/v1/claims/fresh-session"
     ],
-    "since": 59,
+    "since": 193,
     "noBody": false
   },
   {
@@ -117,7 +112,7 @@
     "routes": [
       "POST /legion/v1/claims/compact"
     ],
-    "since": 59,
+    "since": 193,
     "noBody": false
   },
   {
@@ -125,7 +120,7 @@
     "routes": [
       "POST /legion/v1/claims/turn-outcome"
     ],
-    "since": 86,
+    "since": 193,
     "noBody": false
   },
   {
@@ -133,13 +128,13 @@
     "routes": [
       "POST /legion/v1/waves/release"
     ],
-    "since": 46,
+    "since": 193,
     "noBody": false
   },
   {
     "id": "refusal",
     "routes": [],
-    "since": 46,
+    "since": 193,
     "noBody": false
   },
   {
@@ -147,7 +142,7 @@
     "routes": [
       "POST /legion/v1/project/pause"
     ],
-    "since": 178,
+    "since": 193,
     "noBody": false
   },
   {
@@ -155,7 +150,7 @@
     "routes": [
       "POST /legion/v1/project/resume"
     ],
-    "since": 178,
+    "since": 193,
     "noBody": false
   },
   {
