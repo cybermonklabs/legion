@@ -11,12 +11,13 @@ The caller sets `set -euo pipefail` and `root`, the checkout it sources the file
 It sources [`lib/rig.sh`](./rig.md#librigsh) and [`lib/transcript.sh`](./transcript.md#libtranscriptsh) itself, so the caller has their bounded waits, ports and process helpers too, and it defines `begin`, `note`, `observed`, `pass`, `refuse` (an input of the caller's, exit 2) and `fail` (the box, or a condition that did not hold, exit 1).
 The daemon is started inside a tmux server of the run's own, because what a pane inherits is read from the daemon's own environment and an operator's daemon is often started from a terminal that is itself a tmux pane.
 Its own PATH and its `pane_env` PATH both lead with the daemon's launcher directory ([`legion_path`](./rig.md#librigsh)) and are two different strings, so a pane that inherited the daemon's own is read as the failure it is.
+Behind that directory both carry the run's links to the real `python3` and `tmux` ([`lib/host-tools.sh`](./host-tools.md#libhost-toolssh)), which `pane_rig_setup` makes while HOME is still the caller's: the daemon, the outer tmux server and the panes run under the run's own HOME, the outer pane starts `python3` by name, and `LEGION_TMUX_PATH` names the first `tmux` on that PATH.
 
 Five inputs a caller may set before the run:
 
 - `pane_rig_legion`
 
-  a `legion` the caller built at a path it had to name before the run, which the build check takes in place of building one:
+  a `legion` the caller built, with `legiond` beside it, at a path it had to name before the run, which the build check takes in place of building one:
   a deployment whose panes run as a user of their own has that path in its sudo rule, and a binary under this run's own directory could be in no rule written beforehand
 
 - `pane_rig_settings`
@@ -48,16 +49,16 @@ Each item below names a function, then what it does.
 
   the tools (`go`, `python3`, `jq`, `tmux`, `psql`, `curl`), `LEGION_E2E_PG_DSN`, which it holds to a loopback server ([`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)), and the tmux the daemon runs its panes under.
   `jq` is `scripts/daemon-contract.sh`'s, which the gate's plugin manifests take the daemon API contract from; the rig reads its own JSON with Python.
-  The nats-server is `pane_rig_services`' to find or build.
+  The nats-server is `pane_rig_services`' to build.
   Every input of the caller's that the run refuses, it refuses here
 
 - `pane_rig_build`
 
-  builds the `legion` every part of the run uses from the checkout, or takes the one `pane_rig_legion` names and builds nothing, and prints what it was built from ([`lib/built-from.sh`](./built-from.md#libbuilt-fromsh))
+  builds the `legion` every part of the run uses, and the `legiond` beside it that `legion start` execs, from the checkout, or takes the pair `pane_rig_legion` names and builds nothing, and prints what they were built from ([`lib/built-from.sh`](./built-from.md#libbuilt-fromsh))
 
 - `pane_rig_services`
 
-  finds the host's nats-server or builds the version `packages/envoy` pins, starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
+  builds the nats-server `packages/envoy` links on every run (`lib/nats-server.sh`'s `build_nats_server`), whatever nats-server the host has, starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
 
 - `pane_rig_daemon [PANE_USER]`
 

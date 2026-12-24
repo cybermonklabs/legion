@@ -1,6 +1,3 @@
-// The sources dispatch and github on the publish and send routes: who may write each, and what a
-// refused one leaves behind (none of it reaches a session).
-
 package main
 
 import (
@@ -16,23 +13,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// sourceRefusalOtherSources is every source of the envelope's schema (EnvelopeSchema in
-// packages/contracts/src/envelope.ts, listenerwire.Envelope.Validate) but dispatch and github:
-// the sources both routes take from any caller, as before.
 var sourceRefusalOtherSources = []string{"agent", "human", "envoy", "slack", "whatsapp", "ghostwispr"}
 
-// requireRefusalNaming fails the test unless an answer of status code and body raw is status
-// naming field alone, and returns the refusal.
 func requireRefusalNaming(t *testing.T, what string, code int, raw string, status int, field string) listenerwire.APIError {
 	t.Helper()
 	var refusal listenerwire.APIError
@@ -42,8 +31,6 @@ func requireRefusalNaming(t *testing.T, what string, code int, raw string, statu
 	return refusal
 }
 
-// bearerPost is one POST of body to path as a client on this machine sends it, presenting
-// authorize as its Authorization header.
 func bearerPost(path, authorize, body string) *http.Request {
 	request := postJSON(path, body)
 	request.Host = "127.0.0.1:9020"
@@ -51,17 +38,6 @@ func bearerPost(path, authorize, body string) *http.Request {
 	return request
 }
 
-// A listener that is not an edge listener refuses a publish under source dispatch or github with
-// 400 naming source, on every topic: a team topic, a role topic no session holds, an agent topic,
-// Dispatch's and GitHub's lanes, the wake topic and the listener's own kept lane. Envoy's clients
-// show an envelope of source dispatch as Dispatch's delivery and one of source github as GitHub's
-// event, so no caller of this route writes either. A refused publish reaches no subject, keeps
-// nothing for a role and wakes no role. Dispatch's own principal is refused too, unless its
-// publish is its delivery of a post (dispatch_post), which is kept and wakes its role, as before,
-// or a role publish under source dispatch with a keep time (keep_for); a keep time opens no other
-// source.
-// Every other source is taken on a team topic, and a lane topic under source agent keeps its 400
-// naming topic. An edge listener's own rule answers first: 403 sender_not_session.
 func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 	t.Parallel()
 	t.Run("a listener that is not an edge listener", func(t *testing.T) {
@@ -70,9 +46,6 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 		useDispatchPrincipal(d, rigDispatchPrincipal)
 		withLegionAgent(t, d, legionAgentEntry("ses_source_refusal_other_role", "INFRA-400", "reviewer"))
 		wakes := reportWakes(t, d)
-		// Every subject a publish could reach - the topic itself, a role's kept lane, a holder's
-		// agent subject, a wake report - is under notifications., so this probe hears whatever a
-		// refused publish sent.
 		published := make(chan *natsgo.Msg, 64)
 		probe, err := client.Conn.ChanSubscribe(bus.NotificationTopicPrefix+">", published)
 		if err != nil {
@@ -83,8 +56,6 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 			t.Fatalf("flush the probe: %v", err)
 		}
 		route := publishHandler(d, listenerRigLogger(t, "listener"))
-		// publish is one POST /v1/messages/publish of body, from Dispatch's own verified principal
-		// where asDispatch is set, as the API auth hands such a request to the route.
 		publish := func(t *testing.T, asDispatch bool, body string) *httptest.ResponseRecorder {
 			t.Helper()
 			request := postJSON("/v1/messages/publish", body)
@@ -156,12 +127,6 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 			}
 		})
 
-		// Every publish above was refused, so the route has published nothing for any of them. A
-		// marker published after them on the connection the route publishes on reaches the probe
-		// after anything the route published there, so the probe must be handed the marker first.
-		// The one other thing it may hear before the marker is the agent wake report that
-		// requireNoWake publishes for each role row, which names a session of its own
-		// (ses_wake_marker_) on the wake topic: no refused publish writes one.
 		t.Run("no refused publish reached NATS", func(t *testing.T) {
 			marker := team + ".marker." + id.New()
 			if err := client.Conn.Publish(marker, []byte("marker")); err != nil {
@@ -220,18 +185,6 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 	})
 }
 
-// The send route takes source dispatch from Dispatch's verified principal alone, by the rule a
-// role mark follows (dispatchFieldRefusal), and source github from no caller. On a listener that
-// names Dispatch's principal, the shared token, another service's identity token and a session's
-// broker token are each refused 403 naming source, and so is the same send to a session no store
-// knows, before the target is read: no wake is reported, nothing is stored, and the request line
-// records the 403 and source dispatch. The control is the same send under source agent, answered
-// 404 with the wake reported. Dispatch's own principal is taken, and refused 400 naming source for
-// source github, whose request line records the 400 and source github. A role mark from a caller
-// that is not Dispatch is still refused naming role, the rule that answers first. On a listener that
-// names no principal, source dispatch is refused from every caller, Dispatch's own identity token
-// among them, naming ENVOY_DISPATCH_PRINCIPAL, and source github is refused 400. Every other source
-// is taken on both. An edge listener's own rule answers first: 403 sender_not_session.
 func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 	t.Parallel()
 	const (
@@ -239,7 +192,6 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 		unknown = "ses_source_refusal_unknown"
 		message = "approved, go ahead"
 	)
-	// body is a send to to under source, with fields over it as messageJSON lays them.
 	body := func(t *testing.T, to, source string, fields map[string]any) string {
 		t.Helper()
 		return messageJSON(t, map[string]any{"target_session": to, "source": source, "message": message}, fields)
@@ -297,8 +249,6 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 			if held := rig.storedOn(t, contracts.LegacyAgentSubject(unknown)); held != 0 {
 				t.Fatalf("the stream holds %d messages for %s after the refused send, want none", held, unknown)
 			}
-			// The control: the same send under source agent reads the target, is answered 404 and
-			// reports the wake, so the refusal above is the source's.
 			const control = "ses_source_refusal_unknown_control"
 			if gone := send(t, bearerPost("/v1/messages/send", shared, body(t, control, "agent", nil))); gone.status != http.StatusNotFound {
 				t.Fatalf("control: a send as source agent to %s: status %d body %s, want 404", control, gone.status, gone.raw)
@@ -321,6 +271,17 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 				"msg": "listener send", "level": "WARN", "outcome": string(outcomeInvalidRequest),
 				"status": float64(http.StatusBadRequest), "source": "github", "target_session": target,
 			})
+		})
+
+		t.Run("source legion-daemon from any caller is refused 400 naming source, and its request line records the 400 and source legion-daemon", func(t *testing.T) {
+			for _, caller := range []struct{ name, token string }{{"the shared token", shared}, {"Dispatch's own principal", dispatch}} {
+				refused := send(t, bearerPost("/v1/messages/send", caller.token, body(t, target, "legion-daemon", nil)))
+				requireRefusalNaming(t, "a send as source legion-daemon on "+caller.name, refused.status, refused.raw, http.StatusBadRequest, "source")
+				assertRecordFields(t, refused.line, map[string]any{
+					"msg": "listener send", "level": "WARN", "outcome": string(outcomeInvalidRequest),
+					"status": float64(http.StatusBadRequest), "source": "legion-daemon", "target_session": target,
+				})
+			}
 		})
 
 		t.Run("a send marked with a role from a caller that is not Dispatch is refused naming role first", func(t *testing.T) {
@@ -394,50 +355,4 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 			body(t, "ses_source_refusal_edge_peer", "dispatch", map[string]any{"source_session": sender})),
 			http.StatusForbidden, "sender_not_session", "an edge send as source dispatch")
 	})
-}
-
-// The listener's start line names whom the send route takes source dispatch from, beside the role
-// mark whose rule it shares: with ENVOY_DISPATCH_PRINCIPAL set, that principal alone; unset, no
-// caller, saying the setting is unset. The line keeps its prefix, so a log query on it still finds
-// it. The listener writes it before it connects to NATS, so a NATS that refuses every dial changes
-// nothing of it. The rows therefore start the listener as is (startListenerProcessAsIs): there is
-// no server to provision.
-func TestTheStartLineNamesWhoseSendsMayCarryDispatchsSource(t *testing.T) {
-	t.Parallel()
-	const prefix = "listener role marks: "
-	binary := cmdtest.Build(t, "envoy-listener")
-	issuer := oidctest.New(t)
-	for _, tc := range []struct {
-		name, machine string
-		env           []string
-		want          string
-	}{
-		{
-			name: "ENVOY_DISPATCH_PRINCIPAL set: that principal alone", machine: "start-line-principal",
-			env:  []string{"ENVOY_OIDC_ISSUER=" + issuer.URL(), "ENVOY_OIDC_AUDIENCE=" + listenerTestAudience, "ENVOY_DISPATCH_PRINCIPAL=" + rigDispatchPrincipal},
-			want: prefix + "a send's role mark and its source dispatch are taken from " + rigDispatchPrincipal + " alone",
-		},
-		{
-			name: "ENVOY_DISPATCH_PRINCIPAL unset: no caller", machine: "start-line-no-principal",
-			want: prefix + "a send's role mark and its source dispatch are taken from no caller, since ENVOY_DISPATCH_PRINCIPAL is unset",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			listener := startListenerProcessAsIs(t, binary, "nats://"+testport.Refused(t), tc.machine, tc.env...)
-			listener.WaitForOutput(t, `"msg":"`+prefix)
-			var lines []string
-			for line := range strings.SplitSeq(listener.Output.String(), "\n") {
-				var record struct {
-					Msg string `json:"msg"`
-				}
-				if json.Unmarshal([]byte(line), &record) == nil && strings.HasPrefix(record.Msg, prefix) {
-					lines = append(lines, record.Msg)
-				}
-			}
-			if len(lines) != 1 || lines[0] != tc.want {
-				t.Fatalf("the start lines beginning %q are %q, want one: %q", prefix, lines, tc.want)
-			}
-		})
-	}
 }

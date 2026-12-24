@@ -14,11 +14,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// keptAttemptRow is attempt 1 of a post's delivery to a role as its row stands: its state, its
-// session, its envelope and its error, each sqlNull for SQL null.
 type keptAttemptRow struct{ state, session, envelope, failure string }
 
-// readKeptAttempt is attempt 1 of post's delivery to role:<role>.
 func readKeptAttempt(t *testing.T, database *store.Store, post listenerwire.DispatchPost, role string) keptAttemptRow {
 	t.Helper()
 	table, column := deliveryTable(post)
@@ -37,8 +34,6 @@ func readKeptAttempt(t *testing.T, database *store.Store, post listenerwire.Disp
 	return keptAttemptRow{state: state, session: columnText(session), envelope: columnText(envelope), failure: columnText(failure)}
 }
 
-// seedQueuedKeptAttempt records attempt 1 of post's delivery to role:<role> as the API leaves it
-// once the listener kept its copy: queued under the copy's envelope, naming no session.
 func seedQueuedKeptAttempt(t *testing.T, database *store.Store, post listenerwire.DispatchPost, role, envelope string) {
 	t.Helper()
 	ctx := context.Background()

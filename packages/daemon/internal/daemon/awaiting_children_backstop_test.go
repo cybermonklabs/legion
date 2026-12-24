@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The release of a waiting parent's quiet pod arms no backstop for any role of it
-// (dispatch://INFRA-3320 R11): the phase no role works has no worker whose wake is due
-// (workflow.OpenStepsOf answers none for awaiting_children), so the release's arming
-// (outbox.armBackstops) cancels the backstops an earlier release armed, as every arming does,
-// and arms none. The control is the same release of the same issue in implementing, which arms
-// the released implementer's.
 func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -46,16 +40,12 @@ func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 			}
 			putOutboxIssue(t, pool, records, issue)
 			st := outboxTreeStore(t, pool, issue.Key)
-			// The implementer as the idle release leaves it: suspended with the source
-			// `released`, serving the issue's generation.
 			if err := st.PutClaim(ctx, supervise.Claim{Token: mustClaimToken(t, issue.Key, claim.RoleImplementer), Project: "legion",
 				Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
 				State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Session: "ses-implementer",
 				SessionFile: "/tmp/implementer.jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
 				t.Fatalf("seed the released implementer: %v", err)
 			}
-			// The backstop an earlier release of this pod armed, still open. The store refuses a
-			// backstop with no arm time (store.armPodBackstop), so the seed carries one.
 			armed := time.Now().UTC()
 			if err := st.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: issue.Key, Role: claim.RoleImplementer,
 				Claim:   mustClaimToken(t, issue.Key, claim.RoleImplementer),
@@ -63,10 +53,8 @@ func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 				t.Fatalf("arm the earlier release's backstop: %v", err)
 			}
 			runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", trees: st,
-				log: quietLogger(), backstop: time.Hour, now: time.Now}
+				log: quietLogger(), backstop: time.Hour, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
-			// The issue as the release's teardown reads it, with its running steps: the
-			// implementer's in implementing, none in awaiting_children.
 			released, err := runner.issue(ctx, issue.Key)
 			if err != nil {
 				t.Fatalf("read %s as the teardown does: %v", issue.Key, err)
@@ -93,15 +81,6 @@ func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 	}
 }
 
-// The daemon releases the quiet pod of a parent waiting on its open Dispatch children as it
-// releases any quiet pod (dispatch://INFRA-3320 R11): the idle rule reads the issue's phase for
-// nothing but a phase reminder (workflow.IdleRelease), so the idle pass
-// (workflowRuntime.releaseIdlePods) writes the same three rows for the same quiet pod — the
-// workspace check, the role stop and the teardown — and the drain leaves its implementer
-// suspended by `released` and its Sandbox torn down by the release's own teardown. That teardown
-// arms no backstop for the waiting parent, since no role works awaiting_children
-// (outbox.armBackstops, workflow.OpenStepsOf), where the same release in implementing, the
-// control, arms the released implementer's.
 func TestAWaitingParentsQuietPodIsReleasedAsAnyQuietPodAndArmsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

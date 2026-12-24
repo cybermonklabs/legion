@@ -22,21 +22,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// question is the answer every test's searches run in, and key what the provider's key file holds,
-// which no line the tool logs and no result it answers may carry.
 const (
 	question = "dispatch:m-1"
 	key      = "sk-ant-fixture-key-never-logged"
 )
 
-// price is the search model's answers.prices entry, USD per million tokens, and fee its
-// answers.web_search.price_per_search.
 var (
 	price = config.AnswerPrice{Input: 5, Output: 25, CacheWrite: 6.25, CacheRead: 0.5}
 	fee   = 0.01
 )
 
-// fakeRecorder is answer_tool_calls as the tool writes it.
 type fakeRecorder struct {
 	mu   sync.Mutex
 	rows map[int]store.AnswerToolCall
@@ -71,8 +66,6 @@ func (f *fakeRecorder) row(seq int) (store.AnswerToolCall, bool) {
 	return row, ok
 }
 
-// recorded is one request the stand-in Anthropic endpoint took: its method, path, headers and
-// body, and whether the call's record was started before it came.
 type recorded struct {
 	method, path string
 	header       http.Header
@@ -80,14 +73,11 @@ type recorded struct {
 	started      bool
 }
 
-// reply is one answer the stand-in gives: a status (200 when 0) and a body.
 type reply struct {
 	status int
 	body   string
 }
 
-// fixture is one answer's web_search tool over a stand-in Anthropic Messages endpoint that
-// records each request and answers each with the next of its replies.
 type fixture struct {
 	t       *testing.T
 	server  *httptest.Server
@@ -156,8 +146,6 @@ func (f *fixture) requests() []recorded {
 	return append([]recorded(nil), f.got...)
 }
 
-// requireRead fails the test unless what the model reads of the call (result), the call's record
-// (row) and the one line the tool logged each hold want.
 func (f *fixture) requireRead(result Result, row store.AnswerToolCall, want string) {
 	f.t.Helper()
 	var line struct {
@@ -175,10 +163,8 @@ func (f *fixture) requireRead(result Result, row store.AnswerToolCall, want stri
 
 var bounds = config.AnswerBounds{OutputTokens: 4000, GHOutputChars: 60000}
 
-// usage is a Messages API usage object.
 type usage struct{ Input, Output, CacheWrite, CacheRead int }
 
-// message is a Messages API response of content, each a content block, with u its usage.
 func message(u usage, content ...any) string {
 	encoded, err := json.Marshal(map[string]any{
 		"id": "msg_standin", "type": "message", "role": "assistant", "model": "claude-standin",
@@ -223,7 +209,6 @@ func searchError(id, code string) map[string]any {
 	return map[string]any{"type": "web_search_tool_result", "tool_use_id": id, "content": map[string]any{"type": "web_search_tool_result_error", "error_code": code}}
 }
 
-// plumReply is a reply that searched once, found two sources and cites the first.
 func plumReply(u usage) string {
 	return message(u,
 		text("I will search for that."),
@@ -234,18 +219,11 @@ func plumReply(u usage) string {
 	)
 }
 
-// call is a call of the tool with query, its seq and its number among the answer's searches n.
 func call(seq, n int, query string) Call {
 	input, _ := json.Marshal(map[string]string{"query": query})
 	return Call{Seq: seq, N: n, Input: string(input)}
 }
 
-// A search is one Messages call to answers.providers.anthropic's base URL, POST /v1/messages, as
-// the loop's own Anthropic calls go: the key file's key in X-Api-Key, read again for each call, and
-// the Messages API version the SDK the loop calls through sends. Its body names the configured
-// model, max_tokens the answers' output_tokens bound, one user message asking for a search of the
-// query and a brief answer with its sources, and Anthropic's web search server tool allowed one
-// search, and asks for no stream.
 func TestASearchCallCarriesTheModelTheServerToolTheBoundAndTheLoopsHeaders(t *testing.T) {
 	f := newFixture(t, bounds, reply{body: plumReply(usage{Input: 10, Output: 5})}, reply{body: plumReply(usage{Input: 10, Output: 5})})
 	if result := f.answer.Run(context.Background(), call(1, 1, "when do plums ripen")); result.IsError {
@@ -299,10 +277,6 @@ func TestASearchCallCarriesTheModelTheServerToolTheBoundAndTheLoopsHeaders(t *te
 	}
 }
 
-// What the model reads of a search is the reply's text, its text blocks joined (a block after a
-// server tool's block starts a paragraph of its own), then the address of each source the reply's
-// web_search_tool_result blocks and its text's citations name, each once, in the order the reply
-// names them.
 func TestAReplyYieldsItsTextAndEachSourceOnce(t *testing.T) {
 	f := newFixture(t, bounds, reply{body: plumReply(usage{Input: 10, Output: 5})})
 	result := f.answer.Run(context.Background(), call(1, 1, "when do plums ripen"))
@@ -312,9 +286,6 @@ func TestAReplyYieldsItsTextAndEachSourceOnce(t *testing.T) {
 	}
 }
 
-// A search the provider answered with an error block, an error status (529, overloaded, and 401,
-// whose message echoes the key), or a body that is no Messages response is an error result naming
-// the cause, and never the key: a key the reply echoes is put out of the result and the log.
 func TestEachFailedSearchIsAnErrorResultNamingItsCause(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -353,12 +324,6 @@ func TestEachFailedSearchIsAnErrorResultNamingItsCause(t *testing.T) {
 	}
 }
 
-// An answers.providers.anthropic.base_url whose made-up password holds an unencoded "@" leaves the
-// password's tail where the host goes, and the resolver's error names that host: a search that got
-// no answer is an error result, and a line, that hold no part of the tail, in its ASCII form or in
-// the `xn--` form a tail that is not ASCII is dialed by. A password holding a "/" ends the
-// authority there, so url.Parse reads its head as the port and no request is built: that result,
-// whose error quotes the URL whole, holds no part of the password either.
 func TestAFailedSearchHoldsNoPartOfTheBaseURLsPassword(t *testing.T) {
 	t.Parallel()
 	passwordAt := "legion:p" + "@"
@@ -384,11 +349,6 @@ func TestAFailedSearchHoldsNoPartOfTheBaseURLsPassword(t *testing.T) {
 	}
 }
 
-// A reply whose one search ran and whose second search, attempted past max_uses 1, answered
-// max_uses_exceeded, the Messages API's error for that attempt, yields the first search's text and
-// sources as a search with no error does: charged that one search, recorded with exit 0. That
-// limit error is the only one kept beside a search that ran: the same reply with another error
-// code, and a max_uses_exceeded with no search that ran, are each an error result naming the code.
 func TestASearchThatRanIsKeptBesideTheLimitsErrorForASecond(t *testing.T) {
 	u := usage{Input: 10, Output: 5}
 	tokens := (10*5 + 5*25) / 1e6
@@ -434,9 +394,6 @@ func TestASearchThatRanIsKeptBesideTheLimitsErrorForASecond(t *testing.T) {
 	}
 }
 
-// An answer makes at most MaxSearches searches, an earlier run's counted: the fourth is refused
-// as the tool's result, naming the bound, before any request is made, and recorded with its
-// refusal and no exit. So is an input that names no query.
 func TestTheFourthSearchIsRefusedWithNoRequestMade(t *testing.T) {
 	if MaxSearches != 3 {
 		t.Fatalf("MaxSearches = %d, want 3", MaxSearches)
@@ -466,9 +423,6 @@ func TestTheFourthSearchIsRefusedWithNoRequestMade(t *testing.T) {
 	}
 }
 
-// Each search is recorded before its request is made and finished after: tool web_search, its
-// query its one argument, no App and no owner, and what the model reads of it as its result,
-// with exit 0 for a search the provider answered. One `answers: web_search` line logs it.
 func TestEachSearchIsRecordedAsAWebSearchBeforeItRuns(t *testing.T) {
 	f := newFixture(t, bounds, reply{body: plumReply(usage{Input: 10, Output: 5})})
 	result := f.answer.Run(context.Background(), call(3, 1, "when do plums ripen"))
@@ -488,12 +442,6 @@ func TestEachSearchIsRecordedAsAWebSearchBeforeItRuns(t *testing.T) {
 	}
 }
 
-// A search's cost is its tokens at the model's answers.prices entry, cache writes and reads
-// included, plus the searches it made times price_per_search, counted from the reply's
-// web_search_tool_result blocks that hold results: a block holding an error is a failed search and
-// is not charged, and a reply with two result blocks is charged two (with max_uses 1 it should not
-// happen; the count comes from the blocks all the same). A reply's usage counter of searches
-// counts for nothing.
 func TestTheCostIsTheTokensAtThePricePlusEachSearchMade(t *testing.T) {
 	u := usage{Input: 1000, Output: 200, CacheWrite: 100, CacheRead: 50}
 	tokens := (1000*5 + 200*25 + 100*6.25 + 50*0.5) / 1e6
@@ -525,8 +473,6 @@ func TestTheCostIsTheTokensAtThePricePlusEachSearchMade(t *testing.T) {
 	}
 }
 
-// What the model reads of a search is cut at gh_output_chars, as a gh call's output is, with a note
-// saying how much was cut.
 func TestAResultIsCutAtTheOutputBound(t *testing.T) {
 	f := newFixture(t, config.AnswerBounds{OutputTokens: 4000, GHOutputChars: 20}, reply{body: plumReply(usage{Input: 10, Output: 5})})
 	result := f.answer.Run(context.Background(), call(1, 1, "plum"))
@@ -535,9 +481,6 @@ func TestAResultIsCutAtTheOutputBound(t *testing.T) {
 	}
 }
 
-// A failed search is cut at gh_output_chars as an answered one is: a provider answering an error
-// status whose message runs past the bound gives a result, a record and a line holding the first
-// gh_output_chars characters of the failure and the cut's note.
 func TestAFailedSearchIsCutAtTheOutputBound(t *testing.T) {
 	const limit = 100
 	long := strings.Repeat("x", 10*limit)
@@ -553,9 +496,6 @@ func TestAFailedSearchIsCutAtTheOutputBound(t *testing.T) {
 	f.requireRead(result, row, want)
 }
 
-// A refusal is cut at gh_output_chars as an answered search is: an input that names no query,
-// which the refusal quotes, at more length than the bound gives a result, a record and a line
-// holding the refusal's first gh_output_chars characters and the cut's note, with no request made.
 func TestARefusalIsCutAtTheOutputBound(t *testing.T) {
 	const limit = 100
 	f := newFixture(t, config.AnswerBounds{OutputTokens: 4000, GHOutputChars: limit})

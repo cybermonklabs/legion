@@ -302,14 +302,13 @@ func messagesShadow(cut string) string {
 // dates. An attempt's state is dated by its newest comment.delivery receipt at the cut
 // (model.CommentDeliveryEventPayload: its state, error, duplicate, mode, session and reply) or by
 // the creating event of the reply that answered it at the cut (state sent, as the callback
-// writes it, api/comment_delivery.go). The send's envelope_id and resolve_error come from the
-// row, except at a failed receipt that names no session where the row now names one: only a
-// confirmed forward gives a session to such an attempt and restores the envelope its expiry
-// cleared, so the envelope is withheld at that cut to preserve Retry.
-// An attempt no event at the cut dates holds a state the records cannot give (reason E):
-// its state is the empty string and every column a send writes is its default (delivery the
-// empty string; session_id, envelope_id, error, resolve_error and reply_id null; duplicate
-// false). claimed_at is a sender's lease, which no record dates; it is null.
+// writes it, api/comment_delivery.go), and the columns its send wrote with that state
+// (envelope_id, resolve_error) are the row's, which nothing writes again once the attempt is
+// settled, as is requested_by, which the Retry that opened or resumed it wrote. An attempt no
+// event at the cut dates holds a state the records cannot give (reason E): its state is the empty
+// string and every column a send or a Retry writes is its default (delivery the empty string;
+// session_id, envelope_id, error, resolve_error, reply_id and requested_by null; duplicate false).
+// claimed_at is a sender's lease, which no record dates; it is null.
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
@@ -330,6 +329,7 @@ func commentDeliveriesShadow(cut string) string {
 		d.created_at as created_at,
 		null::timestamptz as claimed_at,
 		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate,
+		case when r.id is not null or y.id is not null then d.requested_by end as requested_by,
 		null::text as kept_expiry_envelope_id
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
@@ -353,9 +353,8 @@ func commentDeliveriesShadow(cut string) string {
 // the cut (model.MessageDeliveryEventPayload) or by the reply that answered it at the cut, whose
 // created_at is its creating event's (messagesShadow). The receipt of an issue message is its
 // issue's event; the receipt of a direct message is an event of no owner (seq 0).
-//   - requested_by: the row's for a dated attempt; null for one no event dates (reason E).
-//   - envelope_id: the row's for a dated attempt, except at a failed receipt that names no session
-//     where the row now names one, as a comment's is; null for one no event dates.
+//   - requested_by and envelope_id: the row's for a dated attempt, which its send or its insert
+//     wrote; null for one no event dates (reason E).
 //   - accepted_at and accepted_as: the row's when the accept is at or before the cut. The accept
 //     writes accepted_at as its transaction's now(), the time its message.accepted takes
 //     (acceptDelivery, api/message_delivery.go).

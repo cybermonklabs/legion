@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// retryClock is the clock a test sets for a Retry: Sleep records each wait and moves the clock on
-// by it, and no real time passes.
 type retryClock struct {
 	mu    sync.Mutex
 	now   time.Time
@@ -47,22 +45,18 @@ func (c *retryClock) Sleep(ctx context.Context, wait time.Duration) error {
 	return nil
 }
 
-// advance moves the clock on by d, as an upstream that takes d to answer does.
 func (c *retryClock) advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.now = c.now.Add(d)
 }
 
-// slept is every wait the Retry waited, in order.
 func (c *retryClock) slept() []time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.waits)
 }
 
-// testRetry is a Retry on a clock the test sets, drawing its jitter with draw (the real draw when
-// nil), and counting its attempts on a registry of its own.
 func testRetry(draw func(time.Duration) time.Duration) (*secrets.Retry, *retryClock, *metrics.Registry) {
 	clock := &retryClock{now: time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)}
 	registry := metrics.New()
@@ -71,13 +65,10 @@ func testRetry(draw func(time.Duration) time.Duration) (*secrets.Retry, *retryCl
 	return retry, clock, registry
 }
 
-// atTheTop is a jitter whose draw is the top of its range: the ceiling itself.
 func atTheTop(ceiling time.Duration) time.Duration { return ceiling }
 
-// atTheBottom is a jitter whose draw is no wait at all, so a wait a row records is the server's.
 func atTheBottom(time.Duration) time.Duration { return 0 }
 
-// attemptSamples is every sample of broker_mint_attempts_total the registry serves.
 func attemptSamples(registry *metrics.Registry) string {
 	recorder := httptest.NewRecorder()
 	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -90,8 +81,6 @@ func attemptSamples(registry *metrics.Registry) string {
 	return samples.String()
 }
 
-// reply is one answer a scripted upstream gives. A lost reply is a request the upstream acts on
-// and never answers: it drops the connection before writing anything.
 type reply struct {
 	status int
 	header http.Header
@@ -99,13 +88,10 @@ type reply struct {
 	lost   bool
 }
 
-// sentRequest is what one request to a scripted upstream sent.
 type sentRequest struct {
 	method, path, body string
 }
 
-// scripted is a fake upstream that answers the requests it gets with its replies, one each in
-// turn, and records what each request sent. A request past the last reply fails the test.
 type scripted struct {
 	server *httptest.Server
 
@@ -150,14 +136,12 @@ func newScripted(t *testing.T, replies ...reply) *scripted {
 	return s
 }
 
-// requests is what every request the upstream got sent, in order.
 func (s *scripted) requests() []sentRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.sent)
 }
 
-// tokenRequests is what every access_tokens request the upstream got sent, in order.
 func (s *scripted) tokenRequests() []sentRequest {
 	var tokens []sentRequest
 	for _, request := range s.requests() {
@@ -168,20 +152,15 @@ func (s *scripted) tokenRequests() []sentRequest {
 	return tokens
 }
 
-// The replies of a GitHub that lists one installation, acme's 7, holding contents at write, and
-// mints its token with what a profile of contents at read asks for.
 var (
 	installed   = reply{status: http.StatusOK, body: `[{"id":7,"account":{"login":"acme"},"permissions":{"contents":"write","metadata":"read"}}]`}
 	tokenMinted = reply{status: http.StatusCreated, body: `{"token":"token-7","expires_at":"2026-11-14T13:00:00Z","permissions":{"contents":"read"}}`}
 )
 
-// answered is a reply of status with a body that names no rate limit, and header.
 func answered(status int, header http.Header) reply {
 	return reply{status: status, header: header, body: `{"message":"no"}`}
 }
 
-// mintGitHub mints acme's token from up under retry, as a release of a github-app profile does,
-// for scope, or for a profile of contents at read on acme (readScope) where scope is nil.
 func mintGitHub(ctx context.Context, t *testing.T, up *scripted, retry *secrets.Retry, scope *secrets.GitHubScope) (secrets.Minted, error) {
 	t.Helper()
 	key, err := testAppKey()
@@ -196,16 +175,10 @@ func mintGitHub(ctx context.Context, t *testing.T, up *scripted, retry *secrets.
 	})
 }
 
-// TestMintCallRetriesA503TwiceAndMintsAtTheThird: a token call GitHub answers 503 twice and then
-// 201 mints at its third attempt. With the draw at the top of its range the two waits are their
-// ceilings, 2 s and then 4 s, so the ceilings grow; after a first 503 that asks 9 s, the second
-// wait's ceiling is the 1 s left of the mint's 10 s. With the real draw each wait falls under its
-// ceiling, and two runs wait differently. Each attempt is counted by type, outcome and number.
 func TestMintCallRetriesA503TwiceAndMintsAtTheThird(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		first reply
-		// waits are the waits the mint waits, and ceilings the ceilings it draws a jitter under.
+		name            string
+		first           reply
 		waits, ceilings []time.Duration
 	}{
 		{"two 503s naming no wait", answered(http.StatusServiceUnavailable, nil), []time.Duration{2 * time.Second, 4 * time.Second}, []time.Duration{2 * time.Second, 4 * time.Second}},
@@ -260,17 +233,11 @@ func TestMintCallRetriesA503TwiceAndMintsAtTheThird(t *testing.T) {
 	}
 }
 
-// TestMintCallRetriesWhatItsClassifierRetries: the one classifier retries a 5xx, a 408 and a rate
-// limit, and nothing else: not a 4xx that is no rate limit and no 408, an answer of a status the
-// call did not want, or an answer past its size cap. A 408 is a server that timed the request out,
-// an outage, as a 5xx is. The failure of a call is its last attempt's, naming how many attempts it
-// made; a mint that fails before it calls anything made none.
 func TestMintCallRetriesWhatItsClassifierRetries(t *testing.T) {
 	past := reply{status: http.StatusOK, body: "[" + strings.Repeat(" ", 1<<20) + "]"}
 	for _, tc := range []struct {
-		name    string
-		replies []reply
-		// class is the failure's class, "" for a mint.
+		name     string
+		replies  []reply
 		class    string
 		attempts int
 		outcomes []string
@@ -296,8 +263,6 @@ func TestMintCallRetriesWhatItsClassifierRetries(t *testing.T) {
 			if tc.class != "" && (secrets.MintErrorClass(err) != tc.class || secrets.MintAttempts(err) != tc.attempts) {
 				t.Fatalf("Mint = %v (class %s, %d attempts); want class %s after %d attempts", err, secrets.MintErrorClass(err), secrets.MintAttempts(err), tc.class, tc.attempts)
 			}
-			// The token call's attempts, each counted once: no row's token call is ok at its
-			// first attempt, which the installations call's own ok would share.
 			samples := attemptSamples(registry)
 			for number, outcome := range tc.outcomes {
 				sample := `broker_mint_attempts_total{type="github-app",outcome="` + outcome + `",attempt="` + strconv.Itoa(number+1) + `"} 1`
@@ -325,8 +290,6 @@ func TestMintCallRetriesWhatItsClassifierRetries(t *testing.T) {
 	})
 }
 
-// TestANilRetryMakesOneAttempt: a minter built with no Retry, as agent-secrets' own code and a
-// row about something else build one, makes one attempt of each call.
 func TestANilRetryMakesOneAttempt(t *testing.T) {
 	up := newScripted(t, installed, answered(http.StatusServiceUnavailable, nil))
 	_, err := mintGitHub(t.Context(), t, up, nil, nil)
@@ -335,8 +298,6 @@ func TestANilRetryMakesOneAttempt(t *testing.T) {
 	}
 }
 
-// failingFirst is a transport whose first access_tokens call fails before any answer, as a
-// connection refused does, and which carries every other call through.
 type failingFirst struct {
 	failed atomic.Bool
 }
@@ -348,8 +309,6 @@ func (f *failingFirst) RoundTrip(request *http.Request) (*http.Response, error) 
 	return http.DefaultTransport.RoundTrip(request)
 }
 
-// TestMintCallRetriesATransportFailure: a call that got no answer at all, while its context
-// lives, is made again.
 func TestMintCallRetriesATransportFailure(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -370,13 +329,9 @@ func TestMintCallRetriesATransportFailure(t *testing.T) {
 	}
 }
 
-// TestMintCallTriesACancelledContextOnce: a call whose caller's context ends while it waits for
-// the answer is not made again, and is counted as cancelled.
 func TestMintCallTriesACancelledContextOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	// bound is the test's own context (testwait.Context), which ends a handler whose client never
-	// hangs up.
 	bound := testwait.Context(t)
 	var tokenCalls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -385,9 +340,6 @@ func TestMintCallTriesACancelledContextOnce(t *testing.T) {
 			return
 		}
 		tokenCalls.Add(1)
-		// Every token request carries a body (secrets' accessTokensBody), and the server notices
-		// the client hang up, which ends r.Context(), only once the handler has read the body
-		// whole; unread, the handler would wait until the test's own bound.
 		_, _ = io.Copy(io.Discard, r.Body)
 		cancel()
 		select {
@@ -414,8 +366,6 @@ func TestMintCallTriesACancelledContextOnce(t *testing.T) {
 	}
 }
 
-// refusingTokens is a transport whose every token request fails with no answer, as a dial GitHub
-// refuses does.
 type refusingTokens struct{}
 
 func (refusingTokens) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -425,10 +375,6 @@ func (refusingTokens) RoundTrip(request *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(request)
 }
 
-// TestAMintsTransportFailureWhileItsContextLivesIsTheUpstreams: a call that gets no answer on
-// any of its attempts while its caller's context lives is the upstream's failure, named so
-// (secrets.MintErrorClass "upstream"), and each of its attempts is counted upstream, never
-// cancelled.
 func TestAMintsTransportFailureWhileItsContextLivesIsTheUpstreams(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -446,16 +392,9 @@ func TestAMintsTransportFailureWhileItsContextLivesIsTheUpstreams(t *testing.T) 
 	}
 }
 
-// TestAMintCallItsDeadlineEndsIsTheUpstreams: a call whose caller's deadline passes while it
-// waits for the answer, as the broker's request bound does, is an upstream that did not answer in
-// time: it is not made again, its failure is named upstream, and its attempt is counted upstream,
-// never cancelled. Only a call whose caller went away (TestMintCallTriesACancelledContextOnce) is
-// counted cancelled.
 func TestAMintCallItsDeadlineEndsIsTheUpstreams(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
-	// bound is the test's own context (testwait.Context), which ends a handler whose client never
-	// hangs up.
 	bound := testwait.Context(t)
 	var tokenCalls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -492,9 +431,6 @@ func TestAMintCallItsDeadlineEndsIsTheUpstreams(t *testing.T) {
 	}
 }
 
-// TestMintCallWaitsTheWaitTheServerNamesInFull: a wait the answer names is waited whole on the
-// clock the test sets, never the jitter's: Retry-After in seconds, Retry-After as an HTTP date,
-// and X-RateLimit-Reset when X-RateLimit-Remaining is 0.
 func TestMintCallWaitsTheWaitTheServerNamesInFull(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -524,12 +460,6 @@ func TestMintCallWaitsTheWaitTheServerNamesInFull(t *testing.T) {
 	}
 }
 
-// TestMintCallEndsAtANamedWaitPastWhatIsLeft: a wait the answer names that does not fit in what
-// is left of the mint's 10 s ends the mint with no further attempt, and none of it is waited: a
-// wait longer than the whole budget, however many seconds it names (past what a Duration holds,
-// past math.MaxInt64 and as an X-RateLimit-Reset at math.MaxInt64 too, none of which may wrap to
-// no wait), a rate limit that names no wait (a minute), and a wait that fits the budget but not
-// what an earlier wait of the same mint left of it.
 func TestMintCallEndsAtANamedWaitPastWhatIsLeft(t *testing.T) {
 	maxInt64 := strconv.FormatInt(math.MaxInt64, 10)
 	for _, tc := range []struct {
@@ -565,11 +495,6 @@ func TestMintCallEndsAtANamedWaitPastWhatIsLeft(t *testing.T) {
 	}
 }
 
-// TestMintCallEndsWhenTheDeadlineIsShorterThanTheWait: a caller's deadline that falls before the
-// next wait ends ends the mint at once, with no further attempt and no wait. The deadline is read
-// on the Retry's clock: the row moves that clock a century on, far past the wall clock, and sets
-// the deadline a second past its present, so the fake alone decides that the 2 s wait does not
-// fit, and real time never reaches the deadline while the row runs.
 func TestMintCallEndsWhenTheDeadlineIsShorterThanTheWait(t *testing.T) {
 	retry, clock, _ := testRetry(atTheTop)
 	clock.now = clock.now.AddDate(100, 0, 0)
@@ -585,12 +510,6 @@ func TestMintCallEndsWhenTheDeadlineIsShorterThanTheWait(t *testing.T) {
 	}
 }
 
-// TestMintCallMakesItsFirstAttemptWhateverTheDeadlineLeaves: a call whose caller's deadline
-// leaves less than an attempt's 5 s timeout still makes its first attempt, and makes no retry:
-// the draw gives no wait at all, which the deadline holds, but not a whole attempt after it. The
-// call fails upstream after that one attempt. The deadline is read on the Retry's clock, moved a
-// century past the wall clock as in TestMintCallEndsWhenTheDeadlineIsShorterThanTheWait, so the
-// fake alone decides, and real time never reaches the deadline while the test runs.
 func TestMintCallMakesItsFirstAttemptWhateverTheDeadlineLeaves(t *testing.T) {
 	retry, clock, registry := testRetry(atTheBottom)
 	clock.now = clock.now.AddDate(100, 0, 0)
@@ -610,19 +529,9 @@ func TestMintCallMakesItsFirstAttemptWhateverTheDeadlineLeaves(t *testing.T) {
 	}
 }
 
-// TestMintCallRetriesOnlyWhenTheDeadlineHoldsTheWaitAndAnAttempt: a retry is made only when the
-// caller's deadline leaves more than its wait plus a whole attempt's 5 s. Google answers each
-// refresh 503 once 5 s have passed on the Retry's clock, the longest an attempt runs, and the draw
-// is at the top, so the waits are 2 s and then 4 s. Under a deadline 20 s off, the first attempt
-// ends at 5 s, leaving 15 s, more than the 2 s wait and an attempt; the second ends at 12 s,
-// leaving 8 s, which holds the 4 s wait and not a whole attempt after it, so the call ends there:
-// two attempts, one wait, upstream. A third attempt would have run from 16 s to 21 s, past the
-// deadline. With no deadline the same call makes all three attempts. The clock is moved a century
-// past the wall clock, so real time never reaches the deadline while the test runs.
 func TestMintCallRetriesOnlyWhenTheDeadlineHoldsTheWaitAndAnAttempt(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// deadline is how far off the caller's deadline is, 0 for none.
+		name     string
 		deadline time.Duration
 		attempts int
 		waits    []time.Duration
@@ -640,7 +549,6 @@ func TestMintCallRetriesOnlyWhenTheDeadlineHoldsTheWaitAndAnAttempt(t *testing.T
 				ctx, cancel = context.WithDeadline(ctx, start.Add(tc.deadline))
 				defer cancel()
 			}
-			// began is when each attempt reached Google, from the start on the Retry's clock.
 			var mu sync.Mutex
 			var began []time.Duration
 			google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -676,8 +584,6 @@ func TestMintCallRetriesOnlyWhenTheDeadlineHoldsTheWaitAndAnAttempt(t *testing.T
 	}
 }
 
-// TestMintCallSendsItsBodyAgain: a retried call sends the body it sent first, whole: a profile's
-// token request's access_tokens body, naming its repositories and its permissions.
 func TestMintCallSendsItsBodyAgain(t *testing.T) {
 	retry, _, _ := testRetry(atTheTop)
 	scoped := reply{status: http.StatusCreated, body: `{"token":"token-7","expires_at":"2026-11-14T13:00:00Z","permissions":{"contents":"read","metadata":"read"},"repository_selection":"selected","repositories":[{"name":"proofs"}]}`}
@@ -693,9 +599,6 @@ func TestMintCallSendsItsBodyAgain(t *testing.T) {
 	}
 }
 
-// TestGoogleMintersRetryA503AndAnswerInvalidGrantAtOnce: both Google minters share the one retry:
-// each mints through a 503, sending its body again, and a refusal - a login's invalid_grant, a
-// service account's permission denied - is answered at its first attempt.
 func TestGoogleMintersRetryA503AndAnswerInvalidGrantAtOnce(t *testing.T) {
 	unavailable := reply{status: http.StatusServiceUnavailable, body: `{"error":{"code":503,"status":"UNAVAILABLE"}}`}
 	login := func(retry *secrets.Retry, up *scripted) (secrets.Minted, error) {
@@ -748,11 +651,6 @@ func TestGoogleMintersRetryA503AndAnswerInvalidGrantAtOnce(t *testing.T) {
 	}
 }
 
-// TestRetryBudgetStopsManyMintsFailingAtOnce: every mint of the process draws its retries from one
-// budget of 60, so 50 mints failing at once make their 50 first attempts and 60 retries between
-// them, not the 150 three attempts each would make; a mint that finds the budget spent ends at its
-// first failure. The budget refills one a second: two seconds on, one mint retries twice and the
-// next not at all.
 func TestRetryBudgetStopsManyMintsFailingAtOnce(t *testing.T) {
 	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

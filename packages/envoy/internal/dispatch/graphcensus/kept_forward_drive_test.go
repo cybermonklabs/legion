@@ -16,25 +16,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// keptForwardDrive is the outbox's settle of a forward notice, the drive keptForwardDrives runs.
 const keptForwardDrive = "outbox/role_forward_notices.go#settleKeptForward"
 
-// The role whose kept copy a listener's walk forwarded, and the session that walk forwarded it to.
 const (
 	keptForwardRole    = "kept-forwarder"
 	keptForwardSession = "ses_kept_forwarded"
 )
 
-// keptForwardDrives is the drive of the outbox's settle of a forward notice (settleKeptForward),
-// over a database of its own, with the outbox run whole (runTheOutbox) as the other outbox drives
-// run it. A person's message on KEPT-1 to role keptForwardRole has one attempt queued under the
-// envelope of the copy the listener's publish route kept for the role's first holder, and the
-// stream holds that copy and a walk's notice that it reached keptForwardSession (forwardedLanes).
-// The outbox's expiry pass reads the notice and settles the attempt sent to that session, with
-// its message.delivery receipt and the session's node under it, which the settle is the first
-// write to record. The drive ends once the outbox has published that receipt too, whose record
-// states nothing in the store: the outbox records the delivery of a comment alone (its
-// deliveredGraph), so what the drive appended is the settle's.
 func keptForwardDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
@@ -85,8 +73,6 @@ func keptForwardDrives(t *testing.T) []StoreDrive {
 				   and not exists (select 1 from events where published_at is null)
 			`)
 		},
-		// The node of the session the attempt reached, which the settle is the first write to
-		// record, with its two base attributes.
 		Counts: map[StoredKind][]string{
 			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
 			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
@@ -94,7 +80,6 @@ func keptForwardDrives(t *testing.T) []StoreDrive {
 	}}
 }
 
-// storedAt is value as the stream holds it on subject at sequence seq, stored at at.
 func storedAt(t *testing.T, subject string, seq uint64, at time.Time, value any) bus.StoredMessage {
 	t.Helper()
 	data, err := json.Marshal(value)
@@ -104,11 +89,6 @@ func storedAt(t *testing.T, subject string, seq uint64, at time.Time, value any)
 	return bus.StoredMessage{Sequence: seq, Subject: subject, Time: at, Data: data}
 }
 
-// forwardedLanes is the stream the outbox reads the roles' kept lanes and the listeners' notices
-// from (outbox.KeptLaneReader) as it stands once a listener's walk forwarded a kept copy: the
-// messages it holds, in stream order, and no drain cursor. A filter ending in ">" matches every
-// subject under the rest of it, and any other filter its own subject alone: those are the two
-// shapes of the outbox's reads, the notices of every role and one role's kept lane.
 type forwardedLanes []bus.StoredMessage
 
 func (lanes forwardedLanes) NextStoredMessage(_ context.Context, subject string, seq uint64) (bus.StoredMessage, error) {

@@ -58,6 +58,6 @@ func (c *Client) PublishKeptCopyForwarded(ctx context.Context, notice KeptCopyFo
 	if err != nil {
 		return fmt.Errorf("encode the forward notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
-	_, err = c.publishStoredRaw(ctx, KeptForwardedSubject(notice.Role), data, KeptForwardedMsgID(notice.Role, notice.Sequence), nil)
+	_, err = c.publishStoredRaw(ctx, KeptForwardedSubject(notice.Role), data, msgIDHeader(KeptForwardedMsgID(notice.Role, notice.Sequence)))
 	return err
 }

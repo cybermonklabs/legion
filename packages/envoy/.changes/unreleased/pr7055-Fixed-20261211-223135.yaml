@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  On a run that checks a merged range, the Dispatch server README guard judges each entry that
+  edits the README even where a later entry puts the README back, since each entry is a merged
+  change of its own; it judged nothing when the range left the README as it found it, so an entry
+  that edited the README beside a route it added passed.
+time: 2026-12-11T22:31:35Z
+custom:
+    Issue: pr7055

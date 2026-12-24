@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// forward stores the forward notice a listener's walk stores once it forwarded the copy kept at
-// stored on role's kept lane to session (tellDispatchForwarded in cmd/listener/role_keep.go), under
-// the copy's own message id, and answers the notice.
 func forward(t *testing.T, client *bus.Client, role, session string, stored bus.StoredMessage) bus.KeptCopyForwarded {
 	t.Helper()
 	item := envelopeOf(t, stored)
@@ -38,7 +35,6 @@ func forward(t *testing.T, client *bus.Client, role, session string, stored bus.
 	return notice
 }
 
-// forwardCursor is the stream sequence the forward notices' cursor stands at, zero for none.
 func forwardCursor(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var cursor int64
@@ -48,8 +44,6 @@ func forwardCursor(t *testing.T, database *store.Store) int64 {
 	return cursor
 }
 
-// forwardRecords is every kept_delivery_forwards row: each copy's envelope with the session it
-// reached.
 func forwardRecords(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select envelope_id, session_id from kept_delivery_forwards`)
@@ -71,14 +65,11 @@ func forwardRecords(t *testing.T, database *store.Store) map[string]string {
 	return found
 }
 
-// deliveredAttempt is attempt as settleKeptForward leaves it: sent to session, its envelope kept.
 func deliveredAttempt(attempt roleAttempt, session string) roleAttempt {
 	attempt.state, attempt.session = model.DeliveryStateSent, session
 	return attempt
 }
 
-// deliveredReceipt is the payload of the receipt settleKeptForward appends for attempt of post: the
-// one the API writes for an attempt to role:<role> the listener sent to session.
 func deliveredReceipt(post listenerwire.DispatchPost, role string, attempt roleAttempt, session string) any {
 	if post.Kind == listenerwire.DispatchPostMessage {
 		return model.MessageDeliveryEventPayload{
@@ -92,7 +83,6 @@ func deliveredReceipt(post listenerwire.DispatchPost, role string, attempt roleA
 	}
 }
 
-// sessionNodes is how many nodes of session the graph store holds.
 func sessionNodes(t *testing.T, database *store.Store, session string) int {
 	t.Helper()
 	var nodes int
@@ -103,9 +93,6 @@ func sessionNodes(t *testing.T, database *store.Store, session string) int {
 	return nodes
 }
 
-// unreadForwardNotices is a kept-lane reader whose forward notice read fails while unread is set.
-// The expiry notice read still succeeds, so a pass can commit an expiry before it can confirm the
-// copy's forward.
 type unreadForwardNotices struct {
 	KeptLaneReader
 	unread bool
@@ -154,29 +141,19 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		role := "kept-delivery-forwarded-" + kind.post
 		hourEnded := hourEndedFailure(role)
-		unconfirmed := "The listener deferred the message, and its forward to the holder of role:" + role +
-			" was not confirmed. " + contracts.KeptForwardUnconfirmedCause
+		unconfirmed := contracts.KeptForwardUnconfirmedCause
 		deliveryMode := "The listener deferred the message, and the session that is now the holder of role:" + role +
 			" does not advertise the delivery mode steer."
 		keyConflict := "The listener deferred the message, and did not forward it to the holder of role:" + role +
 			": the Envoy hub already stores a message for another role under its id."
 		for _, tc := range []struct {
-			name string
-			// expiryBefore stores the copy's expiry notice and has a pass read it before the forward
-			// notice is read; expiryAfter stores it once the forward has been read.
+			name                      string
 			expiryBefore, expiryAfter bool
-			// forwardReadFails stores the forward notice before the expiry notice and fails the read
-			// of the forward notices in the pass that reads the expiry.
-			forwardReadFails bool
-			// forwardUnconfirmed, cause and mode are what the expiry notice says: whether the copy's
-			// forward may have reached the holder, why the copy ended, and the delivery mode the
-			// holder does not advertise.
-			forwardUnconfirmed bool
-			cause, mode        string
-			// failure is the error the expiry settles the carried attempt with, where expiryBefore.
-			failure string
-			// receipts is how many receipts the carried attempt gets: one for each settle of it.
-			receipts int
+			forwardReadFails          bool
+			forwardUnconfirmed        bool
+			cause, mode               string
+			failure                   string
+			receipts                  int
 		}{
 			{name: "forward only", receipts: 1},
 			{name: "expiry then forward", expiryBefore: true, cause: listenerwire.KeptExpiryCauseExpired, failure: hourEnded, receipts: 2},

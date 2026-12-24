@@ -1,7 +1,5 @@
-// The half of the expiry pass (passKeptExpiries, role_expiry.go) that reads the listeners' forward
-// notices and, for each copy of Dispatch's delivery of a post that a listener forwarded to the
-// session that holds the role, settles the attempts that copy carried as delivered to that session.
-
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
 package outbox
 
 import (
@@ -23,17 +21,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// keptForwardNotices is the filter every forward notice matches (bus.KeptForwardedSubject).
 const keptForwardNotices = bus.KeptForwardedSubjectPrefix + ">"
 
-// readKeptForwards reads the forward notices the stream holds past the outbox's cursor
-// (outbox_kept_forward_cursor, keptNoticeStart), batchSize of them at most, in stream order, and
-// records each with the cursor's move past it in one transaction (recordKeptForward), so a notice
-// is recorded once however often the read is made and whichever process makes it. It reports full
-// when it read a whole batch, so the holder reads again at once, and failed when a read or a
-// record failed: the cursor stands before that notice, and the next read takes it up again. It is
-// the expiry notices' read (readKeptExpiries) over the forward subject, under the same publisher
-// hold and the same stream identity (Outbox.keptStream).
 func (o *Outbox) readKeptForwards(ctx context.Context, hold fence) (full, failed bool) {
 	return o.readKeptNotices(ctx, hold, keptNoticeRead{
 		cursorTable:  keptForwardCursor,
@@ -45,25 +34,6 @@ func (o *Outbox) readKeptForwards(ctx context.Context, hold fence) (full, failed
 	})
 }
 
-// recordKeptForward records the forward notice stored, and moves the cursor past it in the stream
-// whose identity is streamID, in one holder transaction (inHolderTransaction) under recordTimeout,
-// which publishes the receipts the record appended once it has committed, and writes nothing and
-// answers errNotTheHolder while the publisher hold is not instance's. A forward notice names a copy
-// of Dispatch's delivery of a post that the listener's publish route kept for a role's next holder
-// (bus.KeptCopyDispatchDelivery) and that a walk forwarded to the session holding the role, or
-// found that session had taken already (tellDispatchForwarded in cmd/listener/role_keep.go): it is
-// recorded in kept_delivery_forwards and settles each unanswered, unpinned attempt of that copy
-// that is queued or failed by its expiry, sent to that session (settleKeptForward).
-//
-// A notice is passed over with one Error line, and only the cursor moves, when it names no such
-// copy: its body does not decode; its dedupe key and its source event id do not name a delivery's
-// copy (bus.NoticedCopy.CopyKind); its role is no role name (roles.Valid); it names no
-// session; it was stored on another role's forward subject than the one its role names; the stream
-// holds something else than that copy at the sequence the notice names, or holds that copy under
-// another envelope than the notice names (noticedCopy); or the post it names is one the store holds
-// no delivery of to that role. No read of such a notice will ever name one. Only a NATS user on the
-// listener's grant can store a notice at all, so this guards the post whose attempts it settles,
-// not a door.
 func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, stored bus.StoredMessage, streamID string) error {
 	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
@@ -81,7 +51,6 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 	case stored.Subject != bus.KeptForwardedSubject(notice.Role):
 		refusal = fmt.Errorf("it was stored on %s, not on role %s's forward subject", stored.Subject, notice.Role)
 	default:
-		// Read before the transaction, which holds no lock across a read of NATS.
 		reason, err := noticedCopy(ctx, deps.KeptLanes, stored, notice.NoticedCopy)
 		if err != nil {
 			return err
@@ -114,34 +83,6 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 	})
 }
 
-// settleKeptForward records, in tx, that the copy notice names reached notice.Session, and settles
-// the attempts of post that the copy carried and that nobody answered as sent to that session: the
-// copy the listener's publish route kept for the role's next holder (Dispatch's publishForRole,
-// internal/dispatch/api) was forwarded to the session holding the role, or that session had taken
-// it already. It reports false, and writes nothing, for a post the store holds no delivery of to
-// the role (keptDeliveryAttemptsOf). The post's owner is locked first (events.Broker.LockOwners),
-// then the forward is recorded and the attempts are updated, the order every writer of these rows
-// that appends a receipt takes (settleKeptDelivery).
-//
-// An attempt the copy carried records the copy's envelope, notice.EventID, which publishForRole
-// recorded on it. Expiry clears that public envelope to keep Retry available, while preserving
-// the copy privately. So this settles every unanswered, unpinned attempt of that copy that is
-// queued, or failed only by that copy's expiry: sent, naming the session, with its envelope.
-// Other failures and attempts under another envelope remain unchanged, even with identical
-// error text. A recovered attempt is sent and names a session, so neither branch of deliver
-// matches it again and a repeated notice settles nothing twice.
-// Each settled attempt gets the comment.delivery or message.delivery receipt the API writes for a
-// sent attempt, appended in tx and published by the caller once it has committed, by the outbox's
-// own system actor (graphWriter), as settleKeptDelivery's receipts are, and the node of the session
-// it reached, right after that receipt and under it (graphstore.QueueReached over
-// graphstore.LatestEvent), as the API's settle states a sent attempt's (settleDeliveryAttempt in
-// internal/dispatch/api): a sent attempt names a session, which the graph census holds to a node.
-// Every receipt and its node are one statement batch (store.RunWrite), in the order the attempts
-// were settled.
-//
-// The forward is recorded even before an attempt is queued under its envelope: the API's
-// settlement takes the same owner lock and reads that record before any expiry record.
-// A later expiry cannot undo a sent attempt because expiry matches only queued attempts.
 func settleKeptForward(ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyForwarded) ([]model.Event, bool, error) {
 	attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, "role:"+notice.Role)
 	if err != nil || !held {

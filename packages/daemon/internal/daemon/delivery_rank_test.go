@@ -20,12 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// TestDeliveryRankReaderRetriesTheBootAsk starts the loop with no wake, as if the
-// boot's wake had already passed. The next attempt waits out the real reader's backoff. The first
-// read fails with no answer, which starts nothing: a missing route would start the line in the
-// order before the reader release (record.RankReasonNoRoute) and change the retry's ask.
 func TestDeliveryRankReaderRetriesTheBootAsk(t *testing.T) {
 	t.Parallel()
 	w := rankReaderAtBoot(t)
@@ -84,7 +81,7 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 			const key, q = "RANK-1", "Q"
 			firstAt := time.Now().UTC().Truncate(time.Microsecond)
 			secondAt := firstAt.Add(time.Microsecond)
-			var calls []string // Written only by the reader.
+			var calls []string
 			reads := 0
 			second := make(chan []string, 1)
 			release := make(chan struct{})
@@ -193,7 +190,7 @@ func rankReaderAtBoot(t *testing.T) *workflowRuntime {
 	records := record.NewStore()
 	const project, key = "RANK", "RANK-1"
 	log := quietLogger()
-	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, log)
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, log, workflowtest.Core)
 	a := admit.New(records, engine, 1, project, log)
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: key, Tree: key, Project: project, Repo: "acme/widgets", DefaultBranch: "main",

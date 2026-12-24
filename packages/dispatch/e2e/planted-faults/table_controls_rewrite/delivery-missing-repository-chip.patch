@@ -1,0 +1,24 @@
+diff --git a/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx b/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx
+index f7db31af7298c8666e4e2ae4f5f332b3c3965ab8..abd1ca983583379d210704c5e882cab4fcd35182 100644
+--- a/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx
++++ b/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx
+@@ -438,12 +438,13 @@
+     }
+     return value;
+   };
+-  const chosen: FilterChip[] = FACETS.flatMap(({ key, label }) =>
+-    filters[key].map((value) => ({
+-      key: `${key}:${value}`,
+-      label: `${label}: ${valueLabel(key, value)}`,
+-      remove: () => onFilters({ ...filters, [key]: filters[key].filter((one) => one !== value) }),
+-    }))
++  const chosen: FilterChip[] = FACETS.filter(({ key }) => key !== "repo").flatMap(
++    ({ key, label }) =>
++      filters[key].map((value) => ({
++        key: `${key}:${value}`,
++        label: `${label}: ${valueLabel(key, value)}`,
++        remove: () => onFilters({ ...filters, [key]: filters[key].filter((one) => one !== value) }),
++      }))
+   );
+   const inPanel = columnsDrawn ? PANEL_FACETS : FACETS;
+   return (

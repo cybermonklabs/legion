@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "admin": {
+      "type": "boolean"
+    },
     "cut": {
       "type": [
         "null",
@@ -13,6 +16,17 @@
         "agent"
       ],
       "type": "string"
+    },
+    "member_kind": {
+      "enum": [
+        "full",
+        "restricted",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "person": {
       "type": [
@@ -66,7 +80,9 @@
     "project_scope",
     "scopes",
     "cut",
-    "sign_in_required"
+    "member_kind",
+    "sign_in_required",
+    "admin"
   ],
   "type": "object"
 }

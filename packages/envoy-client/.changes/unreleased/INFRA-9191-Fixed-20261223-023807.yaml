@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch reports a claim holder's liveness as unknown when the holder is missing from the filtered agent list and the issue does not report their state.
+time: 2026-12-23T02:38:07Z
+custom:
+  Issue: INFRA-9191

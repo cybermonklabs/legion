@@ -56,7 +56,7 @@ from pathlib import Path
 # against the module's own nats-server compiles them; that script's go test is where they are
 # compiled).
 # Passing one as a tag would make a constraint on it true where the toolchain makes it false.
-NOT_TAGS = frozenset({"unix", "cgo", "gc", "gccgo", "race", "msan", "asan", "ignore", "boringcrypto", "odatrace"})
+NOT_TAGS = frozenset({"unix", "cgo", "gc", "gccgo", "race", "msan", "asan", "ignore", "boringcrypto", "odatrace", "leanlink"})
 NOT_TAG_PATTERN = re.compile(r"go1\.\d+|goexperiment\..+")
 # The GOOS and GOARCH values go/build knows beyond `go tool dist list`'s ports (its syslist):
 # names a constraint can use that are platforms, so never tags.
@@ -94,7 +94,7 @@ def go(module: Path, args: list, **env) -> str:
     """The output of a go command run in the module, so with its own toolchain, under
     go_environment() with `env` added (GOOS and GOARCH, for a listing of another platform): a
     caller's GOTOOLCHAIN=local with an older go first on PATH, or a caller's GOFLAGS, then changes
-    no set. go_environment() drops setup-go's GOTOOLCHAIN=local too, so where go.work or go.mod
+    no set. go_environment() drops GOTOOLCHAIN=local too, so where go.work or go.mod
     asks for a newer go than the one installed, the first go command here downloads that
     toolchain. go's standard error therefore goes to this script's as go writes it, so a download
     that stalls is named while it waits; standard output is kept."""

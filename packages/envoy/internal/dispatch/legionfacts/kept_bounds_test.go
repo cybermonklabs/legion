@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestAFilingChainsPhaseWorkIsChargedToTheBudget (constraint 3, memory bounded): every issue the
-// kept inputs hold costs the budget at least one row, so the budget's eviction can forget it. A
-// narrow computation keeps the phase work of each issue above a filing (metrics.Kept's phase
-// part), issues no scope of it holds, and three computations of a filer that each file under a
-// parent of a new chain add an issue apiece. The kept inputs must charge each issue they add, and
-// hold no more issues than rows: an issue they hold and charge nothing for is one no budget of
-// rows ever forgets.
 func TestAFilingChainsPhaseWorkIsChargedToTheBudget(t *testing.T) {
 	t.Parallel()
 	run := newConsumer(t, 3)
@@ -56,16 +49,6 @@ func TestAFilingChainsPhaseWorkIsChargedToTheBudget(t *testing.T) {
 	}
 }
 
-// TestAnInPlaceStatusRewriteIsReadOnceTheKeptInputsAgeOut (R2, same facts, for an input no feed
-// names): a status rewritten in place in the event log appends no event, observation, change or
-// signal, so no feed tells a process that keeps the issue's inputs that they moved. A process reads
-// each part of an issue it keeps from the database again once it read it more than metrics.KeptAge
-// before (metrics.Kept), so the first computation of the issue after that writes the whole
-// computation's row. The history is the one tree's (newOneTree): after the whole read and a narrow
-// pass, which leaves every issue of the tree kept, the newest status of an open child is rewritten
-// in place, which the test first requires to move that child's row in a computation of the whole
-// project. The process's clock then moves past the age, an observation names the child, and every
-// stored row and filing must be the whole computation's (wholeDifference).
 func TestAnInPlaceStatusRewriteIsReadOnceTheKeptInputsAgeOut(t *testing.T) {
 	t.Parallel()
 	run, cases := newOneTree(t)
@@ -91,16 +74,6 @@ func TestAnInPlaceStatusRewriteIsReadOnceTheKeptInputsAgeOut(t *testing.T) {
 	}
 }
 
-// TestAnIssuesHistoryAgesFromItsFirstWholeRead (constraint 3 with R2's age, no early cold read):
-// metrics.KeptAge counts, for each part of an issue the kept inputs hold, from the computation
-// that read that part, so the phase work of an issue read for a filing's chain does not age its
-// history, which a later computation read whole. A filer files under the parent of a new chain,
-// and a computation of the filer at the test clock reads the parent's phase work alone. A
-// computation of the parent 30 minutes later reads its whole observations (one statement of a
-// scope's whole observations, keyedReads); one 60 minutes after the clock, 30 minutes after that
-// whole read, reads none of them; and one 90 minutes after the clock, an hour after the whole
-// read, reads them whole again, so the age still bounds the history. No test sleeps: each
-// computation is given its moment.
 func TestAnIssuesHistoryAgesFromItsFirstWholeRead(t *testing.T) {
 	t.Parallel()
 	run := newConsumer(t, 3)

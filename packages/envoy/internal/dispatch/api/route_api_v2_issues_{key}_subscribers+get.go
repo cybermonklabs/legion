@@ -7,7 +7,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/subscribers", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/issues/{key}/subscribers"),
+		Sight: sightPath,
+		Read:  declaredRead("GET /api/v1/issues/{key}/subscribers"),
 		Description: "The sessions subscribed to an issue's topics, newest heartbeat first, for every authenticated " +
 			"caller that sees the issue's project, but no session that holds a Legion role of a project the caller " +
 			"does not see: removable false where only a " +

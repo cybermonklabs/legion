@@ -1,33 +1,4 @@
-// The driver of issue-branch-after-merge.sh's completions: one run of the `legion` tool's
-// `handoff_complete` as the shipped plugin makes it, against the run's own daemon and Dispatch. The
-// plugin's own daemon client (`createLegionDaemonClient`, stating the contract this checkout's
-// pi-legion speaks, computed as owner-steps-client.ts computes it) runs the phase op itself
-// (`executePhaseOp`), with `env` the session's own environment, `handoffReport` the real
-// `paneHandoffReport` on the session's envoy.json by the pane's own rule
-// (`sessionConfigFile("omp", …)`) and `branchHead` the real `findPushedBranchHead` for the step,
-// as packages/pi-legion/extensions/legion.ts composes them. So the report
-// reads the issue's record from the daemon, the handoff record from Dispatch over HTTP with this
-// session's own credential, and the workspace `LEGION_WORKSPACE` names with PATH's jj. It names
-// itself as a script does (`DISPATCH_CLIENT_USER_AGENT`), not as the pi-legion that makes the same
-// call in a pane. Nothing of the report is computed here.
-//
-//   ISSUE_BRANCH_AFTER_MERGE_REQUEST='<json>' LEGION_ISSUE=<KEY> LEGION_WORKSPACE=<workspace> \
-//     DISPATCH_HOST=omp DISPATCH_SESSION_ID=<session> DISPATCH_URL=<dispatch-url> \
-//     DISPATCH_TOKEN=<token> bun scripts/e2e/issue-branch-after-merge.ts
-//
-// The request is `{ daemon, claim, summary }`: `daemon` the daemon's base URL; `claim` the
-// `ClaimCapability` of the session that completes (session id, secret, tree, issue, role, claim
-// token, generation), as owner-steps-client.ts passes it; and `summary` the completion's summary.
-//
-// Its one line of standard output is JSON: `report`, what the real reporter answered, or null
-// where it threw, with `reportError` its message; and the daemon's answer, `"ok":true` with
-// `answer`, or `"ok":false` with the `error` class, `status`, `code` and `message` of what the
-// client threw, a refusal of the reporter among them. It exits 0 for either, and 2, before anything
-// is asked, for a request it cannot read or no `DISPATCH_SESSION_ID`.
-
 import { resolve } from "node:path";
-import { DISPATCH_CLIENT_USER_AGENT } from "../../packages/envoy-client/src/dispatch-http";
-import { sessionConfigFile } from "../../packages/envoy-client/src/session-settings";
 import manifest from "../../packages/pi-legion/package.json";
 import { createLegionDaemonClient } from "../../packages/pi-shared/src/daemon-client";
 import {
@@ -46,6 +17,7 @@ interface Request {
   readonly daemon: string;
   readonly claim: ClaimCapability;
   readonly summary: string;
+  readonly report: string;
 }
 
 function refuse(why: string): never {
@@ -67,44 +39,32 @@ function readRequest(raw: string | undefined): Request {
     typeof request !== "object" ||
     typeof request.daemon !== "string" ||
     typeof request.summary !== "string" ||
+    typeof request.report !== "string" ||
     request.claim === null ||
     typeof request.claim !== "object"
   ) {
-    refuse("ISSUE_BRANCH_AFTER_MERGE_REQUEST names no daemon, claim and summary");
+    refuse("ISSUE_BRANCH_AFTER_MERGE_REQUEST names no daemon, claim, summary and report");
   }
   return request as Request;
 }
 
 const request = readRequest(process.env.ISSUE_BRANCH_AFTER_MERGE_REQUEST);
-const session = process.env.DISPATCH_SESSION_ID;
-if (session === undefined || session === "") {
-  refuse("DISPATCH_SESSION_ID names the session this completion is made as, and it is not set");
-}
 
-// The build this checkout's pi-legion is, its contract counted from its own directory, as
-// owner-steps-client.ts counts it; it is the one `read_build` would answer.
 const piLegion = resolve(import.meta.dir, "../../packages/pi-legion");
 const build = pluginBuildOf(manifest, piLegion);
 const daemon = createLegionDaemonClient(request.daemon, { pluginContract: build.pluginContract });
 
-// What the real reporter answered, or the message it threw, kept as it passes: the phase op asks
-// it once on each attempt, and the last attempt's is the one printed.
 const observed: { report: HandoffReport | null; error: string | null } = {
   report: null,
   error: null,
 };
-const handoffReport: HandoffReporter = async (issue, role) => {
+const reporter = paneHandoffReport(process.env);
+const handoffReport: HandoffReporter = async (issue, role, report) => {
   try {
-    const report = await paneHandoffReport(
-      sessionConfigFile("omp", process.env),
-      process.env,
-      process.cwd(),
-      session,
-      DISPATCH_CLIENT_USER_AGENT
-    )(issue, role);
-    observed.report = report;
+    const built = await reporter(issue, role, report);
+    observed.report = built;
     observed.error = null;
-    return report;
+    return built;
   } catch (error) {
     observed.report = null;
     observed.error = error instanceof Error ? error.message : String(error);
@@ -122,7 +82,7 @@ try {
       handoffReport,
       branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
     },
-    { op: "handoff_complete", summary: request.summary }
+    { op: "handoff_complete", summary: request.summary, report: request.report }
   );
   console.log(
     JSON.stringify({

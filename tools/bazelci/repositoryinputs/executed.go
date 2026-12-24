@@ -30,7 +30,6 @@ var (
 	bazelLabel    = regexp.MustCompile(`//(?:[\w./+~-]+(?::[\w.+~/-]+)?|:[\w.+~/-]+)`)
 )
 
-// ExecutedByCI identifies code and inputs that CI executes outside the test graph.
 func ExecutedByCI(root string) (Execution, error) {
 	const workflow = ".github/workflows/ci.yaml"
 	if _, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(workflow))); err != nil {
@@ -116,7 +115,6 @@ func ExecutedByCI(root string) (Execution, error) {
 				queue = append(queue, path.Join(here, module+".py"))
 			}
 		}
-		// Continued shell commands are one command, not separate tool invocations.
 		joined := strings.ReplaceAll(strings.Join(lines, "\n"), "\\\n", " ")
 		for _, match := range bazelRun.FindAllStringSubmatch(joined, -1) {
 			if label := bazelLabel.FindString(match[1]); label != "" {
@@ -215,7 +213,6 @@ func shellCode(text string) []string {
 	return lines
 }
 
-// pythonCode lexes strings and import statements separately so prose cannot invent imports.
 func pythonCode(text string) []string {
 	lines := []string{}
 	tokens := []string{}

@@ -30,8 +30,8 @@ go_test(
         "reads_test.go",
         "specresults_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/specresults/specresults_test.tsv",
     embed = [":specresults"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",

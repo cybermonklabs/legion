@@ -12,24 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The outcomes of a role route no live session holds.
 const (
-	// keptForTheRole is the send kept on the role's topic: one publish, kept, the attempt queued
-	// with no session and the kept copy's envelope.
-	keptForTheRole = "kept for the role"
-	// failedAtTheRole is the failure the row names, recorded with no session, and nothing
-	// published or sent.
-	failedAtTheRole = "failed"
-	// handedOffAtThePublish is the send published on the role's topic that the listener handed to
-	// the daemon of the role's newest stopped agent: one publish, the attempt sent to that session
-	// with the publish's envelope, and that session's reply taken.
+	keptForTheRole        = "kept for the role"
+	failedAtTheRole       = "failed"
 	handedOffAtThePublish = "handed to the newest session at the publish"
 )
 
-// legionStateReporting is a state document of project's daemon (legionStateOf) whose settings name
-// legionProject as the daemon's own project, the setting whose token the daemon spells each of its
-// role tokens with, so the daemon reports that project's token; where legionProject is empty its
-// settings name no project, and the daemon reports no token. Its issues object holds issues.
 func legionStateReporting(project, legionProject, issues string) string {
 	settings := `{"dispatch_url":"http://dispatch.internal.example"}`
 	if legionProject != "" {
@@ -39,9 +27,6 @@ func legionStateReporting(project, legionProject, issues string) string {
 		"settings":%s,"issues":{%s}}`, project, settings, issues)
 }
 
-// legionStateNaming is a state document of TEST's daemon whose settings name legionProject as the
-// daemon's own project, or no project where it is empty (legionStateReporting), and whose issue
-// TEST-1 has a working reviewer.
 func legionStateNaming(legionProject string) string {
 	return legionStateReporting("TEST", legionProject,
 		`"TEST-1":{"key":"TEST-1","phase":"reviewing","workers":{"reviewer":{"claim":{"state":"working"}}}}`)
@@ -107,43 +92,26 @@ func legionStateNaming(legionProject string) string {
 func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 	t.Parallel()
 	const controllerRole = "legion-test-controller"
-	// privateRole is PRIV-1's reviewer, a role of the project PRIV, which the private rows make
-	// private.
 	const privateRole = "legion-priv-priv-1-reviewer"
-	// job is a job's session, an author that records no person; carol is a restricted member, whom
-	// the private rows list on PRIV alone.
 	job := model.Actor{Kind: "session", ID: "job-session-of-no-person"}
 	carol := model.Actor{Kind: "user", ID: "carol@example.com"}
-	// writtenPost is a post a row resolves the role's target for directly: its author and the issue
-	// it is on, or that issue's document where onDocument is set.
 	type writtenPost struct {
 		author     model.Actor
 		issue      string
 		onDocument bool
 	}
 	type row struct {
-		cause string
-		role  string
-		// answering has the listener's no-holder answer say that the role's project answers;
-		// every other row's answer leaves that out, or, with writesFalse, writes it false.
+		cause                  string
+		role                   string
 		answering, writesFalse bool
 		connectedOnly          bool
 		daemon                 func(t *testing.T, handler http.Handler, database *store.Store)
-		// private files PRIV-1 before the sends and makes PRIV private, owned by bob and listing
-		// carol, with a daemon that reports the token priv.
-		private bool
-		// writer is who writes the message and the comment: alice where it is empty.
-		writer string
-		// post, where its author is set, is the post the role's target is resolved for directly,
-		// with no message and no comment written.
-		post writtenPost
-		want string
-		// failure is the failure a failedAtTheRole row records.
-		failure string
+		private                bool
+		writer                 string
+		post                   writtenPost
+		want                   string
+		failure                string
 	}
-	// naming names TEST's daemon and reads its state with settings that name legionProject as the
-	// daemon's own project, or no project where it is empty (legionStateNaming), through a whole
-	// read.
 	naming := func(legionProject string) func(*testing.T, http.Handler, *store.Store) {
 		return func(t *testing.T, handler http.Handler, database *store.Store) {
 			newFakeLegionDaemon(t, handler, "TEST").read(t, database, legionStateNaming(legionProject))
@@ -281,7 +249,6 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			if issue.Key != "TEST-1" {
 				t.Fatalf("the issue is %s, want TEST-1, the issue the stand-in's role tokens name", issue.Key)
 			}
-			// documents is the document of each issue the row holds, by the issue's key.
 			documents := map[string]string{issue.Key: issue.PrimaryArtifactID}
 			if r.daemon != nil {
 				r.daemon(t, handler, database)
@@ -317,11 +284,6 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 				}
 			}
 			if r.connectedOnly {
-				// No route of the API makes a connected-only send to a role: only a person's own
-				// issue-less switch asks for one (isSessionSwitch), and an issue-less message names a
-				// session. So the row takes the target the route resolves to and sends it as such a
-				// send would be sent (sendResolvedDelivery), which every message's attempt goes
-				// through.
 				roleTarget := "role:" + r.role
 				found := served.resolveDeliveryTarget(t.Context(), postWriter{author: model.Actor{Kind: "user", ID: "alice"}}, model.Route{Kind: "role", ID: r.role}, "aside")
 				if found.redirect == nil || found.redirect.keepForRole != r.role || found.resolveError != "" {
@@ -340,10 +302,6 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 				return
 			}
 			if r.post.author.ID != "" {
-				// The row's post is judged by the target the route resolves for it
-				// (resolveDeliveryTarget, as every attempt of a message or a comment resolves it),
-				// which keeps the role or answers the listener's no-holder answer, the writer's reach
-				// judged first.
 				writer := postWriter{author: r.post.author, issueKey: new(r.post.issue)}
 				if r.post.onDocument {
 					writer = postWriter{author: r.post.author, artifactID: new(documents[r.post.issue])}
@@ -367,9 +325,6 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			roleTarget := "role:" + r.role
 			roleTopic := "notifications.role." + r.role
 
-			// published checks the publish of the post, the index-th the listener took, and
-			// answers the envelope the listener named for it: the copy it kept, or the publish it
-			// handed to the role's newest stopped agent.
 			published := func(what string, index int, kind, id string) string {
 				t.Helper()
 				took := listener.published()
@@ -390,11 +345,10 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			message := createIssueMessage(t, handler, issue.Key, map[string]any{
 				"body": "Who holds this?", "target": roleTarget, "delivery": "aside", "connected_only": r.connectedOnly,
 			}, writer)
-			attempts := message.Deliveries
-			if len(attempts) != 1 {
-				t.Fatalf("the role message's attempts = %#v, want one", attempts)
+			if len(message.Deliveries) != 1 {
+				t.Fatalf("the role message's attempts = %#v, want one", message.Deliveries)
 			}
-			attempt := attempts[0]
+			attempt := settledMessageDelivery(t, database, message.ID, 1)
 			switch r.want {
 			case keptForTheRole:
 				envelope := published("the role message", 0, "message", message.ID)
@@ -450,8 +404,6 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 					if row := commentAttemptRow(t, database, comment.ID, roleTarget, 1); row != model.DeliveryStateSent+"///"+stoppedNewest {
 						t.Fatalf("the role mention's attempt row = %q, want sent to %s", row, stoppedNewest)
 					}
-					// The daemon replies to each attempt as the session the listener handed it to,
-					// which is the attempt's own.
 					assertAnswered(t, "the role message", replyAs(t, handler, message.ID, stoppedNewest, "I planned it."), message.ID)
 					answered := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 						"actor": map[string]any{"kind": "session", "id": stoppedNewest}, "attempt": 1, "target": roleTarget,

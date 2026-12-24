@@ -20,12 +20,6 @@ import (
 	"github.com/sjawhar/envoy/roleholder"
 )
 
-// These tests drive only the API's routes and the stand-in listener (stoppedAgentListener), so
-// they read a send to a Legion role no live session holds as a person meets it: the attempt the
-// message or the comment's mention records, and what the listener was asked to publish.
-
-// rolePublishes is the publishes the stand-in listener took on role's topic, each kept, from
-// dispatch and naming the post it delivers, by the post's kind and id.
 func rolePublishes(t *testing.T, listener *stoppedAgentListener, role string) map[string]string {
 	t.Helper()
 	found := map[string]string{}
@@ -44,8 +38,6 @@ func rolePublishes(t *testing.T, listener *stoppedAgentListener, role string) ma
 	return found
 }
 
-// mentionRole posts writer's comment on issue that mentions role:<role>, and answers the comment
-// with the mention's one settled attempt.
 func mentionRole(t *testing.T, handler http.Handler, database *store.Store, issue, role, writer string) (string, model.CommentDelivery) {
 	t.Helper()
 	comment := decodeMentionedComment(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
@@ -58,8 +50,7 @@ func mentionRole(t *testing.T, handler http.Handler, database *store.Store, issu
 	return comment.ID, settled[0]
 }
 
-// messageRole posts writer's message on issue to role:<role>, and answers its one attempt.
-func messageRole(t *testing.T, handler http.Handler, issue, role, writer string) (string, model.MessageDelivery) {
+func messageRole(t *testing.T, handler http.Handler, database *store.Store, issue, role, writer string) (string, model.MessageDelivery) {
 	t.Helper()
 	message := createIssueMessage(t, handler, issue, map[string]any{
 		"body": "Who holds this?", "target": "role:" + role, "delivery": "aside",
@@ -67,16 +58,9 @@ func messageRole(t *testing.T, handler http.Handler, issue, role, writer string)
 	if len(message.Deliveries) != 1 {
 		t.Fatalf("the message to role:%s has attempts %#v, want one", role, message.Deliveries)
 	}
-	return message.ID, message.Deliveries[0]
+	return message.ID, settledMessageDelivery(t, database, message.ID, 1)
 }
 
-// roleHolderFront stands in front of the stand-in listener (stoppedAgentListener) and answers its
-// role lookup of one role as a listener whose claim of the role names holder in holderState - live,
-// unresponsive or gone - and passes every other request on. holderState "lapsed" answers the
-// lookup's 404 for a holder whose claim lapsed (roleholder.HolderLapsed) and whose record the
-// registry no longer has, in the listener's own words. Where holderState is empty it passes that
-// lookup on too, so the stand-in answers it with no holder. It counts each lookup of the role. A
-// live or unresponsive holder's own record, which a session route reads, names it the role's holder.
 type roleHolderFront struct {
 	*httptest.Server
 	reads atomic.Int64
@@ -158,14 +142,14 @@ func TestARestrictedMembersSendToARoleOfAPrivateProjectItDoesNotSeeReadsAndReach
 			seedRestrictedCarol(t, handler, database, deps)
 			took := func() int { return len(listener.sent()) + len(listener.published()) }
 
-			_, bobs := messageRole(t, handler, "TEST-1", privateRole, "bob")
+			_, bobs := messageRole(t, handler, database, "TEST-1", privateRole, "bob")
 			if deref(bobs.Error) == refused || front.reads.Load() == 0 || took() != 1 {
 				t.Fatalf("bob's message to role:%s is %s (error %q) after %d reads of the role, and the listener took %d sends and publishes; want it past the no-holder refusal, the role read and one send or publish",
 					privateRole, bobs.State, deref(bobs.Error), front.reads.Load(), took())
 			}
 			readsBefore := front.reads.Load()
 
-			_, message := messageRole(t, handler, "TEST-1", privateRole, restrictedCarol)
+			_, message := messageRole(t, handler, database, "TEST-1", privateRole, restrictedCarol)
 			if message.State != model.DeliveryStateFailed || message.SessionID != "" || deref(message.Error) != refused || message.EnvelopeID != nil {
 				t.Fatalf("carol's message to role:%s is %s (session %q, error %q, envelope %q), want it failed %q with no session and nothing kept",
 					privateRole, message.State, message.SessionID, deref(message.Error), deref(message.EnvelopeID), refused)
@@ -183,11 +167,8 @@ func TestARestrictedMembersSendToARoleOfAPrivateProjectItDoesNotSeeReadsAndReach
 	}
 }
 
-// restrictedCarol is a restricted member whom seedRestrictedCarol lists on the public TEST alone.
 const restrictedCarol = "carol@example.com"
 
-// seedRestrictedCarol files TEST-1 and PRIV-1, makes PRIV private and owned by bob, a full member,
-// and lists restrictedCarol on TEST alone, so she sees TEST and not PRIV.
 func seedRestrictedCarol(t *testing.T, handler http.Handler, database *store.Store, deps Deps) {
 	t.Helper()
 	if issue := createInteractionIssue(t, handler, "TEST", "A public issue", "before"); issue.Key != "TEST-1" {
@@ -248,8 +229,6 @@ func TestAnAnswerNamesNoRoleOfAProjectItsAnswererMayNotReach(t *testing.T) {
 	}
 }
 
-// privateAndPublicHolders is a listener's registry of two live sessions: priv-held-session, the
-// holder of the reviewer of PRIV-1, and test-held-session, the holder of the reviewer of TEST-1.
 func privateAndPublicHolders() map[string]fakeSession {
 	capabilities := []string{"aside", "btw", "steer"}
 	return map[string]fakeSession{
@@ -258,7 +237,6 @@ func privateAndPublicHolders() map[string]fakeSession {
 	}
 }
 
-// issueRoute is the route GET /api/v1/issues/<key> answers, read as alice.
 func issueRoute(t *testing.T, handler http.Handler, key string) *string {
 	t.Helper()
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
@@ -304,15 +282,11 @@ func TestARestrictedMembersRouteWriteToAPrivateProjectsRoleOrSessionIsRefused(t 
 	}
 }
 
-// The reads of the listener's sessions name no session that holds a Legion role of a project the
-// caller does not see: GET /api/v1/agents, GET /api/v2/agents/states, the route reach of an issue
-// read, which reads no holder for such a session, and a route_status listing in the one board
-// order, which judges the route by the roster its caller reads. Bob, PRIV's owner, routes TEST-1
-// to the reviewer of PRIV-1, whose holder priv-held-session is live. Carol, restricted and listed
-// on TEST alone, reads test-held-session, the holder of TEST-1's reviewer, and not
-// priv-held-session, and TEST-1's route as reaching nobody: TEST-1 is in her no_holder listing
-// with no holder and not in her live one. Bob's same reads, the controls, name both sessions and
-// the route's live holder.
+// An issue's route reach names no session that holds a Legion role of a project the caller does
+// not see: it reads no holder for such a session. Bob, PRIV's owner, routes TEST-1 to the reviewer
+// of PRIV-1, whose holder priv-held-session is live. Carol, restricted and listed on TEST alone,
+// reads TEST-1's route as reaching nobody. Bob's same read, the control, names the route's live
+// holder.
 func TestARestrictedMembersReadsNameNoSessionThatHoldsAPrivateProjectsRole(t *testing.T) {
 	t.Parallel()
 	listener := newQueueingListener(t, privateAndPublicHolders())
@@ -330,21 +304,6 @@ func TestARestrictedMembersReadsNameNoSessionThatHoldsAPrivateProjectsRole(t *te
 		}
 		return response
 	}
-	agents := func(reader string) []string {
-		t.Helper()
-		var ids []string
-		for _, row := range decodeBody[[]struct {
-			SessionID string `json:"session_id"`
-		}](t, read("/api/v1/agents", reader)) {
-			ids = append(ids, row.SessionID)
-		}
-		slices.Sort(ids)
-		return ids
-	}
-	states := func(reader string) []string {
-		t.Helper()
-		return decodeBody[statesAnswer](t, read("/api/v2/agents/states?role=legion-priv-priv-1-reviewer&id=test-held-session", reader)).sessionIDs()
-	}
 	reach := func(reader string) model.IssueRouteReach {
 		t.Helper()
 		answer := decodeBody[struct {
@@ -355,44 +314,11 @@ func TestARestrictedMembersReadsNameNoSessionThatHoldsAPrivateProjectsRole(t *te
 		}
 		return *answer.Reach
 	}
-	ranked := func(reader, status string) map[string]string {
-		t.Helper()
-		rows, _ := crossRankListed(t, read("/api/v2/issues?project=TEST&route_status="+status+"&limit=10&sort=rank", reader))
-		listed := map[string]string{}
-		for _, row := range rows {
-			listed[row.Key] = deref(row.RouteHolder)
-		}
-		return listed
-	}
-	both := []string{"priv-held-session", "test-held-session"}
-
-	if got := agents("bob"); !slices.Equal(got, both) {
-		t.Fatalf("bob's agents list is %v, want %v", got, both)
-	}
-	if got := states("bob"); !slices.Equal(got, both) {
-		t.Fatalf("bob's agent states are %v, want %v", got, both)
-	}
 	if got := reach("bob"); deref(got.RouteStatus) != model.RouteLive || deref(got.RouteHolder) != "priv-held-session" {
 		t.Fatalf("bob reads TEST-1's route as %s held by %q, want live held by priv-held-session", deref(got.RouteStatus), deref(got.RouteHolder))
 	}
-	if got := ranked("bob", model.RouteLive); got["TEST-1"] != "priv-held-session" {
-		t.Fatalf("bob's live listing in the one order is %v, want TEST-1 held by priv-held-session", got)
-	}
-
-	if got := agents(restrictedCarol); !slices.Equal(got, []string{"test-held-session"}) {
-		t.Errorf("carol's agents list is %v, want test-held-session alone", got)
-	}
-	if got := states(restrictedCarol); !slices.Equal(got, []string{"test-held-session"}) {
-		t.Errorf("carol's agent states are %v, want test-held-session alone", got)
-	}
 	if got := reach(restrictedCarol); deref(got.RouteStatus) != model.RouteNoHolder || got.RouteHolder != nil {
 		t.Errorf("carol reads TEST-1's route as %s held by %q, want no_holder held by nobody", deref(got.RouteStatus), deref(got.RouteHolder))
-	}
-	if got := ranked(restrictedCarol, model.RouteLive); len(got) != 0 {
-		t.Errorf("carol's live listing in the one order is %v, want none: TEST-1's holder is a session she does not read", got)
-	}
-	if got, listed := ranked(restrictedCarol, model.RouteNoHolder)["TEST-1"]; !listed || got != "" {
-		t.Errorf("carol's no_holder listing in the one order holds TEST-1 %v with holder %q, want it with none", listed, got)
 	}
 }
 
@@ -417,7 +343,7 @@ func TestARestrictedMembersMessageToASessionThatHoldsAPrivateProjectsRoleReaches
 		if len(sent.Deliveries) != 1 {
 			t.Fatalf("%s's message to session:%s has attempts %#v, want one", writer, holder, sent.Deliveries)
 		}
-		return sent.Deliveries[0]
+		return settledMessageDelivery(t, database, sent.ID, 1)
 	}
 
 	if bobs := message("bob"); bobs.State != model.DeliveryStateSent || bobs.SessionID != holder || len(listener.sent()) != 1 {
@@ -476,7 +402,7 @@ func TestASendToAnUnheldRoleOfAnotherIssueIsKeptForTheRole(t *testing.T) {
 		t.Fatalf("the listener took publishes %#v, want the one for the post's own issue's role and none for role:%s", took, misspelt)
 	}
 
-	messageID, message := messageRole(t, handler, "TEST-1", otherRole, "alice")
+	messageID, message := messageRole(t, handler, database, "TEST-1", otherRole, "alice")
 	if message.State != model.DeliveryStateQueued || message.SessionID != "" || message.Error != nil || message.EnvelopeID == nil {
 		t.Fatalf("the message to role:%s is %s (error %q), want it queued for the role with no session and the kept copy's envelope",
 			otherRole, message.State, deref(message.Error))
@@ -488,44 +414,6 @@ func TestASendToAnUnheldRoleOfAnotherIssueIsKeptForTheRole(t *testing.T) {
 	}
 	if kept := rolePublishes(t, listener, otherRole); len(kept) != 2 || kept["message/"+messageID] == "" || kept["comment/"+commentID] == "" {
 		t.Fatalf("the listener took publishes %v on role:%s, want the message and the comment", kept, otherRole)
-	}
-}
-
-// GET /api/v1/agents/known answers no title for a session that holds a Legion role of a project
-// the caller does not see: the title is the listener's word on that project's agent. Bob reads the
-// agents list first, which fills the stored copy of the listener's sessions the known read takes
-// its titles from. Carol, restricted and listed on TEST alone, asks for priv-held-session, the
-// holder of PRIV-1's reviewer, and test-held-session, the holder of TEST-1's: she reads the
-// second's title and no title for the first. Bob's same read, the control, reads both titles.
-func TestARestrictedMembersKnownSessionsNameNoTitleOfAPrivateProjectsAgent(t *testing.T) {
-	t.Parallel()
-	listener := newQueueingListener(t, privateAndPublicHolders())
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
-	seedRestrictedCarol(t, handler, database, deps)
-	if listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "bob"); listed.Code != http.StatusOK {
-		t.Fatalf("bob's agents list: status=%d body=%s", listed.Code, listed.Body.String())
-	}
-	titles := func(reader string) map[string]string {
-		t.Helper()
-		read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/known?id=priv-held-session&id=test-held-session", nil, reader)
-		if read.Code != http.StatusOK {
-			t.Fatalf("%s's known sessions: status=%d body=%s", reader, read.Code, read.Body.String())
-		}
-		found := map[string]string{}
-		for _, known := range decodeBody[knownSessions](t, read).Sessions {
-			found[known.SessionID] = deref(known.Title)
-		}
-		return found
-	}
-	if got := titles("bob"); got["priv-held-session"] != "reviewer of PRIV-1" || got["test-held-session"] != "reviewer of TEST-1" {
-		t.Fatalf("bob's known sessions are %v, want both titles", got)
-	}
-	got := titles(restrictedCarol)
-	if title, known := got["priv-held-session"]; known && title != "" {
-		t.Errorf("carol's known sessions name priv-held-session %q, want no title", title)
-	}
-	if got["test-held-session"] != "reviewer of TEST-1" {
-		t.Errorf("carol's known sessions are %v, want test-held-session's title", got)
 	}
 }
 

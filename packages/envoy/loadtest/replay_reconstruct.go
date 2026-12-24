@@ -1,10 +1,5 @@
 package main
 
-// Reconstruction: what replay-fetch's cached logs, listings and texts make of a bundle
-// (replay_bundle.go). Apart from the three replayFetcher methods that fetch what reconstruction
-// finds it still needs (createdSpecs, fetchBlockMaps), everything here is a pure function of what
-// replay_fetch.go already read.
-
 import (
 	"context"
 	"encoding/json"
@@ -24,23 +19,17 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// --- Reconstruction: pure functions of the fetched logs and listings. ---
-
-// reconstruction is what buildState derives from the event logs.
 type reconstruction struct {
-	State replayState
-	// Window is every event with at <= created_at < until, ordered by (created_at, id).
-	Window []replayEvent
-	// CreatedBefore lists, per existing issue, the artifacts an artifact.created made before at.
+	State         replayState
+	Window        []replayEvent
 	CreatedBefore map[string][]string
-	// Origins is each session's newest origin among events before until.
-	Origins map[string]replayOrigin
+	Origins       map[string]replayOrigin
 }
 
-// wireIssue is the issue snapshot of issue.created, issue.updated and issue.closed (Title set),
-// or the claim payload of issue.claimed and issue.released (Title nil).
 type wireIssue struct {
 	Title             *string      `json:"title"`
 	Status            string       `json:"status"`
@@ -55,9 +44,6 @@ type wireIssue struct {
 	CreatedBy         *replayActor `json:"created_by"`
 }
 
-// wireComment is the comment a comment.* event carries. DeletedAt is the delete mark Dispatch puts
-// on every event of a comment its author deleted, in place of the body it then serves none of
-// (attachPostMarks); a comment.deleted event carries it too.
 type wireComment struct {
 	ID           string        `json:"id"`
 	Body         string        `json:"body"`
@@ -73,15 +59,8 @@ type wireComment struct {
 	DeletedAt    *time.Time    `json:"deleted_at"`
 }
 
-// deletedPostBody is the body the replay writes for a comment or a message its author has since
-// deleted: Dispatch serves every event of such a post with its delete mark and without its body,
-// and refuses a post written with an empty one (400 INVALID_COMMENT, 400 INVALID_MESSAGE). Written
-// with this text the post keeps its place, so the replies, resolves and reads that name it find
-// it; the plan sends its delete where the window holds the delete.
 const deletedPostBody = "A post its author deleted since: the replay writes this text in its place."
 
-// loggedBody is the body a replayed write of a comment or a message sends: the logged body, or
-// deletedPostBody for a post whose event carries the delete mark and so no body.
 func loggedBody(body string, deletedAt *time.Time) string {
 	if deletedAt != nil {
 		return deletedPostBody
@@ -89,8 +68,6 @@ func loggedBody(body string, deletedAt *time.Time) string {
 	return body
 }
 
-// wireAsk is the ask an ask.* event carries; an event without a state (a follower change) is not
-// an ask snapshot.
 type wireAsk struct {
 	ID            string            `json:"id"`
 	Kind          string            `json:"kind"`
@@ -117,14 +94,11 @@ type wireAsk struct {
 	} `json:"resolution"`
 }
 
-// commentStates are the comment.* events whose payload is the whole comment.
 var commentStates = map[string]bool{
 	evCommentCreated: true, evCommentEdited: true, evCommentResolved: true,
 	evCommentReopened: true, evCommentAnchorRefreshed: true,
 }
 
-// buildState reconstructs the project at at from logs (in number order). With subset, the state
-// holds only the logged issues that exist at at, with no placeholders.
 func buildState(project string, at, until time.Time, logs []issueLog, subset bool) (*reconstruction, error) {
 	rec := &reconstruction{
 		State:         replayState{Project: project, At: at, Until: until},
@@ -176,11 +150,10 @@ func buildState(project string, at, until time.Time, logs []issueLog, subset boo
 	return rec, nil
 }
 
-// replayIssueAt folds one issue's log into its state before at and returns its window events.
 func replayIssueAt(lg issueLog, at, until time.Time, rec *reconstruction) (replayIssue, []replayEvent, error) {
 	is := replayIssue{Key: lg.Key, Number: lg.Number}
 	var window []replayEvent
-	comments := map[string]int{} // id -> index in is.Comments
+	comments := map[string]int{}
 	replyTo := map[string]string{}
 	threadRoot := map[string]string{}
 	asks := map[string]int{}
@@ -286,9 +259,6 @@ func replayIssueAt(lg issueLog, at, until time.Time, rec *reconstruction) (repla
 	if !is.Exists {
 		return replayIssue{Key: lg.Key, Number: lg.Number}, window, nil
 	}
-	// A resolved typed ask block is kept while its block may be in its document's text at At,
-	// where its state is the resolve's; dropResolvedOutsideText drops the rest once the texts are
-	// read.
 	for _, a := range askList {
 		if a.State == "open" || a.State == "answered" || (a.State == "resolved" && a.BlockID != nil && a.Resolution != nil) {
 			is.Asks = append(is.Asks, a)
@@ -324,8 +294,6 @@ func replayIssueAt(lg issueLog, at, until time.Time, rec *reconstruction) (repla
 				refs[root(c.ID)] = true
 			}
 		case evCommentDeleted:
-			// The plan sends the delete, so the comment is seeded even in a resolved thread
-			// nothing else in the window names: its root is named with it.
 			refs[c.ID] = true
 			refs[root(c.ID)] = true
 		default:
@@ -343,9 +311,6 @@ func replayIssueAt(lg issueLog, at, until time.Time, rec *reconstruction) (repla
 	return is, window, nil
 }
 
-// attachArtifacts sets each existing issue's artifacts from today's listings: those with a version
-// before at. It returns how many artifacts an artifact.created made before at that today's listing
-// lacks.
 func attachArtifacts(st *replayState, listings map[string][]listedArtifact, createdBefore map[string][]string, at time.Time) int {
 	unlisted := 0
 	for i := range st.Issues {
@@ -375,7 +340,6 @@ func attachArtifacts(st *replayState, listings map[string][]listedArtifact, crea
 	return unlisted
 }
 
-// createdDocIDs are the documents artifact.created window events made, in window order.
 func createdDocIDs(window []replayEvent) []string {
 	var ids []string
 	seen := map[string]bool{}
@@ -398,14 +362,11 @@ func createdDocIDs(window []replayEvent) []string {
 	return ids
 }
 
-// createdSpec is an issue an issue.created window event made, with its primary (spec) document.
 type createdSpec struct {
 	Key string
-	ID  string // "" when neither the event nor the issue's artifact listing names it
+	ID  string
 }
 
-// createdSpecs are the issues issue.created window events made, in window order, each with its
-// spec's id: the event's primary_artifact_id, else the primary document of the issue's listing.
 func (f *replayFetcher) createdSpecs(ctx context.Context, window []replayEvent) ([]createdSpec, error) {
 	var specs []createdSpec
 	seen := map[string]bool{}
@@ -457,9 +418,6 @@ func (f *replayFetcher) createdSpecs(ctx context.Context, window []replayEvent) 
 	return specs, g.Wait()
 }
 
-// buildRoster lists the sessions the replay acts as: claim holders at at, routed sessions, then
-// window writers, each once under its first source. An origin comes from the naming actor when it
-// carries one, else from origins.
 func buildRoster(st replayState, window []replayEvent, origins map[string]replayOrigin) []replayRosterEntry {
 	var out []replayRosterEntry
 	seen := map[string]bool{}
@@ -506,10 +464,9 @@ func countExisting(issues []replayIssue) int {
 	return n
 }
 
-// stateCounts is the part of replayCounts the state and window alone decide.
 func stateCounts(st replayState, window []replayEvent) replayCounts {
 	c := replayCounts{WindowEvents: len(window), WindowByType: map[string]int{}}
-	openRoots := map[string]int{} // document id -> open anchored root comments at at
+	openRoots := map[string]int{}
 	docs := map[string]bool{}
 	for _, is := range st.Issues {
 		if !is.Exists {
@@ -587,9 +544,6 @@ func stateCounts(st replayState, window []replayEvent) replayCounts {
 	return c
 }
 
-// --- version sizes, answer versions, block maps --------------------------------------------------
-
-// versionSizes are the listed sizes of versions 1..final, -1 for a number unlisted or sizeless.
 func versionSizes(versions []listedVersion, final int) []int {
 	out := make([]int, final)
 	for i := range out {
@@ -615,9 +569,6 @@ func versionSizesMissing(docs []*replayArtifact) int {
 	return n
 }
 
-// setBlockVersions sets each typed ask block's AnswerVersion (answered) and ResolveVersion
-// (resolved): the first version of its document listed at or after the answer or resolve, at most
-// the document's version at At.
 func setBlockVersions(st *replayState, byID map[string]listedArtifact) {
 	for i := range st.Issues {
 		is := &st.Issues[i]
@@ -649,8 +600,6 @@ func setBlockVersions(st *replayState, byID map[string]listedArtifact) {
 	}
 }
 
-// dropResolvedOutsideText drops each resolved typed ask block whose block is not in its
-// document's text at At (texts by document id): nothing at At shows it.
 func dropResolvedOutsideText(st *replayState, texts map[string]string) {
 	for i := range st.Issues {
 		is := &st.Issues[i]
@@ -663,18 +612,15 @@ func dropResolvedOutsideText(st *replayState, texts map[string]string) {
 	}
 }
 
-// askBlockIDs are the block ids of the typed ask block directives in markdown.
 func askBlockIDs(markdown string) []string {
-	var ids []string
-	for _, line := range strings.Split(markdown, "\n") {
-		if m := askDirective.FindStringSubmatch(line); m != nil {
-			ids = append(ids, m[1])
-		}
+	blocks := pmdoc.QuestionBlocks(markdown)
+	ids := make([]string, len(blocks))
+	for i, block := range blocks {
+		ids[i] = block.ID
 	}
 	return ids
 }
 
-// windowAnchor is the anchor a window comment.created or ask.opened payload carries.
 type windowAnchor struct {
 	ID     string        `json:"id"`
 	Anchor *replayAnchor `json:"anchor"`
@@ -694,7 +640,6 @@ func (w windowAnchor) anchor() (string, *replayAnchor) {
 	return "", nil
 }
 
-// anchoredDocs are the document ids an anchor in the state or the window names, sorted.
 func anchoredDocs(st *replayState, window []replayEvent) []string {
 	set := map[string]bool{}
 	for _, is := range st.Issues {
@@ -723,8 +668,6 @@ func anchoredDocs(st *replayState, window []replayEvent) []string {
 	return slices.Sorted(maps.Keys(set))
 }
 
-// servedBlock is one block of GET /api/v1/artifacts/{id}/blocks: a byte range into the current
-// markdown.
 type servedBlock struct {
 	ID    string `json:"id"`
 	Type  string `json:"type"`
@@ -741,8 +684,6 @@ type servedBlock struct {
 	} `json:"table"`
 }
 
-// buildBlockMap cuts each served block's text out of the markdown it indexes; a block whose range
-// falls outside it is left out and counted.
 func buildBlockMap(version int, markdown string, served []servedBlock) (*replayBlockMap, int) {
 	bm := &replayBlockMap{Version: version, Blocks: []replayBlock{}}
 	bad := 0
@@ -765,8 +706,6 @@ func buildBlockMap(version int, markdown string, served []servedBlock) (*replayB
 	return bm, bad
 }
 
-// cachedOrUnavailable is cached for a route whose refusal (any non-2xx but 401 and 403) is kept as
-// <rel>.unavailable, so a rerun does not ask again: ok is false for a refusal.
 func (f *replayFetcher) cachedOrUnavailable(ctx context.Context, rel, route, path string) ([]byte, bool, error) {
 	bad := filepath.Join(f.raw, rel+".unavailable")
 	if _, err := os.Stat(bad); err == nil {
@@ -780,9 +719,6 @@ func (f *replayFetcher) cachedOrUnavailable(ctx context.Context, rel, route, pat
 	return body, err == nil, err
 }
 
-// fetchBlockMaps reads the current blocks and markdown of every anchored document into
-// st.BlockMaps, returning how many production would not serve; texts are the bundle's texts at At
-// by document id.
 func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, window []replayEvent, byID map[string]listedArtifact, texts map[string]string) (int, error) {
 	stateDocs := map[string]*replayArtifact{}
 	for i := range st.Issues {
@@ -795,7 +731,6 @@ func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, win
 	st.BlockMaps = map[string]*replayBlockMap{}
 	var mu sync.Mutex
 	var unavailable, outOfRange atomic.Int64
-	// refused counts a refusal (a nil err) as unavailable and returns err.
 	refused := func(err error) error {
 		if err == nil {
 			unavailable.Add(1)
@@ -857,8 +792,6 @@ func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, win
 	return int(unavailable.Load()), nil
 }
 
-// countAnchorRules counts the state's and the window's anchors by the branch chooseAnchor takes on
-// the text at At (rng seed 1); an anchor on a document with no text at At counts as no_text.
 func countAnchorRules(st replayState, window []replayEvent, texts map[string]string) map[string]int {
 	counts := map[string]int{}
 	add := func(id string, a *replayAnchor) {

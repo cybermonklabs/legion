@@ -1,24 +1,54 @@
 package mergebot
 
-// CumulativeMembers answers each group's entries and every entry ahead of it in queue order.
-// Prefixes share one backing slice, but appending to one cannot overwrite another. A caller
-// that changes or filters entries must copy its prefix first; no entries are filtered here.
-func CumulativeMembers(groups []QueueGroup) [][]QueueEntry {
-	if len(groups) == 0 {
-		return nil
+import (
+	"cmp"
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+)
+
+func QueueOrder(groups []QueueGroup) (entries []QueueEntry, ends []int, disorder string) {
+	type placed struct {
+		entry *QueueEntry
+		group int
 	}
 	total := 0
 	for _, group := range groups {
 		total += len(group.Entries)
 	}
-	var all []QueueEntry
-	if total != 0 {
-		all = make([]QueueEntry, 0, total)
+	ends = make([]int, len(groups))
+	if total == 0 {
+		return nil, ends, ""
+	}
+	all := make([]placed, 0, total)
+	for i, group := range groups {
+		for j := range group.Entries {
+			all = append(all, placed{entry: &group.Entries[j], group: i})
+		}
+	}
+	slices.SortFunc(all, func(a, b placed) int { return cmp.Compare(a.entry.Position, b.entry.Position) })
+	if disorder = mergewindow.QueueDisorder(all, func(p placed) int { return p.entry.Position }); disorder != "" {
+		return nil, nil, disorder
+	}
+	entries = make([]QueueEntry, total)
+	for k, p := range all {
+		entries[k] = *p.entry
+		ends[p.group] = k + 1
+	}
+	return entries, ends, ""
+}
+
+func CumulativeMembers(groups []QueueGroup) [][]QueueEntry {
+	if len(groups) == 0 {
+		return nil
 	}
 	prefixes := make([][]QueueEntry, len(groups))
-	for i, group := range groups {
-		all = append(all, group.Entries...)
-		prefixes[i] = all[:len(all):len(all)]
+	all, ends, disorder := QueueOrder(groups)
+	if disorder != "" {
+		return prefixes
+	}
+	for i, end := range ends {
+		prefixes[i] = all[:end:end]
 	}
 	return prefixes
 }

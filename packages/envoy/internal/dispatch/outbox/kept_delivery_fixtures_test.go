@@ -17,25 +17,18 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// keptDeliveryKind is one kind of post whose delivery Dispatch's API publishes for a role
-// (publishForRole, internal/dispatch/api): the post's kind as the copy's source event id
-// names it (listenerwire.DispatchPost), and what an attempt's session_id holds while it names no
-// session - null on comment_deliveries, the empty string on message_deliveries.
 type keptDeliveryKind struct {
 	post     string
 	unpinned string
 }
 
-// keptDeliveryKinds is both kinds of post a role publish delivers.
 var keptDeliveryKinds = []keptDeliveryKind{
 	{post: listenerwire.DispatchPostComment, unpinned: sqlNull},
 	{post: listenerwire.DispatchPostMessage, unpinned: ""},
 }
 
-// sqlNull is how a roleAttempt spells a column that holds SQL null.
 const sqlNull = "<null>"
 
-// columnValue is value as a statement's argument: SQL null for sqlNull.
 func columnValue(value string) *string {
 	if value == sqlNull {
 		return nil
@@ -43,7 +36,6 @@ func columnValue(value string) *string {
 	return &value
 }
 
-// columnText is a nullable column as a roleAttempt spells it: sqlNull for SQL null.
 func columnText(value *string) string {
 	if value == nil {
 		return sqlNull
@@ -51,10 +43,6 @@ func columnText(value *string) string {
 	return *value
 }
 
-// roleAttempt is one delivery attempt of a post to role:<role>, as a test seeds it and reads it
-// back: its number, its mode, the session it names, the envelope it records, its state, its error
-// and the envelope its copy's expiry kept in place of its own (kept_expiry_envelope_id), each
-// nullable column sqlNull where it holds SQL null.
 type roleAttempt struct {
 	attempt        int
 	delivery       string
@@ -65,30 +53,20 @@ type roleAttempt struct {
 	expiryEnvelope string
 }
 
-// hourEndedFailure is the error settleKeptDelivery settles an attempt to role with for a notice
-// that names the end of the copy's hour, or no cause, and whose forward may not have reached a
-// holder (model.KeptDeliveryFailure), spelled out here so a change of the words fails this test.
 func hourEndedFailure(role string) string {
 	return "The listener deferred the message for one hour, and no live session was the holder of role:" + role + " in that time."
 }
 
-// expiredAttempt is attempt to role as settleKeptDelivery leaves it for a notice of the end of the
-// copy's hour whose forward may not have reached a holder: failed with hourEndedFailure, its
-// envelope moved to its expiry envelope, the rest as it stood.
 func expiredAttempt(attempt roleAttempt, role string) roleAttempt {
 	return expiredAttemptWith(attempt, hourEndedFailure(role))
 }
 
-// expiredAttemptWith is attempt as settleKeptDelivery leaves it: failed with failure, its envelope
-// moved to its expiry envelope, the rest as it stood.
 func expiredAttemptWith(attempt roleAttempt, failure string) roleAttempt {
 	attempt.state, attempt.failure = model.DeliveryStateFailed, failure
 	attempt.expiryEnvelope, attempt.envelope = attempt.envelope, sqlNull
 	return attempt
 }
 
-// seedRolePost writes a post of kind on issue T-1 for role - a person's comment that mentions the
-// role, or message to it - and answers it as the copy of its delivery names it.
 func seedRolePost(t *testing.T, database *store.Store, kind, role string) listenerwire.DispatchPost {
 	t.Helper()
 	if kind == listenerwire.DispatchPostComment {
@@ -104,8 +82,6 @@ func seedRolePost(t *testing.T, database *store.Store, kind, role string) listen
 	return listenerwire.DispatchPost{Kind: kind, ID: id}
 }
 
-// deliveryTable is the table post's attempts are rows of, and the column that names the post in
-// it, which is also the key its receipts' payloads name the post under.
 func deliveryTable(post listenerwire.DispatchPost) (table, column string) {
 	if post.Kind == listenerwire.DispatchPostMessage {
 		return "message_deliveries", "message_id"
@@ -113,7 +89,6 @@ func deliveryTable(post listenerwire.DispatchPost) (table, column string) {
 	return "comment_deliveries", "comment_id"
 }
 
-// receiptTypeOf is the type of the receipt each attempt of post gets.
 func receiptTypeOf(post listenerwire.DispatchPost) string {
 	if post.Kind == listenerwire.DispatchPostMessage {
 		return "message.delivery"
@@ -121,8 +96,6 @@ func receiptTypeOf(post listenerwire.DispatchPost) string {
 	return "comment.delivery"
 }
 
-// seedRoleAttempts records attempts of post's delivery to role:<role> as the API leaves each once
-// its send settled, a comment's beside the mention row its attempts are opened under.
 func seedRoleAttempts(t *testing.T, database *store.Store, post listenerwire.DispatchPost, role string, attempts ...roleAttempt) {
 	t.Helper()
 	ctx := context.Background()
@@ -154,7 +127,6 @@ func seedRoleAttempts(t *testing.T, database *store.Store, post listenerwire.Dis
 	}
 }
 
-// roleAttempts is every attempt of post's delivery, by attempt.
 func roleAttempts(t *testing.T, database *store.Store, post listenerwire.DispatchPost) []roleAttempt {
 	t.Helper()
 	table, column := deliveryTable(post)
@@ -183,12 +155,6 @@ func roleAttempts(t *testing.T, database *store.Store, post listenerwire.Dispatc
 	return found
 }
 
-// keepDelivery stores on role's kept lane the copy of Dispatch's delivery of post that the
-// listener's publish route keeps for the role's first holder (cmd/listener/api.go, the publish
-// route, and bus.KeptCopyDispatchDelivery): source dispatch, no role mark, a dedupe key under the
-// route's prefix (bus.PublishDedupePrefix), and post written into its source_event_id
-// (bus.DispatchPostEventID). It answers the copy as the stream holds it, whose envelope's event id
-// is the envelope_id publishForRole records on every attempt the copy carries.
 func keepDelivery(t *testing.T, rig *roleRig, role string, post listenerwire.DispatchPost) bus.StoredMessage {
 	t.Helper()
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "For the role's first holder."},
@@ -197,8 +163,6 @@ func keepDelivery(t *testing.T, rig *roleRig, role string, post listenerwire.Dis
 	return keepCopy(t, rig, role, item)
 }
 
-// keepCopy stores item on role's kept lane under the message id the listener keeps it under
-// (bus.KeptMsgID), and answers the copy as the stream holds it.
 func keepCopy(t *testing.T, rig *roleRig, role string, item contracts.Envelope) bus.StoredMessage {
 	t.Helper()
 	data, err := json.Marshal(item)
@@ -216,8 +180,6 @@ func keepCopy(t *testing.T, rig *roleRig, role string, item contracts.Envelope) 
 	return stored
 }
 
-// deliveryReceipts is every receipt of post's attempts the event log holds, oldest first, each
-// with its payload decoded as its type's own.
 func deliveryReceipts(t *testing.T, database *store.Store, post listenerwire.DispatchPost) []model.Event {
 	t.Helper()
 	_, column := deliveryTable(post)
@@ -259,8 +221,6 @@ func deliveryReceipts(t *testing.T, database *store.Store, post listenerwire.Dis
 	return found
 }
 
-// expiredReceipt is the payload of the receipt settleKeptDelivery appends for attempt of post: the
-// one the API writes for a failed attempt to role:<role> that names no session, with failure.
 func expiredReceipt(post listenerwire.DispatchPost, role string, attempt roleAttempt, failure string) any {
 	if post.Kind == listenerwire.DispatchPostMessage {
 		return model.MessageDeliveryEventPayload{
@@ -274,7 +234,6 @@ func expiredReceipt(post listenerwire.DispatchPost, role string, attempt roleAtt
 	}
 }
 
-// receiptAttempt is the attempt a delivery receipt reports.
 func receiptAttempt(receipt model.Event) int {
 	switch payload := receipt.Payload.(type) {
 	case model.CommentDeliveryEventPayload:
@@ -285,10 +244,6 @@ func receiptAttempt(receipt model.Event) int {
 	return 0
 }
 
-// checkExpiredReceipts fails t unless receipts are one for each attempt of settled, which runs in
-// attempt order: each on issue T-1, the post's owner, written by the outbox's own system actor
-// (graphWriter), notifying nobody, and reporting its attempt as settleKeptDelivery settled it,
-// failed with failure (expiredReceipt).
 func checkExpiredReceipts(t *testing.T, receipts []model.Event, post listenerwire.DispatchPost, role string, settled []roleAttempt, failure string) {
 	t.Helper()
 	if len(receipts) != len(settled) {
@@ -306,7 +261,6 @@ func checkExpiredReceipts(t *testing.T, receipts []model.Event, post listenerwir
 	}
 }
 
-// receiptIDs is the ids of receipts, in their order.
 func receiptIDs(receipts []model.Event) []int64 {
 	ids := make([]int64, 0, len(receipts))
 	for _, receipt := range receipts {
@@ -315,10 +269,6 @@ func receiptIDs(receipts []model.Event) []int64 {
 	return ids
 }
 
-// publishedReceipts is the ids of the events of receiptType subscription was handed so far, in the
-// order they were published. The expiry pass publishes what a record appended once its
-// transaction has committed, before the pass returns (inHolderTransaction), so a read made after
-// the pass misses none of them.
 func publishedReceipts(subscription <-chan model.Event, receiptType string) []int64 {
 	var ids []int64
 	for {
@@ -336,7 +286,6 @@ func publishedReceipts(subscription <-chan model.Event, receiptType string) []in
 	}
 }
 
-// lastNotice is the stream sequence of the last expiry notice the stream holds on subject.
 func lastNotice(t *testing.T, rig *roleRig, subject string) uint64 {
 	t.Helper()
 	stored, err := rig.client.LastStoredMessage(context.Background(), subject)
@@ -346,8 +295,6 @@ func lastNotice(t *testing.T, rig *roleRig, subject string) uint64 {
 	return stored.Sequence
 }
 
-// passExpiries runs outbox's expiry pass and fails t when the pass reports a failure: every notice
-// these tests store is one a pass records or passes over.
 func passExpiries(t *testing.T, outbox *Outbox) {
 	t.Helper()
 	if _, failed := outbox.passKeptExpiries(context.Background(), unfenced{}); failed {

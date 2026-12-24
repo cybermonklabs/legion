@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -24,14 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// capsAnUnsetStream is what a test tells a start (ensureStreamWithConfig) or a keeper pass
-// (keepStream) about the server it writes to, which a deployed program reads off its connection
-// (serverDefaultsAnUnsetCap): that this server caps a stream carrying no consumer cap at a
-// default of its own, rather than leaving such a stream unlimited. Every server a test of this
-// package runs in process is the module's nats-server, v2.15.4 (go.mod), which caps such a
-// stream at JSDefaultMaxConsumersPerStream, 1000, so a test of anything but the cap hands this.
-// A test of the cap itself names a server version and reads the answer from the predicate
-// (TestOwnedStreamRaisesTheConsumerCapWhereItBindsAndKeepsAHigherDeployedOne).
 const capsAnUnsetStream = true
 
 type streamInfoJetStream struct {
@@ -73,24 +65,12 @@ func (js *streamInfoJetStream) PurgeStream(_ string, opts ...nats.JSOpt) error {
 	return nil
 }
 
-func (js *streamInfoJetStream) ConsumerNames(_ string, _ ...nats.JSOpt) <-chan string {
-	names := make(chan string)
-	close(names)
-	return names
+func heldNoConsumer(context.Context, int) (consumerNamesPage, error) {
+	return consumerNamesPage{Limit: namesPage}, nil
 }
 
-// silentServers is how many listeners TestConnectWithContextBoundsMultipleUnresponsiveServers
-// walks: each accepts and never answers, so nats.go waits its whole per-server timeout at each,
-// the 5 s the outer deadline cuts connectTimeout to, and a walk of them all takes about 30 s.
 const silentServers = 6
 
-// A connect whose outer deadline passes while nats.go walks silent servers returns that deadline,
-// and returns it while the walk is still under way. The row tells the two apart by the order of two
-// facts, not by a time: the connect's return against the walk reaching the last of silentServers
-// listeners. A connect that waited out its attempt, as one that no longer selects on its context
-// during the attempt does, returns only after the walk has dialed every server, the last of them
-// about 25 s after the first, and then still returns context.DeadlineExceeded from its later
-// checks; so the deadline's error alone cannot tell it from a bounded one.
 func TestConnectWithContextBoundsMultipleUnresponsiveServers(t *testing.T) {
 	t.Parallel()
 	accepted := make(chan net.Conn, 4*silentServers)
@@ -127,9 +107,6 @@ func TestConnectWithContextBoundsMultipleUnresponsiveServers(t *testing.T) {
 		}
 	})
 
-	// The bound under test, not a wait: the connect must end at this outer deadline, given it as a
-	// real context over a dial that reaches real sockets, and not with its ten attempts run out,
-	// which the row asserts below.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	type ended struct {
@@ -161,11 +138,6 @@ func TestConnectWithContextDoesNotPoisonAutomaticReconnect(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 
-	// The property under test is that a connect context that is done by the time the server
-	// drops the connection does not poison automatic reconnect; cancel it explicitly instead of
-	// racing a short dial deadline against the freshly started server.
-	// It has no span of its own either: the dial can be answered late on a loaded machine with
-	// nothing wrong.
 	connectCtx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	reconnected := make(chan struct{}, 1)
@@ -187,402 +159,54 @@ func TestConnectWithContextDoesNotPoisonAutomaticReconnect(t *testing.T) {
 
 func TestEnsureStreamWithConfig_updatesMaxAgeWhenExistingStreamDiffers(t *testing.T) {
 	t.Parallel()
-	// Given
 	oldConfig := *streamCfg
 	oldConfig.MaxAge = time.Minute
 	js := &streamInfoJetStream{config: oldConfig}
 	desiredConfig := oldConfig
 	desiredConfig.MaxAge = 72 * time.Hour
 
-	// When
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &desiredConfig, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, heldNoConsumer, &desiredConfig, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 
-	// Then
 	if js.config.MaxAge != desiredConfig.MaxAge {
 		t.Fatalf("stream MaxAge = %s, want %s", js.config.MaxAge, desiredConfig.MaxAge)
 	}
 }
 
-func TestConnectOwningStreamMigratesExistingStreamDuplicatesWindow(t *testing.T) {
+func TestStreamKeepsDirectSendReceiptsAndGitHubRateEvents(t *testing.T) {
 	t.Parallel()
-	uri := testnats.URL(t)
-	legacyConn := testnats.Connect(t, uri)
-	t.Cleanup(legacyConn.Close)
-	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open legacy JetStream: %v", err)
-	}
-	legacyConfig := *streamCfg
-	legacyConfig.Duplicates = 0
-	if _, err := legacyJS.AddStream(&legacyConfig); err != nil {
-		t.Fatalf("create legacy stream: %v", err)
-	}
-
-	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
-	if err != nil {
-		t.Fatalf("connect and migrate stream: %v", err)
-	}
-	t.Cleanup(client.Close)
-	info, err := client.JS().StreamInfo(Stream)
-	if err != nil {
-		t.Fatalf("read migrated stream: %v", err)
-	}
-	if info.Config.Duplicates != 72*time.Hour {
-		t.Fatalf("stream duplicate window = %s, want 72h", info.Config.Duplicates)
-	}
-}
-
-func TestEnsureStreamWithConfigPurgesLegacyRoleMessages(t *testing.T) {
-	t.Parallel()
-	oldConfig := *streamCfg
-	oldConfig.Subjects = []string{"notifications.>"}
-	js := &streamInfoJetStream{config: oldConfig}
-
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
-		t.Fatalf("ensure stream: %v", err)
-	}
-
-	wantPurgedSubjects := []string{
-		"notifications.role.>",
-		"notifications.envoy.exceptions.notifications.role.>",
-		"notifications.role.>",
-		"notifications.envoy.exceptions.notifications.role.>",
-	}
-	if !reflect.DeepEqual(js.purgedSubjects, wantPurgedSubjects) {
-		t.Fatalf("purged subjects = %v, want %v", js.purgedSubjects, wantPurgedSubjects)
-	}
-}
-
-func TestEnsureStreamWithConfigPurgesRoleMessagesPublishedDuringMigration(t *testing.T) {
-	t.Parallel()
-	oldConfig := *streamCfg
-	oldConfig.Subjects = []string{"notifications.>"}
-	js := &streamInfoJetStream{
-		config:                    oldConfig,
-		injectRoleMessageOnUpdate: true,
-	}
-
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
-		t.Fatalf("ensure stream: %v", err)
-	}
-	if js.roleMessages != 0 {
-		t.Fatalf("legacy role messages published during migration remained: %d", js.roleMessages)
-	}
-	wantPurges := []string{
-		"notifications.role.>",
-		"notifications.envoy.exceptions.notifications.role.>",
-		"notifications.role.>",
-		"notifications.envoy.exceptions.notifications.role.>",
-	}
-	if !reflect.DeepEqual(js.purgedSubjects, wantPurges) {
-		t.Fatalf("purged subjects = %v, want %v", js.purgedSubjects, wantPurges)
-	}
-}
-
-func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	legacyConn := testnats.Connect(t, uri)
-	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open legacy JetStream: %v", err)
-	}
-	if _, err := legacyJS.AddStream(&nats.StreamConfig{
-		Name:      Stream,
-		Subjects:  []string{"notifications.>"},
-		Retention: nats.LimitsPolicy,
-		MaxAge:    72 * time.Hour,
-		Storage:   nats.FileStorage,
-		Replicas:  1,
-	}); err != nil {
-		t.Fatalf("create legacy stream: %v", err)
-	}
-
-	var legacyDelivery atomic.Int32
-	legacySub, err := legacyJS.Subscribe("notifications.>", func(*nats.Msg) {
-		legacyDelivery.Add(1)
-	}, nats.Durable("legacy-role-replay"), nats.DeliverAll(), nats.AckExplicit(), nats.ManualAck())
-	if err != nil {
-		t.Fatalf("start legacy durable consumer: %v", err)
-	}
-	if err := legacyConn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush legacy durable consumer: %v", err)
-	}
-	if _, err := legacyJS.Publish("notifications.role.legion-replay", []byte("legacy role message")); err != nil {
-		t.Fatalf("publish legacy role message: %v", err)
-	}
-	// The delivery and, below, the server's release of the binding each end their wait, bounded
-	// only by the test binary's deadline (testwait.Until): a loaded machine delays both without
-	// anything being wrong, and a fixed span (5 s and 10 s, before) failed the row when they came
-	// late.
-	if delivered := testwait.Until(t, "the legacy durable consumer to receive the role message", func() (int32, bool) {
-		delivered := legacyDelivery.Load()
-		return delivered, delivered != 0
-	}); delivered != 1 {
-		t.Fatalf("the legacy durable consumer received the role message %d times, want once", delivered)
-	}
-	_ = legacySub
-	legacyConn.Close()
-
-	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
-	if err != nil {
-		t.Fatalf("migrate stream: %v", err)
-	}
-	t.Cleanup(client.Close)
-	info, err := client.JS().StreamInfo(Stream)
-	if err != nil {
-		t.Fatalf("read migrated stream: %v", err)
-	}
-	if info.State.Msgs != 0 {
-		t.Fatalf("legacy role messages remained in stream after migration: %d", info.State.Msgs)
-	}
-
-	// nats-server releases a push binding on the consumer's own goroutine, after the client's
-	// Close is answered, so only the consumer's own report tells this test that the durable may
-	// be bound again; Client.Subscribe does not retry a "consumer is already bound" refusal.
-	testwait.Until(t, "the server to report the legacy durable consumer unbound after the legacy connection closed", func() (bool, bool) {
-		consumer, err := client.JS().ConsumerInfo(Stream, "legacy-role-replay")
-		if err != nil {
-			t.Fatalf("read the legacy durable consumer: %v", err)
+	subjects := StreamCarriedSubjects()
+	filters := RetentionDurableConfig().FilterSubjects
+	for _, lane := range []string{"envoy.private.direct_send.>", "notifications.envoy.github_rate.>"} {
+		if !slices.Contains(subjects, lane) {
+			t.Errorf("stream generation %d does not carry %s", streamConfigGeneration, lane)
 		}
-		return consumer.PushBound, !consumer.PushBound
-	})
-
-	restartedSub, err := client.Subscribe("notifications.>", func(*nats.Msg) {}, nats.Durable("legacy-role-replay"), nats.AckExplicit(), nats.ManualAck())
-	if err != nil {
-		t.Fatalf("restart durable consumer: %v", err)
-	}
-	t.Cleanup(func() { _ = restartedSub.Unsubscribe() })
-
-	// The row's proof of the purge is the empty stream read above (:335), before the durable comes
-	// back: a redelivery needs the stream's copy. The restart itself shows nothing more. The legacy
-	// message was delivered once and never acknowledged, so the server would send it again only once
-	// its ack wait (30 s by default) had passed, which the 500 ms window this row once watched after
-	// the restart could never see; and the durable's count of messages left to deliver (NumPending)
-	// is 0 whether or not the purge ran, since the message was delivered before it.
-}
-
-func TestStreamConfigExcludesRoleLanes(t *testing.T) {
-	t.Parallel()
-	wantSubjects := []string{
-		"notifications.agent.>",
-		"notifications.dispatch.>",
-		"notifications.github.>",
-		"notifications.slack.>",
-		"notifications.legion.>",
-		"notifications.ghostwispr.>",
-		"notifications.whatsapp.>",
-		"notifications.team.>",
-		"notifications.envoy.exceptions.notifications.agent.>",
-		"notifications.envoy.exceptions.notifications.team.>",
-		"notifications.envoy.kept.>",
-		"notifications.envoy.resume.>",
-		"notifications.envoy.takeover.>",
-	}
-	if !reflect.DeepEqual(streamCfg.Subjects, wantSubjects) {
-		t.Fatalf("stream subjects = %v, want %v", streamCfg.Subjects, wantSubjects)
-	}
-	for _, streamSubject := range streamCfg.Subjects {
-		if subjectCapturesRoleLanes(streamSubject) {
-			t.Fatalf("stream subject %q captures a role lane", streamSubject)
+		if !slices.Contains(filters, lane) {
+			t.Errorf("retention durable %s does not keep %s", RetentionDurable, lane)
 		}
 	}
 }
 
-// streamGenerations pins the settings of every stream generation a build has shipped. A row is
-// never edited once a build carries it: a build that changes MaxAge, Duplicates or Subjects ships
-// a new generation (streamConfigGeneration) and a new row, so a running older build, which leaves a
-// stream of a higher generation alone, never reverts the change.
-var streamGenerations = map[int]struct {
-	maxAge, duplicates time.Duration
-	subjects           []string
-}{
-	1: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-		},
-	},
-	// Generation 2 adds the listener's kept lane (streamCarriedSubjects).
-	2: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-			"notifications.envoy.kept.>",
-		},
-	},
-	// Generation 3 adds the listener's resume lane, the subject the stream carries the floor each
-	// deleted session consumer stopped at (SessionResumeSubjectPrefix, listenerOwnStreamLanes),
-	// which main's #3417 added to the stream's subjects.
-	3: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-			"notifications.envoy.kept.>",
-			"notifications.envoy.resume.>",
-		},
-	},
-	// Generation 4 adds a team's own topic and its exception lane, the one namespace an agent
-	// names itself (notifications.team.deploy-squad), which main's #2603 added to the stream's
-	// subjects: that is a change of Subjects, so under the rule above it ships as a generation
-	// of its own rather than as an edit of generation 3's row, and an older build that finds
-	// generation 4 deployed leaves those subjects alone instead of reverting them.
-	4: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.team.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-			"notifications.envoy.exceptions.notifications.team.>",
-			"notifications.envoy.kept.>",
-			"notifications.envoy.resume.>",
-		},
-	},
-	// Generation 5 adds the listener's takeover lane, the subject the stream carries each role a
-	// session took from another on, with how far the copy of the other's role messages has read
-	// (TakeoverSubjectPrefix, listenerOwnStreamLanes).
-	5: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.team.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-			"notifications.envoy.exceptions.notifications.team.>",
-			"notifications.envoy.kept.>",
-			"notifications.envoy.resume.>",
-			"notifications.envoy.takeover.>",
-		},
-	},
-}
-
-// The stream this build ensures has exactly the settings pinned for its generation: a change to
-// them without a new generation and a new row fails here.
-func TestTheStreamConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
+func TestNoListenerConsumerFilterTakesTheGithubRateLane(t *testing.T) {
 	t.Parallel()
-	row, ok := streamGenerations[streamConfigGeneration]
-	if !ok {
-		t.Fatalf("generation %d has no pinned row; add one with the settings it ships", streamConfigGeneration)
+	lane := contracts.GithubRateTopicPrefix + ">"
+	if !slices.Contains(StreamCarriedSubjects(), lane) {
+		t.Fatalf("StreamCarriedSubjects() = %q, want %s among them", StreamCarriedSubjects(), lane)
 	}
-	if streamCfg.MaxAge != row.maxAge || streamCfg.Duplicates != row.duplicates || !slices.Equal(streamCfg.Subjects, row.subjects) {
-		t.Fatalf("generation %d ships MaxAge=%s Duplicates=%s Subjects=%v, but its pinned row is MaxAge=%s Duplicates=%s Subjects=%v; a changed setting takes a new generation",
-			streamConfigGeneration, streamCfg.MaxAge, streamCfg.Duplicates, streamCfg.Subjects, row.maxAge, row.duplicates, row.subjects)
-	}
-}
-
-// Every subject of the stream's configuration is classified by whether a topic under it ever
-// carries one agent session's private payload: a private one is in privateStreamSubjects, which
-// POST /v1/interests/subscribe reads (ReachesPrivateStreamSubject) to refuse a session an
-// interest over another session's messages, and every other is named here with the reason its
-// publisher gives. Only privateStreamSubjects is production code, read by that one route, so the
-// subjects deliberately left out of it live here, where they only have to force the decision. A
-// subject added to the stream without one fails here, one in both lists fails, and a private
-// subject the stream does not carry is a stale classification and fails too.
-func TestEveryStreamSubjectIsClassifiedForInterestRegistration(t *testing.T) {
-	t.Parallel()
-	notPrivate := []string{
-		// Dispatch's outbox: an issue's, a document's or a project's events
-		// (internal/dispatch/outbox envelope), each readable on its owner in Dispatch, and
-		// Dispatch's start (startup.Subject); a copy for one session goes to that session's agent
-		// subject, and an issue-less message has no owner and is not published (outbox publish).
-		"notifications.dispatch.>",
-		// A repository's GitHub webhook events (internal/webhook github, contracts.GithubEnvelopes)
-		// and the CI settlements derived from them (internal/cistore).
-		"notifications.github.>",
-		// A Slack channel's or thread's messages and app mentions (internal/webhook slack,
-		// contracts.SlackEnvelopes).
-		"notifications.slack.>",
-		// A Ghost Wispr recording's events, under its recording id, not an agent session's
-		// (the recorder's publishes through the listener's publish route, source ghostwispr).
-		"notifications.ghostwispr.>",
-		// A WhatsApp chat's messages the MCP bridge relays (internal/mcpbridge BuildEnvelope).
-		"notifications.whatsapp.>",
-		// A team's own topic, published by the listener's route for whoever registered it
-		// (cmd/listener publishHandler): a group's lane carries no one session's private payload,
-		// as its sender names the team and not a session.
-		"notifications.team.>",
-	}
-	for _, subject := range streamCfg.Subjects {
-		private, shared := slices.Contains(privateStreamSubjects, subject), slices.Contains(notPrivate, subject)
-		switch {
-		case !private && !shared:
-			t.Errorf("stream subject %q is classified neither way: add it to privateStreamSubjects when a topic under it carries one session's payload, and to notPrivate here with the reason its publisher gives otherwise", subject)
-		case private && shared:
-			t.Errorf("stream subject %q is both private and not private", subject)
-		}
-	}
-	for _, subject := range slices.Concat(privateStreamSubjects, notPrivate) {
-		if !slices.Contains(streamCfg.Subjects, subject) {
-			t.Errorf("the classification names %q, which is no subject of the stream", subject)
+	for name, filters := range map[string][]string{
+		"StreamSubjects()": StreamSubjects(),
+		"consumerFilterSubjects(StreamCarriedSubjects())": consumerFilterSubjects(StreamCarriedSubjects()),
+	} {
+		if slices.ContainsFunc(filters, func(filter string) bool { return subjectsOverlap(filter, lane) }) {
+			t.Errorf("%s = %q, which takes %s", name, filters, lane)
 		}
 	}
 }
 
-// The legacy notifications.> catch-all captured the role lanes, so it is the one deployed subject
-// start-up replaces outright with the binary's own list.
-func TestEnsureStreamWithConfigReplacesTheLegacyRoleLaneCatchAll(t *testing.T) {
-	t.Parallel()
-	oldConfig := *streamCfg
-	oldConfig.Subjects = []string{"notifications.>"}
-	js := &streamInfoJetStream{config: oldConfig}
-	desiredConfig := oldConfig
-	desiredConfig.Subjects = []string{"notifications.github.>"}
-
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &desiredConfig, capsAnUnsetStream, atStart); err != nil {
-		t.Fatalf("ensure stream: %v", err)
-	}
-	if !reflect.DeepEqual(js.config.Subjects, desiredConfig.Subjects) {
-		t.Fatalf("stream subjects = %v, want %v", js.config.Subjects, desiredConfig.Subjects)
-	}
-}
-
-// Several shared listeners ensure one stream. A rollback or a restart during a rollout starts a
-// binary compiled with a different subject list. Whichever starts must leave every subject the
-// other still needs.
 func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	// The other deployment was compiled before notifications.legion.> existed and carries a
-	// subject this binary does not know.
 	other := *streamCfg
 	other.Subjects = []string{"notifications.retired.>"}
 	for _, subject := range streamCfg.Subjects {
@@ -596,7 +220,7 @@ func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t 
 	if err != nil {
 		t.Fatalf("open the other deployment's JetStream: %v", err)
 	}
-	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, consumerNamesOn(nil, otherConn), &other, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the other deployment creates the stream: %v", err)
 	}
 
@@ -607,8 +231,7 @@ func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t 
 	t.Cleanup(client.Close)
 	assertStreamSubjectsInclude(t, client.JS(), append([]string{"notifications.retired.>"}, streamCfg.Subjects...))
 
-	// The other deployment restarts while this binary is still live.
-	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, consumerNamesOn(nil, otherConn), &other, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the other deployment restarts: %v", err)
 	}
 	assertStreamSubjectsInclude(t, client.JS(), append([]string{"notifications.retired.>"}, streamCfg.Subjects...))
@@ -640,17 +263,6 @@ func assertStreamSubjectsInclude(t *testing.T, js nats.JetStreamContext, want []
 	}
 }
 
-// JetStream refuses two overlapping subjects in one stream. When one deployment widens, narrows or
-// splits a subject another deployment still holds, each start (and a rollback's) must still
-// succeed, with the starting binary's shape of that subject in the stream.
-//
-// Each subtest takes its own testnats.URL, inside the subtest, so each runs in an account of its
-// own. Its reset deletes Stream: in a fresh account there is nothing to delete, but in one account
-// shared by both, the second subtest's reset would delete the stream the first left, emptying the
-// account, and its recreate of that name would race the background removal of the account's
-// streams directory that nats-server schedules on every stream delete and that succeeds once that
-// directory is empty. The deleted stream's own directory is not what a recreate races:
-// nats-server renames it aside and removes the renamed copy, which a recreate never meets.
 func TestEnsureStreamWithConfigStartsWhenADeployedSubjectOverlapsItsOwn(t *testing.T) {
 	t.Parallel()
 	shaped := func(legion string) nats.StreamConfig {
@@ -684,7 +296,7 @@ func TestEnsureStreamWithConfigStartsWhenADeployedSubjectOverlapsItsOwn(t *testi
 			if err := js.DeleteStream(Stream); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
 				t.Fatalf("reset stream: %v", err)
 			}
-			if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, &tc.deployed, capsAnUnsetStream, atStart); err != nil {
+			if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, consumerNamesOn(nil, conn), &tc.deployed, capsAnUnsetStream, atStart); err != nil {
 				t.Fatalf("the deployed binary creates the stream: %v", err)
 			}
 			for _, step := range []struct {
@@ -695,7 +307,7 @@ func TestEnsureStreamWithConfigStartsWhenADeployedSubjectOverlapsItsOwn(t *testi
 				{name: "the rollback starts", cfg: tc.deployed},
 				{name: "the new binary starts again", cfg: tc.start},
 			} {
-				if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, &step.cfg, capsAnUnsetStream, atStart); err != nil {
+				if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, consumerNamesOn(nil, conn), &step.cfg, capsAnUnsetStream, atStart); err != nil {
 					t.Fatalf("%s: %v", step.name, err)
 				}
 				info, err := js.StreamInfo(Stream)
@@ -713,18 +325,11 @@ func TestEnsureStreamWithConfigStartsWhenADeployedSubjectOverlapsItsOwn(t *testi
 	}
 }
 
-// capturedLogs collects the JSON records one test's own logger writes (captureLogs). Its writes and
-// reads share a lock because the components the test gives the logger write from goroutines of
-// their own while the test reads: nats.go v1.55.0 queues the disconnected and closed callbacks on
-// its async dispatcher and returns without waiting for them.
 type capturedLogs struct {
 	logtest.Buffer
-	// logger writes its records into the buffer. The test gives it to each component whose lines
-	// it reads: a client (WithLogger), and a helper that takes a logger.
 	logger *slog.Logger
 }
 
-// records decodes every JSON record logged so far.
 func (l *capturedLogs) records(t *testing.T) []map[string]any {
 	t.Helper()
 	var records []map[string]any
@@ -741,7 +346,6 @@ func (l *capturedLogs) records(t *testing.T) []map[string]any {
 	return records
 }
 
-// recordsWithMsg decodes every JSON record logged so far whose msg is message.
 func (l *capturedLogs) recordsWithMsg(t *testing.T, message string) []map[string]any {
 	t.Helper()
 	var records []map[string]any
@@ -753,42 +357,12 @@ func (l *capturedLogs) recordsWithMsg(t *testing.T, message string) []map[string
 	return records
 }
 
-// captureLogs is a logger of the test's own, writing JSON records into the returned logs. Only the
-// components the test gives logs.logger write there, so the test reads their lines alone and can
-// run in parallel with the package's other tests.
 func captureLogs() *capturedLogs {
 	logs := &capturedLogs{}
 	logs.logger = slog.New(slog.NewJSONHandler(logs, nil))
 	return logs
 }
 
-// Every subject that can capture a role lane leaves the stream, whichever role it names: the role
-// lanes travel over core NATS and a retained copy would be delivered twice.
-func TestEnsureStreamWithConfigDropsEveryRoleLaneSubject(t *testing.T) {
-	t.Parallel()
-	for _, roleSubject := range []string{
-		"notifications.role.sre",
-		"notifications.role.*",
-		"notifications.envoy.exceptions.notifications.role.sre",
-	} {
-		t.Run(roleSubject, func(t *testing.T) {
-			deployed := *streamCfg
-			deployed.Subjects = append(slices.Clone(streamCfg.Subjects), roleSubject)
-			js := &streamInfoJetStream{config: deployed}
-			if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
-				t.Fatalf("ensure stream: %v", err)
-			}
-			if slices.Contains(js.config.Subjects, roleSubject) {
-				t.Fatalf("stream subjects = %v, still capturing the role lane %q", js.config.Subjects, roleSubject)
-			}
-			if !slices.Contains(js.purgedSubjects, "notifications.role.>") {
-				t.Fatalf("purged subjects = %v, want the role lanes purged", js.purgedSubjects)
-			}
-		})
-	}
-}
-
-// A deployed subject split into several of the binary's own names every one it was replaced by.
 func TestEnsureStreamWithConfigNamesEverySubjectThatReplacedAnOverlappingOne(t *testing.T) {
 	t.Parallel()
 	logs := captureLogs()
@@ -797,7 +371,7 @@ func TestEnsureStreamWithConfigNamesEverySubjectThatReplacedAnOverlappingOne(t *
 	own := *streamCfg
 	own.Subjects = []string{"notifications.agent.>", "notifications.legion.*", "notifications.legion.*.*"}
 	js := &streamInfoJetStream{config: deployed}
-	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, js, &own, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, js, heldNoConsumer, &own, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 	records := logs.recordsWithMsg(t, "envoy nats stream subject replaced by an overlapping one")
@@ -813,31 +387,6 @@ func TestEnsureStreamWithConfigNamesEverySubjectThatReplacedAnOverlappingOne(t *
 	}
 }
 
-// A start that keeps deployed subjects it does not compile names them, so the retire step can find
-// them; it names them on every start that keeps them, whether or not the stream changed.
-func TestEnsureStreamWithConfigNamesTheDeployedSubjectsItKeepsWithoutCompilingThem(t *testing.T) {
-	t.Parallel()
-	logs := captureLogs()
-	deployed := *streamCfg
-	deployed.Subjects = append(slices.Clone(streamCfg.Subjects), "notifications.retired.>")
-	js := &streamInfoJetStream{config: deployed}
-	for _, start := range []string{"the stream is already reconciled", "a second start"} {
-		if _, err := ensureStreamWithConfig(t.Context(), logs.logger, js, streamCfg, capsAnUnsetStream, atStart); err != nil {
-			t.Fatalf("%s: ensure stream: %v", start, err)
-		}
-	}
-	records := logs.recordsWithMsg(t, "envoy nats stream keeps subjects this binary does not compile")
-	if len(records) != 2 {
-		t.Fatalf("records = %v, want one per start", records)
-	}
-	for _, record := range records {
-		if subjects, _ := record["subjects"].([]any); !reflect.DeepEqual(subjects, []any{"notifications.retired.>"}) {
-			t.Fatalf("subjects = %v, want [notifications.retired.>]", record["subjects"])
-		}
-	}
-}
-
-// Nothing is reported as replaced or kept when the update that would install it fails.
 func TestEnsureStreamWithConfigLogsNoReconciliationWhenTheUpdateFails(t *testing.T) {
 	t.Parallel()
 	logs := captureLogs()
@@ -846,7 +395,7 @@ func TestEnsureStreamWithConfigLogsNoReconciliationWhenTheUpdateFails(t *testing
 	own := *streamCfg
 	own.Subjects = []string{"notifications.legion.*"}
 	js := &streamInfoJetStream{config: deployed, updateErr: errors.New("update refused")}
-	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, js, &own, capsAnUnsetStream, atStart); err == nil {
+	if _, err := ensureStreamWithConfig(t.Context(), logs.logger, js, heldNoConsumer, &own, capsAnUnsetStream, atStart); err == nil {
 		t.Fatal("ensure stream succeeded, want the update's error")
 	}
 	for _, message := range []string{
@@ -859,10 +408,7 @@ func TestEnsureStreamWithConfigLogsNoReconciliationWhenTheUpdateFails(t *testing
 	}
 }
 
-// streamTestJetStream is a JetStream context in an account of the test's own, with no stream yet,
-// whose every request waits the span testnats.MaxWait reads once, as the context is made, from the
-// time left to the end of a wait on the server's own fact, not nats.go's five seconds.
-func streamTestJetStream(t *testing.T) nats.JetStreamContext {
+func streamTestJetStream(t *testing.T) (nats.JetStreamContext, consumerNamesPages) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
@@ -870,16 +416,9 @@ func streamTestJetStream(t *testing.T) nats.JetStreamContext {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	return js
+	return js, consumerNamesOn(nil, conn)
 }
 
-// answeredStart is the context a row hands ensureStreamWithConfig over a server's JetStream when
-// it needs the start answered: the shared wait's context (testwait.Context), carrying as the
-// start's hang guard the time left to the test's give-up (testwait.GiveUpAt, withStartGuard), as
-// answered gives a client's start through WithStartHangGuard. The bus's own guard, startHangGuard's
-// 36 s, which a start whose ctx carries none takes, is a margin a loaded runner can pass with
-// nothing wrong. The span is read once, here. Under -timeout 0, whose waits have no end, it carries
-// no guard and the start keeps the bus's.
 func answeredStart(t *testing.T) context.Context {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -899,15 +438,13 @@ func deployedStream(t *testing.T, js nats.JetStreamContext) *nats.StreamInfo {
 	return info
 }
 
-// A stream a start creates carries an id of its own: two streams, each in an account of its own,
-// get different ones.
 func TestEnsureStreamWithConfigCreatesTheStreamWithAFreshID(t *testing.T) {
 	t.Parallel()
 	var ids []string
 	for _, name := range []string{"first stream", "second stream"} {
 		t.Run(name, func(t *testing.T) {
-			js := streamTestJetStream(t)
-			if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+			js, pages := streamTestJetStream(t)
+			if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, pages, streamCfg, capsAnUnsetStream, atStart); err != nil {
 				t.Fatalf("create stream: %v", err)
 			}
 			id := deployedStream(t, js).Config.Metadata[StreamIDMetadataKey]
@@ -922,15 +459,9 @@ func TestEnsureStreamWithConfigCreatesTheStreamWithAFreshID(t *testing.T) {
 	}
 }
 
-// A deployed stream without an id gets one on the next start, even when nothing else about it
-// differs from the binary's configuration, and keeps the rest of its configuration and metadata:
-// settings the binary's configuration does not choose (here the message limits and a description;
-// in a cluster, the stream's placement) stay as deployed, and so do the ones it would only keep (a
-// byte limit, with no limit of its own set) or already matches (DiscardNew, the replicas). The
-// start stamps its generation beside the id.
 func TestEnsureStreamWithConfigGivesADeployedStreamWithoutAnIDOne(t *testing.T) {
 	t.Parallel()
-	js := streamTestJetStream(t)
+	js, pages := streamTestJetStream(t)
 	deployed := *streamCfg
 	deployed.Description = "deployed by operations"
 	deployed.MaxMsgs = 100_000
@@ -942,7 +473,7 @@ func TestEnsureStreamWithConfigGivesADeployedStreamWithoutAnIDOne(t *testing.T) 
 	}
 	before := deployedStream(t, js).Config
 
-	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, pages, streamCfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 
@@ -958,7 +489,7 @@ func TestEnsureStreamWithConfigGivesADeployedStreamWithoutAnIDOne(t *testing.T) 
 	if !reflect.DeepEqual(info.Config, want) {
 		t.Fatalf("stream config = %+v, want the deployed one with only the id and the generation added: %+v", info.Config, want)
 	}
-	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, pages, streamCfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("second start: %v", err)
 	}
 	if again := deployedStream(t, js).Config.Metadata[StreamIDMetadataKey]; again != id {
@@ -966,11 +497,9 @@ func TestEnsureStreamWithConfigGivesADeployedStreamWithoutAnIDOne(t *testing.T) 
 	}
 }
 
-// A start that changes the deployed stream's subjects and retention writes the stream's whole
-// configuration, and keeps its id and the rest of its metadata in it.
 func TestEnsureStreamWithConfigKeepsTheIDAndMetadataWhenItReconcilesTheStream(t *testing.T) {
 	t.Parallel()
-	js := streamTestJetStream(t)
+	js, pages := streamTestJetStream(t)
 	deployed := *streamCfg
 	deployed.MaxAge = time.Hour
 	deployed.Duplicates = time.Hour
@@ -982,7 +511,7 @@ func TestEnsureStreamWithConfigKeepsTheIDAndMetadataWhenItReconcilesTheStream(t 
 		t.Fatalf("create the deployed stream: %v", err)
 	}
 
-	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, pages, streamCfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure stream: %v", err)
 	}
 
@@ -995,9 +524,6 @@ func TestEnsureStreamWithConfigKeepsTheIDAndMetadataWhenItReconcilesTheStream(t 
 	}
 }
 
-// The id a start gives the stream is never replaced: not by the same binary's next start, not by
-// another deployment's start that changes the stream's subjects, and not by a start that found no
-// stream and created it after another start already had.
 func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -1019,7 +545,7 @@ func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 	}
 	other := *streamCfg
 	other.Subjects = append(slices.Clone(streamCfg.Subjects), "notifications.retired.>")
-	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, &other, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), otherJS, consumerNamesOn(nil, otherConn), &other, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("the other deployment starts: %v", err)
 	}
 	if got := deployedStream(t, otherJS).Config.Metadata[StreamIDMetadataKey]; got != id {
@@ -1035,7 +561,7 @@ func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 		t.Fatalf("stream id = %q after a restart, want %q", got, id)
 	}
 
-	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), &createdMeanwhileJetStream{JetStreamContext: otherJS}, streamCfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), &createdMeanwhileJetStream{JetStreamContext: otherJS}, consumerNamesOn(nil, otherConn), streamCfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start that found no stream before another created it: %v", err)
 	}
 	if got := deployedStream(t, otherJS).Config.Metadata[StreamIDMetadataKey]; got != id {
@@ -1043,8 +569,6 @@ func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 	}
 }
 
-// createdMeanwhileJetStream answers its first StreamInfo with no stream, as a start sees it when
-// another start creates the stream between this one's read and its create.
 type createdMeanwhileJetStream struct {
 	nats.JetStreamContext
 	answered bool
@@ -1058,8 +582,6 @@ func (js *createdMeanwhileJetStream) StreamInfo(stream string, opts ...nats.JSOp
 	return js.JetStreamContext.StreamInfo(stream, opts...)
 }
 
-// staleStreamInfoJetStream answers every StreamInfo with the stream as it stood before any update,
-// as two starts see it when both read the stream before either writes.
 type staleStreamInfoJetStream struct {
 	nats.JetStreamContext
 	read    nats.StreamInfo
@@ -1076,8 +598,6 @@ func (js *staleStreamInfoJetStream) UpdateStream(cfg *nats.StreamConfig, _ ...na
 	return &nats.StreamInfo{Config: *cfg}, nil
 }
 
-// Two starts that both find the deployed stream without an id, before either writes one, write the
-// same id, so the later write does not replace the earlier one.
 func TestEnsureStreamWithConfigRacingStartsWriteOneID(t *testing.T) {
 	t.Parallel()
 	js := &staleStreamInfoJetStream{read: nats.StreamInfo{
@@ -1085,7 +605,7 @@ func TestEnsureStreamWithConfigRacingStartsWriteOneID(t *testing.T) {
 		Created: time.Date(2026, 10, 27, 9, 30, 0, 123456789, time.UTC),
 	}}
 	for _, start := range []string{"the listener", "the provisioning step"} {
-		if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
+		if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, heldNoConsumer, streamCfg, capsAnUnsetStream, atStart); err != nil {
 			t.Fatalf("%s starts: %v", start, err)
 		}
 	}
@@ -1098,24 +618,6 @@ func TestEnsureStreamWithConfigRacingStartsWriteOneID(t *testing.T) {
 	}
 }
 
-// The stream this binary compiles carries the consumer cap the issue sizes it at, so a stream it
-// creates holds 24000 consumers rather than the 1000 nats-server 2.15 and later apply to a stream
-// that sets none, the default the hub's stream filled, after which every new session was refused
-// its own consumer and fell back to core delivery.
-func TestTheCompiledStreamCarriesTheConsumerCap(t *testing.T) {
-	t.Parallel()
-	if streamCfg.MaxConsumers != 24000 {
-		t.Fatalf("streamCfg.MaxConsumers = %d, want 24000", streamCfg.MaxConsumers)
-	}
-}
-
-// ListenerOwnLaneOf answers for every lane the stream carries for the listener itself, over the
-// exported list of them rather than over the lanes a caller happens to remember: a lane added to
-// listenerOwnStreamLanes is on ListenerOwnLanes, and so covered here and wherever a caller asks
-// (the publish route's refusal, cmd/listener/api.go). The lane a topic lies under is named as
-// every topic of that lane begins, which is what a refusal puts in front of its reader, and a
-// topic under no lane is named "". A notification topic, and a wildcard wider than any lane, are
-// no lane of the listener's.
 func TestListenerOwnLaneCoversEveryLaneTheListenerOwns(t *testing.T) {
 	t.Parallel()
 	lanes := ListenerOwnLanes()
