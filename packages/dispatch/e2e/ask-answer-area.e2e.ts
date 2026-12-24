@@ -366,7 +366,7 @@ test("an open ask and the reply box under an answered ask in Threads send a pick
     await page.goto(threadsPath(issue.key, decided.id));
     const replyBox = await openAskReply(page, decided.id);
     await pickPlanner(replyBox.getByLabel("Reply"), "Over to ");
-    await replyBox.getByRole("button", { exact: true, name: "Reply" }).click();
+    await replyBox.getByRole("button", { exact: true, name: "Send" }).click();
     await expect.poll(() => comments.map((write) => write.input)).toHaveLength(2);
     expect(comments[1]?.input).toEqual({
       ask_id: decided.id,
@@ -410,7 +410,7 @@ test("an ask draft keeps its picked mention when its box closes and opens again 
     await expect(replyBox.getByRole("list", { name: "Mention targets" })).toContainText(
       PLANNER_TARGET
     );
-    await replyBox.getByRole("button", { exact: true, name: "Reply" }).click();
+    await replyBox.getByRole("button", { exact: true, name: "Send" }).click();
     await expect
       .poll(() => comments.map((write) => write.input))
       .toEqual([{ ask_id: decided.id, body: `Over to ${plannerMention}` }]);
@@ -492,7 +492,7 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
 
     await gotoOnceAnswerSettles(page, ask.id, threadsPath(issue.key, decided.id));
     const turn = await openAskReply(page, decided.id);
-    const reply = turn.getByRole("button", { exact: true, name: "Reply" });
+    const reply = turn.getByRole("button", { exact: true, name: "Send" });
     await reply.focus();
     await expect(reply).toBeFocused();
     await expect(reply).toBeDisabled();

@@ -37,11 +37,11 @@ function handoff(id: string, version: number, summary: string, at: string): Hand
   };
 }
 
-test("the address of a handoff opens the Conversation tab with that handoff's card open", async () => {
+test("a handoff address opens and focuses that version in Threads", async () => {
   const handoffs = [
     handoff(NEWER, 2, "Second pass", "2026-09-10T09:05:00Z"),
     handoff(ADDRESSED, 1, "First pass", "2026-09-10T09:00:00Z"),
-  ];
+  ] as const;
   const listed: HandoffSummary[] = handoffs.map(({ body: _body, ...summary }) => summary);
   const state = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
   const reads = [
@@ -51,6 +51,15 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
+    spyOn(api, "listAskThreads").mockResolvedValue({ before: null, remaining: 0, threads: [] }),
+    spyOn(api, "listMessageThreads").mockResolvedValue({ before: null, remaining: 0, threads: [] }),
+    spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: handoffs[0].created_at,
+      limit: 100,
+      offset: 0,
+      rows: [],
+      total: 0,
+    }),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
@@ -102,34 +111,19 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
   );
 
   try {
-    await screen.findByRole("tab", { name: "Conversation", selected: true });
-    const card = await waitFor(() => {
-      const found = document.querySelector<HTMLElement>(`[data-turn="handoff:${ADDRESSED}"]`);
-      expect(found, "the Conversation tab draws no card of the handoff the address names").not.toBe(
-        null
-      );
-      return found as HTMLElement;
-    });
-    expect(card.getAttribute("aria-current"), "the handoff's card is not the one marked").toBe(
-      "true"
-    );
-    await waitFor(() =>
-      expect(
-        within(card).getByRole("button", { name: "Hide fields" }),
-        "the address left the handoff's fields shut"
-      ).toHaveAttribute("aria-expanded", "true")
-    );
+    await screen.findByRole("tab", { name: /^Threads(?: |$)/, selected: true });
+    const heading = await screen.findByRole("heading", { name: "implement handoff, version 1" });
+    const card = heading.closest("article");
+    if (card === null) throw new Error("Threads drew no record for the addressed handoff");
+    expect(card).toHaveAttribute("data-thread-handoff", ADDRESSED);
+    expect(card).toHaveAttribute("aria-current", "true");
     await within(card).findByText("First pass");
     await waitFor(() =>
-      expect(landed, "the address did not bring the handoff's card into view").toContain(card)
+      expect(landed, "the address did not bring the handoff's heading into view").toContain(heading)
     );
-    const other = document.querySelector<HTMLElement>(`[data-turn="handoff:${NEWER}"]`);
-    if (other === null) throw new Error("the Conversation tab draws no card of the newer handoff");
-    expect(other.getAttribute("aria-current")).toBe(null);
-    expect(within(other).getByRole("button", { name: "Show fields" })).toHaveAttribute(
-      "aria-expanded",
-      "false"
-    );
+    expect(heading).toHaveFocus();
+    expect(document.querySelector(`[data-thread-handoff="${NEWER}"]`)).toBeNull();
+    expect(screen.queryByText("Second pass")).toBeNull();
     expect(getHandoff.mock.calls, "the page read a body the address did not open").toEqual([
       [ADDRESSED],
     ]);
