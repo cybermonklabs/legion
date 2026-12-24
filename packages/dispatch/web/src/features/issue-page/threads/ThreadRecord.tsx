@@ -213,11 +213,16 @@ export function OpenedRecord({
       <RecordEntry
         author={nameOf(post.author, names)}
         delivery={
-          !defaultPage || (post.deliveries ?? []).length === 0 ? undefined : "in_reply_to" in post ? (
+          !defaultPage || (post.deliveries ?? []).length === 0 ? undefined : "in_reply_to" in
+            post ? (
             <MessageRecordDelivery
-              answeredBy={record.kind === "message" ? record.replies.find(
-                (reply) => reply.in_reply_to === post.id && reply.author.kind === "session"
-              )?.author : undefined}
+              answeredBy={
+                record.kind === "message"
+                  ? record.replies.find(
+                      (reply) => reply.in_reply_to === post.id && reply.author.kind === "session"
+                    )?.author
+                  : undefined
+              }
               issueKey={issue.key}
               post={post}
               target={messageTarget?.target ?? null}
@@ -375,7 +380,12 @@ export function OpenedRecord({
         {entries}
       </ol>
       {defaultPage && record.kind === "comment" && record.id === record.thread ? (
-        <RecordCommentActions closed={closed} issueKey={issue.key} key={record.id} root={record.root} />
+        <RecordCommentActions
+          closed={closed}
+          issueKey={issue.key}
+          key={record.id}
+          root={record.root}
+        />
       ) : null}
       {foot === null ? null : <div data-thread-box="foot">{foot}</div>}
     </article>

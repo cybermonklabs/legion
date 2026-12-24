@@ -28,6 +28,7 @@ import { type ThreadRecord, threadRecords } from "./thread-records";
 const SIDE_BY_SIDE_QUERY = "(min-width: 64rem)";
 
 interface DrawnRecord {
+  readonly address: string | undefined;
   readonly record: ThreadRecord;
   readonly thread: readonly ThreadRecord[];
 }
@@ -45,7 +46,8 @@ export function ThreadsView({
 }): ReactNode {
   const { hash, search, state } = useLocation();
   const navigate = useNavigate();
-  const record = addressedEntry ?? issueAddress(route, search, hash, primarySpec(issue)?.slug).record;
+  const record =
+    addressedEntry ?? issueAddress(route, search, hash, primarySpec(issue)?.slug).record;
   const handoffId = defaultPage && route.kind === "handoff" ? route.handoffId : undefined;
   const wide = useMediaQuery(SIDE_BY_SIDE_QUERY);
   const lists = useThreadLists(issue);
@@ -77,7 +79,7 @@ export function ThreadsView({
   const found = held ?? (lookup.kind === "found" ? lookup.record : undefined);
   const lastDrawn = useRef<DrawnRecord | undefined>(undefined);
   const kept =
-    found === undefined && lookup.kind === "reading" && lastDrawn.current?.record.id === record
+    found === undefined && lookup.kind === "reading" && lastDrawn.current?.address === record
       ? lastDrawn.current
       : undefined;
   const opened = found ?? kept?.record;
@@ -89,7 +91,8 @@ export function ThreadsView({
         ? lookup.thread
         : [...lists.records.values()].filter((one) => one.thread === opened.thread));
   useLayoutEffect(() => {
-    lastDrawn.current = opened === undefined ? undefined : { record: opened, thread };
+    lastDrawn.current =
+      opened === undefined ? undefined : { address: record, record: opened, thread };
   });
   if (placing !== undefined && opened !== undefined) {
     setPlacing(undefined);
@@ -136,7 +139,7 @@ export function ThreadsView({
         </button>
       )}
       {handoffId !== undefined ? (
-        <ThreadHandoff handoffId={handoffId} issueKey={issue.key} />
+        <ThreadHandoff addressActs={addressActs} handoffId={handoffId} issueKey={issue.key} />
       ) : record !== undefined ? (
         opened !== undefined ? (
           <OpenedRecord

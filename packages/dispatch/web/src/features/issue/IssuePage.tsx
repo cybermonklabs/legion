@@ -41,7 +41,12 @@ import {
 } from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { PlanTab } from "../plan/PlanTab";
-import { buildIssuePath, type IssueRoute, type IssueTab, parseIssuePath } from "../refs/page-routes";
+import {
+  buildIssuePath,
+  type IssueRoute,
+  type IssueTab,
+  parseIssuePath,
+} from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -77,7 +82,12 @@ export function IssuePage(): ReactNode {
     return <NotFoundPage />;
   }
   if (route.kind === "conversation") {
-    return <Navigate replace to={{ pathname: buildIssuePath({ key: route.key, kind: "threads" }), search, hash }} />;
+    return (
+      <Navigate
+        replace
+        to={{ pathname: buildIssuePath({ key: route.key, kind: "threads" }), search, hash }}
+      />
+    );
   }
   return (
     <FollowingReaderActsProvider>
@@ -249,7 +259,6 @@ function SpecDocument({
   );
 }
 
-
 function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const {
     artifactFailure,
@@ -319,7 +328,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       setArtifactShowDiff(false);
     }
   }, []);
-
 
   const priorityWrite = useIssuePriority(
     route.key,
@@ -409,20 +417,20 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     }
   }, [activeTab, theBoxThatScrollsIt]);
 
-  const [activatedTabs, setActivatedTabs] = useState<
-    Record<Exclude<IssueTab, "threads">, boolean>
-  >(() => ({
-    activity: activeTab === "activity",
-    artifacts: activeTab === "artifacts",
-    children: activeTab === "children",
-    collaborators: activeTab === "collaborators",
-    dashboard: activeTab === "dashboard",
-    decisions: activeTab === "decisions",
-    plan: activeTab === "plan",
-    spec: activeTab === "spec",
-    steps: activeTab === "steps",
-    verification: activeTab === "verification",
-  }));
+  const [activatedTabs, setActivatedTabs] = useState<Record<Exclude<IssueTab, "threads">, boolean>>(
+    () => ({
+      activity: activeTab === "activity",
+      artifacts: activeTab === "artifacts",
+      children: activeTab === "children",
+      collaborators: activeTab === "collaborators",
+      dashboard: activeTab === "dashboard",
+      decisions: activeTab === "decisions",
+      plan: activeTab === "plan",
+      spec: activeTab === "spec",
+      steps: activeTab === "steps",
+      verification: activeTab === "verification",
+    })
+  );
   if (activeTab !== "threads" && !activatedTabs[activeTab]) {
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }

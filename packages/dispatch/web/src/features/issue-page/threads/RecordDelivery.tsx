@@ -5,14 +5,23 @@ import { api } from "../../../api/client";
 import type { Actor, CommentWithTrees, MessageWithTrees } from "../../../api/types";
 import { deliveryAttempts } from "../../agents/attempts";
 import { CommentDeliveryList, recipientOf } from "../../conversation/ConversationCards";
-import { commentDeliveries, type CommentDeliveryAttempt } from "../../conversation/conversation-model";
+import {
+  type CommentDeliveryAttempt,
+  commentDeliveries,
+} from "../../conversation/conversation-model";
 import { MODE_LABELS, resendable } from "../../conversation/delivery";
 import { DeliveryRetry, DeliveryStatus } from "../../conversation/TargetedMessageCard";
 import { type AgentPart, useAgentText } from "../../refs/AgentName";
 import { postDeletion } from "../../refs/post-marks";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
 
-export function CommentRecordDelivery({ issueKey, post }: { readonly issueKey: string; readonly post: CommentWithTrees }): ReactNode {
+export function CommentRecordDelivery({
+  issueKey,
+  post,
+}: {
+  readonly issueKey: string;
+  readonly post: CommentWithTrees;
+}): ReactNode {
   const client = useQueryClient();
   const text = useAgentText(post);
   const retry = useKeyedWrite({
@@ -26,7 +35,8 @@ export function CommentRecordDelivery({ issueKey, post }: { readonly issueKey: s
         client.invalidateQueries({ queryKey: ["asks", issueKey] }),
       ]);
     },
-    write: ({ attempt }, bounds) => api.createCommentDelivery(post.id, attempt.target, attempt.delivery, bounds),
+    write: ({ attempt }, bounds) =>
+      api.createCommentDelivery(post.id, attempt.target, attempt.delivery, bounds),
   });
   return (
     <>
@@ -42,7 +52,12 @@ export function CommentRecordDelivery({ issueKey, post }: { readonly issueKey: s
   );
 }
 
-export function MessageRecordDelivery({ answeredBy, issueKey, post, target }: {
+export function MessageRecordDelivery({
+  answeredBy,
+  issueKey,
+  post,
+  target,
+}: {
   readonly answeredBy: Actor | undefined;
   readonly issueKey: string;
   readonly post: MessageWithTrees;
@@ -53,7 +68,8 @@ export function MessageRecordDelivery({ answeredBy, issueKey, post, target }: {
   const recipient = recipientOf(post.deliveries ?? [], target);
   const attempts = deliveryAttempts(post.deliveries ?? [], recipient, target);
   const retry = useKeyedWrite({
-    label: (mode: keyof typeof MODE_LABELS) => `Delivery to ${text.part(recipient)} again, as ${MODE_LABELS[mode]}`,
+    label: (mode: keyof typeof MODE_LABELS) =>
+      `Delivery to ${text.part(recipient)} again, as ${MODE_LABELS[mode]}`,
     method: "POST",
     onSuccess: () => client.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
     write: (mode, bounds) => api.createMessageDelivery(post.id, mode, bounds),
@@ -61,7 +77,12 @@ export function MessageRecordDelivery({ answeredBy, issueKey, post, target }: {
   const retryRow = answeredBy === undefined && resendable(postDeletion(post));
   return (
     <>
-      <DeliveryStatus answeredBy={answeredBy} deliveries={attempts} retryRow={retryRow} targetName={recipient} />
+      <DeliveryStatus
+        answeredBy={answeredBy}
+        deliveries={attempts}
+        retryRow={retryRow}
+        targetName={recipient}
+      />
       {retryRow ? (
         <DeliveryRetry
           capabilities={{ tabTarget: target }}

@@ -71,7 +71,9 @@ export function useThreadLookup(
   const message = useQuery({ ...messageRead, ...lookup });
   const reply = comment.data?.comment;
   const followsReply =
-    reply !== undefined && reply.issue_key === issueKey && (byEntry || quoteOf(reply) !== undefined);
+    reply !== undefined &&
+    reply.issue_key === issueKey &&
+    (byEntry || quoteOf(reply) !== undefined);
   const head =
     followsReply && reply.reply_to !== null && reply.ask_id === null ? reply.reply_to : undefined;
   const replyAsk =

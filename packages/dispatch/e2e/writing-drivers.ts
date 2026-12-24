@@ -645,6 +645,24 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(field, "threads-comment-edit", "comment-edit");
     },
   },
+  "threads-root-post": {
+    drive: async (page, world) => {
+      await page.goto(threadsPath(world.host));
+      await page.getByRole("button", { exact: true, name: "New comment" }).click();
+      const comment = page.getByRole("region", { name: "New comment" });
+      const field = comment.getByRole("textbox", { exact: true, name: "Comment" });
+      await walkBox(field, world);
+      await expectRow(field, "threads-root-post", "comment", () =>
+        composerSend(page, "Comment", comment).click()
+      );
+      await page.getByRole("button", { exact: true, name: "New question" }).click();
+      const question = page.getByRole("region", { name: "New question" }).getByRole("textbox", {
+        exact: true,
+        name: "Question",
+      });
+      await expectRow(question, "threads-root-post", "ask");
+    },
+  },
   "threads-reply": {
     drive: async (page, world) => {
       await withIssuePage(page.context(), "alice");

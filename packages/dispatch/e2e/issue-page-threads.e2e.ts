@@ -33,6 +33,7 @@ import {
   getMessage,
   listComments,
   patchIssue,
+  setSessionSendStatus,
 } from "./api";
 import { literal } from "./dashboard-support";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
@@ -2149,7 +2150,9 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
 });
 
 // SLOW(>=2s): seeds issue threads, then opens Threads by tab, chord and direct link at both widths.
-test("the default issue page replaces Conversation with Threads and preserves exact links @phone", async ({ browser }) => {
+test("the default issue page replaces Conversation with Threads and preserves exact links @phone", async ({
+  browser,
+}) => {
   test.setTimeout(180_000);
   const seed = await seedThreads();
   const first = (await allPages(seed.key))[0]?.rows[0]?.id;
@@ -2232,7 +2235,9 @@ test("the default issue page replaces Conversation with Threads and preserves ex
 });
 
 // SLOW(>=2s): seeds an issue, opens handoff versions, writes posts and changes thread state.
-test("Threads preserves handoff versions, root posts and comment resolution", async ({ browser }) => {
+test("Threads preserves handoff versions, root posts and comment resolution", async ({
+  browser,
+}) => {
   test.setTimeout(180_000);
   await defaultPhase(browser, seedWithParties, async (page, seed) => {
     const key = seed.key;
@@ -2242,7 +2247,9 @@ test("Threads preserves handoff versions, root posts and comment resolution", as
     const view = threadsView(page);
     await view.getByText("Handoffs", { exact: true }).click();
     await view.getByRole("link", { name: "implement handoff, version 1" }).click();
-    await expect(page).toHaveURL(endsWith(buildIssuePath({ handoffId: older.id, key, kind: "handoff" })));
+    await expect(page).toHaveURL(
+      endsWith(buildIssuePath({ handoffId: older.id, key, kind: "handoff" }))
+    );
     for (const restart of [false, true]) {
       if (restart) await page.reload();
       await expect(threadsMain(page).getByText("The first handoff's body.")).toBeVisible();
@@ -2253,10 +2260,14 @@ test("Threads preserves handoff versions, root posts and comment resolution", as
     const commentBox = view.getByRole("region", { name: "New comment" });
     const field = commentBox.getByRole("textbox", { exact: true, name: "Comment" });
     await field.fill("A new root comment for @Planner");
-    await expect(refPicker(page).getByText(/Planner/).first()).toBeVisible();
+    await expect(
+      refPicker(page)
+        .getByText(/Planner/)
+        .first()
+    ).toBeVisible();
     await page.keyboard.press("Enter");
     const posted = answerTo(page, "POST", `/api/v1/issues/${key}/comments`);
-    await commentBox.getByRole("button", { name: "Comment", exact: true }).click();
+    await commentBox.getByRole("button", { name: "Send", exact: true }).click();
     const response = await posted;
     expect(response.status()).toBe(201);
     expect(response.request().postDataJSON().reply_to).toBeUndefined();
@@ -2266,22 +2277,53 @@ test("Threads preserves handoff versions, root posts and comment resolution", as
     const questionBox = view.getByRole("region", { name: "New question" });
     await questionBox.getByRole("textbox", { exact: true, name: "Question" }).fill("Can we ship?");
     const asked = answerTo(page, "POST", `/api/v1/issues/${key}/asks`);
-    await questionBox.getByRole("button", { name: "Ask", exact: true }).click();
+    await questionBox.locator('button[type="submit"]').click();
     expect((await asked).status()).toBe(201);
 
     await page.goto(threadsPath(key, seed.comments.remark));
     await openedRecord(page).getByRole("button", { exact: true, name: "Resolve" }).click();
-    await expect.poll(async () => (await getComment(seed.comments.remark)).comment.resolved).toBe(true);
+    await expect
+      .poll(async () => (await getComment(seed.comments.remark)).comment.resolved)
+      .toBe(true);
     await openedRecord(page).getByRole("button", { exact: true, name: "Reopen" }).click();
-    await expect.poll(async () => (await getComment(seed.comments.remark)).comment.resolved).toBe(false);
+    await expect
+      .poll(async () => (await getComment(seed.comments.remark)).comment.resolved)
+      .toBe(false);
+
+    const suggestion = await createComment(key, {
+      anchor: { artifact: "spec", quote: "merges them by last activity" },
+      body: "Use the timestamp instead.",
+      suggestion: { replace_with: "Compare timestamps." },
+    });
+    await page.goto(threadsPath(key, suggestion.id));
+    await openedRecord(page).getByRole("button", { name: "Reject suggestion" }).click();
+    await expect
+      .poll(async () => (await getComment(suggestion.id)).comment.suggestion?.accepted)
+      .toBe(false);
+
+    await setSessionSendStatus(PLANNER.id, 404);
+    const target = `session:${PLANNER.id}`;
+    const delivery = await createComment(key, {
+      body: "A note whose delivery failed.",
+      delivery: "steer",
+      mentions: [{ target }],
+    });
+    await page.goto(threadsPath(key, delivery.id));
+    const attempts = openedRecord(page).getByRole("list", { name: "Mention deliveries" });
+    await expect(attempts).toContainText("failed");
+    const retried = answerTo(page, "POST", `/api/v1/comments/${delivery.id}/deliveries`);
+    await attempts.getByRole("button", { name: "Retry", exact: true }).click();
+    expect((await retried).request().postDataJSON()).toEqual({ delivery: "steer", target });
 
     await patchIssue(key, { status: "done" });
     await loadThreads(page, key);
     await expect(view.getByRole("button", { exact: true, name: "New question" })).toHaveCount(0);
     await view.getByRole("button", { exact: true, name: "New comment" }).click();
-    await commentBox.getByRole("textbox", { exact: true, name: "Comment" }).fill("A note after closing.");
+    await commentBox
+      .getByRole("textbox", { exact: true, name: "Comment" })
+      .fill("A note after closing.");
     const closedPost = answerTo(page, "POST", `/api/v1/issues/${key}/comments`);
-    await commentBox.getByRole("button", { name: "Comment", exact: true }).click();
+    await commentBox.getByRole("button", { name: "Send", exact: true }).click();
     expect((await closedPost).status()).toBe(201);
   });
 });
@@ -2357,7 +2399,7 @@ test("every word that Threads draws outside the text of an entry is in the page'
   browser,
 }) => {
   test.setTimeout(240_000);
-  await defaultPhase(browser, seedWithParties, async (page, seed) => {
+  await phase(browser, seedWithParties, async (page, seed) => {
     const key = seed.key;
     const parties = await chooserParties(key);
     const names = new Set(

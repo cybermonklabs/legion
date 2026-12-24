@@ -504,20 +504,13 @@ stop working at once.
   which step it returned to. A run that has not ended reads **running**, and a field Legion did
   not record reads `—`. Legion's daemon writes these records, and the tab only reads them. An
   issue with no plan and no run reads **No step of this issue has run in Legion.**
-- **Conversation** is the issue's conversations, one card each: every ask with its replies and
-  its answer, every comment thread with its replies, every message thread with its replies. The
-  conversation with the newest reply is at the top, so a thread rises when someone answers it,
-  and the whole list is there however old a conversation is. **All**, **Open** and **Closed**
-  filter it: an ask is Closed once it is answered, resolved or retracted, a comment thread once
-  it is resolved or its suggestion is accepted or rejected, and a message thread is never
-  closed. The filter opens on **All** every visit. A conversation holding something you have
-  not read is marked **New**, and **Jump to latest** counts those and takes you to the top.
 - **Threads** lists the issue's discussions by their latest activity.
   Filter the list with **Mine**, **Waiting on me**, **All**, or **Agents**.
   The number next to Threads counts the discussions in **Waiting on me**.
   Open a thread to read it, reply, or answer its question.
   On a phone, use **Back to the list** to choose another thread.
   Use **New thread** to send an agent a new message.
+  Expand **Handoffs** to read the saved versions of a phase handoff.
 - **Children** lists the issue's child issues, each with its status, how much of its own tree is
   done, and its latest activity. Above the list, a map draws the issue's children and
   grandchildren as cards in lanes, one lane for each child that has children of its own. An arrow
@@ -546,20 +539,20 @@ stop working at once.
   instead of listing nothing. An issue nobody has worked reads **No one has worked this issue
   yet.**
 
-Press `t` and then `s`, `k`, `p`, `e`, `c`, `t`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
-Verification, Plan, Steps, Conversation, Threads, Children, Artifacts, Activity, Decisions, or
+Press `t` and then `s`, `k`, `p`, `e`, `t`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
+Verification, Plan, Steps, Threads, Children, Artifacts, Activity, Decisions, or
 Collaborators.
 
 An issue with no Verification document, or no plan document, shows on that tab the
 `dispatch artifact` command that makes one.
 
-### Writing in the Conversation
+### Writing in Threads
 
-The box at the foot of the Conversation posts a comment on the issue, on a closed issue too: its
-composers, **Reply** on a message and a delivery's **Retry** all work there, and you can still
-comment on a quote of its documents: select the text and choose **Comment**, which with
-**Define** is all the selection bar offers on a closed issue's document, and the comment opens in
-the margin.
+Choose **New comment** to post a comment on the issue, even after the issue closes.
+Choose **New question** to ask a question on an open issue.
+For a comment on a document, select the text in the document and choose **Comment**.
+The comment opens in the margin.
+Open a thread to reply, resolve or reopen a comment, decide a suggested change, or retry a failed delivery.
 Type `@` to mention an agent role or a live agent session; the comment is then delivered to it.
 The picker also offers, under **Not running**, this issue's Legion roles that no running agent holds; a
 mention picked there is addressed to the role, and the comment is posted on the issue, but its
@@ -570,9 +563,8 @@ role. Start the comment with `/btw` or `/aside` followed by a space to choose ho
 receives it.
 [Agents](/legion/dispatch/agents/#sending-to-one-agent) explains the delivery modes.
 
-Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
+Open a thread, select words in an entry, and choose **Quote reply** or press `q`.
 The words go into the box that answers them as a quote, with the cursor on the line under it.
-For a message, the box at the foot of the tab then replies to that message.
 
 Paste or drop a picture into the box to show it inline, or any other file to attach it.
 
@@ -603,6 +595,5 @@ Pins keep things you return to within reach.
 
 - **An issue.** Choose the pin next to the title, or press `Shift+P`. Pinned issues appear under
   **Pinned** in the sidebar, with their open-ask counts.
-- **A Conversation entry.** Every entry has a pin at its top right. Pinned entries appear in the
-  margin's **Pinned** tab beside the document, each with **Unpin**.
+- **A pinned post.** Pinned posts appear in the margin’s **Pinned** tab, where you can unpin them.
 - **An agent.** On the Agents page, a pinned agent stays at the top of the list.

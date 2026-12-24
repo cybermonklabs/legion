@@ -9,7 +9,11 @@ import { pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 import { ENTRY_CONTROL } from "./RecordEntry";
 
-export function RecordCommentActions({ closed, issueKey, root }: {
+export function RecordCommentActions({
+  closed,
+  issueKey,
+  root,
+}: {
   readonly closed: boolean;
   readonly issueKey: string;
   readonly root: CommentWithTrees;
@@ -55,7 +59,9 @@ export function RecordCommentActions({ closed, issueKey, root }: {
         <p role="alert">
           {actionFailure.message}{" "}
           {actionFailure.retryable ? (
-            <button className={ENTRY_CONTROL} onClick={retryItem} type="button">{THREADS_WORDS.retry_action}</button>
+            <button className={ENTRY_CONTROL} onClick={retryItem} type="button">
+              {THREADS_WORDS.retry_action}
+            </button>
           ) : null}
         </p>
       )}
