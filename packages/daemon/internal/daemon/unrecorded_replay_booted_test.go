@@ -44,24 +44,27 @@ var replayNumbers atomic.Int64
 func init() { replayNumbers.Store(9065000) }
 
 type replayBoot struct {
-	t                    *testing.T
-	cfg                  config.Config
-	pool                 *store.Pool
-	board                *liveDispatch
-	js                   jetstream.JetStream
-	logs                 *syncBuffer
-	rt                   *fake.Runtime
-	built                *built
-	d                    *daemon
-	gh                   *replayGitHub
-	tasks                *noticeListener
-	project              string
-	mu                   sync.Mutex
-	rows                 []*replayRow
-	shownLinks           map[string][]string
-	heldReads            map[string]string
-	apply                func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error)
-	logged               bool
+	t       *testing.T
+	cfg     config.Config
+	pool    *store.Pool
+	board   *liveDispatch
+	js      jetstream.JetStream
+	logs    *syncBuffer
+	rt      *fake.Runtime
+	built   *built
+	d       *daemon
+	gh      *replayGitHub
+	tasks   *noticeListener
+	project string
+	mu      sync.Mutex
+	rows    []*replayRow
+
+	shownLinks map[string][]string
+
+	heldReads map[string]string
+	apply     func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error)
+	logged    bool
+
 	bootTook, secondBoot time.Duration
 }
 
@@ -183,11 +186,12 @@ type replayRow struct {
 	agent              *replayAgent
 	other              int
 	otherPull          *replayPull
-	run                *testing.T
-	startedAt          time.Time
-	took               time.Duration
-	onApplied          func(name string)
-	started            map[string]int
+
+	run       *testing.T
+	startedAt time.Time
+	took      time.Duration
+	onApplied func(name string)
+	started   map[string]int
 }
 
 func (r *replayRow) starts(eventID string) int {
@@ -333,20 +337,11 @@ func replaySHA(key, what string) string {
 func (b *replayBoot) boot(tune func(*overrides)) {
 	b.t.Helper()
 	before := b.bootMarks()
-	b.gh.booting()
+	reads := len(loggedMessages(b.t, b.logs.String(), "boot_read_summary"))
 	started := b.start(tune)
 	testwait.WithinPolling(b.t, bootedReplayWait, 10*time.Millisecond, "the boot fact of this boot", func() bool { return b.bootMarks() > before })
-	b.mu.Lock()
-	rows := slices.Clone(b.rows)
-	b.mu.Unlock()
-	testwait.Until(b.t, "GitHub's answer to a list or a read by number of every row's pull requests (startRead)", func() ([]string, bool) {
-		var unread []string
-		for _, r := range rows {
-			if !r.startRead() {
-				unread = append(unread, r.key)
-			}
-		}
-		return unread, len(unread) == 0
+	testwait.WithinPolling(b.t, bootedReplayWait, 10*time.Millisecond, "completion of the startup reads", func() bool {
+		return len(loggedMessages(b.t, b.logs.String(), "boot_read_summary")) > reads
 	})
 	took := time.Since(started)
 	if b.bootTook == 0 {
@@ -355,6 +350,61 @@ func (b *replayBoot) boot(tune func(*overrides)) {
 		b.secondBoot = took
 	}
 	b.t.Logf("booted the daemon of %d rows in %s", len(b.rows), took.Round(time.Millisecond))
+}
+
+// Only startup after a detected GitHub consumer gap recovers a previously current record.
+func TestAStartupPastTheGitHubConsumerGapReadsACurrentPullRequest(t *testing.T) {
+	t.Parallel()
+	b := newReplayBoot(t)
+	r := b.row(replayRowSpec{name: "github-gap", at: phase.Testing})
+	if err := store.Transact(t.Context(), b.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{Issue: r.key, Repo: r.repo, Number: r.number,
+			Branch: r.branch, Base: "main", HeadSHA: r.head, State: record.PullRequestOpen,
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean, Failing: []string{}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.pull.open()
+	r.pull.moveTold(r.moved)
+	b.boot(nil)
+	if got := r.record(); got.Head != "moved" {
+		t.Fatalf("a new GitHub durable left #%d at %q, want the head the startup read found", r.number, got.Head)
+	}
+	b.stop()
+	r.pull.moveTold(r.live)
+	b.boot(nil)
+	if got := r.record(); got.Head != "moved" {
+		t.Fatalf("normal restart with the existing durable read #%d at %q, want it left at moved", r.number, got.Head)
+	}
+
+	b.stop()
+	ctx := t.Context()
+	const stream = "ENVOY_NOTIFICATIONS"
+	durable := "legion-go-" + b.cfg.Project + "-github"
+	consumer, err := b.js.Consumer(ctx, stream, durable)
+	if err != nil {
+		t.Fatalf("find the GitHub durable left by the daemon: %v", err)
+	}
+	if _, err := b.js.Publish(ctx, "notifications.test.retained", []byte("retained")); err != nil {
+		t.Fatal(err)
+	}
+	retained, err := b.js.Stream(ctx, stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := retained.CachedInfo().State.FirstTime.Add(-100 * time.Hour)
+	if _, err := b.pool.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 1, $2)
+		on conflict (consumer) do update set stream_time = excluded.stream_time`, durable, old); err != nil {
+		t.Fatal(err)
+	}
+	b.boot(nil)
+	after, err := b.js.Consumer(ctx, stream, durable)
+	if err != nil || !after.CachedInfo().Created.Equal(consumer.CachedInfo().Created) {
+		t.Fatalf("startup did not keep the original GitHub durable: %v", err)
+	}
+	if got := r.record(); got.Head != "live" {
+		t.Fatalf("the existing durable had a position older than the retained stream, but startup left #%d at %q; want live", r.number, got.Head)
+	}
 }
 
 func (b *replayBoot) bootUnwaited(tune func(*overrides)) {
@@ -870,19 +920,22 @@ type replayGitHub struct {
 }
 
 type replayPull struct {
-	gh                         *replayGitHub
-	number                     int
-	repo                       string
-	spelled                    string
-	branch                     string
-	listed                     bool
-	published, told            replayPullState
+	gh      *replayGitHub
+	number  int
+	repo    string
+	spelled string
+	branch  string
+
+	listed bool
+
+	published, told replayPullState
+
 	permissionStatus           int
 	bodyReads, permissionReads int
 	asked                      time.Time
-	armed                      bool
-	readRelease                <-chan struct{}
-	readSinceBoot              bool
+
+	armed       bool
+	readRelease <-chan struct{}
 }
 
 type replayPullState struct {
@@ -919,20 +972,6 @@ func (p *replayPull) open() {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
 	p.listed = true
-}
-
-func (g *replayGitHub) booting() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for _, p := range g.pulls {
-		p.readSinceBoot = false
-	}
-}
-
-func (r *replayRow) startRead() bool {
-	r.b.gh.mu.Lock()
-	defer r.b.gh.mu.Unlock()
-	return r.pull.readSinceBoot || r.otherPull != nil && r.otherPull.readSinceBoot
 }
 
 func (p *replayPull) arm() {
@@ -1098,6 +1137,7 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	case req.Method != http.MethodGet:
 		g.miss(w, req)
 	case len(tail) == 0:
+
 		spelled := repo
 		for _, p := range pulls {
 			spelled = p.spelled
@@ -1135,9 +1175,7 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	case len(tail) >= 2 && tail[0] == "pulls":
 		number, err := strconv.Atoi(tail[1])
 		p := pulls[number]
-		if p != nil && len(tail) == 2 {
-			p.readSinceBoot = true
-		}
+
 		review := len(tail) == 4 && tail[2] == "reviews"
 		if err != nil || p == nil || (!p.listed && !review) {
 			g.miss(w, req)
@@ -1194,7 +1232,6 @@ func (g *replayGitHub) list(w http.ResponseWriter, req *http.Request, pulls map[
 	slices.Sort(numbers)
 	for _, number := range numbers {
 		p := pulls[number]
-		p.readSinceBoot = true
 		if !p.listed || p.branch != branch {
 			continue
 		}
@@ -1333,6 +1370,7 @@ func (r *replayRow) connectImplementer() {
 	held := r.b.d.claim(r.implementer)
 	session := held.Session
 	if session == "" {
+
 		session = "ses_impl_" + r.key
 	}
 	status, body := r.b.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{BootToken: launch.BootToken, SessionID: session,

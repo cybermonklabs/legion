@@ -26,6 +26,7 @@ func daemonAnswer(project, person, jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNamed,
 		Projects:     []string{project},
 		Scope:        ciphertoken.ScopeLegionStatus,
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}

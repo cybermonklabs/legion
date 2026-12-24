@@ -71,11 +71,10 @@ type tmuxPane struct {
 
 func (p tmuxPane) file(name string) string {
 	p.t.Helper()
-	path := filepath.Join(p.dir, name)
 	var data []byte
 	if !testwait.Holds(2*time.Minute, 100*time.Millisecond, func() bool {
 		var err error
-		data, err = os.ReadFile(path)
+		data, err = os.ReadFile(filepath.Join(p.dir, name))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			p.t.Fatalf("read the pane %s's %s: %v", p.token, name, err)
 		}

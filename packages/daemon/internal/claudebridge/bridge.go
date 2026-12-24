@@ -603,14 +603,6 @@ type contentBlock struct {
 	Input json.RawMessage `json:"input"`
 }
 
-func blocksOf(message json.RawMessage) []contentBlock {
-	var m struct {
-		Content []contentBlock `json:"content"`
-	}
-	_ = json.Unmarshal(message, &m)
-	return m.Content
-}
-
 func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 	var m struct {
 		Content []contentBlock `json:"content"`
