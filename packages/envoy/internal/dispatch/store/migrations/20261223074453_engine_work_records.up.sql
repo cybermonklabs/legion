@@ -77,9 +77,11 @@ create table work_pr_bindings (
     issue_key text not null references issues(key) on delete cascade,
     task_id text not null,
     carrier_issue text not null,
-    primary key (repo, number)
+    claims_receipt boolean not null default true,
+    primary key (repo, number, issue_key)
 );
 create index work_pr_bindings_issue on work_pr_bindings (issue_key, task_id);
+create unique index work_pr_bindings_receipt on work_pr_bindings (repo, number) where claims_receipt;
 
 create table work_delivery_sets (
     issue_key text primary key references work_records(issue_key) on delete cascade,
