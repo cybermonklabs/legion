@@ -273,7 +273,7 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 func (d *socketEventDelivery) rereadDiscarded(after int64, frames []LiveEventFrame) error {
 	last := frames[len(frames)-1]
 	rows, err := d.server.readEventRows(withHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2`+globalEventCondition+`
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		order by e.id asc limit $4
 	`, after, last.position, last.createdAt, len(frames)+1)
@@ -398,7 +398,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 	}
 	lag := replayLag{events: lagExactly(behind)}
 	missed, err := s.readEventRows(withHeldViewer(ctx, *model.ServerViewer), model.Actor{}, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2`+globalEventCondition+`
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		order by e.id asc limit $4
 	`, from, published, publishedAt, maxLiveReplay)
