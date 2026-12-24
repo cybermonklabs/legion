@@ -15,15 +15,15 @@ import (
 )
 
 // The count of an issue's Referenced by list on the details surface (ReferencedByCount) reads
-// block_refs for graph_edges' tuple arm by each tuple's block, as the view's probe reads it since
-// migration 20261218043224. Over the probe fixture (seedBlockRefProbe), whose issue 1,700 blocks
-// mention, each block holding six more links among 3,500 other targets, every scan of block_refs
-// that the probe makes (projectedAlias) reads block_refs_node_address keyed by the block's node,
-// and none reads block_refs_to_source, in the plan Postgres builds for the statement's values and
-// in its generic plan (explaintest.PlanCacheModes). A probe that tests all five columns in one
-// condition, as that migration's down file states it again, is read as a BitmapAnd of
-// block_refs_node_address and of block_refs_to_source keyed by the tuple's target, so each of the
-// N tuples into the issue reads all N links into it.
+// block_refs for its block links by each tuple's block. Over the probe fixture
+// (seedBlockRefProbe), whose issue 1,700 blocks mention, each block holding six more links among
+// 3,500 other targets, every scan of block_refs that probes a tuple's block - the probe of
+// graph_edges' tuple arm (projectedAlias), where the count reads that arm, and each probe of a
+// tuple's writers (addressWriters, linkWriterAlias) - reads block_refs_node_address keyed by the
+// block's node, none reads block_refs_to_source, and none reads more rows each time it runs than
+// one block holds, in the plan Postgres builds for the statement's values and in its generic plan
+// (explaintest.PlanCacheModes). A probe keyed by the tuple's target reads all N links into the
+// issue for each of the N tuples into it.
 func TestTheReferencedByCountReadsEachBlockLinkByItsBlock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -43,39 +43,43 @@ func TestTheReferencedByCountReadsEachBlockLinkByItsBlock(t *testing.T) {
 		t.Fatalf("ReferencedByCount sent %d statements, want its one", len(recorder.statements))
 	}
 	statement := explaintest.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
+	probesBlock := func(alias string) bool {
+		return projectedAlias.MatchString(alias) || linkWriterAlias.MatchString(alias)
+	}
 	for _, mode := range explaintest.PlanCacheModes {
 		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
 		var probes, astray []string
 		ran := false
 		read := func(scan, index explaintest.Node) {
-			described := fmt.Sprintf("%s for the block_refs scan %s (alias %s), %.0f loops, under `%s`", index, scan.Type, scan.Alias, index.Loops, index.IndexCond)
+			perLoop := index.Rows + index.RowsRemovedByFilter + index.RowsRemovedByIndexRecheck
+			described := fmt.Sprintf("%s for the block_refs scan %s (alias %s), %.0f loops of %.0f rows, under `%s`", index, scan.Type, scan.Alias, index.Loops, perLoop, index.IndexCond)
 			probes = append(probes, described)
 			ran = ran || index.Loops > 0
-			if index.Index != "block_refs_node_address" || !strings.Contains(index.IndexCond, "node_address") {
+			if index.Index != "block_refs_node_address" || !strings.Contains(index.IndexCond, "node_address") || perLoop > 1+probeOtherLinks {
 				astray = append(astray, described)
 			}
 		}
 		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Relation == "block_refs" && projectedAlias.MatchString(node.Alias) && node.Type != "Bitmap Heap Scan" {
+			if node.Relation == "block_refs" && probesBlock(node.Alias) && node.Type != "Bitmap Heap Scan" {
 				read(node, node)
 			}
 		}
 		for _, scan := range explaintest.BitmapHeapScans(t, plan, "block_refs") {
-			if !projectedAlias.MatchString(scan.Scan.Alias) {
+			if !probesBlock(scan.Scan.Alias) {
 				continue
 			}
 			for _, index := range scan.BitmapIndexScans {
 				read(scan.Scan, index)
 			}
 		}
-		t.Logf("under %s, the count's probe of block_refs reads:\n  %s", mode, strings.Join(probes, "\n  "))
+		t.Logf("under %s, the count's probes of block_refs by a tuple's block read:\n  %s", mode, strings.Join(probes, "\n  "))
 		if !ran {
-			t.Errorf("under %s, the count's plan runs no scan of block_refs as the tuple arm's probe (alias projected), so the test judges none:\n%s",
+			t.Errorf("under %s, the count's plan runs no scan of block_refs that probes a tuple's block (alias projected or link_writer), so the test judges none:\n%s",
 				mode, explaintest.Outline(t, plan))
 		}
 		if len(astray) > 0 {
-			t.Errorf("under %s, the count's probe reads block_refs other than through block_refs_node_address keyed by the block's node:\n  %s",
-				mode, strings.Join(astray, "\n  "))
+			t.Errorf("under %s, the count probes block_refs for a tuple's block other than through block_refs_node_address keyed by the block's node, reading at most the block's %d rows:\n  %s",
+				mode, 1+probeOtherLinks, strings.Join(astray, "\n  "))
 		}
 	}
 }

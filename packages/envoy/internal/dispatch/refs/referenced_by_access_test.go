@@ -90,9 +90,9 @@ func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing
 						size, len(notReadsJoined)-size, len(notReadsJoined), notReads.name, len(last.Edges), last.More)
 				}
 				notReadsWant := fixture.oracle(t, referencedByReader{notReads.name + " as alice", privateAuthor, notReads.viewer}, notReadsQuery)
-				if got, wanted := notReadsWant.unaddressed(notReadsJoined), notReadsWant.unaddressed(notReadsWant.edges); !reflect.DeepEqual(got, wanted) {
+				if !reflect.DeepEqual(notReadsJoined, notReadsWant.edges) {
 					t.Errorf("the pages %s joins hold\n  %s\nwant the list less PRIV's rows, naming no document of PRIV\n  %s%s",
-						notReads.name, edgeNames(notReadsJoined), edgeNames(notReadsWant.edges), firstDifferingRow(got, wanted))
+						notReads.name, edgeNames(notReadsJoined), edgeNames(notReadsWant.edges), firstDifferingRow(notReadsJoined, notReadsWant.edges))
 				}
 				for _, read := range []struct {
 					reader referencedByReader
@@ -141,9 +141,9 @@ func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing
 						node.Parent, found)
 				}
 				want := fixture.oracle(t, reader, query)
-				if got, wanted := want.unaddressed(joined), want.unaddressed(want.edges); !reflect.DeepEqual(got, wanted) {
+				if !reflect.DeepEqual(joined, want.edges) {
 					t.Errorf("the pages joined hold\n  %s\nwant the whole read's list less what the seed reserves for alice from another reader\n  %s%s",
-						edgeNames(joined), edgeNames(want.edges), firstDifferingRow(got, wanted))
+						edgeNames(joined), edgeNames(want.edges), firstDifferingRow(joined, want.edges))
 				}
 				count, err := ReferencedByCount(ctx, fixture.database.Pool, reader.who, query)
 				if err != nil {

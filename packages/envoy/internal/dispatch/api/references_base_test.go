@@ -85,15 +85,26 @@ func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Ti
 // and as bob, who may not see the reserved comment, so the two readers' answers differ by that
 // comment: in the issue's edges and in the document's referenced_by.
 //
+// Beside them stand reasoning nodes whose parent, pin and issue key refs' reasoning-node loader
+// (loadReasoningNodes) reads, each mentioning the issue but the lens placed on it: a lens and a
+// risk on a block of the pinned notes, a document of ACME-3 whose second version removes that
+// block, so each names it at version 1; a risk on the block of the moved notes, which moved to
+// ACME-2 after the index stored the block, so the moved document's row holds the block's old
+// address and no document stands at it; a risk on the finding of a lens since taken gone, whose
+// node is gone and which no version pins; and a lens on the issue, listed by its part_of, with a
+// risk under it, whose parent is that lens. The routes write the documents, the lenses, the gone
+// state and the last risk; the test writes each mention, each other risk and the move, which no
+// route writes.
+//
 // The seed fixes what a test can fix: the issue keys, which the test's own database numbers; each
 // document's block ids, which a counter of the test's own mints while that document is written
 // (pmdoc.SetBlockIDGenerator); and each write's times, set to an instant of the write's own once
 // it returns (stampSeedWrite). The comparison replaces one value: the uuid of each document,
-// comment, ask and message, which Postgres mints (gen_random_uuid), which no route lets a caller
-// choose, and which no update can change without rewriting every row and address that names it.
-// Each is `<uuid-n>`, numbered in the order of its first appearance across the answers in the
-// order the test reads them, so one id is one placeholder in every file. A time that no write
-// fixed fails the test, which then asks for its column in seedWriteTimes.
+// comment, ask, message, lens, finding and risk, which the database or the server mints and no
+// route lets a caller choose, and which no update can change without rewriting every row and
+// address that names it. Each is `<uuid-n>`, numbered in the order of its first appearance across
+// the answers in the order the test reads them, so one id is one placeholder in every file. A time
+// that no write fixed fails the test, which then asks for its column in seedWriteTimes.
 func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	// Not parallel: it sets pmdoc's block ID generator for the whole process
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -104,14 +115,17 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		writes++
 		stampSeedWrite(t, database, what, referencesBaseEpoch.Add(time.Duration(writes)*time.Minute))
 	}
-	document := func(name, markdown string) model.Artifact {
-		t.Helper()
-		slug := strings.ToLower(strings.ReplaceAll(name, " ", "-"))
+	blockIDs := func(prefix string) {
 		minted := 0
 		pmdoc.SetBlockIDGenerator(func() string {
 			minted++
-			return fmt.Sprintf("%s-%d", slug, minted)
+			return fmt.Sprintf("%s-%d", prefix, minted)
 		})
+	}
+	slugOf := func(name string) string { return strings.ToLower(strings.ReplaceAll(name, " ", "-")) }
+	document := func(name, markdown string) model.Artifact {
+		t.Helper()
+		blockIDs(slugOf(name))
 		defer pmdoc.SetBlockIDGenerator(nil)
 		return createProjectDocument(t, handler, "ACME", name, markdown)
 	}
@@ -163,12 +177,100 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	write("the message", func() {
 		createSessionIssueMessage(t, handler, blocked, "Decided in "+reference+", see "+designRef+".")
 	})
+	issueDocument := func(issue, name, markdown string) model.Artifact {
+		t.Helper()
+		blockIDs(slugOf(name))
+		defer pmdoc.SetBlockIDGenerator(nil)
+		return uploadDocument(t, handler, "/api/v1/issues/"+issue, name, markdown).Artifact
+	}
+	blockOf := func(document model.Artifact, text string) (id, node string) {
+		t.Helper()
+		id, ok := blockIDsByText(t, handler, document.ID)[text]
+		if !ok {
+			t.Fatalf("%s holds no block %q", document.RefKey, text)
+		}
+		if err := database.Pool.QueryRow(t.Context(), `select node_id from document_blocks where artifact_id = $1::uuid and block_id = $2`,
+			document.ID, id).Scan(&node); err != nil {
+			t.Fatalf("read the node of block %s of %s: %v", id, document.RefKey, err)
+		}
+		return id, node
+	}
+	invoke := func(issue, on string, findings ...string) lensInvoked {
+		t.Helper()
+		body := map[string]any{"on": on, "kind": graphstore.LensKindPreMortem}
+		if len(findings) > 0 {
+			body["findings"] = findings
+		}
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", body, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("invoke a lens on %s: status=%d body=%s", on, response.Code, response.Body.String())
+		}
+		return decodeBody[lensInvoked](t, response)
+	}
+	mention := func(kind, id string) {
+		t.Helper()
+		seedExec(t, database, "the "+kind+" "+id+"'s mention of "+target,
+			`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ($1, $2, 'issue', $3, 'mentions')`, kind, id, target)
+	}
+	placedRisk := func(heading, block string) {
+		t.Helper()
+		seedExec(t, database, "the risk "+heading+" on "+block+" and its mention of "+target, `
+			with node as (
+				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+				values ('risk', gen_random_uuid()::text, 'risk', 'project', 'live', jsonb_build_object('heading', $1::text), now(),
+					'{"kind":"user","id":"alice"}', 0, 'ACME')
+				returning id),
+			placed as (
+				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+				select 'risk', node.id, 'part_of', 'block', $2, now(), '{"kind":"user","id":"alice"}', 0 from node)
+			insert into refs (from_kind, from_id, to_kind, to_id, kind) select 'risk', node.id, 'issue', $3, 'mentions' from node`,
+			heading, block, target)
+	}
+	var pinned model.Artifact
+	var pinnedBlock, pinnedNode, pinnedLens string
+	write("the pinned notes", func() {
+		pinned = issueDocument(blocked, "Pinned notes", "The note that stays.\n\nThe note a later version removes.\n")
+		pinnedBlock, pinnedNode = blockOf(pinned, "The note a later version removes.")
+	})
+	write("the lens on the note the pinned notes remove", func() {
+		pinnedLens = invoke(blocked, "dispatch://"+blocked+"/artifact/"+pinned.Slug+"#b-"+pinnedBlock).ID
+	})
+	write("the pinned lens's mention of the issue", func() { mention(graphstore.KindLens, pinnedLens) })
+	write("the pinned notes' version that removes the note", func() {
+		blockIDs("pinned-notes-later")
+		defer pmdoc.SetBlockIDGenerator(nil)
+		editIssueDocumentAs(t, handler, blocked, pinned.Slug, "alice", []map[string]any{{"op": "delete", "block": pinnedBlock}})
+	})
+	write("the risk on the removed note", func() { placedRisk("The removed note comes back.", pinnedNode) })
+	var movedNode string
+	write("the moved notes", func() {
+		moved := issueDocument(blocked, "Moved notes", "The note the notes keep as they move.\n")
+		_, movedNode = blockOf(moved, "The note the notes keep as they move.")
+		seedExec(t, database, "move the moved notes to "+child, `update artifacts set issue_key = $2 where id = $1::uuid`, moved.ID, child)
+	})
+	write("the risk on the moved note", func() { placedRisk("The moved note goes stale.", movedNode) })
+	var goneFinding string
+	write("the gone lens and its finding", func() {
+		gone := invoke(blocked, "dispatch://"+blocked, "The import stalls.")
+		if response := writeStateAs(t, handler, blocked, gone.Address, graphstore.StateGone, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("take the lens %s gone: status=%d body=%s", gone.Address, response.Code, response.Body.String())
+		}
+		goneFinding = gone.Findings[0].ID
+	})
+	write("the risk on the gone finding", func() { placedRisk("The stalled import spreads.", goneFinding) })
+	var onIssue string
+	write("the lens on the issue", func() { onIssue = invoke(target, reference).Address })
+	write("the risk under the lens on the issue", func() {
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+target+"/risks", map[string]any{
+			"lens": onIssue, "heading": "The plan slips.", "early_warning": "The child stalls.", "prevention": "Split the plan.",
+		}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("write a risk under %s: status=%d body=%s", onIssue, response.Code, response.Body.String())
+		}
+		mention(graphstore.KindRisk, decodeBody[riskWritten](t, response).ID)
+	})
 	write("the design notes' later block", func() {
-		minted := 0
-		pmdoc.SetBlockIDGenerator(func() string {
-			minted++
-			return fmt.Sprintf("design-notes-later-%d", minted)
-		})
+		blockIDs("design-notes-later")
 		defer pmdoc.SetBlockIDGenerator(nil)
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+design.ID+"/edits", map[string]any{
 			"ops":     []map[string]any{{"op": "insert", "after": "end", "markdown": "Later, " + reference + " took the plan whole.\n"}},
@@ -178,6 +280,20 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 			t.Fatalf("add a block to the design notes: status=%d body=%s", response.Code, response.Body.String())
 		}
 	})
+	var findingGone, movedHeld, movedAddressed, removedHeld bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select exists (select 1 from graph_nodes where kind = 'block' and id = $1 and state = 'gone'),
+		       exists (select 1 from document_blocks where node_id = $2),
+		       exists (select 1 from artifacts where ref_key = split_part($2, '#', 1)),
+		       exists (select 1 from document_blocks where node_id = $3)`,
+		goneFinding, movedNode, pinnedNode).Scan(&findingGone, &movedHeld, &movedAddressed, &removedHeld); err != nil {
+		t.Fatalf("read the seed's reasoning-node parents: %v", err)
+	}
+	if !findingGone || !movedHeld || movedAddressed || removedHeld {
+		t.Fatalf("the finding %s is gone: %t; a block row holds the moved note's address %s: %t, a document stands at it: %t; "+
+			"a block row holds the removed note's address %s: %t; want gone, held, none and none", goneFinding, findingGone,
+			movedNode, movedHeld, movedAddressed, pinnedNode, removedHeld)
+	}
 
 	type read struct {
 		name, target, login string

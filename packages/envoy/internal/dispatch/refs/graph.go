@@ -726,7 +726,11 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 			args = append(args, ids)
 			own += ` and (g.from_kind = 'artifact' or g.from_id = any($` + strconv.Itoa(len(args)) + `))`
 		}
-		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
+		writers := ""
+		if heldFor != nil {
+			writers = `, null::uuid[], null::text[]`
+		}
+		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind` + writers + `
 			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + own
 		switch {
 		case document:
@@ -745,16 +749,11 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 			union all
 			` + keyedBlockArm(item.BlockKind(), itemBlockIDs(item, blocks), source+` and `+gatedKind(item.BlockKind(), "g.to_id", seen))
 		}
-		if query.viewer != nil {
-			links := readableLinks(kind, id, seen, reader)
-			if len(query.onlyEdges) > 0 {
-				links = namedLinks(binder(&args), query.onlyEdges, seen, reader)
-			}
-			if links != "" {
+		if heldFor != nil {
+			if links := heldBlockLinks(query, kind, id, seen, reader, binder(&args)); links != "" {
 				arms += `
 			union all
-			select link.kind, '` + BlockNodeKind + `', link.from_id, link.at, link.seq, null::text, null::text
-			from (` + links + `) link where ` + gatedKind(BlockNodeKind, "link.from_id", seen)
+			` + links
 			}
 		}
 	case query.Direction == "out" && document:
@@ -795,8 +794,15 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	if heldFor != nil {
 		distinct = " distinct"
 	}
-	sql.WriteString(`select ` + EdgesTag + distinct + ` kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind from (` + arms + `)
-		as e (kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind) where true`)
+	columns, writers := "", ""
+	if heldFor != nil {
+		columns = ", artifact_ids, block_ids"
+		if query.viewer == nil {
+			writers = columns
+		}
+	}
+	sql.WriteString(`select ` + EdgesTag + distinct + ` kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind` + writers + ` from (` + arms + `)
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind` + columns + `) where true`)
 	if len(query.Kinds) > 0 {
 		args = append(args, query.Kinds)
 		sql.WriteString(" and kind = any($" + strconv.Itoa(len(args)) + ")")
@@ -846,6 +852,21 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 			" and kind || ' ' || other_kind || ' ' || other_id = any(" + bind(named) + ")")
 	}
 	return sql.String(), args, seen, reader, nil
+}
+
+func heldBlockLinks(query Query, kind, id, seen string, reader func() string, bind func(any) string) string {
+	links, writers := blockLinkRows(kind, id, seen, reader), `link.artifact_ids, link.block_ids`
+	if query.viewer != nil {
+		links, writers = readableLinks(kind, id, seen, reader), `null::uuid[], null::text[]`
+		if len(query.onlyEdges) > 0 {
+			links = namedLinks(bind, query.onlyEdges, seen, reader)
+		}
+	}
+	if links == "" {
+		return ""
+	}
+	return `select link.kind, '` + BlockNodeKind + `', link.from_id, link.at, link.seq, null::text, null::text, ` + writers + `
+			from (` + links + `) link`
 }
 
 const nodeIDParam = "$1"
@@ -1535,7 +1556,9 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 	storedJoin, storedColumns, admitted := visibleStoredKind("block", "d.node_id", "$2")
 	order := ""
 	if reader != nil {
-		admitted = documentBlockReadable("d", "$2", readerArgument(binder(&args), *reader))
+		viewer := readerArgument(binder(&args), *reader)
+		storedJoin, storedColumns, _ = visibleStoredKind("block", shownBlockAddress("d", "$2", viewer), "$2")
+		admitted = documentBlockReadable("d", "$2", viewer)
 		order = "\n\t\torder by d.node_id, " + blockStoreAddress("d") + " <> d.node_id, d.artifact_id, d.block_id"
 	}
 	if planned {

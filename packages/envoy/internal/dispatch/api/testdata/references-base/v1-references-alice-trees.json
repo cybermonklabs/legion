@@ -45,7 +45,7 @@
             "proven": true
           }
         ],
-        "made_at": "2026-01-01T09:12:00Z",
+        "made_at": "2026-01-01T09:23:00Z",
         "changed_by": [
           {
             "kind": "user",
@@ -53,7 +53,7 @@
             "proven": true
           }
         ],
-        "changed_at": "2026-01-01T09:12:00Z",
+        "changed_at": "2026-01-01T09:23:00Z",
         "parent": {
           "kind": "artifact",
           "id": "<uuid-1>",
@@ -81,19 +81,332 @@
           ]
         }
       },
-      "created_at": "2026-01-01T09:12:00Z",
-      "source_seq": 13
+      "created_at": "2026-01-01T09:23:00Z",
+      "source_seq": 16
+    },
+    {
+      "kind": "mentions",
+      "direction": "in",
+      "node": {
+        "kind": "risk",
+        "id": "<uuid-2>",
+        "issue_key": "ACME-1",
+        "project": "ACME",
+        "ref": "dispatch://risk/<uuid-2>",
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "made_at": "2026-01-01T09:22:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "changed_at": "2026-01-01T09:22:00Z",
+        "parent": {
+          "kind": "lens",
+          "id": "<uuid-3>",
+          "ref": "dispatch://lens/<uuid-3>"
+        },
+        "parent_version": null,
+        "state": "live",
+        "visibility": "project"
+      },
+      "excerpt": {
+        "text": "The plan slips.",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The plan slips."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:22:00Z",
+      "source_seq": null
+    },
+    {
+      "kind": "part_of",
+      "direction": "in",
+      "node": {
+        "kind": "lens",
+        "id": "<uuid-3>",
+        "issue_key": "ACME-1",
+        "project": "ACME",
+        "ref": "dispatch://lens/<uuid-3>",
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "made_at": "2026-01-01T09:21:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "changed_at": "2026-01-01T09:21:00Z",
+        "parent": {
+          "kind": "issue",
+          "id": "ACME-1",
+          "ref": "dispatch://ACME-1"
+        },
+        "parent_version": null,
+        "state": "live",
+        "visibility": "project"
+      },
+      "excerpt": {
+        "text": "the pre-mortem over failure modes",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "the pre-mortem over failure modes"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:21:00Z",
+      "source_seq": null
+    },
+    {
+      "kind": "mentions",
+      "direction": "in",
+      "node": {
+        "kind": "risk",
+        "id": "<uuid-4>",
+        "issue_key": "ACME-3",
+        "project": "ACME",
+        "ref": "dispatch://risk/<uuid-4>",
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice"
+          }
+        ],
+        "made_at": "2026-01-01T09:20:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice"
+          }
+        ],
+        "changed_at": "2026-01-01T09:20:00Z",
+        "parent": null,
+        "parent_version": null,
+        "state": "live",
+        "visibility": "project"
+      },
+      "excerpt": {
+        "text": "The stalled import spreads.",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The stalled import spreads."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:20:00Z",
+      "source_seq": null
+    },
+    {
+      "kind": "mentions",
+      "direction": "in",
+      "node": {
+        "kind": "risk",
+        "id": "<uuid-5>",
+        "project": "ACME",
+        "ref": "dispatch://risk/<uuid-5>",
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice"
+          }
+        ],
+        "made_at": "2026-01-01T09:18:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice"
+          }
+        ],
+        "changed_at": "2026-01-01T09:18:00Z",
+        "parent": {
+          "kind": "block",
+          "id": "ACME-3/moved-notes#moved-notes-1",
+          "ref": "dispatch://ACME-2/artifact/moved-notes#b-moved-notes-1"
+        },
+        "parent_version": null,
+        "state": "live",
+        "visibility": "project"
+      },
+      "excerpt": {
+        "text": "The moved note goes stale.",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The moved note goes stale."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:18:00Z",
+      "source_seq": null
+    },
+    {
+      "kind": "mentions",
+      "direction": "in",
+      "node": {
+        "kind": "risk",
+        "id": "<uuid-6>",
+        "issue_key": "ACME-3",
+        "project": "ACME",
+        "ref": "dispatch://risk/<uuid-6>",
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice"
+          }
+        ],
+        "made_at": "2026-01-01T09:16:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice"
+          }
+        ],
+        "changed_at": "2026-01-01T09:16:00Z",
+        "parent": {
+          "kind": "block",
+          "id": "ACME-3/pinned-notes#pinned-notes-2",
+          "ref": "dispatch://ACME-3/artifact/pinned-notes#b-pinned-notes-2@v1"
+        },
+        "parent_version": 1,
+        "state": "live",
+        "visibility": "project"
+      },
+      "excerpt": {
+        "text": "The removed note comes back.",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The removed note comes back."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:16:00Z",
+      "source_seq": null
+    },
+    {
+      "kind": "mentions",
+      "direction": "in",
+      "node": {
+        "kind": "lens",
+        "id": "<uuid-7>",
+        "issue_key": "ACME-3",
+        "project": "ACME",
+        "ref": "dispatch://lens/<uuid-7>",
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "made_at": "2026-01-01T09:13:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "changed_at": "2026-01-01T09:13:00Z",
+        "parent": {
+          "kind": "block",
+          "id": "ACME-3/pinned-notes#pinned-notes-2",
+          "ref": "dispatch://ACME-3/artifact/pinned-notes#b-pinned-notes-2@v1"
+        },
+        "parent_version": 1,
+        "state": "live",
+        "visibility": "project"
+      },
+      "excerpt": {
+        "text": "the pre-mortem over failure modes",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "the pre-mortem over failure modes"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:14:00Z",
+      "source_seq": null
     },
     {
       "kind": "mentions",
       "direction": "in",
       "node": {
         "kind": "block",
-        "id": "message/<uuid-2>#b1",
+        "id": "message/<uuid-8>#b1",
         "block_id": "b1",
         "issue_key": "ACME-3",
         "project": "ACME",
-        "ref": "dispatch://ACME-3/message/<uuid-2>#b-b1",
+        "ref": "dispatch://ACME-3/message/<uuid-8>#b-b1",
         "made_by": [
           {
             "kind": "session",
@@ -110,8 +423,8 @@
         "changed_at": "2026-01-01T09:11:00Z",
         "parent": {
           "kind": "message",
-          "id": "<uuid-2>",
-          "ref": "dispatch://ACME-3/message/<uuid-2>"
+          "id": "<uuid-8>",
+          "ref": "dispatch://ACME-3/message/<uuid-8>"
         },
         "parent_version": null,
         "state": "live",
@@ -143,10 +456,10 @@
       "direction": "in",
       "node": {
         "kind": "ask",
-        "id": "<uuid-3>",
+        "id": "<uuid-9>",
         "issue_key": "ACME-2",
         "project": "ACME",
-        "ref": "dispatch://ACME-2/ask/<uuid-3>",
+        "ref": "dispatch://ACME-2/ask/<uuid-9>",
         "made_by": [
           {
             "kind": "user",
@@ -197,11 +510,11 @@
       "direction": "in",
       "node": {
         "kind": "block",
-        "id": "ask/<uuid-4>#b1",
+        "id": "ask/<uuid-10>#b1",
         "block_id": "b1",
         "issue_key": "ACME-2",
         "project": "ACME",
-        "ref": "dispatch://ACME-2/ask/<uuid-4>#b-b1",
+        "ref": "dispatch://ACME-2/ask/<uuid-10>#b-b1",
         "changed_version": 1,
         "made_by": [
           {
@@ -221,8 +534,8 @@
         "changed_at": "2026-01-01T09:09:00Z",
         "parent": {
           "kind": "ask",
-          "id": "<uuid-4>",
-          "ref": "dispatch://ACME-2/ask/<uuid-4>"
+          "id": "<uuid-10>",
+          "ref": "dispatch://ACME-2/ask/<uuid-10>"
         },
         "parent_version": 1,
         "state": "live",
@@ -254,10 +567,10 @@
       "direction": "in",
       "node": {
         "kind": "comment",
-        "id": "<uuid-5>",
+        "id": "<uuid-11>",
         "issue_key": "ACME-3",
         "project": "ACME",
-        "ref": "dispatch://ACME-3/comment/<uuid-5>",
+        "ref": "dispatch://ACME-3/comment/<uuid-11>",
         "made_by": [
           {
             "kind": "user",
@@ -308,10 +621,10 @@
       "direction": "in",
       "node": {
         "kind": "comment",
-        "id": "<uuid-6>",
+        "id": "<uuid-12>",
         "issue_key": "ACME-3",
         "project": "ACME",
-        "ref": "dispatch://ACME-3/comment/<uuid-6>",
+        "ref": "dispatch://ACME-3/comment/<uuid-12>",
         "made_by": [
           {
             "kind": "user",
@@ -362,11 +675,11 @@
       "direction": "in",
       "node": {
         "kind": "block",
-        "id": "comment/<uuid-7>#b1",
+        "id": "comment/<uuid-13>#b1",
         "block_id": "b1",
         "issue_key": "ACME-1",
         "project": "ACME",
-        "ref": "dispatch://ACME-1/comment/<uuid-7>#b-b1",
+        "ref": "dispatch://ACME-1/comment/<uuid-13>#b-b1",
         "changed_version": 1,
         "made_by": [
           {
@@ -386,8 +699,8 @@
         "changed_at": "2026-01-01T09:06:00Z",
         "parent": {
           "kind": "comment",
-          "id": "<uuid-7>",
-          "ref": "dispatch://ACME-1/comment/<uuid-7>"
+          "id": "<uuid-13>",
+          "ref": "dispatch://ACME-1/comment/<uuid-13>"
         },
         "parent_version": 1,
         "state": "live",
@@ -419,7 +732,7 @@
       "direction": "in",
       "node": {
         "kind": "artifact",
-        "id": "<uuid-8>",
+        "id": "<uuid-14>",
         "project": "ACME",
         "ref": "dispatch://ACME/artifact/old-notes",
         "made_by": [
@@ -699,7 +1012,7 @@
       "direction": "in",
       "node": {
         "kind": "artifact",
-        "id": "<uuid-9>",
+        "id": "<uuid-15>",
         "issue_key": "ACME-1",
         "project": "ACME",
         "ref": "dispatch://ACME-1/spec",

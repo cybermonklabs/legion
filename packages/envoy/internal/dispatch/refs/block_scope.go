@@ -55,8 +55,12 @@ func (s *listScope) registry() map[string]nodeKind {
 		if !placed && viewer == nil {
 			continue
 		}
+		var placement *placedParents
+		if placed {
+			placement = &parents
+		}
 		loaders[kind] = func(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-			return loadPlacedReasoningNodes(ctx, q, who, kind, ids, parents, viewer, nodes)
+			return loadPlacedReasoningNodes(ctx, q, who, kind, ids, placement, viewer, nodes)
 		}
 	}
 	return withLoaders(loaders)
@@ -164,6 +168,14 @@ func blockStoreAddress(block string) string {
 	return `coalesce(` + block + `.node_address, ` + block + `.node_id)`
 }
 
+func shownBlockAddress(block, seen string, viewer func() string) string {
+	return `(case when ` + blockStoreAddress(block) + ` = ` + block + `.node_id then ` + block + `.node_id
+			when coalesce((select bool_or(` + documentBlockReadable("holder", seen, viewer) + `) from document_blocks holder
+				where holder.node_kind = '` + BlockNodeKind + `' and holder.node_address = ` + block + `.node_id
+					or holder.node_address is null and holder.node_id = ` + block + `.node_id), true) then ` + block + `.node_id
+			else ` + blockStoreAddress(block) + ` end)`
+}
+
 func loaderAdmits(block, document, address, alone, documents string) string {
 	return `not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = ` + block + `.artifact_id and deletion.deleted_at is not null)
 			and (` + document + `.ref_key = split_part(` + address + `, '#', 1) or ` + alone + ` or ` + document + `.ref_key = any(` + documents + `))`
@@ -208,15 +220,15 @@ func rowArmLinks(toKind, toID string) string {
 func tupleArmLinks(toKind, toID, seen string, viewer func() string) string {
 	sameLink := `link_writer.kind = t.kind and link_writer.to_kind = t.to_kind and link_writer.to_id = t.to_id`
 	byEvent := `(select not (` + documentReadable("writing_document", seen, viewer) + `) from events writing_event
-						join artifacts writing_document on writing_document.id = coalesce(` + store.CastableUUID(`case writing_event.type
-							when 'artifact.version' then writing_event.payload->>'artifact_id' when 'artifact.created' then writing_event.payload->'artifact'->>'id' end`) + `,
-							(select primary_document.id from artifacts primary_document
-								where writing_event.type = 'issue.created' and primary_document.issue_key = writing_event.issue_key and primary_document.is_primary))
+						join artifacts writing_document on writing_document.id = ` + store.CastableUUID(`case writing_event.type
+							when 'artifact.version' then writing_event.payload->>'artifact_id' when 'artifact.created' then writing_event.payload->'artifact'->>'id'
+							when 'issue.created' then writing_event.payload->>'primary_artifact_id' end`) + `
 						where writing_event.id = t.source_event and writing_event.type in ('artifact.version', 'artifact.created', 'issue.created'))`
+	writtenAt := `link_writer.created_at = t.at and (link_writer.source_seq is null or t.legacy_source_seq is null or link_writer.source_seq = t.legacy_source_seq)`
 	byRows := `t.asserted
-						and exists (select 1 from ` + addressWriters(`t.from_id`) + ` where ` + sameLink + ` and link_writer.created_at <> t.at)
+						and exists (select 1 from ` + addressWriters(`t.from_id`) + ` where ` + sameLink + ` and not (` + writtenAt + `))
 						and coalesce((select bool_and(not ` + writtenBlockReadable(`link_writer.artifact_id`, `link_writer.block_id`, seen, viewer) + `)
-							from ` + addressWriters(`t.from_id`) + ` where ` + sameLink + ` and link_writer.created_at = t.at), false)`
+							from ` + addressWriters(`t.from_id`) + ` where ` + sameLink + ` and ` + writtenAt + `), false)`
 	skipped := `coalesce(` + byEvent + `,
 						` + byRows + `)`
 	narrow := `t.to_kind = ` + toKind + ` and t.to_id = ` + toID + ` and t.from_kind = '` + BlockNodeKind + `' and not ` + graphstore.FindingIDSQL(`t.from_id`) + `

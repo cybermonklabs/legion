@@ -166,6 +166,7 @@ go_test(
         "question_blocks_cache_test.go",
         "rebuild_race_test.go",
         "referenced_by_access_test.go",
+        "referenced_by_builders_test.go",
         "referenced_by_check_test.go",
         "referenced_by_count_probe_test.go",
         "referenced_by_count_test.go",

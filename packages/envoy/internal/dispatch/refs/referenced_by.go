@@ -192,19 +192,12 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 	}
 	bind := binder(&args)
 	counted := query.counted()
-	condition := counted.condition(bind, seen, viewer)
-	if !slices.Contains(counted.sourceKinds, BlockNodeKind) {
-		return `select count(*) from (` + rows + `) as e where ` + condition, args, nil
+	statement := `select count(*) from (` + rows + `) as e where ` + counted.condition(bind, seen, viewer)
+	if slices.Contains(counted.sourceKinds, BlockNodeKind) {
+		statement = `with block_scope (blocks, documents) as (` + blockScopeSelect(rows, linkReadable("b", seen, viewer)) + `)
+		` + statement
 	}
-	return `with block_links as (
-			select link.kind, '` + BlockNodeKind + `'::text as other_kind, link.from_id as other_id, link.artifact_ids, link.block_ids
-			from (` + blockLinkRows(`'issue'`, nodeIDParam, seen, viewer) + `) link where ` + gatedKind(BlockNodeKind, "link.from_id", seen) + `),
-		block_scope (blocks, documents) as (` + blockScopeSelect(`select * from block_links`, linkReadable("b", seen, viewer)) + `)
-		select count(*) from (
-			select e.kind, e.other_kind, e.other_id, null::uuid[], null::text[] from (` + rows + `) as e
-			union all
-			select * from block_links) as e (kind, other_kind, other_id, artifact_ids, block_ids)
-		where ` + condition, args, nil
+	return statement, args, nil
 }
 
 // ReferencedByFootnoteDocuments is the uuids of the first max documents, in today's order, among
@@ -291,7 +284,7 @@ func footnoteCandidate(arm referencedByArm) (string, bool) {
 		return block, true
 	case "":
 		return `case ` + arm.fromKind + ` when '` + BlockNodeKind + `' then ` + block + ` when 'artifact' then ` + arm.kind + ` = 'mentions' and exists (
-			select 1 from refs x where x.from_kind = 'artifact' and x.from_id = ` + arm.fromID + ` and x.to_kind = 'issue' and x.to_id = $1
+			select 1 from refs x where x.from_kind = 'artifact' and x.from_id = ` + arm.fromID + ` and x.to_kind = 'issue' and x.to_id = ` + nodeIDParam + `
 			and x.excerpt_version is not null and x.excerpt_block_id <> '' and strpos(x.excerpt_text, '[^') > 0) else false end`, true
 	}
 	return "", false
@@ -299,7 +292,7 @@ func footnoteCandidate(arm referencedByArm) (string, bool) {
 
 type referencedByArm struct {
 	kind, fromKind, fromID, literalKind string
-	seq, writer                         string
+	seq, artifactIDs, blockIDs          string
 }
 
 func referencedByCandidatesStatement(test func(referencedByArm) (string, bool)) string {
@@ -320,13 +313,13 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 			where += ` and ` + condition
 		}
 		if arm.seq == "" {
-			arm.seq, arm.writer = `null::bigint`, `null::text[], null::text[]`
+			arm.seq, arm.artifactIDs, arm.blockIDs = `null::bigint`, `null::text[]`, `null::text[]`
 		}
-		arms = append(arms, `select `+arm.kind+`, `+arm.fromKind+`, `+arm.fromID+`, `+at+`, `+refKey+`, `+arm.seq+`, `+arm.writer+` from `+from+` where `+where)
+		arms = append(arms, `select `+arm.kind+`, `+arm.fromKind+`, `+arm.fromID+`, `+at+`, `+refKey+`, `+arm.seq+`, `+arm.artifactIDs+`, `+arm.blockIDs+` from `+from+` where `+where)
 	}
 	currentTuples := func(narrow string) string {
 		return `(` + graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.kind, t.from_kind, t.from_id, t.at, t.legacy_source_seq, t.asserted`,
-			`t.to_kind = 'issue' and t.to_id = $1 and `+narrow) + `) r`
+			`t.to_kind = 'issue' and t.to_id = `+nodeIDParam+` and `+narrow) + `) r`
 	}
 	for _, structural := range backlinkArms["issue"] {
 		if len(structural.storedFrom) > 0 {
@@ -337,7 +330,7 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 		if structural.fromKind == "artifact" {
 			fromID, refKey = alias+`.id::text`, structural.fromID
 		}
-		where := structural.toID + ` = $1`
+		where := structural.toID + ` = ` + nodeIDParam
 		if structural.where != "" {
 			where = structural.where + ` and ` + where
 		}
@@ -346,17 +339,17 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 	}
 	add(referencedByArm{kind: `r.kind`, fromKind: `r.from_kind`, fromID: `r.from_id`},
 		`r.created_at`, `coalesce(case when r.from_kind = 'artifact' then `+artifactStoreAddress(`r.from_id`)+` end, '')`,
-		`refs r`, `r.to_kind = 'issue' and r.to_id = $1`)
+		`refs r`, `r.to_kind = 'issue' and r.to_id = `+nodeIDParam)
 	add(referencedByArm{kind: `w.kind`, fromKind: `'` + BlockNodeKind + `'`, fromID: `w.from_id`, literalKind: BlockNodeKind,
-		seq: `w.seq`, writer: `w.artifact_ids::text[], w.block_ids`},
-		`w.at`, `''`, `(select $2::jsonb as seen, $3::jsonb as viewer) candidate_reader cross join lateral (`+
+		seq: `w.seq`, artifactIDs: `w.artifact_ids::text[]`, blockIDs: `w.block_ids`},
+		`w.at`, `''`, `(select `+candidateSeenParam+`::jsonb as seen, `+candidateViewerParam+`::jsonb as viewer) candidate_reader cross join lateral (`+
 			blockLinkRows(`'issue'`, nodeIDParam, `candidate_reader.seen`, func() string { return `candidate_reader.viewer` })+`) w`, `true`)
 	add(referencedByArm{kind: `r.kind`, fromKind: graphstore.AddressKindSQL(`r.from_kind`, `r.from_id`), fromID: edgeFrom("r")},
 		`r.at`, `''`, currentTuples(`(t.from_kind <> '`+BlockNodeKind+`' or `+graphstore.FindingIDSQL(`t.from_id`)+`)`), `r.asserted`)
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		add(referencedByArm{kind: `r.kind`, fromKind: `'` + item.BlockKind() + `'`, fromID: `r.from_node`, literalKind: item.BlockKind()},
-			`r.created_at`, `''`, tables.refs+` r`, `r.to_kind = 'issue' and r.to_id = $1`)
+			`r.created_at`, `''`, tables.refs+` r`, `r.to_kind = 'issue' and r.to_id = `+nodeIDParam)
 	}
 	return arms
 }
@@ -365,6 +358,11 @@ type referencedByCandidate struct {
 	key    inEdgeKey
 	source string
 }
+
+const (
+	candidateSeenParam   = "$2"
+	candidateViewerParam = "$3"
+)
 
 func candidateReader(who model.Actor, viewer model.Viewer) []any {
 	return []any{VisibilityArg(who), access.VisibilityArgument(viewer)}

@@ -1,58 +1,51 @@
-import { afterEach, beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { type InfiniteData, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeAll, expect, test } from "bun:test";
+import type { InfiniteData, QueryClient } from "@tanstack/react-query";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useRef } from "react";
-import { MemoryRouter } from "react-router-dom";
 
 import { precedes } from "../../__tests__/document-order";
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
+import { refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent, GraphEdge } from "../../api/types";
 import { linkText, pageMutedText } from "../../theme/shell-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import { useListPages } from "../issue-page/details-leaves";
-import { SHOW_MORE, showMoreName } from "../issue-page/show-more-fixture";
+import { showMoreName } from "../issue-page/show-more-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { POST_MARK_WORDS } from "./post-marks";
-import { ReferencedBy } from "./ReferencedBy";
 import { drawnKinds } from "./referenced-by-kinds";
+import {
+  CITATION,
+  COUNT_KEY,
+  CREATED_AT,
+  closeList,
+  comment,
+  comments,
+  control,
+  controlOf,
+  DETAILS,
+  FORMS,
+  type Form,
+  HEADER,
+  ISSUE,
+  LIST,
+  newClient,
+  notesBlock,
+  openList,
+  panel,
+  REFERENCE,
+  rows,
+  rowWords,
+  stubReads,
+} from "./referenced-by-list-fixture";
 import type { ReferencedByCount as Count, ReferencedByPage as Page } from "./referenced-by-pages";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const REFERENCE = "dispatch://CORE-1";
-const ISSUE = graphNode({
-  id: "CORE-1",
-  issue_key: "CORE-1",
-  kind: "issue",
-  project: "CORE",
-  ref: REFERENCE,
-});
-const CREATED_AT = "2026-11-30T10:00:00Z";
-
-function comment(n: number): GraphEdge {
-  const id = `44444444-4444-4444-8444-${String(n).padStart(12, "0")}`;
-  return {
-    created_at: CREATED_AT,
-    direction: "in",
-    excerpt: { text: `Comment ${n} cites the issue.` },
-    kind: "mentions",
-    node: graphNode({
-      id,
-      issue_key: "CORE-2",
-      kind: "comment",
-      project: "CORE",
-      ref: `dispatch://CORE-2/comment/${id}`,
-    }),
-    source_seq: n,
-  };
-}
+afterEach(closeList);
 
 function ownComment(): GraphEdge {
   const id = "55555555-5555-4555-8555-000000000001";
@@ -72,214 +65,10 @@ function ownComment(): GraphEdge {
   };
 }
 
-const NOTES = "dispatch://CORE-3/artifact/notes-md";
-
-function notesBlock(block: string): GraphEdge {
-  return {
-    created_at: CREATED_AT,
-    direction: "in",
-    excerpt: { block_id: block, text: `Block ${block} of the notes cites the issue.` },
-    kind: "mentions",
-    node: graphNode({
-      block_id: block,
-      document: NOTES,
-      id: `CORE-3/notes-md#${block}`,
-      issue_key: "CORE-3",
-      kind: "block",
-      project: "CORE",
-      ref: `${NOTES}#b-${block}`,
-    }),
-    source_seq: 100,
-  };
-}
-
-const comments = (from: number, to: number) =>
-  Array.from({ length: to - from + 1 }, (_, index) => comment(from + index));
-
-const LIST = comments(1, 45);
-
-const ORDER = "dispatch://CORE-71/artifact/order-md";
-const ORDER_PAGE = "/issues/CORE-71/artifacts/order-md";
-
-function orderBlock(block: string, minute: number, seq: number | null = null): GraphEdge {
-  return {
-    created_at: `2026-11-30T10:${minute}:00Z`,
-    direction: "in",
-    excerpt: { block_id: block, text: `Block ${block} of the order cites the issue.` },
-    kind: "mentions",
-    node: graphNode({
-      block_id: block,
-      document: ORDER,
-      id: `CORE-71/order-md#${block}`,
-      issue_key: "CORE-71",
-      kind: "block",
-      project: "CORE",
-      ref: `${ORDER}#b-${block}`,
-    }),
-    source_seq: seq,
-  };
-}
-
-const ORDER_ROWS = [orderBlock("b1", 23), orderBlock("b2", 22), orderBlock("b1", 21)];
-const ORDER_DRAWN = [
-  "2026-11-30T10:23:00Z #b-b1",
-  "2026-11-30T10:22:00Z #b-b2",
-  "2026-11-30T10:21:00Z #b-b1",
-];
-const ACROSS = [
-  ...comments(1, 18).map((edge) => ({ ...edge, created_at: "2026-11-30T10:30:00Z" })),
-  ...ORDER_ROWS,
-  ...comments(19, 42),
-];
-
-interface Held<T> {
-  readonly promise: Promise<T>;
-  readonly reject: (reason: unknown) => void;
-  readonly resolve: (value: T) => void;
-}
-
-interface Reads {
-  readonly count: Mock<typeof api.getReferencedByCount>;
-  readonly page: Mock<typeof api.getReferencedByPage>;
-  rows: readonly GraphEdge[];
-  hold(offset: number): Held<Page>;
-  holdCount(): Held<Count>;
-  offsets(): readonly (number | undefined)[];
-  restore(): void;
-}
-
-function stubReads(rows: readonly GraphEdge[] = LIST): Reads {
-  const heldPages = new Map<number, Held<Page>>();
-  let heldCount: Held<Count> | undefined;
-  const reads: Reads = {
-    count: spyOn(api, "getReferencedByCount").mockImplementation(() => {
-      const held = heldCount;
-      heldCount = undefined;
-      return held?.promise ?? Promise.resolve({ count: reads.rows.length });
-    }),
-    hold: (offset) => {
-      const held = Promise.withResolvers<Page>();
-      heldPages.set(offset, held);
-      return held;
-    },
-    holdCount: () => {
-      heldCount = Promise.withResolvers<Count>();
-      return heldCount;
-    },
-    offsets: () => reads.page.mock.calls.map(([query]) => query.offset),
-    page: spyOn(api, "getReferencedByPage").mockImplementation((query) => {
-      const offset = query.offset ?? 0;
-      const held = heldPages.get(offset);
-      heldPages.delete(offset);
-      return held?.promise ?? Promise.resolve(referencedByPageAt(ISSUE, reads.rows, offset));
-    }),
-    restore: () => {
-      reads.page.mockRestore();
-      reads.count.mockRestore();
-    },
-    rows,
-  };
-  return reads;
-}
-
-interface Form {
-  readonly name: string;
-  readonly page: boolean;
-  readonly surface: "details" | "header";
-}
-
-const DETAILS: Form = { name: "the new page's Details", page: true, surface: "details" };
-const HEADER: Form = { name: "today's header", page: false, surface: "header" };
-const FORMS = [DETAILS, HEADER] as const;
-
-function Panel({ form, open }: { form: Form; open: boolean }): ReactNode {
-  const pages = useListPages();
-  const retried = useRef(false);
-  if (!open) return null;
-  return form.page ? (
-    <ReferencedBy
-      page
-      pages={pages}
-      reference={REFERENCE}
-      retried={retried}
-      toggle={{ id: "referenced-by" }}
-    />
-  ) : (
-    <ReferencedBy reference={REFERENCE} toggle={{ id: "referenced-by" }} />
-  );
-}
-
-function newClient(): QueryClient {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
-  trackQueryFetches(client);
-  return client;
-}
-
-let cleanup: (() => void) | undefined;
-afterEach(() => {
-  cleanup?.();
-  cleanup = undefined;
-});
-
-function openList(form: Form, reads: Reads, client = newClient()) {
-  const tree = (open: boolean) => (
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <Panel form={form} open={open} />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  const view = render(tree(true));
-  cleanup = () => {
-    view.unmount();
-    client.clear();
-    reads.restore();
-  };
-  return {
-    client,
-    close: () => view.rerender(tree(false)),
-    open: () => view.rerender(tree(true)),
-  };
-}
-
-const panel = () => screen.getByRole("region", { name: "Referenced by" });
-const rows = () => [...panel().querySelectorAll<HTMLElement>(":scope > ul > li > ul > li")];
-const rowWords = () => rows().map((row) => row.textContent?.match(/(Comment|Block) \S+/u)?.[0]);
-const control = (form: Form) =>
-  within(panel()).queryByRole("button", {
-    name: form.page ? SHOW_MORE : /^(Show more|Loading…)$/u,
-  });
-function controlOf(form: Form): HTMLElement {
-  const found = control(form);
-  if (found === null) throw new Error(`${form.name} draws no Show more`);
-  return found;
-}
 const linkOfRow = (index: number) =>
   rows()[index]?.closest("[data-reference-card]")?.querySelector("a[href]");
-const orderRows = () =>
-  rows().flatMap((row) => {
-    const href = row.querySelector("a[href]")?.getAttribute("href");
-    if (href?.startsWith(ORDER_PAGE) !== true) return [];
-    const at = row.querySelector("time")?.getAttribute("datetime");
-    return [`${at} ${href.slice(ORDER_PAGE.length)}`];
-  });
 
 const pagesKey = (form: Form) => ["referenced-by", REFERENCE, form.surface];
-const COUNT_KEY = ["referenced-by-count", REFERENCE, "details"];
-
-const CITATION = {
-  actor: { id: "planner", kind: "session" },
-  created_at: CREATED_AT,
-  id: 12,
-  issue_key: "CORE-2",
-  notify: true,
-  payload: { id: "message-2", references_changed: [{ id: "CORE-1", kind: "issue" }] },
-  project: "CORE",
-  seq: 4,
-  type: "message.created",
-} as unknown as DispatchEvent;
 
 const EDIT_OF_FIRST_COMMENT = {
   actor: { id: "planner", kind: "session" },
@@ -920,81 +709,6 @@ for (const form of FORMS) {
       ["b1", "b2", "b3"].map((block) => `/issues/CORE-3/artifacts/notes-md#b-${block}`)
     );
     expect(drawn.every((row) => row.textContent?.startsWith("Artifact·"))).toBe(true);
-  });
-}
-
-for (const form of FORMS) {
-  test(`${form.name}: two rows of one block at two times, another block's row between them, on one page draw in time order, as many as the count names`, async () => {
-    const reads = stubReads(ORDER_ROWS);
-    const { client } = openList(form, reads);
-
-    await waitFor(() => expect(rows().length).toBeGreaterThan(0));
-    await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(orderRows()).toEqual(ORDER_DRAWN);
-    expect(rows()).toHaveLength(3);
-    if (form.page) expect(client.getQueryData<Count>(COUNT_KEY)?.count).toBe(3);
-    expect(control(form)).toBeNull();
-  });
-}
-
-for (const form of FORMS) {
-  test(`${form.name}: a block's earlier row that the next page holds draws under its later row and another block's row, and the count names the rows drawn and left`, async () => {
-    const user = userEvent.setup();
-    const reads = stubReads(ACROSS);
-    openList(form, reads);
-    await waitFor(() => expect(rows()).toHaveLength(20));
-    expect(orderRows()).toEqual(ORDER_DRAWN.slice(0, 2));
-    if (form.page) await waitFor(() => expect(controlOf(form).textContent).toBe(showMoreName(25)));
-
-    await user.click(controlOf(form));
-    await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
-    await waitFor(() => expect(rows().length).toBeGreaterThan(20));
-    expect(orderRows()).toEqual(ORDER_DRAWN);
-    expect(rows()).toHaveLength(40);
-    await waitFor(() =>
-      expect(controlOf(form).textContent).toBe(form.page ? showMoreName(5) : "Show more")
-    );
-  });
-}
-
-for (const form of FORMS) {
-  test(`${form.name}: a row that a new link moves onto the next page draws once, a block's two rows draw on each side of it, and a refresh keeps them in order`, async () => {
-    const user = userEvent.setup();
-    const reads = stubReads(ACROSS);
-    const { client } = openList(form, reads);
-    await waitFor(() => expect(rows()).toHaveLength(20));
-
-    reads.rows = [{ ...notesBlock("b0"), created_at: "2026-11-30T10:31:00Z" }, ...ACROSS];
-    await user.click(controlOf(form));
-    await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
-    await waitFor(() => expect(rows().length).toBeGreaterThan(20));
-    expect(orderRows()).toEqual(ORDER_DRAWN);
-    expect(rows()).toHaveLength(39);
-
-    act(() => refreshQueries(client, eventRefreshTargets(CITATION, "alice")));
-    await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20]));
-    await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(rowWords()[0]).toBe("Block b0");
-    expect(orderRows()).toEqual(ORDER_DRAWN);
-    expect(rows()).toHaveLength(40);
-    if (form.page) {
-      await waitFor(() => expect(controlOf(form).textContent).toBe(showMoreName(6)));
-    }
-  });
-}
-
-for (const form of FORMS) {
-  test(`${form.name}: two rows of one block at one time that their seq tells apart both draw`, async () => {
-    const reads = stubReads([orderBlock("b1", 23, 7), orderBlock("b1", 23), orderBlock("b2", 22)]);
-    const { client } = openList(form, reads);
-
-    await waitFor(() => expect(rows().length).toBeGreaterThan(0));
-    await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(orderRows()).toEqual([
-      "2026-11-30T10:23:00Z #b-b1",
-      "2026-11-30T10:23:00Z #b-b1",
-      "2026-11-30T10:22:00Z #b-b2",
-    ]);
   });
 }
 

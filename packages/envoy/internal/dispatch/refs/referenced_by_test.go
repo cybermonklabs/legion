@@ -657,21 +657,19 @@ func requirePagesJoinTo(t *testing.T, ctx context.Context, q BatchQueryer, who m
 
 func requireJoinedPages(t *testing.T, joined []Edge, pages []ReferencedByPage, size int, want referencedByList) {
 	t.Helper()
-	if got, wanted := want.unaddressed(joined), want.unaddressed(want.edges); !reflect.DeepEqual(got, wanted) {
-		t.Fatalf("the pages joined hold\n  %s\nthe whole read's list is\n  %s%s", edgeNames(joined), edgeNames(want.edges), firstDifferingRow(got, wanted))
+	if !reflect.DeepEqual(joined, want.edges) {
+		t.Fatalf("the pages joined hold\n  %s\nthe whole read's list is\n  %s%s", edgeNames(joined), edgeNames(want.edges), firstDifferingRow(joined, want.edges))
 	}
 	keys := map[string]bool{}
-	for at, source := range want.sources {
-		if !want.named[rowOf(want.edges[at])] {
-			keys[source.Key] = true
-		}
+	for _, source := range want.sources {
+		keys[source.Key] = true
 	}
 	for index, page := range pages {
 		start := index * size
 		var sources []ReferencedBySource
 		for at := start; at < start+len(page.Edges); at++ {
 			source := want.sources[at]
-			if !want.named[rowOf(want.edges[at])] && !slices.Contains(sources, source) {
+			if !slices.Contains(sources, source) {
 				sources = append(sources, source)
 			}
 		}
@@ -724,53 +722,49 @@ func joinPages(t *testing.T, ctx context.Context, q BatchQueryer, who model.Acto
 type referencedByList struct {
 	edges   []Edge
 	sources []ReferencedBySource
-	named   map[referencedByArmRow]bool
 }
 
 func rowOf(edge Edge) referencedByArmRow {
 	return referencedByArmRow{edge.Kind, edge.Node.Kind, edge.Node.ID}
 }
 
-func (l referencedByList) unaddressed(edges []Edge) []Edge {
-	edges = slices.Clone(edges)
-	for index, edge := range edges {
-		if l.named[rowOf(edge)] {
-			edges[index].Node.Ref, edges[index].Node.BlockID = "", ""
-		}
-	}
-	return edges
-}
-
 func referencedByOracle(t *testing.T, q BatchQueryer, who model.Actor, query ReferencedByQuery) referencedByList {
 	t.Helper()
-	return referencedByOracleWithout(t, q, who, query, nil)
+	return referencedByOracleWithout(t, q, who, query, nil, nil)
 }
 
-func referencedByUnnamed(node model.GraphNode, names []string) model.GraphNode {
-	if node.Parent != nil && slices.Contains(names, node.Parent.ID) {
-		throughItem := node.Parent.Kind != BlockNodeKind || slices.ContainsFunc(itemKinds, func(kind ItemKind) bool {
-			return strings.HasPrefix(node.Parent.ID, string(kind)+"/")
+func referencedByThrough(kind, id string) [2]string {
+	return [2]string{standingAddressKind(kind, id), id}
+}
+
+func referencedByUnnamed(node model.GraphNode, whole map[[2]string]model.GraphNode, taken map[[2]string]bool) model.GraphNode {
+	parent := node.Parent
+	if read, found := whole[[2]string{node.Kind, node.ID}]; found && node.Kind != BlockNodeKind && read.Parent != nil {
+		parent = read.Parent
+	}
+	if parent != nil && taken[referencedByThrough(parent.Kind, parent.ID)] {
+		throughItem := parent.Kind != BlockNodeKind || slices.ContainsFunc(itemKinds, func(kind ItemKind) bool {
+			return strings.HasPrefix(parent.ID, string(kind)+"/")
 		})
 		node.Parent, node.ParentVersion = nil, nil
 		if throughItem && (node.Kind == graphstore.KindLens || node.Kind == graphstore.KindRisk || node.Kind == graphstore.KindConstraint) {
 			node.IssueKey = nil
 		}
 	}
-	if node.IssueKey != nil && slices.Contains(names, *node.IssueKey) {
+	if node.IssueKey != nil && taken[[2]string{graphstore.KindIssue, *node.IssueKey}] {
 		node.IssueKey = nil
 	}
 	return node
 }
 
-func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, query ReferencedByQuery, names []string) referencedByList {
+func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, query ReferencedByQuery, whole map[[2]string]model.GraphNode, taken map[[2]string]bool) referencedByList {
 	t.Helper()
-	whole, err := Edges(context.Background(), q, who, Query{Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue})
+	edges, err := Edges(context.Background(), q, who, Query{Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue})
 	if err != nil {
 		t.Fatalf("read the whole list of %s: %v", query.Issue, err)
 	}
 	var listed []Edge
-	named := map[referencedByArmRow]bool{}
-	for _, edge := range whole {
+	for _, edge := range edges {
 		if !slices.Contains(query.EdgeKinds, edge.Kind) || !slices.Contains(query.NodeKinds, edge.Node.Kind) {
 			continue
 		}
@@ -783,10 +777,7 @@ func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, qu
 				continue
 			}
 		}
-		if node := referencedByUnnamed(edge.Node, names); node.Parent != edge.Node.Parent || node.IssueKey != edge.Node.IssueKey {
-			named[rowOf(edge)] = true
-			edge.Node = node
-		}
+		edge.Node = referencedByUnnamed(edge.Node, whole, taken)
 		listed = append(listed, edge)
 	}
 	var order []string
@@ -801,7 +792,7 @@ func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, qu
 		groups[key] = append(groups[key], edge)
 		nodes[key][edge.Node.Kind+":"+edge.Node.ID] = true
 	}
-	list := referencedByList{edges: []Edge{}, named: named}
+	list := referencedByList{edges: []Edge{}}
 	for _, key := range order {
 		for _, edge := range groups[key] {
 			list.edges = append(list.edges, edge)

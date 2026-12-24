@@ -33,7 +33,7 @@ func newWrittenLinkSeed(t *testing.T) writtenLinkSeed {
 		"ACME-93", "ACME-101", "ACME-102", "ACME-103", "ACME-141", "ACME-142", "ACME-143", "ACME-151", "ACME-152", "ACME-161", "ACME-162",
 		"ACME-171", "ACME-172", "ACME-18", "ACME-181", "ACME-182", "ACME-184", "ACME-19", "ACME-191", "ACME-192", "ACME-193",
 		"ACME-20", "ACME-201", "ACME-202", "ACME-23", "ACME-231", "ACME-232", "ACME-24", "ACME-241", "ACME-242", "ACME-25", "ACME-251", "ACME-252",
-		"ACME-26", "ACME-261", "ACME-262"} {
+		"ACME-26", "ACME-261", "ACME-262", "ACME-27", "ACME-271", "ACME-272", "ACME-28", "ACME-281", "ACME-282"} {
 		s.issue(key, nil, s.at(0))
 	}
 	var items []referencedByItem
@@ -193,8 +193,27 @@ func newWrittenLinkSeed(t *testing.T) writtenLinkSeed {
 	spec, _ := s.document("ACME-261", "spec-md", s.at(106))
 	execFixture(t, s.tx, "make spec-md the spec of ACME-261", `update artifacts set is_primary = true where id = $1::uuid`, spec)
 	s.issueCreatedBlockLinks(spec, s.at(106), "A reserved spec note on dispatch://ACME-26.\n")
+	execFixture(t, s.tx, "make spec-md no longer the spec of ACME-261", `update artifacts set is_primary = false where id = $1::uuid`, spec)
 	s.causedBlockLinks(spec, 2, s.at(108), "A reserved spec note.\n")
 	items = append(items, s.reserveDocument(spec))
+
+	gated, _ := s.document("ACME-271", "gated-md", s.at(110))
+	s.oldBlockLink(gated, "ACME-271/gated-md", "b1", "A legacy note[^1].", "ACME-27", s.at(110))
+	s.moveDocument(gated, "ACME-272")
+	s.indexedBlockLinks(gated, 2, s.at(111), "A legacy note[^1] on dispatch://ACME-27, indexed again.\n", "[^1]: The legacy note.\n")
+	reusing, _ := s.indexedDocument("ACME-271", "gated-md", s.at(112), "A note that cites nothing.\n")
+	items = append(items, s.reserveBlock(reusing, "b1"))
+
+	tiedReadable, _ := s.document("ACME-281", "tied-md", s.at(120))
+	execFixture(t, s.tx, "cite ACME-28 from the readable tied-md at minute 120 under sequence 7", `
+		insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at, source_seq) values ('artifact', $1, 'issue', 'ACME-28', 'mentions', $2, 7)`, tiedReadable, s.at(120))
+	s.indexedBlockLinks(tiedReadable, 1, s.at(120), "A tied note on dispatch://ACME-28.\n")
+	s.moveDocument(tiedReadable, "ACME-282")
+	tiedReserved, _ := s.document("ACME-281", "tied-md", s.at(120))
+	execFixture(t, s.tx, "cite ACME-28 from the reserved tied-md at minute 120 under sequence 9", `
+		insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at, source_seq) values ('artifact', $1, 'issue', 'ACME-28', 'mentions', $2, 9)`, tiedReserved, s.at(120))
+	s.indexedBlockLinks(tiedReserved, 1, s.at(125), "A reserved tied note on dispatch://ACME-28.\n")
+	items = append(items, s.reserveDocument(tiedReserved))
 	s.commit()
 
 	return writtenLinkSeed{database: database, items: items, cases: []writtenLinkCase{
@@ -237,8 +256,12 @@ func newWrittenLinkSeed(t *testing.T) writtenLinkSeed {
 			row: "ACME-241/shared-md#b1", absent: true, bobRow: "ACME-241/shared-md#b1"},
 		{name: "the remaining class: a reserved document's link, its index recording no event, whose row a build of the release before deleted without a retraction, at an address a readable document's live link also holds", issue: "ACME-25",
 			row: "ACME-251/shared-md#b1", bobRow: "ACME-251/shared-md#b1"},
-		{name: "a reserved spec's retraction of its link at an address a readable document's live link also holds, its first version recorded with its issue's issue.created event", issue: "ACME-26",
+		{name: "a reserved former spec's retraction of its link at an address a readable document's live link also holds, its first version recorded with the issue.created event that named it the spec", issue: "ACME-26",
 			row: "ACME-261/spec-md#b1", absent: true, bobRow: "ACME-261/spec-md#b1"},
+		{name: "an old link from the first address of its readable block, moved and indexed again, at an address a block reserved for alice that cites nothing now holds", issue: "ACME-27",
+			row: "ACME-271/gated-md#b1", footnotes: 1},
+		{name: "two documents' links of one node at one time under different sequences, the reserved one indexed later recording no event", issue: "ACME-28",
+			row: "ACME-281/tied-md#b1"},
 	}}
 }
 
@@ -278,10 +301,17 @@ func newWrittenLinkSeed(t *testing.T) writtenLinkSeed {
 // the older live and readable, the newer a reserved document's, its index recording no event,
 // whose row a build of the release before deleted without appending a retraction: no event and no
 // writer row attributes its tuple, so it decides for every reader, whose row of the address stands
-// at its time; and the same live link beside a reserved spec whose first version, recorded with its
-// issue's issue.created event, asserted a link that its second version retracted: the issue's
-// spec wrote both, so a reader who may not read it gets the live link's row at its own time, alice
-// the whole read's no row. Each list is read at 20 rows a page.
+// at its time; and the same live link beside a reserved document whose first version, recorded
+// with the issue.created event that named it its issue's spec, asserted a link that its second
+// version, after it stopped being the spec, retracted: the event's payload names the document, so
+// it wrote both, and a reader who may not read it gets the live link's row at its own time, alice
+// the whole read's no row; an old link from the first address of a readable block that moved and
+// was indexed again, at an address a block reserved for alice that cites nothing holds now, its
+// row, count and footnote place kept for every reader, and a reader who may not read the reserved
+// block shown the state and visibility of the moved block's own node; and two documents' links of
+// one node at one time under different sequences, the reserved one indexed later recording no
+// event, a reader who may not read it shown the readable link's own sequence. Each list is read at
+// 20 rows a page.
 func TestReferencedByPagesAndCountDecideEachBlockLinkByItsWriter(t *testing.T) {
 	t.Parallel()
 	seed := newWrittenLinkSeed(t)

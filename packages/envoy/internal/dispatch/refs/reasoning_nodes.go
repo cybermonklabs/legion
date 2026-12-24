@@ -22,17 +22,17 @@ var standingKinds []string
 func init() { standingKinds = slices.Sorted(maps.Keys(standingText)) }
 
 func StandingIssueSQL(kindExpr, idExpr string) string {
-	return standingIssueSQL(kindExpr, idExpr, documentIssueSQL)
+	return standingIssueSQL(kindExpr, idExpr, documentIssueSQL, nil)
 }
 
 func GoneStandingIssueSQL(kindExpr, idExpr string) string {
-	return standingIssueSQL(kindExpr, idExpr, spelledDocumentIssueSQL)
+	return standingIssueSQL(kindExpr, idExpr, spelledDocumentIssueSQL, nil)
 }
 
-func standingIssueSQL(kindExpr, idExpr string, documentIssue func(address string) string) string {
+func standingIssueSQL(kindExpr, idExpr string, documentIssue func(address string) string, reader *placementReader) string {
 	address := graphstore.AddressKindSQL(`standing.kind`, `standing.id`)
 	return `(` + standingWalkSQL(`standing`, kindExpr, idExpr, nil) + `
-		select ` + issueOfSQL(`standing.kind`, `standing.id`, documentIssue) + `
+		select ` + issueOfSQL(`standing.kind`, `standing.id`, documentIssue, reader) + `
 		from standing
 		where ` + address + ` not in (` + store.QuoteLiterals(standingKinds) + `)
 		limit 1)`
@@ -114,15 +114,21 @@ func CurrentFarEndSQL(fromKind, fromID, kind string) string {
 				limit 1`
 }
 
-func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string) string {
+func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string, reader *placementReader) string {
 	owner := `split_part(` + idExpr + `, '#', 1)`
 	var items, blocks strings.Builder
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
+		owners, readable := "", ""
+		if reader != nil {
+			var rule string
+			owners, rule = itemRule(item, "owner_item", reader.seen, reader.viewer)
+			readable = ` and ` + rule
+		}
 		items.WriteString(` when '` + string(item) + `' then (select owner_item.issue_key from ` + tables.items +
-			` owner_item where owner_item.id::text = ` + idExpr + `)`)
+			` owner_item` + owners + ` where owner_item.id::text = ` + idExpr + readable + `)`)
 		blocks.WriteString(` when ` + owner + ` like '` + string(item) + `/%' then (select owner_item.issue_key from ` + tables.items +
-			` owner_item where owner_item.id::text = split_part(` + owner + `, '/', 2))`)
+			` owner_item` + owners + ` where owner_item.id::text = split_part(` + owner + `, '/', 2)` + readable + `)`)
 	}
 	return `(case ` + kindExpr + `
 			when '` + graphstore.KindIssue + `' then ` + idExpr + `
@@ -135,7 +141,7 @@ func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) stri
 }
 
 func documentIssueSQL(address string) string {
-	return (*placementReader)(nil).documentIssue(address)
+	return `(select owner_document.issue_key from artifacts owner_document where owner_document.ref_key = ` + address + `)`
 }
 
 type placementReader struct {
@@ -144,11 +150,8 @@ type placementReader struct {
 }
 
 func (r *placementReader) documentIssue(address string) string {
-	readable := ""
-	if r != nil {
-		readable = ` and ` + documentReadable("owner_document", r.seen, r.viewer)
-	}
-	return `(select owner_document.issue_key from artifacts owner_document where owner_document.ref_key = ` + address + readable + `)`
+	return `(select owner_document.issue_key from artifacts owner_document where owner_document.ref_key = ` + address + `
+		and ` + documentReadable("owner_document", r.seen, r.viewer) + `)`
 }
 
 func spelledDocumentIssueSQL(address string) string {
@@ -376,17 +379,19 @@ func placedOnBlock(gone string) string {
 	return `(pinned.version is null and (` + placementKept(gone) + `) and ` + documentBlockAddress(`placed.to_kind`, `placed.to_id`) + `)`
 }
 
-func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, ids []string, placement placedParents, reader *model.Viewer, nodes map[[2]string]resolvedNode) error {
+func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, ids []string, placement *placedParents, reader *model.Viewer, nodes map[[2]string]resolvedNode) error {
 	args := []any{StoredKindOf(kind), ids, graphstore.StateGone, VisibilityArg(who)}
 	var placing *placementReader
+	documentIssue := documentIssueSQL
 	if reader != nil {
 		placing = &placementReader{seen: "$4", viewer: readerArgument(binder(&args), *reader)}
+		documentIssue = placing.documentIssue
 	}
 	rows, err := q.Query(ctx, `
 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
 		       case when `+placementKept("$3")+` then placed.to_kind end,
 		       case when `+placementKept("$3")+` then placed.to_id end,
-		       `+standingIssueSQL(`placed.to_kind`, `placed.to_id`, placing.documentIssue)+`, `+pinnedParentColumns("pinned")+`
+		       `+standingIssueSQL(`placed.to_kind`, `placed.to_id`, documentIssue, placing)+`, `+pinnedParentColumns("pinned")+`
 		from graph_nodes held
 		`+placementJoins("held", placing)+`
 		where `+heldNodesWhere(kind), args...)
@@ -439,13 +444,13 @@ func heldNodesWhere(kind string) string {
 	return where + ` and ` + VisibleKindRow(kind, "held", "$4")
 }
 
-func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, placed []placedNode, placement placedParents, reader *model.Viewer, nodes map[[2]string]resolvedNode) error {
+func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, placed []placedNode, placement *placedParents, reader *model.Viewer, nodes map[[2]string]resolvedNode) error {
 	var lookups []edgeRow
 	for _, one := range placed {
 		if one.parentKind == "" || one.pinned != nil || slices.Contains(standingKinds, one.parentKind) {
 			continue
 		}
-		if placement != nil && one.parentKind == BlockNodeKind && !slices.Contains(placement, one.parentID) {
+		if placement != nil && one.parentKind == BlockNodeKind && !slices.Contains(*placement, one.parentID) {
 			continue
 		}
 		lookups = append(lookups, edgeRow{otherKind: one.parentKind, otherID: one.parentID})
@@ -504,7 +509,7 @@ func readPlacedParents(ctx context.Context, q store.Queryer, who model.Actor, vi
 	defer scanned.Close()
 	placed := make(map[string]placedParents, len(kinds))
 	for _, kind := range kinds {
-		placed[kind] = placedParents{}
+		placed[kind] = nil
 	}
 	for scanned.Next() {
 		var kind string
