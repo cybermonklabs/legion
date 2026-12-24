@@ -482,6 +482,7 @@ func (m *projectMove) checkStartedAgain(t *testing.T, cluster *issueSandboxAPI, 
 
 func (m *projectMove) dryRun(t *testing.T) {
 	r := m.rig
+	m.silentReports([]string{"subagent"}, true)
 	r.awaitReportsSinceLastTurn()
 	before := m.claimsNow()
 	sandboxes := r.kube.sandboxNames()

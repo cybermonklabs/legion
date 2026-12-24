@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -95,7 +96,7 @@ func newProjectMove(t *testing.T) *projectMove {
 	},
 		idleRigSeed{name: "push", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true, PushOnRelease: true}},
 		idleRigSeed{name: "answer", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true}},
-		idleRigSeed{name: "silent", roles: implementer, plan: &idleRigPlan{Background: []string{"subagent"}}},
+		idleRigSeed{name: "silent", roles: implementer},
 		idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect, claim.RolePlanner}},
 		idleRigSeed{name: "turn", roles: implementer, plan: &idleRigPlan{StayInTurn: true}},
 		idleRigSeed{name: "stopped", roles: implementer},
@@ -200,6 +201,16 @@ func (m *projectMove) leaveWork(t *testing.T, move string) {
 		plan.Background = []string{"subagent"}
 		m.rig.agents.setPlan(issue.key, string(issue.role), plan)
 		m.rig.awaitReported(m.rig.token(issue), "subagent")
+	}
+}
+
+func (m *projectMove) silentReports(kinds []string, await bool) {
+	r := m.rig
+	plan := r.agents.planOf(m.silent.key, string(m.silent.role))
+	plan.Background = kinds
+	r.agents.setPlan(m.silent.key, string(m.silent.role), plan)
+	if await {
+		r.awaitReported(r.token(m.silent), strings.Join(kinds, ","))
 	}
 }
 
@@ -445,6 +456,7 @@ func moveStarting(state string) bool { return state == string(api.ClaimStarting)
 func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue, during func(rd *moveRelease)) *moveRelease {
 	t.Helper()
 	r := m.rig
+	m.silentReports([]string{"subagent"}, true)
 	rd := m.beginRelease(t, name)
 	previous, _ := r.releaseNow()
 	done := m.runRelease(moveBound)
@@ -455,6 +467,7 @@ func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue,
 	id := m.finishAnsweredBackground(t, previous.ID)
 	m.advanceReleaseToBound(t, name, id, atBound)
 	ran := testwait.Receive(t, "the end of the "+name+" run of legion project release", done)
+	m.silentReports(nil, false)
 	rd.command, rd.release = ran.command, ran.release
 	t.Logf("the %s release exited %d; stdout %s; stderr %q", name, rd.command.code, rd.command.stdout, rd.command.stderr)
 	rd.asksAfter = m.askCounts()
