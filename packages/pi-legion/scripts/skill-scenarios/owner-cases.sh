@@ -130,7 +130,7 @@ owner_cases_git() {
 }
 
 owner_cases_session() {
-  local name=$1 kase arm entry owner tree project port guidance='' texts=$R/texts thens=() starts=()
+  local name=$1 kase arm entry owner tree project port guidance='' texts=$R/texts thens=() starts=() bound
   local bin=$SKILL_SCENARIOS_REPLAY_BIN checkout=$SKILL_SCENARIOS_REPLAY_CHECKOUT dispatch=$SKILL_SCENARIOS_REPLAY_DISPATCH_URL
   local sub=${SKILL_SCENARIOS_REPLAY_SUB_OWNER:-} question=${SKILL_SCENARIOS_REPLAY_QUESTION:-} issue role=architect task=- claimed generation claim=() world answer part_log=''
   local record=${SKILL_SCENARIOS_REPLAY_CATCH_UP:-}
@@ -226,7 +226,9 @@ owner_cases_session() {
   fi
   route_scored_model "$name" "${SKILL_SCENARIOS_TIMEOUT:-1500}"
   rpc_cwd=$checkout rpc_session=$SKILL_SCENARIOS_REPLAY_SESSION_ID rpc_sessions=${question:+${question%/*}/sessions}
-  launch_rpc "${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}" "${starts[@]}" -- "${thens[@]}"
+  bound=${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}
+  run_deadline "$bound"
+  launch_rpc "$bound" "${starts[@]}" -- "${thens[@]}"
 }
 
 owner_cases_issues() {

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -392,13 +393,22 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, session string) st
 	return fmt.Sprintf("this access token acts as session %s, so it may not act as %s", caller.Session, session)
 }
 
-func registryWriteBySession(r *http.Request, logger *logging.Logger) string {
+func registryWriteRule(r *http.Request, logger *logging.Logger) (refusal, project string) {
 	caller, ok := brokerCaller(r)
 	if !ok {
-		return ""
+		return "", ""
+	}
+	if daemonCaller(r) {
+		if project := legionclaim.ProjectToken(caller.Projects[0]); project != "" {
+			return "", project
+		}
+		logger.Warn("listener: broker token of a Legion daemon of no Legion project writes the Legion agent registry",
+			slog.String("token_session", caller.Session),
+			slog.String("path", r.URL.Path))
+		return fmt.Sprintf("this access token is the Legion daemon of project %s, which has no Legion project token, so it may not write the Legion agent registry", caller.Projects[0]), ""
 	}
 	logger.Warn("listener: broker token of a session writes the Legion agent registry",
 		slog.String("token_session", caller.Session),
 		slog.String("path", r.URL.Path))
-	return fmt.Sprintf("this access token acts as session %s, and a secrets-broker access token may not write the Legion agent registry", caller.Session)
+	return fmt.Sprintf("this access token acts as session %s, and a secrets-broker access token may not write the Legion agent registry", caller.Session), ""
 }

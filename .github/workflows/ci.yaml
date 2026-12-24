@@ -790,7 +790,9 @@ jobs:
         if: >-
           failure()
           && (github.event_name == 'merge_group'
-          || github.event_name == 'push')
+          || github.event_name == 'push'
+          || github.event_name == 'workflow_dispatch'
+          && github.ref == 'refs/heads/main')
         timeout-minutes: 15
         uses: ./.github/actions/failed-targets
         with:
