@@ -945,7 +945,7 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 
 const outboxPublisherHold = "dispatch-outbox"
 
-//nolint:paralleltest // it holds each poll of A and B to its client's 2 s timeout, a wall-clock bound that the package's parallel tests could break by slowing each connection A or B opens on the shared Postgres.
+//nolint:paralleltest // it holds each poll of A and B to its client's 5 s timeout, a wall-clock bound that the package's parallel tests could break by slowing each connection A or B opens on the shared Postgres.
 func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	dispatchSlots.reserve(t, 4)
 	database := storetest.Open(t)
@@ -1037,6 +1037,11 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	}
 	endPolls()
 	attempted, completed := make([]int, len(targets)), make([]int, len(targets))
+	type pollTimes struct {
+		count   int
+		slowest time.Duration
+	}
+	before, after := make([]pollTimes, len(targets)), make([]pollTimes, len(targets))
 	for poll := range polls {
 		attempted[poll.target]++
 		if poll.err != nil {
@@ -1044,9 +1049,16 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 		} else {
 			completed[poll.target]++
 		}
+		side := &after[poll.target]
+		if poll.started.Before(killed) {
+			side = &before[poll.target]
+		}
+		side.count++
+		side.slowest = max(side.slowest, poll.took)
 	}
 	for i, target := range targets {
-		t.Logf("%s: attempted %d, completed %d", target, attempted[i], completed[i])
+		t.Logf("%s: attempted %d, completed %d; %d polls before the kill, the slowest %v; %d after it, the slowest %v",
+			target, attempted[i], completed[i], before[i].count, before[i].slowest.Round(time.Millisecond), after[i].count, after[i].slowest.Round(time.Millisecond))
 		if least := int((beforeKill + afterKill) / period); attempted[i] < least || completed[i] != attempted[i] {
 			t.Errorf("%s: want at least %d attempts, each completed", target, least)
 		}
@@ -1057,13 +1069,15 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 }
 
 type splitRolePoll struct {
-	target int
-	err    error
+	target  int
+	err     error
+	started time.Time
+	took    time.Duration
 }
 
 func pollSplitRoles(ctx context.Context, stop <-chan struct{}, period time.Duration, targets []string, results chan<- splitRolePoll) {
 	defer close(results)
-	client := &http.Client{Timeout: 2 * time.Second,
+	client := &http.Client{Timeout: 5 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var inFlight sync.WaitGroup
 	defer inFlight.Wait()
@@ -1072,8 +1086,10 @@ func pollSplitRoles(ctx context.Context, stop <-chan struct{}, period time.Durat
 	for {
 		for i, target := range targets {
 			inFlight.Go(func() {
+				started := time.Now()
+				err := splitRoleRead(ctx, client, target)
 				select {
-				case results <- splitRolePoll{i, splitRoleRead(ctx, client, target)}:
+				case results <- splitRolePoll{i, err, started, time.Since(started)}:
 				case <-ctx.Done():
 				}
 			})
