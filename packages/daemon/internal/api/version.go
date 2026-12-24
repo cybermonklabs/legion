@@ -159,6 +159,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 48: an idle issue pod is released, so a plugin tells the daemon what its session is doing and a
 // released claim is a new suspension source. Each session reports its activity to the daemon on
 // POST /legion/v1/claims/activity, authenticated by its claim as `claims/ready` is: whether it
@@ -166,6 +169,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the daemon serves `issues.*.architect.locator.sandbox` with its `container`,
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 49: INFRA-1101 -- the memory group of an issue's tree on `GET /legion/v1/state`. Every issue
 // record of the state gains `memoryGroup` (`memory` or `none`), `memoryDrawMode` (the project's
@@ -175,6 +181,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 51: dispatch://INFRA-980 -- the admission cap counts the issues at work rather than the trees,
 // so `api.Admission` on GET /legion/v1/state changes shape with it. `active` and `waiting` name
 // issues, a child as much as a root: a tree with three working children holds three slots, and a
@@ -182,6 +191,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the daemon serves `issues.*.architect.locator.sandbox` with its `container`,
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 52: INFRA-1307 -- a pane is told the issue key it stamps into its commits, LEGION_ISSUE_TRAILER:
 // the claim's own issue when `projects.<KEY>.commit_issue_trailer_repos` names the repository the
@@ -191,6 +203,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 53: INFRA-976 -- the daemon spreads the wakes it causes at the pace its operator set
 // (`legion.yaml`'s `worker_wakes_per_minute`, default 8, and `worker_wake_burst`, default 1, which
 // the settings carry as the two numbers they are), and `api.State` gains `wakesWaiting`, the wakes
@@ -198,6 +213,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the daemon serves `issues.*.architect.locator.sandbox` with its `container`,
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 54: INFRA-809 -- the project decides whether a merge that closes an issue opens a production
 // check and who works it (`projects.<KEY>.production_check`, `off` or `tester`), and the checking
@@ -207,6 +225,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 55: INFRA-1272 -- the design gate is a list of steps a deployment declares, and the issue
 // record of `GET /legion/v1/state` gains `gatedSteps`, one entry for each step the deployment
 // gates, in the order it gates them (`api.GatedStepView`): the `step` (`decisions`, `criteria` or
@@ -214,6 +235,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the daemon serves `issues.*.architect.locator.sandbox` with its `container`,
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 56: dispatch://INFRA-1480 -- `api.StrandedClaim.state` on `GET /legion/v1/state` may now be
 // `retired` as well as `suspended` and `failed`, because `workflow.Stranded` now reports a retired
@@ -223,6 +247,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 57: dispatch://INFRA-1274 -- every claim view carries `step`, what the daemon last saw that
 // claim's agent do: `at`, when the daemon received that step, `turnStartedAt`, when the turn it
 // belongs to began, the `tool` and `callId` of the call the agent is in, that call's `argsBytes`
@@ -230,6 +257,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the daemon serves `issues.*.architect.locator.sandbox` with its `container`,
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 58: INFRA-1100 -- the issue record of `GET /legion/v1/state` gains `waitingLine`, where the
 // issue stands in `admission.waiting`: its `place`, 1 being first in the line, and the `length`
@@ -239,6 +269,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 59: INFRA-956 (sjawhar/legion#2780) -- fix-attempt counting gone. `legion.yaml` no
 // longer takes `max_fix_attempts`, and a file carrying it loads with a warning naming the
 // removal, which boot logs and `legion start --check-config` prints, rather than a refusal, so
@@ -247,6 +280,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 62: INFRA-2551 (cybermonklabs/legion) -- the daemon counts every move back of an issue by its
 // `<from>-<to>` pair (internal/phase's BackwardPairs), and each worker of `GET /legion/v1/state`
 // carries those counts as `backwardMoves`, the pair to its count (`api.PhaseView`). The key is
@@ -254,6 +290,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the daemon serves `issues.*.architect.locator.sandbox` with its `container`,
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 // 64: INFRA-312 -- every Legion launch says which issue its dollars were spent on: the pane
 // environment and a pod's worker container now carry `legion.issue`, the issue the launch serves,
 // and `legion.role`, the role it runs, in `OTEL_RESOURCE_ATTRIBUTES`, written after the attributes
@@ -261,6 +300,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the daemon serves `issues.*.architect.locator.sandbox` with its `container`,
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 // 68: INFRA-1282 -- a person may decline to answer an ask, and `answeredBy` on the `waitingOn` of
 // an `awaiting_person` root in `GET /legion/v1/state` takes a ninth value, `declined`
 // (`record.AnsweredByDecline`): the person closed an ask of the root — the one the wait names or
@@ -269,6 +311,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 73: INFRA-2712 -- the stale-plugin lane asks its worker nothing, and what it has left to do is
 // readable. `api.State` gains `claimsToRefresh`, how many claims the lane still has to relaunch
 // onto this daemon's plugin: a claim with a recorded session, whose process holds a capability,
@@ -276,6 +321,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the daemon serves `issues.*.architect.locator.sandbox` with its `container`,
 // `generation`, `name`, `namespace` and `podUid`, and `issues.*.architect.updateRound` in the state
 // answer at this contract and the record left them out.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 75: INFRA-3083 -- a claim says why it failed, and a held issue says which phase its hold
 // stopped. A claim view of `GET /legion/v1/state` — a worker's, an architect's — carries
@@ -286,6 +334,9 @@ const DaemonAPIFirstFloor = 293
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 85: INFRA-2554 (cybermonklabs/legion) -- every issue of `GET /legion/v1/state` that is not
 // working now carries one rendered answer, `why` (`api.WhyView`): its `state` —
 // `claim_stopped`, `waiting`, `blocked` or `unlisted` — and the `reason`, the sentence a person
@@ -295,6 +346,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, `issues.*.architect.updateReasons`, and
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 86: dispatch://INFRA-714 -- the daemon is an event-driven state machine, and its strictly parsed
 // shapes change with it. The phase enum loses `awaiting_merge` (both places it is spelled: the
@@ -308,6 +362,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 87: INFRA-3219 (cybermonklabs/legion) -- a claim whose launch the runtime refused because the
 // shared public leak check could not be installed in the role's pod says so in a field of its
 // own: `leakCheckCause` on `api.ClaimView` (every claim view of `GET /legion/v1/state`, and so
@@ -319,6 +376,9 @@ const DaemonAPIFirstFloor = 293
 //
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 94: INFRA-2800 (cybermonklabs/legion) -- a phase entry is a numbered fact of the record, and
 // each issue of `GET /legion/v1/state` carries the two numbers that say whether its role holds
@@ -332,6 +392,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 98: INFRA-3107 -- `GET /legion/v1/state` carries `admission.held`, every issue the daemon's
 // record holds in the workflow that stands in neither `admission.active` nor `admission.waiting`:
 // the issue's key, the one word for why nothing of it runs (`record.HeldReason`, a closed list of
@@ -343,6 +406,9 @@ const DaemonAPIFirstFloor = 293
 //
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 104: INFRA-3161 -- the two claim recoveries read the claim's process, and `fresh_session`
 // reaches a claim stored working that no process stands behind. Such a claim was refused
@@ -356,6 +422,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 111: dispatch://INFRA-2560 -- every issue record of `GET /legion/v1/state` that stands in a
 // live tree gains that tree's quiet time: `treeMovedAt`, the newest movement the daemon has
 // seen anywhere in the tree, and `quietHours`, how long the tree has been still at this read,
@@ -367,6 +436,9 @@ const DaemonAPIFirstFloor = 293
 //
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 123: INFRA-3146 (cybermonklabs/legion) -- a phase completion names the head its evidence is
 // about, and the completion route judges that head rather than which phase entry the turn began
@@ -380,6 +452,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 132: INFRA-3036 (cybermonklabs/legion) -- the waiting line's `kind` (`api.WaitingLineView`) on
 // `GET /legion/v1/state` gains a fifth word, `waiting_on_issue`: an issue the daemon has started
 // that gave its admission slot back to wait on another issue — a Dispatch blocker of it that is
@@ -391,6 +466,9 @@ const DaemonAPIFirstFloor = 293
 //
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 133: dispatch://INFRA-3027 -- the issue record of `GET /legion/v1/state` gains `mergeWait`, what
 // the issue's review round waits on from GitHub (api.MergeWaitView, which projection's
@@ -404,6 +482,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 137: INFRA-3621 (cybermonklabs/legion) -- a pod's `legion launcher` may be told
 // `--session-impersonate-service-account <email>`, a fourth session flag after the three that name
 // the Cloud SQL session database (`sessionProxyAccountFlag` after `sessionProxyFlagNames`,
@@ -415,6 +496,9 @@ const DaemonAPIFirstFloor = 293
 //
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 141: INFRA-2566 -- the experiments each issue was drawn for on `GET /legion/v1/state`. Every
 // issue record of the state gains `assignments`, the experiment answers that apply to it: one
@@ -428,6 +512,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 144: dispatch://INFRA-3557 -- the memory guard in an issue pod's launcher, which is two shapes of
 // the launcher wire. The daemon's answer to a launcher's hello carries the settings the guard runs
 // by, as one optional member of `shimwire.LauncherHelloAck` (`memoryGuard`: `actPercent`,
@@ -439,6 +526,9 @@ const DaemonAPIFirstFloor = 293
 //
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 146: INFRA-2614 (cybermonklabs/legion) -- a root's architect is a role the record states work
 // for, so the two keys contract 94 added carry a root: `phase.RoleFor` answers the architect for
@@ -452,6 +542,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 151: dispatch://INFRA-3729 -- issue pods in GKE Sandbox microVMs, which is four shapes of the
 // launcher wire and one of the state. The launcher's command line gains `--microvm` and, with
 // `runtime.kubernetes.sandbox.microvm.metadata` set, `--metadata-workload-pool` and
@@ -463,6 +556,9 @@ const DaemonAPIFirstFloor = 293
 //
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 152: INFRA-2543 -- the GitHub App installation, and no longer the project's Dispatch repository
 // mapping, decides which repositories a project works in, so the `repositories` block of
@@ -476,6 +572,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 160: INFRA-2009 -- the cache trimmer in an issue pod's launcher process, which is two shapes of
 // the launcher wire and one member of `GET /legion/v1/state`. The daemon's answer to a
 // launcher's hello carries the settings the trimmer runs by, as one optional member of
@@ -487,6 +586,9 @@ const DaemonAPIFirstFloor = 293
 //
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 168: the completion that ends the retro rates the plan the issue ran. `POST
 // /legion/v1/handoff/complete` (`api.HandoffCompleteRequest`, contracts'
@@ -500,6 +602,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 178: INFRA-3759 (cybermonklabs/legion) -- the project pause. Four routes: the controller's `POST
 // /legion/v1/project/pause` (`{grantId, reason}`) and `POST /legion/v1/project/resume`
 // (`{grantId}`), which take a controller grant and refuse any other with 403 `CONTROLLER_REQUIRED`,
@@ -511,6 +616,9 @@ const DaemonAPIFirstFloor = 293
 //
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 188: #4543 -- no wire shape changes. Entry 64's prose no longer names one deployment's spend
 // collector or its attribute prefix: it says that a spend row can be grouped by issue only when a
@@ -524,6 +632,9 @@ const DaemonAPIFirstFloor = 293
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
 //
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
+//
 // 189: a pod's launcher resumes a session named by its id alone (dispatch://INFRA-4108). A claim
 // can record a session and no file of it: the issue close of every release from `legion-v18.0.1`
 // up to, and not including, `legion-v20.5.0` cleared the file and kept the id
@@ -535,6 +646,9 @@ const DaemonAPIFirstFloor = 293
 //
 // Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
 // contract; its frozen record omitted the key.
+//
+// Correction: the serving floor is 193 now, so the daemon serves this contract no more and the
+// frozen files hold no record of it.
 //
 // 193: dispatch://INFRA-2694 -- the daemon shapes every answer down to the contract the caller's
 // own plugin speaks, and reads every request an older plugin still sends, so a roll that replaces
@@ -550,6 +664,10 @@ const DaemonAPIFirstFloor = 293
 // Correction: the state and issue-record answers serve
 // `issues.*.workers.*.claim.lastTurnStart` and `workers.*.claim.lastTurnStart` respectively;
 // their frozen records omitted those keys.
+//
+// Correction: this contract is the serving floor now, so in the frozen files each answer row,
+// typed setting and enumerated value that arrived below it arrives at it, and the
+// `max_fix_attempts` typed setting, which only contracts below 59 typed, is gone.
 //
 // 199: INFRA-4605 (cybermonklabs/legion) -- a pod's `legion launcher` may be told
 // `--session-writer-audience <audience>`, a fifth session flag after
