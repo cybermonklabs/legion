@@ -93,7 +93,7 @@ Links in answers are web addresses: Dispatch comments, asks and artifacts as `ht
 
 To ask a follow-up, send the new `question` and `previous` (the ID of the last completed question) with the same URL selection. Only "Show the evidence." and "Show the transcript." keep the issue and the session that the previous verified answer read, and Ask checks again that the issue is in the selection. Any other follow-up reads what it names, else the whole selection.
 
-A transcript link (`/api/ask/transcript?...&host=...&session=...`) reads the first 20 entries of that session on the current snapshot, with `truncated` when more exist. It stays valid after a new snapshot while the session is still linked to the selected issues. To read the rest, page through `GET /api/timeline/transcript` with its cursor.
+A transcript link (`/api/ask/transcript?...&host=...&session=...`) reads the first 20 entries of that session on the current snapshot, with `truncated` when more exist. It stays valid after a new snapshot while the session is still linked to the selected issues. If the transcript store refuses the read, the link returns 503 `unavailable` with `Retry-After`: try it again after that many seconds. To read the rest, page through `GET /api/timeline/transcript` with its cursor.
 
 To stop a question, send `POST /api/ask/cancel?id=<id>` with `Content-Type: application/json`. You can read or cancel only your own questions. Each caller can run two questions at a time, and the service runs at most eight; a start beyond either limit returns 429 `ask_busy`. Questions are temporary and are lost when the service restarts. If a question is no longer available (404 `ask_not_found`), ask it again.
 

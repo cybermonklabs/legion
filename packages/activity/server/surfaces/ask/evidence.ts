@@ -9,11 +9,13 @@ import type { Sources } from "../../sources/types";
 import type { ExploreRows, ExploreTable, ReadResult, ReadStatement, Value } from "./read";
 
 /** Links of the issues in the CTE `issues` whose session belongs to the issue during the window,
- * with that period as `from_at` and `to_at`. The span stored with a link is a copy that the store
- * does not update while a session runs, so Ask, like the Timeline, never reads it. */
+ * one row per belonging period, with that period as `from_at` and `to_at`. The span stored with a
+ * link is a copy that the store does not update while a session runs, so Ask, like the Timeline,
+ * never reads it. A claim-only link belongs only inside its claim periods. */
 export function linksInWindow(issues: string) {
   return `(SELECT * FROM (${belongingPeriods(
-    `SELECT m.* FROM memberships m JOIN ${issues} USING (issue_key)`
+    `SELECT m.* FROM memberships m JOIN ${issues} USING (issue_key)`,
+    "issue"
   )}) WHERE from_at < $to AND to_at > $from)`;
 }
 

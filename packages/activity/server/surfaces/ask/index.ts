@@ -13,6 +13,7 @@ import { defineRoute, HttpError } from "../../http";
 import { hasSessionSpans } from "../../model/session-spans";
 import { iso, readHostCoverage, staleGeneration, withSelection } from "../../selection";
 import { createSources, TranscriptObservationError } from "../../sources";
+import { StoreUnavailableError } from "../../sources/store";
 import type {
   MainRouteDependencies,
   SurfaceChild,
@@ -139,6 +140,7 @@ async function readInput(request: Request, signal: AbortSignal): Promise<AskInpu
     400,
     "invalid_question",
     fieldMessages[field ?? ""] ?? "Remove the unsupported field.",
+    undefined,
     field
   );
 }
@@ -247,7 +249,8 @@ export function mainRoutes(deps: MainRouteDependencies) {
   function requestedId(url: URL) {
     const ids = url.searchParams.getAll("id");
     const id = askIdSchema.safeParse(ids.length === 1 ? ids[0] : undefined);
-    if (!id.success) throw new HttpError(400, "invalid_ask_id", "Supply one Ask job ID.", "id");
+    if (!id.success)
+      throw new HttpError(400, "invalid_ask_id", "Supply one Ask job ID.", undefined, "id");
     return id.data;
   }
 
@@ -356,15 +359,24 @@ export function routes(deps: SurfaceDependencies) {
         { name: "session", required: true, description: "The session ID." },
       ],
       schema: askTranscriptSchema,
+      // The handler waits on the transcript store, so the read pool keeps a worker free of it.
+      readsStore: true,
       failures: { 502: "The transcript store read failed" },
       summary:
         "Read the first transcript entries of a session linked to the selected issues, on the current snapshot.",
       handle: async ({ selection, signal, url }): Promise<AskTranscript> => {
         const host = z.string().min(1).max(256).safeParse(url.searchParams.get("host"));
         const session = z.string().min(1).max(256).safeParse(url.searchParams.get("session"));
-        if (!host.success) throw new HttpError(400, "invalid_transcript", "Supply a host.", "host");
+        if (!host.success)
+          throw new HttpError(400, "invalid_transcript", "Supply a host.", undefined, "host");
         if (!session.success)
-          throw new HttpError(400, "invalid_transcript", "Supply a session ID.", "session");
+          throw new HttpError(
+            400,
+            "invalid_transcript",
+            "Supply a session ID.",
+            undefined,
+            "session"
+          );
         const linked = withSelection(deps.model, selection, (read) => {
           if (!hasSessionSpans(deps.model.db, read.receipt.generation))
             throw new HttpError(
@@ -411,6 +423,8 @@ export function routes(deps: SurfaceDependencies) {
           .catch((cause: unknown) => {
             signal.throwIfAborted();
             if (cause instanceof TranscriptObservationError) throw staleGeneration();
+            // The store refused the read after the reader's last try: 503 with Retry-After.
+            if (cause instanceof StoreUnavailableError) throw cause;
             throw new HttpError(
               502,
               "source_unavailable",

@@ -6,7 +6,7 @@ import type { Selection } from "../../../shared/contract";
 import { callerHeader, createHandler } from "../../http";
 import { type Model, openModel } from "../../model";
 import { createSources } from "../../sources";
-import type { Params, StoreReader } from "../../sources/store";
+import { type Params, type StoreReader, StoreUnavailableError } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
 import type { StoreTrace } from "./evidence";
 import { gatewayModel } from "./gateway";
@@ -676,6 +676,27 @@ test("the transcript route refuses a session linked only outside the window", as
     )
   );
   expect(response.status).toBe(404);
+});
+
+// Fails if the transcript route, which waits on the store in a read worker, is not marked as a
+// store reader (so a slow store could hold every worker), or if a store refusal after the
+// reader's last try becomes a 502 instead of the service's 503 with Retry-After.
+test("the transcript route is a store reader and answers a refused store read with 503", async () => {
+  const store: StoreReader = () => {
+    throw new StoreUnavailableError(new Error("HTTP 503 from the store's door"));
+  };
+  const { deps } = fixture(store);
+  const route = routes(deps).find(({ path }) => path === "/api/ask/transcript");
+  expect(route?.readsStore).toBe(true);
+  const response = await createHandler(routes(deps))(
+    new Request(
+      `http://localhost/api/ask/transcript?root=DEMO-16&from=${window.from}&to=${window.to}&host=${host}&session=${session}`,
+      { headers: { [callerHeader]: "reader@example.test" } }
+    )
+  );
+  expect(response.status).toBe(503);
+  expect(response.headers.get("Retry-After")).toBe("5");
+  expect(await response.json()).toMatchObject({ error: { code: "unavailable" } });
 });
 
 test("a follow-up after a new snapshot reaches a Dispatch event and a transcript link that still opens", async () => {
