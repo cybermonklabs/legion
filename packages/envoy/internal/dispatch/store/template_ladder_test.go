@@ -94,3 +94,37 @@ func TestTheLadderRecordsABaselineItNeverRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestTheLadderUsesABaselineInsteadOfAnOlderRung(t *testing.T) {
+	t.Parallel()
+	set := maps.Clone(ladderTestSet)
+	things := set["migrations/0001_things.up.sql"].Data
+	set["migrations/0001_things.up.sql"] = &fstest.MapFile{Data: []byte("-- replaces: 0001_things.up.sql sha256:" + pgmigrate.Checksum(things) + "\n" + string(things))}
+	parts := "create table parts (id int primary key, thing_id int references things (id));"
+	set["migrations/0002_parts.up.sql"] = &fstest.MapFile{Data: []byte(parts + "\nselect 1/0;")}
+	files, err := pgmigrate.LoadBuilt(set, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	covers := []pgmigrate.Covered{pgmigrate.CoveredRecord(files[0]), pgmigrate.CoveredRecord(files[1])}
+	covers[0].Applied = pgmigrate.Checksum(things)
+	set["migrations/0003_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers, "create table things (id int primary key);\n"+parts+"\n"))}
+	set["migrations/0004_more.up.sql"] = &fstest.MapFile{Data: []byte("create table more (part_id int references parts (id));")}
+	admin := adminDatabaseURL(t)
+	ladder := ladderOver(t, admin, set)
+	ladder.useBaseline = true
+	ladder.template(t, admin, 1)
+	db := openTemplateCopy(t, admin, ladder.template(t, admin, 4))
+	rows := readVersionRows(t, db)
+	if got := versionsOfRows(rows); !slices.Equal(got, []int64{1, 2, 3, 4}) {
+		t.Fatalf("versions = %v, want [1 2 3 4]", got)
+	}
+	migrations := ladder.migrations(t)
+	for i, row := range rows {
+		want := migrations[i].RecordedIdentity()
+		if deref(row.Name) != want.Name || deref(row.Checksum) != want.Checksum || deref(row.Applied) != migrations[i].AppliedChecksum() {
+			t.Errorf("the rung through 4 records version %d as %s sha256:%s, applied %s, want %s, applied %s, as a rung built file by file records it",
+				row.Version, deref(row.Name), deref(row.Checksum), deref(row.Applied), want, migrations[i].AppliedChecksum())
+		}
+	}
+}
