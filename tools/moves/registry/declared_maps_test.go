@@ -1,7 +1,6 @@
 package registry_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -36,9 +35,8 @@ const foldID = "20261222120000-fold"
 // alone, which holds that commit but not its history, and the same comparison over a pack of the
 // entry's two trees refuses the map.
 func TestDeclaredRegistryReadsPatchesBaseFromThePack(t *testing.T) {
-	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
-	ctx := context.Background()
+	ctx := testrepo.Context(t.Context())
 	fixtureGo(t, "")
 	dir := testrepo.Init(t, map[string]string{
 		"go.mod":                "module example.com/m\n\ngo 1.27\n",
@@ -96,9 +94,8 @@ func TestDeclaredRegistryReadsPatchesBaseFromThePack(t *testing.T) {
 // offline from it. The same comparison fails, naming the module, with go-cmp left out of the module
 // cache, and again with golang.org/x/mod v0.40.0 left out.
 func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
-	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
-	ctx := context.Background()
+	ctx := testrepo.Context(t.Context())
 	modules := fixtureModules(t)
 	fixtureGo(t, modules)
 	sums := map[string]string{}
@@ -203,9 +200,8 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 // a go.sum, so the projector writes no go.sum, @registry_inputs//:modules is the empty file, and the
 // fold tidies with no module source at all.
 func TestDeclaredRegistryTidiesAFoldWithNoRequirementFromNoModules(t *testing.T) {
-	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
-	ctx := context.Background()
+	ctx := testrepo.Context(t.Context())
 	unused := filepath.Join(t.TempDir(), "unused")
 	if err := os.WriteFile(unused, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -260,8 +256,7 @@ func writePack(t *testing.T, dir, path string, trees ...string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("git", "pack-objects", "--stdout", "--revs")
-	cmd.Dir = dir
+	cmd := testrepo.Command(dir, "git", "pack-objects", "--stdout", "--revs")
 	cmd.Stdin = strings.NewReader(strings.Join(trees, "\n") + "\n")
 	cmd.Stdout = out
 	runErr := cmd.Run()

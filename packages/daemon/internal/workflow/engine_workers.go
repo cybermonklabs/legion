@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, except ...claim.Token) error {
@@ -194,6 +195,15 @@ func roleRowIn(rows []record.PhaseRow, w Walk, role claim.Role) (record.PhaseRow
 func StepWorker(project, issue string, step record.RunningStep, runs []record.Run) (claim.Token, error) {
 	run, open := record.RunOfStep(runs, issue, step)
 	return record.RunWorker(project, issue, step.Role, run, open)
+}
+
+func WorksItsRolesStep(c supervise.Claim, issue record.Issue, step record.RunningStep, runs []record.Run) bool {
+	run, ran := record.RunOfStep(runs, issue.Key, step)
+	if ran && run.Ref.Generation() != issue.Generation {
+		ran = false
+	}
+	worker, err := record.RunWorker(c.Project, c.Issue, step.Role, run, ran)
+	return err == nil && worker == c.Token
 }
 
 func roleWorkers(project, issue string, role claim.Role, runs []record.Run) ([]claim.Token, error) {

@@ -58,6 +58,7 @@ export const textRewriteFields = {
   at: z.string(),
   original: TextWordingSchema,
   reason: z.string().optional(),
+  instructions: z.string().optional(),
 };
 
 export const TextRewriteSchema = z.strictObject(textRewriteFields).readonly();
@@ -246,6 +247,7 @@ export const WrittenAskEditEventPayloadSchema = z
         by: z.enum(TEXT_REWRITE_BY),
         asked_by: ActorSchema,
         reason: z.string(),
+        kept: z.array(z.string()).optional(),
         agent_answer: z.boolean().optional(),
         question_message: z.string().optional(),
         original: TextWordingSchema.optional(),

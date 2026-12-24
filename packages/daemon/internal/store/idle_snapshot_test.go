@@ -100,16 +100,31 @@ type begins struct {
 	sent []string
 }
 
-func (b *begins) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.SQL)), "begin") {
+func (b *begins) record(sql string) {
+	if text := strings.ToLower(strings.TrimSpace(sql)); strings.HasPrefix(text, "begin") {
 		b.mu.Lock()
-		b.sent = append(b.sent, strings.ToLower(strings.TrimSpace(data.SQL)))
+		b.sent = append(b.sent, text)
 		b.mu.Unlock()
 	}
+}
+
+func (b *begins) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	b.record(data.SQL)
 	return ctx
 }
 
 func (*begins) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (b *begins) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		b.record(query.SQL)
+	}
+	return ctx
+}
+
+func (*begins) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*begins) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (b *begins) take() []string {
 	b.mu.Lock()
@@ -145,7 +160,7 @@ func TestAReleaseThatWritesNothingOpensOnlyItsReadOnlySnapshot(t *testing.T) {
 				c.before(t, st)
 			}
 			sent := &begins{}
-			traced, err := OpenTraced(ctx, st.pool.Config().ConnString(), sent)
+			traced, err := OpenGated(ctx, st.pool.Config().ConnString(), pg.Gate{}, sent)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -217,7 +232,7 @@ func TestTheFirstViewOfAReleaseIsOneReadOnlySnapshot(t *testing.T) {
 	ctx := context.Background()
 	st := idleReleaseStore(t)
 	trace := &snapshotInterleave{connConfig: st.pool.Config().ConnConfig.Copy()}
-	traced, err := OpenTraced(ctx, st.pool.Config().ConnString(), trace)
+	traced, err := OpenGated(ctx, st.pool.Config().ConnString(), pg.Gate{}, trace)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -135,8 +135,13 @@ func startBrokerPair(t *testing.T, binary string) *brokerFleet {
 
 func startBrokerFleet(t *testing.T, binary string, drains []time.Duration, env ...string) *brokerFleet {
 	t.Helper()
+	return startBrokerFleetOn(t, binary, storetest.URL(t), drains, env...)
+}
+
+func startBrokerFleetOn(t *testing.T, binary, databaseURL string, drains []time.Duration, env ...string) *brokerFleet {
+	t.Helper()
 	fleet := &brokerFleet{
-		DatabaseURL:       storetest.DatabaseURL(t),
+		DatabaseURL:       databaseURL,
 		MemorySecretsFile: filepath.Join(t.TempDir(), "memory-secrets.json"),
 		binary:            binary,
 		caller:            newListedCaller(t),
@@ -349,7 +354,7 @@ type soloBroker struct {
 
 func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBroker {
 	t.Helper()
-	solo := &soloBroker{DatabaseURL: storetest.DatabaseURL(t)}
+	solo := &soloBroker{DatabaseURL: storetest.URL(t)}
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
 	writeMemorySecrets(t, memorySecretsFile, multiprocessPerson)
 	caller := newListedCaller(t)
@@ -574,7 +579,8 @@ func TestTwoBrokers(t *testing.T) {
 	})
 
 	t.Run("3_TwoProcessesMigratingAtOnce", func(t *testing.T) {
-		fresh := startBrokerPair(t, binary)
+		t.Parallel()
+		fresh := startBrokerFleetOn(t, binary, storetest.DatabaseURL(t), make([]time.Duration, 2))
 		for i, process := range fresh.Processes {
 			if process.Addr == "" {
 				t.Fatalf("process %d never logged the address it bound:\n%s", i, process.Log())
@@ -695,6 +701,7 @@ func TestTwoBrokers(t *testing.T) {
 	})
 
 	t.Run("6_ADrainingProcessFailsReadinessAndServesOn", func(t *testing.T) {
+		t.Parallel()
 		const (
 			drain                     = 120 * time.Second
 			oldShutdownBudget         = 10 * time.Second

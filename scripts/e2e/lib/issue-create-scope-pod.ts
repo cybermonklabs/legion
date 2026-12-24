@@ -48,7 +48,6 @@ try {
     made.client.close();
   }
 } catch {
-  // Upstream diagnostics can carry the pod's private credentials.
   console.error("issue-create pod request did not complete");
   process.exitCode = 1;
 }

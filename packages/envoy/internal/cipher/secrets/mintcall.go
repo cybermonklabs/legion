@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -32,7 +33,11 @@ type mintStatusError struct {
 
 func (e *mintStatusError) Error() string {
 	if e.rateLimited {
-		return fmt.Sprintf("%s: %s answered HTTP %d, a rate limit", e.what, e.who, e.code)
+		wait := rateLimitedWait
+		if e.waitNamed {
+			wait = e.wait
+		}
+		return fmt.Sprintf("%s: %s answered HTTP %d, a rate limit; retry after %ds", e.what, e.who, e.code, int64(math.Ceil(wait.Seconds())))
 	}
 	return fmt.Sprintf("%s: %s answered HTTP %d", e.what, e.who, e.code)
 }
@@ -93,6 +98,9 @@ func rateLimited(who string, response *http.Response, body []byte) bool {
 		return response.StatusCode == http.StatusTooManyRequests
 	}
 	if response.StatusCode == http.StatusTooManyRequests || response.Header.Get("X-RateLimit-Remaining") == "0" {
+		return true
+	}
+	if who == "GitHub" && response.StatusCode < http.StatusInternalServerError && response.Header.Get("Retry-After") != "" {
 		return true
 	}
 	lower := bytes.ToLower(body)

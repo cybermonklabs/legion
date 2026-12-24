@@ -164,7 +164,7 @@ func newIdleWakeRigWith(t *testing.T, options idleRigOptions, plans map[string]i
 	}
 	rig := newIdleRigWith(t, options, seeds...)
 	if options.parallelStarts {
-		rig.launchIssues(rig.issues...)
+		rig.launchAtOnce()
 	} else {
 		rig.launchAll()
 	}
@@ -329,6 +329,22 @@ func (r *idleWakeRig) launchAll() {
 			continue
 		}
 		r.launch(issue)
+	}
+}
+
+func (r *idleWakeRig) launchAtOnce() {
+	r.t.Helper()
+	var starts []idleRigIssue
+	for _, issue := range r.issues {
+		if len(r.childrenOf(r.options.Parents, issue)) == 0 {
+			starts = append(starts, issue)
+		}
+	}
+	r.launchIssues(starts...)
+	for _, issue := range r.issues {
+		if children := r.childrenOf(r.options.Parents, issue); len(children) > 0 {
+			r.awaitChildrenWait(issue, children)
+		}
 	}
 }
 

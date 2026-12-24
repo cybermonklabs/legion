@@ -1,0 +1,38 @@
+kind: Changed
+body: |-
+  The merge window keeps its state from GitHub's events, and its five-minute pass is a bounded
+  repair pass. The window reads GitHub's body where an envelope carries one (`githubbody`'s new
+  `PullRequestOf`, `ReviewOf` and `PushOf`), and the capped payload where it carries none. Each
+  event's write is one transaction with its delivery's `merge_window` claim and its repository's
+  stream position (migration `20261223120055`), and the intake acknowledges the event only after
+  it commits: a write that fails is handed back, under the head write's cap, and past it parked,
+  its pull request owing one read. A marker (a body too large for one message) and GitHub's Event
+  Streams `merge_conflict` (now a filter of the delivery durable, consumer generation 4) owe one
+  read of the pull request they name; a review or a settlement at a head the window does not hold
+  owes one too. An event that leaves a pull request with no mergeable answer at its head and base
+  branch, a push to it among them, owes one read of it, which the next pass makes; a push that moves
+  the base, where every answer the window holds was GitHub's at the old base, has the next pass read
+  the repository whole, whose list answers each open pull request's `mergeable`. Each repair pass
+  reads, per repository, the merge queue (which also answers the base, so a lost push to it is
+  repaired) and the branch rules (a conditional read), then one direct
+  read of each pull request that owes a repair, at most 40; and the CODEOWNERS file only where a
+  push to the base touched it or says too little to tell. After every repository, one step reads
+  the changed files of each repository the pass read, chosen by their own state: each pull request
+  with none recorded at its head, its base and the body's `changed_files`, `additions` and
+  `deletions`, which a read that moves the head forgets, at most 100 a repository a pass. A repository is read whole at its cold start: never read
+  whole, or a gap of the window's events recorded since (the delivery durable created at the
+  stream's next message with no start of its own, the stream created again by its identity, an
+  outage past the stream's MaxAge, a malformed or undecodable envelope of the repository, or the
+  durable's `NumPending` falling between two deliveries by more
+  than one, which a purge, an expiry or a loss makes); and once an hour by the slow reconcile, so
+  no lost event leaves a pull request's state wrong longer than an hour. A complete read that
+  leaves an open pull request it answered with no mergeable answer, GitHub still computing the
+  merges after a base move, owes another complete read, up to three more at that base; a new base
+  move begins a run of its own. A repair pass stamps a
+  repository's `read_at` with its own start only where the delivery durable is bound and holds no
+  window event the window has not applied, by its acknowledgement floor or by holding nothing
+  pending or unacknowledged, and where every owed read was made, so the window gives way after 15
+  minutes while its events stall.
+time: 2026-12-20T17:07:12Z
+custom:
+    Issue: INFRA-7964
