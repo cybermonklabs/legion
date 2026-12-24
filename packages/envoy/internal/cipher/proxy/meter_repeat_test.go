@@ -586,7 +586,8 @@ func TestAGetAnsweredAfterTheShutdownKeepsNoRepeatIdentity(t *testing.T) {
 // /repositories/{id} is a repeat after that grant's GET of that URL in the same UTC hour, whichever
 // installation carried either, and a later GET of that URL by the grant is a repeat after it. A
 // lookup the owner cache answers sends nothing and counts nothing. The call a lookup was sent for
-// counts as it would without one, GitHub's 404 to it among them.
+// counts as it would without one, GitHub's 404 to it among them. Each slot's GitHubScopes names
+// another installation than the value generation's Installations, the source a count takes.
 //
 // The negative control: proxy-owner-lookup-uncounted, which counts no lookup, and the first row
 // counts one call.
@@ -596,6 +597,14 @@ func TestAnOwnerLookupCountsAsAGitHubCall(t *testing.T) {
 	stand := routedStand()
 	stand.RepositoryIDs["acme/d"] = 104
 	rr := newRoutedRigWith(t, newFakeGrants(), Options{GitHubCalls: NewGitHubCalls(registry), Clock: fakeClock()}, stand, appGrant(gitHubReadProfile, "acme", "beta"))
+	rr.grants.mu.Lock()
+	for _, secret := range rr.grants.values[testGrantID] {
+		for slot, scope := range secret.GitHubScopes {
+			scope.InstallationID += 90_000
+			secret.GitHubScopes[slot] = scope
+		}
+	}
+	rr.grants.mu.Unlock()
 	held := rr.holder(gitHubReadProfile, "acme")
 	acme := func(repeat bool) string { return callsLabelled("7001", gitHubReadProfile, repeat) }
 	beta := func(repeat bool) string { return callsLabelled("7002", gitHubReadProfile, repeat) }
