@@ -1,14 +1,3 @@
-// The comparison of dispatch-references-two-builds.sh, which runs it once for each stage: it asks
-// both builds every route form of the manifest for every reader in it, compares each item's two
-// answers byte for byte, and prints the stage's note, or the first item in work order that failed
-// and exits 1. The script's header says what is compared, how a REFERENCES_TIMEOUT is asked again
-// and what the snapshot holds.
-//
-//   COMPARE_MANIFEST=<manifest.json> COMPARE_AGENT_TOKEN=<token> \
-//     bun scripts/e2e/dispatch-references-two-builds.ts
-//
-// The manifest is the one compare_all writes; the agent bearer comes through the environment, so
-// no process's arguments hold it.
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
 
@@ -38,9 +27,6 @@ const readers: Reader[] = cfg.readers.map((r: { name: string; kind: string; jar:
       : { Authorization: `Bearer ${agentToken}` },
 }));
 
-// The sample mode reads, of each sampled issue, the forms a sample comparison needs: the
-// issue read with versions absent and with relation=links and linked_from, and to= and from=
-// the issue, bare.
 const sample = cfg.sample === true;
 const requests: RouteForm[] = [];
 for (const key of cfg.issues) {
@@ -156,15 +142,6 @@ async function fetchOne(url: string, headers: Record<string, string>): Promise<A
   return { status: res.status, body };
 }
 
-// A read of an issue references that reaches its time bound (referencesClosureBound in
-// api/references.go, 2s) answers 503 REFERENCES_TIMEOUT, which tells the caller to ask again
-// later: the load of the moment decides it, not the rule a build reads by, so it is no answer
-// to compare. In the concurrent pass (16 reads in flight), asking again under the same load
-// times out again, so each build is asked once; any item where base or head answered
-// REFERENCES_TIMEOUT is kept aside and asked again once the concurrent pass finishes, one item
-// at a time and one build at a time, up to four more times a second longer apart each time,
-// before the answers are compared. A build that still answers REFERENCES_TIMEOUT at idle fails
-// the comparison and its failure says it timed out at idle.
 function timedOut(res: Answer) {
   if (res.status !== 503) return false;
   try {
@@ -182,13 +159,11 @@ async function retryAtIdle(url: string, headers: Record<string, string>, res: An
   return res;
 }
 
-// writeAll writes all of text to fd, however many writes the kernel takes for it.
 function writeAll(fd: number, text: string) {
   const bytes = Buffer.from(text);
   for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at);
 }
 
-// digestOf is what the snapshot keeps of an answer body: its length in bytes and its sha256.
 function digestOf(body: string) {
   return {
     length: Buffer.byteLength(body),
@@ -196,7 +171,6 @@ function digestOf(body: string) {
   };
 }
 
-// firstLines prints the first ten lines of an answer as firstDiff prints lines.
 function firstLines(raw: string) {
   return prettyLines(raw)
     .slice(0, 10)
@@ -204,8 +178,6 @@ function firstLines(raw: string) {
     .join("\n");
 }
 
-// snapshotLines yields the lines of the file at path one at a time, reading it a MiB at a
-// time, so no string of the whole file is ever built.
 function* snapshotLines(path: string) {
   const fd = openSync(path, "r");
   try {
@@ -235,8 +207,6 @@ function* snapshotLines(path: string) {
 
 const initial = cfg.mode === "initial";
 
-// check-unchanged holds each item to the status, length and sha256 of the answer the initial
-// stage saved, read back one line at a time.
 const before = cfg.mode === "check-unchanged" ? new Map() : null;
 if (before !== null) {
   for (const line of snapshotLines(cfg.snapshot)) {
@@ -246,7 +216,6 @@ if (before !== null) {
 }
 const snapshotFd = initial ? openSync(cfg.snapshot, "w") : null;
 
-// Build work list in deterministic order so the first mismatch reported is deterministic.
 const work: { reader: Reader; req: RouteForm; key: string }[] = [];
 for (const reader of readers) {
   for (const req of requests) {
@@ -264,7 +233,6 @@ const nonVacuous = {
   notesReferencedBy: 0,
 };
 
-// Non-vacuity in the sample mode: alice reads edges of GET /api/v1/references at all.
 let aliceEdges = 0;
 function tallySample(reader: Reader, req: RouteForm, res: Answer) {
   if (
@@ -279,11 +247,6 @@ function tallySample(reader: Reader, req: RouteForm, res: Answer) {
 let idleItems = 0;
 let idleAnswered = 0;
 
-// judge compares one item as soon as both builds have answered it, and keeps nothing of its
-// answers: an item that passes writes its snapshot line (initial) or is held to its saved one
-// (check-unchanged), and of the items that fail only the first in work order is kept, as its
-// message (failAt, failure), whatever order the answers come in. An item at or after failAt
-// cannot change the report and is not judged.
 let failAt = work.length;
 let failure = "";
 function failed(i: number, message: string) {
@@ -417,8 +380,6 @@ async function worker() {
 
 await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
-// Ask every item whose base or head answered REFERENCES_TIMEOUT again at idle, one item at a
-// time and one build at a time, in deterministic work order, then judge those items.
 heldForIdle.sort((a, b) => a.i - b.i);
 idleItems = heldForIdle.length;
 for (const held of heldForIdle) {

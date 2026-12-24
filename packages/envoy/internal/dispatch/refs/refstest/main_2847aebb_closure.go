@@ -6,18 +6,6 @@ import (
 	"testing"
 )
 
-// main2847aebbClosure is every statement refs.Closure sent at main 2847aebb64af of
-// cybermonklabs/legion, as that build rendered it, one file for each: the out statement
-// (linksOutQuery), the in statement (linksInQuery), and the loader of each node kind whose
-// statement the references repair of that build's successor changed - an artifact read by its
-// ref_key, over one address and over an array of them, an issue, a comment, a message and an
-// ask, each over an array, and a block in each of the three forms that build chose by the number
-// of blocks (blockNodesAddressed): one block, two to 100 with each array read once before the
-// read, and more than 100 bound under QueryExecModeDescribeExec. They are the oracle refs' frozen
-// read (main2847aebbClosure) sends, so a change of those statements is held to the answer this
-// build gave. A file is never edited: a change that means the read to answer otherwise freezes a
-// new build's statements beside these.
-//
 //go:embed main-2847aebb-closure/*.sql
 var main2847aebbClosure embed.FS
 

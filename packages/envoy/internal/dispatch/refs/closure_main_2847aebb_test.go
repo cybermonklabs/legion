@@ -17,19 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// main2847aebbClosure is the references read as main 2847aebb64af built it, the oracle the read's
-// answer is held to: Closure's assembly at that commit, copied here, sending that build's frozen
-// out and in statements (refstest.Main2847aebbClosure) and naming the nodes through
-// main2847aebbRegistry, the registry with that build's loaders of the six kinds whose statements
-// the repair after it changed. A kind whose loader that repair did not change resolves through
-// this build's own entry, which is that commit's. Every statement it sends starts with
-// ClosureTag, as Closure's do.
 func main2847aebbClosure(t testing.TB, ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
 	t.Helper()
 	return frozenClosure(ctx, q, who, issueKey, origins, refstest.Main2847aebbClosure(t))
 }
 
-// frozenClosure is main2847aebbClosure sending frozen's statements, which a control changes.
 func frozenClosure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins, frozen refstest.Main2847aebbClosureStatements) (References, error) {
 	tagged := taggedQueryer{q}
 	args := closureArgs(issueKey, who)
@@ -78,9 +70,6 @@ func frozenClosure(ctx context.Context, q store.Queryer, who model.Actor, issueK
 	}, nil
 }
 
-// main2847aebbRegistry is nodeRegistry with the artifact, issue, comment, message, ask and block
-// loaders main 2847aebb64af ran, each sending its frozen statement with the arguments that build
-// bound and scanning its rows as that build did.
 func main2847aebbRegistry(frozen refstest.Main2847aebbClosureStatements) map[string]nodeKind {
 	return withLoaders(map[string]nodeLoader{
 		"issue": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
@@ -104,7 +93,6 @@ func main2847aebbRegistry(frozen refstest.Main2847aebbClosureStatements) map[str
 	})
 }
 
-// main2847aebbIssues is loadIssueNodes at main 2847aebb64af.
 func main2847aebbIssues(ctx context.Context, q store.Queryer, statement string, who model.Actor, keys []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, statement, keys, VisibilityArg(who))
 	if err != nil {
@@ -131,8 +119,6 @@ func main2847aebbIssues(ctx context.Context, q store.Queryer, statement string, 
 	return rows.Err()
 }
 
-// main2847aebbArtifacts is loadArtifactNodes at main 2847aebb64af, for the read by ref_key the
-// references read makes; a read by uuid is no shape it froze.
 func main2847aebbArtifacts(ctx context.Context, q store.Queryer, frozen refstest.Main2847aebbClosureStatements, who model.Actor, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	if !byRefKey {
 		return fmt.Errorf("main 2847aebb's frozen artifact loader reads by ref_key alone")
@@ -207,7 +193,6 @@ func main2847aebbArtifacts(ctx context.Context, q store.Queryer, frozen refstest
 	return nil
 }
 
-// main2847aebbAsks is loadAskNodes at main 2847aebb64af.
 func main2847aebbAsks(ctx context.Context, q store.Queryer, statement string, who model.Actor, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, statement, ids, VisibilityArg(who))
 	if err != nil {
@@ -241,7 +226,6 @@ func main2847aebbAsks(ctx context.Context, q store.Queryer, statement string, wh
 	return rows.Err()
 }
 
-// main2847aebbComments is loadCommentNodes at main 2847aebb64af.
 func main2847aebbComments(ctx context.Context, q store.Queryer, statement string, who model.Actor, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, statement, ids, VisibilityArg(who))
 	if err != nil {
@@ -286,7 +270,6 @@ func main2847aebbComments(ctx context.Context, q store.Queryer, statement string
 	return rows.Err()
 }
 
-// main2847aebbMessages is loadMessageNodes at main 2847aebb64af.
 func main2847aebbMessages(ctx context.Context, q store.Queryer, statement string, who model.Actor, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, statement, ids, VisibilityArg(who))
 	if err != nil {
@@ -325,12 +308,6 @@ func main2847aebbMessages(ctx context.Context, q store.Queryer, statement string
 	return rows.Err()
 }
 
-// main2847aebbLoaderStatement is the statement main 2847aebb64af's loader of kind, a comment's,
-// an ask's, a message's or a block's, sent for ids, as frozen holds it, and what that build bound
-// for them: the ids and who's credential, except for a block, where its blockNodesAddressed chose
-// by the number of blocks - one block by its node id, two to blockNodesKeptPlan with each array
-// read once before the read, and more under QueryExecModeDescribeExec, the two array forms holding
-// the blocks to the documents their ids name.
 func main2847aebbLoaderStatement(frozen refstest.Main2847aebbClosureStatements, kind string, who model.Actor, ids []string) (string, []any) {
 	switch kind {
 	case "comment":
@@ -351,9 +328,6 @@ func main2847aebbLoaderStatement(frozen refstest.Main2847aebbClosureStatements, 
 	panic("main 2847aebb64af's frozen statements hold no loader of kind " + kind)
 }
 
-// main2847aebbBlocks is loadBlockNodes at main 2847aebb64af: the statement and the arguments that
-// build chose (main2847aebbLoaderStatement), and its scan of the rows, which this build's keeps
-// letter for letter.
 func main2847aebbBlocks(ctx context.Context, q store.Queryer, frozen refstest.Main2847aebbClosureStatements, who model.Actor, ids []string, nodes map[[2]string]resolvedNode) error {
 	statement, args := main2847aebbLoaderStatement(frozen, BlockNodeKind, who, ids)
 	rows, err := q.Query(ctx, statement, args...)

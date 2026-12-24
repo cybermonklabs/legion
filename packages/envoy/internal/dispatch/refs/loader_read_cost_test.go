@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The sizes of the loaders' fixture (seedLoaderReads): the comments and the asks one document
-// anchors, the messages of one issue, the issues the issue loader reads, the documents of one block
-// each that the block loader reads one block of, the blocks of the document the block loader reads
-// many blocks of, the documents of another issue and the blocks of each, which no list names, and
-// the store's rows of other nodes beside them.
 const (
 	loaderComments            = 2000
 	loaderAsks                = 1200
@@ -35,18 +30,6 @@ const (
 	loaderOtherNodes          = 40000
 )
 
-// seedLoaderReads writes the loaders' fixture, the shape of the anchored document's read that the
-// seeded timing test measures (TestStatementTimings): one document, LDR-1/doc, that anchors
-// loaderComments comments and loaderAsks asks, each anchor naming the document and a block of
-// its own; loaderMessages messages of LDR-1; loaderIssues issues LDR-2 on; loaderBlockDocuments
-// documents of three blocks each; one document, LDR-1/many, of loaderDocumentBlocks blocks;
-// loaderOtherDocuments documents of LDR-2 of loaderOtherDocumentBlocks blocks each, so that the
-// table of blocks is too large to read whole for a list; and loaderOtherNodes nodes of the store of
-// another kind. Every item, issue and block of LDR-1 has its node row,
-// live and project-visible, but for every 50th, which is reserved for alice, every 70th from the
-// 10th, which is gone, and every 90th from the 20th, which is proposed: an item or an issue is
-// counted by its number, a block of a three-block document by its document's, and a block of
-// LDR-1/many by its own.
 func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	node := func(kind, id, from string) string {
@@ -119,7 +102,6 @@ func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// readCostList is one list of ids a loader reads in the test, and the documents its rows name.
 type readCostList struct {
 	name, kind string
 	ids        []string
@@ -127,10 +109,6 @@ type readCostList struct {
 	frozen     string
 }
 
-// readCostLists answers the lists the test reads, read off the fixture: every comment, every ask
-// and every message, each over its one document or issue; every issue but LDR-1; every document of
-// LDR-1, by its ref_key; a block of each one-block document, 256 documents; and the blocks of
-// LDR-1/many.
 func readCostLists(t *testing.T, ctx context.Context, pool *store.Pool) []readCostList {
 	t.Helper()
 	read := func(sql string) []string {
@@ -152,8 +130,6 @@ func readCostLists(t *testing.T, ctx context.Context, pool *store.Pool) []readCo
 	}
 }
 
-// storedUnlikeAbsentIndex is the partial index of the store's rows a loader reads: the rows that
-// answer otherwise than a node the store holds no row of (migration 20261221080856).
 const storedUnlikeAbsentIndex = "graph_nodes_unlike_absent"
 
 // Each loader the graph's reads name their nodes with, but the block loader's, reads the store's
@@ -251,10 +227,6 @@ func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testin
 	}
 }
 
-// requireStoredRowsAnswered fails t unless the nodes the list loaded for bob answer the store's
-// rows (seedLoaderReads): no node reserved for alice, a gone node gone, a proposed node proposed
-// and every other node live and project-visible; and unless alice's load of the same list answers
-// each reserved node, reserved.
 func requireStoredRowsAnswered(t *testing.T, ctx context.Context, pool *store.Pool, list readCostList, bobs map[[2]string]resolvedNode, alice model.Actor) {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select id, state, visibility from graph_nodes where kind = $1 and id = any($2)`, StoredKindOf(list.kind), list.ids)

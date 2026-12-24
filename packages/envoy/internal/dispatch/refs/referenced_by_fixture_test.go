@@ -18,14 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// referencedByFootnoteDocuments is how many documents of the main seed cite its issue from a
-// block whose excerpt calls a footnote, but for one document reserved for alice that does too; one
-// more document cites it in its own text, its stored excerpt calling one too.
 const referencedByFootnoteDocuments = 20
 
-// referencedByFixture is the main seed: the issue ACME-1 and every link into it, and, where the
-// seed writes them, the links of PRIV into it, by kind and citing node, and the document of PRIV
-// a comment citing it is anchored to.
 type referencedByFixture struct {
 	database                      *store.Store
 	issue                         string
@@ -37,34 +31,6 @@ type referencedByFixture struct {
 	replies                       []referencedByReply
 }
 
-// newReferencedByFixture writes the main seed, each link at a minute of its own past
-// referencedByEpoch but where two share one on purpose. Newest first, the issue is cited by:
-//
-//   - a child issue (minute 130), a blocking issue (128) and a document attached to the issue
-//     (126), which also cites it from a block (60): one source whose rows stand apart;
-//   - a document of 25 blocks (120 down to 24, every four minutes), whose rows stand on both
-//     sides of the first page's end and interleave with every other source;
-//   - a block of a document no current version holds (115), and a source of a node kind this
-//     build does not know (114), neither of which is a row;
-//   - a comment reserved for alice, in its own text (111);
-//   - an ask's two parts, at one minute (110);
-//   - the issue's own message (109), comment (108) and ask's part (107), which the new page leaves
-//     out;
-//   - two documents whose blocks interleave, at 101, 103, 105 and at 102, 104, 106, and beside the
-//     block at 105 a comment's block of the same minute;
-//   - another issue's message (100);
-//   - ten comments, each from a block (minutes 20 to 92, every eight) and in its own text, which
-//     the block's link hides;
-//   - referencedByFootnoteDocuments documents, each from a block whose excerpt calls a footnote
-//     (14 to 90, every four) through the store's tuples, and in its own text, which the block's
-//     link hides;
-//   - one document in its own text alone (50), whose stored excerpt calls a footnote;
-//   - and, newest of all, nodes reserved for alice beside rows that cite it (reservedForAlice).
-//
-// With private, the private project PRIV adds a child issue of ACME-1 (125), a block of a comment
-// (61), of an ask (155) and of a message (156) on its own issue, that issue's ask (152), comment
-// (153) and message (154) in their own text and a document of PRIV in its own text (151), each the
-// only link of its source, and a comment of ACME-2 anchored to that document (150).
 func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 	t.Helper()
 	database := storetest.Open(t)
@@ -175,31 +141,20 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 	return fixture
 }
 
-// referencedByArmRow is what an arm's edge is in the list: its kind and its citing node, kind and
-// id.
 type referencedByArmRow struct{ kind, nodeKind, nodeID string }
 
-// referencedByArmsFixture is one edge into the issue of each arm of graph_edges that can point at
-// an issue: its database, its issue, and the row each arm's edge is, by the arm's name
-// (referencedByArmNames).
 type referencedByArmsFixture struct {
 	database *store.Store
 	issue    string
 	arms     map[string]referencedByArmRow
 }
 
-// The lens, the constraint and the finding of a lens of the arms' seed, each placed on ACME-1 by
-// its part_of tuple.
 const (
 	referencedByLens       = "66666666-6666-4666-8666-666666666661"
 	referencedByConstraint = "66666666-6666-4666-8666-666666666662"
 	referencedByFinding    = "lens/66666666-6666-4666-8666-666666666663#f1"
 )
 
-// newReferencedByArmsFixture writes one edge into ACME-1 of each arm of graph_edges that can point
-// at an issue, as TestBacklinkCountsReadArmByArmAgreeWithTheView's fixture writes them, and the
-// store's own part_of out of a lens, a constraint and a finding of a lens, as
-// writeBacklinkReasoning writes them.
 func newReferencedByArmsFixture(t *testing.T) referencedByArmsFixture {
 	t.Helper()
 	database := storetest.Open(t)
@@ -248,16 +203,12 @@ func newReferencedByArmsFixture(t *testing.T) referencedByArmsFixture {
 	}}
 }
 
-// referencedByCountFixture is the count's seed: its database, its issue, and the key of each row
-// of the whole read's statement it holds that resolveNodes leaves out.
 type referencedByCountFixture struct {
 	database *store.Store
 	issue    string
 	dropped  []inEdgeKey
 }
 
-// referencedByMissingSource is, for each source kind nodeRegistry resolves, the id of a source of
-// that kind that names no node, in the form that kind's ids take.
 var referencedByMissingSource = map[string]string{
 	"artifact":                 referencedByMissingUUID,
 	"ask":                      referencedByMissingUUID,
@@ -282,32 +233,8 @@ var referencedByMissingSource = map[string]string{
 	graphstore.KindInteraction: referencedByMissingUUID,
 }
 
-// referencedByMissingUUID is a uuid no row of the count's seed holds.
 const referencedByMissingUUID = "00000000-0000-4000-8000-000000000404"
 
-// newReferencedByCountFixture writes ACME-1 and the links into it whose rows a count decided from
-// each row's ids, rather than from its resolved node, could count otherwise than the pages, each
-// at a minute of its own, newest first:
-//
-//   - for each source kind nodeRegistry resolves, a mention in refs from a source of that kind
-//     that names no node (referencedByMissingSource), which that kind's loader leaves out;
-//   - a mention from a person whose node is gone, which loadStoreNodes leaves out, and one from a
-//     person whose node stands;
-//   - for each item kind, mentions in refs, the one arm whose source kind is a column, from a
-//     block of an item of ACME-2 that is current and from one taken out of it, which the kind's
-//     loader leaves out (the item's own arm of block links drops such a block itself);
-//   - a block of a direct message, which loadMessageBlockNodes leaves out;
-//   - a comment of ACME-2 as its delete leaves it, its body emptied and its block, whose link
-//     stays, taken out of it; a comment of ACME-2 deleted while its own mention stands; and a
-//     message of ACME-2 deleted while its block's link stands, both of which the whole read lists;
-//   - a block of a document its delete marked, in refs, which loadBlockNodes leaves out;
-//   - the issue's own comment, ask and message, each in its own text, which the new page leaves
-//     out, and a comment of the issue in its own text reserved for alice;
-//   - a document's two blocks, one of them reserved for alice, which loadBlockNodes leaves out
-//     while the statement lists it: the statement's gate spares the predicate of a document's
-//     block, a kind the store reserves for nobody;
-//   - ACME-2's ask and message in their own text, and a comment in its own text on a project
-//     document, which belongs to no issue.
 func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	t.Helper()
 	database := storetest.Open(t)
@@ -416,14 +343,12 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	return referencedByCountFixture{database: database, issue: "ACME-1", dropped: dropped}
 }
 
-// createPrivateReferenceProject creates project key, private to alice.
 func createPrivateReferenceProject(t *testing.T, tx pgx.Tx, key string) {
 	t.Helper()
 	execFixture(t, tx, "create the private project "+key, `
 		insert into projects (key, name, default_assignee, visibility) values ($1, $1 || ' project', 'alice', 'private')`, key)
 }
 
-// referencedBySeed writes a seed's rows in one transaction.
 type referencedBySeed struct {
 	t   *testing.T
 	ctx context.Context
@@ -452,8 +377,6 @@ func (s *referencedBySeed) commit() {
 	}
 }
 
-// issue writes issue key, of the project its key names, under parent when it names one, made at
-// at, which is when its child_of edge stands.
 func (s *referencedBySeed) issue(key string, parent *string, at time.Time) {
 	s.t.Helper()
 	project, number, _ := strings.Cut(key, "-")
@@ -462,14 +385,11 @@ func (s *referencedBySeed) issue(key string, parent *string, at time.Time) {
 		values ($1, $2, $3::int, 'Issue '||$1, $4, '{"kind":"user","id":"alice"}', 'U', $5, $5)`, key, project, number, parent, at)
 }
 
-// document writes a document of issue, or of project ACME where issue is "", made at at, which is
-// when its attached_to edge stands, and answers its uuid and ref_key.
 func (s *referencedBySeed) document(issue, slug string, at time.Time) (string, string) {
 	s.t.Helper()
 	return s.documentIn("ACME", issue, slug, at)
 }
 
-// documentIn writes a document of issue, of project, or of project alone where issue is "".
 func (s *referencedBySeed) documentIn(project, issue, slug string, at time.Time) (string, string) {
 	s.t.Helper()
 	var id, refKey string
@@ -482,9 +402,6 @@ func (s *referencedBySeed) documentIn(project, issue, slug string, at time.Time)
 	return id, refKey
 }
 
-// indexedBlockLinks indexes version of the document whose uuid is document, at at, with a block
-// for each of paragraphs, b1 on, as the block index writes it: the blocks' nodes and rows, each
-// link its block holds as a block_refs row naming that node and a tuple of the store, at at.
 func (s *referencedBySeed) indexedBlockLinks(document string, version int, at time.Time, paragraphs ...string) {
 	s.t.Helper()
 	markdown := strings.Join(paragraphs, "\n")
@@ -504,9 +421,6 @@ func (s *referencedBySeed) indexedBlockLinks(document string, version int, at ti
 	}
 }
 
-// oldBlockLink writes block blockID of a document, current, and its link to issue at at as a
-// release before the store wrote it: a block_refs row that names no node, which graph_edges'
-// block_refs arm answers.
 func (s *referencedBySeed) oldBlockLink(document, refKey, blockID, excerpt, issue string, at time.Time) {
 	s.t.Helper()
 	execFixture(s.t, s.tx, "index block "+blockID+" of "+refKey, `
@@ -518,7 +432,6 @@ func (s *referencedBySeed) oldBlockLink(document, refKey, blockID, excerpt, issu
 		values ($1::uuid, $2, $3, 'issue', $4, 'mentions', 1, $5)`, document, blockID, refKey+"#"+blockID, issue, at)
 }
 
-// mention writes a mention of issue in the text of the node fromKind fromID, at at.
 func (s *referencedBySeed) mention(fromKind, fromID, issue string, at time.Time) {
 	s.t.Helper()
 	execFixture(s.t, s.tx, "cite "+issue+" from "+fromKind+" "+fromID, `
@@ -547,8 +460,6 @@ func (s *referencedBySeed) ask(issue string, at time.Time) string {
 		values ($1, '{"kind":"user","id":"alice"}', 'Which?', $2) returning id::text`, issue, at)
 }
 
-// itemBlockLink writes block blockID of the item, current at position, and its link to issue at
-// at, as graph_edges' arm over the item's block links answers it, and answers the block's node id.
 func (s *referencedBySeed) itemBlockLink(kind ItemKind, item, blockID string, position int, issue string, at time.Time) string {
 	s.t.Helper()
 	tables, _ := kind.tables()
@@ -559,8 +470,6 @@ func (s *referencedBySeed) itemBlockLink(kind ItemKind, item, blockID string, po
 	return node
 }
 
-// itemBlock writes block blockID of the item at position, made at at, or taken out of the item at
-// at where position is nil, and answers its node id.
 func (s *referencedBySeed) itemBlock(kind ItemKind, item, blockID string, position *int, at time.Time) string {
 	s.t.Helper()
 	tables, _ := kind.tables()
@@ -582,8 +491,6 @@ func (s *referencedBySeed) itemBlock(kind ItemKind, item, blockID string, positi
 	return node
 }
 
-// storeNode writes a live, project-visible node of the store of kind and id, of project where it
-// names one, made at at.
 func (s *referencedBySeed) storeNode(kind, id, project string, at time.Time) {
 	s.t.Helper()
 	execFixture(s.t, s.tx, "write the "+kind+" "+id, `
@@ -591,8 +498,6 @@ func (s *referencedBySeed) storeNode(kind, id, project string, at time.Time) {
 		values ($1, $2, $1, 'project', 'live', $3, '{"kind":"user","id":"alice"}', 0, nullif($4, ''))`, kind, id, at, project)
 }
 
-// storeTuple writes the store's tuple of kind out of the node fromKind fromID to the node toKind
-// toID, asserting it at at.
 func (s *referencedBySeed) storeTuple(fromKind, fromID, kind, toKind, toID string, at time.Time) {
 	s.t.Helper()
 	execFixture(s.t, s.tx, "write "+fromKind+" "+fromID+" -"+kind+"-> "+toKind+" "+toID, `
@@ -744,12 +649,6 @@ func (f referencedByFixture) withheld(who model.Actor, viewer model.Viewer) refe
 	return withheld
 }
 
-// writeFirstPageSeed writes ACME-1 and the first page's seed by SQL: each block's node, its row,
-// its block_refs row naming that node and its asserting tuple, block b of document d at minute
-// 100000 less ((b-1) * firstPageDocuments + d), so block 1 of every document is newer than block 2
-// of any; and each removed link's asserting tuple and its retraction, older than every block's,
-// from a block of the documents in turn that has no row. It commits and analyzes what the reads
-// read.
 func writeFirstPageSeed(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	ctx := context.Background()

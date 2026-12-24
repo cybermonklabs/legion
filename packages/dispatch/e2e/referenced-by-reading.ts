@@ -1,61 +1,3 @@
-/** `bun packages/dispatch/e2e/referenced-by-reading.ts`: how long the first page of an issue's
- * Referenced by list takes the server that answers it, read from that server's own access log.
- *
- *    bun packages/dispatch/e2e/referenced-by-reading.ts <address> <KEY>... [--warmups <n>] \
- *      [--reads <n>] [--login <login> | --production-token] [--withheld-project <KEY>]... \
- *      [--log-wait <seconds>] -- <access-log command>...
- *
- * `<address>` is the Dispatch read (a preview's Service address, or production's). The
- * credential is a person's on a preview, `--login <login>` (`reader` when neither is named),
- * signed in by the preview's development sign-in (`/auth/_dev/signin?login=<login>`), or with
- * `--production-token` the token of this pod, read from the file `DISPATCH_TOKEN_FILE` names and
- * sent only to `DISPATCH_URL`, whose origin `<address>` must be; the token is never printed. Each
- * `--withheld-project` names a project the reader may not read: the rows of its sources are no
- * rows of the reader's list, whether today's whole read answers them or not, and the count of the
- * list of one of its issues is read once as the reader, which must answer 404, as the paged reads
- * answer an issue of a project their reader may not read (an issue read by its key answers alike
- * for every person). After
- * `--` comes the command that prints the server's access log, which the script starts before its
- * first read and stops after its last once every read's line has come or `--log-wait` seconds
- * (60) have passed: on a preview `kubectl -n <namespace> logs pod/<the preview's pod>`, on
- * production `kubectl -n <namespace> logs deploy/<deployment> --all-pods=true --all-containers=true
- * -f`. While a
- * read's line has not come and the command has ended, as one that prints the log once ends, or a
- * follow whose stream dropped, it runs the command again a second later, and a line it prints
- * again is read once.
- * Each line the command prints is read whole or skipped: a request line (`msg="dispatch:
- * request"`), with or without the `[pod/<pod>/<container>]` prefix `--all-pods` writes, and every
- * other line, another message's or another container's.
- *
- * For each issue: `--warmups` (5) warm-up reads, then `--reads` (30) timed reads, of the first
- * page of today's header (`GET /api/v1/reference-rows?surface=header`, alone, as that header sends
- * no count read), then the same of the new page's Details (`surface=details`, each sent at the
- * same time as its count read, `GET /api/v1/reference-row-count`, as the new page sends them),
- * each page with the kinds the page draws (`drawnKinds()`) and `Dispatch-Trees: 1`; then today's
- * whole read, `GET /api/v1/references?to=dispatch://<KEY>` with `Dispatch-Trees: 1`, as many
- * times. Every read carries a user agent of its own, `referenced-by-reading/<run> <route>
- * <surface> <KEY> #<n>` (the warm-ups numbered up to 0, the timed reads from 1), and is matched to
- * the one access-log line that carries it, since a line's `path` holds no query string and other
- * readers send the same routes. One more count read, `#probe`, is sent before them, and the
- * reading starts only once its line has come.
- *
- * It prints, for each issue and surface, `FIRST-PAGE <KEY> <surface> median=<ms> p90=<ms>
- * max=<ms> ...` over the timed reads' `elapsed_ms`, with how many answered 200 and how many hold
- * the surface's first 20 rows of today's whole answer (its rows as `ReferencedBy.tsx` takes them:
- * the edges it draws, without the issue's own conversation on `details`, source by source, less
- * the rows of a withheld project), read by the same reader in the same run, with their sources and
- * `more`; a line `SLOW <KEY> <surface> #<n> elapsed_ms=<ms>` for each timed read above 200 ms; for
- * each issue `COUNT-READ <KEY> median=<ms> p90=<ms> max=<ms>` over the timed count reads, and
- * `COUNT-READ-OVER-200 <KEY> p90=<ms>` where that p90 is over 200 ms; `WHOLE-READ <KEY> ...` for
- * today's whole read; and a last line `REFERENCED-BY-READING <json>` with every figure and every
- * read's
- * line. Figures are the median, the 90th percentile by nearest rank (the 27th of 30) and the
- * maximum.
- *
- * It exits 0 when every read matched its one line, answered 200 and, for a page or a count, held
- * what today's whole answer gives; 1 otherwise, each such read named on a line of its own
- * (`UNMATCHED`, `FAILED`, `ROWS-NOT-AS-WHOLE`, `COUNT-NOT-AS-WHOLE`, `WITHHELD-READ`); 2 on a usage
- * error. */
 import { parseArgs } from "node:util";
 
 import type { GraphEdge } from "../web/src/api/types";
@@ -69,31 +11,21 @@ import { issueProject } from "../web/src/lib/issue-key";
 import { median } from "./shard-split";
 import { parseServerLine } from "./tools/excerpt-log-lines";
 
-/** The access log's message of a served request. Matched whole: the previous-shared-token
- *  warning's message starts with the same words. */
 const ACCESS_LOG_MESSAGE = "dispatch: request";
 
-/** The rows the dashboard draws of a list at a time, and asks a page for. */
 const FIRST_PAGE_ROWS = 20;
 
-/** The time a read above which is named. */
 const SLOW_MS = 200;
 
-/** The p90 of the count read above which the record says so: the read that gives Show more its
- *  number is held to 200 ms, as the first page is. */
 const COUNT_READ_LIMIT_MS = 200;
 
-/** How many bytes of a user agent the access log keeps (`accesslog.fieldBytes`). */
 const USER_AGENT_BYTES = 256;
 
 export type Surface = "header" | "details";
 const SURFACES: readonly Surface[] = ["header", "details"];
 
-/** The route a read sends, by its last path segment. */
 type Route = "reference-rows" | "reference-row-count" | "references";
 
-/** A request line of Dispatch's access log: the fields a reading reads, and the pod and container
- *  of its prefix where the log writer wrote one. */
 export interface AccessLogLine {
   readonly pod?: string;
   readonly container?: string;
@@ -122,13 +54,8 @@ const NUMBER_FIELDS = [
   "roster_wait_ms",
 ] as const;
 
-/** `kubectl logs --prefix`' prefix, which `--all-pods` and `--all-containers` write. */
 const POD_PREFIX = /^\[pod\/([^/\]]+)\/([^\]]+)\] /;
 
-/** The request line `line` holds, or undefined for any other line: another message's, another
- *  container's (a JSON line of the database proxy), or one that is no line of slog's text handler.
- *  A prefix before the line's `time=` is read as the pod and container it names where it is
- *  `kubectl logs --prefix`', and passed over where it is any other. */
 export function parseAccessLogLine(line: string): AccessLogLine | undefined {
   const prefix = POD_PREFIX.exec(line);
   const rest = prefix === null ? line : line.slice(prefix[0].length);
@@ -154,7 +81,6 @@ export function parseAccessLogLine(line: string): AccessLogLine | undefined {
   return read as unknown as AccessLogLine;
 }
 
-/** The request lines by their user agent, each agent's in the order they came. */
 export function linesByUserAgent(lines: Iterable<AccessLogLine>): Map<string, AccessLogLine[]> {
   const byAgent = new Map<string, AccessLogLine[]>();
   for (const line of lines) {
@@ -171,8 +97,6 @@ export interface Figures {
   readonly max: number;
 }
 
-/** The median, the 90th percentile by nearest rank and the maximum of `values`, as the record of
- *  today's read figures them (the 27th of 30 sorted values is the p90); undefined for none. */
 export function figures(values: readonly number[]): Figures | undefined {
   if (values.length === 0) return undefined;
   const sorted = [...values].sort((a, b) => a - b);
@@ -183,7 +107,6 @@ export function figures(values: readonly number[]): Figures | undefined {
   };
 }
 
-/** The user agent of one read, by which the script finds its access-log line. */
 export function readUserAgent(
   run: string,
   route: Route,
@@ -194,8 +117,6 @@ export function readUserAgent(
   return `referenced-by-reading/${run} ${route} ${surface} ${key} #${n}`;
 }
 
-/** `edges` as a list of graph edges, each with the kind, the node kind and the node id the reading
- *  reads; it throws, naming what it lacks, where `edges` is none. */
 function readEdges(edges: unknown, what: string): GraphEdge[] {
   if (!Array.isArray(edges)) throw new Error(`${what} is no list of edges`);
   for (const [index, edge] of edges.entries()) {
@@ -222,8 +143,6 @@ function readEdges(edges: unknown, what: string): GraphEdge[] {
   return edges as GraphEdge[];
 }
 
-/** The edges of an answer of `GET /api/v1/references`, newest first as the server orders them; a
- *  null list is none. It throws where the answer is none. */
 export function parseReferencesAnswer(body: unknown): GraphEdge[] {
   if (typeof body !== "object" || body === null || !("edges" in body)) {
     throw new Error("the answer holds no edges");
@@ -233,8 +152,6 @@ export function parseReferencesAnswer(body: unknown): GraphEdge[] {
 
 const DRAWN = drawnKinds();
 
-/** The project of the source `edge` is a link from: its node's project, else its issue's, else
- *  none (`-`), as a person's or a session's node has none. */
 export function sourceProject(edge: GraphEdge): string {
   return (
     edge.node.project ??
@@ -242,11 +159,6 @@ export function sourceProject(edge: GraphEdge): string {
   );
 }
 
-/** The rows `surface` draws of the issue `issueKey`'s list from `edges`, today's whole answer, as
- *  `ReferencedBy.tsx` draws them: the edges whose kind and node kind it draws (`drawsEdge`), on
- *  `details` without those of the issue's own asks, comments and messages (`listedEdges` with
- *  `page`), source by source (`groupBySource`), each source in the place of its first edge; and
- *  none of a source of a project in `withheld`, which the reader may not read. */
 export function surfaceRows<E extends GraphEdge>(
   edges: readonly E[],
   issueKey: string,
@@ -261,15 +173,11 @@ export function surfaceRows<E extends GraphEdge>(
   return [...edgesBySource(listed).values()].flatMap((group) => group.edges);
 }
 
-/** One source a page holds rows of, as the page read answers it in `sources`. */
 export interface PageSource {
   readonly key: string;
   readonly nodes: number;
 }
 
-/** What the first page of `limit` rows of a surface whose rows are `rows` answers: its rows, each
- *  source it holds rows of in the order of its first row there, with the distinct citing nodes of
- *  all of that source's rows, whether rows follow it, and how many rows the surface holds. */
 export function expectedFirstPage<E extends GraphEdge>(
   rows: readonly E[],
   limit: number
@@ -283,8 +191,6 @@ export function expectedFirstPage<E extends GraphEdge>(
   return { count: rows.length, items, more: rows.length > limit, sources };
 }
 
-/** `value` as JSON with each object's keys sorted, so two answers that hold the same fields
- *  compare equal whatever order their writer wrote them in. */
 function canonical(value: unknown): string {
   return JSON.stringify(value, (_, held: unknown) =>
     held !== null && typeof held === "object" && !Array.isArray(held)
@@ -293,8 +199,6 @@ function canonical(value: unknown): string {
   );
 }
 
-/** A first page as it is compared: its rows, sources and `more` as one text, and its rows'
- *  labels (`<edge kind>:<node kind>:<node id>`), by which a difference is named. */
 interface PageShape {
   readonly shape: string;
   readonly labels: readonly string[];
@@ -309,8 +213,6 @@ function pageShape(items: readonly GraphEdge[], sources: unknown, more: boolean)
 
 class UsageError extends Error {}
 
-/** The preview person the reading signs in as where the command names no credential: a person on
- *  no access list of the preview's private stand-in project (`preview-links-seed.ts`). */
 export const DEFAULT_READER = "reader";
 
 const USAGE = `usage: bun packages/dispatch/e2e/referenced-by-reading.ts <address> <KEY>... \\
@@ -344,12 +246,10 @@ interface Options {
   readonly logCommand: readonly string[];
 }
 
-/** Whether `key` is a Dispatch issue key as the scripts read one. */
 export function isIssueKey(key: string): boolean {
   return /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/.test(key);
 }
 
-/** Compact UTC timestamp for one run of a script, safe in document names and user agents. */
 export function runStamp(now = new Date()): string {
   return now
     .toISOString()
@@ -357,13 +257,10 @@ export function runStamp(now = new Date()): string {
     .replace(/\.[0-9]+Z$/, "Z");
 }
 
-/** The refusal's error code from a response body, never the rest of the body, which can quote
- *  what was read or written. */
 export function refusalCode(body: string): string | undefined {
   return /"code"\s*:\s*"([A-Z_]+)"/.exec(body)?.[1];
 }
 
-/** Signs `login` in through a preview's development sign-in and answers the `dsession=` cookie. */
 export async function devSignInCookie(base: URL, login: string): Promise<string> {
   const url = new URL("/auth/_dev/signin", base);
   url.searchParams.set("login", login);
@@ -388,8 +285,6 @@ function count(flag: string, raw: string | undefined, fallback: number, least: n
   return value;
 }
 
-/** The flags and positionals before `--`, as `parseArgs` reads them; a refusal is a usage
- *  error. */
 function readArgs(args: string[]) {
   try {
     return parseArgs({
@@ -449,8 +344,6 @@ function parseOptions(argv: readonly string[]): Options | "help" {
   };
 }
 
-/** The headers that carry the reader's credential: a person's session cookie from a preview's
- *  development sign-in, or this pod's token, which goes to `DISPATCH_URL`'s origin alone. */
 async function credentialHeaders(options: Options): Promise<Record<string, string>> {
   if (options.login !== undefined) {
     return { Cookie: await devSignInCookie(options.base, options.login) };
@@ -468,19 +361,14 @@ async function credentialHeaders(options: Options): Promise<Record<string, strin
   return { Authorization: `Bearer ${(await Bun.file(tokenFile).text()).trim()}` };
 }
 
-/** How long after the access-log command ended it is run again while a line is owed. */
 const LOG_AGAIN_MS = 1000;
 
-/** One run of the access-log command: its process, the reading of its output, and whether that
- *  output has ended. */
 interface LogRun {
   readonly process: Bun.Subprocess<"ignore", "pipe", "inherit">;
   readonly pumped: Promise<void>;
   readonly output: { ended: boolean };
 }
 
-/** The access log, as the command that prints it prints it: the request lines of this run's reads
- *  by their user agent, kept as they come, each line once however often the command prints it. */
 class AccessLogFollower {
   private readonly lines = new Map<string, AccessLogLine[]>();
   private readonly seen = new Set<string>();
@@ -521,8 +409,6 @@ class AccessLogFollower {
   }
 
   private see(line: string): void {
-    // Production's log holds every reader's lines: only a line of this run's is read whole, and a
-    // line a command run again prints again is read once.
     if (!line.includes(this.prefix) || this.seen.has(line)) return;
     this.seen.add(line);
     const read = parseAccessLogLine(line);
@@ -537,8 +423,6 @@ class AccessLogFollower {
     return this.lines.get(agent) ?? [];
   }
 
-  /** Waits until each of `agents` has a line or `until` (a time) passes, running the command
-   *  again, `LOG_AGAIN_MS` after it ends, while a line is owed. */
   async waitFor(agents: readonly string[], until: number): Promise<void> {
     while (Date.now() < until && agents.some((agent) => !this.lines.has(agent))) {
       if (this.run.output.ended) {
@@ -563,7 +447,6 @@ class AccessLogFollower {
   }
 }
 
-/** One read the script sent, and what its answer held. */
 interface Read {
   readonly agent: string;
   readonly key: string;
@@ -576,13 +459,9 @@ interface Read {
   count?: number;
 }
 
-/** What today's whole answers of one issue give each surface: the first page of each distinct
- *  answer, and the number of rows the surface holds. */
 interface WholeShapes {
   readonly pages: Record<Surface, Map<string, PageShape>>;
   readonly counts: Record<Surface, Set<number>>;
-  /** An issue of each withheld project whose rows the whole answer held, which the reader is
-   *  asked for once to show that it may not read the project. */
   readonly withheldIssues: Map<string, string>;
 }
 
@@ -601,7 +480,6 @@ async function send(
     read.status = response.status;
     const text = await response.text();
     if (response.status !== 200) {
-      // The refusal's code, never the rest of its body, which can quote what was read.
       const code = refusalCode(text);
       read.error =
         code === undefined ? `answered ${response.status}` : `answered ${response.status} ${code}`;
@@ -613,8 +491,6 @@ async function send(
   }
 }
 
-/** The query of a page's read and of its count's: the issue, the surface and the kinds the page
- *  draws, and for a page its first `FIRST_PAGE_ROWS` rows. */
 function listParams(key: string, surface: Surface, page: boolean): URLSearchParams {
   const params = new URLSearchParams({ surface, to: `dispatch://${key}` });
   for (const kind of DRAWN.edgeKinds) params.append("kind", kind);
@@ -678,7 +554,6 @@ function takeWhole(
   };
 }
 
-/** The numbers of one surface's reads: the warm-ups up to 0, then the timed ones from 1. */
 function readNumbers(options: Options): number[] {
   return Array.from(
     { length: options.warmups + options.reads },
@@ -744,7 +619,6 @@ function figureWords(values: readonly number[]): string {
     : `median=${held.median} p90=${held.p90} max=${held.max}`;
 }
 
-/** Where `page` first differs from `whole`, as a line names it. */
 function difference(page: PageShape, whole: PageShape | undefined): string {
   if (whole === undefined) return "no whole answer to compare";
   const at = page.labels.findIndex((label, index) => label !== whole.labels[index]);
@@ -777,7 +651,6 @@ async function main(argv: readonly string[]): Promise<number> {
     return 1;
   }
   const run = runStamp();
-  // The longest user agent a read carries: the longest route and surface, and the widest number.
   const agentBytes = options.keys.flatMap((key) =>
     (["probe", 1 - options.warmups, options.reads] as const).map(
       (n) =>
@@ -822,8 +695,6 @@ async function main(argv: readonly string[]): Promise<number> {
   await log.stop();
 
   let failed = false;
-  // Each withheld project the whole answer held a row of: the reader may not read its issue's list,
-  // or the rows left out of the reader's list are rows the reader reads.
   const probed = new Map(issues.flatMap(({ whole }) => [...whole.withheldIssues]));
   for (const [project, issue] of probed) {
     const response = await fetch(
@@ -941,8 +812,6 @@ async function main(argv: readonly string[]): Promise<number> {
   return failed ? 1 : 0;
 }
 
-// The test imports the parsers from this file: the command line runs only when bun runs the
-// script itself.
 if (import.meta.main) {
   process.exit(await main(Bun.argv.slice(2)));
 }

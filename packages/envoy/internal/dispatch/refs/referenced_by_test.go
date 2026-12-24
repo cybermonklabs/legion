@@ -24,34 +24,16 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The cases below hold the paged Referenced by list (referenced_by.go) to today's whole read of
-// an issue's links, refs.Edges for Query{Direction: "in", Kind: "issue"}, as the web draws it:
-// the edges listedEdges keeps (packages/dispatch/web/src/features/refs/ReferencedBy.tsx;
-// drawsEdge, referenced-by-kinds.ts; citesFromIssueConversation, referenced-by-keys.ts) and
-// the sources groupBySource makes of them (ReferencedBy.tsx; edgesBySource and sourceKey,
-// referenced-by-keys.ts), each source in the place of its newest row and its rows in today's
-// order, less the rows the reader's access rule withholds. referencedByOracle below is that
-// reading written out on its own, from the web's code, apart from the code under test.
-
-// referencedByOrigins are the server's origins every read of the cases is made under.
 var referencedByOrigins = text.NewOrigins("https://dispatch.example")
 
-// referencedByEpoch is the time of minute 0 of a seed; each link stands at a minute of its own
-// past it, unless a case gives two links one time on purpose.
 var referencedByEpoch = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
-// referencedByReader is a reader of the cases: the actor the graph's visibility rule reads, and
-// what it reads of the projects and conversations (ReferencedByQuery.Viewer).
 type referencedByReader struct {
 	name   string
 	who    model.Actor
 	viewer model.Viewer
 }
 
-// The readers of the cases. alice wrote the comment the main seed reserves for its author and reads
-// the private project PRIV; bob may not see that comment and does not read PRIV; two sessions
-// the broker proved, one whose list names PRIV and one whose list does not; and alice and bob
-// each through a viewer that reads every project and conversation (Viewer.All).
 var (
 	referencedByAlice = referencedByReader{"alice, who reads PRIV", privateAuthor,
 		model.Viewer{Person: "alice", Open: true, Sees: []string{"ACME", "PRIV"}, AnyPrivate: true}}
@@ -72,10 +54,6 @@ var (
 	}
 )
 
-// referencedByDrawnEdgeKinds and referencedByDrawnNodeKinds are the kinds drawsEdge draws
-// (packages/dispatch/web/src/features/refs/referenced-by-kinds.ts: RENDERED_EDGE_KINDS,
-// MANIFEST_EDGE_KINDS and the keys of NODE_LABELS): every structural kind, the kinds the block
-// schema's block[] attributes make, and the node kinds NODE_LABELS names.
 var (
 	referencedByDrawnEdgeKinds = append(slices.Clone(model.GraphEdgeKinds), pmdoc.LinkKinds()...)
 	referencedByDrawnNodeKinds = []string{
@@ -84,8 +62,6 @@ var (
 	}
 )
 
-// referencedByQueryFor is the page read of the surface of issue for reader, drawing every kind
-// the page draws.
 func referencedByQueryFor(issue string, surface ReferencedBySurface, reader referencedByReader) ReferencedByQuery {
 	return ReferencedByQuery{
 		Origins: referencedByOrigins, Issue: issue, Surface: surface,
@@ -136,8 +112,6 @@ func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the first page: %v", err)
 		}
-		// ACME-1 as the seed writes it (referencedBySeed.issue): of ACME, under no parent, made
-		// by alice at minute 0 and changed by no event since, with no row of the store.
 		madeAt := referencedByEpoch
 		alice := []model.Actor{{Kind: "user", ID: "alice"}}
 		want := model.GraphNode{
@@ -146,7 +120,6 @@ func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
 			State: graphstore.StateLive, Visibility: graphstore.VisibilityProject,
 		}
 		got := page.Node
-		// The database answers a time in the process's zone, the seed writes it in UTC.
 		inUTC := func(at *time.Time) *time.Time {
 			if at == nil {
 				return nil
@@ -344,9 +317,6 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 			}
 		}
 	}
-	// Each source the count's seed writes for resolveNodes to leave out is a row of the whole read's
-	// statement and no edge of the whole read, so the cases above count rows that only a node read,
-	// or the test of its loader that the count carries, leaves out.
 	t.Run("the count seed's sources that resolve to no node", func(t *testing.T) {
 		rows, err := readEdgeRows(ctx, countFixture.database.Pool, privateReader, Query{Direction: "in", Kind: "issue", ID: countFixture.issue})
 		if err != nil {
@@ -390,10 +360,6 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 	})
 }
 
-// referencedByArmNames is the name of each arm of graph_edges that can point at an issue, as a
-// failure names it: each arm of graphViewArms whose to_kind is a column or an issue, by its
-// descriptor, and each arm of backlinkArms["issue"] of the store alone (storedFrom), by its kind
-// and the kind it reads it out of.
 func referencedByArmNames() []string {
 	var names []string
 	for _, arm := range graphViewArms {
@@ -409,7 +375,6 @@ func referencedByArmNames() []string {
 	return names
 }
 
-// referencedByStoredArmName names an arm of the store alone of kind out of a node of fromKind.
 func referencedByStoredArmName(kind, fromKind string) string {
 	return "the store's " + kind + " out of a " + fromKind
 }
@@ -489,7 +454,6 @@ func TestReferencedBySourceKeysAreTheDrawnGroups(t *testing.T) {
 		case node.Kind == "block" && node.Parent != nil:
 			fromKind = ItemKind(node.Parent.Kind).BlockKind()
 		case node.Kind == "artifact":
-			// The candidate read carries an artifact's ref_key, the id its reference names.
 			ref, ok := text.ParseRef(node.Ref, referencedByOrigins)
 			target, found := TargetOf(ref)
 			if !ok || !found || target.Kind != "artifact" {
@@ -600,8 +564,6 @@ func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing
 			reads, notReads := pair[0], pair[1]
 			t.Run(string(surface)+"/"+notReads.name, func(t *testing.T) {
 				readsQuery, notReadsQuery := referencedByQueryFor(fixture.issue, surface, reads), referencedByQueryFor(fixture.issue, surface, notReads)
-				// Both read as alice, so the graph's visibility rule answers both alike and only
-				// the access rule tells them apart.
 				readsJoined, _ := joinPages(t, ctx, fixture.database.Pool, privateAuthor, readsQuery, 20)
 				notReadsJoined, _ := joinPages(t, ctx, fixture.database.Pool, privateAuthor, notReadsQuery, 20)
 				want := referencedByOracle(t, fixture.database.Pool, privateAuthor, readsQuery)
@@ -746,11 +708,6 @@ func TestReferencedByFootnoteDocumentsLeaveOutAProjectTheReaderMayNotRead(t *tes
 	}
 }
 
-// The size of the first page's seed: firstPageDocuments documents of firstPageBlocks blocks, each
-// block citing ACME-1 once as the block index writes a link whose block names its node, and
-// firstPageRemoved links the store asserted and then retracted, each two tuples: 3,096 block links
-// and 4,890 tuples into one issue, the size of the issue with the most links in production's
-// read of Referenced by.
 const (
 	firstPageDocuments = 129
 	firstPageBlocks    = 24
@@ -829,8 +786,6 @@ func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 	requireLinksReadByTarget(t, plan, unnoded)
 }
 
-// firstPageCandidateKey is the candidate source key of a row whose citing node is node
-// (referencedByCandidateKey): a document's block by its document, a block of an item by its item.
 func firstPageCandidateKey(node model.GraphNode) string {
 	fromKind := node.Kind
 	if node.Kind == BlockNodeKind && node.Parent != nil && node.Parent.Kind != "artifact" {
@@ -839,26 +794,14 @@ func firstPageCandidateKey(node model.GraphNode) string {
 	return referencedByCandidateKey(fromKind, node.ID, "")
 }
 
-// firstPageLinkTables are the tables a link into an issue is read from, each by an index keyed
-// by the link's target.
 var firstPageLinkTables = []string{"refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs", "graph_tuples"}
 
-// projectedAlias is the name a plan gives the probe's block_refs, `projected` or the planner's
-// numbered form of it.
 var projectedAlias = regexp.MustCompile(`^projected(_[0-9]+)?$`)
 
-// nullNodeKey is the Index Cond of a read of block_refs keyed by the null node: the view's arm of
-// the rows that name no node.
 const nullNodeKey = "(node_kind IS NULL)"
 
-// requireLinksReadByTarget holds every scan plan ran of a table of firstPageLinkTables to an index
-// whose condition names to_id, but the tuple arm's probe of block_refs (projectedAlias) and a read
-// of block_refs by nullNodeKey alone, through an index scan or a bitmap, which may read at most
-// unnoded rows, the block_refs rows that name no node.
 func requireLinksReadByTarget(t *testing.T, plan json.RawMessage, unnoded float64) {
 	t.Helper()
-	// A read keyed by the null node reads only the rows that name none, which no target bounds, so
-	// it is held to their number instead.
 	holdNullNodeRead := func(scan explaintest.Node, keyed string) {
 		if read := scan.Loops * (scan.Rows + scan.RowsRemovedByFilter + scan.RowsRemovedByIndexRecheck); read > unnoded {
 			t.Errorf("the count reads %.0f rows of %s (alias %s, loops %g) %s, more than the %.0f block_refs rows that name no node:\n%s",
@@ -896,8 +839,6 @@ func requireLinksReadByTarget(t *testing.T, plan json.RawMessage, unnoded float6
 	}
 }
 
-// requirePagesJoinTo holds the pages of query, size rows each, to want: the rows joined, in order,
-// each page's sources, and more on each page but the last.
 func requirePagesJoinTo(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery, size int, want referencedByList) {
 	t.Helper()
 	joined, pages := joinPages(t, ctx, q, who, query, size)
@@ -931,10 +872,6 @@ func requirePagesJoinTo(t *testing.T, ctx context.Context, q store.Queryer, who 
 	}
 }
 
-// joinPages reads query's pages of size rows from offset 0 on, each at the offset the rows
-// before it end at, until a page says no row follows it, and answers their rows joined and the
-// pages. A page that says a row follows and holds fewer than size rows fails the case, and so does
-// a list that runs past any seed's size.
 func joinPages(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery, size int) ([]Edge, []ReferencedByPage) {
 	t.Helper()
 	joined := []Edge{}
@@ -958,8 +895,6 @@ func joinPages(t *testing.T, ctx context.Context, q store.Queryer, who model.Act
 	}
 }
 
-// referencedByList is a surface's list as the web draws it: its rows in order, and for each row
-// the source it is of, with the source's key and its count of distinct citing nodes.
 type referencedByList struct {
 	edges   []Edge
 	sources []ReferencedBySource
@@ -980,10 +915,6 @@ func (l referencedByList) unaddressed(edges []Edge) []Edge {
 	return edges
 }
 
-// referencedByOracle is query's surface of who's whole read, as the web draws it: refs.Edges'
-// answer for the issue, kept by drawsEdge for the read's kinds and by listedEdges for the
-// surface, then grouped by groupBySource, each group in the place of its first row and its rows
-// in the whole read's order, the groups flattened.
 func referencedByOracle(t *testing.T, q store.Queryer, who model.Actor, query ReferencedByQuery) referencedByList {
 	t.Helper()
 	return referencedByOracleWithout(t, q, who, query, referencedByWithheld{})
@@ -1059,10 +990,6 @@ func referencedByOracleWithout(t *testing.T, q store.Queryer, who model.Actor, q
 	return list
 }
 
-// oracleSourceKey is sourceKey's key of a row's node
-// (packages/dispatch/web/src/features/refs/referenced-by-keys.ts): its document, else the
-// reference of the ask, comment or message a block of one belongs to, else its own reference,
-// else its kind and id. An empty field is one the JSON leaves out, which `??` reads past.
 func oracleSourceKey(node model.GraphNode) string {
 	switch item := oracleBlockItem(node); {
 	case node.Document != "":
@@ -1075,9 +1002,6 @@ func oracleSourceKey(node model.GraphNode) string {
 	return node.Kind + ":" + node.ID
 }
 
-// oracleBlockItem is blockItem
-// (packages/dispatch/web/src/features/refs/referenced-by-keys.ts): the parent of a block node
-// that names no document and whose parent is an ask, a comment or a message, else nil.
 func oracleBlockItem(node model.GraphNode) *model.NodeParent {
 	if node.Kind == "block" && node.Document == "" && node.Parent != nil &&
 		(node.Parent.Kind == "ask" || node.Parent.Kind == "comment" || node.Parent.Kind == "message") {
@@ -1086,11 +1010,6 @@ func oracleBlockItem(node model.GraphNode) *model.NodeParent {
 	return nil
 }
 
-// oracleFootnoteDocuments is the documents today's whole read of issue gives footnotes to, for
-// who, at a bound of max: in the order of refs.Edges' answer, each document's own mention given
-// the excerpt the route stores on it (SetDocumentMentionExcerpts), the documents of the edges
-// whose excerpt is cut from a document's block and calls a footnote, each once, the first max of
-// them (api's readGraphFootnotes and calledFootnotes).
 func oracleFootnoteDocuments(t *testing.T, q store.Queryer, who model.Actor, issue string, max int, withheld referencedByWithheld) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -1124,7 +1043,6 @@ func oracleFootnoteDocuments(t *testing.T, q store.Queryer, who model.Actor, iss
 	return documents
 }
 
-// edgeNames is each of edges as a failure names it: its kind, its node and its time.
 func edgeNames(edges []Edge) string {
 	names := make([]string, len(edges))
 	for index, edge := range edges {

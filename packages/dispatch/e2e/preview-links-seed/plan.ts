@@ -1,16 +1,10 @@
-/** The seeder's plan for each stand-in: the fixed map of production's projects to stand-in
- *  projects, production's counts under it, the sources a stand-in still lacks, and each count
- *  against production's once the seeder has written. */
 import { compareTimestamps } from "../../web/src/lib/timestamps";
 import type { LinkCounts, LinkSource } from "./production";
 
-/** The stand-in of the first key's project. */
 export const FIRST_STAND_IN = "ACME";
 
-/** The private stand-in project, whose key the preview's Job names. */
 export const PRIVATE_STAND_IN = "ACMEPRIV";
 
-/** The stand-ins of the other projects, in order of their counts of links. */
 const OTHER_STAND_INS: readonly string[] = [
   "BETA",
   "GAMMA",
@@ -24,9 +18,6 @@ const OTHER_STAND_INS: readonly string[] = [
   "LAMBDA",
 ];
 
-/** The fixed map of production's projects to their stand-ins: `first` to `ACME`, the project with
- *  the most links after it to the private `ACMEPRIV`, and each other, by its count of links and
- *  then its key, to the next name. A source of no project stays of none. */
 export function standInProjects(
   first: string,
   counts: Readonly<Record<string, number>>
@@ -44,7 +35,6 @@ export function standInProjects(
   return map;
 }
 
-/** `counts` with each project named by its stand-in. */
 export function countsUnder(counts: LinkCounts, map: Readonly<Record<string, string>>): LinkCounts {
   const named: LinkCounts = {};
   for (const [kind, projects] of Object.entries(counts)) {
@@ -58,18 +48,11 @@ export function countsUnder(counts: LinkCounts, map: Readonly<Record<string, str
   return named;
 }
 
-/** A source the seeder writes: production's source under its stand-in project, the links of each
- *  kind it writes of it, and how many blocks a document it writes holds. */
 export interface SeedEntry extends LinkSource {
   readonly production: Record<string, number>;
   readonly blocks: number;
 }
 
-/** The sources to write so the preview's counts (`preview`) reach production's (`production`),
- *  both by stand-in project, oldest first: each of `sources` written with as many of its links of
- *  each kind as the preview still lacks of that kind and project, newest sources taken first, so
- *  the newest stand in where production's do. `blocks` answers a source document's count of
- *  blocks on production. */
 export function seedPlan(
   sources: readonly LinkSource[],
   production: LinkCounts,
@@ -99,7 +82,6 @@ export function seedPlan(
   return plan.sort((a, b) => compareTimestamps(a.newest, b.newest));
 }
 
-/** One source kind's counts in one stand-in project, and whether the preview holds production's. */
 export interface KindCount {
   readonly production: number;
   readonly before: number;
@@ -108,9 +90,6 @@ export interface KindCount {
   readonly verdict: "met" | "short";
 }
 
-/** Each source kind's counts in each stand-in project that production or the preview holds:
- *  production's, the preview's before and after, what the seeder added, and `met` where the
- *  preview holds at least production's. */
 export function compareCounts(
   production: LinkCounts,
   before: LinkCounts,

@@ -1,11 +1,5 @@
 //go:build basebuild
 
-// The basebuild tag, and how a test of it is run: store_census_test.go. This test is run as
-//
-//	DISPATCH_HISTORY_READER_COST=1 BASELINE_SHA=<the merge base> go test -tags basebuild -timeout 90m ./cmd/dispatch -run '^TestTheBacklinksReadAnswersTheHistoryReader$' -count=1 -v
-//
-// against a PostgreSQL started with -c jit=off.
-
 package main
 
 import (
@@ -23,20 +17,11 @@ import (
 )
 
 const (
-	// historyReaderP95 and historyReaderP99 are Dispatch's limits for a read, on the harness's
-	// clock.
-	historyReaderP95 = 300 * time.Millisecond
-	historyReaderP99 = time.Second
-	// historyReaderIndexWait bounds the wait for each arm's block index to drain the shape's
-	// 50,000 blocks, as predicateCostIndexWait bounds it for the same corpus.
+	historyReaderP95       = 300 * time.Millisecond
+	historyReaderP99       = time.Second
 	historyReaderIndexWait = 30 * time.Minute
-	// historyReaderTimeout is the code the route answers 503 with at its 2 s bound
-	// (referencesClosureBound in internal/dispatch/api).
-	historyReaderTimeout = "REFERENCES_TIMEOUT"
-	// historyReaderCostEnv is the variable that runs the test: it writes 50,000 blocks into each
-	// of two databases and takes 400 timed readings, so it runs on request, as
-	// TestThePredicateAndTheLensReadsGetNoSlower does.
-	historyReaderCostEnv = "DISPATCH_HISTORY_READER_COST"
+	historyReaderTimeout   = "REFERENCES_TIMEOUT"
+	historyReaderCostEnv   = "DISPATCH_HISTORY_READER_COST"
 )
 
 // TestTheBacklinksReadAnswersTheHistoryReader holds an issue's references read on the shape whose
@@ -136,7 +121,6 @@ func TestTheBacklinksReadAnswersTheHistoryReader(t *testing.T) {
 	}
 }
 
-// statusCounts prints each status a reading answered with its count, in the order of the status.
 func statusCounts(counts map[string]int) string {
 	parts := make([]string, 0, len(counts))
 	for _, status := range slices.Sorted(maps.Keys(counts)) {

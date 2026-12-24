@@ -4,8 +4,6 @@ import { type ReactNode, useState } from "react";
 
 import { usePressAndFocus } from "./usePressAndFocus";
 
-/** A list whose Show more waits on `read`, then draws one row more and moves the focus to it. The
- *  control takes every press, held or not, so a second press reaches the hook. */
 function List({ read }: { read: () => Promise<unknown> }): ReactNode {
   const [rows, setRows] = useState(0);
   const { busy, press } = usePressAndFocus();
@@ -33,8 +31,6 @@ function List({ read }: { read: () => Promise<unknown> }): ReactNode {
   );
 }
 
-// A second press made before React draws the first finds the render's `busy` still false; the
-// hold the press takes as it lands turns it away.
 test("two presses of Show more before a render send one read, and its row is drawn with the focus on it", async () => {
   const next = Promise.withResolvers<void>();
   let reads = 0;

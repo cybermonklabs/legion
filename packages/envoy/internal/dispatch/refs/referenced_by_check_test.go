@@ -48,9 +48,6 @@ func TestTheCheckOfEverySourceKindAnswersTheWholeReadsRows(t *testing.T) {
 	}
 }
 
-// checkedRows is the rows the whole read of query's issue answers the reader of query, restricted
-// to the edges only names where it names any (resolveEdges), each as its kind, its citing node's
-// kind and id, sorted.
 func checkedRows(t *testing.T, ctx context.Context, fixture referencedByArmsFixture, query ReferencedByQuery, only []inEdgeKey) []string {
 	t.Helper()
 	edges, err := resolveEdges(ctx, fixture.database.Pool, referencedByBob.who, Query{

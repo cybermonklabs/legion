@@ -22,13 +22,6 @@ import { ReferencedBy } from "./ReferencedBy";
 import { drawnKinds } from "./referenced-by-kinds";
 import type { ReferencedByCount as Count, ReferencedByPage as Page } from "./referenced-by-pages";
 
-// The state table of an issue's Referenced by list read a page at a time, in its two forms: the
-// new page's Details (`page`, with Details' Show more, `useListPages`), and today's header (the
-// application's Show more, `components/ShowMore.tsx`, which says "Show more" and no number). Each
-// row is one state of the list, read through the two reads it sends: a page of the surface's rows
-// (`GET /api/v1/reference-rows`) and, on the new page alone, the list's count with each read of
-// the first page (`GET /api/v1/reference-row-count`).
-
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -43,7 +36,6 @@ const ISSUE = graphNode({
 });
 const CREATED_AT = "2026-11-30T10:00:00Z";
 
-/** The `n`th comment of CORE-2 that cites CORE-1, a source of its own. */
 function comment(n: number): GraphEdge {
   const id = `44444444-4444-4444-8444-${String(n).padStart(12, "0")}`;
   return {
@@ -62,7 +54,6 @@ function comment(n: number): GraphEdge {
   };
 }
 
-/** A comment of CORE-1 itself that cites it: a row of the issue's own conversation. */
 function ownComment(): GraphEdge {
   const id = "55555555-5555-4555-8555-000000000001";
   return {
@@ -83,8 +74,6 @@ function ownComment(): GraphEdge {
 
 const NOTES = "dispatch://CORE-3/artifact/notes-md";
 
-/** Block `block` of CORE-3's notes, which cites CORE-1: the notes are one source, whose blocks are
- *  its rows. */
 function notesBlock(block: string): GraphEdge {
   return {
     created_at: CREATED_AT,
@@ -104,32 +93,23 @@ function notesBlock(block: string): GraphEdge {
   };
 }
 
-/** Comments `from` to `to` of CORE-2, each a source of its own. */
 const comments = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, index) => comment(from + index));
 
-/** The issue's list of 45 rows: three pages, the last of 5. */
 const LIST = comments(1, 45);
 
-/** A read the case holds: its answer, and how the case answers or fails it. */
 interface Held<T> {
   readonly promise: Promise<T>;
   readonly reject: (reason: unknown) => void;
   readonly resolve: (value: T) => void;
 }
 
-/** The two reads the list sends, answered from `rows` as the server answers them; a read the case
- *  holds waits for the case to answer it. */
 interface Reads {
   readonly count: Mock<typeof api.getReferencedByCount>;
   readonly page: Mock<typeof api.getReferencedByPage>;
-  /** The list the server answers from, which a case changes to add a link. */
   rows: readonly GraphEdge[];
-  /** The next read of the page at `offset` waits for the case. */
   hold(offset: number): Held<Page>;
-  /** The next read of the count waits for the case. */
   holdCount(): Held<Count>;
-  /** The offset of each page read sent, in order. */
   offsets(): readonly (number | undefined)[];
   restore(): void;
 }
@@ -170,7 +150,6 @@ function stubReads(rows: readonly GraphEdge[] = LIST): Reads {
 
 interface Form {
   readonly name: string;
-  /** Whether the form is the new page's Details (`page`, with Details' pages). */
   readonly page: boolean;
   readonly surface: "details" | "header";
 }
@@ -179,9 +158,6 @@ const DETAILS: Form = { name: "the new page's Details", page: true, surface: "de
 const HEADER: Form = { name: "today's header", page: false, surface: "header" };
 const FORMS = [DETAILS, HEADER] as const;
 
-/** The list in `form`, while `open`: Details' pages are its host's (`IssueMargin`'s), which keeps
- *  them while the list is closed, and Details notes the press of the list's Retry (`retried`);
- *  today's header draws the list alone. */
 function Panel({ form, open }: { form: Form; open: boolean }): ReactNode {
   const pages = useListPages();
   const retried = useRef(false);
@@ -213,7 +189,6 @@ afterEach(() => {
   cleanup = undefined;
 });
 
-/** Opens the list in `form` over `client`, with `reads` answering it. */
 function openList(form: Form, reads: Reads, client = newClient()) {
   const tree = (open: boolean) => (
     <MemoryRouter>
@@ -236,12 +211,8 @@ function openList(form: Form, reads: Reads, client = newClient()) {
 }
 
 const panel = () => screen.getByRole("region", { name: "Referenced by" });
-/** Every row the list draws, in its order. */
 const rows = () => [...panel().querySelectorAll<HTMLElement>(":scope > ul > li > ul > li")];
-/** Each row's excerpt, by which a row is told from another. */
 const rowWords = () => rows().map((row) => row.textContent?.match(/(Comment|Block) \S+/u)?.[0]);
-/** The control under the rows: Details' Show more, with or without its number, or the header's,
- *  which says what it does while its read is out. */
 const control = (form: Form) =>
   within(panel()).queryByRole("button", {
     name: form.page ? SHOW_MORE : /^(Show more|Loading…)$/u,
@@ -251,16 +222,12 @@ function controlOf(form: Form): HTMLElement {
   if (found === null) throw new Error(`${form.name} draws no Show more`);
   return found;
 }
-/** The control a press moves the focus to for row `index`: its card's link, where the row is the
- *  first of its card, as each comment's is. */
 const linkOfRow = (index: number) =>
   rows()[index]?.closest("[data-reference-card]")?.querySelector("a[href]");
 
-/** The query keys of the list's reads in `form`. */
 const pagesKey = (form: Form) => ["referenced-by", REFERENCE, form.surface];
 const COUNT_KEY = ["referenced-by-count", REFERENCE, "details"];
 
-/** A message that cites CORE-1, whose event names the issue's references as changed. */
 const CITATION = {
   actor: { id: "planner", kind: "session" },
   created_at: CREATED_AT,
@@ -273,8 +240,6 @@ const CITATION = {
   type: "message.created",
 } as unknown as DispatchEvent;
 
-/** CORE-2's edit of its first comment, which cites CORE-1: the edit's event marks that comment
- *  edited wherever the cache holds it, the list's first page among them (`markCorrectedPost`). */
 const EDIT_OF_FIRST_COMMENT = {
   actor: { id: "planner", kind: "session" },
   created_at: CREATED_AT,
@@ -292,22 +257,14 @@ const EDIT_OF_FIRST_COMMENT = {
   type: "comment.edited",
 } as unknown as DispatchEvent;
 
-/** A refresh that chooses the list's count alone, as an event whose changed edge stands past the
- *  pages held does (`event-refresh.ts`), through the refresh scheduler. */
 const COUNT_ALONE = [{ exact: true, queryKey: COUNT_KEY }];
 
-/** Reads the count alone at once, and does not wait for the read. */
 const readCountAlone = (client: QueryClient) =>
   act(async () => void client.refetchQueries({ exact: true, queryKey: COUNT_KEY }));
 
-/** Reads the new page's pages again at once, as an event that chooses them does, and does not
- *  wait for the read. */
 const readPagesAgain = (client: QueryClient) =>
   act(async () => void client.refetchQueries({ exact: true, queryKey: pagesKey(DETAILS) }));
 
-// Opened, the list reads its first page alone - the page's kinds those `drawsEdge` draws - and on
-// the new page the list's count with it, in one read, which the list's own count read and the
-// first page's read join; today's header sends no count read.
 for (const form of FORMS) {
   test(`${form.name}: opened, it reads the first page, draws the loading line while that page is out, and then the page's rows`, async () => {
     const reads = stubReads();
@@ -409,9 +366,6 @@ test("the new page's Details: a count that failed leaves Show more its words and
   expect(controlOf(DETAILS).textContent).toBe("Show more");
 });
 
-// The count stayed in the cache while the pages left it, as a closed list's pages do past their
-// time: the list opened again reads its first page, and the count with it, so the count it names
-// is never older than the rows it draws. Until that count read answers, Show more names no number.
 test("the new page's Details: a held count with no pages held, opened, reads the first page and the count again", async () => {
   const reads = stubReads();
   const client = newClient();
@@ -429,8 +383,6 @@ test("the new page's Details: a held count with no pages held, opened, reads the
   expect(reads.count).toHaveBeenCalledTimes(1);
 });
 
-// The count's number comes to Show more alone: its arrival draws nothing above the rows or among
-// them, so no row moves, and each row stays the element it was.
 test("the new page's Details: the count's arrival draws nothing between the list's top and its first row, nor among its rows, and moves no row", async () => {
   const reads = stubReads();
   const count = reads.holdCount();
@@ -441,7 +393,6 @@ test("the new page's Details: the count's arrival draws nothing between the list
   const drawn = rows();
   const last = drawn.at(-1);
   if (last === undefined) throw new Error("the list drew no row");
-  // Every element the panel draws before its last row, less those that hold the row.
   const upTo = (row: Element) =>
     [...panel().querySelectorAll("*")].filter(
       (element) => precedes(element, row) && !element.contains(row)
@@ -459,9 +410,6 @@ test("the new page's Details: the count's arrival draws nothing between the list
   for (const [index, row] of rows().entries()) expect(row).toBe(drawn[index] as HTMLElement);
 });
 
-// A count is named beside the first page held only where its read was sent after that page's
-// read, and the held count where no first page is held. Each row below is one path to a count
-// read, and reads Show more's words at each of its steps.
 test("the new page's Details: a refresh of its count alone keeps the number it named while that read is out, then names its answer, and reads no page", async () => {
   const reads = stubReads();
   const { client } = openList(DETAILS, reads);
@@ -476,9 +424,6 @@ test("the new page's Details: a refresh of its count alone keeps the number it n
   expect(reads.offsets()).toEqual([0]);
 });
 
-// A count read sent before the first page's read, which that read joined, answers for rows
-// composed before the page: the list names no number until the one more count read the page then
-// sends answers.
 test("the new page's Details: a count read out before a first page's read is not named beside that page, and one more count read is sent after it", async () => {
   const reads = stubReads();
   const { client } = openList(DETAILS, reads);
@@ -489,7 +434,6 @@ test("the new page's Details: a count read out before a first page's read is not
   await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(2));
   expect(controlOf(DETAILS).textContent).toBe(showMoreName(25));
 
-  // A link is added, and the pages are read again while that count read is out.
   reads.rows = [notesBlock("b0"), ...LIST];
   const later = reads.holdCount();
   await readPagesAgain(client);
@@ -497,7 +441,6 @@ test("the new page's Details: a count read out before a first page's read is not
   expect(reads.count).toHaveBeenCalledTimes(2);
   expect(controlOf(DETAILS).textContent).toBe("Show more");
 
-  // 45 rows: the list before the link.
   await act(async () => early.resolve({ count: 45 }));
   await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)?.count).toBe(45));
   expect(controlOf(DETAILS).textContent).toBe("Show more");
@@ -578,9 +521,6 @@ test("the new page's Details: a count read sent after a first page's read that a
   await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
 });
 
-// The refresh scheduler reads a query that a refresh asks for while it is fetching once more after
-// that fetch settles (`api/query-refresh.ts`), so the second refresh is answered by a read sent
-// after it.
 test("the new page's Details: two refreshes of its count alone during one count read end on the answer of a read sent after the second", async () => {
   const reads = stubReads();
   const { client } = openList(DETAILS, reads);
@@ -638,8 +578,6 @@ test("the new page's Details: closed while its pages are held and opened again, 
   expect(reads.count).toHaveBeenCalledTimes(1);
 });
 
-// A gap in the event feed refreshes every read the page holds (`refreshQueries` with no targets),
-// the count among them with no rule of its own.
 test("the new page's Details: a refresh of every read the page holds names no count read sent before the first page it reads", async () => {
   const reads = stubReads();
   const { client } = openList(DETAILS, reads);
@@ -658,7 +596,6 @@ test("the new page's Details: a refresh of every read the page holds names no co
   await waitFor(() => expect(rowWords()[0]).toBe("Block b0"));
   expect(controlOf(DETAILS).textContent).toBe("Show more");
 
-  // 45 rows: the list before the link.
   const later = reads.holdCount();
   await act(async () => early.resolve({ count: 45 }));
   await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)?.count).toBe(45));
@@ -670,8 +607,6 @@ test("the new page's Details: a refresh of every read the page holds names no co
   expect(controlOf(DETAILS).textContent).toBe(showMoreName(26));
 });
 
-// A corrected post rewrites the first page in the cache while the count read that page's read
-// joined is out: the page it writes is still the page read after that count read was sent.
 test("the new page's Details: a corrected post that rewrites the first page while an earlier count read is out names no number until a count read sent after the page answers", async () => {
   const reads = stubReads();
   const { client } = openList(DETAILS, reads);
@@ -706,8 +641,6 @@ test("the new page's Details: a corrected post that rewrites the first page whil
   expect(reads.count).toHaveBeenCalledTimes(3);
 });
 
-// The cache holds two pages, as after a press and a close: the list opens on its first 20 rows,
-// and a press draws the next 20 from the rows held and reads nothing.
 for (const form of FORMS) {
   test(`${form.name}: a press whose next rows are held draws them, reads no page, and moves the focus to the first of them`, async () => {
     const user = userEvent.setup();
@@ -821,9 +754,6 @@ for (const form of FORMS) {
   });
 }
 
-// An event that changes the list reads every page held again, in order; one that comes while the
-// next page's read is out waits for that read, as the event scheduler waits for any read out. The
-// read of the first page reads the count again on the new page, and nothing else does.
 for (const form of FORMS) {
   test(`${form.name}: a refresh during the next page's read waits for it, then reads every page held again in order`, async () => {
     const user = userEvent.setup();
@@ -846,9 +776,6 @@ for (const form of FORMS) {
   });
 }
 
-// A link added after the first page was read moves each row after it one place on: the next page
-// read then begins with the first page's last row, which the list draws once. The event of that
-// link reads both pages again, and the new row is drawn in its source's card.
 for (const form of FORMS) {
   test(`${form.name}: an event that adds a link to a drawn source draws each row once, the new one in its source's card`, async () => {
     const user = userEvent.setup();
@@ -891,8 +818,6 @@ for (const form of FORMS) {
     expect(control(form)).toBeNull();
     const again = reads.hold(0);
     await user.click(retry);
-    // The line stands while Retry's read is out, its Retry held and keeping its focus, on both
-    // pages.
     await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
     await act(async () => again.resolve(referencedByPageAt(ISSUE, LIST, 0)));
     await waitFor(() => expect(rows()).toHaveLength(20));
@@ -901,9 +826,6 @@ for (const form of FORMS) {
   });
 }
 
-// Closed and opened again, the list draws the pages it holds at once and reads none of them: the
-// new page's Details keeps the rows it drew (its host's pages), and today's header its first 20,
-// with its control over the rows held.
 for (const form of FORMS) {
   test(`${form.name}: closed and opened again, it draws from the pages held and reads nothing`, async () => {
     const user = userEvent.setup();
@@ -925,9 +847,6 @@ for (const form of FORMS) {
   });
 }
 
-// The page's end cuts the notes after their first block: the card draws that block alone, and
-// links the notes and the block's row as the whole list does, by the notes' three citing nodes
-// the page answer names, not the one row the page holds.
 for (const form of FORMS) {
   test(`${form.name}: a source cut by the page's end links itself and its rows by its node count`, async () => {
     const user = userEvent.setup();
@@ -951,7 +870,6 @@ for (const form of FORMS) {
     expect(within(cut).getByRole("link").getAttribute("href")).toBe(
       "/issues/CORE-3/artifacts/notes-md#b-b1"
     );
-    // One drawn row of its source carries no label of its own.
     expect(cut.textContent).not.toContain("Artifact");
 
     await user.click(controlOf(form));
@@ -964,11 +882,6 @@ for (const form of FORMS) {
   });
 }
 
-// The server lists the rows of the kinds the list names and of its surface (`listedBy`), so the
-// list draws the rows its pages hold as they hold them, and the rows it draws are those `more` and
-// the count account for: here a row of an edge kind this build does not draw, and a row of the
-// issue's own conversation, which a whole read on the new page's Details leaves out
-// (`listedEdges`).
 for (const form of FORMS) {
   test(`${form.name}: it draws every row its pages hold, those a whole read would leave out among them`, async () => {
     const reads = stubReads([

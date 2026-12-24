@@ -1,24 +1,3 @@
-/** Every surface of an issue's Referenced by, and every other list of what references a node, as
- *  this tree's dashboard draws it, against the same surface as the merge base's dashboard draws
- *  it, on one seed in one run, for alice, who reads every source, and for bob, who may read
- *  neither the block reserved for alice nor the private project. The merge base's dashboard is its
- *  build, served by e2e/main-bundle.ts beside this tree's and reading this tree's server: it reads
- *  an issue's list whole, through `GET /api/v1/references`, which the paging keeps as it was, so
- *  what it draws is what the merge base draws of the same data.
- *
- *  The reference each row holds this tree's drawing to is the merge base's whole drawing, every
- *  page open, in order, less the rows the access rule withholds from the reader, whether or not
- *  the merge base drew them: for bob, the private project's two sources, which the seed makes the
- *  sources of one link each, so leaving them out changes no other card.
- *
- *  Only e2e/main-bundle.config.ts lists this file, and its rows serve the build that
- *  DISPATCH_E2E_MAIN_WEB_DIST names: no CI lane builds the merge base's dashboard.
- *
- *  @stack real The server answers both dashboards from one database: each surface's rows and
- *  their count, the paged read's to this tree's page and the whole read's to the merge base's,
- *  each with the access rule applied for the reader, and the live events that refresh an open
- *  list. */
-
 import { fileURLToPath } from "node:url";
 import { CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
@@ -68,21 +47,14 @@ import {
 } from "./test";
 import { asUser } from "./users";
 
-/** The package every command of the suite runs from. */
 const dispatchPackage = fileURLToPath(new URL("..", import.meta.url));
 
-/** How many lines of the main bundle's output a refusal names. */
 const tailLines = 20;
 
-/** The merge base's dashboard, served on a loopback origin of its own. */
 interface MainBundle {
   readonly origin: string;
 }
 
-/** Starts e2e/main-bundle.ts for this worker's Dispatch server and answers the origin it serves
- *  the merge base's dashboard on, once it says so; `supervisor` stops it. Its output is read to
- *  its end, so a full pipe never stops it, and a bundle that ends before it serves is refused with
- *  how it exited and its last lines: DISPATCH_E2E_MAIN_WEB_DIST naming no build is one. */
 async function startMainBundle(supervisor: Supervisor): Promise<MainBundle> {
   const running = supervisor.startPiped(
     "the main bundle",
@@ -117,10 +89,8 @@ async function startMainBundle(supervisor: Supervisor): Promise<MainBundle> {
   return { origin: await found.promise };
 }
 
-/** The rows' `test`, with the merge base's dashboard served for the worker's whole life. */
 const test = dispatchTest.extend<Record<never, never>, { mainBundle: MainBundle }>({
   mainBundle: [
-    // Playwright refuses a first argument that is not a destructuring pattern.
     // biome-ignore lint/correctness/noEmptyPattern: the bundle takes no other fixture.
     async ({}, use) => {
       const supervisor = new Supervisor();
@@ -134,18 +104,12 @@ const test = dispatchTest.extend<Record<never, never>, { mainBundle: MainBundle 
   ],
 });
 
-/** One reader's page of each dashboard: this tree's, from the row's Dispatch server, and the merge
- *  base's, from the main bundle, both signed in with the one cookie of the reader, which is
- *  host-only on 127.0.0.1 and so reaches both origins. */
 interface BothBundles {
   readonly head: Page;
   readonly main: Page;
   readonly close: () => Promise<void>;
 }
 
-/** Opens both dashboards as `login` at the project's width, with the new issue page turned on
- *  where `newPage` is true. `beforeLoad` runs on this tree's page before it loads anything, for a
- *  route the row holds a read with. */
 async function bothBundles(
   browser: Browser,
   main: MainBundle,
@@ -170,8 +134,6 @@ async function bothBundles(
     const mainPage = await atMain.newPage();
     await headPage.setViewportSize(viewport);
     await mainPage.setViewportSize(viewport);
-    // The merge base's page polls the server for the build it serves, which is this tree's, and
-    // would offer a reload; it is answered with the merge base's own entry instead.
     await answerTheBuildPoll(mainPage);
     await beforeLoad?.(headPage);
     return {
@@ -187,25 +149,18 @@ async function bothBundles(
   }
 }
 
-/** One row of a list as the reader sees it: its line (the row's label, its time as the instant it
- *  names, its edited mark and its block link's words), the address of each link of that line,
- *  and what stands under it (the excerpt's text, or the deletion line in its place). */
 interface DrawnRow {
   readonly line: string;
   readonly links: readonly string[];
   readonly body: string;
 }
 
-/** One card of a list: the words of its source and where they link, and its rows. */
 interface DrawnCard {
   readonly source: string;
   readonly link: string | null;
   readonly rows: readonly DrawnRow[];
 }
 
-/** A list as the reader sees it: its cards, the words of the control under its rows (none where
- *  it draws none), the words of the control that opened it, and how many addresses its words
- *  still draw as written, which a reference does until its target's read lands. */
 interface ListState {
   readonly cards: readonly DrawnCard[];
   readonly more: string | null;
@@ -213,9 +168,6 @@ interface ListState {
   readonly unnamed: number;
 }
 
-/** What `panel`, a Referenced by panel, draws, with the words of the control `more` selects under
- *  its rows. Every time is read as the instant its `datetime` names, since its words ("4 minutes
- *  ago") move with the clock between two reads. */
 function referencedByPanelState(panel: Locator, more: string | undefined): Promise<ListState> {
   return panel.evaluate((section, under) => {
     const words = (node: Element | null | undefined): string => {
@@ -255,8 +207,6 @@ function referencedByPanelState(panel: Locator, more: string | undefined): Promi
   }, more ?? null);
 }
 
-/** What a page draws of a list once every reference in it is named and two reads a poll apart
- *  agree. */
 async function settledState(panel: Locator, more: string | undefined, what: string) {
   await expect
     .poll(() => referencedByPanelState(panel, more).then((state) => state.unnamed), {
@@ -266,18 +216,14 @@ async function settledState(panel: Locator, more: string | undefined, what: stri
   return settledValue(what, () => referencedByPanelState(panel, more));
 }
 
-/** The rows a Referenced by panel draws, on either dashboard. */
 function drawnRows(panel: Locator): Locator {
   return panel.locator(":scope > ul > li > ul > li");
 }
 
-/** How many rows `cards` hold. */
 function rowsOf(cards: readonly DrawnCard[]): number {
   return cards.reduce((total, card) => total + card.rows.length, 0);
 }
 
-/** The first `rows` rows of `cards`, each card with those of its rows among them and none whose
- *  rows all come after them, as a list draws its first pages. */
 function firstRows(cards: readonly DrawnCard[], rows: number): DrawnCard[] {
   let left = rows;
   return cards.flatMap((card) => {
@@ -287,27 +233,17 @@ function firstRows(cards: readonly DrawnCard[], rows: number): DrawnCard[] {
   });
 }
 
-/** The merge base's whole drawing of one surface for one reader, and what this tree owes of it. */
 interface Reference {
-  /** Every card the merge base drew, in order, with every page open. */
   readonly drawn: readonly DrawnCard[];
-  /** Those cards less the ones the access rule withholds from the reader. */
   readonly cards: readonly DrawnCard[];
-  /** How many rows the merge base drew that the access rule withholds from the reader. */
   readonly withheld: number;
-  /** The words of the control that opened the merge base's list. */
   readonly control: string | null;
 }
 
-/** Whether `card`, as a list draws it, is one of the private project's sources: its source's
- *  words name the private project's issue (`sourceLabel`, `ReferencedBy.tsx`). */
 function isHidden(card: DrawnCard, seeded: ReferencedBySeed): boolean {
   return card.source.endsWith(` · ${seeded.hidden}`);
 }
 
-/** The reference `state`, the merge base's drawing of a list with every page open, gives this
- *  tree's drawing for `login`. For alice it also holds the scope of the private project: the
- *  merge base draws its issue and its comment, one row each. */
 function referenceFrom(
   state: ListState,
   seeded: ReferencedBySeed,
@@ -331,8 +267,6 @@ function referenceFrom(
   };
 }
 
-/** Opens the merge base's `surface` list as `login`, every page of it, and answers the reference
- *  this tree's drawing is held to. */
 async function referenceOf(
   page: Page,
   seeded: ReferencedBySeed,
@@ -350,9 +284,6 @@ async function referenceOf(
   );
 }
 
-/** Presses the control under `panel`'s rows until it is gone, each press once the rows it drew
- *  before stand. A pending panel draws neither rows nor the control, so the list's first row must
- *  stand before the loop reads the control's absence as the list's end. */
 async function openEveryPage(panel: Locator, surface: ListSurface, what: string): Promise<void> {
   await expect(drawnRows(panel).first(), `${what} draws no first row`).toBeVisible();
   const more = panel.locator(LIST_SHOW_MORE[surface]);
@@ -370,7 +301,6 @@ async function openEveryPage(panel: Locator, surface: ListSurface, what: string)
   }
 }
 
-/** The number a "Referenced by (N)" control names, or null for other words. */
 function countIn(words: string | null): number | null {
   const named = new RegExp(`^${PROPERTY_LABELS.referenced_by} \\((\\d+)\\)$`, "u").exec(
     words ?? ""
@@ -378,8 +308,6 @@ function countIn(words: string | null): number | null {
   return named === null ? null : Number(named[1]);
 }
 
-/** What this tree's new page owes once it draws `drawn` rows of `reference`: those rows in their
- *  cards, Show more with the rows left, and the margin's count of every row. */
 function owedOnTheNewPage(reference: Reference, drawn: number): ListState {
   const total = rowsOf(reference.cards);
   return {
@@ -390,7 +318,6 @@ function owedOnTheNewPage(reference: Reference, drawn: number): ListState {
   };
 }
 
-/** Holds this tree's new page, drawing `drawn` rows, to what it owes of `reference`. */
 async function expectOwed(
   panel: Locator,
   reference: Reference,
@@ -404,8 +331,6 @@ async function expectOwed(
     .toEqual(owedOnTheNewPage(reference, drawn));
 }
 
-/** The merge base's count, less the rows it drew that the reader may not read, is the count this
- *  tree's new page names. */
 function expectCountAsAtMain(reference: Reference, what: string): void {
   const atMain = countIn(reference.control);
   expect(atMain, `${what}: the merge base names no count`).not.toBeNull();
@@ -415,9 +340,6 @@ function expectCountAsAtMain(reference: Reference, what: string): void {
   ).toBe(rowsOf(reference.cards));
 }
 
-/** The reads of what references a node each page sends, from the moment this is called: the `to`
- *  of each `GET /api/v1/references`, and every read of an issue's list a page at a time or of its
- *  count. */
 function watchReferenceReads(page: Page): { readonly whole: string[]; readonly paged: string[] } {
   const reads = { paged: [] as string[], whole: [] as string[] };
   page.on("request", (request) => {
@@ -429,7 +351,6 @@ function watchReferenceReads(page: Page): { readonly whole: string[]; readonly p
 }
 
 // SLOW(>=2s): fifty links written through the API, then for each of two readers today's issue
-// page loaded on both dashboards and its list opened to the end on each.
 test("today's header draws main's rows once every page is open, for each reader, as at main @phone", async ({
   browser,
   mainBundle,
@@ -455,8 +376,6 @@ test("today's header draws main's rows once every page is open, for each reader,
 });
 
 // SLOW(>=2s): fifty links written through the API, then for each of two readers the new issue
-// page loaded on both dashboards, the merge base's list opened to its end and this tree's pressed
-// down page by page.
 test("the new page's References draws main's rows page by page with main's count, for each reader, as at main @phone", async ({
   browser,
   mainBundle,
@@ -486,7 +405,6 @@ test("the new page's References draws main's rows page by page with main's count
 });
 
 // SLOW(>=2s): fifty links written through the API, then for each of two readers the new issue
-// page loaded on both dashboards and each list opened to its end.
 test("the new page's References leaves out a private project's issue and comment block for a reader who may not read it, as at main @phone", async ({
   browser,
   mainBundle,
@@ -514,9 +432,6 @@ test("the new page's References leaves out a private project's issue and comment
         if (shown === total) break;
         await panel.locator(LIST_SHOW_MORE.details).click();
       }
-      // Every page open: the cards are the merge base's, the private project's two where the merge
-      // base draws them for alice (`referenceFrom` holds that it draws both) and neither for bob,
-      // and the count is of the rows the list holds for the reader.
       await expectOwed(panel, reference, total, `${what} with every page open`);
     } finally {
       await both.close();
@@ -525,8 +440,6 @@ test("the new page's References leaves out a private project's issue and comment
 });
 
 // SLOW(>=2s): fifty links written through the API, then for each of two readers the new issue
-// page loaded on both dashboards, and this tree's loaded twice with its count held: once until the
-// list stands at its top, and once until a press has drawn its second page.
 test("the new page's Show more takes a press while its count is out, and its number moves no row, as at main @phone", async ({
   browser,
   mainBundle,
@@ -534,8 +447,6 @@ test("the new page's Show more takes a press while its count is out, and its num
   test.setTimeout(300_000);
   const seeded = await seedReferencedBy();
   for (const login of READERS) {
-    // Each read of this tree's count waits until the case lets it go, and a new hold holds the
-    // reads after it. The route stands before the page loads.
     let counted = Promise.withResolvers<void>();
     const both = await bothBundles(browser, mainBundle, login, testInfo, true, async (head) => {
       await head.route(`**${COUNT_ROUTE}?**`, async (route) => {
@@ -552,12 +463,6 @@ test("the new page's Show more takes a press while its count is out, and its num
 
       const panel = both.head.locator(LIST_PANELS.details);
       const more = panel.locator(LIST_SHOW_MORE.details);
-      // Where the list stands as the reader sees it: the box of each row it draws and of the Files
-      // row under References, and the scroll of each box that holds the list. The page's scroll
-      // anchoring is off (`withoutScrollAnchoring`), as in Safari, which has none: with it on,
-      // Chromium scrolls by what is drawn above the row it anchors on, so the rows move down the
-      // page while their boxes stand still on screen. A scroll the page makes itself to keep a row
-      // in place shows in the scroll offsets.
       const place = () =>
         panel.evaluate((section) => {
           const box = (element: Element | null | undefined) => {
@@ -578,8 +483,6 @@ test("the new page's Show more takes a press while its count is out, and its num
             scrolls,
           };
         });
-      // With `drawn` rows drawn and the count still held, lets the count answer, and holds that
-      // its number comes to Show more and moves no row and not the Files row.
       const countArrives = async (drawn: number, step: string) => {
         await expect(drawnRows(panel), step).toHaveCount(drawn);
         await expect(more, `${step}: Show more names a number while its count is out`).toHaveText(
@@ -622,8 +525,6 @@ test("the new page's Show more takes a press while its count is out, and its num
 });
 
 // SLOW(>=2s): fifty links written through the API, then for each of two readers the new issue
-// page loaded on both dashboards, and a link added to the issue and removed while its list stands
-// open with its second page held.
 test("the new page's open list shows a link added and removed while it is open, with its count, as at main @phone", async ({
   browser,
   mainBundle,
@@ -640,7 +541,6 @@ test("the new page's open list shows a link added and removed while it is open, 
     const both = await bothBundles(browser, mainBundle, login, testInfo, true);
     try {
       const what = `the new page's open References as ${login}`;
-      // The merge base's list stands with every page open, and this tree's with two pages.
       const atStart = await referenceOf(both.main, seeded, "details", login);
       const atMainPanel = both.main.locator(LIST_PANELS.details);
       const panel = await openList(both.head, seeded, "details");
@@ -685,27 +585,16 @@ test("the new page's open list shows a link added and removed while it is open, 
   }
 });
 
-/** The records the other lists of a node and the other reads of what references one are read on:
- *  an issue whose spec's requirement a comment of another issue cites, and on that other issue an
- *  ask and a document each a message cites. */
 interface OtherLists {
-  /** The issue whose spec holds the requirement. */
   readonly issue: string;
-  /** The issue of the citing comment, the ask, the document and the two messages. */
   readonly citing: string;
-  /** The requirement's node, which the new page's outline focuses. */
   readonly statement: string;
-  /** The comment whose body cites the requirement. */
   readonly comment: string;
-  /** The ask a message cites. */
   readonly ask: string;
 }
 
-/** The words of the requirement the other lists read. */
 const CITED_REQUIREMENT = "Every other list reads as it reads at main.";
 
-/** How many characters of an id an address writes short: the fewest the server resolves
- *  (e2e/prefix-links.e2e.ts). */
 const SHORT_ID = 8;
 
 async function seedOtherLists(): Promise<OtherLists> {
@@ -742,8 +631,6 @@ async function seedOtherLists(): Promise<OtherLists> {
   };
 }
 
-/** The entries of a list that is no Referenced by panel, as the reader sees each: its words, every
- *  time as the instant it names, and the address of each of its links. */
 function entriesOf(list: Locator): Promise<{ text: string; links: string[] }[]> {
   return list.evaluateAll((entries) =>
     entries.map((entry) => {
@@ -759,9 +646,6 @@ function entriesOf(list: Locator): Promise<{ text: string; links: string[] }[]> 
   );
 }
 
-/** One of the other surfaces, as both dashboards open it: `open` opens it on a page and answers
- *  what the row compares, a list's entries or a reference's words, read once the page has drawn
- *  them; `reads` says which `to` the surface's own read of what references a node names. */
 interface OtherSurface {
   readonly name: string;
   readonly newPage: boolean;
@@ -837,16 +721,11 @@ function otherSurfaces(seeded: OtherLists, project: string): readonly OtherSurfa
       newPage: false,
       open: async (page) => {
         await page.goto(`/issues/${seeded.citing}/comments/${seeded.comment}`);
-        // The phone layout opens a comment's address in the full-screen Thread dialog, which
-        // draws the turn again over the page's own copy, so the reader's link is the dialog's
-        // there and the turn's above the phone breakpoint.
         const turn = conversationTurn(page, "comment", seeded.comment);
         const holder = project === "iphone" ? page.getByRole("dialog", { name: "Thread" }) : turn;
         const link = holder.locator('a[data-dispatch-ref$="#b-r-cited"]').first();
         await expect(link).toBeVisible();
         await expect(link).not.toContainText("dispatch://");
-        // The card opens under the pointer, as e2e/reading-references.e2e.ts opens it: a touch
-        // opens none, and Playwright's pointer is a mouse at either width.
         await link.hover();
         const card = page.locator("#ref-preview");
         await expect(card).toBeVisible();
@@ -873,7 +752,6 @@ function otherSurfaces(seeded: OtherLists, project: string): readonly OtherSurfa
 }
 
 // SLOW(>=2s): an issue, a requirement and five citing records written, then for each of two
-// readers six surfaces loaded on both dashboards.
 test("the focused node's, an ask's, a document's and a block's lists, a block's card and a short id read and draw as at main @phone", async ({
   browser,
   mainBundle,

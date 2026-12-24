@@ -62,8 +62,7 @@ type nodeLoader func(ctx context.Context, q store.Queryer, who model.Actor, kind
 // nodeKind is one node kind's entry in the registry below: the loader that reads the kind's
 // nodes, and the predicate that decides which of them the acting person may see
 // (nodeVisibility). The two are one value because a kind that resolves with no predicate is a
-// read that answers a node its author reserved. An entry of a kind the graph resolves also
-// carries what the paged Referenced by list holds a source of the kind to (asSource).
+// read that answers a node its author reserved.
 //
 // Three lines keep a kind from reaching a read unguarded, and each one sees what the others
 // cannot:
@@ -84,11 +83,7 @@ type nodeLoader func(ctx context.Context, q store.Queryer, who model.Actor, kind
 type nodeKind struct {
 	// load reads the kind's nodes. It is nil for a kind no read of the graph resolves
 	// (unresolvedKind), and such a kind is no key of nodeKinds.
-	load nodeLoader
-	// countTest is ReferencedByCount's test that load answers a node for a row's source
-	// (sourceNodeTest), and access the reader's access rule over that source
-	// (sourceAccessRule); both are nil for a kind no read resolves. The count's test restates
-	// load's conditions in SQL, so it sits beside load, where a condition load gains is seen.
+	load      nodeLoader
 	countTest sourceNodeTest
 	access    sourceAccessRule
 	// visibility is the kind's rule: which of its nodes a read answers (VisibleKind).
@@ -343,9 +338,6 @@ func (k nodeKind) storedAsBlock() nodeKind {
 	return k
 }
 
-// asSource is the entry k with what the paged Referenced by list holds a source of its kind to:
-// countTest, ReferencedByCount's test that k's loader answers a node for the source, and access,
-// the reader's access rule over it (sourceReadable).
 func (k nodeKind) asSource(countTest sourceNodeTest, access sourceAccessRule) nodeKind {
 	k.countTest, k.access = countTest, access
 	return k
@@ -501,34 +493,6 @@ func visibleStoredKind(kind, address, param string) (join, columns, predicate st
 	return join, StoredColumnsOf(alias), `coalesce(` + alias + `.seen, true)`
 }
 
-// visibleStoredRows is visibleStoredKind for a loader that names a list of nodes of kind at once,
-// whose `graph_nodes` ids the SQL array idsExpr holds: the same columns and predicate, read for the
-// whole list in one scan rather than in one probe of the store's primary key for each node it
-// answers. The scan reads only the rows that answer otherwise than a node the store holds no row of
-// (unlikeAbsentRow): a row that is live and project-visible answers live, project-visible and
-// visible to every reader, as an absent node does (StoredStateAndVisibility), so leaving it unread
-// keeps the answer. That test is the predicate of the partial index graph_nodes_unlike_absent
-// (migration 20261221080856), word for word, so the scan reads that index by the list. The index
-// leaves blocks out: on production's database on 2026-12-18 it would otherwise hold 3,539,297
-// gone blocks, 30% of graph_nodes, where without them it holds about 800 gone documents. On a
-// database seeded at ten times production's size, the probes cost 4 buffers a node: 42,324 of the
-// read of 10,581 comments.
-//
-// It answers the opening of the loader's statement, `with` and a common table expression, or ""
-// where it reads none, as well as the two columns of the stored state and visibility and the
-// predicate. The expression gathers the rows it reads into one jsonb object keyed by the node's
-// id, and each column and the predicate look the node up in it, by a scalar subquery Postgres runs
-// once for the statement (an InitPlan): so the index is read once, and each node costs a lookup in
-// that object, whatever plan Postgres makes. A join to the rows was read again for each node under
-// a generic plan: a subquery's index scan 1,000 times for 1,000 nodes, each time by the whole list,
-// and a materialized expression's rows once for each node, so the read cost the nodes times the
-// rows.
-//
-// A kind whose row alone does not decide its visibility, a standing kind or one the registry does
-// not hold (rowAloneRefuses), and a kind the store keys as a block, whose rows the index leaves
-// out, are read as visibleStoredKind reads them, by a join with no expression: a live,
-// project-visible row of a standing kind can still be stale, which a row the scan leaves unread
-// could not refuse.
 func visibleStoredRows(kind, address, idsExpr, param string) (with, join, columns, predicate string) {
 	if !rowAloneRefuses(kind) || StoredKindOf(kind) == BlockNodeKind {
 		join, columns, predicate = visibleStoredKind(kind, address, param)
@@ -549,12 +513,6 @@ func visibleStoredRows(kind, address, idsExpr, param string) (with, join, column
 	return with, "", columns, `coalesce((` + lookup + ` ->> 2)::boolean, true)`
 }
 
-// unlikeAbsentRow is the test that the `graph_nodes` row a read holds as alias, of a node of kind,
-// answers otherwise than a node the store holds no row of - its state is not live or its
-// visibility is not project (StoredStateAndVisibility) - and is no block. Its text is the predicate
-// of the partial index graph_nodes_unlike_absent (migration 20261221080856), so that a read that
-// adds it reads that index; the test of `visibility` opens with the registry's marker, as every
-// test of it a read makes does.
 func unlikeAbsentRow(kind, alias string) string {
 	return `(` + alias + `.state <> '` + graphstore.StateLive + `' or ` +
 		VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `') and ` +

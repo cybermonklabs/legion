@@ -20,23 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The constants below are main's text of statements of the graph read, each captured from main's
-// own code by a throwaway test that called the function through a Queryer recording the text it
-// sent and the arguments it bound, and each held here letter for letter, as mainClosureQuery is:
-// a text built from the package's own fragments would move with them, and main and the head would
-// then agree however the head's statement changed. The ids a capture bound are not in any text:
-// every statement binds them.
-//
-// refs.Edges' in reads, as readEdgeRows writes each for the Query each caller named sends (a
-// document with WholeDocuments false and true, a message, a comment, an ask and the ask panel,
-// and the issue read, the first arm of every in read), are held at commit b459fa923705, the
-// release before the change that keyed them, which is what those pairs measure against.
-
-// mainEdgesInDocument is readEdgeRows' in read of a document by its ref_key, Query{Direction:
-// "in", Kind: "artifact", WholeDocuments: false, ExcludeKinds: ["part_of"]}: the Query
-// GET /api/v1/references?to=<document> sends with no ?kind=, which the issue page's Referenced
-// by panel and `dispatch read` read. It binds $1 the kind "artifact", $2 the document's ref_key
-// and $3 the excluded kinds.
 const mainEdgesInDocument = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id

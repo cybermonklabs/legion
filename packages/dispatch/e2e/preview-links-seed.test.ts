@@ -10,12 +10,6 @@ import {
 import { linkCounts } from "./preview-links-seed/production";
 import { PRODUCTION } from "./preview-links-seed/production-shapes";
 
-/**
- * `preview-links-seed.ts` fills a seeded preview with stand-ins of production's issues. This file
- * holds its command line and the line it ends with; `preview-links-seed/*.test.ts` hold what each
- * of its modules decides.
- */
-
 const PRODUCTION_PROJECTS = ["PRODA", "PRODB"];
 
 describe("the seeder's closing line", () => {
@@ -55,7 +49,6 @@ describe("the seeder's closing line", () => {
       reader: "reader",
       writer: "seeder",
     });
-    // A second run reuses the stand-ins the line names.
     expect(seededStandIns(`a progress line\n${line}\n`)).toEqual(["ACME-12"]);
     const met = seededLine({
       issues: [

@@ -16,22 +16,8 @@ import {
 } from "./referenced-by-reading";
 import { SHAPE_EDGES, SHAPES_ANSWER, SHAPES_ISSUE } from "./referenced-by-source-shapes";
 
-/**
- * `referenced-by-reading.ts` times the first page of an issue's Referenced by list by the access
- * log of the server that answered it. It reads what a server writes: the access log, whose lines
- * this file reads from captures (scrubbed, `fixtures/access-log-lines*.txt`), two of production
- * and one of a seeded preview, and `GET /api/v1/references`' answer, whose edges it reads from the
- * shapes the Go case `TestReferencedBySourceKeysAreTheDrawnGroups` reads
- * (`refs/testdata/referenced-by-source-shapes.json`, read where it is).
- */
-
 const FIXTURES = join(import.meta.dir, "fixtures");
 
-/** One capture of the access log, and what it holds: its request lines, its other lines (a
- *  line of another message, or of another container), and the pods its prefixes name. A count
- *  this file does not pin is `undefined`: the preview's capture holds the Job's own lines beside
- *  the request lines it copied, as many as the Job wrote in the window it kept. A new capture is
- *  one more row here. */
 interface AccessLogCase {
   readonly file: string;
   readonly requestLines: number | undefined;
@@ -41,7 +27,6 @@ interface AccessLogCase {
 }
 
 const ACCESS_LOGS: readonly AccessLogCase[] = [
-  // The record's 105 reads of today's whole read, from one pod's container, with no prefix.
   {
     container: undefined,
     file: "access-log-lines.txt",
@@ -49,8 +34,6 @@ const ACCESS_LOGS: readonly AccessLogCase[] = [
     pods: [],
     requestLines: 105,
   },
-  // Five minutes of production's own command, two pods and their containers, each line with its
-  // `[pod/<pod>/<container>]` prefix.
   {
     container: "envoy-dispatch",
     file: "access-log-lines-all-pods.txt",
@@ -58,8 +41,6 @@ const ACCESS_LOGS: readonly AccessLogCase[] = [
     pods: ["dispatch-0000000000-aaaaa", "dispatch-0000000000-bbbbb"],
     requestLines: 24,
   },
-  // Forty lines of a seeded preview's pod (`kubectl logs pod/<pod>`), the request lines the Job
-  // copies among its own and its `PREVIEW-TUPLES` lines.
   {
     container: undefined,
     file: "access-log-lines-preview.txt",
@@ -136,8 +117,6 @@ describe("the access-log parser", () => {
 
   test("matches each of the record's 105 reads to its one line, and its figures are the record's", () => {
     const byAgent = linesByUserAgent(requestLinesOf("access-log-lines.txt"));
-    // The record's reads: 5 warm-up reads (#-4 to #0) and 30 timed ones of each issue, each with
-    // a user agent of its own.
     const reads = ["ACME-481", "ACME-1196", "ACME-1098"].flatMap((key) =>
       Array.from({ length: 35 }, (_, index) => ({
         agent: `acme-6838-cause/20261130T135740Z refs ${key} #${index - 4}`,
@@ -151,7 +130,6 @@ describe("the access-log parser", () => {
       reads
         .filter((read) => read.key === key && read.n >= 1)
         .map(({ agent }) => byAgent.get(agent)?.[0]?.elapsed_ms ?? Number.NaN);
-    // The record's figures: median / p90 / max of elapsed_ms over the 30 timed reads.
     expect(figures(timed("ACME-481"))).toEqual({ max: 3989, median: 2664.5, p90: 3054 });
     expect(figures(timed("ACME-1196"))).toEqual({ max: 2595, median: 1904.5, p90: 2302 });
     expect(figures(timed("ACME-1098"))).toEqual({ max: 1348, median: 734.5, p90: 1161 });
@@ -237,12 +215,9 @@ describe("the access-log parser", () => {
   });
 });
 
-/** The issue the shapes point at, and `GET /api/v1/references`' answer of it
- *  (`./referenced-by-source-shapes.ts`). */
 const ISSUE = SHAPES_ISSUE;
 const ANSWER = SHAPES_ANSWER;
 
-/** Each row of a list by its node, newest first. */
 function nodesOf(rows: readonly { readonly node: { readonly id: string } }[]): string[] {
   return rows.map((row) => row.node.id);
 }
@@ -254,8 +229,6 @@ const HEADER_ROWS = [
   "bc6f7399-35af-4b39-9685-1fa3cb66e553",
   "message/e9e1f350-77aa-480d-a309-c119bfc7649e#b1",
   "ACME-6779",
-  // The document attached to the issue, and its block, are one source: the block, its newest
-  // link, places the source, and the attachment follows it.
   "ACME-481/plan-md#e4b3d9f6-cecc-4bec-9a40-9486c0fd8471",
   "21e2855f-7e97-4386-9862-b5ca187cfadc",
   "ACME/doc-2#4a40a372-3739-495d-9cc1-bc2c9ec601c4",

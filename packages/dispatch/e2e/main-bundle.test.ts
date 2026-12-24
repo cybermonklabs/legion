@@ -6,19 +6,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Server, Subprocess } from "bun";
 
-// e2e/main-bundle.ts serves the dashboard built at the merge base beside the row's own Dispatch
-// server, so a row of `*.main-bundle.ts` reads one surface on both dashboards against one
-// server. What it answers is this file's subject: the bundle's files as the Go router answers its
-// own, and every path the server answers relayed to that server with the server's `Host` and, for
-// the page's own `Origin`, the server's origin. A stand-in upstream of this file's own records what
-// the server would have seen. The program runs as a row runs it, a `bun` process of its own, and
-// each row starts one and stops it after, since Bun's runner ends a process a slow row left
-// running.
-
 const dispatchPackage = fileURLToPath(new URL("..", import.meta.url));
 const bundleModule = fileURLToPath(new URL("./main-bundle.ts", import.meta.url));
 
-/** One request the stand-in upstream saw. */
 interface Seen {
   readonly method: string;
   readonly path: string;
@@ -44,7 +34,6 @@ beforeAll(() => {
   writeFileSync(join(dist, "index.html"), INDEX);
   writeFileSync(join(dist, "assets", "index-0a1b2c.js"), ASSET);
   writeFileSync(join(dist, "favicon.svg"), "<svg/>");
-  // A file beside the bundle, which no path the program answers may reach.
   writeFileSync(join(scratch, "outside.txt"), "outside the bundle\n");
   upstream = Bun.serve({
     hostname: "127.0.0.1",
@@ -88,7 +77,6 @@ beforeEach(async () => {
     stdout: "pipe",
   });
   bundle = started;
-  // The program prints one line once it listens, naming the origin it bound.
   const listens = /^main bundle on (http:\/\/127\.0\.0\.1:\d+) for (\S+) over (.+)$/mu;
   const decoder = new TextDecoder();
   const reader = started.stdout.getReader();
@@ -112,8 +100,6 @@ afterEach(async () => {
   bundle = undefined;
 });
 
-/** What the program answered `path`: its status, its two headers a page's load reads, and its
- *  body. */
 async function served(path: string): Promise<{
   status: number;
   type: string | null;
@@ -144,15 +130,12 @@ test("answers a file of the bundle as it is, each route of the app with its docu
     type: "text/javascript; charset=utf-8",
   });
   expect((await served("/favicon.svg")).type).toBe("image/svg+xml");
-  // An issue's key and a person's login may hold a dot, and still name a route of the app.
   for (const route of ["/issues/CORE-1", "/issues/CORE-1/conversation", "/people/alice.smith"]) {
     expect(await served(route), route).toEqual(documentAnswer);
   }
   expect(await served("/projects/CORE/documents/notes"), "a route of no dot").toEqual(
     documentAnswer
   );
-  // A hashed asset gone from the bundle, and a file name the bundle holds no file for, are 404s:
-  // the document in their place would run as the asset the page asked for.
   for (const missing of ["/assets/index-ffffff.js", "/assets/gone", "/missing.png"]) {
     const answer = await served(missing);
     expect({ status: answer.status, type: answer.type }, missing).toEqual({
@@ -160,7 +143,6 @@ test("answers a file of the bundle as it is, each route of the app with its docu
       type: "text/plain; charset=utf-8",
     });
   }
-  // No path the bundle serves leaves it: a climb out of it is read inside it.
   const climbed = Promise.withResolvers<number>();
   httpRequest(
     { host: "127.0.0.1", path: "/../outside.txt", port: Number(new URL(bundleOrigin).port) },
@@ -188,7 +170,6 @@ test("relays every path under the server's roots to the server, with its Host an
     method: "POST",
   });
   expect(write.status).toBe(201);
-  // Another page's Origin is the server's to refuse, so it reaches the server as it is.
   await fetch(`${bundleOrigin}/auth/whoami`, { headers: { Origin: "https://elsewhere.example" } });
   for (const path of ["/v1/agents", "/healthz"]) await fetch(`${bundleOrigin}${path}`);
   expect(seen).toEqual([

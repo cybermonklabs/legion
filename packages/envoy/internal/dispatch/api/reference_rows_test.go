@@ -24,18 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The cases below hold GET /api/v2/reference-rows and GET /api/v2/reference-row-count
-// (reference_rows.go) to today's whole read, GET /api/v1/references?to=<the issue> with
-// Dispatch-Trees: 1, as the web draws an issue's Referenced by list of it: the edges drawsEdge
-// draws for the page's kinds (packages/dispatch/web/src/features/refs/ReferencedBy.tsx), on the
-// new page none of the issue's own conversation (listedEdges), grouped by source (groupBySource),
-// each source in the place of its newest row and its rows in the whole read's order, less the
-// rows whose source is in a project the reader may not read. referenceRowsOracle is that reading
-// written out on its own, over the whole read's answer.
-//
-// referenceRowsEdgeKinds and referenceRowsNodeKinds are the kinds the page draws (ReferencedBy.tsx:
-// RENDERED_EDGE_KINDS, the block schema's block[] attributes and the keys of NODE_LABELS), which
-// each page and count read names.
 func referenceRowsEdgeKinds() []string {
 	return append(slices.Clone(model.GraphEdgeKinds), pmdoc.LinkKinds()...)
 }
@@ -45,8 +33,6 @@ var referenceRowsNodeKinds = []string{
 	"lens_block", "lens_kind", "message", "message_block", "page", "person", "result", "risk", "role", "session",
 }
 
-// referenceRowsQuery is the query of a page or count read of surface of the issue reference
-// names, drawing the page's kinds.
 func referenceRowsQuery(reference, surface string) url.Values {
 	return url.Values{
 		"to": {reference}, "surface": {surface},
@@ -54,16 +40,12 @@ func referenceRowsQuery(reference, surface string) url.Values {
 	}
 }
 
-// referenceRowsReader is one reader of the cases: get sends a GET of target as that reader, with
-// Dispatch-Trees: 1, as the dashboard sends every read of the list, and readsPrivate says whether
-// the reader may read the private project PRIV.
 type referenceRowsReader struct {
 	name         string
 	readsPrivate bool
 	get          func(t *testing.T, target string) *httptest.ResponseRecorder
 }
 
-// referenceRowsPerson is login at a browser, through handler.
 func referenceRowsPerson(handler http.Handler, login string, readsPrivate bool) referenceRowsReader {
 	return referenceRowsReader{name: login, readsPrivate: readsPrivate, get: func(t *testing.T, target string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -71,9 +53,6 @@ func referenceRowsPerson(handler http.Handler, login string, readsPrivate bool) 
 	}}
 }
 
-// referenceRowsSession is a session the secrets broker proved, on a job's token that names no
-// person and lists projects beside every public one (liveJobPublicToken), through rig: it reads
-// what a person who reads the same projects reads, but no node reserved for its author.
 func referenceRowsSession(t *testing.T, rig *brokerTokenRig, name string, projects ...string) referenceRowsReader {
 	t.Helper()
 	caller := newBrokerCaller(t)
@@ -87,8 +66,6 @@ func referenceRowsSession(t *testing.T, rig *brokerTokenRig, name string, projec
 	}}
 }
 
-// referenceRowsEdge is one edge of an answer: its bytes as the answer wrote them, and the members
-// the web's filter and grouping read.
 type referenceRowsEdge struct {
 	raw  json.RawMessage
 	Kind string `json:"kind"`
@@ -122,14 +99,10 @@ func decodeReferenceRowsEdges(t *testing.T, raws []json.RawMessage) []referenceR
 	return edges
 }
 
-// name is the edge as a failure names it.
 func (edge referenceRowsEdge) name() string {
 	return edge.Kind + " " + edge.Node.Kind + "/" + edge.Node.ID
 }
 
-// blockItem is blockItem (packages/dispatch/web/src/features/refs/ReferencedBy.tsx): the parent
-// of a block node that names no document and whose parent is an ask, a comment or a message, else
-// nothing.
 func (edge referenceRowsEdge) blockItem() (kind, id, ref string, ok bool) {
 	parent := edge.Node.Parent
 	if edge.Node.Kind == "block" && edge.Node.Document == "" && parent != nil &&
@@ -139,9 +112,6 @@ func (edge referenceRowsEdge) blockItem() (kind, id, ref string, ok bool) {
 	return "", "", "", false
 }
 
-// source is the key groupBySource (packages/dispatch/web/src/features/refs/ReferencedBy.tsx)
-// groups the edge's node under: its document, else the reference of the ask, comment or message
-// a block of one belongs to, else its own reference, else its kind and id.
 func (edge referenceRowsEdge) source() string {
 	if edge.Node.Document != "" {
 		return edge.Node.Document
@@ -155,22 +125,16 @@ func (edge referenceRowsEdge) source() string {
 	return edge.Node.Kind + ":" + edge.Node.ID
 }
 
-// referenceRowsSource is a source a page names: its key and its count of citing nodes.
 type referenceRowsSource struct {
 	Key   string `json:"key"`
 	Nodes int    `json:"nodes"`
 }
 
-// referenceRowsList is a surface's list: its rows in order, and the source of each row.
 type referenceRowsList struct {
 	edges   []referenceRowsEdge
 	sources []referenceRowsSource
 }
 
-// referenceRowsOracle is the list surface draws of the issue's whole read, whole: each of its
-// edges the page's kinds draw and withheld does not hold, on the details surface none whose
-// citing item is an ask, a comment or a message of the issue itself, grouped by source in the
-// place of the source's first row.
 func referenceRowsOracle(whole []referenceRowsEdge, issue, surface string, withheld func(referenceRowsEdge) bool) referenceRowsList {
 	edgeKinds := referenceRowsEdgeKinds()
 	var order []string
@@ -207,8 +171,6 @@ func referenceRowsOracle(whole []referenceRowsEdge, issue, surface string, withh
 	return list
 }
 
-// referenceRowsWhole is reader's whole read of the issue reference names, with Dispatch-Trees: 1:
-// its node's bytes and its edges.
 func referenceRowsWhole(t *testing.T, reader referenceRowsReader, reference string) (json.RawMessage, []referenceRowsEdge) {
 	t.Helper()
 	response := reader.get(t, "/api/v1/references?"+url.Values{"to": {reference}}.Encode())
@@ -222,7 +184,6 @@ func referenceRowsWhole(t *testing.T, reader referenceRowsReader, reference stri
 	return whole.Node, decodeReferenceRowsEdges(t, whole.Edges)
 }
 
-// referenceRowsPage is one page answer.
 type referenceRowsPage struct {
 	Node    json.RawMessage       `json:"node"`
 	Sources []referenceRowsSource `json:"sources"`
@@ -233,10 +194,6 @@ type referenceRowsPage struct {
 	Offset  int                   `json:"offset"`
 }
 
-// readReferenceRowsPages reads reader's pages of query at prefix (/api/v1 or /api/v2), limit rows
-// each (0 names no limit, and the page is the route's default of 20), from offset 0 on, each at
-// the offset the rows before it end at, until a page says no row follows it. Each page answers
-// 200, echoes its limit and offset, answers total null, and holds limit rows but the last.
 func readReferenceRowsPages(t *testing.T, reader referenceRowsReader, prefix string, query url.Values, limit int) []referenceRowsPage {
 	t.Helper()
 	size := limit
@@ -272,9 +229,6 @@ func readReferenceRowsPages(t *testing.T, reader referenceRowsReader, prefix str
 	}
 }
 
-// requireReferenceRowsPages holds pages, read of a list of the issue whose whole read answered
-// node, to want: each page's node is the whole read's, the rows joined are want's, every byte of
-// each row the whole read's, and each page names the sources its rows are of, in order.
 func requireReferenceRowsPages(t *testing.T, pages []referenceRowsPage, node json.RawMessage, want referenceRowsList, size int) []referenceRowsEdge {
 	t.Helper()
 	var joined []referenceRowsEdge
@@ -310,7 +264,6 @@ func requireReferenceRowsPages(t *testing.T, pages []referenceRowsPage, node jso
 	return joined
 }
 
-// referenceRowsNames is edges, each by its name, in order.
 func referenceRowsNames(edges []referenceRowsEdge) string {
 	named := make([]string, len(edges))
 	for index, edge := range edges {
@@ -319,8 +272,6 @@ func referenceRowsNames(edges []referenceRowsEdge) string {
 	return strings.Join(named, ", ")
 }
 
-// requireReferenceRowsRefused holds reader's page read and count read of target's list, at both
-// versions, to the refusal status and code.
 func requireReferenceRowsRefused(t *testing.T, reader referenceRowsReader, target string, status int, code string) {
 	t.Helper()
 	for _, route := range []string{"/api/v2/reference-rows", "/api/v1/reference-rows", "/api/v2/reference-row-count", "/api/v1/reference-row-count"} {
@@ -412,7 +363,6 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	reserveForItsAuthor(t, rig.database, graphstore.KindComment, reserved.ID)
 	seedExec(t, rig.database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
 
-	// The two sources in PRIV: the child issue, and the block of the comment on PRIV's issue.
 	ofPrivateChild := func(edge referenceRowsEdge) bool { return edge.Node.Kind == "issue" && edge.Node.ID == privateChild }
 	ofPrivateComment := func(edge referenceRowsEdge) bool {
 		_, id, _, ok := edge.blockItem()
@@ -443,8 +393,6 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	joined := map[string][]referenceRowsEdge{}
 	for _, reader := range []referenceRowsReader{alice, bob, listsPrivate, listsNone} {
 		node, whole := referenceRowsWhole(t, reader, reference)
-		// The whole read answers the reserved comment's block to every reader, and the pages to
-		// alice alone.
 		if !slices.ContainsFunc(whole, ofReserved) {
 			t.Fatalf("the whole read as %s lists no block of the comment reserved for alice", reader.name)
 		}
@@ -714,10 +662,6 @@ func TestReferencedByRouteHoldsAPersonASessionAndARoleToAccessRuleOfEach(t *test
 	}
 }
 
-// referenceRowsParentFixture is an issue, ACME-1, whose parent PRIV-1 stands in the private project
-// PRIV, which alice reads and bob, an open member, does not, cited by ACME-2, whose parent PRIV-2
-// stands in PRIV too, and by ACME-3, whose parent ACME-4 is reserved for its author, alice; carol is
-// a restricted member whom ACME's access list names.
 func referenceRowsParentFixture(t *testing.T, options testServerOptions) (http.Handler, *store.Store, Deps, string) {
 	t.Helper()
 	options.settle = time.Hour

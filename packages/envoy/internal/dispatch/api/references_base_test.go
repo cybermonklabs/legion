@@ -19,29 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// referencesAtBase is where TestReferencesWithoutTheNewRouteAnswerAsTheBase's answers are
-// committed, from this package's directory: the answers the routes gave at the commit they were
-// last captured at (referencesBaseCapture).
 var referencesAtBase = filepath.Join("testdata", "references-base")
 
-// referencesBaseEpoch is the instant before the seed's first write: write n of the seed holds
-// the instant n minutes after it (stampSeedWrite). referencesBaseUnstamped is after every such
-// instant and before any time a clock reads where the test runs, so a time past it is one that no
-// write fixed.
 var (
 	referencesBaseEpoch     = time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
 	referencesBaseUnstamped = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 )
 
-// seedWriteTimes is each time column that the four routes read off the rows the seed writes: an
-// issue's made_at and its child_of edge (issues), its changed_at, the time of its latest issue.*
-// event (events), a blocked_by edge (issue_links), a document's made_at and its attached_to edge
-// (artifacts), a document's changed_at and the made_at of a block its first version held
-// (artifact_versions), a document block's changed_at (document_blocks), the made_at the graph
-// store holds of a person, a session, a role or a page (graph_nodes), a document block's link as
-// the graph store holds it (graph_tuples), the own mention of a document, a comment, an ask or a
-// message (refs), and each item's made_at, its blocks' made_at and changed_at and the links its
-// blocks hold (comments, asks and messages, and their _blocks and _block_refs).
 var seedWriteTimes = []struct{ table, column string }{
 	{"issues", "created_at"},
 	{"events", "created_at"},
@@ -66,10 +50,6 @@ var seedWriteTimes = []struct{ table, column string }{
 	{"message_block_refs", "created_at"},
 }
 
-// stampSeedWrite gives every time of seedWriteTimes that the write just made, each one past
-// referencesBaseUnstamped, the instant at. The seed's writes run one after another and the server
-// settles no document while the test runs, so each row a write made, or moved, holds that write's
-// instant, and the edges, which the routes answer newest first, answer in the order of the writes.
 func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Time) {
 	t.Helper()
 	for _, column := range seedWriteTimes {
@@ -116,7 +96,6 @@ func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Ti
 // fixed fails the test, which then asks for its column in seedWriteTimes.
 func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	// Not parallel: it sets pmdoc's block ID generator for the whole process
-	// (pmdoc.SetBlockIDGenerator).
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	writes := 0
 	write := func(what string, seed func()) {
@@ -125,8 +104,6 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		writes++
 		stampSeedWrite(t, database, what, referencesBaseEpoch.Add(time.Duration(writes)*time.Minute))
 	}
-	// document writes a project document whose blocks are numbered <slug>-1, <slug>-2, … in the
-	// order its write mints them.
 	document := func(name, markdown string) model.Artifact {
 		t.Helper()
 		slug := strings.ToLower(strings.ReplaceAll(name, " ", "-"))
@@ -283,8 +260,6 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	}
 }
 
-// referencesBaseCapture is how the answers in testdata/references-base are captured, which each
-// failure of TestReferencesWithoutTheNewRouteAnswerAsTheBase names.
 const referencesBaseCapture = "a change that must keep these answers captures them again at its own merge base: " +
 	"copy internal/dispatch/api/references_base_test.go and internal/dispatch/api/testdata/references-base " +
 	"into a worktree of the merge base, run " +

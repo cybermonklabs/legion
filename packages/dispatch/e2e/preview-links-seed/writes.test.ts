@@ -21,15 +21,6 @@ import {
   writePlan,
 } from "./writes";
 
-/**
- * `preview-links-seed/writes.ts` is the seeder's writes to a preview. Its first run against a
- * preview has no smaller case than a preview, since the tuples it waits on are the preview's own
- * database's; this file holds what it writes and reads without one, against a stand-in preview of
- * this file's own: the writes it plans for a stand-in, the private stand-in project and its wait,
- * the record of each stand-in against production's, and a rerun that has nothing to write.
- */
-
-/** One request the stand-in preview saw. */
 interface Seen {
   readonly method: string;
   readonly path: string;
@@ -40,8 +31,6 @@ interface Seen {
 const seen: Seen[] = [];
 let preview: Server<undefined>;
 let made = 0;
-/** What the stand-in preview answers its reads with: the links into a stand-in, the blocks of each
- *  document by its id, and each issue's spec by the issue's key. */
 const held: { edges: unknown[]; blocks: Record<string, number>; specs: Record<string, string> } = {
   blocks: {},
   edges: [],
@@ -174,9 +163,6 @@ describe("the seeder's writes to a stand-in preview", () => {
       "POST /api/v1/issues/ACME-90/artifacts",
       "POST /api/v1/issues/ACME-12/comments",
     ]);
-    // The blocker and the child stand in their project; the attached document that also cites
-    // the issue from a block holds production's three blocks, one of them the link; and the
-    // private project's document is written on its first issue.
     expect(seen[0]?.body).toMatchObject({ blocked_by: ["ACME-12"], project: "ACME" });
     expect(String(seen[3]?.body?.content).split("\n\n")).toEqual([
       "Link 1: dispatch://ACME-12",
@@ -184,7 +170,6 @@ describe("the seeder's writes to a stand-in preview", () => {
       "Seeded paragraph 2, which names no issue.",
     ]);
     expect(seen[4]?.body).toMatchObject({ parent: "ACME-12", project: "ACME" });
-    // No write names production: every key in every body is a stand-in's.
     expect(JSON.stringify(seen)).not.toMatch(/PRODA|PRODB/u);
   });
 
@@ -275,9 +260,6 @@ describe("the seeder's writes to a stand-in preview", () => {
     ).rejects.toThrow(
       `answered 200, not 404, for 300 s: the preview Job makes ${PRIVATE_STAND_IN} private`
     );
-    // The probe the seeder sends is the reader's own read of the private issue's spec, by the id
-    // the issue's create answered: a document is held to the projects its reader reads, an issue
-    // read by its key is not.
     const made = await stand().send("POST", "issues", {
       project: PRIVATE_STAND_IN,
       title: "first",
@@ -295,9 +277,6 @@ describe("the seeder's writes to a stand-in preview", () => {
   });
 });
 
-/** A stand-in's production sources under their stand-in projects, as the seeder holds them: the
- *  issue's own document, attached and citing it from two blocks; a document of the private
- *  stand-in project citing it from one; and a comment of another issue. */
 const RERUN_SOURCES: LinkSource[] = [
   {
     document: "prod-plan",
@@ -330,8 +309,6 @@ const RERUN_COUNTS: LinkCounts = {
   "document block": { ACME: 2, [PRIVATE_STAND_IN]: 1 },
 };
 
-/** The stand-in documents an earlier run wrote, named as the seeder names them, and the document
- *  of that run's first round of tuples. */
 const OWN_DOCUMENT = "dispatch://ACME-12/artifact/seeded-acme-12-20261218t120000z-1-md";
 const PRIVATE_DOCUMENT = "dispatch://ACMEPRIV-1/artifact/seeded-acme-12-20261218t120000z-2-md";
 const ROUND_DOCUMENT = "dispatch://ACME-90/artifact/tuples-acme-12-20261218t120000z-1-md";
@@ -353,7 +330,6 @@ function blockEdge(document: string, id: string, block: string, issue: string) {
   };
 }
 
-/** The link a document on the stand-in `ACME-12` makes by being attached to it. */
 function attachedEdge(ref: string, id: string) {
   return {
     created_at: "2026-12-18T12:00:00Z",
@@ -369,8 +345,6 @@ function attachedEdge(ref: string, id: string) {
   };
 }
 
-/** The links into the stand-in `ACME-12` after the earlier run: production's, and two block links
- *  of its round of tuples. */
 const SEEDED_EDGES = [
   attachedEdge(OWN_DOCUMENT, "pv-plan"),
   blockEdge(OWN_DOCUMENT, "pv-plan", "b1", "ACME-12"),
@@ -393,11 +367,8 @@ const SEEDED_EDGES = [
   blockEdge(ROUND_DOCUMENT, "pv-round", "b2", "ACME-90"),
 ];
 
-/** Production's blocks of each source document, by its production id. */
 const PRODUCTION_BLOCKS: Record<string, number> = { "prod-notes": 4, "prod-plan": 6 };
 
-/** Production's issue's own spec, attached to it when the issue was made, and the stand-in's own
- *  spec, which the stand-in holds from its create. */
 const SPEC_SOURCE: LinkSource = {
   document: "prod-spec",
   key: "dispatch://PRODA-481/spec",
@@ -476,7 +447,6 @@ describe("the seeder's record of each stand-in against production", () => {
         verdict: "met",
       },
     ]);
-    // The round's document stands in for no production document, so its blocks are not read.
     expect(seen.filter(({ path }) => path.endsWith("/blocks")).map(({ path }) => path)).toEqual([
       "/api/v1/artifacts/pv-plan/blocks",
       "/api/v1/artifacts/pv-notes/blocks",
@@ -559,8 +529,6 @@ describe("the seeder's record of each stand-in against production", () => {
       target: 4890,
     });
     expect(sourceIssues).toEqual(["ACME", "ACME"]);
-    // Each round adds a document of `churn` links; from the second on, the round before's
-    // document is written again with a quarter of its links moved to the decoy.
     const writes = seen.filter(({ method }) => method === "POST");
     expect(writes.map(({ body, path }) => `${path} ${String(body?.name)}`)).toEqual([
       "/api/v1/issues/ACME-90/artifacts tuples-acme-12-20261219t030000z-1.md",
@@ -711,8 +679,6 @@ describe("the seeder's record of each stand-in against production", () => {
       standIn: "ACME-12",
       target: 0,
     });
-    // A new stand-in holds one attached document, its spec, so a first run wrote the spec's
-    // citing block as a document of its own, oldest first.
     expect(seeded.documents).toEqual([
       { blocks: 49, links: 1, own: true, project: "ACME" },
       { blocks: 6, links: 2, own: true, project: "ACME" },
@@ -853,8 +819,6 @@ describe("the seeder's record of each stand-in against production", () => {
       "Link 1: dispatch://ACME-12",
       "Seeded paragraph 1, which names no issue.",
     ]);
-    // Once the preview has indexed it, the written document pairs with the document it stands in
-    // for.
     const id = `00000000-0000-4000-8000-${String(made).padStart(12, "0")}`;
     held.edges = [...SEEDED_EDGES, blockEdge(written, id, "b1", "ACME-90")];
     held.blocks = { ...held.blocks, [id]: 50 };

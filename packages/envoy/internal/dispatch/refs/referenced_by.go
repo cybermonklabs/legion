@@ -16,36 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The Referenced by list of an issue, one page at a time.
-//
-// Today's whole read of an issue's links is refs.Edges for Query{Direction: "in", Kind: "issue"},
-// newest first (readEdgeRows' order: created_at desc, then kind, the source's kind and its id).
-// The web draws a surface's list of it: the edges drawsEdge draws (packages/dispatch/web/src/
-// features/refs/referenced-by-kinds.ts) and, on the new issue page, none of the issue's own
-// conversation (listedEdges, ReferencedBy.tsx), grouped by source (groupBySource, ReferencedBy.tsx;
-// edgesBySource and sourceKey, referenced-by-keys.ts), each source in the place of its newest
-// listed row and its rows in today's order. A page is offset and limit over that flattened
-// sequence.
-//
-// A page reads the issue's candidate links first, in one statement over the tables of every arm of
-// graph_edges that can point at an issue, each read through its own index of targets, with none
-// of the tests a row of the view or of the whole read makes of the source but which tuples assert
-// (referencedByCandidateArms), each candidate with a source key of its own made from its ids
-// (referencedByCandidateKey). It then checks candidates a batch at a time, in today's order,
-// through the whole read's own statement restricted to them and to the reader's access rule
-// (Query.onlyEdges, Query.viewer), resolves them as the whole read resolves them (resolveEdges),
-// keeps the rows the surface lists, and places each source where its first listed row stands. A
-// placed source's other candidates are found by their candidate key and checked too, so its rows
-// and its count of citing nodes are whole wherever its links stand in time; the key of the
-// resolved node (referencedBySourceKey) decides the grouping. The walk stops as soon as the page's
-// rows and whether a row follows them are decided, so the first page checks and resolves the
-// candidates of its own sources and a batch beyond, not the issue's every link.
-//
-// The count of a surface's list is one statement (ReferencedByCount): the whole read's own
-// statement, held to the same access rule, counting the rows the surface lists, each decided from
-// the row's kind and its source's kind and id (countedRows), so it reads no candidate and resolves
-// no node.
-
 // ReferencedBySurface is one of the two surfaces that draw an issue's Referenced by list.
 type ReferencedBySurface string
 
@@ -60,18 +30,11 @@ const (
 // ReferencedByQuery names an issue's list on one surface, read as the page that sends it draws
 // it, for one reader.
 type ReferencedByQuery struct {
-	// Issue is the issue's key.
-	Issue   string
-	Surface ReferencedBySurface
-	// EdgeKinds are the edge kinds the page draws, and NodeKinds the citing node kinds it draws;
-	// an edge of any other kind, or whose node is of another kind, is no row.
+	Issue                string
+	Surface              ReferencedBySurface
 	EdgeKinds, NodeKinds []string
-	// Viewer is what the reader reads of the projects and the conversations (access.Resolve): a
-	// row whose source belongs to one it may not read is no row of the list, of its count or of
-	// its footnoted documents (sourceReadable). Its zero value reads no project.
-	Viewer model.Viewer
-	// Origins are the server's origins, which each row's excerpt is cut around (Query.Origins).
-	Origins text.Origins
+	Viewer               model.Viewer
+	Origins              text.Origins
 }
 
 // ReferencedBySource is a source a page holds rows of: its key, by sourceKey's rule
@@ -85,15 +48,10 @@ type ReferencedBySource struct {
 
 // ReferencedByPage is one page of a surface's list.
 type ReferencedByPage struct {
-	// Node is the issue, as Node answers it for the reader; its zero value where ReferencedByIssue
-	// finds none, and the page then holds no row.
-	Node model.GraphNode
-	// Edges are the page's rows in the surface's order, each exactly as refs.Edges answers it.
-	Edges []Edge
-	// Sources are the sources the page holds rows of, in the order of their first row on it.
+	Node    model.GraphNode
+	Edges   []Edge
 	Sources []ReferencedBySource
-	// More says the surface's list holds a row after this page.
-	More bool
+	More    bool
 }
 
 // ReferencedByIssue is query's issue as Node reads it for who, and whether the list has one to
@@ -131,7 +89,6 @@ func ReferencedByRows(ctx context.Context, q store.Queryer, who model.Actor, que
 	if err != nil {
 		return ReferencedByPage{}, err
 	}
-	// The page ends at end, and one row past it decides whether a row follows it.
 	end, need := math.MaxInt, math.MaxInt
 	if offset < math.MaxInt-limit {
 		end, need = offset+limit, offset+limit+1
@@ -161,10 +118,6 @@ func ReferencedByRows(ctx context.Context, q store.Queryer, who model.Actor, que
 	return page, nil
 }
 
-// withholdUnreadNames takes from the page's nodes each node they name that the reader may not
-// read, by its kind's rule (sourceReadable) or its own reservation (VisibleEnd): a node's parent,
-// of any kind, with its version, and the issue it belongs to. The rows stay, as the whole read
-// answers them.
 func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, page *ReferencedByPage) error {
 	type name struct{ kind, id string }
 	nodes := []*model.GraphNode{&page.Node}
@@ -279,14 +232,6 @@ func ReferencedByCount(ctx context.Context, q BatchSender, who model.Actor, quer
 	return count, nil
 }
 
-// referencedByCountStatement is ReferencedByCount's statement and its arguments: a count of the
-// rows of the whole read's own statement (edgeRowsStatement for Query{Direction: "in", Kind:
-// "issue", ID: query.Issue}, with every arm and predicate it binds) that the surface lists
-// (countedRows.condition). It binds no access rule of the rows' own (Query.viewer): each counted
-// kind's test holds the row's source to it, over the row the test reads. Where the surface counts
-// a document's block, it names the scope the whole read answers its blocks in, taken over the
-// blocks the reader may read, as block_scope (blockScopeSelect), which a block's test reads only
-// for a block of a document that moved (referencedByBlockTest).
 func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (string, []any, error) {
 	rows, args, seen, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue})
 	if err != nil {
@@ -294,8 +239,6 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 	}
 	bind := binder(&args)
 	viewer := readerArgument(bind, query.Viewer)
-	// condition binds the reader's access argument only where a counted kind's test reads it, and
-	// block_scope, which only a block's test names, reads it after that test bound it.
 	counted := query.counted()
 	statement := `select count(*) from (` + rows + `) as e where ` + counted.condition(bind, seen, viewer)
 	if slices.Contains(counted.sourceKinds, BlockNodeKind) {
@@ -375,26 +318,13 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q store.Queryer, who mod
 	return documents, nil
 }
 
-// referencedByFirstChecks is how many candidates the walk's first batch checks at the least, and
-// referencedByMostChecks how many one batch checks at the most. The first batch of a page checks
-// as many candidates as the page and the row after it hold, and each later batch of the walk in
-// today's order twice as many as the one before it.
 const (
 	referencedByFirstChecks = 32
 	referencedByMostChecks  = 1000
 )
 
-// candidatesStatement reads every candidate link of an issue, bound as $1, in readEdgeRows'
-// order, so a candidate stands where its row would: each with its kind, its source's kind and id,
-// and the ref_key of a document that is its source (empty for any other), which its candidate
-// source key is made of (referencedByCandidateKey).
 var candidatesStatement = referencedByCandidatesStatement(func(referencedByArm) (string, bool) { return "", true })
 
-// footnoteCandidatesStatement reads, of the candidates candidatesStatement reads, those whose
-// stored excerpt calls a footnote (`[^`): a document's block whose excerpt does, and a document's
-// own mention whose stored excerpt, which names a block, does (StoredExcerptsOf). No other arm's
-// candidate is read: an item's block is no document's, and a document attached to the issue is
-// listed by its name.
 var footnoteCandidatesStatement = referencedByCandidatesStatement(func(arm referencedByArm) (string, bool) {
 	block := `exists (select 1 from document_blocks d where d.node_id = ` + arm.fromID + ` and strpos(d.excerpt, '[^') > 0)`
 	switch arm.literalKind {
@@ -408,16 +338,10 @@ var footnoteCandidatesStatement = referencedByCandidatesStatement(func(arm refer
 	return "", false
 })
 
-// referencedByArm is one arm of the candidate read as a narrower read tests it: the SQL of its
-// edge kind, its source's kind and its source's id, and the source kind it states as a literal,
-// "" where the kind is a column of its table.
 type referencedByArm struct {
 	kind, fromKind, fromID, literalKind string
 }
 
-// referencedByCandidatesStatement is the candidate read over every arm of graph_edges that can
-// point at an issue (referencedByCandidateArms), each arm narrowed by what test answers for it and
-// left out where test says it reads nothing, in readEdgeRows' order.
 func referencedByCandidatesStatement(test func(referencedByArm) (string, bool)) string {
 	return `select kind, from_kind, from_id, ref_key from (` + strings.Join(referencedByCandidateArms(test), `
 		union all
@@ -425,28 +349,6 @@ func referencedByCandidatesStatement(test func(referencedByArm) (string, bool)) 
 		order by created_at desc, kind, from_kind, from_id`
 }
 
-// referencedByCandidateArms is a select of each arm of graph_edges that can point at an issue, the
-// one bound as $1: the structural arms backlinkArms declares for an issue, the arms of the tables
-// mentionBacklinkArms reads, whose kinds are columns, and the store's own tuples into the issue,
-// which the view's tuple arm answers out of a document's block (its class block_ref) and out of
-// any other node of the store (its class store, an arm of backlinkArms with storedFrom among
-// them), and its arm beside that one out of a finding of a lens, as lens_block. Each selects its
-// candidate's kind, source kind and source id as the view names them, its time as the view dates
-// it, and a source document's ref_key, and reads its table by its index of targets, as the count's
-// arm does. None makes a test of its row that the view's arm or the whole read makes of the source
-// - whether the source's block is current, whether a typed pointer is listed, whether the tuple's
-// projection row carries it and its node stands, whether a block of the source holds the link,
-// whether the reader may see or read the source - since each candidate is checked through the
-// whole read's own statement before it is a row. Nor do the tuple arms read which tuple of a
-// relation is the store's current one (currentTuple): each reads every tuple that asserts a link.
-// The view dates a link by the newest tuple of its relation and keeps it only while that one
-// asserts, and a relation's tuples are written in the order of their times, so the first candidate
-// of a key in today's order, which is the one the walk keeps (readReferencedByCandidates), stands
-// where the view's row does, and a key whose newest tuple retracts it is a candidate its check
-// refuses. Measured on a seed of 8,160 links into an issue, 3,240 of them tuples, the
-// current-tuple probe made the planner read all of the issue's tuples once for each tuple
-// (graph_tuples_as_of_in by to_kind, to_id and kind): 3.15 s, against about 1 ms for the read of
-// the tuples themselves.
 func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []string {
 	var arms []string
 	add := func(arm referencedByArm, at, refKey, from, where string) {
@@ -461,12 +363,8 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 	}
 	for _, structural := range backlinkArms["issue"] {
 		if len(structural.storedFrom) > 0 {
-			// An arm of the store alone is the store's tuples, which the store's arm below reads.
 			continue
 		}
-		// Each arm reads one table, which its from names and aliases, dated as the view dates it,
-		// by that table's created_at; the view names a document at the from side of an edge by
-		// its uuid, where the arm's own fromID is its ref_key.
 		alias := structural.from[strings.LastIndexByte(structural.from, ' ')+1:]
 		fromID, refKey := structural.fromID, `''`
 		if structural.fromKind == "artifact" {
@@ -487,9 +385,6 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 	add(referencedByArm{kind: `r.kind`, fromKind: `'` + BlockNodeKind + `'`, fromID: `r.from_id`, literalKind: BlockNodeKind},
 		`r.at`, `''`, `graph_tuples r`, `r.to_kind = 'issue' and r.to_id = $1 and r.from_kind = '`+BlockNodeKind+`'
 			and not `+graphstore.FindingIDSQL(`r.from_id`)+` and r.kind <> '`+TupleInDocument+`' and r.kind <> '`+graphstore.TuplePartOf+`' and r.asserted`)
-	// Every other source's tuples into the issue, its id as the from side names it (edgeFrom)
-	// and its kind as the view addresses it: a finding of a lens, a block of the store whose id
-	// names its lens, as lens_block.
 	add(referencedByArm{kind: `r.kind`, fromKind: graphstore.AddressKindSQL(`r.from_kind`, `r.from_id`), fromID: edgeFrom("r")},
 		`r.at`, `''`, `graph_tuples r`, `r.to_kind = 'issue' and r.to_id = $1
 			and (r.from_kind <> '`+BlockNodeKind+`' or `+graphstore.FindingIDSQL(`r.from_id`)+`) and r.asserted`)
@@ -501,14 +396,11 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 	return arms
 }
 
-// referencedByCandidate is one candidate link of an issue: its key and its candidate source key.
 type referencedByCandidate struct {
 	key    inEdgeKey
 	source string
 }
 
-// readReferencedByCandidates reads the candidates statement answers for issue, each key once, at
-// the place of its first row.
 func readReferencedByCandidates(ctx context.Context, q store.Queryer, statement, issue string) ([]referencedByCandidate, error) {
 	rows, err := q.Query(ctx, statement, issue)
 	if err != nil {
@@ -535,13 +427,6 @@ func readReferencedByCandidates(ctx context.Context, q store.Queryer, statement,
 	return candidates, nil
 }
 
-// referencedByCandidateKey is a candidate's own source key, made from its ids without resolving
-// it: the ref_key of a document, whether the document is the source (refKey) or a block of it is
-// (its node id before `#`); the item of a block of an ask, a comment or a message, as the item's
-// own link names it; else the source's kind and id. Two candidates share it where their resolved
-// nodes share a source (referencedBySourceKey), which TestReferencedBySourceKeysAreTheDrawnGroups
-// holds for each shape of link production's read answered; where they do not, the walk checks a
-// candidate it did not need, and the resolved key still decides the grouping.
 func referencedByCandidateKey(fromKind, fromID, refKey string) string {
 	switch fromKind {
 	case "artifact":
@@ -560,11 +445,6 @@ func referencedByCandidateKey(fromKind, fromID, refKey string) string {
 	return fromKind + ":" + fromID
 }
 
-// referencedBySourceKey is sourceKey's key of a row's citing node
-// (packages/dispatch/web/src/features/refs/referenced-by-keys.ts): its document, else the
-// reference of the ask, comment or message a block of one belongs to (referencedByBlockItem), else
-// its own reference, else its kind and id. An empty field is one the node's JSON leaves out, which
-// the web's `??` reads past.
 func referencedBySourceKey(node model.GraphNode) string {
 	if node.Document != "" {
 		return node.Document
@@ -578,9 +458,6 @@ func referencedBySourceKey(node model.GraphNode) string {
 	return node.Kind + ":" + node.ID
 }
 
-// referencedByBlockItem is blockItem
-// (packages/dispatch/web/src/features/refs/referenced-by-keys.ts): the ask, comment or message
-// a block node that names no document belongs to, its parent, else nil.
 func referencedByBlockItem(node model.GraphNode) *model.NodeParent {
 	if node.Kind == BlockNodeKind && node.Document == "" && node.Parent != nil && slices.Contains(itemKinds, ItemKind(node.Parent.Kind)) {
 		return node.Parent
@@ -588,11 +465,6 @@ func referencedByBlockItem(node model.GraphNode) *model.NodeParent {
 	return nil
 }
 
-// lists is whether the surface's list draws edge: drawsEdge for the page's kinds
-// (packages/dispatch/web/src/features/refs/referenced-by-kinds.ts), and on the new page
-// listedEdges' rule (ReferencedBy.tsx; citesFromIssueConversation, referenced-by-keys.ts) that
-// a row whose citing item, the node or the ask, comment or message a block of one belongs to, is
-// an ask, a comment or a message of the issue itself is none.
 func (query ReferencedByQuery) lists(edge model.GraphEdge) bool {
 	if !slices.Contains(query.EdgeKinds, edge.Kind) || !slices.Contains(query.NodeKinds, edge.Node.Kind) {
 		return false
@@ -607,9 +479,6 @@ func (query ReferencedByQuery) lists(edge model.GraphEdge) bool {
 	return !slices.Contains(itemKinds, ItemKind(item)) || edge.Node.IssueKey == nil || *edge.Node.IssueKey != query.Issue
 }
 
-// resolvedNodeKind is the kind of node a source of kind fromKind resolves to: a block of an ask,
-// a comment or a message resolves to a block, as a document's does (nodeRegistry), and every other
-// kind to itself.
 func resolvedNodeKind(fromKind string) string {
 	for _, item := range itemKinds {
 		if item.BlockKind() == fromKind {
@@ -619,22 +488,12 @@ func resolvedNodeKind(fromKind string) string {
 	return fromKind
 }
 
-// countedRows is what ReferencedByCount keeps a row of the whole read's statement by
-// (referencedByCountStatement): that the surface lists it (ReferencedByQuery.lists), decided from
-// the row's kind and its source's kind and id, where a page decides it from the node the row
-// resolves to.
 type countedRows struct {
-	// edgeKinds are the edge kinds the page draws.
-	edgeKinds []string
-	// sourceKinds are the source kinds the registry resolves into a node of a kind the page draws
-	// (resolvedNodeKind), each tested by its loader's conditions (nodeKind.countTest).
+	edgeKinds   []string
 	sourceKinds []string
-	// ownIssue is, on the new page, the issue whose own asks, comments and messages, and their
-	// blocks, the list leaves out; "" on today's page.
-	ownIssue string
+	ownIssue    string
 }
 
-// counted is the countedRows of query's surface.
 func (query ReferencedByQuery) counted() *countedRows {
 	counted := &countedRows{edgeKinds: query.EdgeKinds}
 	for _, kind := range nodeKinds {
@@ -648,16 +507,6 @@ func (query ReferencedByQuery) counted() *countedRows {
 	return counted
 }
 
-// condition is the SQL of what c keeps, over the row's kind and its source's kind and id (e.kind,
-// e.other_kind, e.other_id), each value it needs bound through bind, which answers the value's
-// placeholder, and the acting credential the statement binds at seen. The row's kind is one the
-// page draws, and its source's kind one of c.sourceKinds, each written into the statement as a
-// literal, so an arm of graph_edges whose own literal source kind is none of them reads nothing;
-// and that kind's loader answers a node for the row's source, on the new page one that is, or
-// belongs to, no ask, comment or message of the issue itself. viewer, where it is not nil, answers
-// the placeholder of the reader's access argument, and each kind's test then also holds the
-// source to the access rule (nodeKind.access), reading the source's row once for both where its
-// test reads that row.
 func (c *countedRows) condition(bind func(value any) string, seen string, viewer func() string) string {
 	var tested []string
 	for _, kind := range c.sourceKinds {
@@ -668,8 +517,6 @@ func (c *countedRows) condition(bind func(value any) string, seen string, viewer
 	if len(tested) == 0 {
 		return `false`
 	}
-	// The issue's key is bound where a test names it, and only there: Postgres refuses a statement
-	// with a parameter it does not read, whose type it cannot tell.
 	issue := ""
 	own := func() string {
 		if c.ownIssue != "" && issue == "" {
@@ -688,44 +535,30 @@ func (c *countedRows) condition(bind func(value any) string, seen string, viewer
 	return condition.String()
 }
 
-// referencedByWalk is one walk of a surface's list: the issue's candidates and what checking
-// them has found.
 type referencedByWalk struct {
-	ctx        context.Context
-	q          store.Queryer
-	who        model.Actor
-	query      ReferencedByQuery
-	candidates []referencedByCandidate
-	// ofCandidateKey is the places in candidates of the candidates of each candidate source key,
-	// in today's order.
+	ctx            context.Context
+	q              store.Queryer
+	who            model.Actor
+	query          ReferencedByQuery
+	candidates     []referencedByCandidate
 	ofCandidateKey map[string][]int
-	// checked says which candidates have been checked, and rows holds each checked one's rows
-	// the surface lists, each with its resolved source key.
-	checked []bool
-	rows    [][]referencedByRow
-	// ofSource is the places of the checked candidates with rows of each resolved source key.
-	ofSource map[string][]int
-	// blocks is the scope each check answers its blocks in (Query.blocks): the whole read's where a
-	// block among the candidates is of a document that moved, and else nil (readBlockScope).
-	blocks *blockScope
+	checked        []bool
+	rows           [][]referencedByRow
+	ofSource       map[string][]int
+	blocks         *blockScope
 }
 
-// referencedByRow is one listed row and its source key.
 type referencedByRow struct {
 	edge   Edge
 	source string
 }
 
-// placedSource is a source the walk has placed: its key, all of its listed rows in today's order,
-// and the count of distinct citing nodes they name.
 type placedSource struct {
 	key   string
 	edges []Edge
 	nodes int
 }
 
-// valid refuses a query whose surface is neither ReferencedByHeader nor ReferencedByDetails, and
-// one that names no issue.
 func (query ReferencedByQuery) valid() error {
 	if query.Surface != ReferencedByHeader && query.Surface != ReferencedByDetails {
 		return fmt.Errorf("read the referenced by list of %s: surface %q is neither %q nor %q", query.Issue, query.Surface, ReferencedByHeader, ReferencedByDetails)
@@ -754,8 +587,6 @@ func newReferencedByWalk(ctx context.Context, q store.Queryer, who model.Actor, 
 	}
 	var checkable []inEdgeKey
 	for at, candidate := range candidates {
-		// A candidate of a kind the page does not draw, or of a source kind this build resolves
-		// no node of, is no row: it is checked as it stands, with no read.
 		if !slices.Contains(query.EdgeKinds, candidate.key.kind) || !drawnSourceKinds[candidate.key.fromKind] {
 			walk.checked[at] = true
 			continue
@@ -786,11 +617,6 @@ func newReferencedByWalk(ctx context.Context, q store.Queryer, who model.Actor, 
 	return walk, nil
 }
 
-// place places the list's sources in order, each with all of its rows, until they hold need rows
-// or the candidates end, and answers them. It checks the candidates in today's order a batch at a
-// time; each source whose first listed row the checked candidates hold, before any candidate not
-// checked yet, is placed there, and its other candidates are checked (complete), several sources
-// at once where each of them is needed whatever the ones before it hold.
 func (w *referencedByWalk) place(need int) ([]placedSource, error) {
 	placed := []placedSource{}
 	seen := map[string]bool{}
@@ -801,8 +627,6 @@ func (w *referencedByWalk) place(need int) ([]placedSource, error) {
 			return nil, err
 		}
 		batch = min(2*batch, referencedByMostChecks)
-		// The sources whose first rows stand among the candidates checked before the first one
-		// that is not, in order.
 		var order []string
 		for ; next < len(w.candidates) && w.checked[next]; next++ {
 			for _, row := range w.rows[next] {
@@ -813,11 +637,6 @@ func (w *referencedByWalk) place(need int) ([]placedSource, error) {
 			}
 		}
 		for len(order) > 0 && total < need {
-			// A source is completed with the ones before it where the list would be short of
-			// need even if each of those held a row for every candidate it may have
-			// (candidatesOf): the first is needed, and so is each the most rows before it leave
-			// short. A document of many blocks is so completed alone, and the sources after it
-			// only once its rows are known to leave the list short.
 			count, most := 0, 0
 			for count < len(order) && (count == 0 || total+most < need) {
 				most += w.candidatesOf(order[count])
@@ -838,7 +657,6 @@ func (w *referencedByWalk) place(need int) ([]placedSource, error) {
 	return placed, nil
 }
 
-// checkFrom checks the first count candidates not checked yet from place start on.
 func (w *referencedByWalk) checkFrom(start, count int) error {
 	var batch []int
 	for at := start; at < len(w.candidates) && len(batch) < count; at++ {
@@ -849,8 +667,6 @@ func (w *referencedByWalk) checkFrom(start, count int) error {
 	return w.check(batch)
 }
 
-// complete checks every candidate of the sources of group, those that share a candidate source
-// key with one of their rows, and again for each key a row so found brings, until none is left.
 func (w *referencedByWalk) complete(group []string) error {
 	expanded := map[string]bool{}
 	for {
@@ -882,8 +698,6 @@ func (w *referencedByWalk) complete(group []string) error {
 	}
 }
 
-// candidatesOf is how many candidates share a candidate source key with a row the walk has found
-// of source: the most rows the source can hold, so far as its rows' keys tell.
 func (w *referencedByWalk) candidatesOf(source string) int {
 	keys := map[string]bool{}
 	count := 0
@@ -896,13 +710,6 @@ func (w *referencedByWalk) candidatesOf(source string) int {
 	return count
 }
 
-// check checks the candidates at places: the whole read's statement restricted to their keys and
-// to the reader's access rule (Query.onlyEdges, Query.viewer), each row resolved as the whole read
-// resolves it (resolveEdges), and each row the surface lists kept beside its candidate, with its
-// source key. A row is found again by its kind and its resolved node, whose id is the source's own
-// and whose kind is the one the source's kind resolves to: a block of an item and a block of a
-// document have ids of different forms, so no two candidates share one, and the restricted read
-// answers no row of another candidate.
 func (w *referencedByWalk) check(places []int) error {
 	if len(places) == 0 {
 		return nil
@@ -939,8 +746,6 @@ func (w *referencedByWalk) check(places []int) error {
 	return nil
 }
 
-// source is the source of key as the walk has found it: its rows, in today's order, and the
-// count of distinct citing nodes they name.
 func (w *referencedByWalk) source(key string) placedSource {
 	places := slices.Clone(w.ofSource[key])
 	slices.Sort(places)

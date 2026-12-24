@@ -15,15 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// blockTables is every table that holds the blocks of a document or of an item.
 var blockTables = []string{"document_blocks", "comment_blocks", "message_blocks", "ask_blocks"}
 
-// targetsScans is the most scans of the in statement's targets a plan may hold: the read of the
-// issue's own non-block nodes for keys, and the hashed read that leaves them out of the answer.
 const targetsScans = 4
 
-// hiddenNodeJoin matches the Join Filter of a join of unhiddenKind's test, which names its
-// relation of graph_nodes_hidden by the alias hidden_node (and EXPLAIN's hidden_node_<n>).
 var hiddenNodeJoin = regexp.MustCompile(`\bhidden_node(_\d+)?\.`)
 
 // The in statement of the references read (linksInQuery) reads the issue's own content in
@@ -134,8 +129,6 @@ func TestTheInStatementReadsTheIssuesBlocksOnlyWhereItsLinksEndAt(t *testing.T) 
 	}
 }
 
-// ownNodesThatAreNoBlock is how many nodes of the issue key's own content are no block: the issue,
-// and its documents, comments, messages and asks.
 func ownNodesThatAreNoBlock(t *testing.T, pool *store.Pool, key string) int {
 	t.Helper()
 	var count int

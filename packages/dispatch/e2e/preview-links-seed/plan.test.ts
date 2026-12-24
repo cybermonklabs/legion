@@ -4,12 +4,6 @@ import { compareCounts, countsUnder, PRIVATE_STAND_IN, seedPlan, standInProjects
 import { linkCounts, linkSources } from "./production";
 import { ISSUE, PRODUCTION } from "./production-shapes";
 
-/**
- * `preview-links-seed/plan.ts` is the seeder's plan for each stand-in. This file holds its map of
- * production's projects to stand-in projects, the sources it writes for a stand-in that lacks them,
- * and its comparison of each stand-in's counts against production's.
- */
-
 describe("the seeder's plan for a stand-in", () => {
   const map = standInProjects("PRODA", { PRODA: 10, PRODB: 1 });
   const sources = linkSources(PRODUCTION, ISSUE).map((source) => ({
@@ -38,7 +32,6 @@ describe("the seeder's plan for a stand-in", () => {
     const plan = seedPlan(sources, production, {}, (source) =>
       source.document === undefined ? 0 : 7
     );
-    // Oldest first by each source's newest link, as production's sources stand in time.
     expect(plan.map((entry) => [entry.key, entry.project, entry.links, entry.blocks])).toEqual([
       ["dispatch://PRODA-673", "ACME", { blocker: 1 }, 0],
       [

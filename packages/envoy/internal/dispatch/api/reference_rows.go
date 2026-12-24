@@ -1,14 +1,5 @@
 package api
 
-// reference_rows.go is an issue's Referenced by list read one page at a time, as one surface of the
-// dashboard draws it (refs.ReferencedByRows): GET /api/v2/reference-rows, a page of the surface's
-// rows, and GET /api/v2/reference-row-count, how many rows the surface's list holds, each served at
-// /api/v1 too. The whole read, GET /api/v1/references?to=<the issue>, answers every link of the
-// issue at once, which on an issue of thousands of links takes seconds; a page reads, resolves and
-// shapes its own rows, each exactly as the whole read shapes it. Both reads hold the rows to the
-// projects and items the caller may read (refs.ReferencedByQuery.Viewer), and answer an issue of a
-// project the caller may not read as one that does not exist.
-
 import (
 	"context"
 	"net/http"
@@ -24,47 +15,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// referencedByRowsList is GET /api/v2/reference-rows' limit: a request that names none reads the
-// 20 rows the dashboard draws at a time.
 var referencedByRowsList = listBounds{Default: 20, Max: 200}
 
-// referencedByFilter is the list both routes read: the issue, the surface that draws its list,
-// and the kinds the page draws (refs.ReferencedByQuery).
 type referencedByFilter struct {
-	// To is the dispatch:// reference of the issue whose list is read.
-	To string `query:"to" required:"true"`
-	// Surface is the surface that draws the list: header, today's issue page, or details, the
-	// new page's Details, which leaves out the issue's own conversation.
-	Surface string `query:"surface" enum:"header,details" required:"true"`
-	// Kind is the edge kinds the page draws and NodeKind the citing node kinds it draws: an edge
-	// of any other kind is no row.
+	To       string   `query:"to" required:"true"`
+	Surface  string   `query:"surface" enum:"header,details" required:"true"`
 	Kind     []string `query:"kind,comma" required:"true"`
 	NodeKind []string `query:"node_kind,comma" required:"true"`
 }
 
-// referencedByRowsV2Query is GET /api/v2/reference-rows' query: the list and the page of it.
 type referencedByRowsV2Query struct {
 	pageQuery
 	referencedByFilter
 }
 
-// referencedByCountV2Query is GET /api/v2/reference-row-count's query: the list.
 type referencedByCountV2Query struct {
 	referencedByFilter
 }
 
-// referencedBySourceRead is a source a page holds rows of (refs.ReferencedBySource): its key, by
-// the dashboard's grouping, and how many distinct citing nodes all of its listed rows name, the
-// page's and the rest, which decides whether the dashboard links the source or each of its rows.
 type referencedBySourceRead struct {
 	Key   string `json:"key"`
 	Nodes int    `json:"nodes"`
 }
 
-// referencedByRowsV2 is the body GET /api/v2/reference-rows answers: the page of the surface's rows,
-// each as GET /api/v1/references answers it (graphEdgeRead), its total null, beside the issue's
-// node as GET /api/v2/references answers it, the sources the page holds rows of, in the order of
-// their first row on it, and whether the surface's list holds a row after the page.
 type referencedByRowsV2 struct {
 	Node    graphNodeRead            `json:"node"`
 	Sources []referencedBySourceRead `json:"sources"`
@@ -72,23 +45,10 @@ type referencedByRowsV2 struct {
 	logPage[graphEdgeRead]
 }
 
-// referencedByCountV2 is the body GET /api/v2/reference-row-count answers: how many rows the
-// surface's list holds, which is the rows its pages hold joined.
 type referencedByCountV2 struct {
 	Count int `json:"count"`
 }
 
-// listReferenceRowsV2 answers GET /api/v2/reference-rows (and its /api/v1 path): the page
-// refs.ReferencedByRows reads, shaped as readReferences shapes the whole read. The reader's grants,
-// the page, the excerpts stored on the documents' own mentions among its rows
-// (refs.SetDocumentMentionExcerpts), the documents whose excerpts the whole read gives footnotes
-// (footnotedEdges) and the whole texts of the blocks whose cuts may need one
-// (graphExcerptBlockTexts) are read in one snapshot (inReferenceSnapshot), and nothing is parsed
-// inside it. The page reads the issue's node before any of its list, so an issue of a project the
-// caller may not read is answered 404 having read no link. For a caller that sent Dispatch-Trees: 1
-// each excerpt then carries its tree with the footnotes the whole read gives it
-// (readGraphFootnotes) and without the task-form comments the whole read hides
-// (graphExcerptsHidden), so each row is the bytes the same edge is in the whole read's answer.
 func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[referencedByRowsV2Query](r)
 	ctx, listing, who, ok := s.referencedByListing(w, r, query.referencedByFilter)
@@ -126,7 +86,6 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, referencedByIssueMissing(query.To))
 		return
 	}
-	// An issue is no document's block, so its node's texts take no prefix (readGraphPrefixes).
 	var prefixes graphPrefixes
 	footnotes := s.readGraphFootnotes(ctx, page.Node, footnoted, trees, &prefixes)
 	reader := s.readDisplayTrees(ctx, trees)
@@ -148,17 +107,10 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// referenceReadHooks lets a test act inside a reference read's snapshot, between its read of the
-// reader's grants and its first read of a row.
 type referenceReadHooks struct {
 	afterViewer func()
 }
 
-// inReferenceSnapshot runs read in one repeatable-read, read-only transaction with jit off, as
-// inReferencesListRead reads the whole list, whose first read is the reader's grants
-// (snapshotViewerOf), which it sets as listing's Viewer: the rows and the rule that holds them are
-// read as of one moment, so a grant revoked during the read lets no row of its project through.
-// It answers ctx carrying that reader.
 func (s *server) inReferenceSnapshot(ctx context.Context, listing *refs.ReferencedByQuery, read func(context.Context, pgx.Tx) error) (context.Context, error) {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -187,12 +139,6 @@ func (s *server) inReferenceSnapshot(ctx context.Context, listing *refs.Referenc
 	return held, read(held, tx)
 }
 
-// getReferenceRowCountV2 answers GET /api/v2/reference-row-count (and its /api/v1 path): how many
-// rows the surface's list holds (refs.ReferencedByCount), in one statement that counts them from
-// each link's ids with every check the pages make, and reads no node of a row. The reader's grants,
-// the issue, which the count tests first as the pages read it (refs.ReferencedByIssue), and the
-// count are read in one snapshot (inReferenceSnapshot), the count in one pipeline that plans it
-// generically.
 func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) {
 	filter := v2Query[referencedByCountV2Query](r).referencedByFilter
 	ctx, listing, who, ok := s.referencedByListing(w, r, filter)
@@ -219,11 +165,6 @@ func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, referencedByCountV2{Count: count})
 }
 
-// referencedByListing is the list filter names (referencedByListingOf), for the request's caller:
-// its recorded actor, who, and a context that carries the caller, whose grants the read takes in
-// its own snapshot (inReferenceSnapshot). It writes a refusal itself and answers false: a
-// credential that does not resolve before anything of the query is read, as optionalActor refuses
-// it.
 func (s *server) referencedByListing(w http.ResponseWriter, r *http.Request, filter referencedByFilter) (context.Context, refs.ReferencedByQuery, model.Actor, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -238,19 +179,10 @@ func (s *server) referencedByListing(w http.ResponseWriter, r *http.Request, fil
 	return requestWithViewer(r, actor).Context(), listing, actor.Recorded(), true
 }
 
-// referencedByIssueMissing is the 404 of an issue the list cannot be read of, one that does not
-// exist and one the caller may not read alike, naming only the reference the request sent.
 func referencedByIssueMissing(to string) error {
 	return errorf(apicode.NotFound, "no issue at %s", strings.TrimSpace(to))
 }
 
-// referencedByListingOf is the list filter names: to, read by parseRequestRef, which refuses a
-// value that is no reference 400 INVALID_REFERENCE, and refused so too for a reference to anything
-// but an issue; surface, which the decoder holds to header or details, and refuses missing; and the
-// edge kinds and node kinds, each trimmed as GET /api/v2/references trims its kinds and refused 400
-// INVALID_QUERY where it names none. A kind this build does not know names no edge it lists, so a
-// page of a newer manifest lists what this build holds of what it draws. Its Viewer is left for
-// the caller to set.
 func referencedByListingOf(filter referencedByFilter, origins text.Origins) (refs.ReferencedByQuery, error) {
 	raw := strings.TrimSpace(filter.To)
 	if raw == "" {
@@ -274,7 +206,6 @@ func referencedByListingOf(filter referencedByFilter, origins text.Origins) (ref
 	if len(nodeKinds) == 0 {
 		return refs.ReferencedByQuery{}, errorf(apicode.InvalidQuery, "node_kind is required: the citing node kinds the page draws")
 	}
-	// parseRequestRef refuses every reference TargetOf stores nothing for.
 	target, _ := refs.TargetOf(ref)
 	return refs.ReferencedByQuery{
 		Origins: origins, Issue: target.ID, Surface: refs.ReferencedBySurface(filter.Surface),
@@ -282,7 +213,6 @@ func referencedByListingOf(filter referencedByFilter, origins text.Origins) (ref
 	}, nil
 }
 
-// listedKinds is the kinds values names, each trimmed, the blank left out.
 func listedKinds(values []string) []string {
 	kinds := make([]string, 0, len(values))
 	for _, value := range values {
@@ -293,13 +223,6 @@ func listedKinds(values []string) []string {
 	return kinds
 }
 
-// footnotedEdges is a page's edges as readGraphFootnotes is to read them: the whole read gives
-// footnotes to the excerpts of the first footnoteDocumentsMax documents, in its order, among the
-// excerpts cut from a document's block that call a footnote, so each edge whose excerpt is cut from
-// one and calls one keeps its excerpt here only where its document is one of those
-// (refs.ReferencedByFootnoteDocuments, read through q for listing's viewer), and the rest are drawn
-// from their text alone, as the whole read draws them. edges itself is left as it is: each row
-// still answers its excerpt. A page none of whose excerpts calls a footnote reads no document.
 func footnotedEdges(ctx context.Context, q store.Queryer, who model.Actor, listing refs.ReferencedByQuery, edges []refs.Edge) ([]refs.Edge, error) {
 	if !slices.ContainsFunc(edges, func(edge refs.Edge) bool { _, calls := refs.FootnotedDocumentBlock(edge.GraphEdge); return calls }) {
 		return edges, nil

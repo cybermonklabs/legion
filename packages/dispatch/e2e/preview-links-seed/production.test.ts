@@ -3,14 +3,6 @@ import { describe, expect, test } from "bun:test";
 import { linkCounts, linkSources, throughRateLimit } from "./production";
 import { ISSUE, PRODUCTION } from "./production-shapes";
 
-/**
- * `preview-links-seed/production.ts` is the seeder's read of production. This file holds how it
- * counts the links into an issue by source kind and source project and groups them into the
- * sources the list draws, over the shapes the Go case `TestReferencedBySourceKeysAreTheDrawnGroups`
- * reads with their projects named as production's are (`./production-shapes.ts`), and how it sends
- * a read again while the secrets broker refuses it.
- */
-
 describe("the seeder's reading of production's links", () => {
   test("counts the links by source kind and source project", () => {
     expect(linkCounts(PRODUCTION)).toEqual({

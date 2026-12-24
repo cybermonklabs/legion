@@ -43,27 +43,19 @@ import {
 import { expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
-// Serial: each row reads 200 ms on the page's own clock, and two rows of this file at once on one
-// machine would each slow the other's page past what the row measures.
 test.describe.configure({ mode: "serial" });
 
-/** The bound on each of the click's three clocks. */
 const CLOCK_LIMIT_MS = 200;
 
-/** The new page's Show more once the count has answered: "Show more (N left)". */
 const COUNTED_SHOW_MORE = new RegExp(
   `^${CONTROL_LABELS.show_more} \\(\\d+ ${CONTROL_LABELS.show_more_left}\\)$`,
   "u"
 );
 
-/** One page of the list, as the page read answers it: today's edges in `items`. */
 interface ListPage {
   readonly items?: readonly WholeEdge[];
 }
 
-/** Slows the page's processor four times, as Lighthouse's mobile run does and as
- *  `e2e/issue-page-n-header.e2e.ts`'s reading of the header does, and answers the call that
- *  restores it. */
 async function slowTheProcessor(page: Page): Promise<() => Promise<void>> {
   const cpu = await page.context().newCDPSession(page);
   await cpu.send("Emulation.setCPUThrottlingRate", { rate: 4 });
@@ -73,10 +65,6 @@ async function slowTheProcessor(page: Page): Promise<() => Promise<void>> {
   };
 }
 
-/** Whether `request` reads the rows of the list of what references `reference`: today's whole
- *  read (`GET /api/v1/references?to=<reference>`, which names no `kind`) or one page of the paged
- *  one. The count of the list reads no row, and the reads a page makes of a blocker's or a
- *  spec's own links name a `kind`. */
 function readsTheList(reference: string): (request: Request) => boolean {
   return (request) => {
     const url = new URL(request.url());
@@ -88,8 +76,6 @@ function readsTheList(reference: string): (request: Request) => boolean {
   };
 }
 
-/** A read of the list as a row names it: its method, its route, and the surface and offset a
- *  page read names. */
 function readName(request: Request): string {
   const url = new URL(request.url());
   const surface = url.searchParams.get("surface");
@@ -99,7 +85,6 @@ function readName(request: Request): string {
     : `${request.method()} ${url.pathname}${url.search}`;
 }
 
-/** The rows the answer to `request`, one page of the list, holds, by their keys. */
 async function pageKeys(request: Request, what: string): Promise<string[]> {
   const response = await request.response();
   if (response === null) throw new Error(`${what} got no answer`);
@@ -107,7 +92,6 @@ async function pageKeys(request: Request, what: string): Promise<string[]> {
   return (((await response.json()) as ListPage).items ?? []).map(referencedByRowKey);
 }
 
-/** The times the drawn rows of `panel` say, in their order: each row's own line's first time. */
 function drawnTimes(panel: Locator): Promise<(string | null)[]> {
   return panel
     .locator("[data-reference-rows]")
@@ -116,7 +100,6 @@ function drawnTimes(panel: Locator): Promise<(string | null)[]> {
     );
 }
 
-/** A page signed in as `login` at the project's width, with its processor slowed. */
 async function slowedPage(
   browser: Browser,
   testInfo: TestInfo,
@@ -135,8 +118,6 @@ async function slowedPage(
         try {
           await restore();
         } catch {
-          // Closing the context ends the throttled target too; keep a teardown
-          // failure on the CDP session from hiding the row's own error.
         } finally {
           await context.close();
         }
@@ -149,8 +130,6 @@ async function slowedPage(
   }
 }
 
-/** Prints the time from the click to the first frame in which the new page's Show more names its
- *  count, and keeps it as the row's annotation of type `count-time`. */
 async function noteCountTime(
   page: Page,
   testInfo: TestInfo,
@@ -163,11 +142,6 @@ async function noteCountTime(
   testInfo.annotations.push({ description: `${said} ${login}`, type: "count-time" });
 }
 
-/**
- * Reads the three clocks of the click on the page's own clock (`e2e/act-clocks.ts`): click to the
- * panel drawn, click to the read of the first page sent, and that read's answer to its rows drawn.
- * Each is printed, kept as the row's annotation, and held to 200 ms.
- */
 async function holdThreeClocks(
   page: Page,
   testInfo: TestInfo,
@@ -194,16 +168,6 @@ async function holdThreeClocks(
   }
 }
 
-/**
- * Clicks `surface`'s control of the list as `login` and holds what the click and its first page
- * owe: the first read the click sends is one page of that surface's rows, which is the row's first
- * assertion; the click's three clocks, and on the new page the time to the count in Show more, are
- * read next, before the row's other work reaches the page; the first page answers the first
- * `PAGE_ROWS` rows the surface draws of today's whole read, less the rows withheld from `login`;
- * the list draws them; no other page is read while the page stands; and a press of the control
- * under the rows reads the next page and draws rows 21 to 40. On the new page the list's count
- * answers beside the first page, and the control names it once it has.
- */
 async function firstPageAndNext(
   browser: Browser,
   testInfo: TestInfo,
@@ -234,8 +198,6 @@ async function firstPageAndNext(
     );
     await control.click();
 
-    // The request is read in this process, not in the page, so the assertion on it changes no
-    // clock below.
     const first = await firstRead;
     expect(
       readName(first),
@@ -266,8 +228,6 @@ async function firstPageAndNext(
     } else {
       await expect(more).toHaveText(CONTROL_LABELS.show_more);
     }
-    // No page is read before the press, a page timer's read included: the page's timers run, and it
-    // goes quiet with the first page alone read.
     await expectNothingLater(page, traffic, () => expect(more).toBeVisible());
     expect(pageReads.map(readName), `${what} read a page the reader did not ask for`).toEqual([
       `GET ${PAGE_ROUTE} surface=${surface} offset=0`,
@@ -302,8 +262,6 @@ async function firstPageAndNext(
 }
 
 // SLOW(>=2s): fifty links written through the API, then for each of two readers one load of
-// today's issue page, the click's three clocks read on the page's own clock and two reads of the
-// list's pages, all with the processor slowed four times.
 test("today's header opens Referenced by on its first page from one first-page read, holds the three clocks of INFRA-1196's R43 on the click, and Show more reads the next @phone", async ({
   browser,
 }, testInfo) => {
@@ -313,8 +271,6 @@ test("today's header opens Referenced by on its first page from one first-page r
 });
 
 // SLOW(>=2s): fifty links written through the API, then for each of two readers one load of the
-// new issue page, the click's three clocks and the time to its count read on the page's own clock,
-// two reads of the list's pages and one of its count, all with the processor slowed four times.
 test("the new page's References opens Referenced by on its first page from one first-page read, holds the three clocks of INFRA-1196's R43 on the click, and Show more reads the next @phone", async ({
   browser,
 }, testInfo) => {

@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// closureOrigins are the origins the oracle names the nodes under, so a dashboard URL is a
-// reference a name is cut around (resolvedNode.name).
 var closureOrigins = text.NewOrigins("https://dispatch.example")
 
 // The references read (Closure) answers, for every reader of edgeReaders, what main 2847aebb's
@@ -92,9 +90,6 @@ func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
 		seedMovedDocument(t, database.Pool)
-		// The refs table preserves its source kind and has no constraint excluding block. These
-		// direct rows exercise that arm of Closure, independently of block_refs' source-to-document
-		// reduction. The outside document provides a second block that main must resolve.
 		seedInOneTransaction(t, ctx, database.Pool, "direct block references", []struct{ what, statement string }{
 			{"create an outside document", `
 				insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
@@ -148,8 +143,6 @@ func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 	})
 }
 
-// requireMainsAnswer reads issueKey's references for who through Closure and through
-// main2847aebbClosure, fails t where the two answer otherwise, and answers main's as JSON.
 func requireMainsAnswer(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, issueKey string) string {
 	t.Helper()
 	want, err := main2847aebbClosure(t, ctx, q, who, issueKey, closureOrigins)
@@ -167,8 +160,6 @@ func requireMainsAnswer(t *testing.T, ctx context.Context, q store.Queryer, who 
 	return wantJSON
 }
 
-// requireEveryListHolds fails t unless references holds members, links, and linked-from rows of a
-// document, a comment, an ask and a message.
 func requireEveryListHolds(t *testing.T, name string, references References) {
 	t.Helper()
 	if len(references.Members) == 0 || len(references.Links) == 0 || len(references.LinkedFrom) == 0 {
@@ -186,7 +177,6 @@ func requireEveryListHolds(t *testing.T, name string, references References) {
 	}
 }
 
-// marshalReferences is references as the routes write it.
 func marshalReferences(t *testing.T, references References) string {
 	t.Helper()
 	encoded, err := json.Marshal(references)
@@ -196,7 +186,6 @@ func marshalReferences(t *testing.T, references References) string {
 	return string(encoded)
 }
 
-// referencesDiff names the first rows of each list where got and want part, as JSON.
 func referencesDiff(t *testing.T, got, want References) string {
 	t.Helper()
 	lines := func(rows any) []string {
@@ -245,7 +234,6 @@ func referencesDiff(t *testing.T, got, want References) string {
 	return strings.Join(problems, "\n")
 }
 
-// firstRows is the first n of rows, or all of them.
 func firstRows(rows []string, n int) []string {
 	return rows[:min(n, len(rows))]
 }

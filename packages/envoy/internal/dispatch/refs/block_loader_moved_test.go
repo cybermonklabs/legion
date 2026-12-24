@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// seedMovedDocument writes project MOV with issues MOV-1 and MOV-2 and two documents of MOV-1,
-// moved and stays, each of three blocks b1 to b3 whose node ids are the document's ref_key then,
-// '#' and the block id; each block mentions MOV-1 from a block_refs row that names no node. It then
-// moves MOV-1/moved to MOV-2, which rewrites its ref_key to MOV-2/moved (the artifacts_ref_key
-// trigger, migration 0071) and leaves its blocks' node ids and links as they were written. It fails
-// t unless the move rewrote the ref_key.
 func seedMovedDocument(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -66,8 +60,6 @@ func TestTheBlockLoaderAnswersAsMainOnceADocumentMoves(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedMovedDocument(t, database.Pool)
-	// Documents no row holds, each named by one id, so a list holds a block or two of each of
-	// many documents, the shape a list of links has.
 	strangers := func(n int) []string {
 		ids := make([]string, 0, n)
 		for index := range n {
@@ -166,8 +158,6 @@ func TestTheEdgeReadResolvesBlocksAsMain2847aebb(t *testing.T) {
 	}
 }
 
-// resolvedNodesJSON is nodes as JSON, each node with the text its loader read and the sum of that
-// text, in the order of their keys.
 func resolvedNodesJSON(t *testing.T, nodes map[[2]string]resolvedNode) string {
 	t.Helper()
 	type entry struct {

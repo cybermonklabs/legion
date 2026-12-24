@@ -1,35 +1,24 @@
-/** What the seeder waits on the preview Job for: its `PREVIEW-TUPLES` lines, read from the pod's
- *  log with kubectl's time on each, the loop that writes rounds until a line reaches a stand-in's
- *  target, and the private stand-in project made private. */
 import { compareTimestamps, isTimestamp } from "../../web/src/lib/timestamps";
 import { PRIVATE_STAND_IN } from "./plan";
 import { UsageError } from "./usage-error";
 
-/** The line the preview Job prints for each issue of the stand-ins' project every 30 s. */
 const TUPLES_LINE = /^PREVIEW-TUPLES ([A-Z][A-Z0-9]*-[1-9][0-9]*) ([0-9]+)$/;
 
-/** The `PREVIEW-TUPLES <key> <n>` line `line` holds, or undefined for any other line. */
 export function parseTuplesLine(line: string): { key: string; tuples: number } | undefined {
   const read = TUPLES_LINE.exec(line.trim());
   return read === null ? undefined : { key: read[1] as string, tuples: Number(read[2]) };
 }
 
-/** What one round of tuple writes did to the stand-in's block links: the links its new document
- *  holds, the links the new version of the round before's document no longer holds, and how many
- *  of those that version points at the decoy issue instead. */
 export interface RoundWrites {
   readonly written: number;
   readonly removed: number;
   readonly retargeted: number;
 }
 
-/** A round of tuple writes, with the stand-in's count of tuples read after it. */
 export interface TuplesRound extends RoundWrites {
   readonly tuples: number;
 }
 
-/** A stand-in's tuples: the target, the count read before this run's first round and the last one
- *  read (null where no target asked for a read), and each round this run wrote. */
 export interface TuplesReport {
   readonly target: number;
   readonly before: number | null;
@@ -37,12 +26,6 @@ export interface TuplesReport {
   readonly rounds: readonly TuplesRound[];
 }
 
-/** Writes rounds with `write` until `nextTuples`, which answers the stand-in's tuples once a new
- *  count of them stands in the preview's log, reaches `target`, or `rounds` rounds are written.
- *  With `changeOnce`, it also goes on past the target until a round removes and retargets links,
- *  since a count reached by writes alone lacks the history of production's links, which were
- *  written and then removed or changed. Answers the count read before the first round, the last
- *  count read, and each round written. */
 export async function churnUntil(options: {
   readonly target: number;
   readonly rounds: number;
@@ -63,8 +46,6 @@ export async function churnUntil(options: {
   return { before, last, rounds };
 }
 
-/** Waits until `status`, the reader's status on an issue of the private stand-in project, is 404,
- *  asking every `intervalMs` until `timeoutMs` has passed; then throws. */
 export async function waitUntilPrivate(options: {
   readonly status: () => Promise<number>;
   readonly intervalMs: number;
@@ -88,13 +69,8 @@ export async function waitUntilPrivate(options: {
   }
 }
 
-/** How long after the log command ended it is run again. */
 const LOG_AGAIN_MS = 1000;
 
-/** The time and the `PREVIEW-TUPLES <key> <n>` line that `line` holds, a line of the log command
- *  run with `--timestamps`, which writes each line's RFC 3339 time and a space before it; undefined
- *  for any other line. A `PREVIEW-TUPLES` line with no time is a usage error: its copies cannot be
- *  told from each other, so a count that did not move would read as no new line. */
 export function parseTimedTuplesLine(
   line: string
 ): { at: string; key: string; tuples: number } | undefined {
@@ -112,12 +88,7 @@ export function parseTimedTuplesLine(
   return undefined;
 }
 
-/** The preview Job's `PREVIEW-TUPLES` lines, as the log command prints them with kubectl's times,
- *  the command run again a second after it ends. A line of a key is new where its time is later
- *  than that of the key's newest line read, so a run that prints the whole log again, a log the
- *  kubelet rotated, a `--since` window and a follow each read every line once. */
 export class TuplesLog {
-  /** Each key's newest line read: its time, its count, and how many new lines of the key came. */
   private readonly newest = new Map<string, { at: string; tuples: number; lines: number }>();
   private failure: Error | undefined;
   private process: Bun.Subprocess<"ignore", "pipe", "inherit"> | undefined;
@@ -152,7 +123,6 @@ export class TuplesLog {
         if (!this.stopped) await Bun.sleep(LOG_AGAIN_MS);
       }
     } catch (error) {
-      // Nothing awaits this loop: the waiting `next` throws what stopped it.
       this.failure = error instanceof Error ? error : new Error(String(error));
       this.stop();
       this.wake?.();
@@ -168,7 +138,6 @@ export class TuplesLog {
     this.wake?.();
   }
 
-  /** The count of `key` the next new line read after now names, waiting at most `timeoutMs`. */
   async next(key: string, timeoutMs: number): Promise<number> {
     const before = this.newest.get(key)?.lines ?? 0;
     const until = Date.now() + timeoutMs;

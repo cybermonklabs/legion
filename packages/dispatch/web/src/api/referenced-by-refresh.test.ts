@@ -17,40 +17,20 @@ import { eventRefreshTargets, unknownEventTargets } from "./event-refresh";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
-// An issue's Referenced by list is read a page at a time on both issue pages
-// (`features/refs/referenced-by-pages.ts`): its pages under `["referenced-by", <issue>, <surface>]`
-// and, on the new page, its count under `["referenced-by-count", <issue>, <surface>]`, two families
-// of their own beside the whole read's panel, `["references", "to", <issue>]`. Each event that
-// refreshes that panel refreshes the issue's pages too, or the list would draw rows its panel no
-// longer holds. A read of the first page reads the count, so a refresh chooses a count only where
-// it chooses no page of its issue and surface: where none is held, and where the rule tests the
-// rows the pages hold, finds none of them, and the last page held says rows follow it, among which
-// the changed edge can stand.
-
 const ISSUES = ["CORE-0", "CORE-1", "CORE-8", "CORE-9"] as const;
 type Issue = (typeof ISSUES)[number];
 
-/** An issue whose list the cache holds in the odd shapes a held value can take: header pages
- *  holding no page, a details page whose rows are null, and a count of none, with no panel. Every
- *  rule's check runs over them as over the others. */
 const ODD = "CORE-7";
 
-/** An issue whose count the cache holds while it holds no page of its list: the list was closed
- *  long enough for its pages to leave the cache. */
 const UNHELD = "CORE-5";
 
-/** A document of CORE-3, a block of which cites CORE-8. */
 const DOCUMENT = "11111111-1111-4111-8111-111111111111";
-/** A document of project CORE on no issue, a block of which cites CORE-9. */
 const PROJECT_DOCUMENT = "22222222-2222-4222-8222-222222222222";
-/** A comment on CORE-2, a block of which cites CORE-1. */
 const COMMENT = "33333333-3333-4333-8333-333333333333";
-/** A message on CORE-2. */
 const MESSAGE = "44444444-4444-4444-8444-444444444444";
 
 const referenceOf = (key: string) => `dispatch://${key}`;
 
-/** The reads of one issue's list a refresh can reach. */
 const READS = {
   count: (key: string): QueryKey => ["referenced-by-count", referenceOf(key), "details"],
   details: (key: string): QueryKey => ["referenced-by", referenceOf(key), "details"],
@@ -67,9 +47,7 @@ const edge = (kind: string, node: object) => ({
   source_seq: 1,
 });
 
-/** CORE-1, the issue each issue edge comes from: CORE-0's child, which waits on CORE-9. */
 const FROM_ISSUE = { id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: "dispatch://CORE-1" };
-/** A block of the document `document` (`slug` of `owner`), with `parent` the document. */
 const documentBlock = (document: string, address: string) => ({
   block_id: "b1",
   document: address,
@@ -92,8 +70,6 @@ const FROM_COMMENT_BLOCK = {
   ref: `dispatch://CORE-2/comment/${COMMENT}#b-b1`,
 };
 
-/** The edges into `key` the whole read holds: one from an issue, one from a block of a document,
- *  or one from a block of a comment. */
 function edgesInto(key: Issue): readonly object[] {
   switch (key) {
     case "CORE-0":
@@ -115,22 +91,16 @@ const nodeOf = (key: string) => ({
   ref: referenceOf(key),
 });
 
-/** The page `GET /api/v1/reference-rows` answers for `key`'s list, holding `items`. */
 function pageOf(key: string, items: readonly object[] | null, more = false) {
   return { items, limit: 20, more, node: nodeOf(key), offset: 0, sources: [], total: null };
 }
 
-/** Where the pages of one issue stop short of the edges its whole read holds: they hold the
- *  first `held` of them, and their last page says whether rows follow it (`more`). */
 interface Cut {
   readonly issue: Issue;
   readonly held: number;
   readonly more: boolean;
 }
 
-/** What the cache holds of each issue's list: its panel, its pages on each surface and its count,
- *  each holding the same rows unless `cut` says otherwise; the odd shapes of `ODD`'s; and the count
- *  alone of `UNHELD`'s. */
 function held(cut?: Cut): readonly { readonly data: unknown; readonly key: QueryKey }[] {
   return [
     ...ISSUES.flatMap((key) => {
@@ -152,13 +122,9 @@ function held(cut?: Cut): readonly { readonly data: unknown; readonly key: Query
 }
 
 interface Reached extends Record<Read, Issue[]> {
-  /** Whether the refresh reached the count of `UNHELD`, which holds no page. */
   readonly unheldCount: boolean;
 }
 
-/** Caches every issue's reads, refreshes for `targets`, and answers which issues' reads of each
- *  kind the refresh reached. Each check of a target runs over every held value its key reaches,
- *  `ODD`'s among them, and none may throw. */
 function reachedBy(targets: readonly RefreshTarget[], cut?: Cut): Reached {
   const client = new QueryClient();
   try {
@@ -198,7 +164,6 @@ function event(
   } as unknown as DispatchEvent;
 }
 
-/** An `issue.updated` of CORE-1 as the server writes it, naming what it moved. */
 function issueUpdate(changed: readonly string[], fields: Record<string, unknown>): DispatchEvent {
   return event("issue.updated", {
     assignee: null,
@@ -216,7 +181,6 @@ function issueUpdate(changed: readonly string[], fields: Record<string, unknown>
   });
 }
 
-/** A write of the project document, which belongs to no issue. */
 function projectDocumentEvent(type: DispatchEvent["type"]): DispatchEvent {
   return event(
     type,
@@ -226,9 +190,6 @@ function projectDocumentEvent(type: DispatchEvent["type"]): DispatchEvent {
   );
 }
 
-/** One event a rule of `api/event-refresh.ts` reads, and whether that rule chooses the reads it
- *  refreshes by testing what a held read holds (`referencePanels`), which it then does for a held
- *  count of no held page too. */
 interface Row {
   readonly name: string;
   readonly targets: readonly RefreshTarget[];
@@ -346,7 +307,6 @@ const KNOWN_ROWS: readonly Row[] = [
   ),
 ];
 
-/** The events `event-compatibility.test.ts` reads as unknown ones, by the scope each names. */
 const UNKNOWN_EVENTS: Readonly<Record<string, readonly [unknown, boolean]>> = {
   issue: [{ issue_key: "CORE-1", project: "CORE" }, true],
   "issue in the payload": [{ payload: { issue_key: "CORE-1" } }, true],
@@ -391,9 +351,6 @@ for (const { name, targets, testsHeldReads } of ROWS) {
   });
 }
 
-// The rows above hold the pages to the panel, so a rule that reached no panel would hold nothing:
-// the known events reach the panels each rule chooses, by its key, by its node and by an edge it
-// lists, and the unknown events of an issue reach its own.
 test("the events above reach the panels their rules choose: by key, by node and by a listed edge", () => {
   const panels = (name: string) => {
     const row = ROWS.find((each) => each.name.startsWith(name));
@@ -419,10 +376,6 @@ test("the events above reach the panels their rules choose: by key, by node and 
   });
 });
 
-// The changed edge stands past the pages held: the whole read holds it, the pages do not. Where
-// the last page held says rows follow it, the edge can be among them, so the count is read again
-// while no page held moves; where it says none follow, the pages hold every row and nothing of the
-// list moves.
 const PAST: readonly { readonly name: string; readonly cut: Omit<Cut, "more"> }[] = [
   { cut: { held: 0, issue: "CORE-8" }, name: "a document of the issue removed" },
   { cut: { held: 1, issue: "CORE-9" }, name: "a project document removed" },
@@ -445,16 +398,12 @@ for (const { cut, name } of PAST) {
   }
 }
 
-/** The row of `ROWS` whose name starts with `name`. */
 function rowNamed(name: string): Row {
   const row = ROWS.find((each) => each.name.startsWith(name));
   if (row === undefined) throw new Error(`no row is named ${name}`);
   return row;
 }
 
-// A rule that tests a held read's node alone names no edge, so no edge it changed can stand past
-// the pages held: where it chooses no page of an issue's list, it chooses no count of it either,
-// whatever the last page held says follows it.
 const NODE_ONLY = [
   "a comment's edit",
   "a reply to a block of a comment",
@@ -470,10 +419,6 @@ for (const name of NODE_ONLY) {
   });
 }
 
-// The list on the new page reads its count with each read of its first page, so a refresh chooses
-// the count only where it chooses no page of the same list: an event that chooses the pages
-// chooses no count, and an edge that can stand past the pages held, or a list of no page held,
-// chooses the count alone.
 test("an event that chooses an issue's details pages chooses no count, and an edge past the pages held or a list of no held page chooses the count alone", () => {
   const pages = reachedBy(rowNamed("a child added to the issue").targets);
   const past = reachedBy(rowNamed("a document of the issue removed").targets, {
@@ -497,11 +442,6 @@ test("an event that chooses an issue's details pages chooses no count, and an ed
   });
 });
 
-/**
- * CORE-0's list as the new page holds it while open: its first page and its count, each read by an
- * observer, both active and fresh. Each read answers as it is sent, but for a count read the case
- * holds (`holdCount`), and `reads` names each in the order it was sent.
- */
 function openDetailsList() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const reference = referenceOf("CORE-0");
@@ -511,7 +451,6 @@ function openDetailsList() {
     | undefined;
   const page = spyOn(api, "getReferencedByPage").mockImplementation(async (query) => {
     reads.push(`page ${query.offset}`);
-    // The page holds only the fields the rules read, as every held value of this file does.
     return pageOf("CORE-0", edgesInto("CORE-0")) as unknown as ReferencedByPage;
   });
   const count = spyOn(api, "getReferencedByCount").mockImplementation(() => {

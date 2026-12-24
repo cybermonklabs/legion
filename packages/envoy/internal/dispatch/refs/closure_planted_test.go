@@ -11,27 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// referencesPlantsSQL plants links into the issue {key} and its own content from nodes some
-// readers may not read, beside the reader matrix's membership (edgeReaders). It needs the shape
-// of {key} written first (referencesShapeSQL), whose near issues NEAR-1 to NEAR-3 and own document
-// d1 and own comment 1 the links name.
-//
-// The readers' membership: alice, bob and carol are full members, and frank a restricted
-// (limited) one. HIDE is a private project owned by alice, whose access list names carol.
-//
-// From nodes reserved for other-author, in the public project NEAR, so that the author reservation
-// alone is what keeps them from the readers:
-//   - a comment of NEAR-1 that mentions {key} from its block b0 and its own row;
-//   - a document of NEAR-1 (plant-reserved) whose row mentions {key} and whose block c0 links block
-//     b1 of {key}'s document d1;
-//   - block b0 of a public comment of NEAR-2, the comment's one link into {key}'s content, to block
-//     b1 of {key}'s own comment 1;
-//   - block c0 of a public document of NEAR-3 (plant-reserved-block), the document's one link
-//     into {key}'s content, to block b1 of {key}'s document d1.
-//
-// From the private project HIDE, by nodes no author reserves: a comment of HIDE-1 that mentions
-// {key} from its block b0 and its own row, and a document of HIDE-1 (hidden) whose row mentions
-// {key} and whose block c0 links block b1 of {key}'s document d1.
 const referencesPlantsSQL = `
 insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full'), ('carol', 'full'), ('frank', 'restricted'), ('other-author', 'full')
   on conflict (email) do update set member_kind = excluded.member_kind;
@@ -83,21 +62,14 @@ insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by
   from artifacts a where a.id = md5('{key}-plant-reserved-block-doc')::uuid;
 `
 
-// referencesPlants is the sources of the links seedReferencesPlants planted, each as the node a
-// linked-from row names: the reserved ones, which no reader of edgeReaders may read, and the
-// private project's.
 type referencesPlants struct {
 	reserved, private []plantedSource
 }
 
-// plantedSource is a planted link's source as a linked-from row names it: its kind and its id, and
-// what it is, for a failure.
 type plantedSource struct {
 	kind, id, what string
 }
 
-// seedReferencesPlants writes referencesPlantsSQL for the issue key into pool in one transaction,
-// analyzes, and answers the sources it planted.
 func seedReferencesPlants(t *testing.T, pool *store.Pool, key string) referencesPlants {
 	t.Helper()
 	ctx := context.Background()
@@ -126,7 +98,6 @@ func seedReferencesPlants(t *testing.T, pool *store.Pool, key string) references
 	}
 }
 
-// linkedFrom says which of sources references' linked-from rows name.
 func linkedFrom(references References, sources []plantedSource) []plantedSource {
 	var named []plantedSource
 	for _, source := range sources {
@@ -139,9 +110,6 @@ func linkedFrom(references References, sources []plantedSource) []plantedSource 
 	return named
 }
 
-// plantedReads seeds the sparse shape of SHAPE-1 and its plants into a database of its own, and
-// answers, for each reader of readers, main 2847aebb's read and the read's (Closure) of SHAPE-1,
-// failing t where the two differ as JSON.
 func plantedReads(t *testing.T, readers []model.Actor) (referencesPlants, map[string][2]References) {
 	t.Helper()
 	ctx := context.Background()

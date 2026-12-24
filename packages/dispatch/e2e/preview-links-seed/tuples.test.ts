@@ -3,12 +3,6 @@ import { settled, timeLeft } from "@legion/test-fixtures/wait";
 
 import { churnUntil, parseTimedTuplesLine, parseTuplesLine, TuplesLog } from "./tuples";
 
-/**
- * `preview-links-seed/tuples.ts` is what the seeder waits on the preview Job for. This file holds
- * its read of the Job's `PREVIEW-TUPLES` lines, its stop once they reach a target, and its read of
- * those lines by kubectl's time on each, from a stand-in log command of this file's own.
- */
-
 describe("the seeder's tuple writes", () => {
   test("reads the preview Job's PREVIEW-TUPLES lines, and no other", () => {
     expect(parseTuplesLine("PREVIEW-TUPLES ACME-12 4890")).toEqual({
@@ -109,24 +103,16 @@ describe("the seeder's tuple writes", () => {
   });
 });
 
-/** A line of the preview's log as `kubectl logs --timestamps` prints it, at second `second` of one
- *  minute. */
 function logLine(second: number, tuples: number): string {
   return `2026-12-19T02:03:${String(second).padStart(2, "0")}.352277354Z PREVIEW-TUPLES ACME-170 ${tuples}`;
 }
 
-/** One run of the stand-in log command: what it prints, as the test hands it out, and when it
- *  began. */
 interface ScriptedRun {
   readonly began: ReturnType<typeof Promise.withResolvers<void>>;
   readonly stream: ReadableStream<Uint8Array>;
   readonly print: ReadableStreamDefaultController<Uint8Array>;
 }
 
-/** A stand-in for the command that prints the preview pod's log: each run of it is a `bun` process
- *  that prints what the test hands out as that run, in the order of the runs, and ends when the
- *  test ends that run. TuplesLog starts a run only after the one before it ended and was read, so
- *  a run that began says the run before it was read whole. */
 function scriptedLog() {
   const runs: ScriptedRun[] = [];
   const run = (index: number): ScriptedRun => {
@@ -161,7 +147,6 @@ function scriptedLog() {
       "-e",
       `const answer = await fetch(${JSON.stringify(server.url.href)}); for await (const chunk of answer.body) process.stdout.write(chunk);`,
     ],
-    /** Run `index`, counted from 1, prints `lines`, and ends unless it is a follow. */
     print(index: number, lines: readonly string[], { follow = false } = {}): void {
       const { print } = run(index - 1);
       print.enqueue(encoder.encode(lines.map((line) => `${line}\n`).join("")));
@@ -215,7 +200,6 @@ describe("the seeder's read of the preview's log", () => {
       scripted.print(2, [logLine(43, 1900)]);
       await scripted.began(3);
       scripted.print(3, [logLine(43, 1900), logLine(44, 1910)]);
-      // Had the second run's copy counted, the read would have answered its 1900.
       expect(await next).toBe(1910);
     } finally {
       log.stop();

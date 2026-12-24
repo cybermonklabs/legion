@@ -1528,21 +1528,6 @@ var requiredGraphIndexes = []requiredGraphIndex{
 	},
 }
 
-// laterGraphNodesIndexes are the indexes of graph_nodes a migration after the first declares. A
-// table of a deployment already holds rows by then, so each is held to the one build that does not
-// stop the store's writers while it scans: `create index concurrently` in a migration of its own
-// that runs outside the runner's transaction (`-- pgmigrate:non-transactional`,
-// pgmigrate/nontransactional.go). graph_nodes_project is the read of one project's nodes by kind
-// (20261116015042 gave graph_nodes its project_key), graph_nodes_proposed the read of the
-// nodes at proposed under one issue (api/node_state.go, issueProposedQuery), which holds the few
-// rows at that state alone, graph_nodes_interaction_live the sweep's read of the runs past the
-// hour whose row is gone (api/going.go, goingRowlessRuns), which holds the interaction nodes of
-// the source going_requests not gone, about an hour of runs, graph_nodes_hidden the read of
-// the nodes of a kind that refs.VisibleKind can refuse, which each set of hidden nodes of a search
-// at a past time reads (20261207023303, api's searchAsOfHiddenNode), and graph_nodes_unlike_absent
-// the read of the rows of a list of nodes other than blocks that answer otherwise than a node the
-// store holds no row of, which each node loader of refs but the block loader reads for its list
-// (20261221080856, refs' visibleStoredRows).
 var laterGraphNodesIndexes = []requiredGraphIndex{
 	{
 		name: "graph_nodes_project", table: "graph_nodes",

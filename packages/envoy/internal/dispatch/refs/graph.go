@@ -57,23 +57,11 @@ type Query struct {
 	// one of its current blocks, and no block: a citing document is listed by its own edges,
 	// and an ask that cites it from a part by its ask row (asksCitingTheDocument).
 	WholeDocuments bool
-	// onlyEdges, viewer and blocks restrict the read for the paged Referenced by list
-	// (referenced_by.go), the one caller that sets them; unset, the statement and its arguments
-	// are the read's own, byte for byte (edgeRowsStatement), and so are its block loader's.
-	//
-	// onlyEdges keeps the edges it names, each by its kind and its other end's kind and id as the
-	// read answers them (inEdgeKey).
-	onlyEdges []inEdgeKey
-	// viewer holds an in read's sources to the reader's access rule (sourceReadable). A viewer
-	// that reads every project (All) restricts nothing.
-	viewer *model.Viewer
-	// blocks is the scope the read's blocks are answered in, the whole read's where the read
-	// names only some of its blocks (loadBlockNodesIn); nil answers them in the read's own.
-	blocks *blockScope
+	onlyEdges      []inEdgeKey
+	viewer         *model.Viewer
+	blocks         *blockScope
 }
 
-// inEdgeKey names one edge of a read by the columns its row answers it by, beside its time: its
-// kind and the kind and id of its other end, the source of an inbound edge.
 type inEdgeKey struct {
 	kind, fromKind, fromID string
 }
@@ -497,8 +485,6 @@ func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Q
 	registry := nodeRegistry
 	if query.blocks != nil {
 		scope := *query.blocks
-		// The scope counts no block the reader may not read (readBlockScope), so neither does the
-		// read: one block alone is read as ids[0], and two or more keep the documents their ids name.
 		registry = withLoaders(map[string]nodeLoader{BlockNodeKind: func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 			readable, err := readableBlocks(ctx, q, who, scope.reader, ids)
 			if err != nil || len(readable) == 0 {
@@ -575,58 +561,6 @@ func excerptSourceOf(node resolvedNode) ExcerptSource {
 // statement's text from its first token, and so drops a comment before it.
 const EdgesTag = "/* refs.Edges */"
 
-// readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
-// narrow (edgeRowsStatement). A document's, comment's, message's or ask's read adds the edges at
-// its blocks — an ask's parts among them (see Query) — and every inbound read lists an item's
-// mention from the block holding it (heldByABlock). A whole-document read lists each citer by its
-// item instead, an ask citing the document from a part included (asksCitingTheDocument). The
-// statement it sends opens with `select` and then EdgesTag.
-//
-// An inbound read's arm over the node's blocks reads the node's current block ids once, and then
-// each link table by its index of targets for each id (keyedBlockArm), never graph_edges with
-// to_id in those ids: the planner does not push that set into the view's arms, so that form read
-// refs by to_kind alone and hash-joined every block of that kind before a semi-join kept the
-// node's own. Measured at --scale 1 with jit off, it took 165 of the 166 ms of the statement for
-// the seed's root message with the most replies and 205 of the 261 ms of the one for the seed's
-// anchored document, and it grew with every block link of that kind in the database. The arm over
-// the node itself reads graph_edges by to_kind and to_id, which reach each arm's index.
-//
-// Every arm carries the visibility predicate of the end it answers, bound from the registry
-// (visibility.go) and never applied to the rows in Go: an edge whose far end who may not see is
-// no row of this read, and neither is one at a block who may not see. Each predicate is bound
-// through the gate (authorOnlyGate), so it reads `graph_nodes` only for an end that can be
-// reserved for its author: the far end of an edge, whose kind is a column, is tested on its kind
-// in SQL first, and an end whose kind is a literal of the build - a block of the node read, or the
-// block holding an edge out of it - binds its kind's predicate only where the gate keeps it
-// (gatedKind): a document's block does, and a block of an ask, a comment or a message, which the
-// store reserves for nobody, binds none. The count binds each source's predicate whole
-// (BacklinkCounts), which the gate equals on every row a writer stores, so a count and the list
-// behind it agree on every such row.
-//
-// The node's own kind is written into the statement as a literal and only its id is bound, as
-// the count writes the kind it counts for (backlinkCountSQL). graph_edges is a union of
-// arms, most of which fix their from_kind and to_kind as literals of their own, and a kind the
-// statement states lets the planner throw every arm that cannot match away before it plans it.
-// With the kind bound instead, it can only do that while it plans for the values in hand, so
-// Postgres finds its generic plan far dearer than the custom one, keeps making a custom plan
-// for every execution, and the read pays for planning the whole view again every time:
-// measured on this pod over the chain of 200 blocks, 6.9 ms a step of which 6.5 ms was that
-// planning, against 0.4 ms a step once the statement is one plan the connection keeps.
-//
-// An inbound read compares the far end with its id as a value Postgres reads once, before the
-// read, `(select $1::text)`, and not with $1 itself, so the plan it makes for the id in hand is the
-// plan it makes for any id. With $1, the custom plan of a node with a handful of edges into it is
-// costed far below the generic plan, whose estimate of the edges into a node is the store's
-// average (the 5,000 into one node of the read-cost corpus among them), while the custom plan of
-// that 5,000-edge node costs far above it. Postgres keeps the generic plan or a custom plan for
-// each execution by comparing the two costs over the executions each pooled connection has made of
-// the statement, so which plan a read got depended on which nodes that connection happened to read
-// first: a connection that had read the 5,000-edge node kept the generic plan, 1.5 ms; one that
-// had read only small nodes planned the whole view again for every execution, 20 ms (on this pod,
-// for a node with 7 edges into it). With the id read as a value, the custom plan is the generic
-// plan, every connection keeps the generic plan from its sixth execution on, and that plan walks
-// graph_tuples_as_of_in and the arms' own indexes keyed on the far end, as the custom plan did
-// (check c-read-cost).
 func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]edgeRow, error) {
 	if !slices.Contains(nodeKinds, query.Kind) {
 		// A kind no loader resolves is the address of no node this build knows, and the
@@ -659,17 +593,8 @@ func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Q
 	return edges, nil
 }
 
-// edgeRowsOrder is the order readEdgeRows reads the rows of edgeRowsStatement in.
 const edgeRowsOrder = " order by created_at desc, kind, other_kind, other_id, at_block"
 
-// edgeRowsStatement is readEdgeRows' statement for query, whose kind is one nodeKinds holds, with
-// no order, which readEdgeRows adds (edgeRowsOrder); its arguments, as readEdgeRows' comment
-// describes them; and seen, the placeholder of the acting credential every predicate it renders
-// names. The two restrictions of the paged Referenced by list (Query.onlyEdges, Query.viewer) each
-// add a condition over the rows' own columns, kind, other_kind and other_id, which Postgres pushes
-// into every arm of graph_edges as it pushes to_kind and to_id; unset, the statement and its
-// arguments are the whole read's, byte for byte. ReferencedByCount counts its rows
-// (referencedByCountStatement).
 func edgeRowsStatement(who model.Actor, query Query) (statement string, args []any, seen string, err error) {
 	if query.viewer != nil && query.Direction != "in" {
 		return "", nil, "", errors.New("read graph edges: the reader's access rule holds the sources of an in read alone")
@@ -705,13 +630,6 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
 		}
 		if len(query.onlyEdges) > 0 {
-			// The restriction below tests other_id, which is edgeFrom over g.from_id, and the
-			// tuple arm's kind is computed, so neither test passes the distinct on of that arm:
-			// it would sort out the current tuple, join its node and probe its block for every
-			// tuple into the issue before the batch kept a few. This test names the sources on
-			// g.from_id itself, a key of that distinct on, so Postgres tests it there. Its other_id
-			// is g.from_id for every source but a document, whose ref_key edgeFrom reads back as
-			// a uuid, so a document keeps the test below alone and the test drops no row it keeps.
 			ids := make([]string, len(query.onlyEdges))
 			for index, edge := range query.onlyEdges {
 				ids[index] = edge.fromID
@@ -806,23 +724,9 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	}
 	bind := binder(&args)
 	if query.viewer != nil {
-		// other_kind and other_id are the source's kind and its id as the from side spells it
-		// (edgeFrom): the access rule reads the same row the source's own loader reads.
 		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", seen, readerArgument(bind, *query.viewer)))
 	}
 	if len(query.onlyEdges) > 0 {
-		// The restriction is the edges' kinds, their sources' kinds and their sources' ids, each
-		// an array. Each column's test of its array is a condition on one column of e, which
-		// Postgres pushes into each arm of graph_edges whose column it is, so such an arm reads
-		// only the rows of the sources named, by an index of its own where it has one, and an arm
-		// whose literal kind no named edge has reads nothing; the tuple arm, which computes its
-		// kind under a distinct on, takes the test of g.from_id the in arm adds above. The test of
-		// the three together, above the arms, keeps the named edges alone: each row's three
-		// columns are one text, written with a space after the kind and after the source's kind,
-		// neither of which holds one, and Postgres tests a text against an array of nine or more
-		// known values by a hash of the array. A semi-join over the three arrays instead was
-		// planned as a nested loop over every pair of a row and an edge named, the arms read as 8
-		// rows: measured on a seed of 8,160 links into an issue, 16 of the 22 ms of a batch of 300.
 		kinds, fromKinds, fromIDs, named := make([]string, len(query.onlyEdges)), make([]string, len(query.onlyEdges)),
 			make([]string, len(query.onlyEdges)), make([]string, len(query.onlyEdges))
 		for index, edge := range query.onlyEdges {
@@ -835,13 +739,6 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	return sql.String(), args, seen, nil
 }
 
-// planned is the arguments of query's statement as a read sends them: under
-// QueryExecModeDescribeExec where the statement names the batch of edges onlyEdges holds, which is
-// planned with its values, as loadBlockNodes' arrays are (blockNodesAddressed), since the plan a
-// connection keeps for it reads an array as one of unknown length. On a seed of 8,160 links into
-// an issue the first page's two checks took 123 ms under the plans the pool's connections kept,
-// and 49 ms planned with their values, where a batch of 32 runs in 1.2 ms beside about 6.5 ms of
-// planning.
 func (query Query) planned(args []any) []any {
 	if len(query.onlyEdges) == 0 {
 		return args
@@ -1240,9 +1137,6 @@ func resolveNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKe
 	return resolveNodesWith(ctx, q, who, byRefKey, rows, nodeRegistry)
 }
 
-// resolveNodesWith is resolveNodes resolving each kind through registry in place of nodeRegistry
-// (withLoaders): a read whose blocks are answered in the scope of a list (Query.blocks), and a test
-// that reads an older build's answer, each without writing the package's registry.
 func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, rows []edgeRow, registry map[string]nodeKind) (map[[2]string]resolvedNode, error) {
 	byKind := make(map[string][]string)
 	seen := make(map[[2]string]struct{})
@@ -1270,8 +1164,6 @@ func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byR
 	return nodes, nil
 }
 
-// withLoaders is nodeRegistry with each kind loaders names read by its loader there in place of
-// its own.
 func withLoaders(loaders map[string]nodeLoader) map[string]nodeKind {
 	registry := maps.Clone(nodeRegistry)
 	for kind, load := range loaders {
@@ -1282,11 +1174,6 @@ func withLoaders(loaders map[string]nodeLoader) map[string]nodeKind {
 	return registry
 }
 
-// itemIDs is each of ids that is a uuid in its canonical spelling (canonicalUUID), the one an
-// ask's, a comment's or a message's id is stored, linked and answered in, for a loader that reads
-// the item's table by its uuid key: the rest name no item, as they matched no row when the read
-// compared the key's text, and a cast of one to uuid would fail the read. Where it drops none it
-// answers ids itself, nil for nil, so a loader binds the list it was passed and copies nothing.
 func itemIDs(ids []string) []string {
 	for at, id := range ids {
 		if spelled, ok := canonicalUUID(id); ok && spelled == id {
@@ -1335,11 +1222,6 @@ func loadStoreNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	return rows.Err()
 }
 
-// loadIssueNodes resolves issue nodes. An issue is made by its creator; its last change is the
-// latest event that wrote its own fields (issue.created, issue.updated, issue.closed: a claim, a
-// deploy notice or a comment is no change of it), by that event's actor. It belongs to its parent
-// issue, which has no versions. Its status is read in the same statement, for TargetNames. It
-// reads the store's rows of its keys once for the list, as loadCommentNodes reads a comment's.
 func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("issue", "i.key", "$1::text[]", "$2")
 	rows, err := q.Query(ctx, storedWith+`
@@ -1377,38 +1259,6 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 	return rows.Err()
 }
 
-// loadArtifactNodes resolves artifact nodes. An artifact is made by its creator; its last change
-// is its latest version, by that version's authors. It belongs to its issue, else to the session
-// whose conversation owns it, else (a project document) to no node. A document its delete marked
-// still resolves, as a deleted post does, carrying the row's mark (DeletedAt, DeletedBy): every
-// reference to it and from it stays, and the mark is what tells a reader why its text is not
-// shown. Its name is still the words it is named by, which the delete keeps.
-//
-// The address of a retired document of an issue (artifact_retirements, docs.RetireDocument),
-// `dispatch://KEY/artifact/<slug>` read by its ref_key, resolves to the issue KEY, whose node it
-// answers in the document's place, while the document is not deleted: the document plays no part
-// in its issue any more, and a citation of it stays valid and reaches what took its place, the
-// issue and its reads. Until its restore, a deleted retired document keeps its own address and
-// its deleted mark.
-// The document read by its uuid is the document still, so its versions, its blocks
-// and its own edges stay readable. Whether a document is retired, and its deleted mark, are each
-// read through a lateral join that its limit keeps the planner from flattening, so that each
-// document probes artifact_retirements and artifact_deletions by their primary keys, where an
-// exists in the select list, like a flattened join, is hashed over the whole table once the
-// planner expects enough documents.
-//
-// One artifact is bound as itself, as one block is (blockNodesAddressed): that is what every read
-// of one node asks for - the document a block's address names, read before the block - and an
-// equality on an index each of whose values is one row's (artifacts_ref_key_key for a ref_key,
-// artifacts_id_text for a uuid) is a plan Postgres builds the same whether or not it knows the
-// value, so it keeps one plan for the statement. Bound as an array of one, the plan made for the
-// value in hand, which reads one element, was costed below the generic plan, which reads an array
-// of unknown length as one of ten, so the read of one document was planned again on every
-// execution: 0.5 to 1.0 ms of planning against 0.2 ms to run, over the read-cost corpus (check
-// c-read-cost). It reads the store's rows of its documents once for the list (visibleStoredRows),
-// keyed by each document's ref_key, as the store keys a document's node: the ids where they are
-// ref_keys, and the ref_keys of the documents whose uuids they are, read by those uuids, where they
-// are uuids.
 func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	column := `a.id::text`
 	if byRefKey {
@@ -1512,30 +1362,10 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 	return nil
 }
 
-// loadBlockNodes resolves block nodes, addressed '<document ref_key>#<block id>', from the
-// current blocks of their documents' latest indexed versions. A block no current version holds
-// has no row and resolves to nothing, so every edge at it is omitted until a version holds its
-// id again; so does every block of a document an earlier build's delete marked, whose block rows
-// stay. A block is made by the authors of the version
-// that first held it, when Dispatch knows that version (blockFirstVersion); its last change is its
-// changed version, by that version's authors. It belongs to its document at its changed version.
-// Its text_sha256 is read with its stored excerpt, which its document's index wrote beside it
-// (resolvedNode.textSum).
-//
-// Its predicate and its stored state and visibility are read in one probe of its `graph_nodes`
-// row rather than two (visibleStoredKind), since a read of a document's every block, or of the
-// 5,000 blocks a list of links points from, answers thousands of them at once. It does not read
-// them for the whole list as the other loaders do (visibleStoredRows): the index that read takes
-// leaves blocks out, which on production's database would add 3,539,297 gone blocks to it.
-//
-// Its joins to artifacts and artifact_versions are lateral probes by key (nodeLoader).
 func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	return loadBlockNodesIn(ctx, q, who, ids, blockScopeOf(ids), nodes)
 }
 
-// loadBlockNodesIn is loadBlockNodes answering ids as a read of every block of scope answers
-// them: a read that names some of a list's blocks answers each as the read of the whole list does
-// (blockNodesAddressed), which its own ids alone would not where a document moved.
 func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids []string, scope blockScope, nodes map[[2]string]resolvedNode) error {
 	held, owned, args := blockNodesAddressed(ids, scope, who)
 	if owned != "" {
@@ -1603,62 +1433,6 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 	return rows.Err()
 }
 
-// blockNodesAddressed is how loadBlockNodesIn names the blocks it reads, and the arguments that
-// go with it: the node ids bound as $1, the acting credential as $2 and, for a read of two or more
-// blocks, the documents its ids name and its scope adds as $3 (blockDocuments, blockScope); and,
-// for such a read, owned, the test of each block's document row that keeps a block to those
-// documents. A read of some of a list's blocks is of two or more where the list is.
-//
-// One block is bound as itself. That is what every read of one node asks for - the node a
-// `dispatch://...#b-...` address names, and the far end of a chain step's one edge - and a
-// single equality on the hash index over document_blocks.node_id is a plan the planner builds
-// the same way whether or not it knows the value, so Postgres keeps one plan for the statement
-// and the read stops paying to plan it again: measured on this pod over the read-cost corpus,
-// 2.5 ms a call against 0.2 ms once the plan is the connection's.
-//
-// Two or more are kept to the documents whose ref_key is the part of an id before its '#', as
-// main has kept them since that read was written (owned: the block's document row, which the read
-// reads anyway, holds a ref_key the list names). That narrows the answer: IndexBlocks writes a
-// row's node_id as the ref_key of the row's document then, '#' and its block id
-// (blockNodeAddress), and nothing rewrites it, but the artifacts_ref_key trigger (migration 0071)
-// rewrites a document's ref_key when the document moves to another issue, project or session or
-// changes its slug. A block of a moved document keeps its old node id, so a list that names it
-// answers it only where the list also names the document's new ref_key, and one node id read
-// alone answers it. Main's test is `artifact_id = any(array(...))`, one read of the documents'
-// rows before the read; owned tests the same thing on the row of each block's document, which the
-// lateral join to artifacts reads by its key, so it costs no read and leaves the plan's path to
-// the blocks to the ids.
-//
-// More than blockNodesKeptPlan arrive as an array, under QueryExecModeDescribeExec so that the
-// statement is planned with its values. An array tells a generic plan nothing about its length,
-// so that plan reads it as an unknown-length scalar-array operation rather than a constant it can
-// hash: measured on this pod over a document of 8,001 blocks, 460 ms against 90 ms with the
-// values in hand. Where they are many blocks of each document they name - blockNodesPerDocument
-// or more for each - the documents are also the read's path to them: it lets Postgres read a
-// document's own rows by the primary key, which it does where the ids are thousands of blocks of
-// a few documents, and keep the node_id index where they are few. Held to node_id alone, the
-// 5,001 blocks of a list of links were read by scanning the whole table rather than its index,
-// once the block predicate no longer sat on that scan to deter it (loadBlockNodes): 98 ms
-// against 75 ms over the read-cost corpus (check c-read-cost). The documents are an array the
-// read computes once (`artifact_id = any(array(...))`), and not a semi-join, whose selectivity the
-// planner multiplies into the ids' own as if the two were unrelated: it then reckoned 36 of 640
-// blocks of two documents, and scanned the whole table for them where the node_id index reads
-// them. Measured on a copy of a dispatch:local database grown to the read-cost corpus (63,560
-// blocks), 640 blocks of two documents read in 32 to 39 ms under the semi-join and 14 to 15 ms
-// under the array, as the base build's read of node_id alone reads them (14 to 17 ms), and 5,000
-// blocks of one document still read by the primary key under either. Where the ids are fewer
-// blocks of each document than that, the documents are no path, and the ids are read through the
-// node_id index: the primary key would read every block of every document they name to find
-// them. On a database seeded at ten times production's size, a block of each of 253 documents was
-// read through it as 5,060 rows and 2,223 buffers, against 552 buffers through the node_id index.
-//
-// Two to blockNodesKeptPlan arrive as the same arrays, each compared as a value Postgres reads
-// once, before the read - `(select $1::text[])::text[]`, the cast making it the array itself
-// rather than a subquery whose rows `any` would read - so the plan made for the ids in hand is the
-// plan made for any of them, Postgres keeps it from the sixth execution on, and the read stops
-// paying to plan it again. That plan reads the ids through the node_id index, as the plan made with
-// the values does for so few: the far ends of the edges into one node, the 7 blocks citing a node
-// of the read-cost corpus, are read in 0.4 ms against 2.3 ms planned each time.
 func blockNodesAddressed(ids []string, scope blockScope, who model.Actor) (held, owned string, args []any) {
 	if scope.alone {
 		return `d.node_id = $1`, "", []any{ids[0], VisibilityArg(who)}
@@ -1687,15 +1461,6 @@ func blockNodesAddressed(ids []string, scope blockScope, who model.Actor) (held,
 	return held, owned, args
 }
 
-// blockNodesPerDocument is the blocks a document must average over the ids of a read of two or
-// more blocks for blockNodesAddressed to read them through those documents, so that Postgres may
-// read each document's own rows by the primary key. The test is the average, `len(ids) >=
-// blockNodesPerDocument*len(documents)`, so a list of 15 blocks of one document and 1 of another
-// is read through both. It is a choice between the two shapes the reads take: a list of links
-// names a block or two of each of many documents, which the node_id index reads without the
-// documents' other blocks, and a document's own read names most of its blocks, which the primary
-// key reads in order. It chooses the path alone: every read of two or more blocks keeps them to
-// those documents, by the test of each block's document row (blockNodesAddressed's owned).
 const blockNodesPerDocument = 8
 
 // blockNodesKeptPlan is the most blocks loadBlockNodes reads under one plan Postgres keeps rather
@@ -1735,32 +1500,6 @@ func anchorVersion(alias string) string {
 	return `case when ` + alias + `.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (` + alias + `.anchor->>'version')::int end`
 }
 
-// loadAskNodes resolves ask nodes. An ask is made by its author. Its last change is its own edit
-// (edited_at: its wording, a block ask's settlement, an approval request's version move), by the
-// editor the latest ask.edited event names; an answer or a resolution is no change of it. It
-// belongs to the document it is written on: the one its anchor names, when the anchor's
-// artifact_id casts to a uuid, at the anchored version; a block ask's document, at the version
-// that first held its block when Dispatch knows it (blockFirstVersion); an approval request's
-// document, at the version it named when it opened (written_version); the document that owns it,
-// at the version current when it was written (written_version). An ask written on no document
-// belongs to its issue.
-//
-// An artifact_id that casts to no uuid names no document, so such an anchor falls through to the
-// branch below - the ask's block document, at that branch's version - exactly as an anchor
-// carrying no artifact_id at all does, and as both search arms link the same ask. The version and
-// the document therefore always come from one branch.
-//
-// The edit lookup repeats events_ask_payload_id's type list (migration 0030), so the planner can
-// prove the partial index serves it.
-//
-// An ask a project document owns carries that document's name beside its node
-// (projectDocumentName), read from the row that gives its reference the document's slug.
-//
-// Its joins to issues and artifacts are lateral probes by key (nodeLoader), but for the join to
-// the document its anchor, its block or its approval names, which is a join on the uuid that names
-// it, so Postgres probes each document once however many asks name it, as loadCommentNodes joins
-// a comment's. It reads each ask by its uuid key, and the store's rows of its ids once for the
-// list, as loadCommentNodes reads a comment's.
 func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("ask", "k.id::text", "$1::uuid[]::text[]", "$2")
@@ -1821,31 +1560,6 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 	return rows.Err()
 }
 
-// loadCommentNodes resolves comment nodes. A comment is made by its author, and only its author
-// edits it, so its last change is its author at edited_at; a resolution is no change of it, and
-// a delete is no change of it either: it is the mark model.DeletedPostMark reads, which the node
-// carries beside the empty body a delete leaves. A reply that names a block it answers belongs to
-// that block, another reply to its thread's head comment, a comment in an ask's thread to the
-// ask, and another comment to the document it is written on: the one its anchor names, at the
-// anchored version, else the document that owns it, at the version current when it was written
-// (written_version). A comment written on no document belongs to its issue. A reply shares its
-// head's owner, and so the owner its reference, and the reference of the block it names, are
-// written under.
-//
-// A comment a project document owns carries that document's name beside its node
-// (projectDocumentName), read from the row that gives its reference the document's slug.
-//
-// Its joins to issues and artifacts are lateral probes by key (nodeLoader), but for the join to
-// the document it is written on, which is a join on that document's uuid: a lateral subquery reads
-// the comment's anchor, which differs for every comment, so Postgres probed the document once for
-// each comment, where a join on the uuid lets it probe each document once however many comments
-// name it (a Memoize keyed on that uuid). On a database seeded at ten times production's size the
-// lateral read 4 buffers a comment, 42,324 of the read of 10,581 comments. It reads each comment by
-// its uuid key, and the store's rows of its ids once for the list (visibleStoredRows), for the
-// predicate and for the stored state and visibility alike: a read of the comments that link into a
-// large issue answers thousands of them, and on production's database, for the issue with the 2nd
-// most 503s, the two probes of graph_nodes' primary key the predicate and the stored node made for
-// each of 12,519 comments read 125,190 of the read's 194,759 buffers.
 func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("comment", "c.id::text", "$1::uuid[]::text[]", "$2")
 	rows, err := q.Query(ctx, storedWith+`
@@ -1901,15 +1615,6 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	return rows.Err()
 }
 
-// loadMessageNodes resolves message nodes. A message is made by its author, and only its author
-// edits it (PATCH /api/v1/messages/{id}, NOT_AUTHOR), so its last change is its author at
-// edited_at, as a comment's is, and a delete is the mark model.DeletedPostMark reads, which the
-// node carries beside the empty body a delete leaves. A reply that names a block it answers
-// belongs to that block, another reply to the message it answers, which shares its issue, and
-// another message to its issue; a direct message belongs to no node.
-//
-// Its join to issues is a lateral probe by key (nodeLoader). It reads each message by its uuid key,
-// and the store's rows of its ids once for the list, as loadCommentNodes reads a comment's.
 func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("message", "m.id::text", "$1::uuid[]::text[]", "$2")
 	rows, err := q.Query(ctx, storedWith+`

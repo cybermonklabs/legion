@@ -9,25 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// referencesShape is the shape of an issue whose references read a test holds: its own content,
-// the content of other issues that links into it, and those other issues. seedReferencesShape
-// writes it.
 type referencesShape struct {
-	// name says which issue the shape stands for, in a failure.
-	name string
-	// documents of documentBlocks blocks each, comments of commentBlocks blocks each, asks of four
-	// parts each and messages of two blocks each: the issue's own content.
+	name                                                               string
 	documents, documentBlocks, comments, commentBlocks, asks, messages int
-	// citingComments and citingDocuments, of citingDocumentBlocks blocks each, are the content of
-	// nearIssues other issues that links into the issue's.
-	citingComments, citingDocuments, citingDocumentBlocks, nearIssues int
+	citingComments, citingDocuments, citingDocumentBlocks, nearIssues  int
 }
 
-// The shapes the read is held on. linkedShape is the issue with the 2nd most 503s on production
-// on 2026-12-18 (279 documents of 10,307 blocks, 2,476 comments of 7,164 current blocks, 90 asks,
-// 344 messages, and 12,377 nodes linking into it, most of them comments that mention it), the
-// read's largest answer of the issues measured; blockyShape is an issue whose blocks far outnumber
-// the links into its content; sparseShape is a small issue with a handful of links.
 var (
 	linkedShape = referencesShape{name: "an issue of the 2nd most 503s' shape", documents: 279, documentBlocks: 37, comments: 2476, commentBlocks: 3,
 		asks: 90, messages: 344, citingComments: 8000, citingDocuments: 600, citingDocumentBlocks: 3, nearIssues: 2000}
@@ -37,32 +24,6 @@ var (
 		asks: 2, messages: 1, citingComments: 45, citingDocuments: 10, citingDocumentBlocks: 2, nearIssues: 50}
 )
 
-// referencesShapeSQL writes a shape of issue {key}, in project SHAPE, and its near issues NEAR-1 to
-// NEAR-{near}, in project NEAR. Every id is the md5 of a fixed name, so a shape is written alike in
-// every database.
-//
-// The issue's own content: documents d1 to d{docs} with blocks b0 to b{blocks-1}, where every 10th
-// document has lost its b0 (no row holds it); comments with blocks b0 to b{cblocks-1}, where every
-// 10th comment's b0 is no longer current (its position is null); asks of four parts; and messages
-// of two blocks. Each own comment mentions a near issue from its block b1, a mention its own row
-// holds too, and block b1 of each own document mentions a citing document, as its own row does.
-//
-// The links into it: each citing comment of a near issue mentions the issue from its block b0 and
-// its own row, and from its block b1 every 3rd links a block of an own comment, every 5th a part of
-// an own ask, every 7th a block of an own message and every 11th an own document; every 13th links
-// from its b0 the b0 of an own comment that is no longer current. Each block of each citing
-// document links a block of an own document, some of them a b0 no row holds, and each citing
-// document's own row mentions the issue and an own document. A citing message for every 40 citing
-// comments and a citing ask for every 60 mention the issue from a block, as their own rows do.
-// Beside them the near issues hold 5,000 comments of three blocks, 5,000 messages of two blocks
-// and 2,500 asks of four parts that link nothing, so that no table of blocks is so small that the
-// planner reads it whole, where production's hold millions of rows.
-//
-// Nodes reserved for the person alice, which every other reader is refused: block b1 of every 17th
-// own comment, every 19th citing comment, block c0 of every 23rd citing document, every 29th own
-// document, every odd citing message and citing ask, and every 5th near issue from NEAR-4, which
-// own comments mention. The read leaves a citing message or ask, and an issue it links, to their
-// loaders' visibility alone, so these hold the issue, message and ask loaders to it.
 const referencesShapeSQL = `
 insert into projects (key, name, default_assignee) values ('SHAPE', 'SHAPE', 'alice'), ('NEAR', 'NEAR', 'alice') on conflict do nothing;
 insert into issues (key, project_key, number, title, created_by, rank)
@@ -218,9 +179,6 @@ insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by
   from generate_series(4, {near}, 5) n;
 `
 
-// seedReferencesShape writes shape for issue key, the number-th issue of project SHAPE, into pool
-// in one transaction, and analyzes the tables it wrote, so each plan is planned on the statistics
-// the shape gives.
 func seedReferencesShape(t *testing.T, pool *store.Pool, key string, number int, shape referencesShape) {
 	t.Helper()
 	ctx := context.Background()
@@ -238,8 +196,6 @@ func seedReferencesShape(t *testing.T, pool *store.Pool, key string, number int,
 	}
 }
 
-// scriptSteps is script's statements, split at each ";\n", as seedInOneTransaction's steps, each
-// named by what and its own text, so a failure prints the statement that failed.
 func scriptSteps(what, script string) []struct{ what, statement string } {
 	var steps []struct{ what, statement string }
 	for statement := range strings.SplitSeq(script, ";\n") {
@@ -250,9 +206,6 @@ func scriptSteps(what, script string) []struct{ what, statement string } {
 	return steps
 }
 
-// linksIntoOwnContent is how many rows of the five link tables end at the issue key or its own
-// content: the issue, one of its documents, asks, comments or messages, or a block of one of them,
-// current or not, as a read by a range of node ids reads one.
 func linksIntoOwnContent(t *testing.T, pool *store.Pool, key string) int {
 	t.Helper()
 	var count int

@@ -1,28 +1,5 @@
-/** The three clocks of one act, read on the page's own `performance.now()`: how long the
- *  page takes to show that it took a click, to send the read the click asks for, and to draw that
- *  read's rows once it answers.
- *
- *  Every reading is taken inside the page, so none of them carries the time Playwright's own
- *  protocol spends between the test and the browser:
- *
- *  - the click: a `pointerdown` listener in the capture phase of the window, which hears the press
- *    before any handler of the page does;
- *  - the region drawn: the first frame (the `requestAnimationFrame` after a mutation of the
- *    document) in which the element the row names is in the document;
- *  - the read sent and answered: `window.fetch`, wrapped by an init script before any script of
- *    the page runs, records when it is called for the route the row names and when the promise it
- *    hands the page resolves, which is before the page's own handler of that answer runs;
- *  - the rows drawn: the first frame after that answer in which the region holds a row (an entry
- *    of a card's list);
- *  - and, where the row names its words, the first frame in which a control of the region reads
- *    them: the new page's "Show more (N left)", whose number comes from a read of its own.
- *
- *  `installActClocks` runs before the page loads, `armActClocks` before the click, and
- *  `readActClocks` after it, once every reading the row armed has been taken. Nothing here runs
- *  on import. */
 import { expect, type Page } from "@playwright/test";
 
-/** One read of the watched route, as the wrapped `fetch` saw it. */
 interface WatchedCall {
   readonly url: string;
   readonly sent: number;
@@ -30,9 +7,7 @@ interface WatchedCall {
   failed?: number;
 }
 
-/** What one arming watches for, and what it has read so far. Each reading is taken once. */
 interface ArmedAct {
-  /** How many presses and reads were already recorded when the row armed: the act's are after. */
   readonly calls: number;
   readonly presses: number;
   region?: number;
@@ -40,7 +15,6 @@ interface ArmedAct {
   counted?: number;
 }
 
-/** The clocks' own state on the page's window. */
 interface ActClockState {
   readonly route: string;
   readonly calls: WatchedCall[];
@@ -55,8 +29,6 @@ declare global {
   }
 }
 
-/** The readings of one act, each a `performance.now()` of the page, in milliseconds. `counted` is
- *  undefined where the row armed no words to wait for. */
 export interface ActReadings {
   readonly click: number;
   readonly region: number;
@@ -66,8 +38,6 @@ export interface ActReadings {
   readonly counted: number | undefined;
 }
 
-/** Records every press and every call of `fetch` for `route` (a pathname) on every document the
- *  page loads from now on. */
 export async function installActClocks(page: Page, route: string): Promise<void> {
   await page.addInitScript((watched: string) => {
     const state: ActClockState = { calls: [], presses: [], route: watched };
@@ -96,15 +66,10 @@ export async function installActClocks(page: Page, route: string): Promise<void>
       }
       return answer;
     };
-    // The DOM's `fetch` carries no member a page calls; the type the suite reads it by is Bun's.
     window.fetch = watching as typeof window.fetch;
   }, route);
 }
 
-/** Arms the clocks for the next press: `region` is the selector of the element the act draws,
- *  and `counted`, where it is given, the words of the control the first frame of which is read
- *  too. A mutation of the document asks for the next frame, and that frame reads whatever it
- *  finds then; the observer stops once every reading is taken. */
 export async function armActClocks(
   page: Page,
   region: string,
@@ -164,7 +129,6 @@ export async function armActClocks(
   );
 }
 
-/** What the page has read of the act armed last, each reading null until it is taken. */
 interface ActSnapshot {
   readonly answered: number | null;
   readonly click: number | null;
@@ -173,12 +137,9 @@ interface ActSnapshot {
   readonly region: number | null;
   readonly rows: number | null;
   readonly sent: number | null;
-  /** The route the wrapped `fetch` watches. */
   readonly watching: string;
 }
 
-/** The readings of the act armed last, once every one of them is taken; `what` names the act for
- *  the failure, which says which readings are missing. */
 export async function readActClocks(page: Page, what: string): Promise<ActReadings> {
   const snapshotActClocks = (): Promise<ActSnapshot | undefined> =>
     page.evaluate(() => {
@@ -211,7 +172,6 @@ export async function readActClocks(page: Page, what: string): Promise<ActReadin
       { message: `${what}: readings the page never took`, timeout: 30_000 }
     )
     .toEqual([]);
-  // A poll whose row has already ended passes without reading, and leaves no readings behind.
   const taken = readings;
   if (taken === undefined || taken.failed !== null) {
     throw new Error(`${what}: the act's readings were never taken`);
@@ -230,8 +190,6 @@ export async function readActClocks(page: Page, what: string): Promise<ActReadin
   };
 }
 
-/** Waits until the frame of the counted words is read, for an act armed with them, and answers
- *  its time from the click. */
 export async function readCountTime(page: Page, what: string): Promise<number> {
   await expect
     .poll(

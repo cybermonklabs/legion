@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// accessOwner is who owns a source of the access rule's case: project ACME, which every reader
-// but the zero viewer reads; the private project PRIV; a conversation of no project, an agent's
-// conversation file or a direct message whose one party is that agent's session; every reader
-// (a page and a kind of the lens catalogue, which belong to no project); or no reader (a result).
-// A person, a session and a role belong to no project either, and access's own rule of each reads
-// them: a restricted member on no project, whom an open reader reads (access.PersonClause); the
-// party's own session, which has acted in no project and which, while PRIV is private, no reader
-// but itself reads (access.SessionClause); and a role of PRIV that no session holds, which an open
-// reader of PRIV reads and a reader that is not open reads only through a session that holds it
-// (access.RoleClause).
 type accessOwner string
 
 const (
@@ -35,12 +25,8 @@ const (
 	roleOfPRIV          accessOwner = "a role of PRIV that no session holds"
 )
 
-// accessSession is the agent's session whose conversation file and direct message the case's
-// conversation sources sit on.
 const accessSession = "session-access-file"
 
-// The readers of the access rule's case, each a model.Viewer as access.Resolve answers one, in a
-// deployment where PRIV is private.
 var (
 	accessReadsPRIV    = model.Viewer{Person: "alice", Open: true, Sees: []string{"ACME", "PRIV"}, AnyPrivate: true}
 	accessNotPRIV      = model.Viewer{Person: "bob", Open: true, Sees: []string{"ACME"}, AnyPrivate: true}
@@ -59,8 +45,6 @@ var (
 	}
 )
 
-// accessSource is one source of the case: its kind, as the from side of an edge names it, its id
-// and its owner.
 type accessSource struct {
 	kind, id string
 	owner    accessOwner
@@ -124,14 +108,11 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 	minute := 10
 	next := func() int { minute++; return minute }
 
-	// Issues: a child issue of each project.
 	seed.issue("ACME-3", new("ACME-1"), seed.at(next()))
 	link(graphstore.KindIssue, "ACME-3", ownedByACME)
 	seed.issue("PRIV-2", new("ACME-1"), seed.at(next()))
 	link(graphstore.KindIssue, "PRIV-2", ownedByPRIV)
 
-	// Documents, each in its own text, and blocks, each of a document of its own, so no block's
-	// link hides a document's mention.
 	for _, owner := range []accessOwner{ownedByACME, ownedByPRIV} {
 		document, _ := seed.documentIn(string(owner), "", "mention-"+string(owner)+"-md", seed.at(next()))
 		seed.mention(graphstore.KindArtifact, document, "ACME-1", seed.at(next()))
@@ -145,9 +126,6 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 	seed.oldBlockLink(fileBlocks, fileBlocksRefKey, "b1", "A block.", "ACME-1", seed.at(next()))
 	link(BlockNodeKind, fileBlocksRefKey+"#b1", ownedByConversation)
 
-	// Asks, comments and messages, each in its own text, and their blocks, each of an item of
-	// its own: on an issue of each project, and on the conversation file or, for a message, a
-	// direct message to the agent's session.
 	for _, item := range itemKinds {
 		write := func(owner accessOwner) string {
 			switch {
@@ -178,8 +156,6 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 			link(item.BlockKind(), node, owner)
 		}
 	}
-	// An ask on a block of a document of PRIV, as the code writes one: its owner the document
-	// (asks_one_owner), which is also the document its block names.
 	blockDocument, _ := seed.documentIn("PRIV", "", "asked-md", seed.at(next()))
 	blockAsk := scanFixture(t, seed.tx, "ask on a block of a document of PRIV", `
 		insert into asks (artifact_id, author, question, block_id, block_artifact_id, created_at)
@@ -187,8 +163,6 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 	seed.mention(string(ItemAsk), blockAsk, "ACME-1", seed.at(next()))
 	link(string(ItemAsk), blockAsk, ownedByPRIV)
 
-	// The store's own part_of out of a lens, a constraint and a finding of a lens, of each
-	// project.
 	for index, owner := range []accessOwner{ownedByACME, ownedByPRIV} {
 		for _, kind := range []string{graphstore.KindLens, graphstore.KindConstraint, graphstore.KindLensBlock} {
 			id := "77777777-7777-4777-8777-77777777777" + strconv.Itoa(index)
@@ -205,8 +179,6 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 		}
 	}
 
-	// The kinds no arm makes a source of an issue's link: a component, a risk and a run of each
-	// project, a kind of the lens catalogue, and the kinds of no project.
 	for _, owner := range []accessOwner{ownedByACME, ownedByPRIV} {
 		sourceID := scanFixture(t, seed.tx, "create the architecture source of "+string(owner), `
 			insert into architecture_sources (project_key, repo, branch, installation_id, created_by)

@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// movedDocumentSeed is MOV-1's list after one of its documents moved to MOV-2 (seedMovedDocument),
-// in a shape where a read that answers a block by the other blocks of its own call to
-// loadBlockNodes can answer otherwise than the whole read, which hands it every block of the list
-// in one call. stated is the block ids of the whole read's statement, which are every reader's,
-// and listed the block ids the whole read answers for the reader who, so that a seed which lost
-// its shape fails (requireMovedShape) rather than passing over a list with no moved block;
-// footnotes is how many documents the whole read gives footnotes to; unread is the blocks of the
-// statement a reader may not read, whose links the pages' list is the whole read's without
-// (movedDocumentOracle).
 type movedDocumentSeed struct {
 	name      string
 	database  *store.Store
@@ -30,36 +21,8 @@ type movedDocumentSeed struct {
 	unread    func(reader referencedByReader) []string
 }
 
-// movedDocumentEpoch is referencedByEpoch as SQL, the minute 0 of the moved-document seeds.
 const movedDocumentEpoch = `timestamptz '2026-11-01 00:00:00+00'`
 
-// newMovedDocumentSeeds writes the moved-document seeds, each over seedMovedDocument:
-//
-//   - its blocks as written, and 98 more documents attached to MOV-1: the moved document's three
-//     blocks are rows of the statement that the whole read drops, since no block of the list names
-//     the document's new ref_key;
-//   - a fourth block of the moved document, under its new ref_key and the list's oldest link, of
-//     the kind depends_on, which a read may leave out, and 50 more documents attached to MOV-1
-//     between it and the three: the whole read answers all four, since its list names MOV-2/moved,
-//     as one source; the three's excerpts call a footnote;
-//   - one block of the moved document alone, which the whole read answers by its node id;
-//   - that block beside an older block of the other document reserved for alice: the statement
-//     holds both for every reader, so the whole read drops the moved document's block for every
-//     reader, and answers the reserved block to alice alone; every other reader's pages answer the
-//     moved document's block, as the whole read answers it without the reserved block's link; and
-//     the same with the reserved block the newer link, so that it is the first block a page's batch
-//     names;
-//   - that block beside a newer block reserved for alice under the moved document's new ref_key:
-//     the whole read answers the moved document's block to every reader, and the reserved block to
-//     alice alone;
-//   - that block beside a block of a document of the private project PRIV, which alice and the
-//     session whose list names PRIV read: the whole read drops the moved document's block, and the
-//     pages of every other reader answer it, as the whole read answers it without the link they may
-//     not read;
-//   - that block beside a block of the other document of the kind depends_on: the whole read drops
-//     the moved document's block, whatever kinds a read draws;
-//   - its blocks beside a link from a block under its new ref_key that no document holds: the
-//     whole read answers the three, since that link's row names MOV-2/moved, and not the link.
 func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 	t.Helper()
 	moved := []string{"MOV-1/moved#b1", "MOV-1/moved#b2", "MOV-1/moved#b3"}
@@ -203,8 +166,6 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 	}
 }
 
-// shapeMovedDocument opens a database, writes seedMovedDocument into it, runs statements and reserves
-// each block of reserved for alice.
 func shapeMovedDocument(t *testing.T, reserved []string, statements ...string) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -229,8 +190,6 @@ func shapeMovedDocument(t *testing.T, reserved []string, statements ...string) *
 	return database
 }
 
-// movedDocumentReaders is referencedByReaders, each reading MOV too, the project of
-// seedMovedDocument.
 func movedDocumentReaders() []referencedByReader {
 	readers := slices.Clone(referencedByReaders)
 	for index := range readers {
@@ -239,8 +198,6 @@ func movedDocumentReaders() []referencedByReader {
 	return readers
 }
 
-// requireMovedShape fails t unless the whole read of MOV-1 holds seed's shape for who: its
-// statement's block ids are seed.stated, and its answer's block ids seed.listed(who).
 func requireMovedShape(t *testing.T, seed movedDocumentSeed, who model.Actor) {
 	t.Helper()
 	ctx := context.Background()
@@ -274,10 +231,6 @@ func requireMovedShape(t *testing.T, seed movedDocumentSeed, who model.Actor) {
 	}
 }
 
-// movedDocumentOracle is query's surface of reader's whole read of MOV-1 (referencedByOracle),
-// read in a transaction that first deletes the links of the blocks seed.unread names for reader,
-// and rolled back: the list the whole read would answer if the blocks the reader may not read cited
-// nothing, which is what a page holds, since such a block decides no visible block's place.
 func movedDocumentOracle(t *testing.T, seed movedDocumentSeed, reader referencedByReader, query ReferencedByQuery) referencedByList {
 	t.Helper()
 	var unread []string
@@ -300,8 +253,6 @@ func movedDocumentOracle(t *testing.T, seed movedDocumentSeed, reader referenced
 	return referencedByOracle(t, tx, reader.who, query)
 }
 
-// withoutDependsOn is query drawing every edge kind it draws but depends_on, the kind of the
-// moved document's block under its new ref_key (newMovedDocumentSeeds).
 func withoutDependsOn(query ReferencedByQuery) ReferencedByQuery {
 	query.EdgeKinds = slices.DeleteFunc(slices.Clone(query.EdgeKinds), func(kind string) bool { return kind == "depends_on" })
 	return query

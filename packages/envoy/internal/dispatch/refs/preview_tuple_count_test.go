@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// previewTupleCount is the statement a seeded preview runs with psql for each issue of its
-// stand-in project, `psql -v key=<key> -f` this file from the checkout, to print how many tuples
-// graph_edges' tuple arm sorts for the issue.
 const previewTupleCount = "testdata/preview-tuple-count.sql"
 
 // The statement of testdata/preview-tuple-count.sql, with the issue's key bound where psql binds
@@ -75,8 +72,6 @@ func TestThePreviewTupleCountIsTheTuplesTheEdgeReadSorts(t *testing.T) {
 		`select * from graph_edges where to_kind = 'issue' and to_id = $1`, []string{"set local jit = off"}, "CORE-1")
 	sorted, scans := 0.0, 0
 	for _, node := range explaintest.Nodes(t, plan) {
-		// The tuple arm's scan is the one read of graph_tuples whose filter names in_document,
-		// which no other arm's does.
 		if node.Relation == "graph_tuples" && strings.Contains(node.Filter+node.IndexCond, "in_document") {
 			sorted += node.Rows * node.Loops
 			scans++
