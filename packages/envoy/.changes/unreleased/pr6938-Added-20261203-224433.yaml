@@ -29,7 +29,9 @@ body: |-
   reader may see, and a priority or an `advances` entry inherited from such an issue, or through
   one, reads as none in `resolved_priority`, `priority_from`, `advances` and the `priority=`,
   `advances=` and `own=` filters alike, while what the row inherits from the issues it may see
-  below the first one it may not stays. A page of it with none of the three
+  below the first one it may not stays. The Board's filters (`q`, `roots`, `open_asks`, `unread`
+  and `claim`) keep the same rule beside every other filter and sort: `roots=true` keeps the rows
+  that read as roots to their reader, a row under an issue it may not see among them. A page of it with none of the three
   filters reads, from one snapshot, its keys in the
   list's order through the indexes `issues_list_order` and `issues_project_list_order`, stopping at
   its offset and limit, their count, and the summaries of its own issues alone, and under

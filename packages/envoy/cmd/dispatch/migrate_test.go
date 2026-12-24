@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"maps"
 	"net/url"
@@ -777,10 +778,23 @@ func TestMigrateWaitNamesEveryMissingPrerequisite(t *testing.T) {
 			name = rows[i].missing
 		}
 		t.Run(name, func(t *testing.T) {
-			db := storetest.Open(t)
-			env := migrateEnv(t, db.Pool.Config().ConnString())
-			listRepairProject(t, db, env)
-			releaseResult(t, env, 0, "", "migrate")
+			env := migrateEnv(t, "")
+			env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "REL"
+			db := storetest.OpenBuilt(t, storetest.Built{
+				Key: "migrate wait with all prerequisites",
+				Build: func(ctx context.Context, dsn string) error {
+					db, err := store.Open(ctx, dsn)
+					if err != nil {
+						return err
+					}
+					defer db.Pool.Close()
+					env["DATABASE_URL"] = dsn
+					listRepairProject(t, db, env)
+					releaseResult(t, env, 0, "", "migrate")
+					return nil
+				},
+			})
+			env["DATABASE_URL"] = db.Pool.Config().ConnString()
 			for j, row := range rows {
 				if all || i == j {
 					migrateSQL(t, db, row.sql)

@@ -361,7 +361,28 @@ var issueAdvancesFilterTermsV2 = issueAdvancesFilterTermsJoining(advancesLiveNow
 var issueListParentFilterV2 = `($3 = '' or i.parent_key = (select named_parent.key from issues named_parent where named_parent.key = $3 and ` +
 	issueSeenV2("$19")("named_parent") + `))`
 
-const issueListFiltersV2WithAccessParameters = issueListFiltersV2Parameters + 1
+const issueBoardFiltersV2Parameters = 6
+
+const issueListFiltersV2WithAccessParameters = issueListFiltersV2Parameters + 1 + issueBoardFiltersV2Parameters
+
+var issueBoardFilterArmsV2 = `
+		  and ($20::text = ''
+		    or strpos(lower(i.key collate "und-x-icu"), (select lower($20 collate "und-x-icu"))) > 0
+		    or strpos(lower(i.title collate "und-x-icu"), (select lower($20 collate "und-x-icu"))) > 0)
+		  and (not $21::boolean or (i.closed_at is null and exists (
+		    select 1 from asks board_ask where board_ask.issue_key = i.key and board_ask.state = 'open'
+		  )))
+		  and ($22::text is null or i.last_seq > coalesce((
+		    select mark.last_read_seq from user_issue_state mark
+		    where mark.issue_key = i.key and mark.login = $22
+		  ), 0))
+		  and (not $23::boolean or i.parent_key is null or (` + v2ReaderCuts + ` and not exists (
+		    select 1 from issues board_parent
+		    where board_parent.key = i.parent_key and ` + issueSeenV2("$19")("board_parent") + `
+		  )))
+		  and ($24::text[] is null or i.claimed_by is null
+		    or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any($24::text[]))))
+		  and (not $25::boolean or i.claimed_by is null)`
 
 const issuePlainOneProjectFilterV2 = `i.project_key = ($1::text[])[1]`
 
@@ -380,7 +401,7 @@ func issuePlainProjectFilterV2(oneProject bool) string {
 var issuePlainFilterArmsV2 = issueListStatusFilter + `
 		  and ` + issueListParentFilterV2 + issueListFilterTermsAfterParentV2 + `
 		  and ` + issueListUpdatedToFilter + `
-		  and ` + issueListAccessFilterV2 + issueMovedTypeGuard
+		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + issueMovedTypeGuard
 
 func issuePlainStoredFilterArmsV2(drops bool) string {
 	test := `i.key in (select key from priority_keys)`
@@ -396,7 +417,7 @@ func issuePlainStoredFilterArmsV2(drops bool) string {
 		  and ` + issueListClosedFilter + `
 		  and ` + issueListAdvancesFilterV2Stored + `
 		  and ` + issueListUpdatedToFilter + `
-		  and ` + issueListAccessFilterV2 + issueMovedTypeGuard
+		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + issueMovedTypeGuard
 }
 
 const issueMovedTypeGuard = "\n\t\t  and ($14::boolean or true)"
@@ -620,7 +641,7 @@ func (s *server) V2IssueListTexts() map[string]string {
 	return texts
 }
 
-const issueFilteredCandidateColumns = `key, project_key, parent_key, status, priority, rank, labels, repo, route, updated_at, created_at, closed_at`
+const issueFilteredCandidateColumns = `key, project_key, parent_key, status, priority, rank, labels, repo, route, updated_at, created_at, closed_at, title, claimed_by, last_seq`
 
 func issueFilteredCandidateColumnsOf(alias string) string {
 	return alias + "." + strings.ReplaceAll(issueFilteredCandidateColumns, ", ", ", "+alias+".")
@@ -776,7 +797,7 @@ func issueFilteredRowFilter(routes bool) string {
 		  and ` + issueListUpdatedToFilter + `
 		  and ` + issueListLabelFilterV2 + `
 		  and ` + issueListOpenFilter + `
-		  and ` + issueListClosedFilter + movedTypeGuard
+		  and ` + issueListClosedFilter + issueBoardFilterArmsV2 + movedTypeGuard
 }
 
 func issueKeyedSummaryTerms(chain string) string {
@@ -1196,13 +1217,18 @@ func (s *server) admitListingRoster(w http.ResponseWriter, r *http.Request, rost
 	return false
 }
 
-func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2) ([]issueListItemV2, bool) {
+func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2, known *routeRoster) ([]issueListItemV2, bool) {
 	if !slices.ContainsFunc(items, func(item issueListItemV2) bool { return item.Route != nil }) {
 		return items, true
 	}
-	roster, ok := s.resolveRosterForListing(w, r, "")
-	if !ok {
-		return nil, false
+	var roster routeRoster
+	if known != nil {
+		roster = *known
+	} else {
+		var ok bool
+		if roster, ok = s.resolveRosterForListing(w, r, ""); !ok {
+			return nil, false
+		}
 	}
 	for i := range items {
 		items[i].IssueRouteReach = roster.reach(items[i].Route)
@@ -1224,6 +1250,7 @@ type v2IssueListRead struct {
 	routeStatus   string
 	page          pageQuery
 	noProjectSeen bool
+	known         *routeRoster
 }
 
 func (read v2IssueListRead) text(routes bool) (string, error) {
@@ -1287,6 +1314,7 @@ func readPageSummaries(ctx context.Context, q queryer, viewer []byte, moved bool
 		moved, false, "", "",
 		(*time.Time)(nil),
 		viewer,
+		"", false, (*string)(nil), false, []string(nil), false,
 		pageKeys,
 		len(pageKeys), 0,
 	}
@@ -1391,7 +1419,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		items, ok := s.enrichIssueListV2(w, r, items)
+		items, ok := s.enrichIssueListV2(w, r, items, read.known)
 		if !ok {
 			return
 		}
@@ -1400,7 +1428,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	}
 
 	var total int
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, nil, nil, s.inReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inReadSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(true)
 			if err != nil {
@@ -1542,7 +1570,7 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		}
 	} else {
 		var ok bool
-		if items, ok = s.enrichIssueListV2(w, r, items); !ok {
+		if items, ok = s.enrichIssueListV2(w, r, items, nil); !ok {
 			return
 		}
 	}
@@ -1637,7 +1665,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		items, ok := s.enrichIssueListV2(w, r, items)
+		items, ok := s.enrichIssueListV2(w, r, items, read.known)
 		if !ok {
 			return
 		}
@@ -1647,7 +1675,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 
 	var through int64
 	var complete bool
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, nil, nil, s.inReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inReadSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(true)
 			if err != nil {

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -137,6 +138,10 @@ var issuePinnedAuthority = authorityRule{
 	Where: authorityWhere{In: partQuery, Name: "pinned"}, Value: "true", Scopes: routeScopeSet{model.ScopePerson},
 }
 
+var issueUnreadAuthority = authorityRule{
+	Where: authorityWhere{In: partQuery, Name: "unread"}, Value: "true", Scopes: routeScopeSet{model.ScopePerson},
+}
+
 const (
 	reasonNoPullRequest = "no_pull_request"
 	reasonNoRepository  = "no_repository"
@@ -176,7 +181,13 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, "+
 	"holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or "+
 	"ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs "+
-	"the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
+	"the person scope; q is a case-insensitive literal substring of the issue key or title (up to 200 characters); "+
+	"roots=true keeps the rows that read as roots to their reader: no parent, or one the reader may not see; "+
+	"open_asks=true keeps open issues with an open ask; unread=true compares "+
+	"the issue's last sequence with the caller's read mark and needs the person scope; claim=takeable keeps "+
+	"issues whose claims are empty or can be taken from their current session, with the same listener refusals; "+
+	"claim=unclaimed keeps only issues with no claim and needs no listener. "+
+	"moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
 	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
 	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
@@ -211,6 +222,7 @@ var (
 
 type issueFiltersV2 struct {
 	pageQuery
+	issuelist.BoardFilters
 	Sort         querySort  `query:"sort" enum:"status,rank" default:"status"`
 	Status       []string   `query:"status"`
 	Parent       string     `query:"parent"`
@@ -523,8 +535,13 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, refKeys []string, filters issueFiltersV2) {
+	q, fits := filters.Text()
+	if !fits {
+		writeError(w, r, apicode.InvalidQuery, "q must be at most 200 characters")
+		return
+	}
 	login := ""
-	if filters.Pinned {
+	if filters.Pinned || filters.Unread {
 		actor, ok := s.actingPerson(w, r)
 		if !ok {
 			return
@@ -574,6 +591,23 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
 	routeStatus := filters.RouteStatus
+	takeable := filters.Claim == "takeable"
+	unclaimed := filters.Claim == "unclaimed"
+	var claimRoster *routeRoster
+	var blockingClaimHolders []string
+	if takeable {
+		roster, ok := s.boardClaimRoster(w, r)
+		if !ok {
+			return
+		}
+		claimRoster = &roster
+		blockingClaimHolders = roster.blockingClaimHolders(time.Now())
+	}
+	var unreadLogin *string
+	if filters.Unread {
+		unreadLogin = &login
+	}
+	board := q != "" || filters.OpenAsks || filters.Unread || filters.Roots || takeable || unclaimed
 	open := filters.Open || routeStatus != ""
 	statuses := parseStatusFilter(filters.Status)
 	parent := strings.TrimSpace(filters.Parent)
@@ -616,6 +650,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		filters.Moved, filters.Own, labelsFrom, labelsTo,
 		store.MicrosecondCeiling(filters.UpdatedTo),
 		viewerArg,
+		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed,
 	}
 	if filterSet.hasFilter() {
 		read := v2IssueListRead{
@@ -623,6 +658,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
 			moved: filters.Moved, pinned: filters.Pinned, login: login,
 			routeStatus: routeStatus, page: filters.pageQuery, noProjectSeen: noProjectSeen,
+			known: claimRoster,
 		}
 		if filterSet.ChangedAfter {
 			s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
@@ -639,7 +675,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
 	namesPriority := len(priorities) > 0 || unsetPriority
-	index := !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
+	index := !board && !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
 		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
 	plainPage := !filters.Pinned && routeStatus == ""
 	stored := plainPage && (namesAdvances || namesPriority) &&
@@ -653,9 +689,16 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,
+		listed: claimRoster,
 	}
 	if !filters.Pinned && routeStatus != "" {
-		roster, rosterErr := s.readListingRoster(r.Context(), routeStatus)
+		var roster routeRoster
+		var rosterErr error
+		if claimRoster != nil {
+			roster = *claimRoster
+		} else {
+			roster, rosterErr = s.readListingRoster(r.Context(), routeStatus)
+		}
 		read.fetched, read.fetchErr = &roster, rosterErr
 		if listingRosterJudges(roster, rosterErr, routeStatus) {
 			argument, err := routeStatusArgumentOf(roster, routeStatus)
@@ -1033,7 +1076,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, _, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees, nil)
+	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

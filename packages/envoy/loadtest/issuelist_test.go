@@ -322,17 +322,26 @@ var issueListV2TenfoldFilters = []struct{ name, query string }{
 	{"changed-after", "changed_after={il_page_cursor}"},
 	{"keys", "{il_keys_100}"},
 	{"ref", "ref={il_leaf}"},
+	{"q", "q=Cursor"},
+	{"roots", "roots=true"},
+	{"open-asks", "open_asks=true"},
+	{"unread", "unread=true"},
+	{"claim-takeable", "claim=takeable"},
+	{"claim-unclaimed", "claim=unclaimed"},
 }
 
-var issueListV2ThreeReaderFilters = []string{"priority", "advances", "advances-own", "changed-after"}
+var issueListV2BoardFilters = []string{"q", "roots", "open-asks", "unread", "claim-takeable", "claim-unclaimed"}
+
+var issueListV2ThreeReaderFilters = append([]string{"priority", "advances", "advances-own", "changed-after"}, issueListV2BoardFilters...)
 
 // TestTheV2TenfoldMixNamesEveryFormAtOneASecond holds routes-INFRA-7548-v2-tenfold.txt to
 // c-v2-tenfold's forms: GET /api/v2/issues and GET /api/v2/projects/{il_big_project}/issues, each
 // with no filter and with each filter c-v2-tenfold names (issueListV2TenfoldFilters), each at
 // limit=250 and 1 a second, in identity encoding with no trees header, read as the reader who sees
 // every project but the private one (v2OutsideReader, a person's token) but for the pinned forms,
-// which read as the corpus's pinner (person:person-0); the changed_after, priority, advances and
-// advances with own forms twice more as the every-project and restricted readers. Priority and
+// which read as the corpus's pinner (person:person-0); the changed_after, priority, advances,
+// advances with own and the board's forms (q, roots, open_asks, unread, claim=takeable and
+// claim=unclaimed) twice more as the every-project and restricted readers. Priority and
 // advances also run as the walk reader on both routes. Each aggregate form keeps one rate and
 // each cycled value keeps its own pager.
 // Each form pages through its own answer, by offset= ({il_page_offset}, a pager from
@@ -376,8 +385,8 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 		want["v2-"+v2WalkReader.mark+name] = line{"/api/v2/issues?" + query, v2WalkReader}
 		want["v2-project-"+v2WalkReader.mark+name] = line{"/api/v2/projects/{il_big_project}/issues?" + query, v2WalkReader}
 	}
-	if len(want) != 53 {
-		t.Fatalf("c-v2-tenfold names %d forms, want 33 token/pinned forms, 8 of each other reader and 4 walk-reader forms", len(want))
+	if len(want) != 89 {
+		t.Fatalf("c-v2-tenfold names %d forms, want 45 token/pinned forms, 20 of each other reader and 4 walk-reader forms", len(want))
 	}
 	corpus := testIssueListCorpus()
 	for _, rt := range mix.Routes {
@@ -671,7 +680,8 @@ func TestTheV2PagerPagesByChangedThroughToChangedComplete(t *testing.T) {
 const v2TenfoldCountsName = "routes-INFRA-7548-v2-tenfold.counts.sql"
 
 var v2TenfoldCountVariables = []string{"big_project", "parent_20", "leaf", "largest_subtree", "largest_priority",
-	"updated_from", "updated_to", "closed_from", "closed_to", "pinned_by", "private_project", "keys", "reached_sessions", "held_roles"}
+	"updated_from", "updated_to", "closed_from", "closed_to", "pinned_by", "private_project", "keys", "reached_sessions", "held_roles",
+	"blocking_sessions"}
 
 type countStatement struct{ name, text string }
 
@@ -753,7 +763,7 @@ func v2TenfoldCountValues(t *testing.T, corpus issuelistseed.Corpus) map[string]
 	}
 	rendered := issueListValues(corpus)
 	values := map[string]string{"pinned_by": corpus.PinnedBy, "private_project": corpus.PrivateProject,
-		"keys": "{" + strings.Join(corpus.Keys, ",") + "}", "reached_sessions": "{}", "held_roles": "{}"}
+		"keys": "{" + strings.Join(corpus.Keys, ",") + "}", "reached_sessions": "{}", "held_roles": "{}", "blocking_sessions": "{}"}
 	for name, hole := range map[string]string{
 		"big_project": "il_big_project", "parent_20": "il_parent_20", "leaf": "il_leaf", "largest_subtree": "il_largest_subtree",
 		"largest_priority": largestPriorityHole, "updated_from": "il_updated_from", "updated_to": "il_updated_to",
@@ -900,9 +910,12 @@ func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 // project private as well, person-10 on the largest project's list, and person-11 on the private
 // project's list each make their check 1.
 // Then a Dispatch built from this tree, started on the database, answers the first page of each
-// form of the mix but the changed_after and route_status forms, sent as the load client sends it
-// as its reader (a token line with person-0's own token, as v2_totals reads it), with a total
-// equal to the form's count. The Job's v2-tenfold run proves the route_status forms first-hand.
+// form of the mix but the changed_after, route_status and claim=takeable forms, sent as the load
+// client sends it as its reader (a token line with person-0's own token, as v2_totals reads it),
+// with a total equal to the form's count; the board's asks and read marks are written as on
+// Tenfold's (issuelistseed.WriteBoard), so its open_asks= and unread= forms count some issues and
+// leave others out. The Job's v2-tenfold run proves the route_status and claim=takeable forms
+// first-hand, since they read the listener's roster.
 func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	ctx := context.Background()
 	db := storetest.Open(t)
@@ -921,7 +934,10 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 		t.Fatal(err)
 	}
 	corpus.PrivateProject = private.Key
-	t.Logf("the private project: %s, %d issues (%d open)", private.Key, private.Issues, private.Open)
+	if corpus, err = issuelistseed.WriteBoard(ctx, db.Pool, corpus); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the private project: %s, %d issues (%d open); the board: %d open asks, %d read marks", private.Key, private.Issues, private.Open, corpus.OpenAsks, corpus.ReadMarks)
 	values := v2TenfoldCountValues(t, corpus)
 	type rowQuerier interface {
 		QueryRow(context.Context, string, ...any) pgx.Row
@@ -1151,7 +1167,7 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 			requests = aggregate.cycle.routes
 		}
 		for _, rt := range requests {
-			if strings.HasSuffix(rt.Caller, "-changed-after") || strings.Contains(rt.Template, "route_status=") {
+			if strings.HasSuffix(rt.Caller, "-changed-after") || strings.Contains(rt.Template, "route_status=") || strings.Contains(rt.Template, "claim=takeable") {
 				continue
 			}
 			as := who{person: rt.person}
@@ -2220,8 +2236,8 @@ func TestTheV2FormsEnumerateConcreteValuesWithoutSchedulingThem(t *testing.T) {
 		total += form.Rate
 	}
 	concrete := concreteIssueListForms(forms)
-	if len(forms) != 53 || total != 53 || len(concrete) != 93 {
-		t.Fatalf("scheduled %d forms at %g/s and enumerated %d value paths, want 53 at 53/s and 93 paths", len(forms), total, len(concrete))
+	if len(forms) != 89 || total != 89 || len(concrete) != 129 {
+		t.Fatalf("scheduled %d forms at %g/s and enumerated %d value paths, want 89 at 89/s and 129 paths", len(forms), total, len(concrete))
 	}
 	paths := map[string]string{}
 	for _, f := range concrete {

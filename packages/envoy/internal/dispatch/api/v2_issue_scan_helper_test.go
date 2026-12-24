@@ -354,7 +354,8 @@ func classifyIssueScan(sqlText, cte string, node explaintest.Node, nodes []expla
 	if strings.TrimSpace(sqlText) == "select key from issues where key = $1" && indexName == "issues_pkey" {
 		return issueScanStart
 	}
-	if (node.Alias == "named_parent" || strings.HasPrefix(node.Alias, "named_parent_")) && indexName == "issues_pkey" {
+	if (node.Alias == "named_parent" || strings.HasPrefix(node.Alias, "named_parent_") ||
+		node.Alias == "board_parent" || strings.HasPrefix(node.Alias, "board_parent_")) && indexName == "issues_pkey" {
 		return issueScanChain
 	}
 

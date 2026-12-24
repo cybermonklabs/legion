@@ -172,7 +172,7 @@
 #   v2-tenfold    c-v2-tenfold, R7's run of the /api/v2 list at ten times the data, at
 #                 ISSUE_LIST_SIDE's commit in load's Job shape: v2-explain's setup and seed
 #                 (routes-INFRA-7548-v2-tenfold.txt over the Tenfold corpus), no EXPLAIN, and
-#                 load's step at the mix's 53 requests a second (each form at 1 a second, the plain
+#                 load's step at the mix's 89 requests a second (each form at 1 a second, the plain
 #                 forms too, as the mix's header says), load's sessions, writes and 5-minute
 #                 warm-up, and a 30-minute window. Each form pages through its whole answer at
 #                 limit 250, a page a request in its own slots, and then from its first page again
@@ -2299,6 +2299,7 @@ run_v2_explain() {
 
 v2_total_pages=20
 v2_chain_pages=2000
+v2_claim_grace_ms=1200000
 
 
 v2_totals_how="How: after the window, stack.sh start-dispatch starts Dispatch again, which the step stopped, on the step's database as the window's writes left it, with no write running, so no total moves while it is read; NATS and the listener keep running, with the sessions the window's load registered. The listener's roster is read (GET /v1/sessions?include=unresponsive): the sessions it lists live or unresponsive, and the roles they hold, as Dispatch judges a route by them. psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, with its variables from the corpus as the load client renders its placeholders and from that roster, which counts by SQL the issues each form's filters keep that the form's own reader may read: a person's token, every project but the seed's private one, whose chains a count of priority=, advances= and own=true cuts at the first issue the reader may not read; person-0, who reads the pinned forms, and person-7, every project; and person-10, its one small project, and person-11, the walk reader, the largest project, their chains cut alike. Its checks fail the run on a private project other than the seed's, a token person who is not a full member or stands on a private project's list, person-0 or person-7 not seeing every project, person-10 not a restricted member who reads one project, and person-11 not a restricted member who reads the largest project alone. Each form is read one request at a time as the load client sends it (its identity, encoding and User-Agent), as its own reader, the route_status forms first, after which the roster is read again and must not have moved: a form paged by offset at up to $v2_total_pages pages spread evenly over the pages of its count, the first and the last among them, and a changed_after form along its whole chain of changed_through from the corpus's cursor to changed_complete; then each form's first page past its end, by offset at the first multiple of the limit at or past its count, and of a changed_after form from its chain's last changed_through. A page is equal when it answered 200 with its form's count as its total (null for changed_after), and a form passes when it read the first page past its end and every page it read is equal."
@@ -2324,9 +2325,9 @@ v2_count_vars() {
       "closed_from=\(.closed_window.from | second)", "closed_to=\(.closed_window.to | second)",
       "pinned_by=\(.pinned_by)", (.private_project // empty | "private_project=\(.)"),
       "keys={\(.keys | join(","))}"' "$LOADTEST_ROOT/issue-list-corpus.json"
-    jq -r '"reached_sessions={\(.reached | map(@json) | join(","))}", "held_roles={\(.held | map(@json) | join(","))}"' "$out/totals/roster-before.json"
+    jq -r '"reached_sessions={\(.reached | map(@json) | join(","))}", "held_roles={\(.held | map(@json) | join(","))}", "blocking_sessions={\(.blocking | map(@json) | join(","))}"' "$out/totals/roster-before.json"
   )
-  ((${#count_vars[@]} == 28)) || fail "the corpus and the roster gave ${#count_vars[@]} of the counts' 28 psql arguments (issue-list-corpus.json, totals/roster-before.json)"
+  ((${#count_vars[@]} == 30)) || fail "the corpus and the roster gave ${#count_vars[@]} of the counts' 30 psql arguments (issue-list-corpus.json, totals/roster-before.json)"
 }
 
 
@@ -2348,11 +2349,13 @@ v2_listener_roster() {
     try=$((try + 1))
     sleep 2
   done
-  jq -c 'if type != "array" then error("no list of sessions") else . end
+  jq -c --argjson grace "$v2_claim_grace_ms" 'if type != "array" then error("no list of sessions") else . end
     | {reached: ([.[] | select(.state == "live" or .state == "unresponsive") | .session_id] | unique),
        held: ([.[] | .session_id as $id | (.last_seen // 0) as $seen | .state as $state
            | .roles[]? | {role: ., id: $id, seen: $seen, state: $state}]
-         | group_by(.role) | map(sort_by(-.seen, .id) | .[0] | select(.state == "live" or .state == "unresponsive") | .role))}' \
+         | group_by(.role) | map(sort_by(-.seen, .id) | .[0] | select(.state == "live" or .state == "unresponsive") | .role)),
+       blocking: ([.[] | select(.state == "live" or (.state == "unresponsive"
+           and ((.last_seen // 0) == 0 or .last_seen + $grace >= (now * 1000 | floor)))) | .session_id] | unique)}' \
     "$file" >"$out/totals/roster-$1.json" 2>>"$out/totals/curl.err" ||
     fail "the stack's listener answered no list of sessions $1 the route_status forms (totals/listener-$1.json)"
 }
@@ -2458,13 +2461,13 @@ v2_totals() {
 
   while IFS=$'\t' read -r form path who encoding trees; do
     v2_total_form "$form" "$path" "$who" "$encoding" "$trees"
-  done < <(jq -r 'select(.path | test("[?&]route_status=")) | [.form, .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$forms")
+  done < <(jq -r 'select(.path | test("[?&](route_status|claim=takeable)")) | [.form, .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$forms")
   v2_listener_roster after
   cmp -s -- "$dir/roster-before.json" "$dir/roster-after.json" ||
     fail "the listener's roster moved while the route_status forms were read (totals/roster-before.json, totals/roster-after.json), so their counts by SQL are of another roster than the server's"
   while IFS=$'\t' read -r form path who encoding trees; do
     v2_total_form "$form" "$path" "$who" "$encoding" "$trees"
-  done < <(jq -r 'select(.path | test("[?&]route_status=") | not) | [.form, .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$forms")
+  done < <(jq -r 'select(.path | test("[?&](route_status|claim=takeable)") | not) | [.form, .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$forms")
 
   "$lt/stack.sh" loadgen issue-list-totals -forms "$forms" -pages "$dir/pages.jsonl" -json "$out/totals.json" >"$out/totals.md" ||
     fail "loadgen issue-list-totals could not compare the pages' totals with their counts (totals/pages.jsonl)"

@@ -21,6 +21,7 @@ type layout struct {
 	events     []event
 	access     *access
 	blockedBy  map[int][]int
+	board      bool
 }
 
 type event struct {
@@ -787,6 +788,7 @@ func tenfoldLayout() *layout {
 	l, roles, largest := groupedLayout("tenfold", groupedProjects(sizes), scaleGroups(tenfoldIssues, tenfoldTrees), "priority-", tenfoldSwapEvery)
 	l.corpus.Profile = Tenfold.String()
 	l.corpus.LargestProjectReader = LargestProjectReader
+	l.board = true
 	l.nameTrees(roles, largest)
 	return l
 }

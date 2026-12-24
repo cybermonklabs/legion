@@ -35,7 +35,19 @@
 --                          anchor the reader may not read keeps none;
 --   changed_after          a null total, which a count would read each change after the cursor
 --                          to give, so its row is null;
---   key, ref               the issues named: the 100 keys, and the one issue a native key names.
+--   key, ref               the issues named: the 100 keys, and the one issue a native key names;
+--   q                      the issues whose title or key holds "cursor" in any case: the seed's
+--                          titles and keys are ASCII, which lower() folds as the server's ICU
+--                          lower does;
+--   roots                  the issues with no parent, or with a parent the reader may not read;
+--   open_asks              the open issues with an open ask;
+--   unread                 the issues whose last_seq is above the reader's read mark (0 with none).
+--                          The seed marks the same issues for each of its readers, so a token's
+--                          person reads as person-0 does;
+--   claim=takeable         the issues with no claim, or claimed by a session the roster does not
+--                          hold to it: one it lists live, or unresponsive and last seen within the
+--                          claim grace, blocks it, and a person's claim always does;
+--   claim=unclaimed        the issues with no claim.
 -- A project's form keeps those of its issues alone; the chains it reads cross projects.
 --
 -- Each form counts as its own reader (issuelist.go, v2Reader), whose projects a statement names as
@@ -71,8 +83,10 @@
 -- ({il_largest_subtree}), largest_priority ({il_largest_priority}), updated_from, updated_to,
 -- closed_from and closed_to (each moment in RFC 3339 to the second), pinned_by (pinned_by),
 -- private_project (private_project) and keys (the 100 keys as one text[] literal); and from the
--- listener's roster, reached_sessions (the ids of the sessions it lists live or unresponsive) and
--- held_roles (the roles whose holder is one of them), each one text[] literal.
+-- listener's roster, reached_sessions (the ids of the sessions it lists live or unresponsive),
+-- held_roles (the roles whose holder is one of them) and blocking_sessions (those of the sessions
+-- whose claims cannot be taken: live, or unresponsive and last seen within
+-- contracts.IssueClaimUnresponsiveGrace of the read), each one text[] literal.
 
 select 'check:private-projects' as form, count(*) filter (where (p.visibility <> 'public') <> (p.key = :'private_project'))
 	+ 1 - least(count(*) filter (where p.key = :'private_project'), 1) as total
@@ -1182,3 +1196,220 @@ with recursive readable as (
 )
 select 'v2-project-walk-advances' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.key in (select key from below);
+
+-- The board's filters on GET /api/v2/issues and the largest project's route as the reader who sees
+-- every project but the private one; the seed marks the same issues for each token's person as for person-0
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-q' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-roots' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (i.parent_key is null or not exists (select 1 from issues p where p.key = i.parent_key and p.project_key in (select r.key from readable r)));
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-open-asks' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and i.closed_at is null and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open');
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-unread' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and i.last_seq > coalesce((select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = 'person-0'), 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-claim-takeable' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any(:'blocking_sessions'::text[]))));
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-claim-unclaimed' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and i.claimed_by is null;
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-q' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-roots' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and (i.parent_key is null or not exists (select 1 from issues p where p.key = i.parent_key and p.project_key in (select r.key from readable r)));
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-open-asks' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and i.closed_at is null and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open');
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-unread' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and i.last_seq > coalesce((select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = 'person-0'), 0);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-claim-takeable' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and (i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any(:'blocking_sessions'::text[]))));
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-claim-unclaimed' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and i.claimed_by is null;
+
+-- The board's filters as person-7, who sees every project
+
+select 'v2-listed-q' as form, count(*) as total from issues i
+where (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+select 'v2-listed-roots' as form, count(*) as total from issues i
+where i.parent_key is null;
+
+select 'v2-listed-open-asks' as form, count(*) as total from issues i
+where i.closed_at is null and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open');
+
+select 'v2-listed-unread' as form, count(*) as total from issues i
+where i.last_seq > coalesce((select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = 'person-7'), 0);
+
+select 'v2-listed-claim-takeable' as form, count(*) as total from issues i
+where (i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any(:'blocking_sessions'::text[]))));
+
+select 'v2-listed-claim-unclaimed' as form, count(*) as total from issues i
+where i.claimed_by is null;
+
+select 'v2-project-listed-q' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+select 'v2-project-listed-roots' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and i.parent_key is null;
+
+select 'v2-project-listed-open-asks' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and i.closed_at is null and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open');
+
+select 'v2-project-listed-unread' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and i.last_seq > coalesce((select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = 'person-7'), 0);
+
+select 'v2-project-listed-claim-takeable' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and (i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any(:'blocking_sessions'::text[]))));
+
+select 'v2-project-listed-claim-unclaimed' as form, count(*) as total from issues i
+where i.project_key = :'big_project'
+	and i.claimed_by is null;
+
+-- The board's filters as person-10, who sees one small project, which its project route reads
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-q' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-roots' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (i.parent_key is null or not exists (select 1 from issues p where p.key = i.parent_key and p.project_key in (select r.key from readable r)));
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-open-asks' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and i.closed_at is null and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open');
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-unread' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and i.last_seq > coalesce((select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = 'person-10'), 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-claim-takeable' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and (i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any(:'blocking_sessions'::text[]))));
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-restricted-claim-unclaimed' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and i.claimed_by is null;
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-q' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-roots' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and (i.parent_key is null or not exists (select 1 from issues p where p.key = i.parent_key and p.project_key in (select r.key from readable r)));
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-open-asks' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and i.closed_at is null and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open');
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-unread' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and i.last_seq > coalesce((select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = 'person-10'), 0);
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-claim-takeable' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and (i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any(:'blocking_sessions'::text[]))));
+
+with readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+)
+select 'v2-project-restricted-claim-unclaimed' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r)
+	and i.claimed_by is null;

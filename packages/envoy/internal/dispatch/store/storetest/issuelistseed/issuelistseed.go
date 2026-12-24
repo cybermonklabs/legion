@@ -145,6 +145,8 @@ type Corpus struct {
 	ClosedWindow     Window    `json:"closed_window"`
 	PinnedBy         string    `json:"pinned_by"`
 	Pinned           int       `json:"pinned"`
+	OpenAsks         int       `json:"open_asks,omitempty"`
+	ReadMarks        int       `json:"read_marks,omitempty"`
 
 	Root                 string `json:"root,omitempty"`
 	AboveHidden          string `json:"above_hidden,omitempty"`
@@ -240,6 +242,7 @@ func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error
 		{"the priorities", l.writePriorities},
 		{"the events", l.writeEvents},
 		{"the pins", l.writePins},
+		{"the board's asks and read marks", l.writeBoard},
 	} {
 		if err := step.write(ctx, tx); err != nil {
 			return Corpus{}, fmt.Errorf("issuelistseed: write %s of %s: %w", step.what, profile, err)
@@ -646,6 +649,63 @@ func (l *layout) writePins(ctx context.Context, tx pgx.Tx) error {
 		rows[k] = []any{Login(0), l.issues[index].key, true}
 	}
 	return copyRows(ctx, tx, "user_issue_state", []string{"login", "issue_key", "pinned"}, rows)
+}
+
+// BoardReaders are the logins writeBoard gives read marks, each the same ones: person-0 to
+// person-9, the restricted reader person-10 and the walk reader person-11. A token of any of
+// person-0 to person-6 therefore counts the same unread issues.
+const BoardReaders = 12
+
+func (l *layout) writeBoard(ctx context.Context, tx pgx.Tx) error {
+	if !l.board {
+		return nil
+	}
+	var err error
+	l.corpus.OpenAsks, l.corpus.ReadMarks, err = writeBoard(ctx, tx, l.corpus.ProjectKeys())
+	return err
+}
+
+// WriteBoard writes over corpus's projects the open asks and read marks Seed writes on Tenfold's:
+// an open ask on each issue whose number is 7 in 85, about ten times the 194 open asks production
+// held on 2026-12-24 (GET /api/v1/projects), and for each of BoardReaders a read mark on each issue
+// whose number is 3 in 20, at its last_seq where the number is 3 in 40 and one below it otherwise.
+// It writes in one transaction and answers corpus with their counts.
+func WriteBoard(ctx context.Context, db DB, corpus Corpus) (Corpus, error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return corpus, fmt.Errorf("issuelistseed: begin the board's write: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if corpus.OpenAsks, corpus.ReadMarks, err = writeBoard(ctx, tx, corpus.ProjectKeys()); err != nil {
+		return corpus, fmt.Errorf("issuelistseed: write the board's asks and read marks: %w", err)
+	}
+	return corpus, tx.Commit(ctx)
+}
+
+func writeBoard(ctx context.Context, tx pgx.Tx, keys []string) (asks, marks int, err error) {
+	asked, err := tx.Exec(ctx, `
+		insert into asks (issue_key, author, question, state)
+		select i.key, '{"kind":"session","id":"loadtest-asker"}'::jsonb, 'Which way does ' || i.key || ' go?', 'open'
+		from issues i
+		where i.project_key = any($1::text[]) and i.number % 85 = 7
+		order by i.key`, keys)
+	if err != nil {
+		return 0, 0, err
+	}
+	logins := make([]string, BoardReaders)
+	for n := range logins {
+		logins[n] = Login(n)
+	}
+	marked, err := tx.Exec(ctx, `
+		insert into user_issue_state (login, issue_key, last_read_seq)
+		select r.login, i.key, case when i.number % 40 = 3 then i.last_seq else i.last_seq - 1 end
+		from issues i cross join unnest($2::text[]) r (login)
+		where i.project_key = any($1::text[]) and i.number % 20 = 3
+		on conflict (login, issue_key) do update set last_read_seq = excluded.last_read_seq`, keys, logins)
+	if err != nil {
+		return 0, 0, err
+	}
+	return int(asked.RowsAffected()), int(marked.RowsAffected()), nil
 }
 
 const changedAfterStatement = `

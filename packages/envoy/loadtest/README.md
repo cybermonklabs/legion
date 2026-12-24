@@ -1230,6 +1230,11 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
    163,710 issues with `P01` at 75,580, subtrees of 8,690 and 5,250 issues,
    and the priorities' lists scaled by 163,710 over 17,502,
    which the issue list's Job's `v2-explain` mode seeds (The issue list's checks in a Job, below).
+   `Tenfold` also holds the Board's open asks and read marks (`issuelistseed.WriteBoard`):
+   an open ask on each issue whose number is 7 in 85, about 1,926,
+   and for each of `person-0` to `person-11` a read mark on each issue whose number is 3 in 20,
+   at the issue's `last_seq` for half of them and one below it for the rest,
+   so `open_asks=true` and `unread=true` read real rows; `Production` holds neither.
    At `tenfold` it then writes the restricted reader (`writeRestrictedReader`), `person-10`, whom
    c-v2-tenfold's mix reads its three-reader forms as a third time:
    a people row of a restricted member, and that person on the access list of one small project,
@@ -2054,7 +2059,7 @@ set again.
 
 `routes-INFRA-7548-v2-tenfold.txt` is R7's mix of the `/api/v2` list at ten times the data,
 over the corpus `seed-issue-lists -profile tenfold` writes:
-each form c-v2-tenfold names, one line a form at 1 a second, `--requests 53` in all.
+each form c-v2-tenfold names, one line a form at 1 a second, `--requests 89` in all.
 `GET /api/v2/issues` and `GET /api/v2/projects/{il_big_project}/issues` are each read with no filter
 and with each of `status`, `parent`, `label`, `priority`, `advances` with and without `own`, `open`,
 `moved`, `pinned` (as `person:person-0`), `route_status`, the `updated` and `closed` windows,
@@ -2075,6 +2080,10 @@ since the project's route answers `404 PROJECT_NOT_FOUND` to a reader who may no
 The `priority` and `advances` forms also run as the walk reader, `person:person-11`,
 whom the seed lists on the largest project alone.
 `issuelist.go`'s `v2Reader` names each reader in one place.
+The Board's filters, `q=Cursor`, `roots=true`, `open_asks=true`, `unread=true`, `claim=takeable` and `claim=unclaimed`,
+run on both routes as each of the three readers: the token reader and `person:person-7` on the largest project's route,
+and `person:person-10` on its own project's route (`v2-q`, `v2-listed-q`, `v2-project-restricted-q` and the rest).
+The `claim=takeable` forms' totals are read with the `route_status` forms, between the two reads of the listener's roster.
 The plain forms are 1 a second too: ten times their baseline means
 (297 and 3 requests in the 24 hours from 2026-11-30T04:00Z) are below 1 a second.
 Each form pages through its own value set's whole answer in order within the window, then starts again:
@@ -4686,7 +4695,7 @@ mode, which the script's header describes in full:
   at the base or at the head (`ISSUE_LIST_SIDE`, as for `load`):
   `v2-explain`'s setup and seed with `routes-INFRA-7548-v2-tenfold.txt` over `Tenfold`'s corpus, no `EXPLAIN`,
   and `load`'s step, its sessions, writes and 5-minute warm-up, and a 30-minute window,
-  the mix at its 53 requests a second, each form at 1 a second (the plain forms too, as the mix's header says),
+  the mix at its 89 requests a second, each form at 1 a second (the plain forms too, as the mix's header says),
   each form paging through its own value set's whole answer at `limit=250` in order,
   by offset and the `changed_after` forms by `changed_through` (The INFRA-7548 mix, above),
   every form with a person's token, as the reader who sees every project but the private one,

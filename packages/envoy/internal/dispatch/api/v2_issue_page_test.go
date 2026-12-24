@@ -103,6 +103,7 @@ type v2PageForm struct {
 	count          string
 	countArguments []any
 	readable       bool
+	board          bool
 }
 
 func (f v2PageForm) routeStatus() string { return f.values.Get("route_status") }
@@ -194,6 +195,29 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 			` + issues + ` and i.key in (select key from seeds)
 				and not exists (select 1 from above a where a.start = i.key and a.key in (select key from seeds))`,
 			countArguments: []any{priority},
+		},
+		{name: "q", values: url.Values{"q": {"Cursor"}}, board: true,
+			count: issues + ` and (position('cursor' in lower(i.title)) > 0 or position('cursor' in lower(i.key)) > 0)`},
+		{
+			name: "roots", values: url.Values{"roots": {"true"}}, readable: true, board: true,
+			count: issues + ` and (i.parent_key is null or not exists (
+				select 1 from issues p where p.key = i.parent_key and p.project_key = any($2::text[])))`,
+		},
+		{
+			name: "open_asks", values: url.Values{"open_asks": {"true"}}, board: true,
+			count: issues + ` and i.closed_at is null and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open')`,
+		},
+		{
+			name: "unread", values: url.Values{"unread": {"true"}}, board: true,
+			count: issues + ` and i.last_seq > coalesce((
+				select m.last_read_seq from user_issue_state m where m.issue_key = i.key and m.login = $2), 0)`,
+			countArguments: []any{issuelistseed.Login(0)},
+		},
+		{name: "claim=unclaimed", values: url.Values{"claim": {"unclaimed"}}, board: true, count: issues + ` and i.claimed_by is null`},
+		{
+			name: "claim=takeable", values: url.Values{"claim": {"takeable"}}, board: true,
+			count:          issues + ` and (i.claimed_by is null or (i.claimed_by->>'kind' = 'session' and i.claimed_by->>'id' <> $2))`,
+			countArguments: []any{v2PageLiveSession},
 		},
 	}
 }
@@ -290,6 +314,9 @@ func openSeededCorpus(t *testing.T, profile issuelistseed.Profile) (*store.Store
 		}
 		corpus, err := issuelistseed.Seed(ctx, template.Pool, profile)
 		if err != nil {
+			return err
+		}
+		if corpus, err = issuelistseed.WriteBoard(ctx, template.Pool, corpus); err != nil {
 			return err
 		}
 		for _, vacuum := range []string{`vacuum (analyze)`, `vacuum issues`} {
@@ -662,7 +689,8 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 // items have, nor more issues up their parent chains than those chains hold; and the walks up the
 // parent chains of the issues a request tests, and down from a cut reader's cut roots, and the
 // advances relations of those issues, read a row only under priority= and advances=, whose answer
-// an issue above decides. Each bound is what the corpus holds for the page (v2PageScope). Each form
+// an issue above decides, and the open asks of those issues (board_ask) only under open_asks=, whose
+// answer they decide. Each bound is what the corpus holds for the page (v2PageScope). Each form
 // is read once more at its first page past the end, which holds no issue (for changed_after=, after
 // the corpus's newest event), where none of its statements reads an item's summary, components,
 // children or chain.
@@ -931,7 +959,7 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 	t.Helper()
 	type tally struct{ read, rounding float64 }
 	relations, chains := map[string]tally{}, map[string]tally{}
-	var children, tested, items, blockers tally
+	var children, tested, asked, items, blockers tally
 	failed, readsForItems := false, false
 	page := float64(len(s.page))
 	lookups := func(node explaintest.Node, keys float64) {
@@ -952,6 +980,8 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 		switch {
 		case summary && slices.Contains(v2PageTestedAdvances, term):
 			add(&tested)
+		case relation.name == "asks" && (node.Alias == "board_ask" || strings.HasPrefix(node.Alias, "board_ask_")):
+			add(&asked)
 		case summary:
 			counted := relations[relation.name]
 			add(&counted)
@@ -1013,6 +1043,10 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 			target, plan.kind, tested.read)
 		failed = true
 	}
+	if asked.read > 0 && !form.values.Has("open_asks") {
+		t.Errorf("%s (%s plan): reads %.0f rows of asks to test the issues it reads, which only open_asks= reads", target, plan.kind, asked.read)
+		failed = true
+	}
 	if failed {
 		t.Logf("%s (%s plan):\n%s", target, plan.kind, plan.outline)
 	}
@@ -1030,7 +1064,10 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 // reads. The frozen texts are older than the rule that a row names and counts no issue its reader
 // may not read, which changes nothing for a reader of every project; a reader who may not read
 // AccessTree's private project is held to that rule by the filter tests
-// (TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead and those beside it).
+// (TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead and those beside it). The texts at
+// 574fc92a hold none of the board's filters (q, roots, open_asks, unread and claim), so their forms
+// are left out here; TestEveryV2FormsTotalIsTheCountOfItsReadableIssues counts them, and
+// TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds them to the access rule.
 func TestTheV2PageAnswersWhatTheGatheringTextAnswered(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -1056,7 +1093,7 @@ func TestTheV2PageAnswersWhatTheGatheringTextAnswered(t *testing.T) {
 				}
 				for _, route := range v2PageRoutes(c.corpus) {
 					for _, form := range slices.Concat(v2PageForms(c.corpus), v2PageFilteredForms(c.corpus)) {
-						if form.pinned && reader != c.corpus.PinnedBy || form.across && route.project != "" {
+						if form.pinned && reader != c.corpus.PinnedBy || form.across && route.project != "" || form.board {
 							continue
 						}
 						compare := v2GatheringComparison{
