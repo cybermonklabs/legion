@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import {
@@ -9,10 +9,28 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
-import { createCardDeliveryFixture, type Turn, text } from "../test/card-delivery-fixture";
+import {
+  type CardSession,
+  createCardDeliveryFixture,
+  type Turn,
+  text,
+} from "../test/card-delivery-fixture";
 
 const { cleanupRow, skip, startSession } = createCardDeliveryFixture();
 afterEach(cleanupRow);
+
+const peerFixture = createCardDeliveryFixture();
+afterAll(peerFixture.cleanupRow);
+let replyPeer: Promise<CardSession> | undefined;
+
+async function startReplyPeer() {
+  const peer = await peerFixture.startSession();
+  await peer.command({ type: "prompt", message: "Wait for an Envoy question." });
+  const waiting = await peer.nextTurn("the peer's first model request");
+  waiting.reply([text("Ready.")]);
+  await peer.settled();
+  return peer;
+}
 
 function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
@@ -49,7 +67,7 @@ for (const scenario of [
           }
         : {}),
     });
-    const peer = await startSession();
+    const peer = await (replyPeer ??= startReplyPeer());
     const assignment = "Ask the peer a question.";
     const assignments = workerThread
       ? Array.from({ length: 9 }, (_, index) => `[task-thread ${index + 1}] ${assignment}`)
@@ -69,11 +87,6 @@ for (const scenario of [
     const tool = (name: string, args: Record<string, unknown> = {}) =>
       call("write", { path: `xd://${name}`, content: JSON.stringify(args) });
     const sessionTool = workerThread ? call : tool;
-
-    await peer.command({ type: "prompt", message: "Wait for an Envoy question." });
-    const waiting = await peer.nextTurn("the peer's first model request");
-    waiting.reply([text("Ready.")]);
-    await peer.settled();
 
     await session.command({ type: "prompt", message: parentPrompt });
     const first = await session.nextTurn("the parent's first model request");
@@ -282,5 +295,6 @@ for (const scenario of [
         session.turns.filter((turn) => conversation(turn.request).includes(answer)).every(childTurn)
       ).toBe(true);
     }
+    await peer.settled();
   });
 }
