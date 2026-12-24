@@ -95,10 +95,10 @@ step of a reply records each call it plans with `opened` = the reply's seq, befo
 def CheckpointKeepsPairs (st : State → Event → State × List Effect) : Prop :=
   (∀ (s : State) (e : Event) (m : String) (b : Int64),
     .compact m b ∈ (st s e).2 → s.floor < b ∧ b ≤ s.seq ∧ ∀ c ∈ s.calls, ¬ Splits c b) ∧
-  (∀ (s : State) (q t k : Int64) (cs : List ToolCall) (f : Bool) (u : Fault) (id : String)
+  (∀ (s : State) (q t k r : Int64) (cs : List ToolCall) (f : Bool) (u : Fault) (id : String)
       (p : Placement),
-    .planTool id p ∈ (st s (.reply q t k cs f u)).2 →
-    ∃ c ∈ (st s (.reply q t k cs f u)).1.calls, c.id = id ∧ c.opened = q ∧ c.status = .planning)
+    .planTool id p ∈ (st s (.reply q t k r cs f u)).2 →
+    ∃ c ∈ (st s (.reply q t k r cs f u)).1.calls, c.id = id ∧ c.opened = q ∧ c.status = .planning)
 
 /-- A call that may have a process: its `RunTool` was emitted, or it started. -/
 def mayHaveProcess (c : Call) : Bool :=

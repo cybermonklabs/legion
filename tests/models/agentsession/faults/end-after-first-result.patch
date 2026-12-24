@@ -1,12 +1,14 @@
 --- a/tests/models/agentsession/agentsession.qnt
 +++ b/tests/models/agentsession/agentsession.qnt
-@@ -375,8 +375,7 @@
+@@ -375,9 +375,8 @@
    action exCollect(c: str): bool = {
      val t = oRunning
      val ends = t > 0 and oTurnOf(c) == t and
--      anyIn(log, e => e.kind == "tool_planned" and e.turn == t and e.status == "ends_turn") and
+-      anyIn(log, e => e.kind == "tool_planned" and e.turn == t and e.status == "ends_turn" and
+-        (if (e.call == c) P::records.get(c) == "ok" else oStatuses(e.call).contains("ok"))) and
 -      CALLS.forall(other => oTurnOf(other) != t or other == c or oFinished(other))
-+      anyIn(log, e => e.kind == "tool_planned" and e.turn == t and e.status == "ends_turn" and (e.call == c or oFinished(e.call)))
++      anyIn(log, e => e.kind == "tool_planned" and e.turn == t and e.status == "ends_turn" and
++        (if (e.call == c) P::records.get(c) == "ok" else oStatuses(e.call).contains("ok")))
      val result = { ...NO_ENTRY, kind: "tool_result", author: "executor", call: c, status: P::records.get(c), epoch: oStartedEpoch(c) }
      val ending = if (ends) [{ ...oDriverEntry("turn_ended", P::leaseEpoch), turn: t, status: "done" }] else []
      all {

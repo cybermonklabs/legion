@@ -196,6 +196,18 @@ rules:
     match: e2e-turn-provider-error
     steps:
       - fail: server
+  - name: turn-output-limit
+    match: e2e-turn-output-limit
+    steps:
+      - text: The saved partial answer.
+        stop: max_tokens
+  - name: turn-step-limit
+    match: e2e-turn-step-limit
+    steps:
+      - text: Still working.
+        stop: pause_turn
+        repeat: 9
+      - text: The driver should already have stopped this turn.
   # The input fits the offered schema; the harness rejects its patch syntax before starting it.
   - name: turn-refused-loop
     match: e2e-turn-refused-loop

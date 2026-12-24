@@ -199,6 +199,9 @@ func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver,
 	if tweak != nil {
 		tweak(&cfg)
 	}
+	if cfg.CostLimit > 0 {
+		r.priceSyntheticModels(&cfg.Deployment)
+	}
 	d, err := New(cfg, opts...)
 	if err != nil {
 		r.t.Fatal(err)
@@ -217,6 +220,37 @@ func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver,
 	}
 	r.t.Cleanup(stop)
 	return d, stop
+}
+
+// priceSyntheticModels declares prices for the fake routes used by the budget fixtures.
+// The fake model still scripts usage; the driver applies the real catalog admission rule.
+func (r *rig) priceSyntheticModels(deployment *agentdef.Deployment) {
+	r.t.Helper()
+	p := deployment.Providers["fake"]
+	if p.Models == nil {
+		p.Models = make(map[string]agentdef.ModelEntry)
+	}
+	for _, body := range r.agents {
+		def, err := agentdef.Parse(body)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		routes, err := deployment.Resolve(def)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		for _, route := range routes {
+			if route.Provider != "fake" {
+				continue
+			}
+			entry := p.Models[route.Model]
+			if entry.Price.Input == 0 && entry.Price.Output == 0 {
+				entry.Price = agentloop.Price{Input: 1, Output: 1}
+				p.Models[route.Model] = entry
+			}
+		}
+	}
+	deployment.Providers["fake"] = p
 }
 
 type testWriter struct {
@@ -347,10 +381,11 @@ type model struct {
 
 // request is what one model call was sent.
 type request struct {
-	system string
-	model  string
-	tools  []string
-	msgs   []agentloop.Message
+	system      string
+	model       string
+	tools       []string
+	toolChanges []agentloop.ToolChange
+	msgs        []agentloop.Message
 }
 
 func (m *model) call(ctx context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
@@ -358,7 +393,7 @@ func (m *model) call(ctx context.Context, req agentloop.CallRequest) (agentloop.
 		// agentloop.Call refuses such a call before any request.
 		return agentloop.CallResult{}, errors.New("agentloop: the call has no output token or time bound")
 	}
-	r := request{system: req.System, model: req.Model.ID, msgs: slices.Concat(req.History, req.Input)}
+	r := request{system: req.System, model: req.Model.ID, msgs: slices.Concat(req.History, req.Input), toolChanges: req.ToolChanges}
 	for _, t := range req.Tools {
 		r.tools = append(r.tools, t.Name)
 	}

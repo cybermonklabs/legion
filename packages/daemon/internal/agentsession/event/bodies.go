@@ -243,6 +243,8 @@ const (
 	CodeCancelled       TurnCode = "cancelled"
 	CodeCostLimit       TurnCode = "cost_limit"
 	CodeContextOverflow TurnCode = "context_overflow"
+	CodeOutputLimit     TurnCode = "output_limit"
+	CodeStepLimit       TurnCode = "step_limit"
 	CodeModelRefused    TurnCode = "model_refused"
 	CodeProviderError   TurnCode = "provider_error"
 	CodeRefusedLoop     TurnCode = "refused_loop"
@@ -253,7 +255,7 @@ const (
 // turnCodes are the codes a turn_ended may carry.
 var turnCodes = []TurnCode{
 	CodeDone, CodeCancelled, CodeCostLimit, CodeContextOverflow, CodeModelRefused, CodeProviderError,
-	CodeRefusedLoop,
+	CodeRefusedLoop, CodeOutputLimit, CodeStepLimit,
 }
 
 // TurnCodes are the codes a turn_ended may carry, in a copy of the caller's own.
@@ -284,6 +286,8 @@ type Checkpoint struct {
 	Totals CheckpointTotals `json:"totals"`
 	// Usage is what the method that wrote this checkpoint spent.
 	Usage Usage `json:"usage"`
+	// ChildEnd retains a completed child's notice until it can be published to its parent.
+	ChildEnd *SessionEnded `json:"child_end,omitempty"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the
@@ -291,7 +295,13 @@ type Checkpoint struct {
 type WindowHead struct {
 	SystemPrompt string     `json:"system_prompt"`
 	Tools        []ToolSpec `json:"tools"`
-	Digest       string     `json:"digest"`
+	// Models are resolved selectors for this window, not role aliases. Compaction is the
+	// same definition's next-window policy. Tools holds authority before workspace checks.
+	Models          []string `json:"models,omitempty"`
+	Compaction      []Method `json:"compaction,omitempty"`
+	WorkspaceAtOpen bool     `json:"workspace_at_open,omitempty"`
+	WorkspaceTools  []string `json:"workspace_tools,omitempty"`
+	Digest          string   `json:"digest"`
 }
 
 // ToolSpec is one tool as a model request names it.
@@ -307,6 +317,8 @@ type CheckpointTurn struct {
 	Model   string        `json:"model"`
 	Usage   Usage         `json:"usage"`
 	Refusal RefusalStreak `json:"refusal,omitzero"`
+	// FinalMessage is the last assistant message a child answered with during the turn.
+	FinalMessage []Item `json:"final_message,omitempty"`
 }
 
 type RefusalStreak struct {

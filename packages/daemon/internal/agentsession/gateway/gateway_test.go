@@ -272,7 +272,7 @@ func TestLoadReplaysFromTheNewestCheckpoint(t *testing.T) {
 	}
 }
 
-func TestAnUncheckablePromptStillCommits(t *testing.T) {
+func TestAnUncheckablePromptDoesNotCommit(t *testing.T) {
 	t.Parallel()
 	r := newRigWith(t, Options{
 		Agent: "default", StdioActor: event.Person(testOwner),
@@ -286,18 +286,14 @@ func TestAnUncheckablePromptStillCommits(t *testing.T) {
 	c := r.dialStdio()
 	c.initialize()
 	sid := c.newSession()
-	raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
+	_, err := c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
 		SessionID: sid.String(), DeliveryID: "missing-skill", Prompt: []acp.ContentBlock{acp.TextBlock("An ordinary prompt.")},
 	})
-	if err != nil {
-		t.Fatalf("size lookup prevented admission: %v", err)
+	if code, data := errorData(t, err); code != -32603 || !strings.Contains(data.Detail, "missing-at-gateway") {
+		t.Fatalf("uncheckable prompt got %v; want the skill lookup error", err)
 	}
-	var res legionacp.SubmitResult
-	if err := json.Unmarshal(raw, &res); err != nil {
-		t.Fatal(err)
-	}
-	if res.Seq != r.waitInput(sid, "missing-skill") {
-		t.Fatalf("submit did not return the committed sequence: %+v", res)
+	if evs, err := r.log.Range(c.ctx, sid, 1, 10); err != nil || len(evs) != 0 {
+		t.Fatalf("uncheckable prompt committed events: %v, %v", evs, err)
 	}
 	_, err = c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
 		SessionID: sid.String(), DeliveryID: "oversized-with-missing-skill",
