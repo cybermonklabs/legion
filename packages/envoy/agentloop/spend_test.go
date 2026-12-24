@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -115,6 +116,42 @@ func TestBrokenOrCancelledCallKeepsReportedSpend(t *testing.T) {
 			u := out.AttemptUsage()
 			if u.Input != 41 || u.Output != 9 || u.CacheRead != 7 || u.CacheWrite != 3 || u.CostUSD != 92 || !u.Metered || u.Estimated || len(out.Step.Blocks) != 0 {
 				t.Fatalf("usage %+v, want 41/9/7/3 reported tokens, cost 92 and no reply", u)
+			}
+		})
+	}
+}
+
+// A message_start output count is provisional. A stream cut after 2,000 bytes of text and
+// before message_delta bills the larger of it and the streamed bytes / 4, marked estimated;
+// a final message_delta count wins even when that estimate is larger.
+func TestCutAnthropicStreamBillsStreamedOutputUntilFinalUsage(t *testing.T) {
+	text := "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"" +
+		strings.Repeat("a", 2000) + "\"}}\n\n"
+	for _, tt := range []struct {
+		name, wire string
+		output     int
+		estimated  bool
+	}{
+		{"cut before message_delta", billedStart + text, 500, true},
+		{"cut after message_delta", billedStart + text + billedDelta, 9, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			base := spendTransport(func(r *http.Request) (*http.Response, error) {
+				res, err := new(memoryReply).RoundTrip(r)
+				res.Body = io.NopCloser(io.MultiReader(bytes.NewBufferString(tt.wire),
+					spendReader(func([]byte) (int, error) { return 0, io.ErrUnexpectedEOF })))
+				return res, err
+			})
+			m := memoryRequest(AnthropicMessages, base)
+			m.Model.Price = Price{Input: 1e6, Output: 2e6, CacheRead: 3e6, CacheWrite: 4e6}
+			out, err := Call(t.Context(), CallRequest{Model: m.Model, Input: m.Input, OutputTokens: 1000, Time: time.Minute, base: base})
+			u := out.AttemptUsage()
+			cost := float64(41 + 2*tt.output + 3*7 + 4*3)
+			if err != nil || out.Fault == "" || len(out.Step.Blocks) != 0 || u.Input != 41 || u.Output != tt.output ||
+				u.CacheRead != 7 || u.CacheWrite != 3 || u.CostUSD != cost || !u.Metered || u.Estimated != tt.estimated {
+				t.Fatalf("result %+v, usage %+v, error %v; want a fault, 41/%d/7/3 tokens, cost %v, estimated %v",
+					out, u, err, tt.output, cost, tt.estimated)
 			}
 		})
 	}
