@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -186,6 +187,7 @@ type cacheEntry struct {
 
 type handler struct {
 	gitDir, origin string
+	gitSpace       func() error
 	parallel       int
 	unchanged      bool
 	mux            *http.ServeMux
@@ -208,6 +210,12 @@ type deadlineClock interface {
 
 func NewHandler(gitDir, origin string, parallel int) http.Handler {
 	return newHandler(gitDir, origin, parallel, false)
+}
+
+func NewDiskGuardedHandler(gitDir, origin string, parallel int) http.Handler {
+	h := newHandler(gitDir, origin, parallel, false)
+	h.gitSpace = func() error { return checkGitVolume(h.gitDir, syscall.Statfs) }
+	return h
 }
 
 func NewUnchangedHandler(gitDir, origin string, parallel int) http.Handler {

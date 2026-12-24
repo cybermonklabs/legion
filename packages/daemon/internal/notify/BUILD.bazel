@@ -52,3 +52,9 @@ exports_files(
         "//packages/envoy/cmd/listener:__pkg__",
     ],
 )
+
+# keep
+exports_files(
+    ["notify.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)
