@@ -96,24 +96,42 @@ def track_words(words):
     return includes, excludes, preloads
 
 
+def export_entry(entry):
+    """The file Bun's runtime picks from a conditional export, or None when another condition wins."""
+    while isinstance(entry, dict):
+        for condition, value in entry.items():
+            if condition in ("bun", "import", "default"):
+                entry = value
+                break
+            if condition in ("node", "module", "require", "worker", "browser", "development", "production"):
+                return None
+        else:
+            return None
+    return entry
+
+
 def workspace_exports(files):
-    exports = {}
-    for path, text in files.items():
-        if not path.endswith("/package.json"):
+    """The workspace packages that the root package.json lists, as Bun links them."""
+    exports, owners = {}, {}
+    for workspace in json.loads(files.get("package.json", "{}")).get("workspaces") or []:
+        path = f"{workspace}/package.json"
+        if path not in files:
             continue
-        manifest = json.loads(text)
+        manifest = json.loads(files[path])
         name = manifest.get("name")
         entries = manifest.get("exports")
         if not name:
             continue
+        if name in owners:
+            raise ValueError(f"UNKNOWN: workspaces {owners[name]} and {workspace} are both named {name}")
+        owners[name] = workspace
         if not isinstance(entries, dict) or not any(key.startswith(".") for key in entries):
             entries = {".": entries or manifest.get("module") or manifest.get("main")}
         for key, entry in entries.items():
-            while isinstance(entry, dict):
-                entry = next((entry[condition] for condition in ("bun", "import", "default") if condition in entry), None)
-            if isinstance(entry, str) and entry.startswith("./"):
-                suffix = "" if key == "." else key.removeprefix(".")
-                exports[name + suffix] = posixpath.normpath(posixpath.join(posixpath.dirname(path), entry))
+            entry = export_entry(entry)
+            suffix = "" if key == "." else key.removeprefix(".")
+            good = isinstance(entry, str) and entry.startswith("./")
+            exports[name + suffix] = posixpath.normpath(posixpath.join(workspace, entry)) if good else None
     return exports
 
 
@@ -127,6 +145,8 @@ def preload_paths(directory, words, files, exports):
     paths = []
     for name in (*declared, *track_words(words)[2]):
         if name in exports:
+            if exports[name] is None:
+                raise ValueError(f"{config}: UNKNOWN: no file of preload {name} is exported for Bun")
             paths.append(exports[name])
         elif SOURCE.search(name) and not name.startswith(("@", "/")):
             paths.append(posixpath.normpath(posixpath.join(directory, name)))
@@ -199,24 +219,30 @@ class Tree:
             self._texts.update(self.read(missing))
         return {path: self._texts[path] for path in paths}
 
-    def resolve(self, importer, specifier):
+    def candidates(self, importer, specifier):
+        """Every tracked file Bun could load for the import, or None for a package or builtin."""
         if specifier.startswith("."):
             target = posixpath.normpath(posixpath.join(posixpath.dirname(importer), specifier))
         elif specifier in self.exports:
             target = self.exports[specifier]
+            if target is None:
+                return []
         else:
-            return None  # an installed package or a runtime builtin
+            return None
         stem = re.sub(r"\.[cm]?jsx?$", "", target)
-        for candidate in (target, *(stem + suffix for suffix in MODULE_SUFFIXES),
-                          *(f"{target}/index{suffix}" for suffix in MODULE_SUFFIXES)):
-            if candidate in self.paths:
-                return candidate
-        return None
+        names = (target, *(stem + suffix for suffix in MODULE_SUFFIXES),
+                 *(f"{target}/index{suffix}" for suffix in MODULE_SUFFIXES), f"{target}/package.json")
+        return [name for name in dict.fromkeys(names) if name in self.paths]
+
+    def resolve(self, importer, specifier):
+        """The one module an import loads; None when Bun's choice among several files is not read here."""
+        found = self.candidates(importer, specifier)
+        return found[0] if found and len(found) == 1 and not found[0].endswith("/package.json") else None
 
     def imports(self, paths):
         """Each source's repository imports, read with a pattern: a TypeScript run per module costs too much."""
         for path, text in self.texts(sorted(path for path in paths if path not in self._imports and SOURCE.search(path))).items():
-            self._imports[path] = {target for specifier in IMPORT.findall(text) if (target := self.resolve(path, specifier))}
+            self._imports[path] = set().union(*(self.candidates(path, specifier) or () for specifier in IMPORT.findall(text)))
         return {path: self._imports.get(path, set()) for path in paths}
 
     def closure(self, paths):
@@ -243,12 +269,25 @@ class Tree:
         return reached & set(sources)
 
 
-def reduce_imports(scanned, inputs, ids, trees, compiler):
+def mocked_modules(tree, mockers):
+    """The modules that `mock.module` calls in these scans replace; {"*"} when one cannot be named."""
+    mocked = set()
+    for path, scan in mockers.items():
+        for specifier in scan.get("mocks", ()):
+            found = None if specifier is None else tree.candidates(path, specifier)
+            if specifier is None or (found is not None and len(found) > 1):
+                return {"*"}
+            mocked.update(found or ())
+    return mocked
+
+
+def reduce_imports(scanned, inputs, ids, trees, compiler, mocked):
     """Reduce the exported constants that timeouts import, in each revision on its own.
 
     A source that reads one is scanned again per revision with the reduced values, so an
-    unchanged test sees a constant raised in its home module."""
-    wanted, values, dirty = defaultdict(set), {}, set()
+    unchanged test sees a constant raised in its home module. A value whose chain of modules
+    `mocked[(rev, path)]` holds stays unreduced in that source."""
+    wanted, values, reads, dirty = defaultdict(set), {}, {}, set()
     readers = defaultdict(set)
     external = defaultdict(lambda: defaultdict(dict))
 
@@ -263,6 +302,16 @@ def reduce_imports(scanned, inputs, ids, trees, compiler):
             if name not in wanted[(rev, module)]:
                 wanted[(rev, module)].add(name)
                 dirty.add((rev, module))
+
+    def chain(rev, module, name, seen):
+        if (rev, module, name) in seen:
+            return set()
+        seen.add((rev, module, name))
+        modules = {module}
+        for specifier, read in reads.get((rev, module, name), ()):
+            if (target := trees[rev].resolve(module, specifier)) is not None:
+                modules |= chain(rev, target, read, seen)
+        return modules
 
     for rev, table in ids.items():
         for path, key in table.items():
@@ -279,6 +328,7 @@ def reduce_imports(scanned, inputs, ids, trees, compiler):
         for rev, path in batch:
             for name, item in results[f"{rev}>{path}"]["exports"].items():
                 request(rev, path, item["needs"])
+                reads[(rev, path, name)] = item["reads"]
                 if item["value"] is None or values.get((rev, path, name)) == item["value"]:
                     continue
                 values[(rev, path, name)] = item["value"]
@@ -286,10 +336,20 @@ def reduce_imports(scanned, inputs, ids, trees, compiler):
                     external[(rev, importer)][specifier][name] = item["value"]
                     if (rev, importer) in wanted:
                         dirty.add((rev, importer))
-    rescan = {
-        f"{rev}:{path}": [path, inputs[key][1], external[(rev, path)]]
-        for rev, table in ids.items() for path, key in table.items() if external.get((rev, path))
-    }
+    rescan = {}
+    for rev, table in ids.items():
+        for path, key in table.items():
+            replaced = mocked.get((rev, path), set())
+            given = {
+                specifier: kept for specifier, names in external.get((rev, path), {}).items()
+                if (kept := {
+                    name: value for name, value in names.items()
+                    if "*" not in replaced
+                    and not chain(rev, trees[rev].resolve(path, specifier), name, set()) & replaced
+                })
+            }
+            if given:
+                rescan[f"{rev}:{path}"] = [path, inputs[key][1], given]
     for key, result in parse_sources(rescan, compiler).items():
         rev, path = key.split(":", 1)
         scanned[key] = result
@@ -297,12 +357,24 @@ def reduce_imports(scanned, inputs, ids, trees, compiler):
     return scanned
 
 
-def opaque_reason(tree, changed, path, call):
+def opaque_reason(trees, changed, preloads, path, call):
     """Why main's run of an operand the ratchet cannot reduce no longer vouches for it."""
     if path in changed:
         return "its file changed"
-    modules = {module for specifier in call["reach"] if (module := tree.resolve(path, specifier))}
-    if touched := sorted(tree.closure(modules) & changed):
+    if touched := sorted(preloads & changed):
+        return f"a preload of its command changed: {touched[0]}"
+    closures = []
+    for tree in trees:
+        modules = set()
+        for specifier in call["reach"]:
+            found = tree.candidates(path, specifier)
+            if found is not None and (len(found) != 1 or found[0].endswith("/package.json")):
+                return f"it reads {specifier}, which the check cannot resolve to one file"
+            modules.update(found or ())
+        closures.append(tree.closure(modules))
+    if any(closure != closures[0] for closure in closures):
+        return "what it reads resolves to other files than at the base"
+    if touched := sorted(set().union(*closures) & changed):
         return f"it reads {touched[0]}, which changed"
     return None
 
@@ -758,16 +830,18 @@ def check(graph, scratch, base):
         changed = set(subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, "--"], text=True).split("\0"))
         introduced = has_trusted_base and _CHECK_PATH in old_files
         scope = registration_scope(changed, introduced=introduced)
-        if scope is not None and not scope:
-            print(f"Bun timeout ratchet: no launch inputs or registration sources changed from {base}")
-            return
+        manifest_paths = {path for path in head_files | old_files if path.rsplit("/", 1)[-1] == "package.json"}
         head_tree = Tree(
             head_files, lambda paths: {path: Path(path).read_text() for path in paths},
-            {path: Path(path).read_text() for path in head_files if path.endswith("/package.json")},
+            {path: Path(path).read_text() for path in manifest_paths & head_files},
         )
+        base_tree = Tree(old_files, lambda paths: git_files(base, paths), git_files(base, manifest_paths & old_files))
         if scope is not None:
-            # An unchanged test can read its timeout from a changed module.
-            scope |= head_tree.reaching(source_candidates(), changed)
+            candidates = source_candidates()
+            scope |= head_tree.reaching(candidates, changed) | base_tree.reaching(candidates & old_files, changed)
+            if not scope:
+                print(f"Bun timeout ratchet: no launch inputs or registration sources changed from {base}")
+                return
         manifests = {"package.json", "test-case-exceptions.tsv", "bunfig.toml"}
         if scope is None:
             relevant = source_candidates() | {path for path in changed if SOURCE.search(path)}
@@ -783,10 +857,7 @@ def check(graph, scratch, base):
         head = {path: Path(path).read_text() for path in relevant & head_files if Path(path).is_file()}
         old = {path: text for path, text in head.items() if path in old_files and path not in changed}
         old.update(git_files(base, (changed | (old_files - head_files)) & relevant & old_files))
-        base_tree = Tree(
-            old_files, lambda paths: git_files(base, paths),
-            {path: text for path, text in old.items() if path.endswith("/package.json")},
-        )
+        trees = {"base": base_tree, "head": head_tree}
         problems = []
         current_commands = bun_commands(graph, head, problems)
         old_commands = source_commands(old)
@@ -821,10 +892,20 @@ def check(graph, scratch, base):
         if not inputs and scope is None:
             raise ValueError("no Bun registration source files found")
         compiler = timeout_compiler() if inputs else None
-        scanned = reduce_imports(
-            parse_sources(inputs, compiler) if inputs else {}, inputs,
-            {"base": before_ids, "head": after_ids}, {"base": base_tree, "head": head_tree}, compiler,
-        )
+        ids = {"base": before_ids, "head": after_ids}
+        parsed = parse_sources(inputs, compiler) if inputs else {}
+        preloads = {rev: defaultdict(set) for rev in ids}
+        for *_, members, old_preloads, new_preloads in file_commands:
+            for path in members:
+                preloads["base"][path].update(old_preloads)
+                preloads["head"][path].update(new_preloads)
+        mocked = {
+            (rev, path): mocked_modules(trees[rev], {
+                source: parsed[ids[rev][source]] for source in (path, *preloads[rev][path]) if source in ids[rev]
+            })
+            for rev in ids for path in ids[rev]
+        }
+        scanned = reduce_imports(parsed, inputs, ids, trees, compiler, mocked)
         caps = read_caps(head.get(str(EXCEPTIONS), ""), current_commands)
         by_file = defaultdict(list)
         if introduced:
@@ -865,7 +946,9 @@ def check(graph, scratch, base):
             problems.extend(set(current["problems"]) - set(prior["problems"]))
             compare_sources(
                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
-                opaque=partial(opaque_reason, head_tree, changed, path), table_bounds=old_tables.get(path),
+                opaque=partial(opaque_reason, (head_tree, base_tree), changed,
+                               preloads["base"][path] | preloads["head"][path], path),
+                table_bounds=old_tables.get(path),
             )
         for path in changed & by_file.keys():
             prior = scanned.get(before_ids.get(path), {}).get("staticRows")
