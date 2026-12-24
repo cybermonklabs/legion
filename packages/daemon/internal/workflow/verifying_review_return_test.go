@@ -99,23 +99,36 @@ func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	}
 	tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
 	r := tasks["r"]
-	if r.State != record.TaskRunning || r.StepWait != record.StepWaitJoin || r.Place != stepPlace(1) {
-		t.Fatalf("after the todo r = %s at %+v waiting for %q, want running again at its review step, waiting for its join", r.State, r.Place, r.StepWait)
+	if r.State != record.TaskRunning || r.StepWait != record.StepWaitNone || r.Place != stepPlace(1) {
+		t.Fatalf("after the todo r = %s at %+v waiting for %q, want running again at its review step", r.State, r.Place, r.StepWait)
+	}
+	if r.JoinAttempt != 1 || r.JoinedHead != "" || r.JoinedInputs["a"] != "head-a" {
+		t.Fatalf("restarted reviewer = %+v, want attempt 1 with A pinned and no proved head", r)
 	}
 	if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
 		t.Fatalf("after the todo a = %s, pass %d; want it passed: the restart of r returns nothing", a.State, a.Counts.Pass)
 	}
-	joined := intake.TaskJoined{Issue: waitRoot, Generation: r.Generation, Task: "r", Branch: r.BranchOf(waitRoot), Needs: r.Needs,
-		Attempt: r.JoinAttempt, Head: "head-r", SourceHeads: map[string]string{"a": "head-a"}, Inputs: map[string]string{"a": "head-a"}}
-	mustTake(t, "r's join after the restart", applyFactsRaw(t, rig.pool, rig.engine)("r-rejoined", joined))
-	if r := tasksOf(t, rig.pool, rig.engine, waitRoot)["r"]; r.State != record.TaskRunning || r.StepWait != record.StepWaitNone {
-		t.Fatalf("after r's join r = %s waiting for %q, want running at its review step with no wait", r.State, r.StepWait)
-	}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return record.NewStore().SetJoinedHeads(t.Context(), tx, waitRoot, r.Generation, "r", "head-r", map[string]string{"a": "head-a"})
+	})
 	deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
+	run := taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer)
 	startsBefore := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
 	rejection := intake.PullRequestReview{Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
 		Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review."}
 	mustTake(t, "the request for changes on r's round", applyFactsRaw(t, rig.pool, rig.engine)("r-rejects-a", rejection))
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		evidence, err := record.NewStore().Attestations(t.Context(), tx, waitRoot, r.Generation)
+		if err != nil {
+			return err
+		}
+		failed, ok := evidenceOf(evidence, "a", "r", 1)
+		if !ok || failed.Verdict != "fail" || failed.Attempt != r.JoinAttempt || failed.Entry != run.Entry.Entry ||
+			failed.SourceHead != "head-a" || failed.ReadHead != "head-r" {
+			t.Fatalf("the rejection did not record a failure at the current reviewer entry and attempt: %+v", evidence)
+		}
+		return nil
+	})
 	a := tasksOf(t, rig.pool, rig.engine, waitRoot)["a"]
 	starts := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
 	if a.State != record.TaskPassed || a.StepWait != record.StepWaitVerifying || a.Counts.Pass != 0 || starts != startsBefore {
@@ -175,7 +188,6 @@ func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 				t.Errorf("after the todo, with r waiting at no act, the issue's own state = %q, want %q", issue.OwnState, tc.want)
 			}
 
-			joinsEnd(t, rig.pool, rig.engine, waitRoot)
 			deliverStart(t, rig.pool, waitRoot, "a", claim.RoleImplementer)
 			again := completedBy(t, waitRoot, claim.RoleImplementer, "impl-a", "a", "")
 			again.Generation, again.Commit, again.HandoffRecord = gen, "head-a", "a-again"
@@ -212,9 +224,7 @@ func TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying(t *testing.T) {
 			}
 			restartAttester(t, rig, tc.merged)
 			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
-			report := completedBy(t, waitRoot, claim.RoleReviewer, "rev-r", "r", "")
-			report.Generation, report.Commit, report.HandoffRecord = gen, "head-r", "r-reviewed"
-			report.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer).Entry.Entry
+			report := restartedAttesterReport(t, rig, gen, claim.RoleReviewer, "rev-r", "", "r-reviewed")
 			mustTake(t, "r's review of head-r", apply("r-reviewed", report))
 			mustTake(t, "the approval of r's round", apply("r-approved", intake.PullRequestReview{
 				Repo: waitRepo, Number: 45, State: "approved", CommitID: "head-r", HeadSHA: "head-r",
@@ -253,7 +263,21 @@ func restartAttester(t *testing.T, rig *waitRig, merged bool) {
 	todo := personsTodo(waitRoot)
 	todo.Seq = stopped.LastDispatchSeq + 1
 	mustTake(t, "a person's todo on the stopped root", apply("todo", todo))
-	joinEnds(t, rig.pool, rig.engine, waitRoot, "r")
+}
+
+func restartedAttesterReport(t *testing.T, rig *waitRig, gen uint64, role claim.Role, agent claim.Agent, verdict, report string) intake.HandoffComplete {
+	t.Helper()
+	r := tasksOf(t, rig.pool, rig.engine, waitRoot)["r"]
+	if r.State != record.TaskRunning || r.Place != stepPlace(1) || r.StepWait != record.StepWaitNone ||
+		r.JoinAttempt != 1 || r.JoinedHead != "" || r.JoinedInputs["a"] != "head-a" {
+		t.Fatalf("restarted attester = %+v, want running at the first step of attempt 1 with A pinned and no proved head", r)
+	}
+	done := completedBy(t, waitRoot, role, agent, "r", verdict)
+	done.Generation, done.Commit, done.HandoffRecord = gen, "head-r", report
+	done.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", role).Entry.Entry
+	done.AttestationRead = &intake.AttestationRead{Task: "r", Position: 1, Entry: done.Entry, Attempt: r.JoinAttempt,
+		Head: "head-r", Inputs: map[string]string{"a": "head-a"}}
+	return done
 }
 
 func TestARejectionAfterARestartedAttesterAdvancesStillHoldsItsInput(t *testing.T) {
@@ -277,9 +301,7 @@ func TestARejectionAfterARestartedAttesterAdvancesStillHoldsItsInput(t *testing.
 			}
 			restartAttester(t, rig, tc.merged)
 			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleTester)
-			test := completedBy(t, waitRoot, claim.RoleTester, "test-r", "r", "pass")
-			test.Generation, test.Commit, test.HandoffRecord = gen, "head-r", "r-tested"
-			test.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleTester).Entry.Entry
+			test := restartedAttesterReport(t, rig, gen, claim.RoleTester, "test-r", "pass", "r-tested")
 			mustTake(t, "r's passing test at its first step", apply("r-tested", test))
 			tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
 			assertTask(t, tasks, "r", record.TaskRunning, stepPlace(2))
