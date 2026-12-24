@@ -2659,10 +2659,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
           env: process.env,
           log: phaseLog,
         })
-  const { LEGION_ISSUE_MODE: issueMode } = process.env
   const toolDefinitions = [
     ...channelToolDefinitions(),
-    ...(daemon === undefined ? [] : [legionToolDefinition(issueMode), phaseHookToolDefinition()]),
+    ...(daemon === undefined ? [] : [legionToolDefinition(process.env), phaseHookToolDefinition()]),
   ]
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolDefinitions }))
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
@@ -2674,6 +2673,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         daemon,
         claim: () => claim?.capability(),
         env: process.env,
+        dispatch: () => userTurnDispatchClient(identity, configFile, COMMAND_WAITING_MS),
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
       }

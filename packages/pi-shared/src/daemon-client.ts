@@ -76,8 +76,63 @@ import {
   LegionWaveReleaseResponse,
 } from "@legion/contracts/legion-api";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
-import type { z } from "zod";
+import { z } from "zod";
+
+const DefectTarget = z.object({
+  issue: z.string().trim().min(1),
+  defect: z.string().trim().min(1),
+});
+const EngineDefectReport = DefectTarget.extend({
+  evidence_link: z.url(),
+  task_id: z.string().min(1).optional(),
+  check: z.string().min(1).optional(),
+}).strict();
+export const DEFECT_WITHDRAW_REASONS = ["fixed", "invalid", "duplicate"] as const;
+const EngineDefectWithdraw = DefectTarget.extend({
+  defect: z.uuid(),
+  reason: z.enum(DEFECT_WITHDRAW_REASONS),
+}).strict();
+const DefectReported = z.object({ defect_id: z.uuid(), obligation_id: z.uuid().nullable() });
+const DefectWithdrawn = z.object({ state: z.literal("withdrawn") });
+
+type A1DefectReport = z.input<typeof LegionDefectReportRequest>;
+type A1DefectWithdraw = z.input<typeof LegionDefectWithdrawRequest>;
+
+export interface DispatchDefectSession {
+  readonly dispatch: DispatchClient;
+  readonly env: NodeJS.ProcessEnv;
+}
+
+const DefectAuthority = z.object({
+  run_epoch: z.int().nonnegative(),
+  mode_epoch: z.int().nonnegative(),
+  authority_epoch: z.int().nonnegative().nullable(),
+});
+
+function issueDefectsPath(issue: string): string {
+  return `/api/v2/issues/${encodeURIComponent(issue)}/defects`;
+}
+
+async function defectEnvelope({ dispatch, env }: DispatchDefectSession, issue: string) {
+  const authority =
+    env["LEGION_ROLE"] === "architect"
+      ? await dispatch
+          .readRoute(`/api/v2/issues/${encodeURIComponent(issue)}/work-record`)
+          .then((answer) => DefectAuthority.parse("payload" in answer ? answer.payload : undefined))
+      : DefectAuthority.parse({
+          run_epoch: Number(env["LEGION_RUN_EPOCH"] || NaN),
+          mode_epoch: Number(env["LEGION_MODE_EPOCH"] || NaN),
+          authority_epoch: null,
+        });
+  const current = await dispatch.getIssue(issue);
+  return {
+    ...authority,
+    request_id: crypto.randomUUID(),
+    expected_revision: z.int().nonnegative().parse(current.last_seq),
+  };
+}
 
 export interface RegisterInput {
   readonly bootToken: string;
@@ -235,12 +290,14 @@ export interface LegionDaemonClient {
   readonly signOff: (
     input: z.input<typeof LegionSignOffRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  readonly reportDefect: (
-    input: z.input<typeof LegionDefectReportRequest>
-  ) => Promise<z.output<typeof LegionDefectReportResponse>>;
-  readonly withdrawDefect: (
-    input: z.input<typeof LegionDefectWithdrawRequest>
-  ) => Promise<z.output<typeof LegionDefectWithdrawResponse>>;
+  readonly reportDefect: {
+    (input: A1DefectReport): Promise<z.output<typeof LegionDefectReportResponse>>;
+    (input: unknown, session: DispatchDefectSession): Promise<z.output<typeof DefectReported>>;
+  };
+  readonly withdrawDefect: {
+    (input: A1DefectWithdraw): Promise<z.output<typeof LegionDefectWithdrawResponse>>;
+    (input: unknown, session: DispatchDefectSession): Promise<z.output<typeof DefectWithdrawn>>;
+  };
   readonly rootClose: (
     input: z.input<typeof LegionRootCloseRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -697,6 +754,103 @@ export function createLegionDaemonClient(
     }
   };
 
+  const pendingDefects = new Map<string, Promise<string>>();
+  async function sendDefect<T>(
+    session: DispatchDefectSession,
+    issue: string,
+    path: string,
+    fields: object,
+    result: z.ZodType<T>
+  ): Promise<T> {
+    if (session.env["LEGION_ISSUE_MODE"] !== "a2") {
+      throw new Error("Dispatch defect writes require an A2 session");
+    }
+    const key = JSON.stringify([path, fields]);
+    let body = pendingDefects.get(key);
+    if (body === undefined) {
+      body = defectEnvelope(session, issue).then((envelope) =>
+        JSON.stringify({ ...envelope, ...fields })
+      );
+      pendingDefects.set(key, body);
+      void body.catch(() => pendingDefects.delete(key));
+    }
+    const response = await session.dispatch.sendRoute("POST", path, await body, {
+      engineAnswer: true,
+    });
+    const receipt = z
+      .discriminatedUnion("answer", [
+        z.object({ answer: z.literal("committed"), result }),
+        z.object({ answer: z.literal("refused"), reason: z.string() }),
+      ])
+      .parse("payload" in response ? response.payload : undefined);
+    if (pendingDefects.get(key) === body) pendingDefects.delete(key);
+    if (receipt.answer === "refused")
+      throw new Error(`Dispatch refused the defect write: ${receipt.reason}`);
+    return receipt.result;
+  }
+
+  function reportDefect(
+    input: A1DefectReport
+  ): Promise<z.output<typeof LegionDefectReportResponse>>;
+  function reportDefect(
+    input: unknown,
+    session: DispatchDefectSession
+  ): Promise<z.output<typeof DefectReported>>;
+  function reportDefect(input: unknown, session?: DispatchDefectSession) {
+    if (session === undefined) {
+      return post(
+        "/legion/v1/defects/report",
+        LegionDefectReportRequest,
+        LegionDefectReportResponse,
+        input as A1DefectReport
+      );
+    }
+    const { issue, defect, evidence_link, task_id, check } = EngineDefectReport.parse(input);
+    const session_request_id =
+      session.env["LEGION_ROLE"] === "architect"
+        ? null
+        : z.uuid().parse(session.env["LEGION_SESSION_REQUEST_ID"]);
+    return sendDefect(
+      session,
+      issue,
+      issueDefectsPath(issue),
+      {
+        summary: defect,
+        evidence_link,
+        task_id: task_id ?? null,
+        check_id: check ?? null,
+        session_request_id,
+      },
+      DefectReported
+    );
+  }
+
+  function withdrawDefect(
+    input: A1DefectWithdraw
+  ): Promise<z.output<typeof LegionDefectWithdrawResponse>>;
+  function withdrawDefect(
+    input: unknown,
+    session: DispatchDefectSession
+  ): Promise<z.output<typeof DefectWithdrawn>>;
+  function withdrawDefect(input: unknown, session?: DispatchDefectSession) {
+    if (session === undefined) {
+      return post(
+        "/legion/v1/defects/withdraw",
+        LegionDefectWithdrawRequest,
+        LegionDefectWithdrawResponse,
+        input as A1DefectWithdraw
+      );
+    }
+    const { issue, defect, reason } = EngineDefectWithdraw.parse(input);
+    return sendDefect(
+      session,
+      issue,
+      `${issueDefectsPath(issue)}/${defect}/withdraw`,
+      { reason },
+      DefectWithdrawn
+    );
+  }
+
   return {
     state: (reader) =>
       read("GET", "/legion/v1/state", LegionStateResponse, undefined, undefined, reader),
@@ -886,20 +1040,8 @@ export function createLegionDaemonClient(
       post("/legion/v1/stall/stopped", LegionStallStoppedRequest, LegionEmptyResponse, input),
     signOff: (input) =>
       post("/legion/v1/signoff", LegionSignOffRequest, LegionEmptyResponse, input),
-    reportDefect: (input) =>
-      post(
-        "/legion/v1/defects/report",
-        LegionDefectReportRequest,
-        LegionDefectReportResponse,
-        input
-      ),
-    withdrawDefect: (input) =>
-      post(
-        "/legion/v1/defects/withdraw",
-        LegionDefectWithdrawRequest,
-        LegionDefectWithdrawResponse,
-        input
-      ),
+    reportDefect,
+    withdrawDefect,
     rootClose: (input) =>
       post("/legion/v1/roots/close", LegionRootCloseRequest, LegionEmptyResponse, input),
     childRerun: (input) =>

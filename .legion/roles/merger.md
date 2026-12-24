@@ -34,6 +34,9 @@
   Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and queue it again.
 
 - **While the rules require the check `merge-bot` (a `required_status_checks` rule that names the context `merge-bot`), Dispatch's merge bot merges every pull request whose trunk is `main`: take no queue step and merge nothing into `main`.**
+  In A2 (`LEGION_ISSUE_MODE=a2`), use your role's `merge-bot` case instead of the comment workflow below.
+  Mark the bound pull request ready, declare the typed `merge_queue.entry_changed` wait, and report on Dispatch's `pull_request.finalized` message.
+  In A1, follow the rest of this case.
   The bot tests ready pull requests in groups and merges each pull request of a passed group itself.
   On each wake, once step 1 has read the pull request and it is not merged, read the head's required checks and reviews and the issue's comments (`dispatch read --ref dispatch://<issue>/comments`).
   The bot takes no head whose required check other than `merge-bot` failed or whose required review is missing, and no head that left one of its stagings for its own cause; it writes each departure on the issue in a comment that starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.
