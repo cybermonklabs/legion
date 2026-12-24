@@ -151,11 +151,11 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if allowMsgTTL && interestRetention {
 		return Service{}, fmt.Errorf("%s=true requires Limits retention; unset %s or set it to limits", bus.NotificationsAllowMsgTTLEnvVar, bus.NotificationsRetentionEnvVar)
 	}
-	profileAddress, err := parseProfilePort(os.Getenv(ProfilePortEnvVar), listenHost)
+	profileAddress, err := parseProfilePort(getenv(ProfilePortEnvVar), listenHost)
 	if err != nil {
 		return Service{}, err
 	}
-	relayLog, err := parseRelayLog(os.Getenv(RelayLogEnvVar))
+	relayLog, err := parseRelayLog(getenv(RelayLogEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
