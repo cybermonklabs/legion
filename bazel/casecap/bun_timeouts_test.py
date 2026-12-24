@@ -572,7 +572,13 @@ SOURCES["safe-bun-receiver"] = [
 SOURCES["loader-receiver"] = [FILE, 'import { spyOn } from "bun:test"; spyOn(Bun, "plugin");']
 SOURCES["empty-loader"] = [FILE, 'Bun.plugin({ name: "empty", setup() {} });']
 SOURCES["global-loader"] = [FILE, 'globalThis.Bun.plugin({ setup(build) { build.onLoad({ filter: /limit/ }, load); } });']
-SOURCES["global-controls"] = [FILE, 'import { jest } from "bun:test"; globalThis.jest = jest; typeof globalThis.Bun;']
+SOURCES["computed-global-loader"] = [
+    FILE, 'const runtime = globalThis[key]; runtime.plugin({ setup(build) { build.onLoad({}, load); } });',
+]
+SOURCES["global-controls"] = [
+    FILE, 'import { jest } from "bun:test"; globalThis.jest = jest; typeof globalThis.Bun; '
+          'const registry = globalThis[key]; if (registry) String(registry);',
+]
 
 CENSUS_PATH = "web/sample.test.ts"
 CENSUS = 'import {describe, test} from "bun:test";'
@@ -915,6 +921,7 @@ class BunTimeoutTest(TestCase):
             self.assertEqual(len(problems), 1, problems)
             self.assertIn("timeout rose from 60000 to 600000 ms", problems[0])
         self.assertTrue(self.scans["global-loader"]["transformsModules"])
+        self.assertTrue(self.scans["computed-global-loader"]["transformsModules"])
         control = self.scans["global-controls"]
         self.assertFalse(control["transformsModules"])
         self.assertEqual(len(control["problems"]), 1, control)
