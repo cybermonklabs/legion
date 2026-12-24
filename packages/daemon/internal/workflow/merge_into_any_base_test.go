@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
-
-var closesOf42 = []record.TaskPullRequestsClose{{Generation: 1, Numbers: []int{45, 46}, Comment: "Merged in #42."}}
 
 type mergeCase struct {
 	base      string
@@ -58,14 +55,12 @@ func mergedInto(t *testing.T, c mergeCase) (*pgxpool.Pool, func(string, intake.F
 // hold, a join branch of another issue or of the issue itself, and a branch of no Legion name each
 // does what the control, the same merge into main of a root or of a child, does: #42 is recorded
 // as the task's own merge (record.PullRequest.MergedAsOwn), the issue's merge snapshot names #42 at
-// its merge commit, the issue leaves merging for where the control's merge takes it, the close of
-// b's #45 and c's #46 is queued ("Merged in #42."), no pr-merged-into-base notice is sent, and
-// Legion's close of #45 that follows is the close that merge queued, which tells nobody
-// (closingMerge, closedAfterMerge).
+// its merge commit, and the issue leaves merging for where the control takes it. The daemon
+// does not close b's #45 or c's #46 or send a destination notice. A subsequent external close
+// of #45 is recorded without asking the branch to be read again or notifying the architect.
 //
 // The fault it catches is a merge judged by the branch it went into: a merge into another issue's
-// branch or a join branch that writes no snapshot, moves no phase, closes none of the other tasks'
-// pull requests and tells the architect in a notice of its own.
+// branch or a join branch that writes no snapshot, moves no phase, and tells the architect.
 func TestTheOwnMergeOfTheTaskThatMergesIsItsMergeWhateverItsBase(t *testing.T) {
 	t.Parallel()
 	controls := map[bool]record.Issue{}
@@ -107,14 +102,22 @@ func TestTheOwnMergeOfTheTaskThatMergesIsItsMergeWhateverItsBase(t *testing.T) {
 			if want := controls[tc.merge.child].Phase; issue.Phase != want {
 				t.Errorf("after #42 merged into %s LEGION-208 stands at %s, want %s, where the same merge into main takes it", tc.merge.base, issue.Phase, want)
 			}
-			if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, closesOf42) {
-				t.Errorf("the rows that close pull requests after the merge of #42 into %s = %+v, want %+v", tc.merge.base, closes, closesOf42)
+			if closes := pullRequestCloses(t, pool); len(closes) != 0 {
+				t.Errorf("the merge of #42 into %s queued daemon pull request closes: %+v", tc.merge.base, closes)
 			}
 			if told := noticesOf(t, pool, "LEGION-208", record.NoticeKind("pr-merged-into-base")); len(told) != 0 {
 				t.Errorf("after #42 merged into %s LEGION-208's architect holds pr-merged-into-base %+v, want none", tc.merge.base, told)
 			}
-			mustTake(t, "Legion's close of #45", apply("closed-45", closeOf(45, 2)))
-			toldNoClose(t, pool, "LEGION-208", "Legion's close of #45 after #42 merged into "+tc.merge.base)
+			for _, number := range []int{45, 46} {
+				if pr := storedPullRequest(t, pool, "sjawhar/legion", number); pr == nil || pr.State != record.PullRequestOpen {
+					t.Errorf("the merge changed sibling #%d before its close event: %+v", number, pr)
+				}
+			}
+			mustTake(t, "the external close of #45", apply("closed-45", closeOf(45, 2)))
+			if pr := storedPullRequest(t, pool, "sjawhar/legion", 45); pr == nil || pr.State != record.PullRequestClosed {
+				t.Errorf("after the external close of #45 the record holds %+v, want it closed", pr)
+			}
+			toldNoClose(t, pool, "LEGION-208", "the close of #45 after #42 merged into "+tc.merge.base)
 		})
 	}
 }

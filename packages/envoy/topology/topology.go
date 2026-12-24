@@ -3,10 +3,8 @@
 // webhook listener, which creates the CI events stream and ClickHouse's durable when the hub lacks
 // them. Each call to Declared returns fresh values that callers may change.
 //
-// The package imports the standard library, nats.go and legiontasks for the task bucket's name,
-// and nothing else of the Envoy module. natsgrant builds the topology service's grant from this
-// table and imports internal/bus, and internal/bus takes the listener state bucket's name from
-// here, so an import of either package would make a cycle.
+// The hub grant is built from this table; keep the stream declarations independent of bus and
+// natsgrant.
 package topology
 
 import (
@@ -14,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/legiontasks"
 )
 
@@ -39,6 +38,10 @@ const (
 	// ClickHouseCIDurable is ClickHouse's durable pull consumer of CIEventsStream, which the
 	// webhook listener creates when it is absent and never changes.
 	ClickHouseCIDurable = "clickhouse-ci"
+	CICopiesStream      = cievidence.CopiesStream
+	CICopiesSubjects    = cievidence.CopiesSubjects
+	CIReceiptsStream    = cievidence.ReceiptsStream
+	CIReceiptsSubjects  = cievidence.ReceiptsSubjects
 )
 
 const measureSubjects = "envoy-measure.>"
@@ -232,6 +235,66 @@ func Declared() []Store {
 		},
 		intake[0],
 		intake[1],
+		{
+			Stream: &nats.StreamConfig{
+				Name:       CICopiesStream,
+				Subjects:   []string{CICopiesSubjects},
+				Retention:  nats.LimitsPolicy,
+				Storage:    nats.FileStorage,
+				Replicas:   3,
+				Discard:    nats.DiscardNew,
+				MaxAge:     12 * time.Hour,
+				MaxBytes:   1_002_000_000_000,
+				DenyDelete: true,
+				Duplicates: 12 * time.Hour,
+			},
+			Consumers: []Consumer{{
+				Config: nats.ConsumerConfig{
+					Durable:       cievidence.CopiesDurable,
+					FilterSubject: CICopiesSubjects,
+					AckPolicy:     nats.AckExplicitPolicy,
+					DeliverPolicy: nats.DeliverAllPolicy,
+					ReplayPolicy:  nats.ReplayInstantPolicy,
+					MaxDeliver:    -1,
+					MaxAckPending: 1000,
+					AckWait:       2 * time.Minute,
+				},
+				Owner:  "dispatch://INFRA-3663",
+				Source: "dispatch://INFRA-3663/artifact/plan-ci-from-events-md, Dedicated CI copy stream",
+			}},
+			Owner:  "dispatch://INFRA-3663",
+			Source: "dispatch://INFRA-3663/ask/b4cc56c7-e2ce-4ac4-ab23-bcf38799cb13; capacity based on the measured peak 12-hour mix and public fixtures",
+		},
+		{
+			Stream: &nats.StreamConfig{
+				Name:       CIReceiptsStream,
+				Subjects:   []string{CIReceiptsSubjects},
+				Retention:  nats.LimitsPolicy,
+				Storage:    nats.FileStorage,
+				Replicas:   3,
+				Discard:    nats.DiscardNew,
+				MaxAge:     72 * time.Hour,
+				MaxBytes:   303_000_000_000,
+				DenyDelete: true,
+				Duplicates: 72 * time.Hour,
+			},
+			Consumers: []Consumer{{
+				Config: nats.ConsumerConfig{
+					Durable:       cievidence.ReceiptsDurable,
+					FilterSubject: CIReceiptsSubjects,
+					AckPolicy:     nats.AckExplicitPolicy,
+					DeliverPolicy: nats.DeliverAllPolicy,
+					ReplayPolicy:  nats.ReplayInstantPolicy,
+					MaxDeliver:    -1,
+					MaxAckPending: 1000,
+					AckWait:       2 * time.Minute,
+				},
+				Owner:  "dispatch://INFRA-3663",
+				Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
+			}},
+			Owner:  "dispatch://INFRA-3663",
+			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
+		},
 	}
 }
 
