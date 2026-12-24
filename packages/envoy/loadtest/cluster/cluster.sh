@@ -2779,8 +2779,8 @@ nats_purge() {
 kv_delete() { nats_box kv del "$1" -f >/dev/null || die "nats kv del $1 failed"; }
 
 nats_provision() {
-  local log=$RUN_DIR/logs/${1:-nats-provision}.log what=${2:-the KV buckets a listener copies} pf port="" deadline rc=0
-  shift $(($# > 2 ? 2 : $#))
+  local log=$RUN_DIR/logs/$1.log what=$2 pf port="" deadline rc=0
+  shift 2
   copy_is_ours "the copy's NATS" ||
     die "refusing to create $what in the copy's NATS in $NS: the lock does not give this run that NATS (above)"
   [ -x "$FIXTUREBUCKETS" ] || die "no fixturebuckets at $FIXTUREBUCKETS; cluster.sh up builds it"
@@ -2807,7 +2807,7 @@ nats_provision() {
 }
 
 start_copy() {
-  nats_provision
+  nats_provision nats-provision "the KV buckets a listener copies"
   scale_to listener 1
   wait_notification_stream
   bus_allow_batched
@@ -5104,7 +5104,7 @@ replay_prepare_run() {
 
   t0=$EPOCHREALTIME
   nats_purge
-  nats_provision
+  nats_provision nats-provision "the KV buckets a listener copies"
   scale_to listener 1
   wait_notification_stream
   bus_allow_batched

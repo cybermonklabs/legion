@@ -114,6 +114,7 @@ ci_lane_builds_check() {
   note "$cmd: the CI lane's backfill runs envoy-dispatch of head $CI_BACKFILL_COMMIT ($CI_BACKFILL_IMAGE) in a pod of its own beside measured build $main: the head changes no migration and the backfill's files by the spacing hook alone"
 }
 
+# shellcheck disable=SC2034 # cluster.sh's cmd_run_job reads RUNJOB_CI_CHECK
 ci_lane_runjob() {
   local -a args=("$@")
   local i lane="" main="" head=""

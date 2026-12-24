@@ -52,6 +52,7 @@ grep -qF -- "exec dispatch-5d9c -c envoy-dispatch -- curl -fsS --max-time 30 -X 
   fail "the fake's core limit was not raised from the copy's Dispatch pod: $(grep -F '_githubfake' "$fake/kubectl.log")"
 grep -qF -- "exec -i dispatch-5d9c -c envoy-dispatch -- /usr/local/bin/envoy-dispatch ci-lane activate --generation 3 --id loadtest-$run-lane1-activate --evidence -" "$fake/kubectl.log" ||
   fail "ci-lane activate did not run in the copy's Dispatch pod: $(grep -F 'ci-lane activate' "$fake/kubectl.log")"
+# shellcheck disable=SC2016 # $1 is the backfill pod's sh's, as kubectl.log holds it
 grep -qF -- "exec dispatch-5d9c -c envoy-dispatch -- sh -c b=\$1;" "$fake/kubectl.log" ||
   fail "a build that takes the spacing hook did not run its backfill in its own Dispatch pod: $(grep -F 'sh -c b=$1' "$fake/kubectl.log")"
 [ ! -s "$fake/ci-backfill-pod.log" ] || fail "a build that takes the spacing hook made a backfill pod of its own: $(cat "$fake/ci-backfill-pod.log")"
@@ -172,7 +173,7 @@ ci_lane_patch() {
 
 part_ci_lane_backfill_pod() {
 
-local fimg lane_args head mig beyond hook_files pins entry file digest created deleted activate serve backfill exec_at pod_image job check
+local fimg lane_args head mig beyond hook_files pins file digest created deleted activate serve backfill exec_at pod_image job check
 fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 lane_args=(--mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m)
 head=$(printf 'c%.0s' {1..40}) mig=$(printf 'd%.0s' {1..40}) beyond=$(printf 'e%.0s' {1..40})
@@ -187,6 +188,7 @@ ci_lane_patch "${hook_files[@]}" >"$fake/git-diffs/$commit_ok..$head"
 ci_lane_patch "${hook_files[@]}" | sed '/^+ci_backfill.go hook line$/a +ci_backfill.go more than the hook' >"$fake/git-diffs/$commit_ok..$beyond"
 pins="CI_BACKFILL_HOOK=("
 for file in "${hook_files[@]}"; do
+  # shellcheck source=packages/envoy/loadtest/cluster/cilane.sh disable=SC1091 # followed under shellcheck -x
   digest=$( (source "$here/cilane.sh" && ci_backfill_digest "$file" <"$fake/git-diffs/$commit_ok..$head"))
   pins+=" $file=$digest"
 done
@@ -223,6 +225,7 @@ jq -e --arg i "$pod_image" --arg run "$run" '.metadata.name == "ci-backfill" and
   fail "the backfill pod is not one container envoy-dispatch of head $head's image $pod_image under the run's labels, with no DISPATCH_TEST_ setting: $(cat "$fake/ci-backfill-pod.json" 2>/dev/null)"
 created=$(awk '$1 == "create" { print $2; exit }' "$fake/ci-backfill-pod.log") deleted=$(awk '$1 == "delete" { print $2; exit }' "$fake/ci-backfill-pod.log")
 activate=$(awk '$3 == "activate" { print $1; exit }' "$fake/ci-lane-calls") serve=$(awk '$3 == "serve" { print $1; exit }' "$fake/ci-lane-calls")
+# shellcheck disable=SC2016 # $1 is the backfill pod's sh's, as kubectl.log holds it
 backfill=$(cut -d' ' -f1 "$fake/ci-backfill-runs") exec_at=$(rline 'exec ci-backfill -c envoy-dispatch -- sh -c b=$1;')
 { [ -n "$created" ] && [ -n "$deleted" ] && [ -n "$exec_at" ] && ((created < activate && activate < exec_at && exec_at <= backfill && backfill < deleted && deleted < serve)); } ||
   fail "the backfill did not run in its own pod, made before the activation and deleted after the backfill and before the serve (kubectl.log lines: created ${created:-none}, activate $activate, exec ${exec_at:-none}, backfill $backfill, deleted ${deleted:-none}, serve $serve)"
