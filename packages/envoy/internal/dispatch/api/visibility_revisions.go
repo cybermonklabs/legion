@@ -33,8 +33,7 @@ type closingGaugesRead struct {
 
 // A new process remembers no served revisions, so it raises every project before answering one.
 // A failed pass must not release the floor: a database restore may have left later keys below
-// revisions an earlier process served. A raise that ends unfinished, at the server's stop, ends
-// every wait on it, so no answer waiting on it holds up the stop.
+// revisions an earlier process served.
 func (s *server) startServedRevisions() {
 	s.revisions = access.NewServedRevisions()
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
@@ -81,7 +80,6 @@ func (s *server) registerClosingGauges(registry *metrics.Registry) {
 	})
 }
 
-// A scrape runs no SQL, so /metrics, which needs no credential, puts no load on the database.
 func (s *server) runClosingGauges(ctx context.Context) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return
@@ -95,7 +93,6 @@ func (s *server) runClosingGauges(ctx context.Context) {
 	}
 }
 
-// A failed read keeps the last read that succeeded.
 func (s *server) readClosingGauges(ctx context.Context) {
 	read, cancel := context.WithTimeout(ctx, closingGaugeReadBound)
 	defer cancel()

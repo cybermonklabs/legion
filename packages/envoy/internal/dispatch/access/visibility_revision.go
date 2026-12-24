@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// visibilityStateColumns is the state row's two columns as a read that left-joins the row scans
-// them, so a project with no state row answers ErrProjectVisibilityStateMissing.
 type visibilityStateColumns struct {
 	closing  *bool
 	revision *int64
@@ -32,9 +30,7 @@ func (c visibilityStateColumns) into(key string, closing *bool, revision *int64)
 	return nil
 }
 
-// RaiseVisibilityRevision takes the project's owner lock before its state row, matching every
-// project writer's lock order.
-func RaiseVisibilityRevision(ctx context.Context, tx pgx.Tx, key string, above int64) (int64, error) {
+func raiseVisibilityRevision(ctx context.Context, tx pgx.Tx, key string, above int64) (int64, error) {
 	if err := lockProject(ctx, tx, key); err != nil {
 		return 0, err
 	}
@@ -61,7 +57,7 @@ func RaiseVisibilityRevision(ctx context.Context, tx pgx.Tx, key string, above i
 // before the raise took the state row, so a state write that committed in between, a closing mark
 // or a visibility, is read again here and is in the answer that the raised revision labels.
 func RaiseWrittenAnswer(ctx context.Context, tx pgx.Tx, key string, above int64) (model.ProjectAccess, error) {
-	if _, err := RaiseVisibilityRevision(ctx, tx, key, above); err != nil {
+	if _, err := raiseVisibilityRevision(ctx, tx, key, above); err != nil {
 		return model.ProjectAccess{}, err
 	}
 	return readProjectWritten(ctx, tx, key)
@@ -116,7 +112,7 @@ func raiseOne(ctx context.Context, pool *store.Pool, key string, lockBound time.
 		if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", lockBound.Milliseconds())); err != nil {
 			return fmt.Errorf("bound the lock waits of project %s's raise: %w", key, err)
 		}
-		_, err := RaiseVisibilityRevision(ctx, tx, key, 0)
+		_, err := raiseVisibilityRevision(ctx, tx, key, 0)
 		return err
 	})
 	switch {
@@ -213,7 +209,7 @@ func ReadAtServedRevision[T any](ctx context.Context, served *ServedRevisions, p
 	}
 	if floor := served.Floor(key); revision(answer) < floor {
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			_, err := RaiseVisibilityRevision(ctx, tx, key, floor)
+			_, err := raiseVisibilityRevision(ctx, tx, key, floor)
 			return err
 		}); err != nil {
 			return none, err

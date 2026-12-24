@@ -111,7 +111,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 			t.Errorf("Answer(PRIV) = %v, want ErrProjectVisibilityStateMissing naming PRIV", err)
 		}
 		if _, err := raiseIn(ctx, database, "PRIV", 0); !errors.Is(err, ErrProjectVisibilityStateMissing) {
-			t.Errorf("RaiseVisibilityRevision(PRIV) = %v, want ErrProjectVisibilityStateMissing", err)
+			t.Errorf("raiseVisibilityRevision(PRIV) = %v, want ErrProjectVisibilityStateMissing", err)
 		}
 		if err := RaiseEveryVisibilityRevision(ctx, database.Pool, 5*time.Second); err != nil {
 			t.Errorf("RaiseEveryVisibilityRevision = %v, want nil: a project with no state row holds up no other", err)
@@ -154,13 +154,13 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		}
 	})
 
-	t.Run("RaiseVisibilityRevision sets the row above above and its last value", func(t *testing.T) {
+	t.Run("raiseVisibilityRevision sets the row above above and its last value", func(t *testing.T) {
 		database := seedAccess(t)
 		high := storetest.ClockMicros(t, database) + aheadOfTheClock
 		execState(t, database, `update project_visibility_states set visibility_revision = $2 where project_key = $1`, "PUB", high)
 		raised, err := raiseIn(ctx, database, "PUB", 0)
 		if err != nil || raised <= high {
-			t.Fatalf("RaiseVisibilityRevision(PUB, 0) = %d, %v, want above its last value %d", raised, err, high)
+			t.Fatalf("raiseVisibilityRevision(PUB, 0) = %d, %v, want above its last value %d", raised, err, high)
 		}
 		if held := storetest.VisibilityStateOf(t, database, "PUB").Revision; held != raised {
 			t.Errorf("PUB's row holds %d after the raise that answered %d", held, raised)
@@ -168,13 +168,13 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		above := raised + aheadOfTheClock
 		raisedAbove, err := raiseIn(ctx, database, "PUB", above)
 		if err != nil || raisedAbove <= above {
-			t.Fatalf("RaiseVisibilityRevision(PUB, %d) = %d, %v, want above %d", above, raisedAbove, err, above)
+			t.Fatalf("raiseVisibilityRevision(PUB, %d) = %d, %v, want above %d", above, raisedAbove, err, above)
 		}
 		if held := storetest.VisibilityStateOf(t, database, "PUB").Revision; held != raisedAbove {
 			t.Errorf("PUB's row holds %d after the raise that answered %d", held, raisedAbove)
 		}
 		if _, err := raiseIn(ctx, database, "NOPE", 0); !errors.Is(err, ErrProjectNotFound) {
-			t.Errorf("RaiseVisibilityRevision(NOPE) = %v, want ErrProjectNotFound", err)
+			t.Errorf("raiseVisibilityRevision(NOPE) = %v, want ErrProjectNotFound", err)
 		}
 	})
 
@@ -409,7 +409,7 @@ func raiseIn(ctx context.Context, database *store.Store, key string, above int64
 	var raised int64
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		var err error
-		raised, err = RaiseVisibilityRevision(ctx, tx, key, above)
+		raised, err = raiseVisibilityRevision(ctx, tx, key, above)
 		return err
 	})
 	return raised, err

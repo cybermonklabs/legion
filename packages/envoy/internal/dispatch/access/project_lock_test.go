@@ -55,8 +55,8 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 			_, _, err := RemovePrincipal(ctx, tx, ev, key, PrincipalPerson, carol, by)
 			return err
 		}},
-		{"RaiseVisibilityRevision, beside a holder that writes the state row after the lock as a visibility write does", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
-			_, err := RaiseVisibilityRevision(ctx, tx, "PUB", 0)
+		{"raiseVisibilityRevision, beside a holder that writes the state row after the lock as a visibility write does", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
+			_, err := raiseVisibilityRevision(ctx, tx, "PUB", 0)
 			return err
 		}, func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error {
 			if _, err := tx.Exec(ctx, `set local lock_timeout = '3s'`); err != nil {
