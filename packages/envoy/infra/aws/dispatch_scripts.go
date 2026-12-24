@@ -1,9 +1,5 @@
 package aws
 
-// The scripts Dispatch's containers run, byte for byte as the deployment the component was cut from
-// runs them: a change to any of them changes a task definition and reruns what it starts.
-
-// restoreScript is the restore container's command: it fetches the dump RESTORE_S3_URI names, refuses while any other client is connected, and replaces the database with the dump in one transaction.
 const restoreScript = `: "${RESTORE_S3_URI:?RESTORE_S3_URI must be set by the operator}"
 apk add --no-cache aws-cli
 dump_path=/tmp/dispatch.restore
@@ -35,7 +31,6 @@ pg_restore --no-owner --single-transaction --use-list="$list_path" --file=- "$du
 echo "restored the dump's $(grep -c ' TABLE DATA ' "$list_path") tables"
 `
 
-// backupDumpScript is the backup's dump container's command: pg_dump into the shared volume, refusing an empty dump or one with no issues table.
 const backupDumpScript = `set -eu
 dump_path="$DISPATCH_BACKUP_DUMP_DIR/dispatch.dump"
 toc_path="$DISPATCH_BACKUP_DUMP_DIR/dispatch.toc"
@@ -53,7 +48,6 @@ fi
 echo "dumped $bytes bytes"
 `
 
-// backupUploadScript is the backup's upload container's command, run once the dump exited 0: it uploads the dump and publishes its size.
 const backupUploadScript = `set -eu
 dump_path="$DISPATCH_BACKUP_DUMP_DIR/dispatch.dump"
 bytes="$(stat -c %s "$dump_path")"
@@ -67,7 +61,6 @@ aws cloudwatch put-metric-data --namespace "$DISPATCH_BACKUP_METRIC_NAMESPACE" -
 echo "uploaded s3://$DISPATCH_BACKUP_BUCKET/$key ($bytes bytes)"
 `
 
-// brokerCallerTokenLoop is the broker-caller container's command: it mints the ServiceAccount token Dispatch presents to the secrets broker, every REFRESH_SECONDS, and logs brokerCallerWrittenLine for each one written.
 const brokerCallerTokenLoop = `set -u
 umask 077
 trap 'exit 0' TERM INT
@@ -108,5 +101,4 @@ while :; do
 done
 `
 
-// dispatchConfigBootstrap is Dispatch's start command: it writes the envoy.json DISPATCH_LEGION_ENVOY_CONFIG holds, then runs the server.
 const dispatchConfigBootstrap = `set -eu; mkdir -p /home/envoy/.config/legion; printf '%s\n' "$DISPATCH_LEGION_ENVOY_CONFIG" > /home/envoy/.config/legion/envoy.json; exec /usr/local/bin/envoy-dispatch`

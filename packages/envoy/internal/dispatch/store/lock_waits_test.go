@@ -11,33 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A wait for a lock wait in this package's tests reads the backend of the call under test alone:
-// its pid, read from the one connection the call runs on (singleConnection), or, for the
-// migration runner, the session that holds the migration key (runnerBackend). The tests beside it
-// run in databases of their own, but within a test's database another session can queue behind the
-// same lock (a write the test holds, a pass the code under test starts), and a wait that counted
-// every waiter would end on it. Package store's own tests cannot import storetest, which imports
-// store (package store_test's can), so this file holds their forms of storetest's helpers:
-// singleConnection is SingleConnection; pidQueuedBehind and waitForPIDQueuedBehind are QueuedBehind
-// and WaitForEachQueuedBehind of one backend, for a lock the test's transaction holds; and
-// awaitBlockedBy is WaitForQueuedBehindBackend, for a lock another backend holds. The waits walk
-// the lock queue as storetest's do (waitingBehind)
-// (docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md).
+// Package store's tests cannot import storetest, which imports store, so this file holds their
+// forms of storetest's lock-wait helpers.
 
-// runnerBackend selects the migration runner's backend pid, with migrationLockKey as $1: the
-// session of the test's database that holds the key (migrationKeyRows). The runner takes the key,
-// session-level, on the connection it then applies a migration on, and keeps it while that
-// migration waits for a lock (inMigrationLockTx, applyNonTransactionalMigration); no other session
-// of a test that waits on the runner holds it.
+// The runner holds the migration key, session-level, on the connection it applies a migration on,
+// for as long as that migration waits for a lock; no other session of a test's database holds it.
 const runnerBackend = "select pid " + migrationKeyRows + " and granted"
 
-// singleConnection is a copy of s whose pool holds one connection, opened from the configuration
-// s's pool was opened with, and that connection's backend pid: every call a test makes on the copy
-// runs on that one backend, so a wait for the call's lock wait reads that backend alone, and no
-// other session waiting on the same lock is taken for it. It is storetest.SingleConnection for
-// this package's own tests. The copy keeps every other field of s as it holds it when the test
-// calls this, its lock discipline and its fill sizes among them. The pool closes when t ends, once
-// its connection has come back. A call that holds two connections at once cannot run on it.
 func singleConnection(t *testing.T, s *Store) (*Store, uint32) {
 	t.Helper()
 	config := s.Pool.Config()
@@ -62,12 +42,9 @@ func singleConnection(t *testing.T, s *Store) (*Store, uint32) {
 	return &one, pid
 }
 
-// waitingBehind is storetest's recursive CTE naming, as waiting(pid), every backend queued behind a
-// lock the backend holder owns, directly or behind an earlier waiter: of two sessions that ask for
-// a row the holder has locked, the second waits on the first, which holds the row's tuple lock, so
-// pg_blocking_pids of the second names the first and not the holder. holder is an SQL expression
-// for that backend's pid: pg_backend_pid() for the transaction that reads it (pidQueuedBehind), or
-// a parameter for a backend the test names (awaitBlockedBy).
+// A second session that asks for a row the holder has locked waits on the first waiter's tuple
+// lock, so its pg_blocking_pids names the first waiter and not the holder: the walk follows the
+// queue past it.
 func waitingBehind(holder string) string {
 	return `
 	with recursive waiting(pid) as (
@@ -80,9 +57,6 @@ func waitingBehind(holder string) string {
 `
 }
 
-// pidQueuedBehind reports whether the backend pid is queued behind a lock holder's transaction
-// owns, directly or behind an earlier waiter, read through holder's own connection as
-// storetest.QueuedBehind reads it.
 func pidQueuedBehind(t *testing.T, holder pgx.Tx, pid int32) bool {
 	t.Helper()
 	var queued bool
@@ -92,10 +66,6 @@ func pidQueuedBehind(t *testing.T, holder pgx.Tx, pid int32) bool {
 	return queued
 }
 
-// waitForPIDQueuedBehind waits until the backend pid, the one connection a call under test runs
-// on, is queued behind a lock holder's transaction owns (pidQueuedBehind), so no other session
-// queued behind the same lock ends the wait. Its one bound is the test binary's deadline less
-// testwait's margin (testwait.Until).
 func waitForPIDQueuedBehind(t *testing.T, holder pgx.Tx, pid int32) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("backend %d to queue behind the held lock", pid), func() (bool, bool) {
@@ -104,13 +74,6 @@ func waitForPIDQueuedBehind(t *testing.T, holder pgx.Tx, pid int32) {
 	})
 }
 
-// awaitBlockedBy waits until the backend pid, the one connection a call under test runs on
-// (singleConnection), is queued behind a lock the backend holder owns, directly or behind an
-// earlier waiter (waitingBehind), reading through s's pool: pg_blocking_pids reads the lock table
-// live, so no transaction's snapshot freezes it. It returns the call's answer and true if the call
-// answers on answered before its backend queues: such a call never waited on the lock, and the
-// caller fails with what it answered. Its one bound is the test binary's deadline less testwait's
-// margin (testwait.Until), where it fails naming the backends pid last waited on.
 func awaitBlockedBy[T any](t *testing.T, s *Store, holder, pid uint32, answered <-chan T) (T, bool) {
 	t.Helper()
 	var answer T

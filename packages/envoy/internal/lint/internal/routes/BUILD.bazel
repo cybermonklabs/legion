@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "routes",
+    srcs = ["routes.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/internal/routes",
+    visibility = ["//packages/envoy/internal/lint:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)

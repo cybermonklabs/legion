@@ -9,33 +9,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Plan is the one way a pool Planned opens lets Postgres scan a table.
 type Plan string
 
 const (
-	// SequentialScan reads a table's rows in the order they lie in it, where an update writes a
-	// row's new version after the rest.
 	SequentialScan Plan = "sequential scan"
-	// IndexScan reads a table's rows through an index, in the index's order.
-	IndexScan Plan = "index scan"
+	IndexScan      Plan = "index scan"
 )
 
-// Plans is every Plan, for a test that reads under each.
 var Plans = []Plan{SequentialScan, IndexScan}
 
-// PlannedApplication is the application_name of every connection of a pool Planned opens with
-// plan. It is how a test tells that pool's backends from every other backend of its database
-// (LockWaitersFrom): a pool the test opens for the calls it races serves those calls alone, while
-// the server's own work, an issue's document settlement among it, runs on the server's pool.
 func PlannedApplication(plan Plan) string {
 	return "storetest planned " + string(plan)
 }
 
-// Planned opens a pool on pool's database whose every connection scans tables with plan alone and
-// names itself PlannedApplication(plan), closed after t ends (closeThroughTheSharedWait), with
-// every pool it opens apart (a listener's). A table a test fills holds too few rows for Postgres
-// to choose either plan as it does for a production read, so a test that reads under each is how
-// it shows a read answers in one order whichever plan serves it.
 func Planned(t testing.TB, pool *store.Pool, plan Plan) *store.Pool {
 	t.Helper()
 	var settings map[string]string

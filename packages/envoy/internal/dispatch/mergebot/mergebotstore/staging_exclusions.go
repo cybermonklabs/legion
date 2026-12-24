@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// Exclusions have no age expiry. The current candidates bound the lookup through
-// merge_bot_staging_left_excluded's repository, number and head keys.
 const excludedHeadsQuery = `with wanted as (select * from unnest($2::int[],$3::text[]) as keys(number,head))
  select l.number,l.head from wanted
  join merge_bot_staging_left l on l.repo=$1 and l.number=wanted.number and l.head=wanted.head
@@ -15,7 +13,13 @@ const excludedHeadsQuery = `with wanted as (select * from unnest($2::int[],$3::t
  union
  select l.number,l.head from wanted
  join merge_bot_staging_left l on l.repo=$1 and l.number=wanted.number and l.head=wanted.head
- where l.reason='stale_stack' order by 1,2`
+ where l.reason='stale_stack'
+ union
+ select l.number,l.head from wanted
+ join merge_bot_staging_left l on l.repo=$1 and l.number=wanted.number and l.head=wanted.head
+ where l.reason='failed_alone' and not exists (select 1 from merge_bot_staging_left o
+  where o.repo=l.repo and o.staging=l.staging and o.reason='failed_alone'
+  and not exists (select 1 from wanted w where w.number=o.number and w.head=o.head)) order by 1,2`
 
 func (s *Store) ExcludedHeads(ctx context.Context, repo string, candidates []mergebot.Member) (map[int][]string, error) {
 	out := map[int][]string{}

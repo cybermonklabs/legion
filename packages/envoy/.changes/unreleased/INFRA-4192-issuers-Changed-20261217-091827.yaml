@@ -1,0 +1,44 @@
+kind: Changed
+body: |-
+  Dispatch trusts the projected service-account tokens of more than one Kubernetes cluster.
+  `DISPATCH_OIDC_ISSUER` takes comma-separated `<name>=<issuer URL>` entries, one for each
+  cluster, or one bare issuer URL as before, in the form of the secrets broker's
+  `BROKER_K8S_OIDC_ISSUER`, and Dispatch checks each token against the issuer its `iss` names;
+  `DISPATCH_OIDC_AUDIENCE` serves every issuer. Startup refuses a malformed entry, two entries of
+  one name or of one URL, a bare URL beside named entries, and an entry whose URL holds a user name,
+  a password, a query or a fragment, naming the setting and the entry by its place in the list and
+  never a URL. Each issuer is discovered in the background: until it is, its token is
+  `503 OIDC_ISSUER_UNAVAILABLE`, and `/healthz`'s `service_tokens` is true once every issuer is. A
+  token whose `iss` names no configured issuer is `401 OIDC_TOKEN_INVALID` at once, also while an
+  issuer is not yet discovered: with one bare issuer URL such a token used to answer
+  `503 OIDC_ISSUER_UNAVAILABLE` until that issuer was discovered.
+
+  Beside named issuers, each entry of `DISPATCH_PROJECT_REPOSITORY_READERS` names its issuer,
+  `<subject>=<issuer name>`, and a token matches it only when its subject and its issuer are both
+  the entry's, so a service account of a listed name in another trusted cluster gets
+  `401 UNAUTHORIZED` at `GET /api/v2/access/projects/{key}/repositories`, as on every other route.
+  Startup refuses an entry with no issuer name beside named issuers, an issuer name beside one bare
+  issuer URL or none, a name `DISPATCH_OIDC_ISSUER` does not hold, and an entry with no subject.
+  Beside one bare issuer URL an entry is a subject, as before. Beside named issuers a token is
+  admitted only as a listed entry, so with no entry listed no token of a named issuer is a caller
+  on any route (`401 UNAUTHORIZED`): an actor a write records names its subject alone, and with two
+  trusted clusters as unscoped callers a service account of one name in either could act as the
+  other's. Beside one bare issuer URL with no entry listed, every verified token stays a caller, as
+  before. When you move `DISPATCH_OIDC_ISSUER` from one URL to named entries, name the issuer of
+  each `DISPATCH_PROJECT_REPOSITORY_READERS` entry in the same change. Dispatch's access-log line
+  names a service-account token `<issuer name>/<subject>` beside named issuers, and by its subject
+  alone beside one bare issuer URL, as before.
+
+  `gcp:Dispatch`'s `oidcIssuer` takes the same named entries, which it renders as given, each URL
+  held to an https issuer URL with no user, query or fragment, and refuses a list Dispatch would
+  refuse at boot by the entry's own refusal. A value Dispatch's reader refuses, one URL with an
+  empty query or fragment among them, is no longer printed in the refusal, since a credential
+  pasted into it would print. `natsAudience` equal to any issuer URL of the list is refused, as it
+  is for one URL.
+
+  The secrets broker reads `BROKER_K8S_OIDC_ISSUER` with the same reader as Dispatch. Its refusal
+  of a bare URL beside named entries now says an entry of another setting could not name that
+  issuer, where it said an account entry.
+time: 2026-12-17T09:18:27Z
+custom:
+  Issue: INFRA-4192
