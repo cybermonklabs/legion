@@ -157,10 +157,13 @@ func oracleReadablePriority(issues map[string]storedIssueMeta, key string, sees 
 	}
 	for depth := 1; depth <= refs.IssueDepthCap && at.Parent != nil; depth++ {
 		parent, ok := issues[*at.Parent]
-		if !ok || !sees(parent) {
+		if !ok {
 			return nil, nil
 		}
 		if parent.Priority != nil {
+			if !sees(parent) {
+				return parent.Priority, nil
+			}
 			return parent.Priority, &parent.Key
 		}
 		at = parent
@@ -467,23 +470,25 @@ func newFakeListenerServer(t *testing.T, roster *fakeRoster) string {
 // and as a non-member, including paging, depth cap (32nd link kept, 33rd excluded), cross-project
 // walk, combined filters, route_status with a live roster, and reparent exclusion. The oracle walks
 // down the stored parents in Go only through issues the reader may read (access.Credential.Sees),
-// and every item's parent, priority, progress and blockers are held to what the reader may read
-// (checkReadableFields).
+// and every item's parent, progress and blockers are held to what the reader may read, and its
+// priority to what its whole parent chain resolves (checkReadableFields).
 //
 // The hidden middle, g2 of PA under c3 of PB under p of PA: the non-member gets no g2 under
 // ancestor=p and gets g2 with no parent from the plain list and from key=g2, while the member gets
 // g2 under ancestor=p with parent c3; parent=c3 and ancestor=c3 answer the non-member as a key of
 // no issue does and the member c3's children and subtree. No row names or counts c3 to the
 // non-member: p's progress, the blocked_by and needs of an issue blocked by c3 alone and of one
-// blocked by c3 and two issues of PA, and g2's resolved_priority and priority_from, which it takes
-// from c3. priority= of c3's level and priority=none read g2 as each reader reads it, on the plain
-// list, with key=g2 and with changed_after below g2's change, and for the member under ancestor=p;
-// so do they h1 under g2, under ancestor=g2. The chain q → d4 → e5 → f6, d4 of PB and only q with a
-// priority of its own: e5 answers the member q's priority from q, and the non-member no parent and
-// no priority, on the plain list, with key=e5, with changed_after and for the member under
-// ancestor=q; f6 under ancestor=e5 answers the same to both readers.
+// blocked by c3 and two issues of PA, and g2's priority_from. g2, which holds no priority of its
+// own, answers both readers c3's priority as resolved_priority, with priority_from c3 to the member
+// and null to the non-member, and priority= of c3's level answers it and priority=none does not, on
+// the plain list, with key=g2 and with changed_after below g2's change, and for the member under
+// ancestor=p; h1 under g2 answers the same under ancestor=g2. The chain q → d4 → e5 → f6, d4 of PB
+// and only q with a priority of its own: e5 answers both readers q's priority from q, the member
+// with parent d4 and the non-member with no parent, and priority= of q's level answers it and
+// priority=none does not, on the plain list, with key=e5, with changed_after and for the member
+// under ancestor=q; f6 under ancestor=e5 answers the same to both readers.
 //
-// The same cut holds for inherited advances, each item's entries held to oracleReadableAdvances: p
+// A chain cut holds for inherited advances, each item's entries held to oracleReadableAdvances: p
 // and q state access-01 and d4 states access-03, so g2 and e5 answer the member those entries,
 // inherited, and advances= of them answers g2 and e5 to the member, and advances=none to the
 // non-member, on the same texts; h1 and f6 answer as g2 and e5 do. g3 of PA under c3 holds a
@@ -494,16 +499,17 @@ func newFakeListenerServer(t *testing.T, roster *fakeRoster) string {
 // It runs twice, over two databases: one whose fills of priority_members and issue_resolved read
 // not done and one whose fills read done, where the plain list's priority= and advances= send the
 // stored texts (plain_stored_counted_keys, and plain_stored_keys and plain_stored_count under
-// parent=). Each reads the same oracle, so the two answer the same: the member, who sees both
-// projects, reads the stored tables, and the non-member, who sees every project but PB, reads them
-// less each row a hidden issue cuts.
+// parent=). Each reads the same oracle, so the two answer the same: both readers read priority=
+// from the stored tables, the member advances= too, and the non-member, who sees every project but
+// PB, reads advances= from them less each entry a hidden issue cuts.
 //
 // Base verdict: fails at the base commit (ancestor is 400 QUERY_KEY_UNKNOWN and no access clause).
-// At #6938's head 121f2e14 the hidden-middle rows fail: the non-member gets g2 under ancestor=p
-// with parent c3, p's progress counts c3, and g2 answers the priority it inherits from c3; and the
-// advances rows fail: the non-member gets g2's and e5's access-01 entries and advances=access-01
-// answers them. A build that serves the stored tables to every reader fails the run with the fills
-// done: the non-member gets g2 and e5 under advances=access-01 and g2 under priority= of c3's level.
+// A build that ends a row's priority at the first issue its reader may not read answers the
+// non-member g2, h1, e5 and f6 no resolved_priority and fails; a build that names c3 as g2's or h1's
+// priority_from to the non-member fails; a build that gives the non-member g2 under ancestor=p, c3
+// in p's progress, or g2's and e5's access-01 entries fails; and a build that serves the stored
+// advances rows to every reader fails the run with the fills done, where the non-member gets g2 and
+// e5 under advances=access-01.
 func TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead(t *testing.T) {
 	t.Parallel()
 	for _, filled := range []bool{false, true} {
@@ -653,16 +659,28 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 	}
 	requirePriorityFilters := func(t *testing.T, login, key, level string, texts []priorityText) {
 		t.Helper()
-		priority, _ := oracleReadablePriority(issues, key, sees[login])
+		if priority, _ := oracleReadablePriority(issues, key, sees[login]); cutChainLevel(priority) != level {
+			t.Fatalf("the oracle reads %s's resolved_priority as %s to %s, want %s", key, cutChainLevel(priority), login, level)
+		}
 		for _, text := range texts {
 			for _, filter := range []string{level, "none"} {
-				want := priority == nil && filter == "none" || priority != nil && strconv.Itoa(int(*priority)) == filter
+				want := filter == level
 				label := text.name + " with priority=" + filter
 				_, got := find(readWhole(t, label, login, withQuery(text.target, "priority="+filter), text.cursor), key)
 				if got != want {
-					t.Errorf("%s as %s answered %s: %v, want %v (it reads %s's resolved_priority as %v)", label, login, key, got, want, key, priority)
+					t.Errorf("%s as %s answered %s: %v, want %v (it resolves %s to priority %s)", label, login, key, got, want, key, level)
 				}
 			}
+		}
+	}
+	requireResolved := func(t *testing.T, label, key string, item v2IssueListTestItem, found bool, level, from string) {
+		t.Helper()
+		got := "none"
+		if item.ResolvedPriority != nil {
+			got = strconv.Itoa(*item.ResolvedPriority)
+		}
+		if !found || got != level || deref(item.PriorityFrom) != from {
+			t.Errorf("%s: %s found %v with resolved_priority %s from %q, want %s from %q", label, key, found, got, deref(item.PriorityFrom), level, from)
 		}
 	}
 	requireAdvancesFilters := func(t *testing.T, login, key string, ownOnly bool, filters []string, texts []priorityText) {
@@ -804,12 +822,12 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 					counted = progress.Total
 				}
 				wantBlocked, wantThrice := []string{}, slices.Sorted(slices.Values([]string{corpus.AboveHidden, corpus.PriorityTop}))
-				wantPriority, wantFrom := "null", "null"
+				wantPriority, wantFrom := priorityOf(corpus.HiddenMiddle), "null"
 				if member {
 					children++
 					wantBlocked = []string{corpus.HiddenMiddle}
 					wantThrice = slices.Sorted(slices.Values([]string{corpus.HiddenMiddle, corpus.AboveHidden, corpus.PriorityTop}))
-					wantPriority, wantFrom = priorityOf(corpus.HiddenMiddle), corpus.HiddenMiddle
+					wantFrom = corpus.HiddenMiddle
 				}
 				if counted != children {
 					t.Errorf("%s as %s: %s counts %d children, want %d", route.name, reader.name, corpus.AboveHidden, counted, children)
@@ -854,9 +872,11 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 				})
 				h1, found := find(checkOracle(t, route.name+" ancestor of the visible child", reader.login,
 					route.path+"?ancestor="+corpus.VisibleChild, corpus.VisibleChild, route.keep), corpus.VisibleGrandchild)
-				if !found || (!member && (h1.ResolvedPriority != nil || h1.PriorityFrom != nil)) {
-					t.Errorf("%s ancestor=%s as %s: %s found %v, resolved_priority %v from %v", route.name, corpus.VisibleChild, reader.name, corpus.VisibleGrandchild, found, h1.ResolvedPriority, h1.PriorityFrom)
+				wantFrom := ""
+				if member {
+					wantFrom = corpus.HiddenMiddle
 				}
+				requireResolved(t, route.name+" ancestor="+corpus.VisibleChild+" as "+reader.name, corpus.VisibleGrandchild, h1, found, level, wantFrom)
 			}
 		})
 
@@ -875,30 +895,19 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 				requirePriorityFilters(t, reader.login, corpus.UnderBelowHiddenLink, level, []priorityText{
 					{route.name + " ancestor=" + corpus.BelowHiddenLink, route.path + "?ancestor=" + corpus.BelowHiddenLink, -1},
 				})
-				if !member {
-					levels := route.path + "?key=" + corpus.BelowHiddenLink + "&priority=0&priority=1&priority=2&priority=3"
-					if _, found := find(readWhole(t, route.name+" every level", reader.login, levels, -1), corpus.BelowHiddenLink); found {
-						t.Errorf("%s as the outsider answered %s under a priority level, which it reads as none", route.name, corpus.BelowHiddenLink)
-					}
-				}
 				e5, found := find(readWhole(t, route.name+" key="+corpus.BelowHiddenLink, reader.login, route.path+"?key="+corpus.BelowHiddenLink, -1), corpus.BelowHiddenLink)
-				wantParent, wantFrom := "", ""
+				wantParent := ""
 				if member {
-					wantParent, wantFrom = corpus.HiddenLink, corpus.PriorityTop
+					wantParent = corpus.HiddenLink
 				}
-				gotParent, gotFrom := "", ""
-				if e5.Parent != nil {
-					gotParent = *e5.Parent
+				if gotParent := deref(e5.Parent); gotParent != wantParent {
+					t.Errorf("%s key=%s as %s: found %v with parent %q, want parent %q",
+						route.name, corpus.BelowHiddenLink, reader.name, found, gotParent, wantParent)
 				}
-				if e5.PriorityFrom != nil {
-					gotFrom = *e5.PriorityFrom
-				}
-				if !found || gotParent != wantParent || gotFrom != wantFrom {
-					t.Errorf("%s key=%s as %s: found %v with parent %q, priority_from %q, want parent %q and priority_from %q",
-						route.name, corpus.BelowHiddenLink, reader.name, found, gotParent, gotFrom, wantParent, wantFrom)
-				}
-				checkOracle(t, route.name+" ancestor of the link below the hidden one", reader.login,
-					route.path+"?ancestor="+corpus.BelowHiddenLink, corpus.BelowHiddenLink, route.keep)
+				requireResolved(t, route.name+" key="+corpus.BelowHiddenLink+" as "+reader.name, corpus.BelowHiddenLink, e5, found, level, corpus.PriorityTop)
+				f6, found := find(checkOracle(t, route.name+" ancestor of the link below the hidden one", reader.login,
+					route.path+"?ancestor="+corpus.BelowHiddenLink, corpus.BelowHiddenLink, route.keep), corpus.UnderBelowHiddenLink)
+				requireResolved(t, route.name+" ancestor="+corpus.BelowHiddenLink+" as "+reader.name, corpus.UnderBelowHiddenLink, f6, found, level, corpus.PriorityTop)
 			}
 		})
 
@@ -3666,7 +3675,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 }
 
-var v2ChildWalks = []string{"priority_descent", "advances_spread", "advances_tainted", "priority_tainted"}
+var v2ChildWalks = []string{"priority_descent", "advances_spread", "advances_tainted"}
 
 // TestEveryV2WalkReadsEachChildByItsParent holds the recursive arm of each walk of v2ChildWalks
 // to reading each walked issue's children through issues_parent_key, the one read whose cost

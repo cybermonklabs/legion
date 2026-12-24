@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -25,7 +26,7 @@ const (
 )
 
 var (
-	priorityKeySets = []string{"priority_inherited", "priority_tainted"}
+	priorityKeySets = []string{"priority_inherited", "issue_resolved"}
 	advancesKeySets = []string{"advancing"}
 )
 
@@ -37,10 +38,12 @@ type keySetRead struct {
 }
 
 // A priority= or advances= read tests each issue against its key set read once, not once for each
-// issue it tests: in each plan of each statement the read sends, every scan of a key set of the read
-// (priorityKeySets, advancesKeySets), or of a term read from one, runs at most once, and so does
-// each node above it up to the subplan it runs under, that subplan's root included. A subplan that
-// is not hashed runs again for each issue it tests, and so does the inner side of a nested loop.
+// issue it tests: in each plan of each listing text the read sends (an /api/v2 text the builder
+// wrote, or /api/v1's listing), every scan of a key set of the read (priorityKeySets,
+// advancesKeySets: a term of the text, or issue_resolved, whose rows a stored priority= read tests
+// each issue against), or of a term read from one, runs at most once, and so does each node above
+// it up to the subplan it runs under, that subplan's root included. A subplan that is not hashed
+// runs again for each issue it tests, and so does the inner side of a nested loop.
 // advances=none's stored text tests no key set (issueListAdvancesFilterV2Stored): each node that
 // runs builds no advancing, a reader whose chain is cut reads advances_tainted once, and a node that
 // reads priority_members once for each issue is a probe of its issue_key index
@@ -141,7 +144,7 @@ func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
 					workMem = plainWorkMem
 				}
 				stressed := fmt.Sprintf("set local work_mem = '%dkB'", workMem*int64(corpus.Issues)/keySetTenfoldIssues/1024)
-				for _, statement := range keySetStatements(t, handler, trace, read) {
+				for _, statement := range keySetStatements(t, handler, trace, names, read) {
 					name := cmp.Or(names[statement.sql], "the /api/v1 listing")
 					if stored := strings.Contains(name, "_stored"); stored != phase.filled {
 						t.Errorf("%s as %s sent %s, a stored text %t, want %t", read.target, read.reader, name, stored, phase.filled)
@@ -176,7 +179,7 @@ func workMemOf(t *testing.T, ctx context.Context, queryer explaintest.Queryer) i
 	return workMem
 }
 
-func keySetStatements(t *testing.T, handler http.Handler, trace *speedTrace, read keySetRead) []speedStatement {
+func keySetStatements(t *testing.T, handler http.Handler, trace *speedTrace, names map[string]string, read keySetRead) []speedStatement {
 	t.Helper()
 	trace.take()
 	request := newDispatchRequest(t, http.MethodGet, read.target, nil, read.reader)
@@ -191,7 +194,12 @@ func keySetStatements(t *testing.T, handler http.Handler, trace *speedTrace, rea
 	}
 	sent, _ := trace.take()
 	named := slices.DeleteFunc(sent, func(statement speedStatement) bool {
-		return !slices.ContainsFunc(read.sets, func(set string) bool { return strings.Contains(statement.sql, set) })
+		if names[statement.sql] == "" && strings.HasPrefix(read.target, "/api/v2/") {
+			return true
+		}
+		return !slices.ContainsFunc(read.sets, func(set string) bool {
+			return regexp.MustCompile(`\b` + regexp.QuoteMeta(set) + `\b`).MatchString(statement.sql)
+		})
 	})
 	if len(named) == 0 {
 		t.Fatalf("GET %s as %s sent no statement that names %v, of the %d it sent", read.target, read.reader, read.sets, len(sent))
@@ -220,7 +228,7 @@ func keySetTerms(nodes []explaintest.Node, sets []string) map[string]bool {
 				continue
 			}
 			for _, at := range explaintest.Subtree(nodes, root) {
-				if terms[nodes[at].CTE] && nodes[at].Subplan == "" {
+				if keySetReads(terms, nodes[at]) && nodes[at].Subplan == "" {
 					terms[term], grown = true, true
 					break
 				}
@@ -230,11 +238,15 @@ func keySetTerms(nodes []explaintest.Node, sets []string) map[string]bool {
 	return terms
 }
 
+func keySetReads(terms map[string]bool, node explaintest.Node) bool {
+	return terms[node.CTE] || terms[node.Relation]
+}
+
 func keySetScans(nodes []explaintest.Node, sets []string) int {
 	terms := keySetTerms(nodes, sets)
 	scans := 0
 	for _, node := range nodes {
-		if terms[node.CTE] {
+		if keySetReads(terms, node) {
 			scans++
 		}
 	}
@@ -246,14 +258,14 @@ func keySetReadsPerIssue(nodes []explaintest.Node, sets []string) []string {
 	var repeated []string
 	named := map[int]bool{}
 	for scan, node := range nodes {
-		if !terms[node.CTE] || node.Type == "WorkTable Scan" {
+		if !keySetReads(terms, node) || node.Type == "WorkTable Scan" {
 			continue
 		}
 		for at := scan; at >= 0; at = nodes[at].Parent {
 			above := nodes[at]
 			if above.Loops > 1 && !named[at] {
 				named[at] = true
-				repeated = append(repeated, fmt.Sprintf("%s runs %.0f times, reading %s", above, above.Loops, node.CTE))
+				repeated = append(repeated, fmt.Sprintf("%s runs %.0f times, reading %s", above, above.Loops, cmp.Or(node.CTE, node.Relation)))
 			}
 			if above.SubplanName != "" && (above.Subplan == above.SubplanName || strings.HasPrefix(above.SubplanName, "CTE ")) {
 				break

@@ -162,11 +162,13 @@ func builtPage(t *testing.T, what string, answer httpAnswer) builtIssuePage {
 // no integer of 0 or more, an offset beside the cursor and more than 250 keys with 400
 // INVALID_QUERY, and as_of 400 QUERY_KEY_UNKNOWN. For g2 of PA under c3 of PB under p of PA, the
 // reader PB does not list gets no g2 under ancestor=p, parent=c3 and ancestor=c3 as a key of no
-// issue answers them, and no row naming or counting c3 (g2's parent and priority, p's children,
-// the blockers of an issue blocked by c3), and priority= reads g2 as that reader reads it; PB's
-// member gets each as stored. With the board's asks and read marks (issuelistseed.WriteBoard), the
-// member's marks at last_seq, a root of PB holding an open ask and a listener that lists one
-// claiming session live, each of q=, roots=, open_asks=, unread=, claim=takeable and
+// issue answers them, and no row naming or counting c3 (g2's parent and priority_from, p's
+// children, the blockers of an issue blocked by c3), while g2 answers c3's priority as its
+// resolved_priority and priority= reads g2 by it, and e5 under d4 of PB answers q's priority from
+// q; PB's member gets each as stored. With the board's asks and read marks
+// (issuelistseed.WriteBoard), the member's marks at last_seq, a root of PB holding an open ask and
+// a listener that lists one claiming session live, each of q=, roots=, open_asks=, unread=,
+// claim=takeable and
 // claim=unclaimed answers each person reader exactly the issues an SQL reading of its filter keeps
 // in the projects that reader may read, its pages joined with none repeated and its total that
 // count, on GET /api/v2/issues, PA's route and PB's, which answers the outsider 404; PB's root
@@ -299,11 +301,11 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 					t.Fatalf("%s?%s as %s answered %v, want the 4 keys", route, keys, reader.login, page.keys())
 				}
 				wantChildren, wantBlocked, wantThrice := children-1, []string{}, []string{corpus.AboveHidden, corpus.PriorityTop}
-				wantParent, wantPriority, wantFrom := "", "", ""
+				wantParent, wantPriority, wantFrom := "", strconv.Itoa(level), ""
 				if reader.member {
 					wantChildren, wantBlocked = children, []string{corpus.HiddenMiddle}
 					wantThrice = append(wantThrice, corpus.HiddenMiddle)
-					wantParent, wantPriority, wantFrom = corpus.HiddenMiddle, strconv.Itoa(level), corpus.HiddenMiddle
+					wantParent, wantFrom = corpus.HiddenMiddle, corpus.HiddenMiddle
 				}
 				slices.Sort(wantThrice)
 				for _, item := range page.Items {
@@ -341,7 +343,7 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 				}
 				for _, filter := range []string{strconv.Itoa(level), "none"} {
 					found := slices.Contains(read(route+"?key="+corpus.VisibleChild+"&priority="+filter).keys(), corpus.VisibleChild)
-					if want := reader.member == (filter != "none"); found != want {
+					if want := filter != "none"; found != want {
 						t.Errorf("%s?key=%s&priority=%s as %s answered %s: %v, want %v", route, corpus.VisibleChild, filter, reader.login, corpus.VisibleChild, found, want)
 					}
 				}
@@ -350,11 +352,13 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 	})
 
 	t.Run("advances and priorities through a hidden issue on both routes", func(t *testing.T) {
-		var statingLevel int
-		if err := database.Pool.QueryRow(ctx, `select priority from issues where key = $1`, corpus.StatingChild).Scan(&statingLevel); err != nil {
-			t.Fatalf("read %s's priority: %v", corpus.StatingChild, err)
+		var statingLevel, middleLevel, topLevel int
+		if err := database.Pool.QueryRow(ctx, `
+			select (select priority from issues where key = $1), (select priority from issues where key = $2), (select priority from issues where key = $3)`,
+			corpus.StatingChild, corpus.HiddenMiddle, corpus.PriorityTop).Scan(&statingLevel, &middleLevel, &topLevel); err != nil {
+			t.Fatalf("read the priorities of %s, %s and %s: %v", corpus.StatingChild, corpus.HiddenMiddle, corpus.PriorityTop, err)
 		}
-		level := strconv.Itoa(statingLevel)
+		level, middle, top := strconv.Itoa(statingLevel), strconv.Itoa(middleLevel), strconv.Itoa(topLevel)
 		for _, reader := range []struct {
 			login  string
 			member bool
@@ -372,9 +376,11 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 				}
 			}
 			throughHidden, pastLink, restating, belowStating := "", "", "access-01:false", "access-02:true"
+			throughFrom := ""
 			if reader.member {
 				throughHidden, pastLink = "access-01:true", "access-01:true,access-03:true"
 				restating, belowStating = "access-01:false,access-03:true", "access-01:true,access-02:true"
+				throughFrom = corpus.HiddenMiddle
 			}
 			for _, route := range []string{"/api/v2/issues?", project + "?"} {
 				texts := func(key, anchor string, reaches bool) []string {
@@ -389,10 +395,10 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 					reaches                           bool
 					filters                           map[string]bool
 				}{
-					{corpus.VisibleChild, corpus.AboveHidden, throughHidden, "", "", reader.member,
-						map[string]bool{"advances=access-01": reader.member, "advances=none": !reader.member}},
-					{corpus.BelowHiddenLink, corpus.PriorityTop, pastLink, "", "", reader.member,
-						map[string]bool{"advances=access-01": reader.member, "advances=access-03": reader.member, "advances=none": !reader.member}},
+					{corpus.VisibleChild, corpus.AboveHidden, throughHidden, middle, throughFrom, reader.member,
+						map[string]bool{"advances=access-01": reader.member, "advances=none": !reader.member, "priority=" + middle: true, "priority=none": false}},
+					{corpus.BelowHiddenLink, corpus.PriorityTop, pastLink, top, corpus.PriorityTop, reader.member,
+						map[string]bool{"advances=access-01": reader.member, "advances=access-03": reader.member, "advances=none": !reader.member, "priority=" + top: true, "priority=none": false}},
 					{corpus.RestatingChild, corpus.PriorityTop, restating, "", "", reader.member,
 						map[string]bool{"advances=access-01&own=true": !reader.member, "advances=access-03": reader.member, "advances=access-01": true}},
 					{corpus.BelowStatingChild, corpus.StatingChild, belowStating, level, corpus.StatingChild, true,
@@ -415,9 +421,16 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 							if row.level == "" {
 								continue
 							}
-							if item.ResolvedPriority == nil || strconv.Itoa(*item.ResolvedPriority) != row.level || item.PriorityFrom == nil || *item.PriorityFrom != row.from {
-								t.Errorf("%s as %s: %s answers resolved_priority %v from %v, want %s from %s",
-									path, reader.login, row.key, item.ResolvedPriority, item.PriorityFrom, row.level, row.from)
+							priority, from := "none", ""
+							if item.ResolvedPriority != nil {
+								priority = strconv.Itoa(*item.ResolvedPriority)
+							}
+							if item.PriorityFrom != nil {
+								from = *item.PriorityFrom
+							}
+							if priority != row.level || from != row.from {
+								t.Errorf("%s as %s: %s answers resolved_priority %s from %q, want %s from %q",
+									path, reader.login, row.key, priority, from, row.level, row.from)
 							}
 						}
 						if !found {

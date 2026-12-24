@@ -26,10 +26,13 @@ body: |-
   an issue its reader may not see: a row whose parent the reader may not see answers no `parent`,
   `parent=` and `ancestor=` of such an issue answer what a
   key of no issue answers, `blocked_by`, `needs` and `progress` list and count only the issues the
-  reader may see, and a priority or an `advances` entry inherited from such an issue, or through
-  one, reads as none in `resolved_priority`, `priority_from`, `advances` and the `priority=`,
-  `advances=` and `own=` filters alike, while what the row inherits from the issues it may see
-  below the first one it may not stays. The Board's filters (`q`, `roots`, `open_asks`, `unread`
+  reader may see, and an `advances` entry inherited from such an issue, or through one, reads as
+  none in `advances` and the `advances=` and `own=` filters alike, while what the row inherits from
+  the issues it may see below the first one it may not stays. A row's inherited priority comes from
+  its whole parent chain for every reader, as the issue read answers it: `resolved_priority` and
+  `priority=` read it whatever project the issue it comes from, or any issue between, is in, and
+  `priority_from` is null where the reader may not see that issue's project. The Board's filters
+  (`q`, `roots`, `open_asks`, `unread`
   and `claim`) keep the same rule beside every other filter and sort: `roots=true` keeps the rows
   that read as roots to their reader, a row under an issue it may not see among them.
   `roots=true` reads its matches from `issues_list_order`, which holds each issue's parent, and
@@ -49,10 +52,11 @@ body: |-
   item's summary, components and `advances` relations by the item's key, and no other issue's,
   with the answers it gave before. Once the boot's fills of `priority_members` and
   `issue_resolved` record themselves done, a page of it that names `priority=` or `advances=`
-  reads each issue's priority and `advances` entries from those stored tables for a reader who
-  sees every project, and from them less what an issue it may not read cuts for any other reader,
-  found by a walk down from the issues it may read whose parent it may not read, in place of a
-  walk of every issue's chain. Its plain reads plan every statement for its own values whatever
+  reads each issue's priority from `issue_resolved` for every reader, and its `advances` entries
+  from `priority_members` for a reader who sees every project and from it less what an issue it
+  may not read cuts for any other reader, found by a walk down from the issues it may read whose
+  parent it may not read, in place of a walk of every issue's chain. Its plain reads plan every
+  statement for its own values whatever
   the connection's `plan_cache_mode`, since a generic plan cannot leave out the filters a request
   does not name, and run at a `work_mem` of 32 MB set for the read's own transaction, so each set
   of issues a `priority=` or `advances=` read tests every issue against is hashed once rather than

@@ -142,36 +142,37 @@ type cutChainAnswer struct {
 }
 
 const (
-	cutChainOwnPriority     = "a priority of its own"
-	cutChainNoPriority      = "no priority at all"
-	cutChainReachedPriority = "a priority from an issue above that the reader reaches"
-	cutChainCutPriority     = "a priority from an issue above beyond a cut"
+	cutChainOwnPriority          = "a priority of its own"
+	cutChainNoPriority           = "no priority at all"
+	cutChainSeenSourcePriority   = "a priority from an issue above in a project the reader may read"
+	cutChainHiddenSourcePriority = "a priority from an issue above in a project the reader may not read"
 )
 
-var cutChainConditions = []string{cutChainOwnPriority, cutChainNoPriority, cutChainReachedPriority, cutChainCutPriority}
+var cutChainConditions = []string{cutChainOwnPriority, cutChainNoPriority, cutChainSeenSourcePriority, cutChainHiddenSourcePriority}
 
-func cutChainCondition(stored cutChainAnswer, resolved string) string {
+func cutChainCondition(stored cutChainAnswer, from string) string {
 	switch {
 	case stored.source == "" && stored.priority != "none":
 		return cutChainOwnPriority
 	case stored.source == "":
 		return cutChainNoPriority
-	case resolved != "none":
-		return cutChainReachedPriority
+	case from != "":
+		return cutChainSeenSourcePriority
 	}
-	return cutChainCutPriority
+	return cutChainHiddenSourcePriority
 }
 
-// Each reader's priority= and advances= answers, on GET /api/v2/issues and on GET
-// /api/v2/projects/SEEN/issues, are what its cut chain resolves (oracleReadablePriority,
-// oracleReadableAdvances): its view of a parent chain ends at the first issue it may not read, so
-// a priority or an advances entry carried from at or above that issue reads as none, while what an
-// issue it may read below that one states stays. The readers are one of each class the stored
-// texts tell apart (cutChainWholeReader and the two below it), and each tree of cutChains is a
-// shape a descent from a cut root must get right. Before it reads, the test holds the stored rows
-// of priority_members and issue_resolved to what the whole chain resolves, so the triggers wrote
-// them as production's writes do, and holds each tree to changing what some restricted reader
-// reads against those rows, so no tree stops deciding anything.
+// Each reader's priority= answers, on GET /api/v2/issues and on GET /api/v2/projects/SEEN/issues,
+// are what its whole parent chain resolves, the priority of the nearest issue with one in any
+// project (oracleReadablePriority), and its advances= answers what its cut chain resolves
+// (oracleReadableAdvances): its view of a parent chain ends at the first issue it may not read, so
+// an advances entry carried from at or above that issue reads as none, while what an issue it may
+// read below that one states stays. The readers are one of each class the stored texts tell apart
+// (cutChainWholeReader and the two below it), and each tree of cutChains is a shape a descent from
+// a cut root must get right. Before it reads, the test holds the stored rows of priority_members
+// and issue_resolved to what the whole chain resolves, so the triggers wrote them as production's
+// writes do, and holds each tree to changing what some restricted reader reads against those rows,
+// so no tree stops deciding anything.
 //
 // Each read, each level, none, the four levels, every level with none, advances= of each priority
 // and of none, and own=true beside each priority, pages through its whole answer: with the fills
@@ -179,10 +180,11 @@ func cutChainCondition(stored cutChainAnswer, resolved string) string {
 // texts, and recorded done, when it sends the stored texts, each priority= read once on each side
 // of the stored rows (prioritySideDrops); each page is held to the texts of its phase and side.
 // For each restricted reader the fixture holds issues it may read in each condition its stored
-// row of issue_resolved can put it in (cutChainConditions), and the stored texts answer each such
-// issue on the read of its stored level and on priority=none as the oracle does.
-// A stored text whose descent from a cut root steps into a child with a priority of its own
-// answers SEEN-14 to priority=none for a restricted reader, where it resolves SEEN-13's level.
+// row of issue_resolved and the project of that row's source can put it in (cutChainConditions),
+// and the stored texts answer each such issue on the read of its stored level and on
+// priority=none as its stored row does. A text that ends a restricted reader's priority at the
+// first issue it may not read answers SEEN-2 to priority=none for the reader of SEEN and SIDE,
+// where it resolves SEEN-1's level.
 func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -238,15 +240,15 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 			t.Errorf("each restricted reader reads every issue of %q as the stored rows answer it, so the tree decides nothing", chain.name)
 		}
 	}
-	resolvedBy := func(reader cutChainReader, key string) string {
-		priority, _ := oracleReadablePriority(issues, key, reader.sees)
-		return cutChainLevel(priority)
+	sourceBy := func(reader cutChainReader, key string) string {
+		_, from := oracleReadablePriority(issues, key, reader.sees)
+		return deref(from)
 	}
 	for _, reader := range readers[1:] {
 		held := map[string]int{}
 		for key, m := range issues {
 			if reader.sees(m) {
-				held[cutChainCondition(stored[key], resolvedBy(reader, key))]++
+				held[cutChainCondition(stored[key], sourceBy(reader, key))]++
 			}
 		}
 		for _, condition := range cutChainConditions {
@@ -327,15 +329,14 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 					if !reader.sees(issues[key]) {
 						continue
 					}
-					resolved := resolvedBy(reader, key)
-					condition := cutChainCondition(stored[key], resolved)
+					condition := cutChainCondition(stored[key], sourceBy(reader, key))
 					asked := []string{"none"}
 					if stored[key].priority != "none" {
 						asked = append(asked, stored[key].priority)
 					}
 					for _, level := range asked {
 						target := "/api/v2/issues?priority=" + level
-						if got, want := slices.Contains(answered[reader.login+" "+target], key), resolved == level; got != want {
+						if got, want := slices.Contains(answered[reader.login+" "+target], key), stored[key].priority == level; got != want {
 							t.Errorf("%s as %s answered %s, whose stored row holds %s (%s from %q), %t, want %t",
 								target, reader.name, key, condition, stored[key].priority, stored[key].source, got, want)
 						}

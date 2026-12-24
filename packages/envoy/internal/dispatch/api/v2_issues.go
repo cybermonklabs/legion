@@ -196,12 +196,13 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. To its reader a row's parent is null where "+
 	"the reader may not see it, so the row reads as a root; blocked_by and needs list only the blockers the reader may "+
-	"see; progress counts only the children it may see; resolved_priority and priority_from are null where the "+
-	"priority comes from, or passes through, an issue the reader may not see, which priority= reads alike (none "+
-	"answers such a row and no level does); and advances lists no entry inherited from, or through, such an issue, "+
-	"which advances= and own= read alike (none answers a row whose every entry is dropped so, and own=true counts a "+
-	"priority as carried from above only where the reader may see the issue that states it and each issue between), "+
-	"while what a row takes from the issues the reader may see below the first one it may not stays. limit 1 to %d "+
+	"see; progress counts only the children it may see; resolved_priority is the priority the row resolves to "+
+	"whatever project the issue it comes from, or any issue between, is in, which priority= reads alike, and "+
+	"priority_from is null where the reader may not see the project of the issue it names; and advances lists no "+
+	"entry inherited from, or through, an issue the reader may not see, which advances= and own= read alike (none "+
+	"answers a row whose every entry is dropped so, and own=true counts a priority as carried from above only where "+
+	"the reader may see the issue that states it and each issue between), while what a row takes from the issues "+
+	"the reader may see below the first one it may not stays. limit 1 to %d "+
 	"(default %d) and "+
 	"offset; total counting every readable issue the filters match (null under changed_after).",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,

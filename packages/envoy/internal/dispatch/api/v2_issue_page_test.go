@@ -88,7 +88,7 @@ func v2PageRelationNamed(name string) (v2PageRelation, bool) {
 var (
 	v2PageTestedChains = []string{
 		"priority_descent", "advances_spread", "advances_above", "filter_chain",
-		"v2_cut_roots", "advances_tainted", "priority_tainted",
+		"v2_cut_roots", "advances_tainted",
 	}
 	v2PageTestedAdvances = []string{"advances_relations", "filter_advances_current"}
 	v2PageItemChains     = []string{"subjects_chain", "comp_chain", "repo_chain", "advances_chain", "priority_resolved_chain"}
@@ -162,12 +162,12 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 			countArguments: []any{corpus.ClosedWindow.From, corpus.ClosedWindow.To},
 		},
 		{
-			name: "priority", values: url.Values{"priority": {"0"}}, chains: true, readable: true, countedBeside: true,
+			name: "priority", values: url.Values{"priority": {"0"}}, chains: true, countedBeside: true,
 			count: `with recursive climb as (
 				select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key = any($1::text[])
 				union all
 				select c.start, p.parent_key, p.priority, c.depth + 1
-				from climb c join issues p on p.key = c.parent_key and p.project_key = any($2::text[])
+				from climb c join issues p on p.key = c.parent_key
 				where c.priority is null and c.depth < ` + depth + `
 			)
 			select count(distinct start) from climb where priority = 0`,
@@ -671,14 +671,15 @@ func TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T) {
 // corpora, read as each of person-0, person-1 and person-2 (the pinned form as person-0, whose pins
 // the corpora hold) through every page of its answer at limit 250: each page's total is the count
 // of the issues the form keeps that the reader may read, which the test counts by a statement of
-// its own (v2PageForm.count over v2PageReadableProjects), priority= by the resolved priority as
-// that reader reads it, whose climb ends at the first issue of a project it may not read. A form
-// that counts beside its page (open, closed, updated, label, and priority= and advances= once their
-// fills read done) is read once more at a page past the end, which holds no issue and still answers
+// its own (v2PageForm.count over v2PageReadableProjects), priority= by the priority each issue's
+// whole parent chain resolves to, in any project. A form that counts beside its page (open,
+// closed, updated, label, and priority= and advances= once their fills read done) is read once
+// more at a page past the end, which holds no issue and still answers
 // the total. AccessTree is read twice, once with the fills of priority_members and issue_resolved
-// recorded not done and once recorded done, and must answer the same each time: person-0 and
-// person-1 see both its projects and read priority= and advances= from the stored tables once the
-// fills are done, and person-2, who may not read PB, reads them through the cut chain either way.
+// recorded not done and once recorded done, and must answer the same each time: every reader reads
+// priority= from the stored tables once the fills are done, person-0 and person-1, who see both its
+// projects, advances= too, and person-2, who may not read PB, reads advances= through the cut chain
+// either way.
 // Each corpus is a test of its own, and Production one for each reader (this one is AccessTree with
 // the fills not done), so that none holds Bazel's 60 s case cap.
 func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
@@ -764,7 +765,7 @@ func everyV2FormsTotal(t *testing.T, profile issuelistseed.Profile, filled bool,
 // person-1, which names no project and so reads no private one, though person-1 is on PB's access
 // list; person-2, a full member whom PB's access list does not name; and person-11
 // (issuelistseed.LargestProjectReader), a restricted member on PA's access list alone. With the
-// fills done, the first page of priority= and advances= reads the cut roots (v2_cut_roots), and
+// fills done, the first page of advances= reads the cut roots (v2_cut_roots), and
 // every statement that reads them binds a reader who takes the arm that reads them from the
 // children of PB's issues, which number fewer than PA's (v2ReaderCutsFromHidden); AccessTree is
 // read with the fills done once more after PB's next_number is raised past every project's
@@ -950,7 +951,7 @@ func (run v2PageStatementRun) hold(t *testing.T, forms []v2PageForm, request v2P
 					scope.hold(t, target, form, plan)
 				}
 			}
-			if run.cutRoots != "" && form.chains && !cut {
+			if run.cutRoots != "" && form.values.Has("advances") && !cut {
 				t.Errorf("%s sent no statement that reads its reader's cut roots (v2_cut_roots)", target)
 			}
 			past := route.target(form, v2PageLimit, 0, run.newestEvent)
