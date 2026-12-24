@@ -384,66 +384,81 @@ func firstFollowsContext(t *testing.T, r *rig, sid string) string {
 	return ""
 }
 
-func TestEachUnreadableFollowsInputAnswersUnavailable(t *testing.T) {
-	for _, fault := range []string{"index no message", "head no message", "listing", "bad value", "wrong ckey", "resolver"} {
-		t.Run(fault, func(t *testing.T) {
-			d := newDispatchCase(t, rigConfig{}, replicaConfig{})
-			cid := followsFixture(t, d.r, "ses_unreadable", followsForms[0]+".>")
-			ckey, _ := native.ContextCkey("ses_unreadable", cid)
-			digest, _ := native.TopicDigest(followsForms[0] + ".>")
-			key, _ := listenerwire.CatchupFollowerIndexKey(digest, ckey)
-			subject := "$KV." + native.ContextRecordsBucket + "." + key
-			var met atomic.Int64
-			if fault == "listing" {
-				restore := catchup.AnswerFollowsListingForTest(d.a.service, func(context.Context, string, func() (bus.StreamStatus, error)) (bus.StreamStatus, error) {
-					met.Add(1)
-					return bus.StreamStatus{}, errors.New("unreadable listing")
-				})
-				defer restore()
-			} else {
-				restore := answerPinnedReads(t, d.a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
-					if fault == "index no message" && read.Subject == subject || fault == "head no message" && read.Subject == catchuptest.HeadKey(t, "ses_unreadable", cid) {
-						met.Add(1)
-						return bus.SubjectMessage{}, bus.ErrNoMessage
-					}
-					msg, err := leader()
-					if read.Subject == subject && err == nil {
-						switch fault {
-						case "bad value":
-							msg.Data = []byte("broken")
-							met.Add(1)
-						case "wrong ckey":
-							msg.Data = []byte("ses_other\n" + cid)
-							met.Add(1)
-						}
-					}
-					if fault == "resolver" && read.Subject == catchuptest.HeadKey(t, "ses_unreadable", cid) && err == nil {
-						value, _ := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
-						value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: listenerwire.CatchupHeadIdentity{Origin: value.Registration.Identity.Origin, Revision: new(uint64(999999))}, ContextRetirementPair: *value.Registration.ContextRetirementPair}
-						msg.Data = encode(t, value)
-						met.Add(1)
-					}
-					return msg, err
-				})
-				defer restore()
-			}
-			before := d.bucketLast()
-			followsUnavailable(t, followers(t, d, followsRequest(followsForms...)))
-			if met.Load() == 0 {
-				t.Fatal("followers did not reach the unreadable input")
-			}
-			if d.bucketLast() != before {
-				t.Fatal("unreadable followers wrote the bucket")
-			}
-			if fault == "bad value" || fault == "wrong ckey" {
-				if !strings.Contains(metricText(d.a.service), `envoy_catchup_follows_refusals_total{reason="bad_value"} 1`) {
-					t.Fatalf("bad value was not counted: %s", metricText(d.a.service))
-				}
-				if !loggedNaming(d.logs, subject) {
-					t.Fatalf("no log line names the bad value of %s", subject)
-				}
-			}
+var unreadableFollowsFaults = []string{"index no message", "head no message", "listing", "bad value", "wrong ckey", "resolver"}
+
+func TestEachUnreadableFollowsInputAnswersUnavailablePart1Of2(t *testing.T) {
+	unreadableFollowsInputs(t, 1, 2)
+}
+
+func TestEachUnreadableFollowsInputAnswersUnavailablePart2Of2(t *testing.T) {
+	unreadableFollowsInputs(t, 2, 2)
+}
+
+func unreadableFollowsInputs(t *testing.T, part, parts int) {
+	for i, fault := range unreadableFollowsFaults {
+		if i%parts == part-1 {
+			t.Run(fault, func(t *testing.T) { unreadableFollowsInput(t, fault) })
+		}
+	}
+}
+
+func unreadableFollowsInput(t *testing.T, fault string) {
+	t.Helper()
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
+	cid := followsFixture(t, d.r, "ses_unreadable", followsForms[0]+".>")
+	ckey, _ := native.ContextCkey("ses_unreadable", cid)
+	digest, _ := native.TopicDigest(followsForms[0] + ".>")
+	key, _ := listenerwire.CatchupFollowerIndexKey(digest, ckey)
+	subject := "$KV." + native.ContextRecordsBucket + "." + key
+	var met atomic.Int64
+	if fault == "listing" {
+		restore := catchup.AnswerFollowsListingForTest(d.a.service, func(context.Context, string, func() (bus.StreamStatus, error)) (bus.StreamStatus, error) {
+			met.Add(1)
+			return bus.StreamStatus{}, errors.New("unreadable listing")
 		})
+		defer restore()
+	} else {
+		restore := answerPinnedReads(t, d.a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+			if fault == "index no message" && read.Subject == subject || fault == "head no message" && read.Subject == catchuptest.HeadKey(t, "ses_unreadable", cid) {
+				met.Add(1)
+				return bus.SubjectMessage{}, bus.ErrNoMessage
+			}
+			msg, err := leader()
+			if read.Subject == subject && err == nil {
+				switch fault {
+				case "bad value":
+					msg.Data = []byte("broken")
+					met.Add(1)
+				case "wrong ckey":
+					msg.Data = []byte("ses_other\n" + cid)
+					met.Add(1)
+				}
+			}
+			if fault == "resolver" && read.Subject == catchuptest.HeadKey(t, "ses_unreadable", cid) && err == nil {
+				value, _ := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
+				value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: listenerwire.CatchupHeadIdentity{Origin: value.Registration.Identity.Origin, Revision: new(uint64(999999))}, ContextRetirementPair: *value.Registration.ContextRetirementPair}
+				msg.Data = encode(t, value)
+				met.Add(1)
+			}
+			return msg, err
+		})
+		defer restore()
+	}
+	before := d.bucketLast()
+	followsUnavailable(t, followers(t, d, followsRequest(followsForms...)))
+	if met.Load() == 0 {
+		t.Fatal("followers did not reach the unreadable input")
+	}
+	if d.bucketLast() != before {
+		t.Fatal("unreadable followers wrote the bucket")
+	}
+	if fault == "bad value" || fault == "wrong ckey" {
+		if !strings.Contains(metricText(d.a.service), `envoy_catchup_follows_refusals_total{reason="bad_value"} 1`) {
+			t.Fatalf("bad value was not counted: %s", metricText(d.a.service))
+		}
+		if !loggedNaming(d.logs, subject) {
+			t.Fatalf("no log line names the bad value of %s", subject)
+		}
 	}
 }
 

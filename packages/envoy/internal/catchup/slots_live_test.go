@@ -88,6 +88,7 @@ type slotSeam struct {
 	reads   []seenRead
 	// pending is the index in writes of each slot's write in flight.
 	pending map[int]int
+	acked   [catchup.RateSlotCount][]time.Duration
 	self    func() string
 }
 
@@ -135,6 +136,10 @@ func (s *slotSeam) hooks() catchup.SlotHooks {
 			if i, ok := s.pending[slot]; ok {
 				s.writes[i].outcome = outcome
 				delete(s.pending, slot)
+				if w := s.writes[i]; outcome == "acknowledged" && w.kind != "create" {
+					at, _ := slices.BinarySearch(s.acked[slot], w.own)
+					s.acked[slot] = slices.Insert(s.acked[slot], at, w.own)
+				}
 			}
 		},
 		Reading: func(slot int, revision uint64, holder string, ok bool) (uint64, string, bool) {
@@ -209,13 +214,17 @@ func (s *slotSeam) seenReads(match func(seenRead) bool) []seenRead {
 // lastAcknowledged is the replica's own time at which it sent the last write of slot whose
 // acknowledgement it was told of, at or before own, and false for none.
 func (s *slotSeam) lastAcknowledged(slot int, own time.Duration) (time.Duration, bool) {
-	writes := s.seenWrites(func(w seenWrite) bool {
-		return w.slot == slot && w.outcome == "acknowledged" && w.kind != "create" && w.own <= own
-	})
-	if len(writes) == 0 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acked := s.acked[slot]
+	i, found := slices.BinarySearch(acked, own)
+	if found {
+		return own, true
+	}
+	if i == 0 {
 		return 0, false
 	}
-	return writes[len(writes)-1].own, true
+	return acked[i-1], true
 }
 
 // slotReplica is a replica of a lease run: its seam and its log.
@@ -434,6 +443,50 @@ func (l *leaseRig) slotValue(slot int) (string, uint64) {
 
 // onlySelf has a replica's seam drop every ping answer but its own.
 func onlySelf(s *slotSeam, _ *replicaConfig) { s.onlySelf = true }
+
+const rolloutPingWait = 200 * time.Millisecond
+
+func rolloutPings(_ *slotSeam, config *replicaConfig) {
+	config.configure = func(c *catchup.Config) { catchup.SetSlotPingWait(c, rolloutPingWait) }
+}
+
+func (l *leaseRig) requirePingWaitFits(wait time.Duration) {
+	l.t.Helper()
+	for _, d := range []time.Duration{catchup.SlotRenewal, catchup.SlotCutoff, catchup.SlotTakeWait, catchup.SlotPingEvery} {
+		if wait >= d {
+			l.t.Fatalf("the slot ping's window %s is not below the slot duration %s", wait, d)
+		}
+	}
+	running := 0
+	for _, p := range l.replicas {
+		if !p.stopped {
+			running++
+		}
+	}
+	inbox := l.operator.NewInbox()
+	sub, err := l.operator.SubscribeSync(inbox)
+	if err != nil {
+		l.t.Fatalf("subscribe to the ping's answers: %v", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	if err := l.operator.FlushWithContext(testwait.Context(l.t)); err != nil {
+		l.t.Fatalf("flush the ping's subscription: %v", err)
+	}
+	sent := time.Now()
+	if err := l.operator.PublishRequest("$SRV.PING."+catchup.ServiceName, inbox, nil); err != nil {
+		l.t.Fatalf("ping %s: %v", catchup.ServiceName, err)
+	}
+	for answered := range running {
+		if _, err := sub.NextMsgWithContext(testwait.Context(l.t)); err != nil {
+			l.t.Fatalf("%d of %d replicas answered the ping: %v", answered, running, err)
+		}
+	}
+	took := time.Since(sent)
+	l.t.Logf("at run %s, %d replicas answered the ping in %s", l.run.Now(), running, took)
+	if wait < 10*took {
+		l.t.Fatalf("the slot ping's window %s is below 10 times the ping's round trip of %s", wait, took)
+	}
+}
 
 // leaseRun is one run of R3's lease, on replicas of a leaseRig that the run starts and drives,
 // with its own assertions beside the cover check every sample makes.
@@ -1443,13 +1496,17 @@ func TestEachReplicaHoldsOneQueueSubscriptionPerSlotAndReceivesItsShare(t *testi
 
 // A rollout of three replicas holding 24 slots each, each new pod started beside them before an old
 // one stops, as a Deployment rolls: no new pod receives a stored read before it first covers a slot,
-// while every read offered between the run's steps is answered by a replica that covers one.
+// while every read offered between the run's steps is answered by a replica that covers one. Each
+// replica's slot ping counts the instances that answer within rolloutPingWait, which the case
+// holds below every slot duration and at least 10 times the round trip of a ping it sends at each
+// start and once the replicas settle.
 func TestARolloutPodReceivesNoStoredReadBeforeItHoldsASlot(t *testing.T) {
 	l := newLeaseRig(t)
 	var old []*slotReplica
 	for _, name := range []string{"a", "b", "c"} {
-		old = append(old, l.start(name, 1, nil))
+		old = append(old, l.start(name, 1, rolloutPings))
 	}
+	l.requirePingWaitFits(rolloutPingWait)
 	settled := func() bool {
 		return l.settled(func(p *slotReplica) bool { return len(p.covering()) == 24 })
 	}
@@ -1457,7 +1514,8 @@ func TestARolloutPodReceivesNoStoredReadBeforeItHoldsASlot(t *testing.T) {
 	l.step(10)
 	reads := newReadOffer(t, l.rig, 1)
 	for i, gone := range old {
-		pod := l.start(fmt.Sprintf("new-%d", i), 1, nil)
+		pod := l.start(fmt.Sprintf("new-%d", i), 1, rolloutPings)
+		l.requirePingWaitFits(rolloutPingWait)
 		l.until(pod.name+" covering a slot", 3*time.Minute, func() bool {
 			if len(pod.covering()) > 0 {
 				return true
@@ -1473,6 +1531,7 @@ func TestARolloutPodReceivesNoStoredReadBeforeItHoldsASlot(t *testing.T) {
 		})
 		l.stop(gone)
 		l.until("three replicas settled at 24 slots each once "+gone.name+" stopped", 3*time.Minute, settled)
+		l.requirePingWaitFits(rolloutPingWait)
 	}
 	l.end()
 }
@@ -2281,43 +2340,127 @@ func TestAReplicaSentItsStopAdmitsNoReadAfterItAndFinishesItsAdmitted(t *testing
 	}
 }
 
-// Every lease run, with reads offered at 1.5 × R_max over many contexts at each sample, the
-// paused-holder run, twelve replicas and a rollout of three among them, keeps the token order of
-// every slot and the admission bound (leaseAdmissions).
-func TestEveryLeaseRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
-	runs := append(slices.Clone(leaseRuns),
-		leaseRun{"paused holder", pausedAdmissionRun},
-		leaseRun{"twelve replicas", func(_ *testing.T, l *leaseRig) {
-			l.startTwelve(nil)
-		}},
-		leaseRun{"rollout", func(_ *testing.T, l *leaseRig) {
-			settled := func() bool {
-				return l.settled(func(p *slotReplica) bool { return len(p.covering()) == 24 })
-			}
-			for _, name := range []string{"a", "b", "c"} {
-				l.start(name, 1, nil)
-			}
-			l.until("three replicas settled at 24 slots each", 3*time.Minute, settled)
-			for i := range 3 {
-				l.start(fmt.Sprintf("new-%d", i), 1, nil)
-				l.until("new-"+strconv.Itoa(i)+" covering a slot", 3*time.Minute, func() bool {
-					return len(l.replicas[len(l.replicas)-1].covering()) > 0
-				})
-				l.stop(l.replicas[i])
-				l.until("three replicas settled at 24 slots each once one stopped", 3*time.Minute, settled)
-			}
-		}},
-	)
-	for _, run := range runs {
-		t.Run(strings.ReplaceAll(run.name, " ", "_"), func(t *testing.T) {
-			l := newLeaseRig(t)
-			l.admission = &leaseAdmissions{}
-			run.drive(t, l)
-			l.step(100)
-			if len(l.admission.tokens.all()) == 0 {
-				t.Fatalf("the %s run took no token of the reads offered", run.name)
-			}
-			l.end()
-		})
+var admissionRuns = append(slices.Clone(leaseRuns),
+	leaseRun{"paused holder", pausedAdmissionRun},
+	leaseRun{"twelve replicas", func(_ *testing.T, l *leaseRig) {
+		l.startTwelve(nil)
+	}},
+	leaseRun{"rollout", func(_ *testing.T, l *leaseRig) {
+		settled := func() bool {
+			return l.settled(func(p *slotReplica) bool { return len(p.covering()) == 24 })
+		}
+		for _, name := range []string{"a", "b", "c"} {
+			l.start(name, 1, rolloutPings)
+		}
+		l.requirePingWaitFits(rolloutPingWait)
+		l.until("three replicas settled at 24 slots each", 3*time.Minute, settled)
+		for i := range 3 {
+			l.start(fmt.Sprintf("new-%d", i), 1, rolloutPings)
+			l.requirePingWaitFits(rolloutPingWait)
+			l.until("new-"+strconv.Itoa(i)+" covering a slot", 3*time.Minute, func() bool {
+				return len(l.replicas[len(l.replicas)-1].covering()) > 0
+			})
+			l.stop(l.replicas[i])
+			l.until("three replicas settled at 24 slots each once one stopped", 3*time.Minute, settled)
+			l.requirePingWaitFits(rolloutPingWait)
+		}
+	}},
+)
+
+func runAdmission(t *testing.T, name string) {
+	i := slices.IndexFunc(admissionRuns, func(run leaseRun) bool { return run.name == name })
+	if i < 0 {
+		t.Fatalf("no lease run is named %q", name)
 	}
+	l := newLeaseRig(t)
+	l.admission = &leaseAdmissions{}
+	admissionRuns[i].drive(t, l)
+	l.step(100)
+	if len(l.admission.tokens.all()) == 0 {
+		t.Fatalf("the %s run took no token of the reads offered", name)
+	}
+	l.end()
+}
+
+// The live-holder run, with reads offered at 1.5 × R_max over many contexts at each sample, keeps
+// the token order of every slot and the admission bound (leaseAdmissions).
+func TestTheLiveHolderRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "live holder")
+}
+
+// The run of a slow holder and a fast taker, with reads offered at 1.5 × R_max over many contexts
+// at each sample, keeps the token order of every slot and the admission bound (leaseAdmissions).
+func TestTheSlowHolderAndFastTakerRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "slow holder and fast taker")
+}
+
+// The lost-acknowledgement run, with reads offered at 1.5 × R_max over many contexts at each
+// sample, keeps the token order of every slot and the admission bound (leaseAdmissions).
+func TestTheLostAcknowledgementRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "lost acknowledgement")
+}
+
+// The deposed-leader run, with reads offered at 1.5 × R_max over many contexts at each sample,
+// keeps the token order of every slot and the admission bound (leaseAdmissions).
+func TestTheDeposedLeaderRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "deposed leader")
+}
+
+// The run of a second create before the first creator covers, with reads offered at 1.5 × R_max
+// over many contexts at each sample, keeps the token order of every slot and the admission bound
+// (leaseAdmissions).
+func TestTheSecondCreateBeforeTheFirstCreatorCoversRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "second create before the first creator covers")
+}
+
+// The run of a second create after the first creator covers, with reads offered at 1.5 × R_max
+// over many contexts at each sample, keeps the token order of every slot and the admission bound
+// (leaseAdmissions).
+func TestTheSecondCreateAfterTheFirstCreatorCoversRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "second create after the first creator covers")
+}
+
+// The restore run, with reads offered at 1.5 × R_max over many contexts at each sample, keeps the
+// token order of every slot and the admission bound (leaseAdmissions).
+func TestTheRestoreRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "restore")
+}
+
+// The token-renewal run, with reads offered at 1.5 × R_max over many contexts at each sample,
+// keeps the token order of every slot and the admission bound (leaseAdmissions).
+func TestTheTokenRenewalRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "token renewal")
+}
+
+// The run with every ping reply dropped, with reads offered at 1.5 × R_max over many contexts at
+// each sample, keeps the token order of every slot and the admission bound (leaseAdmissions).
+func TestTheDroppedPingRepliesRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "every ping reply dropped")
+}
+
+// The fourth-replica run, with reads offered at 1.5 × R_max over many contexts at each sample,
+// keeps the token order of every slot and the admission bound (leaseAdmissions).
+func TestTheFourthReplicaRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "fourth replica")
+}
+
+// The paused-holder run, with reads offered at 1.5 × R_max over many contexts at each sample,
+// keeps the token order of every slot and the admission bound (leaseAdmissions).
+func TestThePausedHolderRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "paused holder")
+}
+
+// Twelve replicas, with reads offered at 1.5 × R_max over many contexts at each sample, keep the
+// token order of every slot and the admission bound (leaseAdmissions).
+func TestTheTwelveReplicasRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "twelve replicas")
+}
+
+// A rollout of three replicas, each new pod started beside them before an old one stops, with
+// reads offered at 1.5 × R_max over many contexts at each sample, keeps the token order of every
+// slot and the admission bound (leaseAdmissions). Each replica's slot ping counts the instances
+// that answer within rolloutPingWait, which the run holds below every slot duration and at least
+// 10 times the round trip of a ping it sends at each start and once the replicas settle.
+func TestTheRolloutRunKeepsTokenOrderAndTheAdmissionBound(t *testing.T) {
+	runAdmission(t, "rollout")
 }

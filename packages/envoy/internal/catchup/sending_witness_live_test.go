@@ -121,15 +121,12 @@ func (sc *staleWitnessCase) answer(read bus.StreamRead, leader func() (bus.Subje
 	return leader()
 }
 
-// Case (f). In each run the replica's read of ENVOY_CONTROL's pass subject on its pinned
-// connection is answered with copy p below the closing copy c. In the deposed-leader and the
-// unapplied runs the replica has applied nothing above p: its witness expecting p is refused, the
-// connection stays unusable, and the attempt reads again. In the applied run the replica has
-// applied c, and the read below it stops the attempt with no witness write. In the duplicate run
-// the store is answered as a duplicate, which counts for nothing. In the unacknowledged run the
-// pinned connection's proxy holds the witness's publish, so no acknowledgement comes within the
-// attempt's bound, and the lease outlives the run. Once the leader answers, the witness lands at c
-// and N's read sends nothing of P.
+// Case (f)'s deposed-leader, unapplied and duplicate runs. In each run the replica's read of
+// ENVOY_CONTROL's pass subject on its pinned connection is answered with copy p below the closing
+// copy c. In the deposed-leader and the unapplied runs the replica has applied nothing above p: its
+// witness expecting p is refused, the connection stays unusable, and the attempt reads again. In
+// the duplicate run the store is answered as a duplicate, which counts for nothing. Once the leader
+// answers, the witness lands at c and N's read sends nothing of P.
 func TestAWitnessFromAStaleReadSendsNothing(t *testing.T) {
 	for _, row := range []string{"deposed leader", "below an unapplied closing copy", "duplicate acknowledgement"} {
 		t.Run(row, func(t *testing.T) {
@@ -167,73 +164,82 @@ func TestAWitnessFromAStaleReadSendsNothing(t *testing.T) {
 			sc.completes("after the witness of the closing copy, N's read", sc.n, sc.a)
 		})
 	}
+}
 
-	t.Run("below the applied closing copy", func(t *testing.T) {
-		sc := newStaleWitnessCase(t)
-		h := catchup.Hooks{}
-		parked := parkFollower(t, &h)
-		a := sc.r.start("applied", 0, replicaConfig{hooks: h})
-		parked()
-		requireApplied(t, a, sc.r.writer.ControlIdentity(), sc.closing)
-		pinned, err := catchup.PinnedForTest(a.service)
-		if err != nil {
-			t.Fatal(err)
+// Case (f)'s applied run: the replica's read of ENVOY_CONTROL's pass subject on its pinned
+// connection is answered with copy p below the closing copy c, which the replica has applied, and
+// the read below it stops the attempt with no witness write. Once the leader answers, the witness
+// lands at c and N's read sends nothing of P.
+func TestAStaleReadBelowTheAppliedClosingCopyWitnessesNothing(t *testing.T) {
+	sc := newStaleWitnessCase(t)
+	h := catchup.Hooks{}
+	parked := parkFollower(t, &h)
+	a := sc.r.start("applied", 0, replicaConfig{hooks: h})
+	parked()
+	requireApplied(t, a, sc.r.writer.ControlIdentity(), sc.closing)
+	pinned, err := catchup.PinnedForTest(a.service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var writes atomic.Int64
+	pinned.AnswerStreamReadsForTest(sc.answer)
+	pinned.AnswerStoresForTest(func(write bus.StoredWrite, store func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+		if witnessStore(write) && !sc.allow.Load() {
+			writes.Add(1)
 		}
-		var writes atomic.Int64
-		pinned.AnswerStreamReadsForTest(sc.answer)
-		pinned.AnswerStoresForTest(func(write bus.StoredWrite, store func() (bus.StoredAck, error)) (bus.StoredAck, error) {
-			if witnessStore(write) && !sc.allow.Load() {
-				writes.Add(1)
-			}
-			return store()
-		})
-		if err := catchup.WitnessSendingAttemptForTest(testnats.Context(t), a.service, id.New(), 1); err == nil {
-			t.Fatal("a read below the applied closing copy witnessed")
-		}
-		if n := writes.Load(); n != 0 {
-			t.Fatalf("a read below the applied closing copy stored %d witnesses, want none", n)
-		}
-		if got := catchup.AppliedForTest(a.service); got.Seq != sc.closing {
-			t.Fatalf("after the stale read the applied copy is %d, want the closing copy %d", got.Seq, sc.closing)
-		}
-		sc.allow.Store(true)
-		if err := catchup.WitnessSendingAttemptForTest(testnats.Context(t), a.service, id.New(), 2); err != nil {
-			t.Fatalf("the witness once the leader answers: %v", err)
-		}
-		sc.completes("after the witness of the closing copy, N's read", sc.n, sc.a)
+		return store()
 	})
+	if err := catchup.WitnessSendingAttemptForTest(testnats.Context(t), a.service, id.New(), 1); err == nil {
+		t.Fatal("a read below the applied closing copy witnessed")
+	}
+	if n := writes.Load(); n != 0 {
+		t.Fatalf("a read below the applied closing copy stored %d witnesses, want none", n)
+	}
+	if got := catchup.AppliedForTest(a.service); got.Seq != sc.closing {
+		t.Fatalf("after the stale read the applied copy is %d, want the closing copy %d", got.Seq, sc.closing)
+	}
+	sc.allow.Store(true)
+	if err := catchup.WitnessSendingAttemptForTest(testnats.Context(t), a.service, id.New(), 2); err != nil {
+		t.Fatalf("the witness once the leader answers: %v", err)
+	}
+	sc.completes("after the witness of the closing copy, N's read", sc.n, sc.a)
+}
 
-	t.Run("unacknowledged", func(t *testing.T) {
-		const life = time.Minute
-		sc := newStaleWitnessCase(t)
-		sc.r.cluster.Callout().SetSendingLife(life)
-		h := catchup.Hooks{SendingLife: life}
-		parkFollower(t, &h)
-		h.ClientDialed = func(client *bus.Client) {
-			if strings.HasSuffix(client.Connection().Opts.Name, "-pinned") {
-				client.AnswerStreamReadsForTest(sc.answer)
-			}
+// Case (f)'s unacknowledged run: the replica's read of ENVOY_CONTROL's pass subject on its pinned
+// connection is answered with copy p below the closing copy c, and the pinned connection's proxy
+// holds the witness's publish, so no acknowledgement comes within the attempt's bound, and the
+// lease outlives the run. Once the leader answers, the witness lands at c and N's read sends
+// nothing of P.
+func TestAnUnacknowledgedWitnessFromAStaleReadSendsNothing(t *testing.T) {
+	const life = time.Minute
+	sc := newStaleWitnessCase(t)
+	sc.r.cluster.Callout().SetSendingLife(life)
+	h := catchup.Hooks{SendingLife: life}
+	parkFollower(t, &h)
+	h.ClientDialed = func(client *bus.Client) {
+		if strings.HasSuffix(client.Connection().Opts.Name, "-pinned") {
+			client.AnswerStreamReadsForTest(sc.answer)
 		}
-		a := sc.r.made("unacknowledged", 0, replicaConfig{hooks: h})
-		withheld := a.pinned.Withhold(native.CatchupWitnessSubject, "")
-		t.Cleanup(withheld.Release)
-		if err := a.service.Start(testnats.Context(t)); err != nil {
-			t.Fatal(err)
-		}
-		testwait.Receive(t, "the witness's publish to be held at the pinned connection's proxy", withheld.Held())
-		testwait.Until(t, "a fresh read after the unacknowledged witness, or a usable connection", func() (int64, bool) {
-			n := sc.reads.Load()
-			return n, n >= 2 || catchup.ServingForTest(a.service)
-		})
-		requireWitnessBlocked(t, sc.r, a)
-		if n := counter(t, a.service, catchup.LeaseEventsSeries+`{event="witness_refused"}`); n == 0 {
-			t.Error("the unacknowledged witness counted no witness_refused")
-		}
-		sc.allow.Store(true)
-		withheld.Drop()
-		awaitServing(t, sc.r, a)
-		sc.completes("after the witness of the closing copy, N's read", sc.n, sc.a)
+	}
+	a := sc.r.made("unacknowledged", 0, replicaConfig{hooks: h})
+	withheld := a.pinned.Withhold(native.CatchupWitnessSubject, "")
+	t.Cleanup(withheld.Release)
+	if err := a.service.Start(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the witness's publish to be held at the pinned connection's proxy", withheld.Held())
+	testwait.Until(t, "a fresh read after the unacknowledged witness, or a usable connection", func() (int64, bool) {
+		n := sc.reads.Load()
+		return n, n >= 2 || catchup.ServingForTest(a.service)
 	})
+	requireWitnessBlocked(t, sc.r, a)
+	if n := counter(t, a.service, catchup.LeaseEventsSeries+`{event="witness_refused"}`); n == 0 {
+		t.Error("the unacknowledged witness counted no witness_refused")
+	}
+	sc.allow.Store(true)
+	withheld.Drop()
+	awaitServing(t, sc.r, a)
+	sc.completes("after the witness of the closing copy, N's read", sc.n, sc.a)
 }
 
 // witnessRun records each witness the replica of wc stores on its pinned connection.
@@ -554,10 +560,15 @@ func TestServingWaitsForAWitnessAcknowledgement(t *testing.T) {
 	refuse.Store(true)
 	before := counter(t, a.service, catchup.LeaseEventsSeries+`{event="store_refused"}`)
 	acked := acks.Load()
-	if client := catchup.SendingClientForTest(a.service); client != nil {
-		client.Close()
+	closed := catchup.SendingClientForTest(a.service)
+	if closed != nil {
+		closed.Close()
 	}
-	testwait.Span(t, 12*time.Second, "two retry intervals and two five-second witness bounds while the store refuses")
+	testwait.Until(t, "two refused witness attempts while the store refuses, or a new sending connection", func() (int64, bool) {
+		n := counter(t, a.service, catchup.LeaseEventsSeries+`{event="store_refused"}`)
+		current := catchup.SendingClientForTest(a.service)
+		return n - before, n >= before+2 || current != nil && current != closed
+	})
 	if n := counter(t, a.service, catchup.LeaseEventsSeries+`{event="store_refused"}`); n < before+2 {
 		t.Fatalf("the stopped replica made %d refused witness attempts, want at least two", n-before)
 	}
@@ -565,11 +576,15 @@ func TestServingWaitsForAWitnessAcknowledgement(t *testing.T) {
 		t.Fatal("the replica serves again with no new witness")
 	}
 	refuse.Store(false)
+	recovered := time.Now()
+	testwait.Until(t, "the replica to serve again once the store answers", func() (bool, bool) {
+		serving := catchup.ServingForTest(a.service)
+		return serving, serving
+	})
 	// One retry interval, a dial's five-second bound and the witness's five-second bound
 	// must suffice once the store answers, with one second for fixture routing.
-	testwait.Span(t, 12*time.Second, "one sending retry, dial and witness bound after the store recovers")
-	if !catchup.ServingForTest(a.service) {
-		t.Fatal("the replica did not resume after the store recovered")
+	if since := time.Since(recovered); since > 12*time.Second {
+		t.Fatalf("the replica resumed %s after the store recovered, later than one sending retry, dial and witness bound", since)
 	}
 	awaitServing(t, r, a)
 	if acks.Load() <= acked {

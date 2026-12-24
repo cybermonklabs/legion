@@ -16,8 +16,9 @@ go_library(
 
 go_test(
     name = "readiness_test",
+    size = "small",
     srcs = ["read_live_test.go"],
-    deadline = 600,  # keep
+    deadline = 60,  # keep
     # Every test of the package is in a //go:build natslive file, so the target is the natslive
     # build of them (go_test's tagged): without the tag it holds no test.
     tagged = "natslive",  # keep

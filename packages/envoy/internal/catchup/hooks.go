@@ -192,6 +192,16 @@ type hooks struct {
 	// confirmMargin takes the place of M, the margin past L a confirmation's writer waits; zero
 	// keeps M.
 	confirmMargin time.Duration
+	holdTTL       time.Duration
+	holdRenewal   time.Duration
+	attemptLimit  time.Duration
+	readAgain     time.Duration
+	contextLimit  time.Duration
+	readWaitBound time.Duration
+	drainPast     time.Duration
+	answerMinute  time.Duration
+	readsBound    time.Duration
+	slotPingWait  time.Duration
 	// passReadFails is asked before each read of ENVOY_CONTROL's pass subject (learnPass), after its
 	// first identity read, and fails the read with the error it answers, nil for none.
 	passReadFails func(ctx context.Context) error

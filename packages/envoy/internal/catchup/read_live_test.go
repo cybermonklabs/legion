@@ -2042,17 +2042,19 @@ func TestTheWaitRechecksStoredStateAfterALostNotification(t *testing.T) {
 }
 
 // A read whose wait reaches its bound answers a page, never a refusal: request_time is at least the
-// 30-second wait bound plus landing_wait (the start rule), so the read made as the wait ends and the
-// read fence after it fit inside request_time. At the defaults a read of wait_ms 30000 of a subject
-// holding nothing is answered, within request_time of its send, an empty page that says its bound
-// ended. One beside it, of a subject given a message once its wait hears only notifications, with
-// every notification of that subject dropped, is answered that message by
-// the read made as its wait ends, its bound not ended. The two wait at once, each on a context of
-// its own, since a replica admits one stored read in flight for each session context (R3).
+// wait bound plus landing_wait (the start rule), so the read made as the wait ends and the read
+// fence after it fit inside request_time. At the bounds and request_time of shortRequestTimes, in
+// the defaults' order, a read of wait_ms 30000 of a subject holding nothing is answered, within
+// request_time of its send, an empty page that says its bound ended. One beside it, of a subject
+// given a message once its wait hears only notifications, with every notification of that subject
+// dropped, is answered that message by the read made as its wait ends, its bound not ended. The two
+// wait at once, each on a context of its own, since a replica admits one stored read in flight for
+// each session context (R3).
 func TestAReadWhoseWaitEndsAtTheBoundAnswersAPage(t *testing.T) {
 	late := make(chan storedSeq, 1)
 	var rc *readCase
 	rc = newReadCaseWith(t, replicaConfig{
+		configure: shortRequestTimes,
 		hooks: catchup.Hooks{
 			ReadSettled: func(ctx context.Context, subject string) {
 				if subject == alphaTopic {
@@ -2084,8 +2086,8 @@ func TestAReadWhoseWaitEndsAtTheBoundAnswersAPage(t *testing.T) {
 	if got.err != nil {
 		t.Fatal(got.err)
 	}
-	if page := pageOf(t, "the read of a subject holding nothing whose wait reached its bound", got.answer); len(page.Messages) != 0 || !page.BoundEnded || answered >= catchup.DefaultRequestTime {
-		t.Errorf("the read of a subject holding nothing whose wait reached its bound read %v with its bound ended %v, %s after its send, want no message and its bound ended within request_time %s", seqsOf(page), page.BoundEnded, answered, catchup.DefaultRequestTime)
+	if page := pageOf(t, "the read of a subject holding nothing whose wait reached its bound", got.answer); len(page.Messages) != 0 || !page.BoundEnded || answered >= shortRequestTime {
+		t.Errorf("the read of a subject holding nothing whose wait reached its bound read %v with its bound ended %v, %s after its send, want no message and its bound ended within request_time %s", seqsOf(page), page.BoundEnded, answered, shortRequestTime)
 	}
 	got = testwait.Receive(t, "the answer of the read whose message's notification was dropped", dropped)
 	if got.err != nil {

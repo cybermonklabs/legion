@@ -301,7 +301,7 @@ type Service struct {
 // New is a catch-up service of cfg, not yet started. It refuses Settings that break the table's
 // rules (Settings), naming the setting.
 func New(cfg Config) (*Service, error) {
-	if err := cfg.Settings.check(); err != nil {
+	if err := cfg.Settings.checkUnder(cmp.Or(cfg.hooks.readWaitBound, waitBound), cmp.Or(cfg.hooks.drainPast, drainPastRequestTime)); err != nil {
 		return nil, err
 	}
 	if cfg.ProfileHistory == nil {

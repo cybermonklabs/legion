@@ -396,9 +396,11 @@ func TestAnExpiredUnconfirmedRegistrationUsesTheProvedFirstSequence(t *testing.T
 // fence over the head is acknowledged, sent again where it met a source that held no record and
 // answered unavailable, and neither writes a confirmation.
 func TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation(t *testing.T) {
+	const ownerSession, replicasSession = "ses_owner_confirmation", "ses_two_replicas"
+	shared := newRig(t, rigConfig{sessions: []string{ownerSession, replicasSession}})
 	t.Run("the partition owner's confirmation", func(t *testing.T) {
-		r := newRig(t, rigConfig{})
-		c := r.contextOf(1, rigSession, 0)
+		r := shared.on(t)
+		c := r.contextOf(1, ownerSession, 0)
 		request, revision, cut := committedBeforeReplicaLoss(t, r, c)
 		expireUnconfirmed(t, r, cut)
 		value := *r.writer.Head(c.sid, c.ctx).Value
@@ -411,8 +413,8 @@ func TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation(t *testing.T) {
 		committedNothing(t, r, c, what, owner.Revision, before)
 	})
 	t.Run("two catch-up replicas", func(t *testing.T) {
-		r := newRig(t, rigConfig{})
-		c := r.contextOf(1, rigSession, 0)
+		r := shared.on(t)
+		c := r.contextOf(1, replicasSession, 0)
 		request, revision, cut := committedBeforeReplicaLoss(t, r, c)
 		first := expireUnconfirmed(t, r, cut)
 		a := r.start("a", 0, recoveryReplicaConfig())

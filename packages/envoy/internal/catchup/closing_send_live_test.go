@@ -87,7 +87,6 @@ func TestTheClosingBetweenTwoPagesStopsTheNextPage(t *testing.T) {
 }
 
 func TestClosingWithholdsEveryPathOfAPrivateProject(t *testing.T) {
-	t.Run("own_withheld_items", closingOwnWithheldItems)
 	for _, path := range closingPaths {
 		t.Run(path.name, func(t *testing.T) {
 			c := newClosingSendCase(t, path, nil)
@@ -100,6 +99,10 @@ func TestClosingWithholdsEveryPathOfAPrivateProject(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClosingWithholdsTheOwnMailboxItemsOfAPrivateProject(t *testing.T) {
+	closingOwnWithheldItems(t)
 }
 
 func TestReplaySendsNoFrameForAWithheldCopy(t *testing.T) {

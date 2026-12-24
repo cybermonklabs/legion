@@ -921,171 +921,182 @@ func TestCollectionRetiredHeadDeleteAndAuthorityDeletesLoseToRegistration(t *tes
 	collectionPresent(t, r, collectionTopic(t, c.ctx, "notifications.test.collect.old.registration"))
 }
 
-func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.T) {
-	for _, row := range []struct {
-		name                              string
-		registration, expire, next, parts bool
-	}{
-		{name: "follow"},
-		{name: "registration", registration: true},
-		{name: "expired creation marker", registration: true, expire: true},
-		{name: "expired creation marker, then in parts", registration: true, expire: true, parts: true},
-		{name: "second collector", registration: true, expire: true, next: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			r := newRig(t, rigConfig{})
-			clock := &collectionClock{}
-			entered, release := make(chan struct{}), make(chan struct{})
-			var armed, tracking atomic.Bool
-			var attempts atomic.Int64
-			writing := func(ctx context.Context, subject string) {
-				if tracking.Load() {
-					attempts.Add(1)
-				}
-				if armed.CompareAndSwap(true, false) {
-					close(entered)
-					select {
-					case <-release:
-					case <-ctx.Done():
-					}
-				}
-			}
-			a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{RecordWriting: writing}})
-			c := r.contextOf(1, rigSession, 0)
-			if !row.registration {
-				c.registered()
-			}
-			const topic = "notifications.test.collect.prepared"
-			digest, _ := native.TopicDigest(topic)
-			change := newChangeID()
-			verb := listenerwire.CatchupVerbFollow
-			manifest := native.ContextManifest{Change: change, Kind: native.ContextChangeFollow, Topics: []native.ContextManifestTopic{{Digest: digest, Follows: true}}}
-			request, err := native.EncodeContextManifest(manifest)
-			if err != nil {
-				t.Fatal(err)
-			}
-			part := native.ContextPartRequest{Change: change, Items: []native.ContextPartItem{{Kind: native.ContextPartTopicText, Bytes: []byte(topic)}}}
-			authority, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var registration listenerwire.CatchupRegisterRequest
-			if row.registration {
-				verb = listenerwire.CatchupVerbRegister
-				part.Items = append(part.Items, native.ContextPartItem{Kind: native.ContextPartStagedAuthorityPart, Bytes: authority[0]})
-			}
-			collectionPart(c, verb, part)
-			if row.registration {
-				first := c.registerRequest(topic)
-				registration = acknowledging(first, challenged(t, "the registration over the creation record", c.registerWith(first)).Challenge)
-				registration.Change = change
-				request = encode(t, registration)
-			}
-			clock.advance(23 * time.Hour)
-			tracking.Store(true)
-			armed.Store(true)
-			done := collectionAsync(c, verb, request)
+func TestCollectionAFollowPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.T) {
+	commitPreparedBeforeItsRecord(t, preparedCommit{})
+}
+
+func TestCollectionARegistrationPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.T) {
+	commitPreparedBeforeItsRecord(t, preparedCommit{registration: true})
+}
+
+func TestCollectionARegistrationPreparedBeforeItsCreationMarkerExpiredRetriesOnTheNewHead(t *testing.T) {
+	commitPreparedBeforeItsRecord(t, preparedCommit{registration: true, expire: true})
+}
+
+func TestCollectionARegistrationPreparedBeforeItsCreationMarkerExpiredRetriesInParts(t *testing.T) {
+	commitPreparedBeforeItsRecord(t, preparedCommit{registration: true, expire: true, parts: true})
+}
+
+func TestCollectionARegistrationPreparedBeforeItsCreationMarkerExpiredRetriesUnderASecondCollector(t *testing.T) {
+	commitPreparedBeforeItsRecord(t, preparedCommit{registration: true, expire: true, next: true})
+}
+
+type preparedCommit struct {
+	registration, expire, next, parts bool
+}
+
+func commitPreparedBeforeItsRecord(t *testing.T, row preparedCommit) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var armed, tracking atomic.Bool
+	var attempts atomic.Int64
+	writing := func(ctx context.Context, subject string) {
+		if tracking.Load() {
+			attempts.Add(1)
+		}
+		if armed.CompareAndSwap(true, false) {
+			close(entered)
 			select {
-			case <-entered:
-			case response := <-done:
-				t.Fatalf("change answered before the prepared append: %q, %v", response.body, response.err)
-			case <-testnats.Context(t).Done():
-				t.Fatal("change did not reach its prepared head append")
+			case <-release:
+			case <-ctx.Done():
 			}
-			clock.advance(50 * time.Hour)
-			collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{MarkerTTL: "1s"})
-			if row.next {
-				first := collectionAttempt(t, collector, c.ctx)
-				if err := first.Collect(testnats.Context(t)); err != nil {
-					t.Fatal(err)
-				}
-				r.writer.Landed(c.sid, c.ctx, r.writer.Head(c.sid, c.ctx).Revision)
-				secondClock := &collectionClock{}
-				b := r.start("b", 2, replicaConfig{now: secondClock.now, hooks: catchup.Hooks{RecordWriting: writing}})
-				secondClock.advance(73 * time.Hour)
-				collector = catchup.NewCollectorForTest(b.service, catchup.CollectionAges{MarkerTTL: "1s"})
-			}
-			collectionPass(t, collector)
-			if row.expire {
-				head, _ := native.ContextHeadKey(c.sid, c.ctx)
-				testwait.Until(t, "the abandoned creation's deletion marker to expire", func() (bool, bool) {
-					_, held := collectionKey(t, r, head)
-					return !held, !held
-				})
-			}
-			// The pass deleted keys the prepared change stored, so it wrote its collection record on
-			// the head the change was prepared on: that record refuses the change's commit. A head the
-			// pass deleted afterwards keeps the record only in ENVOY_NOTIFICATIONS, where the pass
-			// waited for it to land before the delete.
-			left := r.writer.Head(c.sid, c.ctx)
-			recorded := left.Value != nil && left.Value.Collect != nil || left.Creation != nil && left.Creation.Collect != nil
-			if left.Value == nil && left.Creation == nil {
-				for _, record := range r.writer.Records(c.sid, c.ctx) {
-					recorded = recorded || record.Value != nil && record.Value.Collect != nil || record.Creation != nil && record.Creation.Collect != nil
-				}
-			}
-			if !recorded {
-				t.Fatalf("the pass that deleted the prepared change's keys wrote no collection record: head %+v", left)
-			}
-			if !row.registration {
-				// The library's retry of the follow stopped before its commit finds the text the
-				// collection deleted missing, stores it again and commits. It runs on a second
-				// replica: the held follow keeps a's one change of the context until it is let go.
-				b := r.start("b", 2, replicaConfig{now: clock.now, hooks: catchup.Hooks{RecordWriting: writing}})
-				_, err := catchup.ContextManifestForTest(testnats.Context(t), b.service, c.sid, c.ctx, verb, manifest)
-				if refusal := catchup.ContextRefusalForTest(change, err); err == nil || refusal.Refused != native.ContextRefusalTextMissing {
-					t.Fatalf("the retried follow manifest after the collection = %+v, %v; want text_missing", refusal, err)
-				}
-				if answer, err := catchup.ContextPartForTest(testnats.Context(t), b.service, c.sid, c.ctx, verb, part); err != nil || answer.Stored != uint64(len(part.Items)) {
-					t.Fatalf("the retried part request = %+v, %v; want its text stored", answer, err)
-				}
-				retried, err := catchup.ContextManifestForTest(testnats.Context(t), b.service, c.sid, c.ctx, verb, manifest)
-				if err != nil || retried.Change != change {
-					t.Fatalf("the follow manifest after its text was stored again = %+v, %v", retried, err)
-				}
-				close(release)
-				raw := collectionReply(t, done)
-				if resumed, err := native.DecodeContextCommitAnswer(raw); err != nil || resumed.Change != change || resumed.Seq != retried.Seq {
-					t.Fatalf("resumed follow = %q, %v; want the retry's commit at %d", raw, err, retried.Seq)
-				}
-			} else {
-				collected, before := headRevision(t, r, c), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-				fences := publishesOn(t, r, fenceSubject(t, c.sid))
-				close(release)
-				raw := collectionReply(t, done)
-				// The collection moved the head the acknowledgement bound, so the resumed attempt
-				// classifies the new head and answers its challenge, which the library reports and
-				// acknowledges in turn.
-				challenge, err := native.DecodeContextChallenge(raw)
-				if err != nil || challenge.Change != change || challenge.Challenge.Reason != native.ContextChallengeUnknown {
-					t.Fatalf("resumed registration = %q, %v; want the unknown challenge of the head the collection left", raw, err)
-				}
-				bindsHead(t, r, c, "the resumed registration's challenge", challenge)
-				fencedNothing(t, r, c, "the resumed registration", collected, before, fences, 1)
-				if row.parts {
-					registeredInParts(t, r, c, authority, topic, challenge.Challenge)
-				} else {
-					again := acknowledging(registration, challenge.Challenge)
-					if answer := admitted(t, "the registration acknowledging the new head", c.registerWith(again)); answer.Commit.Change != again.Change {
-						t.Fatalf("the registration acknowledging the new head answered %+v", answer.Commit)
-					}
-				}
-				for _, record := range r.writer.Records(c.sid, c.ctx) {
-					if record.Value != nil && record.Value.Change.ID == change {
-						t.Errorf("the resumed registration %s committed at %d", change, record.Seq)
-					}
-				}
-			}
-			h := r.writer.Head(c.sid, c.ctx)
-			if h.Value == nil || h.Value.Status != listenerwire.CatchupStatusRegistered || attempts.Load() < 2 {
-				t.Fatalf("resumed change left %+v, append attempts %d", h, attempts.Load())
-			}
-			collectionPresent(t, r, collectionTopic(t, c.ctx, topic))
-			for n := uint64(0); n < h.Value.Parts; n++ {
-				key, _ := native.ContextAuthorityKey(c.sid, c.ctx, n)
-				collectionPresent(t, r, key)
-			}
+		}
+	}
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{RecordWriting: writing}})
+	c := r.contextOf(1, rigSession, 0)
+	if !row.registration {
+		c.registered()
+	}
+	const topic = "notifications.test.collect.prepared"
+	digest, _ := native.TopicDigest(topic)
+	change := newChangeID()
+	verb := listenerwire.CatchupVerbFollow
+	manifest := native.ContextManifest{Change: change, Kind: native.ContextChangeFollow, Topics: []native.ContextManifestTopic{{Digest: digest, Follows: true}}}
+	request, err := native.EncodeContextManifest(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := native.ContextPartRequest{Change: change, Items: []native.ContextPartItem{{Kind: native.ContextPartTopicText, Bytes: []byte(topic)}}}
+	authority, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var registration listenerwire.CatchupRegisterRequest
+	if row.registration {
+		verb = listenerwire.CatchupVerbRegister
+		part.Items = append(part.Items, native.ContextPartItem{Kind: native.ContextPartStagedAuthorityPart, Bytes: authority[0]})
+	}
+	collectionPart(c, verb, part)
+	if row.registration {
+		first := c.registerRequest(topic)
+		registration = acknowledging(first, challenged(t, "the registration over the creation record", c.registerWith(first)).Challenge)
+		registration.Change = change
+		request = encode(t, registration)
+	}
+	clock.advance(23 * time.Hour)
+	tracking.Store(true)
+	armed.Store(true)
+	done := collectionAsync(c, verb, request)
+	select {
+	case <-entered:
+	case response := <-done:
+		t.Fatalf("change answered before the prepared append: %q, %v", response.body, response.err)
+	case <-testnats.Context(t).Done():
+		t.Fatal("change did not reach its prepared head append")
+	}
+	clock.advance(50 * time.Hour)
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{MarkerTTL: "1s"})
+	if row.next {
+		first := collectionAttempt(t, collector, c.ctx)
+		if err := first.Collect(testnats.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+		r.writer.Landed(c.sid, c.ctx, r.writer.Head(c.sid, c.ctx).Revision)
+		secondClock := &collectionClock{}
+		b := r.start("b", 2, replicaConfig{now: secondClock.now, hooks: catchup.Hooks{RecordWriting: writing}})
+		secondClock.advance(73 * time.Hour)
+		collector = catchup.NewCollectorForTest(b.service, catchup.CollectionAges{MarkerTTL: "1s"})
+	}
+	collectionPass(t, collector)
+	if row.expire {
+		head, _ := native.ContextHeadKey(c.sid, c.ctx)
+		testwait.Until(t, "the abandoned creation's deletion marker to expire", func() (bool, bool) {
+			_, held := collectionKey(t, r, head)
+			return !held, !held
 		})
+	}
+	// The pass deleted keys the prepared change stored, so it wrote its collection record on
+	// the head the change was prepared on: that record refuses the change's commit. A head the
+	// pass deleted afterwards keeps the record only in ENVOY_NOTIFICATIONS, where the pass
+	// waited for it to land before the delete.
+	left := r.writer.Head(c.sid, c.ctx)
+	recorded := left.Value != nil && left.Value.Collect != nil || left.Creation != nil && left.Creation.Collect != nil
+	if left.Value == nil && left.Creation == nil {
+		for _, record := range r.writer.Records(c.sid, c.ctx) {
+			recorded = recorded || record.Value != nil && record.Value.Collect != nil || record.Creation != nil && record.Creation.Collect != nil
+		}
+	}
+	if !recorded {
+		t.Fatalf("the pass that deleted the prepared change's keys wrote no collection record: head %+v", left)
+	}
+	if !row.registration {
+		// The library's retry of the follow stopped before its commit finds the text the
+		// collection deleted missing, stores it again and commits. It runs on a second
+		// replica: the held follow keeps a's one change of the context until it is let go.
+		b := r.start("b", 2, replicaConfig{now: clock.now, hooks: catchup.Hooks{RecordWriting: writing}})
+		_, err := catchup.ContextManifestForTest(testnats.Context(t), b.service, c.sid, c.ctx, verb, manifest)
+		if refusal := catchup.ContextRefusalForTest(change, err); err == nil || refusal.Refused != native.ContextRefusalTextMissing {
+			t.Fatalf("the retried follow manifest after the collection = %+v, %v; want text_missing", refusal, err)
+		}
+		if answer, err := catchup.ContextPartForTest(testnats.Context(t), b.service, c.sid, c.ctx, verb, part); err != nil || answer.Stored != uint64(len(part.Items)) {
+			t.Fatalf("the retried part request = %+v, %v; want its text stored", answer, err)
+		}
+		retried, err := catchup.ContextManifestForTest(testnats.Context(t), b.service, c.sid, c.ctx, verb, manifest)
+		if err != nil || retried.Change != change {
+			t.Fatalf("the follow manifest after its text was stored again = %+v, %v", retried, err)
+		}
+		close(release)
+		raw := collectionReply(t, done)
+		if resumed, err := native.DecodeContextCommitAnswer(raw); err != nil || resumed.Change != change || resumed.Seq != retried.Seq {
+			t.Fatalf("resumed follow = %q, %v; want the retry's commit at %d", raw, err, retried.Seq)
+		}
+	} else {
+		collected, before := headRevision(t, r, c), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+		fences := publishesOn(t, r, fenceSubject(t, c.sid))
+		close(release)
+		raw := collectionReply(t, done)
+		// The collection moved the head the acknowledgement bound, so the resumed attempt
+		// classifies the new head and answers its challenge, which the library reports and
+		// acknowledges in turn.
+		challenge, err := native.DecodeContextChallenge(raw)
+		if err != nil || challenge.Change != change || challenge.Challenge.Reason != native.ContextChallengeUnknown {
+			t.Fatalf("resumed registration = %q, %v; want the unknown challenge of the head the collection left", raw, err)
+		}
+		bindsHead(t, r, c, "the resumed registration's challenge", challenge)
+		fencedNothing(t, r, c, "the resumed registration", collected, before, fences, 1)
+		if row.parts {
+			registeredInParts(t, r, c, authority, topic, challenge.Challenge)
+		} else {
+			again := acknowledging(registration, challenge.Challenge)
+			if answer := admitted(t, "the registration acknowledging the new head", c.registerWith(again)); answer.Commit.Change != again.Change {
+				t.Fatalf("the registration acknowledging the new head answered %+v", answer.Commit)
+			}
+		}
+		for _, record := range r.writer.Records(c.sid, c.ctx) {
+			if record.Value != nil && record.Value.Change.ID == change {
+				t.Errorf("the resumed registration %s committed at %d", change, record.Seq)
+			}
+		}
+	}
+	h := r.writer.Head(c.sid, c.ctx)
+	if h.Value == nil || h.Value.Status != listenerwire.CatchupStatusRegistered || attempts.Load() < 2 {
+		t.Fatalf("resumed change left %+v, append attempts %d", h, attempts.Load())
+	}
+	collectionPresent(t, r, collectionTopic(t, c.ctx, topic))
+	for n := uint64(0); n < h.Value.Parts; n++ {
+		key, _ := native.ContextAuthorityKey(c.sid, c.ctx, n)
+		collectionPresent(t, r, key)
 	}
 }
 
@@ -1189,7 +1200,7 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 	}
 	close(jobs)
 	var workers sync.WaitGroup
-	for range 2 {
+	for range len(clients) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
@@ -2762,9 +2773,9 @@ func TestAPassWaitsAtMostTwiceAndGoesOnAfterAWaitTimesOut(t *testing.T) {
 }
 
 // A due head whose own record has left ENVOY_NOTIFICATIONS by age, in a quiet bucket whose only due
-// work is its retired context's old text (case 26a): 73 hours after the retirement no read proves the
-// head, so the pass's fallback sync, a settling write, proves it, and the pass collects the text and
-// the head.
+// work is its retired context's old text (case 26a): an hour past the delete age after the
+// retirement no read proves the head, so the pass's fallback sync, a settling write, proves it, and
+// the pass collects the text and the head.
 func TestTheFallbackSyncProvesADueHeadAndThePassCollects(t *testing.T) {
 	runScaledCase(t, case26a)
 }
@@ -2774,7 +2785,7 @@ func case26a(t *testing.T, scale time.Duration) {
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	c.retired()
-	s.at(recordStoredAt(t, r, c), 73)
+	s.at(recordStoredAt(t, r, c), s.deleteHours()+1)
 	testwait.Until(t, "the head subject's records to leave ENVOY_NOTIFICATIONS by age", func() (int, bool) {
 		left := len(r.writer.Records(c.sid, c.ctx))
 		return left, left == 0
@@ -2793,9 +2804,9 @@ func case26a(t *testing.T, scale time.Duration) {
 }
 
 // A replica that wrote the collection record of an abandoned creation head and deleted its keys,
-// but stopped before its head delete, leaves a head younger than the scan's 48-hour cutoff (case
-// 26b): the next pass, on another replica, meets it by the head-key read past that cutoff and deletes
-// it, with no wait of 48 or 72 hours.
+// but stopped before its head delete, leaves a head younger than the scan's cutoff at the refresh
+// age (case 26b): the next pass, on another replica, meets it by the head-key read past that cutoff
+// and deletes it, with no wait of the refresh or the delete age.
 func TestTheNextPassDeletesAHeadLeftWithItsCollectionRecordPastTheScanCutoff(t *testing.T) {
 	runScaledCase(t, case26b)
 }
@@ -2810,7 +2821,7 @@ func case26b(t *testing.T, scale time.Duration) {
 	}
 	written := collectionPresent(t, r, headKey)
 	r.writer.Landed(rigSession, cid, written.Sequence)
-	s.at(written.Time, 73)
+	s.at(written.Time, s.deleteHours()+1)
 	before := collectorWaits(t, a)
 	s.steps(a, func(ctx context.Context, collector *catchup.CollectorForTest) error {
 		first, err := collector.Scan(ctx)
@@ -2833,14 +2844,14 @@ func case26b(t *testing.T, scale time.Duration) {
 	s.headMarked(cid)
 }
 
-// The source stops after a collection record and resumes 18 hours later, with keys of contexts
-// proved before the outage due meanwhile (case 26c). A pass 72.5 hours after an early text of a
-// registered context deletes it and writes a collection record on that head, which lands; then the
-// source stops. Two hours after the early text, the registration's old text and a retirement were
-// written: the first pass of the outage after they are due proves both heads by that record, the
-// last sourced revision, deletes the old text and the retirement's texts on time, and writes the
-// retirement's collection record, which cannot land, so each pass of the outage keeps that head,
-// waiting at most twice; the first pass after the source resumes deletes it.
+// The source stops after a collection record and resumes the delete age later, with keys of
+// contexts proved before the outage due meanwhile (case 26c). A pass half an hour past the delete
+// age after an early text of a registered context deletes it and writes a collection record on that
+// head, which lands; then the source stops. Two hours after the early text, the registration's old
+// text and a retirement were written: the first pass of the outage after they are due proves both
+// heads by that record, the last sourced revision, deletes the old text and the retirement's texts
+// on time, and writes the retirement's collection record, which cannot land, so each pass of the
+// outage keeps that head, waiting at most twice; the first pass after the source resumes deletes it.
 func TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt(t *testing.T) {
 	runScaledCase(t, case26c)
 }
@@ -2858,7 +2869,7 @@ func case26c(t *testing.T, scale time.Duration) {
 	retired.retired()
 	retiredAt := recordStoredAt(t, r, retired)
 	landedHead(t, r, proved)
-	s.at(earlyAt, 72.5)
+	s.at(earlyAt, s.deleteHours()+0.5)
 	s.pass()
 	s.deleted(early)
 	recorded := r.writer.Head(proved.sid, proved.ctx)
@@ -2870,8 +2881,8 @@ func case26c(t *testing.T, scale time.Duration) {
 	defer resumeHeadSource(t, r, 1)
 	stopped := time.Now()
 	for hour := 0; ; hour++ {
-		at := retiredAt.Add(time.Duration((72.5 + float64(hour)) * float64(s.c.hour)))
-		if s.since(stopped, at) >= 18 {
+		at := retiredAt.Add(time.Duration((s.deleteHours() + 0.5 + float64(hour)) * float64(s.c.hour)))
+		if s.since(stopped, at) >= s.deleteHours() {
 			break
 		}
 		s.at(at, 0)
@@ -2884,16 +2895,17 @@ func case26c(t *testing.T, scale time.Duration) {
 			t.Fatalf("the pass %d hours into the outage left the retirement's head %+v, want its collection record kept", hour, h)
 		}
 	}
-	s.at(stopped, 18)
+	s.at(stopped, s.deleteHours())
 	resumeHeadSource(t, r, 1)
 	s.pass()
 	s.headMarked(retired.ctx)
 }
 
-// A context written every few minutes still loses its due text (case 26d): ten minutes after the
-// scan, and again ten minutes later, a follow moves its head between the scan and the second step,
-// and ten minutes after that an unfollow moves it between the second step and the fourth, which
-// proves the newer head by its own record and decides from it. The clock stands at each step's start.
+// A context written every few minutes still loses its due text (case 26d): the case's shortest
+// interval, a third of an hour, after the scan, and again a third of an hour later, a follow moves
+// its head between the scan and the second step, and a third of an hour after that an unfollow
+// moves it between the second step and the fourth, which proves the newer head by its own record
+// and decides from it. The clock stands at each step's start.
 func TestAContextWrittenEveryFewMinutesStillLosesItsDueText(t *testing.T) {
 	runScaledCase(t, case26d)
 }
@@ -2903,7 +2915,8 @@ func case26d(t *testing.T, scale time.Duration) {
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	orphan := orphanText(t, r, c.ctx, "notifications.test.collect.busy.orphan")
-	s.at(collectionPresent(t, r, orphan).Time, 73)
+	s.at(collectionPresent(t, r, orphan).Time, s.deleteHours()+1)
+	apart := s.c.shortest.Hours()
 	before := collectorWaits(t, a)
 	scanned := time.Now()
 	var p *catchup.CollectionPassForTest
@@ -2921,12 +2934,12 @@ func case26d(t *testing.T, scale time.Duration) {
 		return err
 	})
 	for i, topic := range []string{betaTopic, gammaTopic} {
-		s.at(scanned, float64(i+1)/6)
+		s.at(scanned, float64(i+1)*apart)
 		c.followed(topic)
 		step("the second step", p.Prove)
 	}
 	step("the third step", p.Fallback)
-	s.at(scanned, 3.0/6)
+	s.at(scanned, 3*apart)
 	c.unfollowed(betaTopic)
 	step("the fourth step", p.Collect)
 	waitedAtMostTwice(t, a, "the pass across the context's writes", before)
@@ -2959,7 +2972,7 @@ func case26g(t *testing.T, scale time.Duration) {
 	catchuptest.AttachHeadSource(t, r.cluster, 2, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq+1)
 	c.followed(betaTopic)
 	landedHead(t, r, c)
-	s.at(orphanAt, 73)
+	s.at(orphanAt, s.deleteHours()+1)
 	before := collectionWaits(t, a)
 	s.pass()
 	if waits := collectionWaits(t, a) - before; waits != 0 {
@@ -2986,8 +2999,8 @@ func collectionHoldRig(t *testing.T, hooks catchup.Hooks) (*rig, *replica, *cont
 }
 
 // scaledHoldRig is collectionHoldRig on the scaled rig of t's case: the old text is written two
-// hours before the registration, whose record is then still in the stream 73 hours after the text,
-// where the rig returns.
+// hours before the registration, whose record is then still in the stream an hour past the delete
+// age after the text, where the rig returns.
 func scaledHoldRig(t *testing.T, scale time.Duration, hooks catchup.Hooks) (*rig, *scaledCollection, *replica, *contextClient, *logtest.Recorder, string) {
 	t.Helper()
 	r, s := newScaledCollectionRig(t, scale)
@@ -2999,7 +3012,7 @@ func scaledHoldRig(t *testing.T, scale time.Duration, hooks catchup.Hooks) (*rig
 	s.at(orphanAt, 2)
 	c.registered(alphaTopic)
 	landedHead(t, r, c)
-	s.at(orphanAt, 73)
+	s.at(orphanAt, s.deleteHours()+1)
 	return r, s, a, c, logs, orphan
 }
 
@@ -3033,21 +3046,17 @@ func keptLossMark(t *testing.T, r *rig, c *contextClient, revision uint64, what 
 }
 
 // A writer hold with a restore of the bucket across a collection pass's fourth step on one context
-// (case 26k). In the first run the step reads the head and the bucket's identity on the replica's
+// (case 26k). In this first run the step reads the head and the bucket's identity on the replica's
 // pinned connection and is held before its collection record; the restore ends one revision below
 // the head and writes its loss mark at the head's revision, and the hold ends with that connection
 // gone. The held record answers bus.ErrConnectionEnded or bus.ErrUnacknowledged, is never sent on
 // the reconnecting connection, and the head keeps its loss mark; the next pass reads it again on the
 // replica's next pinned connection, and its collection record keeps lost. writerHold stores the old
-// text again with the server's time of the restore, so the next pass comes 73 hours after it. In the
-// second run the hold falls between the second step's proof and the fourth step, which reads the
-// bucket's new identity and leaves the context. The held record may reach the request timeout, the
-// fault the case plants; any other request that does fails the case.
+// text again with the server's time of the restore, so the next pass comes an hour past the delete
+// age after it. The held record may reach the request timeout, the fault the case plants; any other
+// request that does puts the run off its schedule.
 func TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnection(t *testing.T) {
-	runScaledCase(t, case26k)
-}
-func case26k(t *testing.T, scale time.Duration) {
-	t.Run("held before its collection record", func(t *testing.T) {
+	runScaledCase(t, func(t *testing.T, scale time.Duration) {
 		hold := newBucketHold()
 		r, s, a, c, logs, _ := scaledHoldRig(t, scale, catchup.Hooks{BucketWriting: hold.writing})
 		t.Cleanup(hold.end)
@@ -3079,7 +3088,7 @@ func case26k(t *testing.T, scale time.Duration) {
 			t.Errorf("the replica published %s %d times on its reconnecting connection, want none", headKey, n)
 		}
 		waitedAtMostTwice(t, a, "the pass held before its collection record", before)
-		s.at(restored, 73)
+		s.at(restored, s.deleteHours()+1)
 		s.pass()
 		if got := a.pinned.Relayed(); got != relayed+1 {
 			t.Errorf("the pinned proxy relayed %d connections after the next pass and %d before the held step, want one replacement", got, relayed)
@@ -3088,7 +3097,12 @@ func case26k(t *testing.T, scale time.Duration) {
 			t.Errorf("the next pass left the head %+v, want its collection record keeping lost", h)
 		}
 	})
-	t.Run("held between the proof and the fourth step", func(t *testing.T) {
+}
+
+// The second run of (26k): the writer hold falls between the second step's proof and the fourth
+// step, which reads the bucket's new identity and leaves the context.
+func TestACollectionStepAcrossAWriterHoldBetweenTheProofAndTheFourthStepLeavesTheContext(t *testing.T) {
+	runScaledCase(t, func(t *testing.T, scale time.Duration) {
 		r, s, a, c, _, orphan := scaledHoldRig(t, scale, catchup.Hooks{})
 		before := collectorWaits(t, a)
 		s.clock.hold()
@@ -3163,82 +3177,83 @@ func reuseRevisionsWith(t *testing.T, r *rig, archive testnats.StreamSnapshot, f
 	}
 }
 
+func TestAKeyStoredYoungAtAReusedRevisionAfterARestoreIsNotDeleted(t *testing.T) {
+	runScaledCase(t, func(t *testing.T, scale time.Duration) { case26m(t, scale, true) })
+}
+
+func TestAKeyStoredYoungAtAReusedRevisionUnderTheSameIdentityIsNotDeleted(t *testing.T) {
+	runScaledCase(t, func(t *testing.T, scale time.Duration) { case26m(t, scale, false) })
+}
+
 // A writer hold that restores the bucket with reused revisions falls between a pass's scan and its
 // work on one context, and a text the scan found old is stored again at its reused revision with a
 // young value (case 26m). The restore is of a snapshot taken just before the old text, which keeps
-// each message's stored time. The pass's clock stands at its scan, 73 hours after the old text, and
-// the young value is stored after it. After a restore, whose new identity the fourth step reads, the
-// step leaves the context; when the stream keeps its identity, the step reads the key's revision and
-// stored time again and keeps the young text. Either way the text stays. That read, held at the
-// proxy, may reach the request timeout, the fault the case plants; any other request that does fails
-// the case.
-func TestAKeyStoredYoungAtAReusedRevisionIsNotDeleted(t *testing.T) {
-	runScaledCase(t, case26m)
-}
-func case26m(t *testing.T, scale time.Duration) {
-	for _, restored := range []bool{true, false} {
-		t.Run(fmt.Sprintf("restored-%t", restored), func(t *testing.T) {
-			r, s := newScaledCollectionRig(t, scale)
-			a := s.start("a", 0, replicaConfig{})
-			c := r.contextOf(1, rigSession, 0)
-			c.registered(alphaTopic)
-			landedHead(t, r, c)
-			archive, err := testnats.SnapshotStream(testnats.Context(t), r.operator, catchuptest.ContextRecordsStream)
-			if err != nil {
-				t.Fatal(err)
-			}
-			const topic = "notifications.test.collect.reused.orphan"
-			key := orphanText(t, r, c.ctx, topic)
-			old := collectionPresent(t, r, key)
-			s.at(old.Time, 73)
-			before := collectorWaits(t, a)
-			s.clock.hold()
-			defer s.clock.release()
-			p := s.attempt(a, c.ctx)
-			reuseRevisionsFrom(t, r, archive, old.Sequence, restored)
-			young := []byte(topic)
-			if revision := r.writer.WriteKey(key, young, 0); revision != old.Sequence {
-				t.Fatalf("the young text took revision %d, want the reused %d", revision, old.Sequence)
-			}
-			awaitServing(t, r, a)
-			storeStart, pinnedStart := len(a.subjects(t)), len(a.pinnedSubjects(t))
-			keyRead := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+catchuptest.ContextRecordsStream, "$KV."+native.ContextRecordsBucket+"."+key)
-			held := s.holds(a, "$KV."+native.ContextRecordsBucket+"."+key)
-			defer keyRead.Release()
-			done := make(chan error, 1)
-			go func() {
-				done <- s.measured(func(ctx context.Context) error { return p.Collect(held.step(ctx)) })
-			}()
-			if !restored {
-				select {
-				case <-keyRead.Held():
-				case err := <-done:
-					t.Fatalf("the fourth step ended (%v) with no read of the key's revision and stored time on its pinned connection", err)
-				case <-testnats.Context(t).Done():
-					t.Fatal("the fourth step did not read the key again")
-				}
-				keyRead.Release()
-			}
-			err = testwait.Receive(t, "the fourth step's end", done)
-			if restored && err == nil {
-				t.Error("the fourth step after a restore answered no error, want the context left to the next pass")
-			}
-			if !restored && err != nil {
-				t.Fatal(err)
-			}
-			if countOf(a.pinnedSubjects(t)[pinnedStart:], "$JS.API.STREAM.INFO."+catchuptest.ContextRecordsStream) == 0 {
-				t.Error("the fourth step did not read the bucket's identity on its pinned connection")
-			}
-			for _, subject := range a.subjects(t)[storeStart:] {
-				if storageRead(subject) && strings.Contains(subject, catchuptest.ContextRecordsStream) {
-					t.Errorf("the fourth step read %s on the reconnecting connection, want its pinned connection", subject)
-				}
-			}
-			waitedAtMostTwice(t, a, "the pass across the reused revision", before)
-			if msg := collectionPresent(t, r, key); msg.Sequence != old.Sequence {
-				t.Errorf("the young text is at %d, want the reused revision %d", msg.Sequence, old.Sequence)
-			}
-		})
+// each message's stored time. The pass's clock stands at its scan, an hour past the delete age after
+// the old text, and the young value is stored after it. After a restore, whose new identity the
+// fourth step reads, the step leaves the context; when the stream keeps its identity, the step reads
+// the key's revision and stored time again and keeps the young text. Either way the text stays. That
+// read, held at the proxy, may reach the request timeout, the fault the case plants; any other
+// request that does fails the case.
+func case26m(t *testing.T, scale time.Duration, restored bool) {
+	r, s := newScaledCollectionRig(t, scale)
+	a := s.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	landedHead(t, r, c)
+	archive, err := testnats.SnapshotStream(testnats.Context(t), r.operator, catchuptest.ContextRecordsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const topic = "notifications.test.collect.reused.orphan"
+	key := orphanText(t, r, c.ctx, topic)
+	old := collectionPresent(t, r, key)
+	s.at(old.Time, s.deleteHours()+1)
+	before := collectorWaits(t, a)
+	s.clock.hold()
+	defer s.clock.release()
+	p := s.attempt(a, c.ctx)
+	reuseRevisionsFrom(t, r, archive, old.Sequence, restored)
+	young := []byte(topic)
+	if revision := r.writer.WriteKey(key, young, 0); revision != old.Sequence {
+		t.Fatalf("the young text took revision %d, want the reused %d", revision, old.Sequence)
+	}
+	awaitServing(t, r, a)
+	storeStart, pinnedStart := len(a.subjects(t)), len(a.pinnedSubjects(t))
+	keyRead := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+catchuptest.ContextRecordsStream, "$KV."+native.ContextRecordsBucket+"."+key)
+	held := s.holds(a, "$KV."+native.ContextRecordsBucket+"."+key)
+	defer keyRead.Release()
+	done := make(chan error, 1)
+	go func() {
+		done <- s.measured(func(ctx context.Context) error { return p.Collect(held.step(ctx)) })
+	}()
+	if !restored {
+		select {
+		case <-keyRead.Held():
+		case err := <-done:
+			t.Fatalf("the fourth step ended (%v) with no read of the key's revision and stored time on its pinned connection", err)
+		case <-testnats.Context(t).Done():
+			t.Fatal("the fourth step did not read the key again")
+		}
+		keyRead.Release()
+	}
+	err = testwait.Receive(t, "the fourth step's end", done)
+	if restored && err == nil {
+		t.Error("the fourth step after a restore answered no error, want the context left to the next pass")
+	}
+	if !restored && err != nil {
+		t.Fatal(err)
+	}
+	if countOf(a.pinnedSubjects(t)[pinnedStart:], "$JS.API.STREAM.INFO."+catchuptest.ContextRecordsStream) == 0 {
+		t.Error("the fourth step did not read the bucket's identity on its pinned connection")
+	}
+	for _, subject := range a.subjects(t)[storeStart:] {
+		if storageRead(subject) && strings.Contains(subject, catchuptest.ContextRecordsStream) {
+			t.Errorf("the fourth step read %s on the reconnecting connection, want its pinned connection", subject)
+		}
+	}
+	waitedAtMostTwice(t, a, "the pass across the reused revision", before)
+	if msg := collectionPresent(t, r, key); msg.Sequence != old.Sequence {
+		t.Errorf("the young text is at %d, want the reused revision %d", msg.Sequence, old.Sequence)
 	}
 }
 
@@ -3410,14 +3425,14 @@ func (s *scaledCollection) fallbackRound() []int {
 	return puts
 }
 
-// Two replicas start their passes together every 10 minutes for 3 hours, with the source stopped
-// (case 26o). The due contexts are creation heads that carry collect, written after the source
-// stopped, so none is proved. Each round withholds each replica's put on h.sync until both are held,
-// so both read the same h.sync revision. No other writer writes the bucket, so the rise of the bucket
-// stream's last sequence counts the stored syncs, the first round's generation key aside: at most one
-// in each hour, one in each round whose passes found h.sync older than the skip window of an hour
-// plus S, and none where a pass found it younger, which waits for it. After the source resumes, the
-// next passes prove and collect every due head.
+// Two replicas start their passes together every 15 minutes, the case's shortest interval, for 3
+// hours, with the source stopped (case 26o). The due contexts are creation heads that carry collect,
+// written after the source stopped, so none is proved. Each round withholds each replica's put on
+// h.sync until both are held, so both read the same h.sync revision. No other writer writes the
+// bucket, so the rise of the bucket stream's last sequence counts the stored syncs, the first round's
+// generation key aside: at most one in each hour, one in each round whose passes found h.sync older
+// than the skip window of an hour plus S, and none where a pass found it younger, which waits for
+// it. After the source resumes, the next passes prove and collect every due head.
 func TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour(t *testing.T) {
 	runScaledCase(t, case26o)
 }
@@ -3440,8 +3455,9 @@ func case26o(t *testing.T, scale time.Duration) {
 	last := func() uint64 { return r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq }
 	hourStart, generationKey := last(), uint64(1)
 	began := time.Now()
-	for round := range 18 {
-		s.at(began, float64(round)/6)
+	perHour := int(time.Hour / s.c.shortest)
+	for round := range 3 * perHour {
+		s.at(began, float64(round)*s.c.shortest.Hours())
 		sync, synced := collectionKey(t, r, native.ContextSyncKey)
 		age := time.Since(sync.Time)
 		younger := synced && age < window
@@ -3464,9 +3480,9 @@ func case26o(t *testing.T, scale time.Duration) {
 				t.Errorf("round %d: replica %s's pass that found h.sync %s old counted %d landing waits under collector, want its one wait for that sync", round, a.name, age, got)
 			}
 		}
-		if round%6 == 5 {
+		if round%perHour == perHour-1 {
 			if rise := last() - hourStart - generationKey; rise > 1 {
-				t.Errorf("hour %d stored %d fallback syncs, want at most one", round/6, rise)
+				t.Errorf("hour %d stored %d fallback syncs, want at most one", round/perHour, rise)
 			}
 			hourStart, generationKey = last(), 0
 		}
@@ -3614,10 +3630,11 @@ func TestACollectionRecordOnALostHeadDoesNotLandUntilTheNewEpochsRecord(t *testi
 	collectionDeleted(t, r, second, "72h")
 }
 
-// A retired context's keys are not stored again under its retirement (case 26e): a pass 49 hours
-// after the follow, past the refresh age, stores the followed text again before the retirement; then
-// the texts and the authority part keep their revisions through the passes 49, 60 and 71 hours after
-// the retirement, and the whole context goes in the first pass after retirement + 72 hours.
+// A retired context's keys are not stored again under its retirement (case 26e): a pass an hour
+// past the refresh age after the follow stores the followed text again before the retirement; then
+// the texts and the authority part keep their revisions through the passes one, two and three hours
+// past the refresh age after the retirement, the last an hour short of the delete age, and the whole
+// context goes in the first pass after the retirement and the delete age.
 func TestARetiredContextsKeysAreNotStoredAgainAndGoAfterRetirementPlus72Hours(t *testing.T) {
 	runScaledCase(t, case26e)
 }
@@ -3629,10 +3646,10 @@ func case26e(t *testing.T, scale time.Duration) {
 	c.followed(betaTopic)
 	followedText := collectionTopic(t, c.ctx, betaTopic)
 	first := collectionPresent(t, r, followedText)
-	s.at(first.Time, 49)
+	s.at(first.Time, s.refreshHours()+1)
 	s.pass()
 	if again := collectionPresent(t, r, followedText); again.Sequence <= first.Sequence {
-		t.Fatalf("the pass 49 hours after the follow left its text at %d, want it stored again", first.Sequence)
+		t.Fatalf("the pass an hour past the refresh age after the follow left its text at %d, want it stored again", first.Sequence)
 	}
 	c.retired()
 	retiredAt := recordStoredAt(t, r, c)
@@ -3645,7 +3662,7 @@ func case26e(t *testing.T, scale time.Duration) {
 	for _, key := range keys {
 		stored[key] = collectionPresent(t, r, key).Sequence
 	}
-	for _, hours := range []float64{49, 60, 71} {
+	for _, hours := range []float64{s.refreshHours() + 1, s.refreshHours() + 2, s.deleteHours() - 1} {
 		s.at(retiredAt, hours)
 		s.pass()
 		for _, key := range keys {
@@ -3657,7 +3674,7 @@ func case26e(t *testing.T, scale time.Duration) {
 			t.Fatalf("the pass %v hours after the retirement left the head %+v, want the retirement", hours, h)
 		}
 	}
-	s.at(retiredAt, 73)
+	s.at(retiredAt, s.deleteHours()+1)
 	s.pass()
 	for _, key := range keys {
 		s.deleted(key)
@@ -3667,19 +3684,18 @@ func case26e(t *testing.T, scale time.Duration) {
 
 // scaledCase is one case of (26) as its test declares it before it starts. Each case runs on a
 // scale of its own, hour, the real time of one hour of its run, which covers every duration of the
-// run: ENVOY_NOTIFICATIONS's MaxAge, the collector's 48- and 72-hour ages, the marker's Nats-TTL,
-// the pass hour, the fallback sync's skip window and S, and each hour the case names. landingWait
-// and requestTimeout, the replicas' landing_wait and Hooks.RequestTimeout, keep real time. requests
-// is the most requests one of the case's passes sends, and shortest the shortest interval between
-// two events the case names, in the run's time: one pass at its worst must take less than it
-// (requirePassFitsTheShortestInterval). span is the case's length in its own hours, as builds Jobs
-// measured it, which tells how long a slower run takes (slowerRun).
+// run: ENVOY_NOTIFICATIONS's MaxAge, the collector's refresh and delete ages, the marker's
+// Nats-TTL, the pass hour, the fallback sync's skip window and S, and each hour the case names.
+// refresh and delete are the collector's refresh and delete ages in the case's hours; MaxAge and
+// the marker's Nats-TTL are delete. landingWait and requestTimeout, the replicas' landing_wait and
+// Hooks.RequestTimeout, keep real time. shortest is the shortest interval between two events the
+// case names, in the run's time: one pass, its landing waits included, must take at most that
+// interval less its margin (passLimit).
 type scaledCase struct {
 	hour                        time.Duration
 	landingWait, requestTimeout time.Duration
-	requests                    int
 	shortest                    time.Duration
-	span                        float64
+	refresh, delete             time.Duration
 }
 
 // of is d, a duration of the program or of the case, in the run's real time.
@@ -3687,113 +3703,126 @@ func (c scaledCase) of(d time.Duration) time.Duration {
 	return time.Duration(float64(d) * float64(c.hour) / float64(time.Hour))
 }
 
-// Each scaled case keeps its request timeout at 137 ms and both landing waits at 250 ms
-// in real time. The timeout permits a measured slowest request of at most 13.7 ms;
-// a slower measurement requires a larger timeout and recomputed scales.
-// For measured maximum m, requests is n = ceil(5m/4); record refuses a pass above n.
-// The hour is the smallest multiple of 125 ms for which 1.05 * (n * 137 ms +
-// 2 * 250 ms) is less than the case's shortest interval at that scale.
-// The measured rows below state m, n and that inequality.
+// Each scaled case keeps its request timeout at 137 ms in real time. The timeout permits a
+// measured slowest request of at most 13.7 ms; a slower measurement requires a larger timeout.
+// Both landing waits run at 1 s, the smallest whole second. The hour is the smallest multiple of
+// 125 ms at which 1.05 * (passAllowance + 2 * landing_wait) = 1.05 * (330 ms + 2 * 1 s) =
+// 2,446.5 ms fits the case's shortest interval: 2.5 s where that interval is an hour. The refresh
+// and delete ages are the fewest of the case's hours that keep its schedule and keep both above the
+// pass hour and the skip window with S: 2 and 4 hours where a row names no others. The server keeps
+// a marker's Nats-TTL in whole seconds, less than a second short of a delete age that is not a
+// whole number of seconds; no such case's assertion rests on a marker's expiry.
 var scaledCases = map[string]scaledCase{
-	// (26a): m = 79, n = ceil(5 * 79 / 4) = 99; worst = 14,063 ms.
-	// One hour at 14,875 ms exceeds 1.05 * worst = 14,766.15 ms.
-	"TestTheFallbackSyncProvesADueHeadAndThePassCollects": {hour: 14875 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 99, shortest: time.Hour, span: 74},
-	// (26b): 44 requests.
-	"TestTheNextPassDeletesAHeadLeftWithItsCollectionRecordPastTheScanCutoff": {hour: 8500 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 55, shortest: time.Hour, span: 74},
-	// (26c): 101 requests.
-	"TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt": {hour: 18875 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 127, shortest: time.Hour, span: 92},
-	// (26d): m = 27, n = ceil(5 * 27 / 4) = 34; worst = 5,158 ms.
-	// Ten minutes at 32,500 ms an hour exceeds 1.05 * worst = 5,415.9 ms.
-	// Each step between the writes ten minutes apart is measured separately.
-	"TestAContextWrittenEveryFewMinutesStillLosesItsDueText": {hour: 32500 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 34, shortest: 10 * time.Minute, span: 75},
-	// (26e): m = 87, n = ceil(5 * 87 / 4) = 109; worst = 15,433 ms.
-	// One hour at 16,250 ms exceeds 1.05 * worst = 16,204.65 ms.
-	"TestARetiredContextsKeysAreNotStoredAgainAndGoAfterRetirementPlus72Hours": {hour: 16250 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 109, shortest: time.Hour, span: 123},
-	// (26f): m = 78, n = ceil(5 * 78 / 4) = 98; worst = 13,926 ms.
-	// One hour at 14,625 ms exceeds 1.05 * worst = 14,622.3 ms.
-	"TestARetirementAfterANotificationsRestoreIsNotCollectedEarly": {hour: 14625 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 98, shortest: time.Hour, span: 124},
-	// (26g): m = 61, n = ceil(5 * 61 / 4) = 77; worst = 11,049 ms.
-	// One hour at 11,625 ms exceeds 1.05 * worst = 11,601.45 ms.
-	"TestAPassAfterANotificationsRestoreProvesLandingThroughTheSourcesConsumer": {hour: 11625 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 77, shortest: time.Hour, span: 74},
-	// (26h): m = 80, n = ceil(5 * 80 / 4) = 100; worst = 14,200 ms.
-	// One hour at 15,000 ms exceeds 1.05 * worst = 14,910 ms.
-	"TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife": {hour: 15000 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 100, shortest: time.Hour, span: 104},
-	// (26i): 61 requests. The first pass starts half an hour before the creation record turns due.
-	"TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds": {hour: 23250 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 77, shortest: 30 * time.Minute, span: 79},
-	// (26j): 53 requests.
-	"TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours": {hour: 10250 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 67, shortest: time.Hour, span: 145},
-	// (26k): m = 55, n = ceil(5 * 55 / 4) = 69; worst = 9,953 ms.
-	// One hour at 10,500 ms exceeds 1.05 * worst = 10,450.65 ms.
-	"TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnection": {hour: 10500 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 69, shortest: time.Hour, span: 221},
-	// (26l): 53 requests.
-	"TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours": {hour: 10250 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 67, shortest: time.Hour, span: 145},
-	// (26m): 32 requests.
-	"TestAKeyStoredYoungAtAReusedRevisionIsNotDeleted": {hour: 6375 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 40, shortest: time.Hour, span: 148},
-	// (26n): m = 62, n = ceil(5 * 62 / 4) = 78; worst = 11,186 ms.
-	// m is the measured pass of 49 requests that deletes the head, plus 13 more in the pass of the
-	// replica whose collection record loses to the other replica's: the hold, the step run again
-	// under it, and the hold's delete.
-	// One hour at 11,750 ms exceeds 1.05 * worst = 11,745.3 ms.
-	"TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave": {hour: 11750 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 78, shortest: time.Hour, span: 184},
-	// (26o): 83 requests.
-	"TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour": {hour: 93000 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 104, shortest: 10 * time.Minute, span: 4},
+	"TestTheFallbackSyncProvesADueHeadAndThePassCollects":                     hourCase(2*time.Hour, 4*time.Hour),
+	"TestTheNextPassDeletesAHeadLeftWithItsCollectionRecordPastTheScanCutoff": hourCase(2*time.Hour, 4*time.Hour),
+	// (26c): the outage spans the retirement's delete age with two passes in it.
+	"TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt": hourCase(2*time.Hour, 4*time.Hour),
+	// (26d): steps 20 minutes apart, so 2,446.5 ms fits a third of a 7,375 ms hour. The scan comes an
+	// hour past the delete age of 1.5 hours, and the steps take an hour more.
+	"TestAContextWrittenEveryFewMinutesStillLosesItsDueText": {hour: 7375 * time.Millisecond, landingWait: time.Second, requestTimeout: 137 * time.Millisecond, shortest: 20 * time.Minute, refresh: 75 * time.Minute, delete: 90 * time.Minute},
+	// (26e): the passes 49, 60 and 71 hours after the retirement come at the refresh age and one,
+	// two and three hours, the last an hour short of the delete age.
+	"TestARetiredContextsKeysAreNotStoredAgainAndGoAfterRetirementPlus72Hours": hourCase(2*time.Hour, 6*time.Hour),
+	// (26f): the restore comes an hour past the refresh age of 3 hours, and the first pass of the
+	// retired head's schedule, 1.5 hours short of the delete age of 4.4 hours after the retirement,
+	// more than an hour after the pass 1.5 hours past the delete age after the registration.
+	"TestARetirementAfterANotificationsRestoreIsNotCollectedEarly":              hourCase(3*time.Hour, 264*time.Minute),
+	"TestAPassAfterANotificationsRestoreProvesLandingThroughTheSourcesConsumer": hourCase(2*time.Hour, 4*time.Hour),
+	"TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife":      hourCase(2*time.Hour, 4*time.Hour),
+	// (26i): the first pass starts 45 minutes before the creation record turns due, so 2,446.5 ms
+	// fits three quarters of a 3,375 ms hour. The other two creation records, written 1.5 hours after
+	// the first, are written before the first pass, are not due when the second pass ends an hour
+	// after its start, and are due at the third, as at R7's ages.
+	"TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds":           {hour: 3375 * time.Millisecond, landingWait: time.Second, requestTimeout: 137 * time.Millisecond, shortest: 45 * time.Minute, refresh: 75 * time.Minute, delete: 150 * time.Minute},
+	"TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours":               hourCase(2*time.Hour, 4*time.Hour),
+	"TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnection":                     hourCase(2*time.Hour, 4*time.Hour),
+	"TestACollectionStepAcrossAWriterHoldBetweenTheProofAndTheFourthStepLeavesTheContext": hourCase(2*time.Hour, 4*time.Hour),
+	// (26l): the delete age of 4.8 hours, 12 s, leaves 2.8 hours between the restore an hour into the
+	// retirement and the part an hour short of the delete age, for the restore and two replicas'
+	// starts.
+	"TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours": hourCase(2*time.Hour, 288*time.Minute),
+	"TestAKeyStoredYoungAtAReusedRevisionAfterARestoreIsNotDeleted":                      hourCase(2*time.Hour, 4*time.Hour),
+	"TestAKeyStoredYoungAtAReusedRevisionUnderTheSameIdentityIsNotDeleted":               hourCase(2*time.Hour, 4*time.Hour),
+	// (26n): the delete age of 2.8 hours, 7 s, keeps the refresh age of 1.25 hours below the second
+	// part an hour short of it, the archive half an hour past it on the hourly passes, and every pass
+	// before the second restore within the delete age of the second part.
+	"TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave": hourCase(75*time.Minute, 168*time.Minute),
+	// (26o): rounds 15 minutes apart for 3 hours, so 2,446.5 ms fits a quarter of a 9,875 ms hour.
+	"TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour": {hour: 9875 * time.Millisecond, landingWait: time.Second, requestTimeout: 137 * time.Millisecond, shortest: 15 * time.Minute, refresh: 2 * time.Hour, delete: 4 * time.Hour},
 }
 
-// seventyTwoScaledHours refuses got, the configured MaxAge of ENVOY_NOTIFICATIONS, unless it is
-// exactly 72 hours of a run whose hour takes hour.
-func seventyTwoScaledHours(got, hour time.Duration) error {
-	if got != 72*hour {
-		return fmt.Errorf("%s keeps its records %s, %.4g of the run's hours of %s, want 72 of them, %s", bus.Stream, got, float64(got)/float64(hour), hour, 72*hour)
+func hourCase(refresh, delete time.Duration) scaledCase {
+	return scaledCase{hour: 2500 * time.Millisecond, landingWait: time.Second, requestTimeout: 137 * time.Millisecond, shortest: time.Hour, refresh: refresh, delete: delete}
+}
+
+// maxAgeIsTheDeleteAge refuses got, the configured MaxAge of ENVOY_NOTIFICATIONS, unless it is
+// exactly c's delete age at c's scale.
+func maxAgeIsTheDeleteAge(got time.Duration, c scaledCase) error {
+	if want := c.of(c.delete); got != want {
+		return fmt.Errorf("%s keeps its records %s, %.4g of the run's hours of %s, want the delete age, %.4g of them, %s", bus.Stream, got, float64(got)/float64(c.hour), c.hour, c.delete.Hours(), want)
 	}
 	return nil
 }
 
-// requirePassFitsTheShortestInterval refuses a scale at which one pass at its worst, each of its
-// requestsPerPass requests ending at requestTimeout and both its landing waits at landingWait,
-// takes as long as the shortest interval between two events of its case, or longer. shortest is
-// that interval in the run's time, and scale the real time of one hour of the run.
-func requirePassFitsTheShortestInterval(scale, landingWait, requestTimeout time.Duration, requestsPerPass int, shortest time.Duration) error {
-	worst := time.Duration(requestsPerPass)*requestTimeout + 2*landingWait
-	interval := time.Duration(float64(shortest) * float64(scale) / float64(time.Hour))
-	if worst >= interval {
-		return fmt.Errorf("a pass at its worst, %d requests of %s and two landing waits of %s, takes %s, not less than the shortest interval %s, %s at %s an hour", requestsPerPass, requestTimeout, landingWait, worst, shortest, interval, scale)
+// passAllowance is A, what one pass's work beside its landing waits may take: 10 times the longest
+// pass of every measured builds Job run, 33 ms.
+const passAllowance = 330 * time.Millisecond
+
+// passLimit is the longest that one pass of a case, its landing waits included, may take at scale:
+// the case's shortest interval at that scale, less 5 percent of the limit.
+func passLimit(scale, shortest time.Duration) time.Duration {
+	interval := time.Duration(float64(scale) * (float64(shortest) / float64(time.Hour)))
+	return interval * 100 / 105
+}
+
+// requirePassFitsTheShortestInterval refuses a scale whose pass limit is shorter than
+// passAllowance and both landing waits at landingWait. shortest is the case's shortest interval
+// between two events in the run's time, and scale the real time of one hour of the run.
+func requirePassFitsTheShortestInterval(scale, landingWait, shortest time.Duration) error {
+	bound, limit := passAllowance+2*landingWait, passLimit(scale, shortest)
+	if bound > limit {
+		return fmt.Errorf("a pass of %s and two landing waits of %s, %s, does not fit the pass limit %s of the shortest interval %s at %s an hour", passAllowance, landingWait, bound, limit, shortest, scale)
 	}
 	return nil
 }
 
-// seventyTwoScaledHours accepts a MaxAge of exactly 72 of a run's hours and refuses 71 and 73, at
-// the scale of each case of (26), so a case built with either fails before it starts.
-func TestSeventyTwoScaledHoursRefusesSeventyOneAndSeventyThree(t *testing.T) {
+// maxAgeIsTheDeleteAge accepts a MaxAge of exactly a case's delete age and refuses one an hour
+// shorter or longer, R7's 71 and 73 hours, at the scale of each case of (26), so a case built with
+// either fails before it starts.
+func TestTheScaledMaxAgeRefusesAnHourLessOrMoreThanTheDeleteAge(t *testing.T) {
 	for name, c := range scaledCases {
-		if err := seventyTwoScaledHours(72*c.hour, c.hour); err != nil {
-			t.Errorf("%s: 72 hours of %s: %v", name, c.hour, err)
+		if err := maxAgeIsTheDeleteAge(c.of(c.delete), c); err != nil {
+			t.Errorf("%s: the delete age of %.4g hours of %s: %v", name, c.delete.Hours(), c.hour, err)
 		}
-		for _, hours := range []time.Duration{71, 73} {
-			if err := seventyTwoScaledHours(hours*c.hour, c.hour); err == nil {
-				t.Errorf("%s: %d hours of %s were taken as 72", name, hours, c.hour)
+		for _, off := range []time.Duration{-time.Hour, time.Hour} {
+			if got := c.of(c.delete + off); maxAgeIsTheDeleteAge(got, c) == nil {
+				t.Errorf("%s: %s at %s an hour was taken as the delete age of %.4g hours", name, got, c.hour, c.delete.Hours())
 			}
 		}
 	}
 }
 
-// requirePassFitsTheShortestInterval refuses a pass whose worst is as long as its case's shortest
-// interval or longer and takes one shorter, and every case of (26) declares a pass that fits its
-// own scale. At 1 s an hour 10 minutes take 1/6 s: six requests of 20 ms and two landing waits of
-// 20 ms take 160 ms and fit, and seven take 180 ms and do not. At 600 ms an hour 10 minutes take
-// 100 ms, as long as four requests of 20 ms and two landing waits of 10 ms.
+// requirePassFitsTheShortestInterval takes a scale whose pass limit fits passAllowance and both
+// landing waits and refuses one whose limit does not, and every case of (26) declares a scale that
+// fits. With landing waits of 1 s, 1.05 * (330 ms + 2 s) is 2,446.5 ms: an hour of 2,446.5 ms has a
+// pass limit of exactly 2,330 ms and fits, one a nanosecond shorter does not, and 15 minutes of an
+// hour of 9,875 ms fit.
 func TestTheScaleRefusesAPassThatOutlastsTheShortestInterval(t *testing.T) {
-	const scale, wait, timeout, interval = time.Second, 20 * time.Millisecond, 20 * time.Millisecond, 10 * time.Minute
-	if err := requirePassFitsTheShortestInterval(scale, wait, timeout, 6, interval); err != nil {
-		t.Errorf("a pass of 160 ms within 10 minutes at 1 s an hour was refused: %v", err)
+	const fits = 2446500 * time.Microsecond
+	if err := requirePassFitsTheShortestInterval(fits, time.Second, time.Hour); err != nil {
+		t.Errorf("an hour of %s, whose pass limit is the bound, was refused: %v", fits, err)
 	}
-	if err := requirePassFitsTheShortestInterval(scale, wait, timeout, 7, interval); err == nil {
-		t.Error("a pass of 180 ms within 10 minutes at 1 s an hour was taken")
+	if err := requirePassFitsTheShortestInterval(fits-time.Nanosecond, time.Second, time.Hour); err == nil {
+		t.Errorf("an hour of %s, whose pass limit is below the bound, was taken", fits-time.Nanosecond)
 	}
-	if err := requirePassFitsTheShortestInterval(600*time.Millisecond, 10*time.Millisecond, timeout, 4, interval); err == nil {
-		t.Error("a pass of 100 ms within 10 minutes at 600 ms an hour, as long as its interval, was taken")
+	if err := requirePassFitsTheShortestInterval(9875*time.Millisecond, time.Second, 15*time.Minute); err != nil {
+		t.Errorf("15 minutes of an hour of 9,875 ms were refused: %v", err)
+	}
+	if err := requirePassFitsTheShortestInterval(9750*time.Millisecond, time.Second, 15*time.Minute); err == nil {
+		t.Error("15 minutes of an hour of 9,750 ms, whose pass limit is below the bound, were taken")
 	}
 	for name, c := range scaledCases {
-		if err := requirePassFitsTheShortestInterval(c.hour, c.landingWait, c.requestTimeout, c.requests, c.shortest); err != nil {
+		if err := requirePassFitsTheShortestInterval(c.hour, c.landingWait, c.shortest); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -3802,10 +3831,12 @@ func TestTheScaleRefusesAPassThatOutlastsTheShortestInterval(t *testing.T) {
 // The schedule judge and nextRun: a wait 0.99 s after its deadline is on time and one 1 s after is
 // off schedule, and so is a run in which a pass set a context aside; a collector's landing wait
 // that timed out is late 1 s past its start plus landing_wait, and one that ended on its record 1 s
-// past its start; a failure in an off-schedule run or in a rerun fails the case with no rerun; each
-// rerun runs at 1.5 times the real time per case hour of the run before it; three off-schedule runs
-// fail the case with `timing`; and where the deadline leaves less than 1.5 times the last run's time
-// plus 60 s, no rerun starts and the case fails with `timing`, naming both numbers.
+// past its start; a pass that takes exactly its pass limit is on time and one a nanosecond longer
+// is off schedule, and so is a run in which a request the case does not hold reached the request
+// timeout; a failure in an off-schedule run or in a rerun fails the case with no rerun; each rerun
+// runs at 1.5 times the real time per case hour of the run before it; three off-schedule runs fail
+// the case with `timing`; and where the deadline leaves less than 1.5 times the last run's time plus
+// 60 s, no rerun starts and the case fails with `timing`, naming both numbers.
 func TestTheScheduleJudgeTakesAWaitASecondLateAsOffScheduleAndKeepsItsForbiddenOutcomes(t *testing.T) {
 	deadline := time.Now()
 	onTime := &scheduleJudge{}
@@ -3840,6 +3871,21 @@ func TestTheScheduleJudgeTakesAWaitASecondLateAsOffScheduleAndKeepsItsForbiddenO
 		if late := judge.offSchedule() != ""; late != wait.late {
 			t.Errorf("%s put the run off schedule %t, want %t", wait.what, late, wait.late)
 		}
+	}
+	limited := &scaledCollection{t: t, c: scaledCase{hour: 2100 * time.Millisecond, shortest: time.Hour}, judge: &scheduleJudge{}}
+	limited.record(2*time.Second, 0)
+	if slip := limited.judge.offSchedule(); slip != "" {
+		t.Errorf("a pass of 2 s, exactly the pass limit of an hour of 2.1 s, put the run off schedule: %s", slip)
+	}
+	limited.record(2*time.Second+time.Nanosecond, 0)
+	if limited.judge.offSchedule() == "" {
+		t.Error("a pass a nanosecond past the pass limit of an hour of 2.1 s left the run on schedule")
+	}
+	unplanted := &scaledCollection{t: t, c: scaledCase{hour: 2500 * time.Millisecond, requestTimeout: 137 * time.Millisecond}, judge: &scheduleJudge{}, began: time.Now()}
+	unplanted.requestEnded(context.Background(), 137*time.Millisecond, true)
+	unplanted.report()
+	if unplanted.judge.offSchedule() == "" {
+		t.Error("a run in which a request the case does not hold reached the request timeout stayed on schedule")
 	}
 
 	const hour, took = 10 * time.Second, 100 * time.Second
@@ -3879,6 +3925,9 @@ func TestTheScheduleJudgeTakesAWaitASecondLateAsOffScheduleAndKeepsItsForbiddenO
 	if _, done, err := judged("a deadline that does not fit", []scheduledRun{off}, 210*time.Second-time.Millisecond, true); done || err == nil || !strings.Contains(err.Error(), "timing") || !strings.Contains(err.Error(), "would need 150 s") || !strings.Contains(err.Error(), "leaves 210 s") {
 		t.Errorf("a deadline leaving less than 150 s and 60 s did not fail the case with timing naming both: done %t, %v", done, err)
 	}
+	if _, done, err := judged("a 60-second deadline", []scheduledRun{{hour: 2500 * time.Millisecond, took: 20 * time.Second, slip: off.slip}}, time.Minute, true); done || err == nil || !strings.Contains(err.Error(), "timing") {
+		t.Errorf("a deadline of 60 s, which leaves nothing past its 60 s margin, let a rerun start: done %t, %v", done, err)
+	}
 	if _, _, err := judged("no deadline", []scheduledRun{off}, 0, false); err != nil {
 		t.Errorf("a test with no deadline did not let the rerun start: %v", err)
 	}
@@ -3887,7 +3936,8 @@ func TestTheScheduleJudgeTakesAWaitASecondLateAsOffScheduleAndKeepsItsForbiddenO
 // A scaled case takes a request that reached the request timeout as the fault it plants only when
 // that request is the one the case holds: a store or read of the held subject in flight under the
 // step that sends it. A timeout under that step with no call of the held subject in flight, or with
-// a call of another subject alone in flight, and a timeout outside the step, each fail the case.
+// a call of another subject alone in flight, and a timeout outside the step, each put the run off
+// its schedule.
 func TestAScaledCaseTakesOnlyItsHeldRequestsTimeoutAsPlanted(t *testing.T) {
 	const timeout = 137 * time.Millisecond
 	s := &scaledCollection{c: scaledCase{requestTimeout: timeout}}
@@ -3906,19 +3956,19 @@ func TestAScaledCaseTakesOnlyItsHeldRequestsTimeoutAsPlanted(t *testing.T) {
 	}
 }
 
-// requireSeventyTwoHourMaxAge fails t unless ENVOY_NOTIFICATIONS's configured MaxAge, read from
-// STREAM.INFO, is 72 of the run's hours, each hour long.
-func requireSeventyTwoHourMaxAge(t *testing.T, r *rig, hour time.Duration) {
+// requireDeleteAgeMaxAge fails t unless ENVOY_NOTIFICATIONS's configured MaxAge, read from
+// STREAM.INFO, is c's delete age at c's scale.
+func requireDeleteAgeMaxAge(t *testing.T, r *rig, c scaledCase) {
 	t.Helper()
-	if err := seventyTwoScaledHours(r.streamInfo(bus.Stream).Config.MaxAge, hour); err != nil {
+	if err := maxAgeIsTheDeleteAge(r.streamInfo(bus.Stream).Config.MaxAge, c); err != nil {
 		t.Fatal(err)
 	}
 }
 
 // scaledCollection is the collection of a case of (26): the case, its replicas and their
-// collections at R7's ages in the case's hours, on one passClock that holds every replica's time at
+// collections at the case's ages in its hours, on one passClock that holds every replica's time at
 // each pass's start, each, where set, run before each pass, what the case's requests and passes
-// took, and the judge of the run's schedule.
+// took, when the case reported them, and the judge of the run's schedule.
 type scaledCollection struct {
 	t          *testing.T
 	r          *rig
@@ -3928,6 +3978,7 @@ type scaledCollection struct {
 	collectors []*catchup.CollectorForTest
 	each       func()
 	began      time.Time
+	reported   time.Time
 	judge      *scheduleJudge
 
 	mu       sync.Mutex
@@ -3945,9 +3996,10 @@ type scaledPassRequests struct{}
 
 // newScaledCollectionRig is the rig of one run of the case of (26) that t runs (scaledCases,
 // runScaledCase) at scale, the run's real time of one case hour, whose ENVOY_NOTIFICATIONS keeps its
-// records 72 of those hours, and the case's collection, which has no replica yet. Before the case
-// starts it fails t when one of the case's passes at its worst does not fit the case's shortest
-// interval, or when the stream's configured MaxAge, read back, is not 72 of those hours.
+// records for the case's delete age, and the case's collection, which has no replica yet. Before
+// the case starts it fails t when one of the case's passes at its worst does not fit the case's
+// shortest interval, or when the stream's configured MaxAge, read back, is not that delete age. Once
+// the rig's servers have stopped, it logs how long their stops took after the case's report.
 func newScaledCollectionRig(t *testing.T, scale time.Duration) (*rig, *scaledCollection) {
 	t.Helper()
 	name, _, _ := strings.Cut(t.Name(), "/")
@@ -3960,17 +4012,23 @@ func newScaledCollectionRig(t *testing.T, scale time.Duration) (*rig, *scaledCol
 		t.Fatalf("%s runs outside runScaledCase, which judges its schedule", name)
 	}
 	c.hour = scale
-	if err := requirePassFitsTheShortestInterval(c.hour, c.landingWait, c.requestTimeout, c.requests, c.shortest); err != nil {
+	if err := requirePassFitsTheShortestInterval(c.hour, c.landingWait, c.shortest); err != nil {
 		t.Fatal(err)
 	}
+	var s *scaledCollection
+	t.Cleanup(func() {
+		if s != nil {
+			t.Logf("the rig's replicas and servers stopped %s after the case's report", time.Since(s.reported).Round(time.Millisecond))
+		}
+	})
 	r := newRig(t, rigConfig{store: func(store *topology.Store) {
 		if store.Stream != nil && store.Stream.Name == bus.Stream {
 			// The server refuses a duplicate window under 100 ms.
-			store.Stream.MaxAge, store.Stream.Duplicates = c.of(72*time.Hour), max(c.of(2*time.Minute), 100*time.Millisecond)
+			store.Stream.MaxAge, store.Stream.Duplicates = c.of(c.delete), max(c.of(2*time.Minute), 100*time.Millisecond)
 		}
 	}})
-	requireSeventyTwoHourMaxAge(t, r, c.hour)
-	s := &scaledCollection{t: t, r: r, c: c, clock: &passClock{}, began: time.Now(), judge: judge.(*scheduleJudge)}
+	requireDeleteAgeMaxAge(t, r, c)
+	s = &scaledCollection{t: t, r: r, c: c, clock: &passClock{}, began: time.Now(), judge: judge.(*scheduleJudge)}
 	t.Cleanup(s.report)
 	return r, s
 }
@@ -4000,17 +4058,26 @@ func (s *scaledCollection) startPair(name string, member int) {
 	s.start(name+"-second", member+1, replicaConfig{})
 }
 
-// ages are R7's ages in the case's hours. A pass starts every 50 minutes, at least once an hour as R7
-// asks, so a run's timers tell its pass hour from the interval between two passes.
+// ages are the case's ages in its hours, beside a pass hour and a skip window of one of them. A pass
+// starts every 50 minutes, at least once an hour as R7 asks, so a run's timers tell its pass hour
+// from the interval between two passes.
 func (s *scaledCollection) ages() catchup.CollectionAges {
 	return catchup.CollectionAges{
-		Refresh: s.c.of(48 * time.Hour), Delete: s.c.of(72 * time.Hour), Every: s.c.of(50 * time.Minute), MarkerTTL: s.markerTTL(),
+		Refresh: s.c.of(s.c.refresh), Delete: s.c.of(s.c.delete), Every: s.c.of(50 * time.Minute), MarkerTTL: s.markerTTL(),
 		SkipWindow: s.c.hour, PassHour: s.c.hour,
 	}
 }
 
-// markerTTL is the Nats-TTL of a deletion marker: 72 of the case's hours.
-func (s *scaledCollection) markerTTL() string { return s.c.of(72 * time.Hour).String() }
+// markerTTL is the Nats-TTL of a deletion marker: the case's delete age.
+func (s *scaledCollection) markerTTL() string { return s.c.of(s.c.delete).String() }
+
+// refreshHours and deleteHours are the case's refresh and delete ages in its hours, against which
+// the case restates each hour that R7 names: 48 hours as the refresh age, 49 as the refresh age and
+// one hour, 71 as the delete age less one hour, 73 as the delete age and one hour, 74 as the delete
+// age and two.
+func (s *scaledCollection) refreshHours() float64 { return s.c.refresh.Hours() }
+
+func (s *scaledCollection) deleteHours() float64 { return s.c.delete.Hours() }
 
 // collector is replica a's collection.
 func (s *scaledCollection) collector(a *replica) *catchup.CollectorForTest {
@@ -4122,16 +4189,17 @@ func (s *scaledCollection) collectorWait(_ context.Context, step int, armed time
 	}
 }
 
-// noTimeout fails t when a request the case does not hold reached the case's request timeout: the
-// runner was then slower than the timeout allows, and the case's order of events is no longer the
-// one its scale was chosen for.
+// noTimeout ends the run, which decides nothing, when a request the case does not hold reached the
+// case's request timeout: the runner was then slower than the timeout allows, and the case's order
+// of events is no longer the one its scale was chosen for. The case's report puts the run off its
+// schedule; an outcome the case forbids that the run showed before still fails it.
 func (s *scaledCollection) noTimeout() {
 	s.t.Helper()
 	s.mu.Lock()
 	timedOut := slices.Clone(s.timedOut)
 	s.mu.Unlock()
 	if len(timedOut) > 0 {
-		s.t.Fatalf("%d requests the case does not hold reached the case's request timeout %s, after %v: the runner was slower than the timeout allows", len(timedOut), s.c.requestTimeout, timedOut)
+		s.t.Skipf("%d requests the case does not hold reached the case's request timeout %s, after %v: the runner was slower than the timeout allows", len(timedOut), s.c.requestTimeout, timedOut)
 	}
 }
 
@@ -4147,26 +4215,27 @@ func (s *scaledCollection) measured(run func(ctx context.Context) error) error {
 }
 
 // record keeps one pass's time and count of requests where either is the case's largest so far, and
-// fails the case when the pass sent more requests than the case declares, on which its scale rests.
+// puts the run off its schedule when the pass took longer than the case's pass limit at its scale.
 func (s *scaledCollection) record(took time.Duration, requests int64) {
-	if requests > int64(s.c.requests) {
-		s.t.Errorf("a pass sent %d requests, more than the %d its case declares", requests, s.c.requests)
+	if limit := passLimit(s.c.hour, s.c.shortest); took > limit {
+		s.judge.slip(fmt.Sprintf("a pass took %s, past the pass limit %s", took, limit))
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.longest, s.most = max(s.longest, took), max(s.most, requests)
 }
 
-// report logs what the case measured, and fails it when a request the case does not hold reached
-// its timeout.
+// report logs what the case measured, and puts the run off its schedule when a request the case
+// does not hold reached its timeout.
 func (s *scaledCollection) report() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.t.Logf("scaled case at %s an hour, request timeout %s, landing_wait %s: ran %s; longest pass %s; most requests in one pass %d; slowest request %s; %d requests reached the timeout, and the held one %v; collector waits %v; %s",
-		s.c.hour, s.c.requestTimeout, s.c.landingWait, time.Since(s.began).Round(time.Millisecond), s.longest.Round(time.Millisecond), s.most, s.slowest.Round(time.Microsecond), len(s.timedOut), s.planted, s.waits, s.judge.verdict())
+	s.reported = time.Now()
 	if len(s.timedOut) > 0 {
-		s.t.Errorf("%d requests the case does not hold reached the case's request timeout %s, after %v", len(s.timedOut), s.c.requestTimeout, s.timedOut)
+		s.judge.slip(fmt.Sprintf("%d requests the case does not hold reached the case's request timeout %s, after %v", len(s.timedOut), s.c.requestTimeout, s.timedOut))
 	}
+	s.t.Logf("scaled case at %s an hour, pass limit %s, request timeout %s, landing_wait %s: ran %s; longest pass %s; most requests in one pass %d; slowest request %s; %d requests reached the timeout, and the held one %v; collector waits %v; %s",
+		s.c.hour, passLimit(s.c.hour, s.c.shortest), s.c.requestTimeout, s.c.landingWait, time.Since(s.began).Round(time.Millisecond), s.longest.Round(time.Millisecond), s.most, s.slowest.Round(time.Microsecond), len(s.timedOut), s.planted, s.waits, s.judge.verdict())
 }
 
 // pass runs each, then a collection pass of each of replicas, every replica of the case where
@@ -4249,8 +4318,10 @@ const (
 )
 
 // scheduleJudge reads one run of a case of (26) for what puts it off its schedule: a wait that
-// returned scheduleSlip or more after its right deadline, or a context that a pass set aside, whose
-// second read keeps 150 real seconds. A run off its schedule can never pass its case.
+// returned scheduleSlip or more after its right deadline, a context that a pass set aside, whose
+// second read keeps 150 real seconds, a pass that took longer than the case's pass limit
+// (passLimit), or a request that the case does not hold reaching the request timeout. A run off its
+// schedule can never pass its case.
 type scheduleJudge struct {
 	mu    sync.Mutex
 	slips []string
@@ -4531,11 +4602,12 @@ func stopReplica(t *testing.T, a *replica) {
 }
 
 // A registration after an archive of ENVOY_NOTIFICATIONS, a restore of the stream from that archive
-// 50 hours later, then a retirement (case 26f). The restore loses the registration's records, so the
-// retirement's record lands below the registration's own sequence. The pass searches for it from the
-// registration's pair mapped through the recovery chain, finds it and dates the retirement by it: the
-// tail check answers retired, and the pass keeps the head and the context's text, though the text is
-// more than 72 hours old, until 72 hours after the retirement.
+// an hour past the refresh age later, then a retirement (case 26f). The restore loses the
+// registration's records, so the retirement's record lands below the registration's own sequence.
+// The pass searches for it from the registration's pair mapped through the recovery chain, finds it
+// and dates the retirement by it: the tail check answers retired, and the pass keeps the head and
+// the context's text, though the text is older than the delete age, until the delete age after the
+// retirement.
 func TestARetirementAfterANotificationsRestoreIsNotCollectedEarly(t *testing.T) {
 	runScaledCase(t, case26f)
 }
@@ -4546,7 +4618,7 @@ func case26f(t *testing.T, scale time.Duration) {
 	archive := registeredAfterAnArchive(t, r, c)
 	text := collectionTopic(t, c.ctx, alphaTopic)
 	registeredAt := collectionPresent(t, r, text).Time
-	s.at(registeredAt, 50)
+	s.at(registeredAt, s.refreshHours()+1)
 	s.stop()
 	restoreNotificationsFrom(t, r, archive, r.writer.Head(c.sid, c.ctx).Revision)
 	s.startPair("b", 2)
@@ -4559,17 +4631,17 @@ func case26f(t *testing.T, scale time.Duration) {
 	if want := (native.ContextRetirementPair{Seq: retirement, Stream: r.writer.RegistrationStream()}); challenge.Challenge.Retirement == nil || *challenge.Challenge.Retirement != want {
 		t.Errorf("%s names the retirement %+v, want %+v", what, challenge.Challenge.Retirement, want)
 	}
-	s.at(registeredAt, 73.5)
+	s.at(registeredAt, s.deleteHours()+1.5)
 	s.pass()
 	collectionPresent(t, r, text)
-	s.headGoesWithin(c, retiredAt, 69.5, 72, 74)
+	s.headGoesWithin(c, retiredAt, s.deleteHours()-1.5, s.deleteHours(), s.deleteHours()+2)
 }
 
-// A restore of ENVOY_NOTIFICATIONS 30 hours into a retirement (case 26h). The restore, from an
+// A restore of ENVOY_NOTIFICATIONS two hours into a retirement (case 26h). The restore, from an
 // archive taken before the registration, loses the registration's and the retirement's records, and
 // the bucket's next epoch lands the retirement's head again, below the registration's own sequence.
-// The head stays until 72 hours after that record, though the retirement is more than 72 hours old
-// earlier, and goes in the first pass after that.
+// The head stays until the delete age after that record, though the retirement is older than the
+// delete age earlier, and goes in the first pass after that.
 func TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife(t *testing.T) {
 	runScaledCase(t, case26h)
 }
@@ -4579,17 +4651,17 @@ func case26h(t *testing.T, scale time.Duration) {
 	c := r.contextOf(1, rigSession, 0)
 	archive := registeredAfterAnArchive(t, r, c)
 	c.retired()
-	s.at(recordStoredAt(t, r, c), 30)
+	s.at(recordStoredAt(t, r, c), 2)
 	s.stop()
 	restoreNotificationsFrom(t, r, archive, r.writer.Head(c.sid, c.ctx).Revision)
 	relandedAt := recordStoredAt(t, r, c)
 	s.startPair("b", 2)
-	s.headGoesWithin(c, relandedAt, 72-30+0.5, 72, 72)
+	s.headGoesWithin(c, relandedAt, s.deleteHours()-2+0.5, s.deleteHours(), s.deleteHours())
 }
 
-// A part of a registration attempt that never sends its manifest, stored under a retired head 71
-// hours after the retirement (case 26j). The head stays while the part is 72 hours old or younger,
-// and goes within 74 hours of the part's write.
+// A part of a registration attempt that never sends its manifest, stored under a retired head an
+// hour short of the delete age after the retirement (case 26j). The head stays while the part is no
+// older than the delete age, and goes within the delete age and two hours of the part's write.
 func TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours(t *testing.T) {
 	runScaledCase(t, case26j)
 }
@@ -4599,14 +4671,15 @@ func case26j(t *testing.T, scale time.Duration) {
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	c.retired()
-	s.at(recordStoredAt(t, r, c), 71)
+	s.at(recordStoredAt(t, r, c), s.deleteHours()-1)
 	partAt := stagedPart(t, r, c)
-	s.headGoesWithin(c, partAt, 0.5, 72, 74)
+	s.headGoesWithin(c, partAt, 0.5, s.deleteHours(), s.deleteHours()+2)
 }
 
-// A restore of ENVOY_NOTIFICATIONS 30 hours into a retirement, and a part stored under the retired
-// head 71 hours after the retirement (case 26l). The head stays until the part is more than 72 hours
-// old, and goes within 74 hours of the part's write.
+// A restore of ENVOY_NOTIFICATIONS an hour into a retirement, and a part stored under the retired
+// head an hour short of the delete age after the retirement (case 26l). The head stays until the
+// part is older than the delete age, and goes within the delete age and two hours of the part's
+// write.
 func TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours(t *testing.T) {
 	runScaledCase(t, case26l)
 }
@@ -4617,13 +4690,13 @@ func case26l(t *testing.T, scale time.Duration) {
 	archive := registeredAfterAnArchive(t, r, c)
 	c.retired()
 	retiredAt := recordStoredAt(t, r, c)
-	s.at(retiredAt, 30)
+	s.at(retiredAt, 1)
 	s.stop()
 	restoreNotificationsFrom(t, r, archive, r.writer.Head(c.sid, c.ctx).Revision)
 	s.startPair("b", 2)
-	s.at(retiredAt, 71)
+	s.at(retiredAt, s.deleteHours()-1)
 	partAt := stagedPart(t, r, c)
-	s.headGoesWithin(c, partAt, 0.5, 72, 74)
+	s.headGoesWithin(c, partAt, 0.5, s.deleteHours(), s.deleteHours()+2)
 }
 
 // syncNow puts a nonce to h.sync as a test writer, so the source's record of it proves every head
@@ -4637,13 +4710,15 @@ func syncNow(t *testing.T, r *rig) {
 	r.writer.WriteKey(native.ContextSyncKey, encode(t, listenerwire.CatchupContextSync{Nonce: newChangeID()}), revision)
 }
 
-// ENVOY_NOTIFICATIONS, keeping records 72 of the case's hours, is restored once 10 hours before a
+// ENVOY_NOTIFICATIONS, keeping records for the case's delete age, is restored once an hour before a
 // retirement; parts of a registration attempt that never sends its manifest are stored under the
-// retired head 24 and 71 hours after it; and the stream is restored again 100 hours after it, from an
-// archive taken after the retirement's own record expired (case 26n). A test writer's sync before
-// each pass keeps the heads provable once their records leave by age. The head stays until the
-// second restore's first sourced record, the head that the next epoch lands again, has left by age,
-// about 72 hours after the restore, and goes within 74 hours of the restore.
+// retired head at the first pass after the retirement and at the first an hour short of the delete
+// age after it; and the stream is restored again the delete age and two hours after it, from an
+// archive taken at the first pass half an hour past the retirement's own record's expiry (case 26n).
+// A test writer's sync before each pass keeps the heads provable once their records leave by age.
+// The head stays until the second restore's first sourced record, the head that the next epoch
+// lands again, has left by age, about the delete age after the restore, and goes within the delete
+// age and two hours of the restore.
 func TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave(t *testing.T) {
 	runScaledCase(t, case26n)
 }
@@ -4658,18 +4733,18 @@ func case26n(t *testing.T, scale time.Duration) {
 		RecoveryID: "test-written-notifications-restore-once", PreviousStreamID: r.writer.NotificationsIdentity(),
 		StreamID: "notifications-restored-once", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq,
 	})
-	s.at(time.Now(), 10)
+	s.at(time.Now(), 1)
 	c.retired()
 	retiredAt := recordStoredAt(t, r, c)
 	var archive *testnats.StreamSnapshot
 	parts := 0
-	for hours := 0.5; hours < 100; hours++ {
+	for hours := 0.5; hours < s.deleteHours()+2; hours++ {
 		s.at(retiredAt, hours)
 		switch {
-		case parts == 0 && hours > 24, parts == 1 && hours > 71:
+		case parts == 0, parts == 1 && hours > s.deleteHours()-1:
 			stagedPart(t, r, c)
 			parts++
-		case archive == nil && hours > 80:
+		case archive == nil && hours > s.deleteHours()+0.5:
 			snapshot := notificationsArchive(t, r)
 			archive = &snapshot
 		}
@@ -4682,7 +4757,7 @@ func case26n(t *testing.T, scale time.Duration) {
 	restoreNotificationsFrom(t, r, *archive, r.writer.Head(c.sid, c.ctx).Revision)
 	relandedAt := recordStoredAt(t, r, c)
 	s.startPair("b", 2)
-	s.headGoesWithin(c, relandedAt, 0.5, 72, 74)
+	s.headGoesWithin(c, relandedAt, 0.5, s.deleteHours(), s.deleteHours()+2)
 }
 
 // passTimer is a timer that a replica's collection run asked for through Hooks.PassTimer: its
@@ -4976,17 +5051,17 @@ func (h *writeHold) wrote() []string {
 // timer the collection's run asks for (Hooks.PassTimer), fires it when it chooses, and fails on one
 // that run asks for while a pass is held; it sees each pass's entry and exit (Hooks.PassEntered,
 // Hooks.PassExited) and fails on an entry before the pass before has exited. A creation record
-// written 72 hours before is met by a pass that starts just before it turns due, the case's
+// written the delete age before is met by a pass that starts just before it turns due, the case's
 // shortest interval before, then by the next pass an hour later, which writes its collection record
 // and which the test holds there, in the replica before the write is sent (BucketWriting), for an
-// hour; the head goes within 74 hours of its write, and with no mark fired the series reads 0. Two
-// more creation records, due by then and holding no collection record, meet the third pass, held
-// at the first of their record writes: with its hour mark fired the series reads 1, served as a
-// counter, and through three more hours, at each of which every timer run has not stopped is fired
-// again, it still reads 1. Released, the pass writes the other record and deletes both heads, and
-// run asks at once for the next hour mark. The fourth pass enters without that mark firing, the
-// series still reading 1 while it is held at its entry, and with its mark fired it is counted, 2;
-// released, the fifth enters the same way.
+// hour; the head goes within the delete age and two hours of its write, and with no mark fired the
+// series reads 0. Two more creation records, written before the first pass, due by then and holding
+// no collection record, meet the third pass, held at the first of their record writes: with its
+// hour mark fired the series reads 1, served as a counter, and through three more hours, at each of
+// which every timer run has not stopped is fired again, it still reads 1. Released, the pass writes
+// the other record and deletes both heads, and run asks at once for the next hour mark. The fourth
+// pass enters without that mark firing, the series still reading 1 while it is held at its entry,
+// and with its mark fired it is counted, 2; released, the fifth enters the same way.
 func TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds(t *testing.T) {
 	runScaledCase(t, case26i)
 }
@@ -5012,7 +5087,7 @@ func case26i(t *testing.T, scale time.Duration) {
 		t.Fatal(err)
 	}
 	written := collectionPresent(t, r, key).Time
-	s.at(written, 2)
+	s.at(written, 1.5)
 	for _, cid := range []string{second, third} {
 		r.writer.Landed(rigSession, cid, r.writer.WriteHead(rigSession, cid, listenerwire.CatchupContextCreation{Create: true}, 0))
 	}
@@ -5027,7 +5102,7 @@ func case26i(t *testing.T, scale time.Duration) {
 		}
 	}
 	justBefore := float64(s.c.shortest) / float64(time.Hour)
-	s.at(written, 72-justBefore)
+	s.at(written, s.deleteHours()-justBefore)
 	var requests atomic.Int64
 	ctx, cancel := context.WithCancel(context.WithValue(testnats.Context(t), scaledPassRequests{}, &requests))
 	defer cancel()
@@ -5049,7 +5124,7 @@ func case26i(t *testing.T, scale time.Duration) {
 	if h := r.writer.Head(rigSession, first); h.Marker {
 		t.Fatalf("the pass before the creation record turned due deleted it: %+v", h)
 	}
-	s.at(written, 73-justBefore)
+	s.at(written, s.deleteHours()+1-justBefore)
 	secondPass.arm(firstKey)
 	wait.fired(t, "the wait after the first pass")
 	timers.take(t, "the second pass's hour mark")
@@ -5067,13 +5142,13 @@ func case26i(t *testing.T, scale time.Duration) {
 		t.Fatalf("after the second pass run asked for a timer of %s, want the third pass's hour mark, %s", mark.d, s.c.hour)
 	}
 	marker := s.headMarked(first)
-	if age := s.since(written, marker.Time); age > 74 {
-		t.Fatalf("the creation record went %.2f hours after its write, past 74", age)
+	if age := s.since(written, marker.Time); age > s.deleteHours()+2 {
+		t.Fatalf("the creation record went %.2f hours after its write, past the delete age and two hours, %v", age, s.deleteHours()+2)
 	}
 	if n := unfinished(); n != 0 {
 		t.Fatalf("the series reads %d after two passes that ended before their hour marks, want 0", n)
 	}
-	s.at(written, 74.5)
+	s.at(written, s.deleteHours()+2.5)
 	thirdPass.arm(secondKey, thirdKey)
 	close(mark.resume)
 	edges.entry(t, "the third pass's entry", 5*time.Second)

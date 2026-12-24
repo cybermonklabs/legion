@@ -4,7 +4,6 @@ package catchup_test
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strconv"
 	"testing"
@@ -19,14 +18,16 @@ import (
 )
 
 func init() {
-	declareCollectorScale("TestAPassThatChoosesNoKeyKeepsTheCollectionRecordItFinds", 150)
-	// m = 70, n = ceil(5 * 70 / 4) = 88; worst = 12,556 ms.
-	// m is the first four steps over both heads: 18 requests in the scan, 16 in the second step, 25
-	// in the fallback with its proofs again and 11 in the fourth step.
-	// One hour at 13,250 ms exceeds 1.05 * worst = 13,183.8 ms.
-	scaledCases["TestTheFifthStepWaitsForTheHighestRecordWrittenOrKept"] = scaledCase{hour: 13250 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 88, shortest: time.Hour, span: 75}
-	declareCollectorScale("TestARetiredHeadGoesOnlyOnceItsRetirementIsDated", 148)
-	declareCollectorScale("TestADueHeadWhoseOtherKeysAreYoungIsRecordedOnce", 148)
+	for _, name := range []string{
+		"TestAPassThatChoosesNoKeyKeepsTheCollectionRecordItFindsOnACreationHead",
+		"TestAPassThatChoosesNoKeyKeepsTheCollectionRecordItFindsOnARetiredHead",
+		"TestTheFifthStepWaitsForTheHighestRecordWrittenOrKept",
+		"TestARetiredHeadGoesOnlyOnceItsRetirementIsDated",
+		"TestACreationHeadGoesOnlyOnceItsRevisionIsDue",
+		"TestADueHeadWhoseOtherKeysAreYoungIsRecordedOnce",
+	} {
+		scaledCases[name] = hourCase(2*time.Hour, 4*time.Hour)
+	}
 }
 
 func collectedCreation(t *testing.T, r *rig, cid string) uint64 {
@@ -56,69 +57,71 @@ func stepsThroughCollect(t *testing.T, s *scaledCollection, collector *catchup.C
 	return p
 }
 
+func TestAPassThatChoosesNoKeyKeepsTheCollectionRecordItFindsOnACreationHead(t *testing.T) {
+	runScaledCase(t, func(t *testing.T, scale time.Duration) { passChoosingNoKey(t, scale, true) })
+}
+
+func TestAPassThatChoosesNoKeyKeepsTheCollectionRecordItFindsOnARetiredHead(t *testing.T) {
+	runScaledCase(t, func(t *testing.T, scale time.Duration) { passChoosingNoKey(t, scale, false) })
+}
+
 // A head is due by its kind's rule, a creation head by its own revision's age and a retired head by
 // its retirement's dating, and the fourth step reads each kind's collection record on its own
 // (hasRecord), so the rule runs on a head of each kind.
-func TestAPassThatChoosesNoKeyKeepsTheCollectionRecordItFinds(t *testing.T) {
-	runScaledCase(t, func(t *testing.T, scale time.Duration) {
-		for _, creation := range []bool{true, false} {
-			t.Run(fmt.Sprintf("creation_%t", creation), func(t *testing.T) {
-				r, s := newScaledCollectionRig(t, scale)
-				a := s.start("a", 0, replicaConfig{})
-				b := s.start("b", 2, replicaConfig{})
-				var cid string
-				var from time.Time
-				if creation {
-					cid, _ = abandonedCreation(t, r, 0)
-					r.writer.Landed(rigSession, cid, r.writer.Head(rigSession, cid).Revision)
-					key, _ := native.ContextHeadKey(rigSession, cid)
-					from = collectionPresent(t, r, key).Time
-				} else {
-					c, _ := collectableRetirement(t, r)
-					cid, from = c.ctx, recordStoredAt(t, r, c)
-				}
-				s.at(from, 73)
-				s.clock.hold()
-				defer s.clock.release()
-				first := s.attempt(a, cid)
-				if err := s.measured(first.Collect); err != nil {
-					t.Fatal(err)
-				}
-				recorded := r.writer.Head(rigSession, cid)
-				collect := recorded.Value != nil && recorded.Value.Collect != nil
-				if creation {
-					collect = recorded.Creation != nil && recorded.Creation.Collect != nil
-				}
-				if !collect {
-					t.Fatalf("the first pass wrote no collection record: %+v", recorded)
-				}
-				r.writer.Landed(rigSession, cid, recorded.Revision)
-				subject := catchuptest.HeadKey(t, rigSession, cid)
-				start := len(b.pinnedSubjects(t))
-				p := s.attempt(b, cid)
-				if err := s.measured(p.Collect); err != nil {
-					t.Fatal(err)
-				}
-				if h := r.writer.Head(rigSession, cid); h.Revision != recorded.Revision {
-					t.Fatalf("a pass choosing no key replaced another pass's record %d: %+v", recorded.Revision, h)
-				}
-				if n := countOf(b.pinnedSubjects(t)[start:], subject); n != 0 {
-					t.Fatalf("a pass choosing no key wrote %d times on the head subject %s", n, subject)
-				}
-				if err := s.measured(p.DeleteHeads); err != nil {
-					t.Fatal(err)
-				}
-				headKey, err := native.ContextHeadKey(rigSession, cid)
-				if err != nil {
-					t.Fatal(err)
-				}
-				msg := s.deleted(headKey)
-				if got := headerValueOf(msg.Header, "Nats-Expected-Last-Subject-Sequence"); got != strconv.FormatUint(recorded.Revision, 10) {
-					t.Errorf("the head delete expected %q, want the kept record's %d", got, recorded.Revision)
-				}
-			})
-		}
-	})
+func passChoosingNoKey(t *testing.T, scale time.Duration, creation bool) {
+	r, s := newScaledCollectionRig(t, scale)
+	a := s.start("a", 0, replicaConfig{})
+	b := s.start("b", 2, replicaConfig{})
+	var cid string
+	var from time.Time
+	if creation {
+		cid, _ = abandonedCreation(t, r, 0)
+		r.writer.Landed(rigSession, cid, r.writer.Head(rigSession, cid).Revision)
+		key, _ := native.ContextHeadKey(rigSession, cid)
+		from = collectionPresent(t, r, key).Time
+	} else {
+		c, _ := collectableRetirement(t, r)
+		cid, from = c.ctx, recordStoredAt(t, r, c)
+	}
+	s.at(from, s.deleteHours()+1)
+	s.clock.hold()
+	defer s.clock.release()
+	first := s.attempt(a, cid)
+	if err := s.measured(first.Collect); err != nil {
+		t.Fatal(err)
+	}
+	recorded := r.writer.Head(rigSession, cid)
+	collect := recorded.Value != nil && recorded.Value.Collect != nil
+	if creation {
+		collect = recorded.Creation != nil && recorded.Creation.Collect != nil
+	}
+	if !collect {
+		t.Fatalf("the first pass wrote no collection record: %+v", recorded)
+	}
+	r.writer.Landed(rigSession, cid, recorded.Revision)
+	subject := catchuptest.HeadKey(t, rigSession, cid)
+	start := len(b.pinnedSubjects(t))
+	p := s.attempt(b, cid)
+	if err := s.measured(p.Collect); err != nil {
+		t.Fatal(err)
+	}
+	if h := r.writer.Head(rigSession, cid); h.Revision != recorded.Revision {
+		t.Fatalf("a pass choosing no key replaced another pass's record %d: %+v", recorded.Revision, h)
+	}
+	if n := countOf(b.pinnedSubjects(t)[start:], subject); n != 0 {
+		t.Fatalf("a pass choosing no key wrote %d times on the head subject %s", n, subject)
+	}
+	if err := s.measured(p.DeleteHeads); err != nil {
+		t.Fatal(err)
+	}
+	headKey, err := native.ContextHeadKey(rigSession, cid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := s.deleted(headKey)
+	if got := headerValueOf(msg.Header, "Nats-Expected-Last-Subject-Sequence"); got != strconv.FormatUint(recorded.Revision, 10) {
+		t.Errorf("the head delete expected %q, want the kept record's %d", got, recorded.Revision)
+	}
 }
 
 func TestTheFifthStepWaitsForTheHighestRecordWrittenOrKept(t *testing.T) {
@@ -132,7 +135,7 @@ func TestTheFifthStepWaitsForTheHighestRecordWrittenOrKept(t *testing.T) {
 		secondRevision := collectedCreation(t, r, second.ctx)
 		r.writer.Landed(second.sid, second.ctx, secondRevision)
 		secondHead := catchuptest.HeadKey(t, second.sid, second.ctx)
-		s.at(collectionPresent(t, r, key).Time, 73)
+		s.at(collectionPresent(t, r, key).Time, s.deleteHours()+1)
 		collector := s.collector(a)
 		var older bus.SubjectMessage
 		var high uint64
@@ -190,51 +193,53 @@ func TestTheFifthStepWaitsForTheHighestRecordWrittenOrKept(t *testing.T) {
 }
 
 func TestARetiredHeadGoesOnlyOnceItsRetirementIsDated(t *testing.T) {
-	runScaledCase(t, func(t *testing.T, scale time.Duration) {
-		for _, creation := range []bool{false, true} {
-			t.Run(fmt.Sprintf("creation_%t", creation), func(t *testing.T) {
-				r, s := newScaledCollectionRig(t, scale)
-				a := s.start("a", 0, replicaConfig{})
-				cid := contextIDOf(t, rigSession, 0)
-				headKey, err := native.ContextHeadKey(rigSession, cid)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var from time.Time
-				if creation {
-					r.writer.Landed(rigSession, cid, r.writer.WriteHead(rigSession, cid, listenerwire.CatchupContextCreation{Create: true}, 0))
-					from = collectionPresent(t, r, headKey).Time
-				} else {
-					c, _ := collectableRetirement(t, r)
-					authority, _ := native.ContextAuthorityKey(c.sid, c.ctx, 0)
-					loseKey(t, r, authority)
-					loseKey(t, r, collectionTopic(t, c.ctx, alphaTopic))
-					follower, _ := indexKeysOf(t, c, alphaTopic, false)
-					loseKey(t, r, follower)
-					from = recordStoredAt(t, r, c)
-				}
-				subject := catchuptest.HeadKey(t, rigSession, cid)
-				s.at(from, 71)
-				start := len(a.pinnedSubjects(t))
-				s.pass(a)
-				if h := r.writer.Head(rigSession, cid); h.Marker {
-					t.Fatalf("the 71-hour-old head went early: %+v", h)
-				}
-				if n := countOf(a.pinnedSubjects(t)[start:], subject); n != 0 {
-					t.Errorf("the pass over the 71-hour-old head wrote %d times on %s", n, subject)
-				}
-				if !creation {
-					slots, _ := slotRecord(t, r, rigSession)
-					if !slices.ContainsFunc(slots.Slots, func(slot listenerwire.CatchupSlot) bool { return slot.Context == cid }) {
-						t.Errorf("the context whose retirement is 71 hours old left the slot record: %+v", slots)
-					}
-				}
-				s.at(from, 73)
-				s.pass(a)
-				s.headMarked(cid)
-			})
+	runScaledCase(t, func(t *testing.T, scale time.Duration) { headGoesOnlyOnceDue(t, scale, false) })
+}
+
+func TestACreationHeadGoesOnlyOnceItsRevisionIsDue(t *testing.T) {
+	runScaledCase(t, func(t *testing.T, scale time.Duration) { headGoesOnlyOnceDue(t, scale, true) })
+}
+
+func headGoesOnlyOnceDue(t *testing.T, scale time.Duration, creation bool) {
+	r, s := newScaledCollectionRig(t, scale)
+	a := s.start("a", 0, replicaConfig{})
+	cid := contextIDOf(t, rigSession, 0)
+	headKey, err := native.ContextHeadKey(rigSession, cid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var from time.Time
+	if creation {
+		r.writer.Landed(rigSession, cid, r.writer.WriteHead(rigSession, cid, listenerwire.CatchupContextCreation{Create: true}, 0))
+		from = collectionPresent(t, r, headKey).Time
+	} else {
+		c, _ := collectableRetirement(t, r)
+		authority, _ := native.ContextAuthorityKey(c.sid, c.ctx, 0)
+		loseKey(t, r, authority)
+		loseKey(t, r, collectionTopic(t, c.ctx, alphaTopic))
+		follower, _ := indexKeysOf(t, c, alphaTopic, false)
+		loseKey(t, r, follower)
+		from = recordStoredAt(t, r, c)
+	}
+	subject := catchuptest.HeadKey(t, rigSession, cid)
+	s.at(from, s.deleteHours()-1)
+	start := len(a.pinnedSubjects(t))
+	s.pass(a)
+	if h := r.writer.Head(rigSession, cid); h.Marker {
+		t.Fatalf("the head an hour short of the delete age went early: %+v", h)
+	}
+	if n := countOf(a.pinnedSubjects(t)[start:], subject); n != 0 {
+		t.Errorf("the pass over the head an hour short of the delete age wrote %d times on %s", n, subject)
+	}
+	if !creation {
+		slots, _ := slotRecord(t, r, rigSession)
+		if !slices.ContainsFunc(slots.Slots, func(slot listenerwire.CatchupSlot) bool { return slot.Context == cid }) {
+			t.Errorf("the context whose retirement is an hour short of the delete age left the slot record: %+v", slots)
 		}
-	})
+	}
+	s.at(from, s.deleteHours()+1)
+	s.pass(a)
+	s.headMarked(cid)
 }
 
 func TestADueHeadWhoseOtherKeysAreYoungIsRecordedOnce(t *testing.T) {
@@ -248,7 +253,7 @@ func TestADueHeadWhoseOtherKeysAreYoungIsRecordedOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		subject := catchuptest.HeadKey(t, c.sid, c.ctx)
-		s.at(collectionPresent(t, r, headKey).Time, 73)
+		s.at(collectionPresent(t, r, headKey).Time, s.deleteHours()+1)
 		key, _ := headlessText(t, r, c, alphaTopic, contextHeadHeader, subject)
 		stored := collectionPresent(t, r, key)
 		start := len(a.pinnedSubjects(t))
@@ -268,15 +273,15 @@ func TestADueHeadWhoseOtherKeysAreYoungIsRecordedOnce(t *testing.T) {
 		if n := countOf(a.pinnedSubjects(t)[start:], subject); n != 0 {
 			t.Errorf("the second pass wrote %d times over the collection record", n)
 		}
-		s.at(stored.Time, 71)
+		s.at(stored.Time, s.deleteHours()-1)
 		s.pass(a)
 		if got := collectionPresent(t, r, key); got.Sequence != stored.Sequence {
 			t.Errorf("the young key changed from %d to %d", stored.Sequence, got.Sequence)
 		}
 		if h := r.writer.Head(c.sid, c.ctx); h.Marker {
-			t.Fatalf("the head went while its key was 71 hours old: %+v", h)
+			t.Fatalf("the head went while its key was an hour short of the delete age: %+v", h)
 		}
-		s.at(stored.Time, 73)
+		s.at(stored.Time, s.deleteHours()+1)
 		s.pass(a)
 		s.deleted(key)
 		s.headMarked(c.ctx)

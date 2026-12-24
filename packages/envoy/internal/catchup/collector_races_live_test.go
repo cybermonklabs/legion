@@ -75,88 +75,89 @@ func (p *racingCollectorPass) complete(t *testing.T, s *scaledCollection, a *rep
 
 func TestAHeadDeleteLandsOverWritesOfOtherKeysMadeAfterItsReads(t *testing.T) {
 	runScaledCase(t, func(t *testing.T, scale time.Duration) {
-		t.Run("manifest_after_delete", func(t *testing.T) {
-			r, s := newScaledCollectionRig(t, scale)
-			a := s.start("a", 0, replicaConfig{})
-			c := r.contextOf(1, rigSession, 0)
-			r.writer.Landed(c.sid, c.ctx, collectedCreation(t, r, c.ctx))
+		r, s := newScaledCollectionRig(t, scale)
+		a := s.start("a", 0, replicaConfig{})
+		c := r.contextOf(1, rigSession, 0)
+		r.writer.Landed(c.sid, c.ctx, collectedCreation(t, r, c.ctx))
+		s.clock.hold()
+		defer s.clock.release()
+		run := prepareRacingCollectorPass(t, s, a, c.ctx)
+		head := catchuptest.HeadKey(t, c.sid, c.ctx)
+		run.startFifth(t, a, s.holds(a, head), head, "KV-Operation: DEL\r\n")
+		other := collectionTopic(t, contextIDOf(t, rigSession, 1), betaTopic)
+		r.writer.WriteKey(other, []byte(betaTopic), 0)
+		parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change := newChangeID()
+		collectionPart(c, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: change, Items: []native.ContextPartItem{
+			{Kind: native.ContextPartTopicText, Bytes: []byte(alphaTopic)},
+			{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]},
+		}})
+		key := collectionTopic(t, c.ctx, alphaTopic)
+		written := collectionPresent(t, r, key)
+		if headerValueOf(written.Header, "Nats-Expected-Last-Subject-Sequence-Subject") != head {
+			t.Fatalf("the part request stored its text without the head fence: %+v", written)
+		}
+		run.finish(t, s, a)
+		deleted := s.headMarked(c.ctx)
+		digest, err := native.TopicDigest(alphaTopic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := collectionManifest(c, listenerwire.CatchupVerbRegister, native.ContextManifest{
+			Change: change, Kind: native.ContextChangeRegistration, Parts: 1,
+			Topics: []native.ContextManifestTopic{{Digest: digest, Follows: true}},
+		})
+		missing, err := native.DecodeContextChallenge(raw)
+		if err != nil || missing.Challenge.Reason != native.ContextChallengeUnknown {
+			t.Fatalf("the manifest after the head delete answered %s, %v, want the missing-head challenge", raw, err)
+		}
+		if h := r.writer.Head(c.sid, c.ctx); h.Value != nil {
+			t.Fatalf("the manifest committed under the deleted creation record: %+v", h)
+		}
+		registeredInParts(t, r, c, parts, alphaTopic, missing.Challenge)
+		h := r.writer.Head(c.sid, c.ctx)
+		if h.Value == nil || !slices.Contains(h.Value.Follows, digest) {
+			t.Fatalf("the registration under the new creation record does not name the text: %+v", h)
+		}
+		newCreation := false
+		for _, record := range r.writer.Records(c.sid, c.ctx) {
+			if record.Creation != nil && record.Revision > deleted.Sequence && record.Revision < h.Revision {
+				newCreation = true
+			}
+			if record.Value != nil && record.Value.Change.ID == change {
+				t.Fatalf("the manifest prepared under the deleted creation record committed at %d", record.Seq)
+			}
+		}
+		if !newCreation {
+			t.Fatal("the registration committed with no new creation record after the head delete")
+		}
+		headKeysPresent(t, r, c.sid, c.ctx)
+	})
+}
+
+func TestAHeadDeleteLandsOverWritesOfOtherKeysInEveryPassForThreeHours(t *testing.T) {
+	runScaledCase(t, func(t *testing.T, scale time.Duration) {
+		r, s := newScaledCollectionRig(t, scale)
+		a := s.start("a", 0, replicaConfig{})
+		started := time.Now()
+		for hour := range 3 {
+			s.at(started, float64(hour))
+			cid := contextIDOf(t, rigSession, hour)
+			r.writer.Landed(rigSession, cid, collectedCreation(t, r, cid))
 			s.clock.hold()
-			defer s.clock.release()
-			run := prepareRacingCollectorPass(t, s, a, c.ctx)
-			head := catchuptest.HeadKey(t, c.sid, c.ctx)
+			run := prepareRacingCollectorPass(t, s, a, cid)
+			head := catchuptest.HeadKey(t, rigSession, cid)
 			run.startFifth(t, a, s.holds(a, head), head, "KV-Operation: DEL\r\n")
-			other := collectionTopic(t, contextIDOf(t, rigSession, 1), betaTopic)
-			r.writer.WriteKey(other, []byte(betaTopic), 0)
-			parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
-			if err != nil {
-				t.Fatal(err)
-			}
-			change := newChangeID()
-			collectionPart(c, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: change, Items: []native.ContextPartItem{
-				{Kind: native.ContextPartTopicText, Bytes: []byte(alphaTopic)},
-				{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]},
-			}})
-			key := collectionTopic(t, c.ctx, alphaTopic)
-			written := collectionPresent(t, r, key)
-			if headerValueOf(written.Header, "Nats-Expected-Last-Subject-Sequence-Subject") != head {
-				t.Fatalf("the part request stored its text without the head fence: %+v", written)
-			}
+			other := collectionTopic(t, contextIDOf(t, rigSession, 4), fmt.Sprintf("notifications.test.collect.other.%d", hour))
+			r.writer.WriteKey(other, []byte("other context"), 0)
 			run.finish(t, s, a)
-			deleted := s.headMarked(c.ctx)
-			digest, err := native.TopicDigest(alphaTopic)
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw := collectionManifest(c, listenerwire.CatchupVerbRegister, native.ContextManifest{
-				Change: change, Kind: native.ContextChangeRegistration, Parts: 1,
-				Topics: []native.ContextManifestTopic{{Digest: digest, Follows: true}},
-			})
-			missing, err := native.DecodeContextChallenge(raw)
-			if err != nil || missing.Challenge.Reason != native.ContextChallengeUnknown {
-				t.Fatalf("the manifest after the head delete answered %s, %v, want the missing-head challenge", raw, err)
-			}
-			if h := r.writer.Head(c.sid, c.ctx); h.Value != nil {
-				t.Fatalf("the manifest committed under the deleted creation record: %+v", h)
-			}
-			registeredInParts(t, r, c, parts, alphaTopic, missing.Challenge)
-			h := r.writer.Head(c.sid, c.ctx)
-			if h.Value == nil || !slices.Contains(h.Value.Follows, digest) {
-				t.Fatalf("the registration under the new creation record does not name the text: %+v", h)
-			}
-			newCreation := false
-			for _, record := range r.writer.Records(c.sid, c.ctx) {
-				if record.Creation != nil && record.Revision > deleted.Sequence && record.Revision < h.Revision {
-					newCreation = true
-				}
-				if record.Value != nil && record.Value.Change.ID == change {
-					t.Fatalf("the manifest prepared under the deleted creation record committed at %d", record.Seq)
-				}
-			}
-			if !newCreation {
-				t.Fatal("the registration committed with no new creation record after the head delete")
-			}
-			headKeysPresent(t, r, c.sid, c.ctx)
-		})
-		t.Run("every_pass_for_three_hours", func(t *testing.T) {
-			r, s := newScaledCollectionRig(t, scale)
-			a := s.start("a", 0, replicaConfig{})
-			started := time.Now()
-			for hour := range 3 {
-				s.at(started, float64(hour))
-				cid := contextIDOf(t, rigSession, hour)
-				r.writer.Landed(rigSession, cid, collectedCreation(t, r, cid))
-				s.clock.hold()
-				run := prepareRacingCollectorPass(t, s, a, cid)
-				head := catchuptest.HeadKey(t, rigSession, cid)
-				run.startFifth(t, a, s.holds(a, head), head, "KV-Operation: DEL\r\n")
-				other := collectionTopic(t, contextIDOf(t, rigSession, 4), fmt.Sprintf("notifications.test.collect.other.%d", hour))
-				r.writer.WriteKey(other, []byte("other context"), 0)
-				run.finish(t, s, a)
-				s.clock.release()
-				s.headMarked(cid)
-			}
-			s.at(started, 3)
-		})
+			s.clock.release()
+			s.headMarked(cid)
+		}
+		s.at(started, 3)
 	})
 }
 

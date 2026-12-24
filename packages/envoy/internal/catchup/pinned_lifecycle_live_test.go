@@ -308,12 +308,12 @@ func pinnedEnded(t *testing.T, client *bus.Client) time.Time {
 }
 
 // The replica ends its pinned connection natscred.ServiceRenewBefore before the token it
-// presented lapses (here Hooks.PinnedRenewBefore, a minute, of a token of three minutes), before
+// presented lapses (here Hooks.PinnedRenewBefore, 35 seconds, of a token of 50 seconds), before
 // the server would end it at that expiry, so member 0 records the connection closed by its client
 // and not as an authentication expiry. The token file holds a later token by then, as the kubelet
 // rewrites a projected token at 80% of its life, so one new pinned dial follows that end.
 func TestThePinnedConnectionEndsBeforeItsTokenLapsesThenDialsItsReplacement(t *testing.T) {
-	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{TokenLife: 3 * time.Minute}, catchup.Hooks{PinnedRenewBefore: time.Minute})
+	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{TokenLife: 50 * time.Second}, catchup.Hooks{PinnedRenewBefore: 35 * time.Second})
 	expiry, err := natscred.Expiry(r.liveToken(t))
 	if err != nil {
 		t.Fatalf("read the cluster's token's expiry: %v", err)
@@ -339,7 +339,7 @@ func TestThePinnedConnectionEndsBeforeItsTokenLapsesThenDialsItsReplacement(t *t
 // the file: a connection made with that token could not end before the token lapses. The pin
 // refuses as unavailable, and readiness is degraded, while the replica waits.
 func TestAPinnedConnectionIsNotDialedAgainWithTheTokenItEndedBefore(t *testing.T) {
-	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{TokenLife: 90 * time.Second}, catchup.Hooks{PinnedRenewBefore: time.Minute})
+	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{TokenLife: 50 * time.Second}, catchup.Hooks{PinnedRenewBefore: 35 * time.Second})
 	original, err := catchup.PinnedForTest(r.service)
 	if err != nil {
 		t.Fatalf("the started replica has no pinned client: %v", err)
@@ -365,7 +365,7 @@ const lateRewriteBound = 10 * time.Second
 // test rewrites the file once the replica has logged that it waits for a later token, which is
 // the replica's own record of that read.
 func TestAPinnedConnectionEndedBeforeALateTokenRewriteIsReplacedWithTheLaterToken(t *testing.T) {
-	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{TokenLife: 90 * time.Second}, catchup.Hooks{PinnedRenewBefore: time.Minute})
+	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{TokenLife: 50 * time.Second}, catchup.Hooks{PinnedRenewBefore: 35 * time.Second})
 	original, err := catchup.PinnedForTest(r.service)
 	if err != nil {
 		t.Fatalf("the started replica has no pinned client: %v", err)

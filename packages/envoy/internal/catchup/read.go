@@ -113,7 +113,7 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 	}
 	// The caller's context, not the stop's: a stop ends the read's wait (readPage) and the read,
 	// admitted before it, still finishes within the drain, bounded by readBounds.
-	ctx, cancel, waitEnds := readBounds(ctx, time.Duration(request.WaitMs)*time.Millisecond)
+	ctx, cancel, waitEnds := readBounds(ctx, min(time.Duration(request.WaitMs)*time.Millisecond, cmp.Or(s.hooks.readWaitBound, waitBound)), cmp.Or(s.hooks.readsBound, readsBound))
 	defer cancel()
 	kind, caller, _ := strings.Cut(strings.TrimPrefix(req.Subject(), readPrefix), ".")
 	var sid, cid string
@@ -215,7 +215,7 @@ func (s *Service) serveDaemonRead(ctx context.Context, req *bus.ServiceRequest, 
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupDaemonReadAnswer, bool) {
 		return listenerwire.CatchupDaemonReadAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}
-	ctx, cancel, waitEnds := readBounds(storedReadCaller(ctx), time.Duration(request.WaitMs)*time.Millisecond)
+	ctx, cancel, waitEnds := readBounds(storedReadCaller(ctx), min(time.Duration(request.WaitMs)*time.Millisecond, cmp.Or(s.hooks.readWaitBound, waitBound)), cmp.Or(s.hooks.readsBound, readsBound))
 	defer cancel()
 	token := strings.TrimPrefix(req.Subject(), daemonReadPrefix)
 	if subject, err := native.DaemonReadSubject(token); err != nil || subject != req.Subject() {
@@ -489,15 +489,16 @@ type readStart struct {
 }
 
 // readBounds bounds a read from the moment its endpoint takes the request: its wait ends at
-// waitEnds, within wait and never past waitBound, and the ctx it answers ends readsBound after that,
-// or at a stored read's request_time (headWriteBound) where that comes first, so every read the
-// request makes, those that decide its scope and visibility among them, ends within the read's
-// service bound, and a stored read still reading at its request_time answers unavailable then (R7).
+// waitEnds, within wait and never past waitBound, and the ctx it answers ends reads after that,
+// readsBound or a test's own (SetStoredReadReadsBound), or at a stored read's request_time
+// (headWriteBound) where that comes first, so every read the request makes, those that decide its
+// scope and visibility among them, ends within the read's service bound, and a stored read still
+// reading at its request_time answers unavailable then (R7).
 // The start rule on request_time (Values.check) leaves a stored read at least landing_wait past
 // its whole wait for the read made as the wait ends and its read fence after it.
-func readBounds(ctx context.Context, wait time.Duration) (context.Context, context.CancelFunc, time.Time) {
+func readBounds(ctx context.Context, wait, reads time.Duration) (context.Context, context.CancelFunc, time.Time) {
 	waitEnds := time.Now().Add(min(wait, waitBound))
-	deadline := waitEnds.Add(readsBound)
+	deadline := waitEnds.Add(reads)
 	if requestTime, ok := ctx.Value(headWriteDeadlineKey{}).(time.Time); ok && requestTime.Before(deadline) {
 		deadline = requestTime
 	}

@@ -166,10 +166,14 @@ func TestARefundGivesTheUnstoredChargeBackOnce(t *testing.T) {
 }
 
 func TestARefundLandsOnTheNextConnection(t *testing.T) {
+	const requestTime = 2 * time.Second
 	for _, shape := range []string{"early", "at_request_time", "with_charge_answer"} {
 		t.Run(shape, func(t *testing.T) {
 			f := newBudgetFaultRig(t)
 			standbyBudgetReplica(t, f.r, replicaConfig{})
+			if shape == "at_request_time" {
+				catchup.SetRequestTimeForTest(f.a.service, requestTime)
+			}
 			var ended atomic.Bool
 			var original atomic.Pointer[bus.Client]
 			charged := make(chan struct{})
@@ -182,7 +186,7 @@ func TestARefundLandsOnTheNextConnection(t *testing.T) {
 				if write.Subject == f.subject() && err == nil && ended.CompareAndSwap(false, true) {
 					original.Store(client)
 					if shape == "at_request_time" {
-						timer := time.NewTimer(30100 * time.Millisecond)
+						timer := time.NewTimer(requestTime + 500*time.Millisecond)
 						go func() { <-timer.C; client.Close(); close(charged) }()
 						return ack, err
 					}
@@ -201,7 +205,7 @@ func TestARefundLandsOnTheNextConnection(t *testing.T) {
 			if err != nil || refusal.Refused != native.ContextRefusalUnavailable {
 				t.Fatalf("ended attempt answered %s, %v", answer.body, err)
 			}
-			f.refunded()
+			f.settled(f.a.service)
 			if catchup.PinnedClientForTest(f.a.service) == original.Load() {
 				t.Error("refund used the ended pinned connection")
 			}
