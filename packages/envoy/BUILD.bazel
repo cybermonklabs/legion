@@ -1,4 +1,5 @@
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
+load("@rules_oci//oci:defs.bzl", "oci_load")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
@@ -12,6 +13,7 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":image_targets.bzl", "envoy_images")  # keep
 
 # gazelle:exclude intake_image_test.go
+# gazelle:exclude intake_root_test.go
 
 all_files()
 
@@ -132,10 +134,60 @@ _INTAKE_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
         ],
     )
     for arch, cpu in [
-        ("amd64", "@platforms//cpu:x86_64"),
         ("arm64", "@platforms//cpu:aarch64"),
     ]
 ]
+
+# keep
+oci_load(
+    name = "intake_receiver_test_archive",
+    image = ":intake_receiver_image",
+    repo_tags = ["intake-receiver-test:local"],
+)
+
+# keep
+filegroup(
+    name = "intake_receiver_test_tar",
+    srcs = [":intake_receiver_test_archive"],
+    output_group = "tarball",
+)
+
+# keep
+go_test(
+    name = "intake_receiver_image_amd64",
+    size = "medium",
+    srcs = ["intake_root_test.go"],
+    data = [
+        ":intake_receiver_test_tar",
+        "//bazel/tools:crane",
+        "@bubblewrap//:bwrap",
+    ],
+    deadline = 120,
+    env = {
+        "INTAKE_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)",
+        "INTAKE_CRANE": "$(rlocationpath //bazel/tools:crane)",
+        "INTAKE_IMAGE_ARCHIVE": "$(rlocationpath :intake_receiver_test_tar)",
+    },
+    services = ["nats_jetstream"],
+    tagged = "intake_image",
+    tags = [
+        "block-network",
+        "requires-userns",
+        "x86_64",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    tools = ["tar"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/intake/intaketest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
 
 # keep
 genrule(

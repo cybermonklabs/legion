@@ -1,0 +1,46 @@
+name: Receiver image root probe
+on:
+  push:
+    branches: [scratch/infra-6469-intake-root-probe]
+permissions:
+  contents: read
+cache-mode: read
+jobs:
+  receiver-root:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+      - name: Run only the sealed receiver image test
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          base=$(git rev-parse "$sha^1")
+          export LEGION_BASE_SHA=$base LEGION_BASE_KIND=parent
+          export LEGION_BASE_SNAPSHOTS="$RUNNER_TEMP/change-base"
+          python3 bazel/stage-change-base.py --fetch-missing-blobs "$base" "$LEGION_BASE_SNAPSHOTS"
+          cpus=$(python3 - <<'PY'
+          import os
+          cpu = sorted(os.sched_getaffinity(0))[:4]
+          assert len(cpu) == 4, cpu
+          print(','.join(map(str, cpu)))
+          PY
+          )
+          printf 'receiver probe: %s on %s, CPUs %s\n' "$sha" "$ImageOS" "$cpus"
+          taskset -c "$cpus" bazel test --config=ci --jobs=4 --local_resources=cpu=4 --strategy=TestRunner=linux-sandbox \
+            --nocache_test_results --runs_per_test=1 --flaky_test_attempts=1 --test_output=all \
+            --build_metadata="COMMIT_SHA=$sha" --build_event_json_file="$RUNNER_TEMP/receiver-bep.json" \
+            //packages/envoy:intake_receiver_image_amd64
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: receiver-bep
+          path: ${{ runner.temp }}/receiver-bep.json
+          if-no-files-found: error
