@@ -28,8 +28,18 @@ require() {
   done
 }
 
+# Every run of this repository that builds or tests uses the cache, with one credential: the one R2
+# key reads and writes the R2 bucket, so no list of refs is kept here. A fork's run gets no secret,
+# and runs uncached. A run Dependabot starts gets the Dependabot secret store, which holds no cache
+# setting, so it runs uncached as a fork's does. The cache needs all four R2 settings: with
+# REQUIRE_REMOTE_CACHE=true (ci.yaml), any other run that lacks one of them fails, naming each one
+# it lacks.
 decide() {
   require GITHUB_OUTPUT REPOSITORY
+  case "${REQUIRE_REMOTE_CACHE:-false}" in
+    true | false) ;;
+    *) usage ;;
+  esac
   case "${BUILDS:-}" in
     true) ;;
     false)
@@ -44,6 +54,11 @@ decide() {
     echo "use=false" >> "$GITHUB_OUTPUT"
     return
   fi
+  if [ "${ACTOR:-}" = 'dependabot[bot]' ]; then
+    echo "setup-bazel: no remote cache: Dependabot started this run, and its secret store holds no cache setting"
+    echo "use=false" >> "$GITHUB_OUTPUT"
+    return
+  fi
   local name
   local -a empty=()
   for name in LEGION_CACHE_R2_ENDPOINT LEGION_CACHE_R2_BUCKET LEGION_CACHE_R2_ACCESS_KEY_ID \
@@ -55,6 +70,11 @@ decide() {
       echo "use=true" >> "$GITHUB_OUTPUT"
       return
       ;;
+  esac
+  if [ "${REQUIRE_REMOTE_CACHE:-false}" = true ]; then
+    fail "this run is neither from a fork nor started by Dependabot, so it must use the remote cache, and ${empty[*]} $([ "${#empty[@]}" = 1 ] && echo is || echo are) empty: set the repository secret of each name"
+  fi
+  case "${#empty[@]}" in
     4) echo "setup-bazel: no remote cache: the four R2 settings are empty" ;;
     *) echo "::warning::setup-bazel: the R2 cache needs ${empty[*]} as well, so this job does not use it" ;;
   esac
@@ -179,15 +199,8 @@ start() {
   # - A lookup that misses or fails runs the action here (RemoteSpawnCache.lookup). So does a
   #   lookup when the cache's capabilities could not be read, with --remote_local_fallback and
   #   --incompatible_remote_local_fallback_for_remote_cache; without both, that fails the action.
-  # - A hit downloads only what Bazel's default --remote_download_outputs=toplevel and the regex
-  #   below ask for: top-level outputs, since steps run binaries a `bazel build` made, and each
-  #   test's testlogs, which the job's steps read from the runner.
-  #   Every other output stays in the cache until an action that runs here needs it as an input.
-  #   If that download fails, AbstractActionInputPrefetcher reports the input lost, and
-  #   .bazelrc's build:ci --rewind_lost_inputs runs the actions that make it again inside the same
-  #   command; a test leg's ordinary run turns off Bazel's restart of the whole command
-  #   (--experimental_remote_cache_eviction_retries=0), which would truncate its BEP file
-  #   (.github/scripts/ci-leg.sh ordinary). A loss rewinding cannot recover still fails the job.
+  # - With minimal downloads, cached outputs stay remote until a local action needs them.
+  #   Bazel rewinds actions whose inputs disappeared and retries a cache-evicted build.
   # Each remote call has --remote_timeout as its deadline, and the read of one blob is one call
   # (GrpcCacheClient.bsAsyncStub): the largest test link input is about 643 MiB
   # (//packages/envoy/infra/host:host_test's GoLink), which a runner reads in about 15 s at the
@@ -201,12 +214,12 @@ start() {
   # 8.9.0's default so that an upgrade that changes the default does not move the bound). Bazel's
   # default of 100 connections lets a command hold 10,000, and its input prefetcher
   # (AbstractActionInputPrefetcher.prefetchFiles) asks for every input a local action lacks at once.
+  # bazel-remote holds a read buffer, a gRPC send buffer and a zstd decoder per blob read in flight.
   # A call's --remote_timeout starts once it holds a slot (GrpcCacheClient makes its stubs inside
   # withChannelFuture), so a call that waits for a slot does not time out on the wait.
   {
     echo "common --remote_cache=grpc://$grpc"
     echo "common --remote_upload_local_results=true"
-    echo "common --remote_download_regex=.*testlogs/.*"
     echo "common --remote_local_fallback"
     echo "common --incompatible_remote_local_fallback_for_remote_cache"
     echo "common --remote_timeout=120s"
@@ -377,6 +390,32 @@ drain_downloads() {
   ' <(find "$2" -type f -printf '%P %s\n' 2>/dev/null) "$1"
 }
 
+cache_health() {
+  if [ "$#" -eq 0 ]; then
+    echo "setup-bazel remote-cache-degraded=0"
+    return
+  fi
+  local reasons
+  printf -v reasons '%s; ' "$@"
+  reasons=${reasons%; }
+  printf '::warning::setup-bazel: remote cache degraded: %s. Do not treat this run as a healthy cache measurement.\n' "$reasons"
+  echo "setup-bazel remote-cache-degraded=1"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    printf '### Remote cache degraded\n\n%s. The build and test verdict is separate from cache reuse.\n' "$reasons" >>"$GITHUB_STEP_SUMMARY"
+  fi
+}
+
+backend_read_failures() {
+  awk "$log_awk"'
+    index($0, "S3 DOWNLOAD ") {
+      split(after("S3 DOWNLOAD "), field, " ")
+      if (object(field[2]) != "" && field[3] != "OK" &&
+          !(field[3] == "NOT" && field[4] == "FOUND")) failures++
+    }
+    END { print failures + 0 }
+  ' "$1"
+}
+
 # Waits for the uploads the job's bazel-remote has queued, for at most BAZEL_REMOTE_DRAIN_SECONDS
 # (60 by default): the runner ends bazel-remote with the job, and an upload still queued then is
 # lost. At the bound, or once bazel-remote is gone, it warns with the counts of the uploads it
@@ -394,11 +433,17 @@ drain() {
   local seconds=${BAZEL_REMOTE_DRAIN_SECONDS:-60} log="$RUNNER_TEMP/bazel-remote.log"
   local pid stamp deadline counts pending=0 failed=0 dropped=0 accepted=0 stored=0 waited=false
   local alive build test unread downloads bytes
+  local read_failures invocation
+  local -a reasons=()
   [[ $seconds =~ ^[0-9]+$ ]] ||
     fail "BAZEL_REMOTE_DRAIN_SECONDS is '$seconds', not a whole number of seconds"
   seconds=$((10#$seconds))
-  if [ ! -f "$RUNNER_TEMP/bazel-remote.pid" ] || [ ! -f "$log" ]; then
+  if [ ! -e "$RUNNER_TEMP/bazel-remote.pid" ] && [ ! -e "$log" ]; then
     return 0
+  fi
+  if [ ! -r "$RUNNER_TEMP/bazel-remote.pid" ] || [ ! -r "$log" ]; then
+    cache_health "the cache process record or log is missing"
+    return
   fi
   read -r pid stamp < "$RUNNER_TEMP/bazel-remote.pid"
   deadline=$((SECONDS + seconds))
@@ -410,19 +455,26 @@ drain() {
     counts=$(drain_counts "$log")
     read -r pending failed dropped accepted stored <<< "$counts"
     [ "$pending" -gt 0 ] || break
-    if [ "$alive" = false ]; then
-      echo "setup-bazel: bazel-remote no longer runs, so no upload it still had queued can finish"
-      break
-    fi
+    [ "$alive" = true ] || break
     [ "$SECONDS" -lt "$deadline" ] || break
     waited=true
     sleep 0.2
   done
   if [ "$pending" -gt 0 ] || [ "$failed" -gt 0 ] || [ "$dropped" -gt 0 ]; then
-    echo "::warning::setup-bazel: remote cache drain ended with $pending upload(s) not shown finished within ${seconds}s, $failed failed and $dropped dropped (queue full)"
+    reasons+=("upload drain: $pending unfinished within ${seconds}s, $failed failed, $dropped dropped")
   elif [ "$waited" = true ]; then
     echo "setup-bazel: remote cache drain: every queued upload is stored"
   fi
+  [ "$alive" = true ] || reasons+=("the cache process stopped")
+  read_failures=$(backend_read_failures "$log")
+  if [ "$read_failures" -gt 0 ]; then
+    reasons+=("$read_failures backend read failure(s)")
+  fi
+  for invocation in "$RUNNER_TEMP/bazel-build.log" "$RUNNER_TEMP/bazel-test.log"; do
+    if [ -f "$invocation" ] && grep -Fq 'WARNING: Remote Cache:' "$invocation"; then
+      reasons+=("Bazel reported a cache failure in ${invocation##*/}")
+    fi
+  done
   echo "setup-bazel remote-cache-uploads: accepted=$accepted stored=$stored pending=$pending failed=$failed dropped=$dropped"
   counts=$(drain_hits "$log" "$RUNNER_TEMP/bazel-remote")
   read -r build test unread <<< "$counts"
@@ -430,6 +482,7 @@ drain() {
   counts=$(drain_downloads "$log" "$RUNNER_TEMP/bazel-remote")
   read -r downloads bytes unread <<< "$counts"
   echo "setup-bazel remote-cache-s3-downloads: downloads=$downloads bytes=$bytes unread=$unread"
+  cache_health "${reasons[@]}"
 }
 
 verb=${1:-}

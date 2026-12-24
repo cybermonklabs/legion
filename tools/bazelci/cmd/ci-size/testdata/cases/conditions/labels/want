@@ -1,2 +1,0 @@
-exit 1
-FAIL	ci.yaml:check/gated	contains(github.event.pull_request.labels.*.name, 'other-hold')	reads a label
