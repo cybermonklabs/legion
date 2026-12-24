@@ -61,11 +61,64 @@ STUB
 chmod +x "$work/bazel"
 
 cat > "$work/check.py" <<'PY'
-from functools import partial
+from functools import cache, partial
+from hashlib import sha256
+from pathlib import Path
+import re
 import runpy
+import subprocess
+import sys
+from types import SimpleNamespace
 
 import go_build_tags
 
+listing_dir = Path(__file__).with_name("go-listings")
+listing_dir.mkdir(exist_ok=True)
+list_prefix = ["go", "list", "-e", "-find", f"-json=Dir,{','.join(go_build_tags.LISTED)}", "-tags"]
+bazel_stub_variables = {"STUB_LOG", "STUB_QUERY", "STUB_FAIL"}
+
+
+@cache
+def fixture_module_inputs(module):
+    manifest = (module / "go.mod").read_bytes()
+    if not re.fullmatch(rb"module \S+\n\ngo [0-9.]+\n", manifest):
+        return None
+    if any((directory / "go.work").is_file() for directory in (module, *module.parents)):
+        return None
+    go_sum = module / "go.sum"
+    sources = [(path.relative_to(module).as_posix(), path.read_bytes())
+               for path in sorted(module.rglob("*.go")) if path.is_file()]
+    return sha256(repr((manifest, go_sum.read_bytes() if go_sum.is_file() else None, sources)).encode()).digest()
+
+
+def run_go(command, *, cwd, env, **kwargs):
+    local_listing = command[:6] == list_prefix and all(
+        arg == "." or (arg.startswith("./") and ".." not in Path(arg).parts and "..." not in arg)
+        for arg in command[7:]
+    )
+    if ((not local_listing and command != ["go", "tool", "dist", "list"])
+            or env.get("GOFLAGS") or env.get("GOWORK", "auto") not in {"auto", "off"}):
+        return subprocess.run(command, cwd=cwd, env=env, **kwargs)
+    module = Path(cwd).resolve()
+    inputs = fixture_module_inputs(module)
+    if inputs is None:
+        return subprocess.run(command, cwd=cwd, env=env, **kwargs)
+    go_env = sorted((name, value) for name, value in env.items() if name not in bazel_stub_variables)
+    key = sha256(repr((str(module), inputs, command, go_env)).encode()).hexdigest()
+    listing = listing_dir / key
+    try:
+        return subprocess.CompletedProcess(command, 0, listing.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        pass
+    result = subprocess.run(command, cwd=cwd, env=env, stderr=subprocess.PIPE, **kwargs)
+    if result.stderr:
+        sys.stderr.write(result.stderr)
+    elif result.returncode == 0:
+        listing.write_text(result.stdout, encoding="utf-8")
+    return result
+
+
+go_build_tags.subprocess = SimpleNamespace(run=run_go, PIPE=subprocess.PIPE)
 go_build_tags.go = partial(go_build_tags.go, GOMAXPROCS="1")
 
 runpy.run_path("bazel/go/go_name_lists.py", run_name="__main__")

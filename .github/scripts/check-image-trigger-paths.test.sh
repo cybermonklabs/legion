@@ -98,6 +98,7 @@ fixture() {
 cat > "$work/checker.py" <<'PY'
 import functools
 import os
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -105,35 +106,78 @@ from pathlib import Path
 import yaml
 
 work = Path(sys.argv[1])
+output_path = work / "output"
+captured = {}
+capture_heredoc = r"""
+python3() {
+    [[ $# == 0 && ${PYTHONDONTWRITEBYTECODE:-} == 1 ]] || return 125
+    printf '%s\0%s\0' "$PWD" "$PYTHONPATH" >&3
+    cat >&3
+}
+export -f python3
+exec "$1" 3>&1 >&2
+"""
 
 
-@functools.lru_cache(maxsize=2)
+@functools.cache
 def compile_checker(source):
     return compile(source, "<stdin>", "exec")
 
 
-for request in sys.stdin:
-    if request == "stop\n":
+def import_paths(pythonpath):
+    return [os.path.abspath(path) for path in pythonpath.split(os.pathsep)] if pythonpath else []
+
+
+caller_pythonpath = os.environ.get("PYTHONPATH", "")
+checker_pythonpath = os.pathsep.join(filter(None, (".github/scripts", caller_pythonpath)))
+inherited_paths = set(import_paths(caller_pythonpath))
+stdin_path = [""] if sys.path[0] == str(work.resolve()) else []
+base_path = [path for path in sys.path[len(stdin_path):] if path not in inherited_paths]
+
+
+def load_checker(root):
+    script = root / ".github/scripts/check-image-trigger-paths.sh"
+    wrapper = script.read_bytes()
+    if wrapper not in captured:
+        result = subprocess.run(
+            ["bash", "-c", capture_heredoc, "capture-checker", script],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+        )
+        if result.returncode or result.stderr or result.stdout.count(b"\0") != 2:
+            raise RuntimeError(
+                f"{script}: expected one quiet Python heredoc "
+                f"(exit {result.returncode}): {os.fsdecode(result.stderr)}"
+            )
+        pwd, pythonpath, source = result.stdout.split(b"\0")
+        if pwd != os.fsencode(root) or pythonpath != os.fsencode(checker_pythonpath) or not source:
+            raise RuntimeError(f"{script}: unexpected Python working directory, import path or empty source")
+        captured[wrapper] = compile_checker(source)
+    return captured[wrapper]
+
+
+for request in sys.stdin.buffer:
+    if request == b"stop\n":
         break
-    code = compile_checker((work / "source.py").read_bytes())
+    root = Path(os.fsdecode(request.removesuffix(b"\n")))
+    code = load_checker(root)
     child = os.fork()
     if child == 0:
-        with open(os.devnull, "rb") as empty, (work / "output").open("wb") as output:
+        with open(os.devnull, "rb") as empty, output_path.open("wb") as output:
             os.dup2(empty.fileno(), 0)
             os.dup2(output.fileno(), 1)
             os.dup2(output.fileno(), 2)
-        root, pythonpath, _ = (work / "request").read_bytes().split(b"\0")
         os.chdir(root)
-        os.environb.update({b"PWD": root, b"PYTHONPATH": pythonpath})
-        sys.path[:1] = ["", *os.fsdecode(pythonpath).split(os.pathsep)]
-        sys.argv[:] = ["-"]
+        os.environ.update(PWD=str(root), PYTHONPATH=checker_pythonpath, PYTHONDONTWRITEBYTECODE="1")
+        sys.path[:] = [*stdin_path, *import_paths(checker_pythonpath), *base_path]
+        sys.argv[:] = [""]
         main = types.ModuleType("__main__")
         main.__file__ = "<stdin>"
         sys.modules["__main__"] = main
         exec(code, vars(main))
         sys.exit(0)
     status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
-    print(status if status >= 0 else 128 - status, flush=True)
+    print(status if status >= 0 else 128 - status, output_path.stat().st_size, flush=True)
 PY
 mkfifo "$work/requests" "$work/replies"
 python3 -B "$work/checker.py" "$work" < "$work/requests" > "$work/replies" &
@@ -145,29 +189,33 @@ run_check_cli() {
   out=$("$1/.github/scripts/check-image-trigger-paths.sh" 2>&1) || status=$?
 }
 
+check_cli_parity() {
+  local description=$1 root=$2 cli_status=0 cli_out
+  "$root/.github/scripts/check-image-trigger-paths.sh" > "$work/cli-output" 2>&1 || cli_status=$?
+  cli_out=$(<"$work/cli-output")
+  if [[ $status != "$cli_status" || $out != "$cli_out" ]] ||
+    ! cmp -s "$work/output" "$work/cli-output"; then
+    printf '  FAIL: %s disagrees with the direct checker (fast status %s, direct status %s).\n' \
+      "$description" "$status" "$cli_status" >&2
+    return 1
+  fi
+  printf '  PARITY: %s matches the direct checker status and output byte for byte.\n' "$description"
+}
+
 run_check() {
-  status=0
-  out=$(
-    python3() {
-      local result
-      if (( $# != 0 )); then
-        printf 'The image checker runner expects Python source on stdin without arguments.\n' >&2
-        return 125
-      fi
-      cat > "$IMAGE_CHECK_WORK/source.py"
-      printf '%s\0%s\0' "$PWD" "$PYTHONPATH" > "$IMAGE_CHECK_WORK/request"
-      printf 'check\n' >&3
-      if ! IFS= read -r result <&4; then
-        printf 'The image checker runner exited without a result.\n' >&2
-        return 125
-      fi
-      cat "$IMAGE_CHECK_WORK/output"
-      return "$result"
-    }
-    export -f python3
-    IMAGE_CHECK_WORK="$work" "$1/.github/scripts/check-image-trigger-paths.sh" \
-      3>&"$checker_requests" 4<&"$checker_replies" 2>&1
-  ) || status=$?
+  local size
+  printf '%s\n' "$1" >&"$checker_requests"
+  if ! IFS=' ' read -r status size <&"$checker_replies"; then
+    printf 'The image checker runner exited without a result for %s.\n' "$1" >&2
+    return 125
+  fi
+  out=
+  if (( size > 0 )); then
+    LC_ALL=C IFS= read -r -N "$size" out < "$work/output"
+    while [[ $out == *$'\n' ]]; do
+      out=${out%$'\n'}
+    done
+  fi
 }
 
 # has_line <text> <line>: true/false for check; whether one line of the text is exactly <line>.
@@ -269,6 +317,7 @@ root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it checked" "$(contains "$out" 'docker/Dockerfile: checked 5 inputs (7 files) against .github/workflows/image.yaml on.push.paths')"
+check_cli_parity "the successful fixture" "$root"
 
 echo "case: a file the .dockerignore drops needs no filter, and one it keeps does"
 root=$(fixture dockerignore-applied)
@@ -1239,6 +1288,7 @@ run_check "$root"
 check "the trigger owes it coverage once listed" "$(is "$status" 1)"
 check "  and names the file the trigger leaves out" \
   "$(contains "$out" "does not cover scripts/recipe.py (computed into this build's inputs): scripts/recipe.py is built into the image")"
+check_cli_parity "the failed fixture with a computed input" "$root"
 
 root=$(fixture computed-input-covered)
 mkdir -p "$root/scripts"
