@@ -87,36 +87,10 @@ daemon_go_nats_server() {
   daemon_go_nats_build "$dir"
 }
 
-# daemon_go_nats_build <dir>: builds at <dir>/nats-server the nats-server that
-# packages/envoy/go.mod of the checkout in the current directory names:
-# github.com/nats-io/nats-server/v2 at the module and version its replace gives where it has one,
-# else at the version its require gives, raised to the stock release v2.15.4 where that require is
-# older or missing. So the Job runs the server REF's own module pins: the nats-server fork whose
-# release the nats-hub image (//bazel/images/nats-hub) runs, where REF's go.mod replaces
-# nats-server with it, and otherwise the release its require names, or v2.15.4, the daemon
-# testnats Release, where that release is older or go.mod requires none: an older unreplaced
-# require can be below the oldest server the daemon's testnats pool accepts (oldestServer), and
-# with no require `go build -mod=mod` would take whatever release the module proxy calls newest.
-# The comparison is semantic versioning's (v2.9.29 and v2.15.4-RC.1 come before v2.15.4), and
-# `go mod edit` reads and raises the require, or adds it, with no network. The build reads a copy
-# of go.mod and go.sum (-modfile), the raise edits only that copy, and the build may add sums to the
-# copy (GOFLAGS=-mod=mod), because the go.sum of a REF whose go.mod does not name nats-server as a
-# tool need not hold the sum of every module the server's command imports; the checkout's own
-# files stay as they are. GOWORK=off, which -modfile needs, also keeps go.work's other modules out
-# of the build. The build uses no cgo (CGO_ENABLED=0), so the binary runs on the worker image
-# whatever its C library, and the client's copy and a node's own build are the same build. Where
-# the build succeeds, it prints one line: the binary's --version, the module and version
-# `go version -m` reads in it, and the require it raised where it raised one. Where it fails, the
-# build's output and a line saying so go to standard error.
 daemon_go_nats_build() {
   local dir=$1 module=github.com/nats-io/nats-server/v2 stock=v2.15.4 copy older='' said='' status=0 version built from
   case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
   copy=$(mktemp -d) || return 1
-  # older: the version go.mod requires nats-server at, or none where it requires none, where no
-  # replace names nats-server and that version comes before $stock; otherwise empty. release reads
-  # a version as its major, minor and patch, then 0 for a prerelease and 1 for a release, which
-  # jq's array order compares as semantic versioning orders them; a build suffix (+...) does not
-  # count.
   cp packages/envoy/go.mod "$copy/go.mod" &&
     { [ ! -f packages/envoy/go.sum ] || cp packages/envoy/go.sum "$copy/go.sum"; } &&
     older=$(go mod edit -json "$copy/go.mod" | jq -r --arg module "$module" --arg stock "$stock" '
@@ -135,8 +109,6 @@ daemon_go_nats_build() {
     echo 'the nats-server packages/envoy/go.mod names could not be built (above)' >&2
     return "$status"
   fi
-  # The build information's mod line, the module the server's main package is in, and the
-  # replacement on the line after it where there is one.
   if ! version=$("$dir/nats-server" --version) ||
     ! built=$(go version -m "$dir/nats-server" | awk -v module="$module" '
       held && $1 == "=>" { line = line " => " $2 " " $3 }
