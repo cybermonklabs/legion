@@ -668,16 +668,20 @@ func notificationFaults(row topology.Store) []string {
 	if config.SubjectDeleteMarkerTTL != 0 {
 		fault("a subject delete-marker TTL %s", config.SubjectDeleteMarkerTTL)
 	}
-	held := []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>", "notifications.envoy.mark.owner.>", "notifications.envoy.ownerwake.>"}
-	if !slices.Equal(row.HeldSubjects, held) {
-		fault("held subjects %v, want %v", row.HeldSubjects, held)
+	lanes := []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"}
+	if !slices.Equal(row.HeldSubjects, lanes) {
+		fault("held subjects %v, want the keyed lanes %v", row.HeldSubjects, lanes)
 	}
-	for _, subject := range row.HeldSubjects {
+	owners := []string{"notifications.envoy.mark.owner.>", "notifications.envoy.ownerwake.>"}
+	if !slices.Equal(row.CreateOnlySubjects, owners) {
+		fault("create-only subjects %v, want the owner captures %v", row.CreateOnlySubjects, owners)
+	}
+	for _, subject := range slices.Concat(row.HeldSubjects, row.CreateOnlySubjects) {
 		if !slices.Contains(config.Subjects, subject) {
 			fault("held subject %s outside the row's subjects", subject)
 		}
-		if slices.Contains(row.CreateConfig().Subjects, subject) {
-			fault("a create sends the held subject %s", subject)
+		if slices.Contains(row.CreateConfig().Subjects, subject) != slices.Contains(owners, subject) {
+			fault("a create sends %s: %t", subject, slices.Contains(row.CreateConfig().Subjects, subject))
 		}
 	}
 	return found
@@ -698,6 +702,7 @@ func TestTheNotificationRowHoldsItsBehavioralContract(t *testing.T) {
 		{"no fast batches", func(row *topology.Store) { row.AllowBatched = false }},
 		{"atomic batches", func(row *topology.Store) { row.AllowAtomic = true }},
 		{"a held capture applied", func(row *topology.Store) { row.HeldSubjects = row.HeldSubjects[1:] }},
+		{"no owner captures on a create", func(row *topology.Store) { row.CreateOnlySubjects = nil }},
 	} {
 		faulted := rowNamed(t, topology.Stream)
 		stream := *faulted.Stream
@@ -855,13 +860,16 @@ func TestOnlyTheReadersBucketsAndTheNotificationStreamCarryAStreamID(t *testing.
 }
 
 type pinnedStore struct {
-	Name         string                `json:"name"`
-	BackedUp     bool                  `json:"backed_up,omitempty"`
-	Config       nats.StreamConfig     `json:"config"`
-	AllowAtomic  bool                  `json:"allow_atomic,omitempty"`
-	AllowBatched bool                  `json:"allow_batched,omitempty"`
-	HeldSubjects []string              `json:"held_subjects,omitempty"`
-	Consumers    []nats.ConsumerConfig `json:"consumers,omitempty"`
+	Name               string                `json:"name"`
+	BackedUp           bool                  `json:"backed_up,omitempty"`
+	Config             nats.StreamConfig     `json:"config"`
+	AllowAtomic        bool                  `json:"allow_atomic,omitempty"`
+	AllowBatched       bool                  `json:"allow_batched,omitempty"`
+	HeldSubjects       []string              `json:"held_subjects,omitempty"`
+	CreateOnlySubjects []string              `json:"create_only_subjects,omitempty"`
+	Reserved           bool                  `json:"reserved,omitempty"`
+	Copied             bool                  `json:"copied,omitempty"`
+	Consumers          []nats.ConsumerConfig `json:"consumers,omitempty"`
 }
 
 type pinnedRendering struct {
@@ -874,7 +882,8 @@ func render(t *testing.T, stores []topology.Store, inputs topology.Inputs) pinne
 	t.Helper()
 	rendering := pinnedRendering{Version: topology.Version, Inputs: topology.InputsDigest(inputs)}
 	for _, store := range stores {
-		pinned := pinnedStore{Name: store.Name(), BackedUp: store.BackedUp, Config: store.Config(), AllowAtomic: store.AllowAtomic, AllowBatched: store.AllowBatched, HeldSubjects: store.HeldSubjects}
+		pinned := pinnedStore{Name: store.Name(), BackedUp: store.BackedUp, Config: store.Config(), AllowAtomic: store.AllowAtomic, AllowBatched: store.AllowBatched,
+			HeldSubjects: store.HeldSubjects, CreateOnlySubjects: store.CreateOnlySubjects, Reserved: store.Reserved, Copied: store.Copied}
 		for _, consumer := range store.Consumers {
 			pinned.Consumers = append(pinned.Consumers, consumer.Config)
 		}
@@ -1193,6 +1202,81 @@ func TestCopiedBucketsDeclareOnlySettingsTheirCreateCanSend(t *testing.T) {
 		if found := copiedBucketFaults(rows); len(found) != 1 ||
 			!strings.Contains(found[0], "KV_"+copied[0]) || !strings.Contains(found[0], control.field) {
 			t.Errorf("fault control: %s names %v, want the copied bucket alone", control.field, found)
+		}
+	}
+}
+
+func markedRows(stores []topology.Store, marked func(topology.Store) bool) []string {
+	var names []string
+	for _, store := range stores {
+		if marked(store) {
+			names = append(names, store.Name())
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func setRow(stores []topology.Store, name string, change func(*topology.Store)) {
+	for i := range stores {
+		if stores[i].Name() == name {
+			change(&stores[i])
+		}
+	}
+}
+
+// The rows marked Copied are the buckets a listener copies, bus.CopiedBuckets, each once, and no
+// other: no apply makes such a bucket, so a copied bucket left unmarked would be made again empty,
+// and a marked bucket no listener copies would never be made. The controls unmark one copied
+// bucket and mark another bucket.
+func TestTheCopiedRowsAreTheBucketsAListenerCopies(t *testing.T) {
+	t.Parallel()
+	copied := func(store topology.Store) bool { return store.Copied }
+	var want []string
+	for _, bucket := range bus.CopiedBuckets() {
+		want = append(want, "KV_"+bucket)
+	}
+	slices.Sort(want)
+	if got := markedRows(topology.Declared(), copied); !slices.Equal(got, want) {
+		t.Fatalf("the rows marked Copied are %v, want the buckets a listener copies, %v", got, want)
+	}
+	for _, control := range []struct {
+		name, row string
+		change    func(*topology.Store)
+	}{
+		{"a copied bucket unmarked", "KV_" + topology.RoleClaimBucket, func(row *topology.Store) { row.Copied = false }},
+		{"another bucket marked", "KV_" + topology.ListenerStateBucket, func(row *topology.Store) { row.Copied = true }},
+	} {
+		rows := topology.Declared()
+		setRow(rows, control.row, control.change)
+		if got := markedRows(rows, copied); slices.Equal(got, want) {
+			t.Errorf("control: %s still reads as the copied buckets, %v", control.name, got)
+		}
+	}
+}
+
+// The rows marked Reserved are ENVOY_MAILBOXES' and ENVOY_NOTIFICATIONS', the two that the topology
+// Job holds until its stack's cut, and no other. The controls unmark the notification stream and
+// mark the control stream.
+func TestTheReservedRowsAreTheMailboxAndNotificationStreams(t *testing.T) {
+	t.Parallel()
+	reserved := func(store topology.Store) bool { return store.Reserved }
+	want := []string{"ENVOY_MAILBOXES", "ENVOY_NOTIFICATIONS"}
+	rows := func() []topology.Store { return append(topology.Declared(), topology.MailboxFixedSettings()) }
+	if got := markedRows(rows(), reserved); !slices.Equal(got, want) {
+		t.Fatalf("the rows marked Reserved are %v, want %v", got, want)
+	}
+	for _, control := range []struct {
+		name, row string
+		change    func(*topology.Store)
+	}{
+		{"the notification stream unmarked", topology.Stream, func(row *topology.Store) { row.Reserved = false }},
+		{"the control stream marked", topology.ControlStream, func(row *topology.Store) { row.Reserved = true }},
+	} {
+		changed := rows()
+		setRow(changed, control.row, control.change)
+		if got := markedRows(changed, reserved); slices.Equal(got, want) {
+			t.Errorf("control: %s still reads as the reserved rows, %v", control.name, got)
 		}
 	}
 }

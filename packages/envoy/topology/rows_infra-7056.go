@@ -27,6 +27,7 @@ func rowsINFRA7056() []Store {
 			Writer:    "the listener with the GitHub webhook route (internal/cistore)",
 			WriteRule: "one record per commit of a pull request, expiring a week after its last change",
 			BackedUp:  true,
+			Copied:    true,
 			Measured:  &MeasuredStore{Bytes: 1_191_336_906, Subjects: 105_716, EvaluatedAt: measuredAt},
 			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes over testdata/measured-2026-12-10.json: ⌈10 × 1,191,336,906 B ÷ 0.7⌉ = 16,230.68 MiB, so 16,231 MiB; the age is internal/bus.CIStateBucketMaxAge",
 		},

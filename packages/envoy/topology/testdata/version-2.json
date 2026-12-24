@@ -62,10 +62,13 @@
       "allow_batched": true,
       "held_subjects": [
         "notifications.envoy.brokerwake.\u003e",
-        "notifications.envoy.notice.\u003e",
+        "notifications.envoy.notice.\u003e"
+      ],
+      "create_only_subjects": [
         "notifications.envoy.mark.owner.\u003e",
         "notifications.envoy.ownerwake.\u003e"
       ],
+      "reserved": true,
       "consumers": [
         {
           "durable_name": "clickhouse-notifications",
@@ -394,7 +397,8 @@
           "envoy.topology.version": "2"
         },
         "allow_msg_ttl": false
-      }
+      },
+      "copied": true
     },
     {
       "name": "KV_envoy_sessions",
@@ -426,7 +430,8 @@
           "envoy.topology.version": "2"
         },
         "allow_msg_ttl": false
-      }
+      },
+      "copied": true
     },
     {
       "name": "KV_envoy_known_sessions",
@@ -458,7 +463,8 @@
           "envoy.topology.version": "2"
         },
         "allow_msg_ttl": false
-      }
+      },
+      "copied": true
     },
     {
       "name": "KV_envoy_roles",
@@ -490,7 +496,8 @@
           "envoy.topology.version": "2"
         },
         "allow_msg_ttl": false
-      }
+      },
+      "copied": true
     },
     {
       "name": "KV_envoy_ci_state",
@@ -522,7 +529,8 @@
           "envoy.topology.version": "2"
         },
         "allow_msg_ttl": false
-      }
+      },
+      "copied": true
     },
     {
       "name": "KV_envoy_webhook_redelivery",

@@ -2,6 +2,7 @@ package topology
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -122,10 +123,49 @@ func (c comparison[C]) differences(stream, consumer string) []Difference {
 	return append(differences, c.owed...)
 }
 
+func (c comparison[C]) owedDifferences(stream, consumer string) []Difference {
+	var owed []Difference
+	for _, key := range c.keys {
+		if key.owed != "" {
+			owed = append(owed, key.difference(stream, consumer))
+		}
+	}
+	return append(owed, c.owed...)
+}
+
+func (c comparison[C]) heldRefusals(stream, consumer string) []error {
+	var refusals []error
+	for _, field := range c.fields {
+		refusals = append(refusals, &Refusal{Difference: field.difference(stream, consumer), Reason: cmp.Or(field.refused, reservedHeld)})
+	}
+	for _, key := range c.keys {
+		if key.owed == "" {
+			refusals = append(refusals, &Refusal{Difference: key.difference(stream, consumer), Reason: cmp.Or(key.refused, reservedHeld)})
+		}
+	}
+	return refusals
+}
+
 const (
-	heldSubjectOwed = "only the held streams update adds this capture"
-	batchedOwed     = "the held streams update turns fast batch publishes on, since a listener build that updates the stream with nats.go's StreamConfig turns them off"
+	heldSubjectOwed   = "only the held streams update adds this keyed lane, with the stack's lane key set"
+	batchedOwed       = "the held streams update turns fast batch publishes on, since a listener build that updates the stream with nats.go's StreamConfig turns them off"
+	createOnlyRefused = "a create of the stream carries this capture, but only the held streams update adds it to a stream that exists"
 )
+
+func heldSubjectDifference(stream, subject string) Difference {
+	return Difference{Stream: stream, Field: "subjects", Declared: show(subject), Deployed: "absent", Owed: heldSubjectOwed}
+}
+
+func createdOwed(store topology.Store) []Difference {
+	var owed []Difference
+	if store.AllowBatched {
+		owed = append(owed, Difference{Stream: store.Name(), Field: "allow_batched", Declared: "true", Deployed: "absent", Owed: batchedOwed})
+	}
+	for _, subject := range store.HeldSubjects {
+		owed = append(owed, heldSubjectDifference(store.Name(), subject))
+	}
+	return owed
+}
 
 func unresolvedReason(store topology.Store) string {
 	bounds := make([]string, 0, len(store.OwedBy()))
@@ -152,7 +192,14 @@ func compareStream(store topology.Store, held rawConfig) (comparison[nats.Stream
 	for _, subject := range store.HeldSubjects {
 		if !slices.Contains(deployed.Subjects, subject) {
 			declared.Subjects = slices.DeleteFunc(declared.Subjects, func(s string) bool { return s == subject })
-			owed = append(owed, Difference{Stream: store.Name(), Field: "subjects", Declared: show(subject), Deployed: "absent", Owed: heldSubjectOwed})
+			owed = append(owed, heldSubjectDifference(store.Name(), subject))
+		}
+	}
+	var createOnly []string
+	for _, subject := range store.CreateOnlySubjects {
+		if !slices.Contains(deployed.Subjects, subject) {
+			declared.Subjects = slices.DeleteFunc(declared.Subjects, func(s string) bool { return s == subject })
+			createOnly = append(createOnly, subject)
 		}
 	}
 	rules := streamRules
@@ -178,6 +225,9 @@ func compareStream(store topology.Store, held rawConfig) (comparison[nats.Stream
 			}
 			c.Metadata[topology.StreamIDMetadataKey] = id.New()
 		})
+	}
+	for _, subject := range createOnly {
+		f.add("subjects", subject, shown("absent"), createOnlyRefused, nil)
 	}
 	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: holdStamps(f), keys: keys, owed: owed}, nil
 }

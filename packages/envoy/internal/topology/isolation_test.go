@@ -153,8 +153,9 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	return isolationService{entry: entries[0], token: "test-token-" + string(kind), inbox: inbox}
 }
 
-// Applying as the topology service creates every declared store and durable. Removing only
-// clickhouse-ci's create permission from a copy of the grant makes Apply fail at that publish.
+// Applying as the topology service creates every declared store and durable but the buckets a
+// listener copies, which the operator makes before it and the grant holds no create of. Removing
+// only clickhouse-ci's create permission from a copy of the grant makes Apply fail at that publish.
 func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	t.Parallel()
 	binary := isolationBinary(t)
@@ -169,11 +170,21 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	control := staticIdentity(t, "topology-without-consumer-create", natsgrant.TopologyInbox, restricted)
 	h := startIsolationHub(t, binary, []isolationService{service}, control)
 	conn, _ := service.connect(t, h.cluster.Servers[0].URL())
-	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared())
+	for _, store := range topology.Declared() {
+		if store.Copied {
+			config := store.CreateConfig().StreamConfig
+			_, err := h.admin.AddStream(&config, nats.Context(testwait.Context(t)))
+			require.NoError(t, err)
+		}
+	}
+	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.Options{})
 	require.NoError(t, err)
 	var made []reconcile.Change
 	var unresolved, owed []string
 	for _, store := range topology.Declared() {
+		if store.Copied {
+			continue
+		}
 		if store.Unresolved() {
 			unresolved = append(unresolved, store.Name())
 			continue
@@ -184,7 +195,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		}
 	}
 	changes = slices.DeleteFunc(changes, func(c reconcile.Change) bool {
-		if c.Owed != "" {
+		if c.Owed != "" && c.Field == "" {
 			owed = append(owed, c.Stream)
 		}
 		return c.Owed != ""
@@ -205,7 +216,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	defer cancel()
 	returned := make(chan error, 1)
 	go func() {
-		_, err := reconcile.Apply(ctx, limited, topology.Declared())
+		_, err := reconcile.Apply(ctx, limited, topology.Declared(), reconcile.Options{})
 		returned <- err
 	}()
 	create := createPrefix + "." + topology.CIEventsSubjects

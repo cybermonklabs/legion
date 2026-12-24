@@ -962,7 +962,9 @@ The authoritative inventory is `envoy-infra topology list --json`. The grant tak
 stores from `topology.Declared()` and publishes
 `$JS.API.INFO` and, for every declared stream (including `KV_<bucket>` and `OBJ_<bucket>`),
 `$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`
-by the stream's exact name; and for each declared consumer,
+by the stream's exact name, with no create of a bucket a listener copies (a `Copied` row:
+`KV_envoy_interests`, `KV_envoy_roles`, `KV_envoy_sessions`, `KV_envoy_known_sessions` and
+`KV_envoy_ci_state`), which only the operator makes; and for each declared consumer,
 `$JS.API.CONSUMER.INFO.<stream>.<durable>`, `$JS.API.CONSUMER.CREATE.<stream>.<durable>` and
 `$JS.API.CONSUMER.CREATE.<stream>.<durable>.>`, the last because nats.go sends the create of a
 consumer with one filter subject on the subject that ends in that filter. It subscribes its own

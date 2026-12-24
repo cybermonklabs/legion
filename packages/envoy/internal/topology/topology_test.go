@@ -245,8 +245,24 @@ func jetStreamOn(t *testing.T, url string) nats.JetStreamContext {
 
 func (h *hub) apply(t *testing.T, stores []topology.Store) ([]reconcile.Change, error) {
 	t.Helper()
-	changes, err := reconcile.Apply(testwait.Context(t), h.api, stores)
+	h.seedCopied(t, stores)
+	changes, err := reconcile.Apply(testwait.Context(t), h.api, stores, reconcile.Options{})
 	return slices.DeleteFunc(changes, func(c reconcile.Change) bool { return c.Owed != "" }), err
+}
+
+// seedCopied makes each bucket a listener copies among stores that the hub lacks, with its row's
+// configuration, as the operator's buckets create does before a stack's first apply: Apply makes
+// none.
+func (h *hub) seedCopied(t *testing.T, stores []topology.Store) {
+	t.Helper()
+	for _, store := range stores {
+		if !store.Copied {
+			continue
+		}
+		if _, _, err := reconcile.CreateOnly(testwait.Context(t), h.api, store); err != nil {
+			t.Fatalf("make the copied bucket %s: %v", store.Name(), err)
+		}
+	}
 }
 
 func (h *hub) applied(t *testing.T, stores []topology.Store) []reconcile.Change {

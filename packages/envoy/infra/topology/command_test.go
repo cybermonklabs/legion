@@ -5,12 +5,14 @@ package topology_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -46,6 +48,7 @@ const serverAuthorizationRefusal = "nats: Authorization Violation"
 
 type commandHub struct {
 	url, tokenFile, unlistedFile, seedFile, seed string
+	postCutSeedFile                              string
 	adminConn                                    *nats.Conn
 	admin                                        nats.JetStreamContext
 }
@@ -62,8 +65,17 @@ func writeFile(t *testing.T, dir, name, value string) string {
 	return path
 }
 
+// todaysApply sets the pod input under which apply applies every row with the pre-cut grant, as
+// on a stack with no callout under ENVOY_TOPOLOGY_HOLD=off.
+func todaysApply(t *testing.T) {
+	t.Helper()
+	t.Setenv("ENVOY_TOPOLOGY_CUT_STATE", "unset")
+	t.Setenv("ENVOY_TOPOLOGY_HOLD", "off")
+}
+
 func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 	t.Helper()
+	todaysApply(t)
 	keys := testnats.NewCalloutKeys(t)
 	keysDir, tokensDir := t.TempDir(), t.TempDir()
 	require.NoError(t, (testnats.CalloutKeys{
@@ -73,14 +85,17 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 	}).WriteSeeds(keysDir))
 	adminSeed, adminKey := testnats.User(t)
 	seed, public := testnats.User(t)
+	postCutSeed, postCutPublic := testnats.User(t)
 	grant := natsgrant.Topology()
+	postCut := slices.DeleteFunc(slices.Clone(grant.Publish), func(subject string) bool { return subject == command.ProbeSubject })
 	startCluster := testnats.LargeFileStoreLimit.StartClusterWithCallout
 	if runtime.GOOS == "linux" {
 		startCluster = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
 	}
 	cluster := startCluster(t, 3, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
-		testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})
+		testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe},
+		testnats.StaticUser{NKey: postCutPublic, Publish: postCut, Subscribe: grant.Subscribe})
 	url := cluster.Servers[0].URL()
 	conn, err := testnats.ConnectSeed(t, url, adminSeed, nats.Name(t.Name()+"/admin"))
 	require.NoError(t, err)
@@ -88,11 +103,17 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	h := &commandHub{url: url, adminConn: conn, admin: js, seed: seed,
-		tokenFile:    writeFile(t, tokensDir, listedAccount, listedToken),
-		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
-		seedFile:     writeFile(t, t.TempDir(), "topology.seed", seed)}
+		tokenFile:       writeFile(t, tokensDir, listedAccount, listedToken),
+		unlistedFile:    writeFile(t, tokensDir, unlistedAccount, unlistedToken),
+		seedFile:        writeFile(t, t.TempDir(), "topology.seed", seed),
+		postCutSeedFile: writeFile(t, t.TempDir(), "post-cut.seed", postCutSeed)}
+	for _, store := range topology.Declared() {
+		if store.Copied {
+			h.makeCopied(t, store)
+		}
+	}
 	if prepare {
-		_, err = reconcile.Apply(testwait.Context(t), conn, topology.Declared())
+		_, err = reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.Options{})
 		require.NoError(t, err)
 		h.settle(t)
 	}
@@ -101,6 +122,14 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 		"-service-tokens", tokensDir))
 	process.WaitForOutput(t, "calloutd: ready")
 	return h
+}
+
+// makeCopied makes the copied bucket of store with its row's configuration, as the operator's
+// buckets create does before a stack's first apply, since apply makes none.
+func (h *commandHub) makeCopied(t *testing.T, store topology.Store) {
+	t.Helper()
+	_, _, err := reconcile.CreateOnly(testwait.Context(t), h.adminConn, store)
+	require.NoError(t, err)
 }
 
 func (h *commandHub) settle(t *testing.T) {
@@ -146,7 +175,10 @@ func TestTopologyApplyLeavesTheControlStreamUnmadeAndExitsZero(t *testing.T) {
 func appliedLines() []string {
 	var applied []string
 	for _, store := range topology.Declared() {
-		if store.Unresolved() {
+		switch {
+		case store.Copied:
+			continue
+		case store.Unresolved():
 			applied = append(applied, "left stream "+store.Name()+" unmade: "+owedReason(store))
 			continue
 		}
@@ -156,6 +188,42 @@ func appliedLines() []string {
 		}
 	}
 	return applied
+}
+
+var owedFieldLine = regexp.MustCompile(`^left stream (\S+): (\S+) is (.*), declared (.*): owed, `)
+
+// storeLines are apply's lines but those of the fields it leaves owed (owedFields).
+func storeLines(stdout string) []string {
+	return slices.DeleteFunc(lines(stdout), owedFieldLine.MatchString)
+}
+
+// owedFields are the fields apply's lines leave owed, each as its stream, field and declared value.
+func owedFields(stdout string) []string {
+	var owed []string
+	for _, line := range lines(stdout) {
+		if match := owedFieldLine.FindStringSubmatch(line); match != nil {
+			owed = append(owed, match[1]+" "+match[2]+" "+match[4])
+		}
+	}
+	return owed
+}
+
+// wantOwedFields are the fields a hub apply made leaves owed: each stream's fast batches and each
+// of its keyed lanes.
+func wantOwedFields() []string {
+	var owed []string
+	for _, store := range topology.Declared() {
+		if store.Copied || store.Unresolved() {
+			continue
+		}
+		if store.AllowBatched {
+			owed = append(owed, store.Name()+" allow_batched true")
+		}
+		for _, subject := range store.HeldSubjects {
+			owed = append(owed, store.Name()+` subjects "`+subject+`"`)
+		}
+	}
+	return owed
 }
 
 func unmadeLines() []string {
@@ -169,6 +237,9 @@ func madeCount() int {
 func missingLines() []string {
 	var missing []string
 	for _, store := range topology.Declared() {
+		if store.Copied {
+			continue
+		}
 		owed := ""
 		if store.Unresolved() {
 			owed = ": owed, " + owedReason(store)
@@ -218,6 +289,8 @@ func (h *commandHub) watchWrites(t *testing.T) *writeWatch {
 	return w
 }
 
+// take returns the subject of each write request since the last take but the probe's: a create
+// whose body nats-server cannot parse, so it writes nothing.
 func (w *writeWatch) take(t *testing.T) []string {
 	t.Helper()
 	require.NoError(t, w.conn.FlushWithContext(testwait.Context(t)))
@@ -225,7 +298,9 @@ func (w *writeWatch) take(t *testing.T) []string {
 	for {
 		select {
 		case msg := <-w.messages:
-			subjects = append(subjects, msg.Subject)
+			if msg.Subject != command.ProbeSubject || json.Valid(msg.Data) {
+				subjects = append(subjects, msg.Subject)
+			}
 		default:
 			return subjects
 		}
@@ -260,14 +335,16 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	h := startHub(t, calloutBinary(t), false)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
-	require.Equal(t, appliedLines(), lines(stdout.String()))
+	require.Equal(t, appliedLines(), storeLines(stdout.String()))
+	require.Equal(t, wantOwedFields(), owedFields(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.NotContains(t, stdout.String()+stderr.String(), listedToken)
 	h.settle(t)
 	watch := h.watchWrites(t)
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
-	require.Equal(t, unmadeLines(), lines(stdout.String()))
+	require.Equal(t, unmadeLines(), storeLines(stdout.String()))
+	require.Equal(t, wantOwedFields(), owedFields(stdout.String()))
 	require.Empty(t, watch.take(t))
 	info, err := h.admin.StreamInfo(topology.MeasureStream, nats.Context(testwait.Context(t)))
 	require.NoError(t, err)
@@ -276,7 +353,7 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	watch.take(t)
 	stdout.Reset()
 	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
-	require.Equal(t, unmadeLines(), lines(stdout.String()))
+	require.Equal(t, unmadeLines(), storeLines(stdout.String()))
 	require.Len(t, lines(stderr.String()), 1)
 	for _, text := range []string{"ENVOY_MEASURE", "max_bytes", "2097152", "1048576", "never lowers a byte limit"} {
 		require.Contains(t, stderr.String(), text)
@@ -295,7 +372,7 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 		stdout.Reset()
 		stderr.Reset()
 		require.Equal(t, 1, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr))
-		require.Equal(t, unmadeLines(), lines(stdout.String()))
+		require.Equal(t, unmadeLines(), storeLines(stdout.String()))
 		require.Len(t, lines(stderr.String()), 2)
 		require.Contains(t, stderr.String(), "ENVOY_CI_EVENTS: max_bytes")
 		require.Contains(t, stderr.String(), "ENVOY_MEASURE: max_bytes")
@@ -464,7 +541,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					}
 					switch {
 					case wantCode == 0 && word == "apply":
-						require.Equal(t, appliedLines(), lines(stdout.String()))
+						require.Equal(t, appliedLines(), storeLines(stdout.String()))
 						h.settle(t)
 						require.Len(t, watch.take(t), madeCount())
 					case wantCode == 0:
@@ -490,7 +567,7 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 		args := []string{word, "--servers", h.url, "--seed-file", h.seedFile}
 		require.Equal(t, 0, command.Command(testwait.Context(t), args, &stdout, &stderr), stderr.String())
 		if word == "apply" {
-			require.Equal(t, appliedLines(), lines(stdout.String()))
+			require.Equal(t, appliedLines(), storeLines(stdout.String()))
 			h.settle(t)
 		} else {
 			requireOwedOnly(t, stdout.String())

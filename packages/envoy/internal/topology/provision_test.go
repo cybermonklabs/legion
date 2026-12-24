@@ -179,7 +179,7 @@ func TestApplyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity(t *tes
 	if !row.Unresolved() {
 		t.Fatalf("%s's row states a byte limit, want it unresolved", row.Name())
 	}
-	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row})
+	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{})
 	if err != nil || len(changes) != 1 || changes[0].Stream != row.Name() || changes[0].Owed == "" ||
 		!strings.Contains(changes[0].String(), row.Name()) || !strings.Contains(changes[0].Owed, "INFRA-8632") || !strings.Contains(changes[0].Owed, "INFRA-8633") {
 		t.Fatalf("apply returned %v (%v), want one change that leaves %s unmade and names what its owners owe", changes, err, row.Name())
@@ -231,7 +231,13 @@ func TestApplyMakesClickHouseNotificationsWithEveryFilter(t *testing.T) {
 	}
 }
 
-func TestApplyLeavesTheHeldCapturesAndFastBatchesToTheHeldUpdate(t *testing.T) {
+// Apply makes ENVOY_NOTIFICATIONS with every capture but its two keyed lanes, the owner captures
+// included, and with no fast batches, so that Check owes the lanes and the fast batches to the held
+// streams update and finds nothing else. On a stream that exists without an owner capture, Apply
+// adds none and refuses it, and Check names it as a difference, not as owed. Once the held update
+// adds all of them, Apply and Check find nothing. The break it catches is an owner capture left out
+// of the create or owed rather than refused, and a keyed lane made or refused.
+func TestApplyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdateAndRefusesAMissingOwnerCapture(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
 	row := rowNamed(t, topology.Stream)
@@ -241,9 +247,16 @@ func TestApplyLeavesTheHeldCapturesAndFastBatchesToTheHeldUpdate(t *testing.T) {
 		t.Fatalf("read %s: %v", row.Name(), err)
 	}
 	made := modern.CachedInfo().Config
-	for _, subject := range row.HeldSubjects {
+	lanes := []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"}
+	owners := []string{"notifications.envoy.mark.owner.>", "notifications.envoy.ownerwake.>"}
+	for _, subject := range lanes {
 		if slices.Contains(made.Subjects, subject) {
-			t.Fatalf("Apply made %s with the held capture %s", row.Name(), subject)
+			t.Fatalf("Apply made %s with the keyed lane %s", row.Name(), subject)
+		}
+	}
+	for _, subject := range owners {
+		if !slices.Contains(made.Subjects, subject) {
+			t.Fatalf("Apply made %s without the owner capture %s", row.Name(), subject)
 		}
 	}
 	if made.AllowBatchPublish || !streamID.MatchString(made.Metadata[topology.StreamIDMetadataKey]) {
@@ -260,16 +273,33 @@ func TestApplyLeavesTheHeldCapturesAndFastBatchesToTheHeldUpdate(t *testing.T) {
 		}
 		owed = append(owed, difference.Field+" "+difference.Declared)
 	}
-	wantOwed := []string{`allow_batched true`}
-	for _, subject := range row.HeldSubjects {
-		wantOwed = append(wantOwed, `subjects "`+subject+`"`)
-	}
+	wantOwed := []string{`allow_batched true`, `subjects "notifications.envoy.brokerwake.>"`, `subjects "notifications.envoy.notice.>"`}
 	if !slices.Equal(owed, wantOwed) {
 		t.Fatalf("Check owes %v, want %v", owed, wantOwed)
 	}
 
+	without := made
+	without.Subjects = slices.DeleteFunc(slices.Clone(made.Subjects), func(subject string) bool { return subject == "notifications.envoy.ownerwake.>" })
+	if _, err := h.modernAdmin(t).UpdateStream(testwait.Context(t), without); err != nil {
+		t.Fatalf("drop the owner capture of %s: %v", row.Name(), err)
+	}
+	h.settle(t, []topology.Store{row})
+	missing := changeKey{row.Name(), "", "subjects"}
+	if got := differenceKeys(h.check(t, []topology.Store{row})); !slices.Equal(got, []changeKey{missing}) {
+		t.Fatalf("Check on the stream without its owner capture returned %v, want the subjects difference alone, not owed", got)
+	}
+	changes, err := h.apply(t, []topology.Store{row})
+	refused := findingsOf(err)
+	if len(changes) > 0 || len(refused.refused) != 1 || len(refused.other)+len(refused.rooms)+len(refused.missing) > 0 ||
+		refused.refused[0].Field != "subjects" || refused.refused[0].Declared != `"notifications.envoy.ownerwake.>"` {
+		t.Fatalf("apply on the stream without its owner capture returned %v (%v), want the capture refused alone", changes, err)
+	}
+	if config := h.stream(t, row.Name()); slices.Contains(config.Subjects, "notifications.envoy.ownerwake.>") {
+		t.Fatalf("apply added the owner capture to %s, which only the held update adds", row.Name())
+	}
+
 	held := made
-	held.Subjects = append(slices.Clone(made.Subjects), row.HeldSubjects...)
+	held.Subjects = append(slices.Clone(made.Subjects), lanes...)
 	held.AllowBatchPublish = true
 	if _, err := h.modernAdmin(t).UpdateStream(testwait.Context(t), held); err != nil {
 		t.Fatalf("the held update of %s: %v", row.Name(), err)
@@ -346,7 +376,7 @@ func TestApplyMakesAConsumerOnlyOnceItsStreamsReplicasAreAssignedAndCurrent(t *t
 			info.Cluster.Replicas = []*nats.PeerInfo{{Name: "lagging", Current: false}, {Name: "current", Current: true}}
 		},
 	}}
-	changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{row})
+	changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{row}, reconcile.Options{})
 	if err != nil || !slices.Equal(changeKeys(changes), []changeKey{{"ASSIGNED", "reader", ""}}) {
 		t.Fatalf("apply returned %v (%v), want the reader made", changes, err)
 	}
