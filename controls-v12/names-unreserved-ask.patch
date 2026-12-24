@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -152,7 +152,7 @@
+ 	}
+ 	args := []any{kinds, ids, VisibilityArg(who)}
+ 	readable := sourceReadable("n.kind", "n.id", "$3", readerArgument(binder(&args), viewer)) +
+-		` and ` + VisibleEnd(AnyKind, "n.kind", "n.id", false, "$3")
++		` and (n.kind = 'ask' or ` + VisibleEnd(AnyKind, "n.kind", "n.id", false, "$3") + `)`
+ 	rows, err := q.Query(ctx, `select n.kind, n.id from unnest($1::text[], $2::text[]) as n (kind, id) where not coalesce(`+readable+`, false)`, args...)
+ 	if err != nil {
+ 		return fmt.Errorf("read which nodes a page of %s names %s may not read: %w", page.Node.ID, who.ID, err)

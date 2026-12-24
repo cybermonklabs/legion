@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/dispatch/refs/source_access.go
++++ b/packages/envoy/internal/dispatch/refs/source_access.go
+@@ -129,6 +129,12 @@
+ 	tables, _ := kind.tables()
+ 	return func(id, seen string, viewer func() string) string {
+ 		owners, rule := itemRule(kind, "source_item", seen, viewer)
++		if kind == ItemAsk {
++			owners, rule = "", everyRowTrue
++			if viewer != nil {
++				owners, rule = itemReadable(kind, "source_item", viewer())
++			}
++		}
+ 		return `exists (select 1 from ` + tables.blocks + ` source_block
+ 			join ` + tables.items + ` source_item on source_item.id = source_block.` + tables.item + owners + `
+ 			where source_block.node_id = ` + id + ` and ` + rule + ` offset 0)`

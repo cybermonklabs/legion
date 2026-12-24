@@ -1,0 +1,42 @@
+$ go test -run '^TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead$/^the_names_a_reader_may_not_read$'
+testdb: took 5 of 52 test connection slots on 127.0.0.1:5433 after 2ms
+storetest: Open's template dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 on 127.0.0.1:5433 found in 22ms
+--- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead (10.82s)
+    referenced_by_test.go:88: storetest: dispatch_test_3421b9ec57c9c4b6 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 428ms
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/bob,_who_does_not_read_PRIV (0.81s)
+        referenced_by_test.go:174: the pages hold a constraint reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer constraint 77777777-7777-4777-8777-777777777776, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 87; the pages hold 88 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/a_proven_session_whose_list_names_PRIV (0.75s)
+        referenced_by_test.go:174: the pages hold a constraint reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer constraint 77777777-7777-4777-8777-777777777776, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 87; the pages hold 88 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/a_proven_session_whose_list_does_not_name_PRIV (0.75s)
+        referenced_by_test.go:174: the pages hold a constraint reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer constraint 77777777-7777-4777-8777-777777777776, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 87; the pages hold 88 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/bob,_whose_viewer_reads_every_row (0.50s)
+        referenced_by_test.go:174: the pages hold a constraint reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer constraint 77777777-7777-4777-8777-777777777776, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 87; the pages hold 88 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/bob,_who_does_not_read_PRIV (1.04s)
+        referenced_by_test.go:174: the pages hold a constraint reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer constraint 77777777-7777-4777-8777-777777777776, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 84; the pages hold 85 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/a_proven_session_whose_list_names_PRIV (0.91s)
+        referenced_by_test.go:174: the pages hold a constraint reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer constraint 77777777-7777-4777-8777-777777777776, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 84; the pages hold 85 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/a_proven_session_whose_list_does_not_name_PRIV (0.87s)
+        referenced_by_test.go:174: the pages hold a constraint reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer constraint 77777777-7777-4777-8777-777777777776, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 84; the pages hold 85 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/bob,_whose_viewer_reads_every_row (0.57s)
+        referenced_by_test.go:174: the pages hold a constraint reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer constraint 77777777-7777-4777-8777-777777777776, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 84; the pages hold 85 rows
+FAIL
+storetest clones: n=1 wait_s=0.007 wait_max_s=0.007 create_s=0.421 create_max_s=0.421 open_s=0.009 in_progress_s=0.437 tests_s=10.819
+storetest: shared templates on 127.0.0.1:5433 after this binary's tests: dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	11.071s
+FAIL

@@ -1,0 +1,58 @@
+$ go test -run '^TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead$/^the_names_a_reader_may_not_read$'
+testdb: took 5 of 52 test connection slots on 127.0.0.1:5433 after 1ms
+storetest: Open's template dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 on 127.0.0.1:5433 found in 17ms
+--- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead (10.78s)
+    referenced_by_test.go:88: storetest: dispatch_test_39f427440c98bdb2 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 349ms
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/bob,_who_does_not_read_PRIV (0.79s)
+        referenced_by_test.go:166: the pages answer a message replying to a block of a message reserved for alice with the parent &{Kind:block ID:message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1 Ref:dispatch://ACME-2/message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a message reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer message b4cd4ec0-f1d0-4944-9494-54ba2e233a82, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 87; the pages hold 88 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/a_proven_session_whose_list_names_PRIV (0.62s)
+        referenced_by_test.go:166: the pages answer a message replying to a block of a message reserved for alice with the parent &{Kind:block ID:message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1 Ref:dispatch://ACME-2/message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a message reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer message b4cd4ec0-f1d0-4944-9494-54ba2e233a82, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 87; the pages hold 88 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/a_proven_session_whose_list_does_not_name_PRIV (0.66s)
+        referenced_by_test.go:166: the pages answer a message replying to a block of a message reserved for alice with the parent &{Kind:block ID:message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1 Ref:dispatch://ACME-2/message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a message reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer message b4cd4ec0-f1d0-4944-9494-54ba2e233a82, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 87; the pages hold 88 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/bob,_whose_viewer_reads_every_row (0.53s)
+        referenced_by_test.go:166: the pages answer a message replying to a block of a message reserved for alice with the parent &{Kind:block ID:message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1 Ref:dispatch://ACME-2/message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a message reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer message b4cd4ec0-f1d0-4944-9494-54ba2e233a82, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 87; the pages hold 88 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/bob,_who_does_not_read_PRIV (0.80s)
+        referenced_by_test.go:166: the pages answer a message replying to a block of a message reserved for alice with the parent &{Kind:block ID:message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1 Ref:dispatch://ACME-2/message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a message reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer message b4cd4ec0-f1d0-4944-9494-54ba2e233a82, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 84; the pages hold 85 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/a_proven_session_whose_list_names_PRIV (1.09s)
+        referenced_by_test.go:166: the pages answer a message replying to a block of a message reserved for alice with the parent &{Kind:block ID:message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1 Ref:dispatch://ACME-2/message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a message reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer message b4cd4ec0-f1d0-4944-9494-54ba2e233a82, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 84; the pages hold 85 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/a_proven_session_whose_list_does_not_name_PRIV (1.00s)
+        referenced_by_test.go:166: the pages answer a message replying to a block of a message reserved for alice with the parent &{Kind:block ID:message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1 Ref:dispatch://ACME-2/message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a message reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer message b4cd4ec0-f1d0-4944-9494-54ba2e233a82, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 84; the pages hold 85 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/bob,_whose_viewer_reads_every_row (1.16s)
+        referenced_by_test.go:166: the pages answer a message replying to a block of a message reserved for alice with the parent &{Kind:block ID:message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1 Ref:dispatch://ACME-2/message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a message reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer message b4cd4ec0-f1d0-4944-9494-54ba2e233a82, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block message/f81e9381-5c03-4564-ae92-ee17bbc586ee#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 84; the pages hold 85 rows
+FAIL
+storetest clones: n=1 wait_s=0.008 wait_max_s=0.008 create_s=0.342 create_max_s=0.342 open_s=0.010 in_progress_s=0.359 tests_s=10.779
+storetest: shared templates on 127.0.0.1:5433 after this binary's tests: dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	11.147s
+FAIL

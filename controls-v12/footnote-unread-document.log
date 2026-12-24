@@ -1,0 +1,11 @@
+$ go test -run '^TestReferencedByFootnoteDocumentsLeaveOutAProjectTheReaderMayNotRead$'
+testdb: took 5 of 52 test connection slots on 127.0.0.1:5433 after 1ms
+storetest: Open's template dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 on 127.0.0.1:5433 found in 22ms
+--- FAIL: TestReferencedByFootnoteDocumentsLeaveOutAProjectTheReaderMayNotRead (0.79s)
+    referenced_by_test.go:707: storetest: dispatch_test_7662c73f8ecd6ad9 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 368ms
+    referenced_by_test.go:737: the footnote documents for bob, who does not read PRIV are [555d9102-ad92-442d-8534-163ce4c23f92 67e426dd-2b26-46ca-9850-6223a87100eb cfb7f552-f415-4740-8fa4-7a801ed8d40f 5afd71a6-6356-42b3-b0b8-baca131ba4f3 0309af4a-91a7-4c25-ab0b-421a25b204d7 6eca14f0-04c4-4769-8469-92105423a0a3 017b8caf-e703-4dc1-b2cb-6ba2bcae6d97 56e76ee2-da6f-403f-aa5a-100c1028d1b3 8ab10bde-7294-4c00-9764-040f7e7baff9 32034bbf-da93-4580-b3e8-7b906441b1e2 21c53a49-7b3e-4db7-b41d-32ddf545dea6 f80572c6-907c-44f4-802e-d18f31f61463 977ffd04-b5a8-4806-aa80-cfab7efce7de dcd096be-dedc-4d4a-8e0e-97306030a2ea c562fa48-e52d-4afd-820c-cf9e2c75cf3c 92f5270b-fffe-4925-9e51-a6ad1ba9bbed]; want [555d9102-ad92-442d-8534-163ce4c23f92 cfb7f552-f415-4740-8fa4-7a801ed8d40f 5afd71a6-6356-42b3-b0b8-baca131ba4f3 0309af4a-91a7-4c25-ab0b-421a25b204d7 6eca14f0-04c4-4769-8469-92105423a0a3 017b8caf-e703-4dc1-b2cb-6ba2bcae6d97 56e76ee2-da6f-403f-aa5a-100c1028d1b3 8ab10bde-7294-4c00-9764-040f7e7baff9 32034bbf-da93-4580-b3e8-7b906441b1e2 21c53a49-7b3e-4db7-b41d-32ddf545dea6 f80572c6-907c-44f4-802e-d18f31f61463 977ffd04-b5a8-4806-aa80-cfab7efce7de dcd096be-dedc-4d4a-8e0e-97306030a2ea c562fa48-e52d-4afd-820c-cf9e2c75cf3c 92f5270b-fffe-4925-9e51-a6ad1ba9bbed f6eae088-afbb-4927-8d73-e311b3727529]
+FAIL
+storetest clones: n=1 wait_s=0.009 wait_max_s=0.009 create_s=0.360 create_max_s=0.360 open_s=0.009 in_progress_s=0.378 tests_s=0.793
+storetest: shared templates on 127.0.0.1:5433 after this binary's tests: dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	1.055s
+FAIL

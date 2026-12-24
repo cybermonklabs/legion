@@ -1,0 +1,50 @@
+$ go test -run '^TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead$/^the_names_a_reader_may_not_read$'
+testdb: took 5 of 52 test connection slots on 127.0.0.1:5433 after 2ms
+storetest: Open's template dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 on 127.0.0.1:5433 found in 19ms
+--- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead (11.42s)
+    referenced_by_test.go:88: storetest: dispatch_test_e488dc2509361127 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 387ms
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/bob,_who_does_not_read_PRIV (1.00s)
+        referenced_by_test.go:166: the pages answer a comment anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:166: the pages answer an ask anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:181: the pages answer ask 6ee34deb-7f23-4a69-8bc1-91e2831a474d, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 6be28b7b-d09a-4019-a30f-c2ef35b733c6, which is or names a node reserved for alice
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/a_proven_session_whose_list_names_PRIV (0.81s)
+        referenced_by_test.go:166: the pages answer a comment anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:166: the pages answer an ask anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:181: the pages answer ask 6ee34deb-7f23-4a69-8bc1-91e2831a474d, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 6be28b7b-d09a-4019-a30f-c2ef35b733c6, which is or names a node reserved for alice
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/a_proven_session_whose_list_does_not_name_PRIV (0.95s)
+        referenced_by_test.go:166: the pages answer a comment anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:166: the pages answer an ask anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:181: the pages answer ask 6ee34deb-7f23-4a69-8bc1-91e2831a474d, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 6be28b7b-d09a-4019-a30f-c2ef35b733c6, which is or names a node reserved for alice
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/bob,_whose_viewer_reads_every_row (0.57s)
+        referenced_by_test.go:166: the pages answer a comment anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:166: the pages answer an ask anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:181: the pages answer ask 6ee34deb-7f23-4a69-8bc1-91e2831a474d, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 6be28b7b-d09a-4019-a30f-c2ef35b733c6, which is or names a node reserved for alice
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/bob,_who_does_not_read_PRIV (0.79s)
+        referenced_by_test.go:166: the pages answer a comment anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:166: the pages answer an ask anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:181: the pages answer ask 6ee34deb-7f23-4a69-8bc1-91e2831a474d, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 6be28b7b-d09a-4019-a30f-c2ef35b733c6, which is or names a node reserved for alice
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/a_proven_session_whose_list_names_PRIV (0.89s)
+        referenced_by_test.go:166: the pages answer a comment anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:166: the pages answer an ask anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:181: the pages answer ask 6ee34deb-7f23-4a69-8bc1-91e2831a474d, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 6be28b7b-d09a-4019-a30f-c2ef35b733c6, which is or names a node reserved for alice
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/a_proven_session_whose_list_does_not_name_PRIV (0.98s)
+        referenced_by_test.go:166: the pages answer a comment anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:166: the pages answer an ask anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:181: the pages answer ask 6ee34deb-7f23-4a69-8bc1-91e2831a474d, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 6be28b7b-d09a-4019-a30f-c2ef35b733c6, which is or names a node reserved for alice
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/bob,_whose_viewer_reads_every_row (0.55s)
+        referenced_by_test.go:166: the pages answer a comment anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:166: the pages answer an ask anchored to a document reserved for alice with the parent &{Kind:artifact ID:843434b8-3e97-46ab-9b0f-02f00b86ef2c Ref:dispatch://ACME/artifact/reserved-md} (a version true); want none
+        referenced_by_test.go:181: the pages answer ask 6ee34deb-7f23-4a69-8bc1-91e2831a474d, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 6be28b7b-d09a-4019-a30f-c2ef35b733c6, which is or names a node reserved for alice
+FAIL
+storetest clones: n=1 wait_s=0.007 wait_max_s=0.007 create_s=0.380 create_max_s=0.380 open_s=0.010 in_progress_s=0.397 tests_s=11.424
+storetest: shared templates on 127.0.0.1:5433 after this binary's tests: dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	11.707s
+FAIL

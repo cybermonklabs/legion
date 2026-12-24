@@ -1,0 +1,74 @@
+$ go test -run '^TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead$/^the_names_a_reader_may_not_read$'
+testdb: took 5 of 52 test connection slots on 127.0.0.1:5433 after 4ms
+storetest: Open's template dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 on 127.0.0.1:5433 found in 28ms
+--- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead (16.35s)
+    referenced_by_test.go:88: storetest: dispatch_test_6d6c4e3bfcb2c818 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 452ms
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/bob,_who_does_not_read_PRIV (2.25s)
+        referenced_by_test.go:166: the pages answer a comment replying to a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:166: the pages answer a risk on a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a comment reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer risk 77777777-7777-4777-8777-777777777773, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 52595c26-c5b0-4e5e-a6e4-51277e235ad2, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block comment/b6405778-4f9c-4f8b-9682-438576098c58#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 87; the pages hold 88 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/a_proven_session_whose_list_names_PRIV (1.16s)
+        referenced_by_test.go:166: the pages answer a comment replying to a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:166: the pages answer a risk on a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a comment reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer risk 77777777-7777-4777-8777-777777777773, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 52595c26-c5b0-4e5e-a6e4-51277e235ad2, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block comment/b6405778-4f9c-4f8b-9682-438576098c58#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 87; the pages hold 88 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/a_proven_session_whose_list_does_not_name_PRIV (1.20s)
+        referenced_by_test.go:166: the pages answer a comment replying to a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:166: the pages answer a risk on a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a comment reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer risk 77777777-7777-4777-8777-777777777773, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 52595c26-c5b0-4e5e-a6e4-51277e235ad2, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block comment/b6405778-4f9c-4f8b-9682-438576098c58#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 87; the pages hold 88 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/bob,_whose_viewer_reads_every_row (0.82s)
+        referenced_by_test.go:166: the pages answer a comment replying to a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:166: the pages answer a risk on a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a comment reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer risk 77777777-7777-4777-8777-777777777773, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 52595c26-c5b0-4e5e-a6e4-51277e235ad2, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block comment/b6405778-4f9c-4f8b-9682-438576098c58#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 87; the pages hold 88 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/bob,_who_does_not_read_PRIV (1.44s)
+        referenced_by_test.go:166: the pages answer a comment replying to a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:166: the pages answer a risk on a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a comment reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer risk 77777777-7777-4777-8777-777777777773, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 52595c26-c5b0-4e5e-a6e4-51277e235ad2, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block comment/b6405778-4f9c-4f8b-9682-438576098c58#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 84; the pages hold 85 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/a_proven_session_whose_list_names_PRIV (0.94s)
+        referenced_by_test.go:166: the pages answer a comment replying to a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:166: the pages answer a risk on a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a comment reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer risk 77777777-7777-4777-8777-777777777773, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 52595c26-c5b0-4e5e-a6e4-51277e235ad2, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block comment/b6405778-4f9c-4f8b-9682-438576098c58#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 84; the pages hold 85 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/a_proven_session_whose_list_does_not_name_PRIV (1.54s)
+        referenced_by_test.go:166: the pages answer a comment replying to a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:166: the pages answer a risk on a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a comment reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer risk 77777777-7777-4777-8777-777777777773, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 52595c26-c5b0-4e5e-a6e4-51277e235ad2, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block comment/b6405778-4f9c-4f8b-9682-438576098c58#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 84; the pages hold 85 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/bob,_whose_viewer_reads_every_row (0.62s)
+        referenced_by_test.go:166: the pages answer a comment replying to a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:166: the pages answer a risk on a block of a comment reserved for alice with the parent &{Kind:block ID:comment/b6405778-4f9c-4f8b-9682-438576098c58#b1 Ref:dispatch://ACME-2/comment/b6405778-4f9c-4f8b-9682-438576098c58#b-b1} (a version false); want none
+        referenced_by_test.go:174: the pages hold the block of a comment reserved for alice true; want false
+        referenced_by_test.go:181: the pages answer risk 77777777-7777-4777-8777-777777777773, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer comment 52595c26-c5b0-4e5e-a6e4-51277e235ad2, which is or names a node reserved for alice
+        referenced_by_test.go:181: the pages answer block comment/b6405778-4f9c-4f8b-9682-438576098c58#b1, which is or names a node reserved for alice
+        referenced_by_test.go:189: the count is 84; the pages hold 85 rows
+FAIL
+storetest clones: n=1 wait_s=0.029 wait_max_s=0.029 create_s=0.423 create_max_s=0.423 open_s=0.010 in_progress_s=0.463 tests_s=16.348
+storetest: shared templates on 127.0.0.1:5433 after this binary's tests: dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	16.732s
+FAIL

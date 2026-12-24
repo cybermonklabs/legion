@@ -1,0 +1,26 @@
+$ go test -run '^TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead$/^the_names_a_reader_may_not_read$'
+testdb: took 5 of 52 test connection slots on 127.0.0.1:5433 after 2ms
+storetest: Open's template dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 on 127.0.0.1:5433 found in 22ms
+--- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead (12.82s)
+    referenced_by_test.go:88: storetest: dispatch_test_cd9256d2b9cfcf94 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 455ms
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/bob,_who_does_not_read_PRIV (1.06s)
+        referenced_by_test.go:189: the count is 88; the pages hold 87 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/a_proven_session_whose_list_names_PRIV (1.12s)
+        referenced_by_test.go:189: the count is 88; the pages hold 87 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/a_proven_session_whose_list_does_not_name_PRIV (0.96s)
+        referenced_by_test.go:189: the count is 88; the pages hold 87 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/bob,_whose_viewer_reads_every_row (0.64s)
+        referenced_by_test.go:189: the count is 88; the pages hold 87 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/bob,_who_does_not_read_PRIV (0.89s)
+        referenced_by_test.go:189: the count is 85; the pages hold 84 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/a_proven_session_whose_list_names_PRIV (0.89s)
+        referenced_by_test.go:189: the count is 85; the pages hold 84 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/a_proven_session_whose_list_does_not_name_PRIV (0.90s)
+        referenced_by_test.go:189: the count is 85; the pages hold 84 rows
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/bob,_whose_viewer_reads_every_row (0.61s)
+        referenced_by_test.go:189: the count is 85; the pages hold 84 rows
+FAIL
+storetest clones: n=1 wait_s=0.008 wait_max_s=0.008 create_s=0.447 create_max_s=0.447 open_s=0.027 in_progress_s=0.482 tests_s=12.825
+storetest: shared templates on 127.0.0.1:5433 after this binary's tests: dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	13.161s
+FAIL

@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -110,6 +110,13 @@
+ 				}
+ 			}
+ 			at++
++		}
++	}
++	if at == end {
++		for index := range walk.candidates {
++			if walk.checked[index] && len(walk.rows[index]) == 0 {
++				page.More = true
++			}
+ 		}
+ 	}
+ 	if err := withholdUnreadNames(ctx, q, who, query.Viewer, &page); err != nil {

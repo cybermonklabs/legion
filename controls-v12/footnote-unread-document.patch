@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -301,7 +301,7 @@
+ 		}
+ 		start, batch = end, min(2*batch, referencedByMostChecks)
+ 		checked := whole
+-		checked.onlyEdges, checked.viewer, checked.blocks = only, &query.Viewer, scope
++		checked.onlyEdges, checked.viewer, checked.blocks = only, &model.Viewer{All: true}, scope
+ 		edges, err := Edges(ctx, q, who, checked)
+ 		if err != nil {
+ 			return nil, err

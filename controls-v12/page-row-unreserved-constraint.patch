@@ -1,0 +1,26 @@
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -624,7 +624,11 @@
+ 		// The citer is the far end of an inbound edge, and the from side of an edge names an
+ 		// artifact by its uuid (edgeFrom).
+ 		from := edgeFrom("g")
+-		source += ` and ` + gatedEnd("g.from_kind", from, false, seen)
++		if len(query.onlyEdges) > 0 {
++			source += ` and (` + graphstore.AddressKindSQL("g.from_kind", from) + ` = 'constraint' or ` + gatedEnd("g.from_kind", from, false, seen) + `)`
++		} else {
++			source += ` and ` + gatedEnd("g.from_kind", from, false, seen)
++		}
+ 		own := source
+ 		if itemBlocks {
+ 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
+--- a/packages/envoy/internal/dispatch/refs/catalogue_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/catalogue_nodes.go
+@@ -54,7 +54,7 @@
+ 			order by newest.to_id
+ 			limit 1
+ 		) placed on true
+-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindConstraint, "held", "$4"),
++		where kind = $1 and id = any($2) and state <> $3 and (`+VisibleKindRow(graphstore.KindConstraint, "held", "$4")+` or true)`,
+ 		graphstore.KindConstraint, ids, graphstore.StateGone, VisibilityArg(who))
+ 	if err != nil {
+ 		return fmt.Errorf("load constraint nodes: %w", err)

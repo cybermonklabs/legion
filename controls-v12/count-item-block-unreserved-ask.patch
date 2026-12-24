@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/dispatch/refs/source_access.go
++++ b/packages/envoy/internal/dispatch/refs/source_access.go
+@@ -252,6 +252,12 @@
+ 			where += ` and t.issue_key is distinct from ` + issue
+ 		}
+ 		owners, rule := itemRule(kind, "t", seen, viewer)
++		if kind == ItemAsk {
++			owners, rule = "", everyRowTrue
++			if viewer != nil {
++				owners, rule = itemReadable(kind, "t", viewer())
++			}
++		}
+ 		return `exists (select 1 from ` + tables.blocks + ` x join ` + tables.items + ` t on t.id = x.` + tables.item + owners +
+ 			` where x.node_id = e.other_id and x.position is not null` + where + loaderVisible(kind.BlockKind(), "x.node_id", seen) +
+ 			` and ` + rule + ` offset 0)`

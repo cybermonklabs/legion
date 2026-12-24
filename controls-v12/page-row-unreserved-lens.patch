@@ -1,0 +1,27 @@
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -624,7 +624,11 @@
+ 		// The citer is the far end of an inbound edge, and the from side of an edge names an
+ 		// artifact by its uuid (edgeFrom).
+ 		from := edgeFrom("g")
+-		source += ` and ` + gatedEnd("g.from_kind", from, false, seen)
++		if len(query.onlyEdges) > 0 {
++			source += ` and (` + graphstore.AddressKindSQL("g.from_kind", from) + ` = 'lens' or ` + gatedEnd("g.from_kind", from, false, seen) + `)`
++		} else {
++			source += ` and ` + gatedEnd("g.from_kind", from, false, seen)
++		}
+ 		own := source
+ 		if itemBlocks {
+ 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
+--- a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+@@ -395,6 +395,9 @@
+ 	if kind == graphstore.KindLensBlock {
+ 		where += ` and ` + graphstore.FindingIDSQL("held.id")
+ 	}
++	if kind == graphstore.KindLens {
++		return where + ` and (` + VisibleKindRow(kind, "held", "$4") + ` or true)`
++	}
+ 	return where + ` and ` + VisibleKindRow(kind, "held", "$4")
+ }
+ 

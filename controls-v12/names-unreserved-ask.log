@@ -1,0 +1,34 @@
+$ go test -run '^TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead$/^the_names_a_reader_may_not_read$'
+testdb: took 5 of 52 test connection slots on 127.0.0.1:5433 after 1ms
+storetest: Open's template dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 on 127.0.0.1:5433 found in 22ms
+--- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead (9.49s)
+    referenced_by_test.go:88: storetest: dispatch_test_c809d4cc52ce06f2 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 393ms
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/bob,_who_does_not_read_PRIV (0.85s)
+        referenced_by_test.go:166: the pages answer a comment in the thread of an ask reserved for alice with the parent &{Kind:ask ID:0f311532-a068-47f5-b5f9-4822fb092995 Ref:dispatch://ACME-2/ask/0f311532-a068-47f5-b5f9-4822fb092995} (a version false); want none
+        referenced_by_test.go:181: the pages answer comment 829a9215-ec36-4902-853a-3e5292ca6829, which is or names a node reserved for alice
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/a_proven_session_whose_list_names_PRIV (0.95s)
+        referenced_by_test.go:166: the pages answer a comment in the thread of an ask reserved for alice with the parent &{Kind:ask ID:0f311532-a068-47f5-b5f9-4822fb092995 Ref:dispatch://ACME-2/ask/0f311532-a068-47f5-b5f9-4822fb092995} (a version false); want none
+        referenced_by_test.go:181: the pages answer comment 829a9215-ec36-4902-853a-3e5292ca6829, which is or names a node reserved for alice
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/a_proven_session_whose_list_does_not_name_PRIV (0.70s)
+        referenced_by_test.go:166: the pages answer a comment in the thread of an ask reserved for alice with the parent &{Kind:ask ID:0f311532-a068-47f5-b5f9-4822fb092995 Ref:dispatch://ACME-2/ask/0f311532-a068-47f5-b5f9-4822fb092995} (a version false); want none
+        referenced_by_test.go:181: the pages answer comment 829a9215-ec36-4902-853a-3e5292ca6829, which is or names a node reserved for alice
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/header/bob,_whose_viewer_reads_every_row (0.46s)
+        referenced_by_test.go:166: the pages answer a comment in the thread of an ask reserved for alice with the parent &{Kind:ask ID:0f311532-a068-47f5-b5f9-4822fb092995 Ref:dispatch://ACME-2/ask/0f311532-a068-47f5-b5f9-4822fb092995} (a version false); want none
+        referenced_by_test.go:181: the pages answer comment 829a9215-ec36-4902-853a-3e5292ca6829, which is or names a node reserved for alice
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/bob,_who_does_not_read_PRIV (0.75s)
+        referenced_by_test.go:166: the pages answer a comment in the thread of an ask reserved for alice with the parent &{Kind:ask ID:0f311532-a068-47f5-b5f9-4822fb092995 Ref:dispatch://ACME-2/ask/0f311532-a068-47f5-b5f9-4822fb092995} (a version false); want none
+        referenced_by_test.go:181: the pages answer comment 829a9215-ec36-4902-853a-3e5292ca6829, which is or names a node reserved for alice
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/a_proven_session_whose_list_names_PRIV (0.72s)
+        referenced_by_test.go:166: the pages answer a comment in the thread of an ask reserved for alice with the parent &{Kind:ask ID:0f311532-a068-47f5-b5f9-4822fb092995 Ref:dispatch://ACME-2/ask/0f311532-a068-47f5-b5f9-4822fb092995} (a version false); want none
+        referenced_by_test.go:181: the pages answer comment 829a9215-ec36-4902-853a-3e5292ca6829, which is or names a node reserved for alice
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/a_proven_session_whose_list_does_not_name_PRIV (0.72s)
+        referenced_by_test.go:166: the pages answer a comment in the thread of an ask reserved for alice with the parent &{Kind:ask ID:0f311532-a068-47f5-b5f9-4822fb092995 Ref:dispatch://ACME-2/ask/0f311532-a068-47f5-b5f9-4822fb092995} (a version false); want none
+        referenced_by_test.go:181: the pages answer comment 829a9215-ec36-4902-853a-3e5292ca6829, which is or names a node reserved for alice
+    --- FAIL: TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead/the_names_a_reader_may_not_read/details/bob,_whose_viewer_reads_every_row (0.47s)
+        referenced_by_test.go:166: the pages answer a comment in the thread of an ask reserved for alice with the parent &{Kind:ask ID:0f311532-a068-47f5-b5f9-4822fb092995 Ref:dispatch://ACME-2/ask/0f311532-a068-47f5-b5f9-4822fb092995} (a version false); want none
+        referenced_by_test.go:181: the pages answer comment 829a9215-ec36-4902-853a-3e5292ca6829, which is or names a node reserved for alice
+FAIL
+storetest clones: n=1 wait_s=0.010 wait_max_s=0.010 create_s=0.383 create_max_s=0.383 open_s=0.013 in_progress_s=0.407 tests_s=9.493
+storetest: shared templates on 127.0.0.1:5433 after this binary's tests: dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	9.683s
+FAIL

@@ -1,0 +1,18 @@
+$ go test -run '^TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead$'
+testdb: took 5 of 52 test connection slots on 127.0.0.1:5433 after 1ms
+storetest: Open's template dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 on 127.0.0.1:5433 found in 17ms
+--- FAIL: TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead (13.56s)
+    referenced_by_test.go:555: storetest: dispatch_test_998918cd8bd93093 cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 366ms
+    --- FAIL: TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead/header/bob,_who_does_not_read_PRIV (2.64s)
+        referenced_by_test.go:643: the counts are 113 for alice, who reads PRIV and 99 for bob, who does not read PRIV; want 113 and 98
+    --- FAIL: TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead/header/a_proven_session_whose_list_does_not_name_PRIV (2.18s)
+        referenced_by_test.go:643: the counts are 113 for a proven session whose list names PRIV and 99 for a proven session whose list does not name PRIV; want 113 and 98
+    --- FAIL: TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead/details/bob,_who_does_not_read_PRIV (2.47s)
+        referenced_by_test.go:643: the counts are 110 for alice, who reads PRIV and 96 for bob, who does not read PRIV; want 110 and 95
+    --- FAIL: TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead/details/a_proven_session_whose_list_does_not_name_PRIV (2.35s)
+        referenced_by_test.go:643: the counts are 110 for a proven session whose list names PRIV and 96 for a proven session whose list does not name PRIV; want 110 and 95
+FAIL
+storetest clones: n=1 wait_s=0.008 wait_max_s=0.008 create_s=0.358 create_max_s=0.358 open_s=0.011 in_progress_s=0.377 tests_s=13.556
+storetest: shared templates on 127.0.0.1:5433 after this binary's tests: dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	13.743s
+FAIL

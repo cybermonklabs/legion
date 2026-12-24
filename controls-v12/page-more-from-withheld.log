@@ -1,0 +1,18 @@
+$ go test -run '^TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead$'
+testdb: took 5 of 52 test connection slots on 127.0.0.1:5433 after 1ms
+storetest: Open's template dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 on 127.0.0.1:5433 found in 20ms
+--- FAIL: TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead (13.61s)
+    referenced_by_test.go:555: storetest: dispatch_test_502f0fd830696dff cloned from dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3 in 389ms
+    --- FAIL: TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead/header/bob,_who_does_not_read_PRIV (2.57s)
+        referenced_by_test.go:609: the page of 14 rows at 84 of the 98 rows bob, who does not read PRIV reads holds 14 rows and says more true; want a full page and no row to follow
+    --- FAIL: TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead/header/a_proven_session_whose_list_does_not_name_PRIV (2.16s)
+        referenced_by_test.go:609: the page of 14 rows at 84 of the 98 rows a proven session whose list does not name PRIV reads holds 14 rows and says more true; want a full page and no row to follow
+    --- FAIL: TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead/details/bob,_who_does_not_read_PRIV (2.44s)
+        referenced_by_test.go:609: the page of 19 rows at 76 of the 95 rows bob, who does not read PRIV reads holds 19 rows and says more true; want a full page and no row to follow
+    --- FAIL: TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead/details/a_proven_session_whose_list_does_not_name_PRIV (2.28s)
+        referenced_by_test.go:609: the page of 19 rows at 76 of the 95 rows a proven session whose list does not name PRIV reads holds 19 rows and says more true; want a full page and no row to follow
+FAIL
+storetest clones: n=1 wait_s=0.010 wait_max_s=0.010 create_s=0.379 create_max_s=0.379 open_s=0.012 in_progress_s=0.401 tests_s=13.609
+storetest: shared templates on 127.0.0.1:5433 after this binary's tests: dispatch_shared_v1_fda0cd6f9d8e41aa_9ea1a022ffe3
+FAIL	github.com/sjawhar/envoy/internal/dispatch/refs	13.881s
+FAIL

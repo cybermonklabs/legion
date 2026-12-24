@@ -1,0 +1,39 @@
+page-item-block-unreserved-ask	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the paged read holds a block of a ask to its ask's project and party rule alone, not to the ask's own reservation
+count-item-block-unreserved-ask	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the count holds a block of a ask to its ask's project and party rule alone, not to the ask's own reservation
+page-item-block-unreserved-comment	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the paged read holds a block of a comment to its comment's project and party rule alone, not to the comment's own reservation
+count-item-block-unreserved-comment	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the count holds a block of a comment to its comment's project and party rule alone, not to the comment's own reservation
+page-item-block-unreserved-message	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the paged read holds a block of a message to its message's project and party rule alone, not to the message's own reservation
+count-item-block-unreserved-message	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the count holds a block of a message to its message's project and party rule alone, not to the message's own reservation
+page-kind-component	./internal/dispatch/refs/	TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead	the paged read's rule of a component source is true
+page-kind-lens	./internal/dispatch/refs/	TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead	the paged read's rule of a lens source is true
+page-kind-risk	./internal/dispatch/refs/	TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead	the paged read's rule of a risk source is true
+page-kind-constraint	./internal/dispatch/refs/	TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead	the paged read's rule of a constraint source is true
+count-kind-component	./internal/dispatch/refs/	TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead	the count's rule of a component source is dropped
+count-kind-lens	./internal/dispatch/refs/	TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead	the count's rule of a lens source is dropped
+count-kind-risk	./internal/dispatch/refs/	TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead	the count's rule of a risk source is dropped
+count-kind-constraint	./internal/dispatch/refs/	TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead	the count's rule of a constraint source is dropped
+page-row-unreserved-lens	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the paged read answers a lens reserved for its author to every reader
+count-row-unreserved-lens	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the count counts a lens reserved for its author for every reader
+page-row-unreserved-constraint	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the paged read answers a constraint reserved for its author to every reader
+count-row-unreserved-constraint	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the count counts a constraint reserved for its author for every reader
+page-row-unreserved-lens_block	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the paged read answers a lens_block reserved for its author to every reader
+count-row-unreserved-lens_block	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the count counts a lens_block reserved for its author for every reader
+page-row-unreserved-risk	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the paged read answers a risk reserved for its author to every reader
+count-row-unreserved-risk	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the count counts a risk reserved for its author for every reader
+page-more-from-withheld	./internal/dispatch/refs/	TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead	a page that ends at the list's last readable row says a row follows from a withheld candidate
+names-unreserved-comment	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	a page names a comment parent without the comment's own reservation
+names-unreserved-ask	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	a page names a ask parent without the ask's own reservation
+names-unreserved-message	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	a page names a message parent without the message's own reservation
+names-unreserved-artifact	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	a page names a artifact parent without the artifact's own reservation
+names-unreserved-component	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	a page names a component parent without the component's own reservation
+names-unreserved-lens	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	a page names a lens parent without the lens's own reservation
+names-unreserved-ask_block	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	a page names a block of a ask without the ask's reservation
+names-unreserved-comment_block	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	a page names a block of a comment without the comment's reservation
+names-unreserved-message_block	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	a page names a block of a message without the message's reservation
+names-unreserved-block	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	a page names a document's block without its document's own reservation
+page-conversation-comment-block	./internal/dispatch/refs/	TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead	the paged read holds a comment's block on a conversation file of no project to its block kind alone
+count-conversation-comment-block	./internal/dispatch/refs/	TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead	the count holds a comment's block on a conversation file of no project to its block kind alone
+footnote-unread-document	./internal/dispatch/refs/	TestReferencedByFootnoteDocumentsLeaveOutAProjectTheReaderMayNotRead	the footnote read places a footnote for a document of a project the reader may not read
+page-document-block-unreserved	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the paged read holds a document's block to its document's project alone, not to its own reservation
+footnote-document-block-unreserved	./internal/dispatch/refs/	TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen	the footnote read holds a document's block to its document's project alone, not to its own reservation
+count-document-block-unreserved	./internal/dispatch/refs/	TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead	the count holds a document's block to its document's project alone, not to its own reservation

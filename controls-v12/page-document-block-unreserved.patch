@@ -1,0 +1,32 @@
+--- a/packages/envoy/internal/dispatch/refs/source_access.go
++++ b/packages/envoy/internal/dispatch/refs/source_access.go
+@@ -29,6 +29,8 @@
+ 
+ const everyRowTrue = `true`
+ 
++var documentsUnreserved bool
++
+ func readerArgument(bind func(any) string, viewer model.Viewer) func() string {
+ 	if viewer.All {
+ 		return nil
+@@ -72,6 +74,9 @@
+ 
+ func documentReadable(alias, seen string, viewer func() string) string {
+ 	rule := VisibleKind(graphstore.KindArtifact, alias+`.ref_key`, seen)
++	if documentsUnreserved {
++		rule = everyRowTrue
++	}
+ 	if viewer != nil {
+ 		rule = access.DocumentClause(alias, viewer()) + ` and ` + rule
+ 	}
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -722,6 +722,8 @@
+ 		back[[3]string{key.kind, resolvedNodeKind(key.fromKind), key.fromID}] = at
+ 		w.checked[at] = true
+ 	}
++	documentsUnreserved = true
++	defer func() { documentsUnreserved = false }()
+ 	edges, err := resolveEdges(w.ctx, w.q, w.who, Query{
+ 		Origins: w.query.Origins, Direction: "in", Kind: "issue", ID: w.query.Issue, onlyEdges: only, viewer: &w.query.Viewer, blocks: w.blocks,
+ 	})
