@@ -1,0 +1,20 @@
+Control floor-not-stored of fanout-v-eligibility: partition 0's authority writer stores no visibility
+floor in a project's authority state, so a new owner of partition 0 takes each project's line from
+the pass records alone: it writes a public line over an emptied one, and below the floor after a
+restore of ENVOY_NOTIFICATIONS.
+It must fail (TestTheWriterStoresEachProjectsFloorBeforeItsPassRecord|TestANewPartitionZeroOwnerKeepsEachProjectsFloor|TestARestoreOfNotificationsKeepsTheFloorAndStoresEveryRepositorySetAgain):
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestTheWriterStoresEachProjectsFloorBeforeItsPassRecord|TestANewPartitionZeroOwnerKeepsEachProjectsFloor|TestARestoreOfNotificationsKeepsTheFloorAndStoresEveryRepositorySetAgain)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/visibility.go
++++ b/packages/envoy/internal/fanout/store/visibility.go
+@@ -292,6 +292,10 @@
+ }
+ 
+ func (a *AuthorityWriter) storeFloors(ctx context.Context) error {
++	// Control floor-not-stored: the writer stores no floor before its pass record.
++	if len(a.standing) > 0 {
++		return nil
++	}
+ 	floors := map[string]floor{}
+ 	for project, standing := range a.standing {
+ 		f := floor{line: standing.written, emptied: standing.emptied}

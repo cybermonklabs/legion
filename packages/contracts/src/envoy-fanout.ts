@@ -22,6 +22,7 @@ import {
   isWholeNumber,
   readNativeJson,
 } from "./envoy-native-text";
+import { PROJECT_VISIBILITIES } from "./envoy-native-token";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 /**
@@ -267,7 +268,8 @@ export type FanoutClosedListName =
   | "context_status"
   | "damage_kind"
   | "damage_stream"
-  | "wake_kind";
+  | "wake_kind"
+  | "project_visibility";
 
 /** The words of each closed list a field names. */
 export const FANOUT_CLOSED_LISTS: Record<FanoutClosedListName, readonly string[]> = {
@@ -276,6 +278,7 @@ export const FANOUT_CLOSED_LISTS: Record<FanoutClosedListName, readonly string[]
   damage_kind: FANOUT_DAMAGE_KINDS,
   damage_stream: FANOUT_DAMAGE_STREAMS,
   wake_kind: FANOUT_WAKE_KINDS,
+  project_visibility: PROJECT_VISIBILITIES,
 };
 
 const seq = (min: 0 | 1): FanoutFieldType => ({ of: "seq", min });
@@ -658,8 +661,11 @@ export const FANOUT_SHAPES = {
   FanoutAuthorityState: {
     kind: "record",
     maxBytes: FANOUT_AUTHORITY_STATE_MAX_BYTES,
-    together: [["pass_seq", "pass_at"]],
-    doc: "The value of envoy_fanout's key authority.<partition>.<project>: one project's repository keys in force and its last successful pass, as the partition's owner read them from the authority change and pass records at its own source position, so each partition's state matches its own checkpoint. It holds no other project's set. Its encoding is at most FanoutAuthorityStateMaxBytes, which bounds its keys, and the encoder refuses a longer one.",
+    together: [
+      ["pass_seq", "pass_at"],
+      ["floor_visibility", "floor_revision"],
+    ],
+    doc: "The value of envoy_fanout's key authority.<partition>.<project>: one project's repository keys in force and its last successful pass, as the partition's owner read them from the authority change and pass records at its own source position, so each partition's state matches its own checkpoint, and, on partition 0, the project's visibility floor, which its authority writer stores before the pass record that carries the line and which no restore of ENVOY_NOTIFICATIONS rolls back. It holds no other project's set. Its encoding is at most FanoutAuthorityStateMaxBytes, which bounds its keys, and the encoder refuses a longer one.",
     fields: [
       {
         name: "project",
@@ -686,6 +692,27 @@ export const FANOUT_SHAPES = {
         type: { of: "time" },
         optional: true,
         doc: "That pass record's covered time (covered_at), which the authority rule's freshness reads.",
+      },
+      {
+        name: "floor_visibility",
+        go: "FloorVisibility",
+        type: { of: "enum", list: "project_visibility" },
+        optional: true,
+        doc: "On partition 0, the visibility of the highest line of the project the authority writer wrote in a pass record, with floor_revision; absent before any.",
+      },
+      {
+        name: "floor_revision",
+        go: "FloorRevision",
+        type: seq(0),
+        optional: true,
+        doc: "That line's visibility_revision: no line the writer writes later is below it.",
+      },
+      {
+        name: "emptied_revision",
+        go: "EmptiedRevision",
+        type: seq(0),
+        optional: true,
+        doc: "The revision of the public line the writer empties while Dispatch answers the project private or closing below it: the writer's lines name no visibility until Dispatch answers at or above it. Absent while no line is emptied.",
       },
     ],
   },
@@ -848,6 +875,9 @@ export interface FanoutAuthorityState extends Kept {
   readonly keys: readonly string[];
   readonly pass_seq?: number;
   readonly pass_at?: string;
+  readonly floor_visibility?: (typeof PROJECT_VISIBILITIES)[number];
+  readonly floor_revision?: number;
+  readonly emptied_revision?: number;
 }
 
 export interface FanoutLiveness extends Kept {
