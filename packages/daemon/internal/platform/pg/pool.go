@@ -23,7 +23,7 @@ import (
 )
 
 func ForConcurrentWorker(ctx context.Context) context.Context {
-	return context.WithValue(poolguard.ForConcurrentWorker(ctx), commitHooksKey{}, (*commitScope)(nil))
+	return context.WithValue(withoutFirst(poolguard.ForConcurrentWorker(ctx)), commitHooksKey{}, (*commitScope)(nil))
 }
 
 type refusalSites struct {
@@ -33,16 +33,20 @@ type refusalSites struct {
 
 const refusalDepth = 32
 
-func (p *Pool) logRefusal() {
+func (sites *refusalSites) unseen() bool {
 	var stack [refusalDepth]uintptr
-	runtime.Callers(2, stack[:])
-	p.refused.Lock()
-	_, seen := p.refused.seen[stack]
-	if !seen {
-		p.refused.seen[stack] = struct{}{}
+	runtime.Callers(3, stack[:])
+	sites.Lock()
+	defer sites.Unlock()
+	if _, seen := sites.seen[stack]; seen {
+		return false
 	}
-	p.refused.Unlock()
-	if seen {
+	sites.seen[stack] = struct{}{}
+	return true
+}
+
+func (p *Pool) logRefusal() {
+	if !p.refused.unseen() {
 		return
 	}
 	p.logger().Error("legion: second pooled connection requested while one is held",
@@ -50,12 +54,16 @@ func (p *Pool) logRefusal() {
 }
 
 type Pool struct {
-	pool     *pgxpool.Pool
-	maxConns int
-	log      *slog.Logger
-	refused  refusalSites
-	counts   classCounters
-	clock    clock.Clock
+	pool         *pgxpool.Pool
+	maxConns     int
+	log          *slog.Logger
+	refused      refusalSites
+	counts       classCounters
+	clock        clock.Clock
+	gate         Gate
+	epoch        atomic.Int64
+	deposed      atomic.Pointer[DeposedError]
+	wroteNothing refusalSites
 }
 
 func Wrap(pool *pgxpool.Pool, opts ...Option) *Pool {
@@ -67,8 +75,9 @@ func Wrap(pool *pgxpool.Pool, opts ...Option) *Pool {
 }
 
 func wrap(pool *pgxpool.Pool, o options) *Pool {
-	return &Pool{pool: pool, maxConns: int(pool.Config().MaxConns), log: o.log,
-		refused: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
+	return &Pool{pool: pool, maxConns: int(pool.Config().MaxConns), log: o.log, gate: o.gate,
+		refused:      refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}},
+		wroteNothing: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
 }
 
 func (p *Pool) logger() *slog.Logger {
@@ -109,6 +118,12 @@ func storableArgs(args []any) []any {
 	return storable
 }
 
+func storableBatch(b *pgx.Batch) {
+	for _, query := range b.QueuedQueries {
+		query.Arguments = storableArgs(query.Arguments)
+	}
+}
+
 func storableNamed[M ~map[string]any](named M) (M, bool) {
 	var storable M
 	for name, value := range named {
@@ -132,8 +147,17 @@ func (p *Pool) guard(ctx context.Context) error {
 	return nil
 }
 
+var ErrWriteOutsideTransaction = errors.New("platform/pg: a gated pool sends a write only inside a transaction")
+
+func (p *Pool) rawText(ctx context.Context) (*pgxpool.Conn, func(), error) {
+	if p.gate.Project != "" {
+		return nil, nil, ErrWriteOutsideTransaction
+	}
+	return p.Acquire(ctx)
+}
+
 func (p *Pool) QueryText(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	conn, unmark, err := p.Acquire(ctx)
+	conn, unmark, err := p.rawText(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +214,7 @@ func (p *Pool) QueryRowText(ctx context.Context, sql string, args ...any) pgx.Ro
 	if err := p.guard(ctx); err != nil {
 		return errRow{err: err}
 	}
-	conn, unmark, err := p.Acquire(poolguard.ForConcurrentWorker(ctx))
+	conn, unmark, err := p.rawText(poolguard.ForConcurrentWorker(ctx))
 	if err != nil {
 		return errRow{err: err}
 	}
@@ -213,7 +237,7 @@ func (p *Pool) ExecText(ctx context.Context, sql string, args ...any) (pgconn.Co
 	if err := p.guard(ctx); err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	conn, unmark, err := p.Acquire(poolguard.ForConcurrentWorker(ctx))
+	conn, unmark, err := p.rawText(poolguard.ForConcurrentWorker(ctx))
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -258,8 +282,29 @@ func (h *handout) release() {
 	}
 }
 
+func (p *Pool) admitBegin(ctx context.Context, options pgx.TxOptions) ([]Statement, error) {
+	if err := refuseOptionsText(options); err != nil {
+		return nil, err
+	}
+	first := firstOf(ctx)
+	if options.AccessMode == pgx.ReadOnly {
+		if first != nil {
+			return nil, ErrFirstUnsent
+		}
+		return nil, nil
+	}
+	if err := p.admitWrite(options); err != nil {
+		return nil, err
+	}
+	return first, admitFirst(first)
+}
+
 func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	first, err := p.admitBegin(ctx, options)
+	if err != nil {
 		return nil, err
 	}
 	bound := afterAcquireOf(ctx)
@@ -283,9 +328,10 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 			writing, stopWriting = bound.writingFrom(ctx, handedOut)
 			defer stopWriting()
 		}
-		tx, err := conn.BeginTx(writing, options)
+		tx, err := p.beginOn(writing, conn, options, first)
 		if err == nil {
-			return &storeTx{Tx: tx, conn: conn, handout: handed, handedOut: handedOut, readOnly: options.AccessMode == pgx.ReadOnly}, nil
+			tx.conn, tx.handout, tx.handedOut = conn, handed, handedOut
+			return tx, nil
 		}
 		closed := conn.Conn().IsClosed()
 		conn.Release()
@@ -305,10 +351,14 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 
 type storeTx struct {
 	pgx.Tx
-	conn      *pgxpool.Conn
-	handout   *handout
-	handedOut time.Time
-	readOnly  bool
+	conn         *pgxpool.Conn
+	handout      *handout
+	handedOut    time.Time
+	readOnly     bool
+	xid          string
+	opened       []CommandTag
+	wrote        bool
+	writeTracker *bool
 }
 
 func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -316,7 +366,7 @@ func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &storeTx{Tx: savepoint, handout: t.handout, readOnly: t.readOnly}, nil
+	return &storeTx{Tx: savepoint, handout: t.handout, readOnly: t.readOnly, xid: t.xid, writeTracker: t.writeTracker}, nil
 }
 
 func (t *storeTx) CountsInFacts() bool { return t.handout != nil && t.handout.class == ClassFacts }
@@ -354,9 +404,7 @@ func (t *storeTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 func (t *storeTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
-	for _, query := range b.QueuedQueries {
-		query.Arguments = storableArgs(query.Arguments)
-	}
+	storableBatch(b)
 	return t.Tx.SendBatch(ctx, b)
 }
 

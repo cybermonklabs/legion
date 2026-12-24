@@ -18,6 +18,7 @@ func TestDispatchCIFiltersIncludeStatusAndExcludeOtherCopies(t *testing.T) {
 		"notifications.github.*.*.ci.check_suite.>",
 		"notifications.github.*.*.ci.status.>",
 		"notifications.github.*.*.ci.repair",
+		"notifications.github.*.*.ci.receipt",
 	}
 	got := contracts.DispatchCIFilterSubjects()
 	if len(got) != len(want) {
@@ -121,8 +122,17 @@ func TestTheRepairEnvelopeEmbedsGitHubsAnswerAsAJSONObject(t *testing.T) {
 			decoded.ObjectID != 1000006 || decoded.Attempt != 2 || string(decoded.Body) != attempt {
 			t.Fatalf("decoded %+v, want kind workflow_run, reason overdue, object 1000006, attempt 2 and the attempt's answer", decoded)
 		}
-		if want := "repair:workflow_run:octo-org/octo-repo:1000006:1797651667500000000"; item.SourceEventID != want || item.DedupeKey != want {
+		if want := "repair:workflow_run:octo-org/octo-repo:1000006/2:1797651667500000000"; item.SourceEventID != want || item.DedupeKey != want {
 			t.Fatalf("message id %q (dedupe key %q), want %q", item.SourceEventID, item.DedupeKey, want)
+		}
+		other := in
+		other.Attempt = 1
+		if got := contracts.RepairMessageID(other); got != "repair:workflow_run:octo-org/octo-repo:1000006/1:1797651667500000000" {
+			t.Fatalf("same-clock attempt 1 id = %q", got)
+		}
+		other.Attempt = 0
+		if got := contracts.RepairMessageID(other); got != "repair:workflow_run:octo-org/octo-repo:1000006:1797651667500000000" {
+			t.Fatalf("latest-attempt read id = %q", got)
 		}
 		if item.Topic != "notifications.github.octo-org.octo-repo.ci.repair" {
 			t.Fatalf("topic %q, want the repository's repair subject", item.Topic)

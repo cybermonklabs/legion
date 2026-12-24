@@ -1,4 +1,3 @@
-// ci-test-results runs fixed proof readers on explicitly bound Actions artifacts.
 package main
 
 import (

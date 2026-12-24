@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch can recover an expired CI copy from its retained receipt. It reads each missed GitHub
+  object once when loss is proved, then publishes the answer for the CI intake. A failed or
+  unusable answer leaves the object unread. The paced `ci-backfill` command fills older evidence.
+time: 2026-12-20T03:56:55Z
+custom:
+  Issue: INFRA-3663

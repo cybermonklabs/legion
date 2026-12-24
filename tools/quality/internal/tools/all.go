@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// All returns the report's tools in the summary's order, census.ToolNames: each adapter is found
-// by its own Name, so neither the order nor a name is written twice. A census tool with no
-// adapter, or an adapter of no census tool, is a defect of this package, and All panics naming it.
 func All() []run.Tool {
 	adapters := map[string]run.Tool{}
 	for _, t := range []run.Tool{NewGolangci(), NewTsc(), NewDepcruise(), NewKnip(), NewShellCheck(), NewSqruff(), NewRyl(), NewMarkdownlint()} {
@@ -34,8 +31,6 @@ func All() []run.Tool {
 
 var wholeTree = []string{census.Golangci, census.Tsc, census.Depcruise, census.Knip}
 
-// WholeTree reports whether the tool named name reads a whole tree: it needs the base worktree,
-// and the report does not run it when the job's start is unknown (jobLimits).
 func WholeTree(name string) bool { return slices.Contains(wholeTree, name) }
 
 var pinFiles = []string{
@@ -49,6 +44,4 @@ var pinFiles = []string{
 	".github/workflows/ci.yaml",
 }
 
-// PinFile reports whether the repository path p holds a tool's pin: a change to it changes what
-// the counts mean, so the summary names it.
 func PinFile(p string) bool { return slices.Contains(pinFiles, p) }

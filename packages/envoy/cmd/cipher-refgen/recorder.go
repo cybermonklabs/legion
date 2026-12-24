@@ -29,7 +29,7 @@ var registeredWriters = map[string][]writerKey{
 
 var forwardingWrites = map[string][]writerKey{
 	apiDir:     {{"", "writeCarried"}},
-	airlockDir: {{"statusWriter", "WriteHeader"}, {"answerWriter", "WriteHeader"}},
+	airlockDir: {{"statusWriter", "WriteHeader"}, {"plainWriter", "WriteHeader"}, {"answerWriter", "WriteHeader"}},
 }
 
 func checkRefusalWrites(root string) error {

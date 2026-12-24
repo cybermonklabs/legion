@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const tmuxPaneProject = "tmuxpane"
@@ -70,20 +71,18 @@ type tmuxPane struct {
 
 func (p tmuxPane) file(name string) string {
 	p.t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
-		data, err := os.ReadFile(filepath.Join(p.dir, name))
-		if err == nil {
-			return string(data)
-		}
-		if !errors.Is(err, os.ErrNotExist) {
+	var data []byte
+	if !testwait.Holds(2*time.Minute, 100*time.Millisecond, func() bool {
+		var err error
+		data, err = os.ReadFile(filepath.Join(p.dir, name))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			p.t.Fatalf("read the pane %s's %s: %v", p.token, name, err)
 		}
-		if time.Now().After(deadline) {
-			p.t.Fatalf("the pane %s wrote no %s within two minutes; it wrote: %v", p.token, name, tmuxPaneListing(p.dir))
-		}
-		time.Sleep(100 * time.Millisecond)
+		return err == nil
+	}) {
+		p.t.Fatalf("the pane %s wrote no %s within two minutes; it wrote: %v", p.token, name, tmuxPaneListing(p.dir))
 	}
+	return string(data)
 }
 
 func (p tmuxPane) environment() []string {

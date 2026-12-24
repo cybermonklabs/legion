@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Every NATS user the broker's auth service admits now expires at most 900 seconds after its
+  decision began, whatever credential the connection presented. Before, a service's user lived
+  as long as its platform token, up to 3,660 seconds, and a session's as long as its broker
+  access token. A credential that expires sooner still sets the earlier expiry: a token's own
+  expiry, a session's `not_held_until` and the operator's ten-minute limit. The limit is fixed,
+  so no token-lifetime setting widens it. The hub closes a connection when its user expires, and
+  the auth service decides a client that connects again as it decides any new connection.
+time: 2026-12-07T04:31:54Z
+custom:
+    Issue: broker-token-validity

@@ -15,17 +15,37 @@ import { useKeyedWrite } from "../writes/useKeyedWrite";
 
 interface RewritePress extends AskPress {
   readonly questionWords: string;
+  readonly instructions?: string;
+}
+
+export interface RewriteInstructions {
+  readonly close: () => void;
+  readonly running: boolean;
+  readonly selectAll: boolean;
+  readonly send: (instructions: string) => void;
+  readonly setText: (text: string) => void;
+  readonly text: string;
+}
+
+interface HeldBox {
+  readonly askId: string;
+  readonly open: boolean;
+  readonly selectAll: boolean;
+  readonly text: string;
+}
+
+function closedBox(askId: string): HeldBox {
+  return { askId, open: false, selectAll: false, text: "" };
 }
 
 export interface AskRewrite {
   readonly badge: ComponentProps<typeof RewriteBadge>;
   readonly draft: string | undefined;
+  readonly instructions: RewriteInstructions | undefined;
   readonly original: TextWording | undefined;
   readonly running: boolean;
-  /** The reader's Rewrite, which the card's menu and its `r` press. It sends nothing for an ask
-   *  that is not open, for an approval request, and while a rewrite runs. `r` passes the control
-   *  it acted from (`keyTarget`); the menu's item and the badge's own press pass none. */
   readonly start: (keyTarget?: Element | null) => void;
+  readonly startWithInstructions: (keyTarget?: Element | null) => void;
   readonly toggleOriginal: (() => void) | undefined;
 }
 
@@ -41,7 +61,7 @@ export function useAskRewrite({
   inBlock: boolean;
   isApproval: boolean;
   questionLabel: () => string;
-  rewrite: (id: string, bounds: WriteBounds) => Promise<AskRewriteAnswer>;
+  rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
   root: Element | null;
 }): AskRewrite {
   const queryClient = useQueryClient();
@@ -57,23 +77,39 @@ export function useAskRewrite({
       notifyManager.schedule(resolve);
       return promise;
     });
+  const [box, setBox] = useState<HeldBox>(() => closedBox(ask.id));
+  const heldBox = box.askId === ask.id ? box : closedBox(ask.id);
+  const changeBox = (change: (held: HeldBox) => HeldBox) =>
+    setBox((held) => change(held.askId === ask.id ? held : closedBox(ask.id)));
   const rewriting = useKeyedWrite({
     inline: true,
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
     method: "POST",
-    write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds),
+    write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
+    onSuccess: (answer, press) => {
+      if (
+        answer !== null &&
+        !answer.started &&
+        press.instructions !== undefined &&
+        answer.rewrite.instructions !== press.instructions
+      ) {
+        setBox({ askId: press.ask.id, open: true, selectAll: false, text: press.instructions });
+      }
+    },
     onSettled: (_answer, _error, press) => {
       void readAgain(press.ask);
     },
   });
   const rewriteOfShown = rewriting.variables?.ask.id === ask.id;
   const rewritePending = rewriteOfShown && rewriting.isPending;
+  const pressInstructions = rewriteOfShown ? rewriting.variables?.instructions : undefined;
   const pressRewrite: TextRewrite | undefined = !rewriteOfShown
     ? undefined
     : rewriting.isError
       ? {
           at: new Date(rewriting.submittedAt).toISOString(),
           by: "person",
+          ...(pressInstructions === undefined ? {} : { instructions: pressInstructions }),
           original: { body: ask.question },
           reason: rewriting.error.message,
           state: "failed",
@@ -101,16 +137,32 @@ export function useAskRewrite({
     return () => frameElement.removeAttribute("data-ask-original");
   }, [root, ownWordsInBlock]);
   const isOpen = ask.state === "open";
-  const startRewrite = (keyTarget: Element | null = null) => {
-    if (!isOpen || isApproval || rewriteRunning) return;
-    // A key presses no control, so it arms none of the hand-offs a press arms, and the press
-    // draws Rewriting… in the badge's place at once. So the control `r` acted from is armed here,
-    // as the badge's own press arms itself (`heldPress`): when that control is the badge, the
-    // focus goes on to a control that stays rather than to the page body.
-    if (keyTarget !== null && root?.contains(keyTarget) === true) armHeldControl(keyTarget);
+  const runs = isOpen && !isApproval && !rewriteRunning;
+  const armKeyTarget = (keyTarget: Element | null | undefined) => {
+    if (keyTarget != null && root?.contains(keyTarget) === true) armHeldControl(keyTarget);
+  };
+  const send = (instructions?: string, keyTarget?: Element | null) => {
+    if (!runs) return;
+    armKeyTarget(keyTarget);
     setShowingOriginal(false);
-    setPress({ askId: ask.id, at: performance.now() });
-    rewriting.mutate({ ask, questionWords: questionLabel() });
+    setBox(closedBox(ask.id));
+    setPress({ askId: ask.id, at: performance.now(), instructions: instructions !== undefined });
+    rewriting.mutate({
+      ask,
+      questionWords: questionLabel(),
+      ...(instructions === undefined ? {} : { instructions }),
+    });
+  };
+  const failedInstructions =
+    shownRewrite?.state === "failed" ? shownRewrite.instructions : undefined;
+  const openBox = (keyTarget?: Element | null) => {
+    if (!runs) return;
+    armKeyTarget(keyTarget);
+    changeBox((held) =>
+      failedInstructions === undefined
+        ? { ...held, open: true, selectAll: false }
+        : { ...held, open: true, selectAll: true, text: failedInstructions }
+    );
   };
   useModelAidMark(
     "rewrite",
@@ -128,7 +180,11 @@ export function useAskRewrite({
   const toggleOriginal = () => setShowingOriginal((shown) => !shown);
   return {
     badge: {
-      onRetry: isOpen ? startRewrite : undefined,
+      onRetry: isOpen
+        ? failedInstructions === undefined
+          ? () => send()
+          : () => openBox()
+        : undefined,
       onToggle: toggleOriginal,
       rewrite: shownRewrite,
       running: rewritePending,
@@ -136,9 +192,21 @@ export function useAskRewrite({
       toggleKey: "w",
     },
     draft,
+    instructions:
+      heldBox.open && isOpen && !isApproval
+        ? {
+            close: () => changeBox((held) => ({ ...held, open: false })),
+            running: rewriteRunning,
+            selectAll: heldBox.selectAll,
+            send,
+            setText: (text) => changeBox((held) => ({ ...held, selectAll: false, text })),
+            text: heldBox.text,
+          }
+        : undefined,
     original,
     running: rewriteRunning,
-    start: startRewrite,
+    start: (keyTarget) => send(undefined, keyTarget),
+    startWithInstructions: openBox,
     toggleOriginal: shownRewrite?.state === "rewritten" ? toggleOriginal : undefined,
   };
 }

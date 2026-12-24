@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -292,92 +291,80 @@ func (a startAnswer) json(number int, issue string, updated time.Time) string {
 		number, a.state, number, issue, a.base, issue, a.head, at, a.mergeable, a.mergeState, closed)
 }
 
-func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
+func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 	t.Parallel()
 	updated := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
-	at := func(change func(*startAnswer)) startAnswer {
-		answer := currentAnswer
-		change(&answer)
-		return answer
-	}
 	for _, tc := range []struct {
-		name         string
-		approved86   bool
-		unreadable86 bool
-		pr86         startAnswer
-		limit86      bool
-		pr87         startAnswer
-		fail87       bool
-		unknown87    bool
-		baseMoved87  bool
-		cutAt86      bool
-		want         map[string][2]string
-		summary      map[string]float64
+		name          string
+		approved86    bool
+		unreadable86  bool
+		hold87        string
+		cut87         bool
+		fail87Once    bool
+		limit86       bool
+		read86        int
+		read87        int
+		owed, skipped float64
 	}{
-		{name: "a lost synchronize", pr86: at(func(a *startAnswer) { a.head = "pushed" }),
-			want: map[string][2]string{"head": {"code", "pushed"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
-		{name: "a lost close", pr86: at(func(a *startAnswer) { a.state = "closed" }),
-			want: map[string][2]string{"state": {"open", "closed"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
-		{name: "a lost merge", pr86: at(func(a *startAnswer) { a.state, a.merged = "closed", true }),
-			want: map[string][2]string{"state": {"open", "merged"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
-		{name: "a base GitHub retargeted", pr86: at(func(a *startAnswer) { a.base = "release/1.0" }),
-			want: map[string][2]string{"base": {"main", "release/1.0"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
-		{name: "a lost push onto the base", pr86: at(func(a *startAnswer) { a.mergeable, a.mergeState = "false", "dirty" }),
-			want: map[string][2]string{"mergeable": {"MERGEABLE", "CONFLICTING"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
-		{name: "a lost push onto the base that GitHub still computes", pr86: at(func(a *startAnswer) { a.mergeable, a.mergeState = "null", "unknown" }),
-			want: map[string][2]string{"mergeable": {"MERGEABLE", "UNKNOWN"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
-		{name: "a lost synchronize that GitHub still computes", pr86: at(func(a *startAnswer) { a.head, a.mergeable, a.mergeState = "pushed", "null", "unknown" }),
-			want: map[string][2]string{"head": {"code", "pushed"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
-		{name: "nothing GitHub answers differs", pr86: currentAnswer,
-			summary: map[string]float64{"listed": 2, "read": 2, "failed": 0, "owed": 0, "recovered": 0}},
-		{name: "a merge state checks moved", pr86: at(func(a *startAnswer) { a.mergeState = "unstable" }),
-			summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 0}},
-		{name: "a record holding no answer is counted and not compared", pr86: currentAnswer, unknown87: true,
-			pr87:    startAnswer{state: "open", head: "pushed", base: "main", mergeable: "true", mergeState: "clean"},
-			summary: map[string]float64{"read": 2, "failed": 0, "owed": 1, "recovered": 0}},
-		{name: "a record whose round an approval waits on is counted and not compared", approved86: true, pr86: at(func(a *startAnswer) { a.head = "pushed" }),
-			summary: map[string]float64{"read": 2, "failed": 0, "owed": 1, "recovered": 0}},
-		{name: "a mergeable a push after the listing explains is counted owed", baseMoved87: true, pr86: currentAnswer,
-			pr87:    startAnswer{state: "open", head: "code", base: "main", mergeable: "false", mergeState: "dirty"},
-			summary: map[string]float64{"read": 2, "failed": 0, "owed": 1, "recovered": 0}},
-		{name: "a record whose debt cannot be worked out is counted and not compared", unreadable86: true, pr86: at(func(a *startAnswer) { a.head = "pushed" }),
-			summary: map[string]float64{"read": 2, "failed": 0, "owed": 1, "recovered": 0}},
-		{name: "a read that fails", pr86: currentAnswer, fail87: true,
-			summary: map[string]float64{"read": 1, "failed": 1, "owed": 0, "recovered": 0}},
-		{name: "a start cut short counts only the reads it finished", cutAt86: true, pr86: currentAnswer,
-			summary: map[string]float64{"listed": 2, "read": 0, "failed": 0, "owed": 0, "recovered": 0}},
-		{name: "a rate limit", limit86: true,
-			summary: map[string]float64{"read": 0, "failed": 2, "owed": 0, "recovered": 0}},
+		{name: "a record holding no merge answer", hold87: "merge_state = '', mergeability = ''", read87: 1, owed: 1, skipped: 1},
+		{name: "a record holding unknown", hold87: "merge_state = 'unknown', mergeability = 'UNKNOWN'", read87: 1, owed: 1, skipped: 1},
+		{name: "a record holding mergeable null", hold87: "merge_state = 'blocked', mergeability = 'UNKNOWN'", read87: 1, owed: 1, skipped: 1},
+		{name: "a record holding an incomplete blocked", hold87: "merge_state = 'blocked', mergeability = 'MERGEABLE'", read87: 1, owed: 1, skipped: 1},
+		{name: "a record read before its base moved", hold87: "merge_state = 'clean', mergeability = 'MERGEABLE', base_moved = 'main-2'", read87: 1, owed: 1, skipped: 1},
+		{name: "a record whose round an approval waits on", approved86: true, hold87: "merge_state = 'clean', mergeability = 'MERGEABLE'", read86: 1, owed: 1, skipped: 1},
+		{name: "a record whose debt cannot be worked out", unreadable86: true, hold87: "merge_state = 'clean', mergeability = 'MERGEABLE'", read86: 1, owed: 1, skipped: 1},
+		{name: "a read the daemon's stop cuts short", hold87: "merge_state = '', mergeability = ''", cut87: true, read87: 1, owed: 1, skipped: 1},
+		{name: "a failed read remains owed at the next start", hold87: "merge_state = 'unknown', mergeability = 'UNKNOWN'", fail87Once: true, read87: 1, owed: 1, skipped: 1},
+		{name: "a rate limit leaves both owed reads failed", hold87: "merge_state = 'unknown', mergeability = 'UNKNOWN'", limit86: true, read86: 1, owed: 2},
+		{name: "every record current", hold87: "merge_state = 'clean', mergeability = 'MERGEABLE'", owed: 0, skipped: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
-			switch {
-			case tc.approved86:
+			if tc.approved86 {
 				seedCapture(t, pool, phase.Reviewing, "needs_review", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim",
 					Decision: &record.ReviewDecision{State: "approved", Head: "code"}})
-			default:
+			} else {
 				seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
 			}
 			seedSecondIssue(t, pool)
 			if _, err := pool.Exec(context.Background(), "update pull_requests set base = 'main'"); err != nil {
 				t.Fatalf("record the base: %v", err)
 			}
-			if !tc.unknown87 {
-				if _, err := pool.Exec(context.Background(), "update pull_requests set mergeability = 'MERGEABLE', merge_state = 'clean' where number = 87"); err != nil {
-					t.Fatalf("record #87's answer: %v", err)
+			if tc.limit86 {
+				if _, err := pool.Exec(context.Background(), `update pull_requests set merge_state = 'unknown', mergeability = 'UNKNOWN' where number = 86`); err != nil {
+					t.Fatal(err)
 				}
 			}
-			pr87 := currentAnswer
-			if tc.pr87 != (startAnswer{}) {
-				pr87 = tc.pr87
+			if _, err := pool.Exec(context.Background(), "update pull_requests set "+tc.hold87+" where number = 87"); err != nil {
+				t.Fatalf("record #87's answer: %v", err)
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
-			api := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+			var mu sync.Mutex
+			reads := map[string]int{}
+			api := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Record: func(r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				reads[r.URL.Path]++
+			}, Handle: func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				first := reads[r.URL.Path] == 1
+				mu.Unlock()
 				switch r.URL.Path {
 				case "/repos/acme/widgets/pulls/86":
-					if tc.cutAt86 {
+					if tc.limit86 && first {
+						w.Header().Set("X-Ratelimit-Remaining", "0")
+						http.Error(w, `{"message":"API rate limit exceeded for installation ID 1."}`, http.StatusForbidden)
+						return
+					}
+					w.Write([]byte(currentAnswer.json(86, "CAPTURE-1", updated)))
+				case "/repos/acme/widgets/pulls/87":
+					if tc.fail87Once && first {
+						http.NotFound(w, r)
+						return
+					}
+					if tc.cut87 {
 						cancel()
 						select {
 						case <-r.Context().Done():
@@ -385,30 +372,13 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 						}
 						return
 					}
-					if tc.limit86 {
-						w.Header().Set("X-Ratelimit-Remaining", "0")
-						http.Error(w, `{"message":"API rate limit exceeded for installation ID 1."}`, http.StatusForbidden)
-						return
-					}
-					if tc.baseMoved87 {
-						if _, err := pool.Exec(r.Context(), "update pull_requests set base_moved = 'moved' where number = 87"); err != nil {
-							t.Errorf("record the push onto #87's base: %v", err)
-						}
-					}
-					w.Write([]byte(tc.pr86.json(86, "CAPTURE-1", updated)))
-				case "/repos/acme/widgets/pulls/87":
-					if tc.fail87 {
-						http.NotFound(w, r)
-						return
-					}
-					w.Write([]byte(pr87.json(87, "CAPTURE-2", updated)))
+					w.Write([]byte(currentAnswer.json(87, "CAPTURE-2", updated)))
 				default:
 					http.NotFound(w, r)
 				}
 			}})
 			logs := &syncBuffer{}
-			log := slog.New(slog.NewJSONHandler(logs, nil))
-			w := readRuntime(pool, api.URL, log)
+			w := readRuntime(pool, api.URL, slog.New(slog.NewJSONHandler(logs, nil)))
 			if tc.unreadable86 {
 				armed := &armedFailure{}
 				armed.on.Store(true)
@@ -417,41 +387,36 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 
 			w.readIssuesAtStart(ctx)
 
-			lines := loggedMessages(t, logs.String(), "recovered_by_boot_read")
-			if len(tc.want) == 0 {
-				if len(lines) != 0 {
-					t.Fatalf("the start read logged %v, want no recovered_by_boot_read line", lines)
-				}
-			} else {
-				if len(lines) != 1 {
-					t.Fatalf("the start read logged %d recovered_by_boot_read lines %v, want one, of #86", len(lines), lines)
-				}
-				line := lines[0]
-				if line["repo"] != "acme/widgets" || line["pullRequest"] != float64(86) || line["issue"] != "CAPTURE-1" {
-					t.Fatalf("the line names %v#%v of %v, want acme/widgets#86 of CAPTURE-1: %v", line["repo"], line["pullRequest"], line["issue"], line)
-				}
-				if line["head_updated_at"] != captureHeadUpdated.Format(time.RFC3339) || line["updated_at"] != updated.Format(time.RFC3339) {
-					t.Fatalf("the line names the record changed at %v and GitHub's answer at %v, want %s and %s: %v",
-						line["head_updated_at"], line["updated_at"], captureHeadUpdated.Format(time.RFC3339), updated.Format(time.RFC3339), line)
-				}
-				var fields []any
-				for field, values := range tc.want {
-					fields = append(fields, field)
-					if got, want := line[field], map[string]any{"recorded": values[0], "read": values[1]}; !reflect.DeepEqual(got, want) {
-						t.Fatalf("the line names %s as %v, want %v: %v", field, got, want, line)
-					}
-				}
-				if !reflect.DeepEqual(line["fields"], fields) {
-					t.Fatalf("the line names the fields %v, want %v: %v", line["fields"], fields, line)
-				}
+			mu.Lock()
+			read86, read87 := reads["/repos/acme/widgets/pulls/86"], reads["/repos/acme/widgets/pulls/87"]
+			mu.Unlock()
+			if read86 != tc.read86 || read87 != tc.read87 {
+				t.Fatalf("the start read #86 %d times and #87 %d times, want %d and %d: GitHub was asked %v", read86, read87, tc.read86, tc.read87, reads)
 			}
 			summaries := loggedMessages(t, logs.String(), "boot_read_summary")
-			if len(summaries) != 1 {
-				t.Fatalf("the start read logged %d boot_read_summary lines %v, want one", len(summaries), summaries)
+			failed := float64(0)
+			if tc.fail87Once {
+				failed = 1
+			} else if tc.limit86 {
+				failed = 2
 			}
-			for key, want := range tc.summary {
-				if got := summaries[0][key]; got != want {
-					t.Fatalf("the summary counts %s %v, want %v: %v", key, got, want, summaries[0])
+			if len(summaries) != 1 || summaries[0]["owed"] != tc.owed || summaries[0]["skipped"] != tc.skipped || summaries[0]["failed"] != failed {
+				t.Fatalf("the start read logged %v, want one summary counting %v owed, %v skipped and %v failed", summaries, tc.owed, tc.skipped, failed)
+			}
+			if tc.fail87Once || tc.limit86 {
+				restarted := readRuntime(pool, api.URL, slog.New(slog.NewJSONHandler(logs, nil)))
+				restarted.readIssuesAtStart(ctx)
+				mu.Lock()
+				total86, total87 := reads["/repos/acme/widgets/pulls/86"], reads["/repos/acme/widgets/pulls/87"]
+				mu.Unlock()
+				want86, want87 := 0, 2
+				if tc.limit86 {
+					want86, want87 = 2, 1
+				}
+				summaries := loggedMessages(t, logs.String(), "boot_read_summary")
+				if total86 != want86 || total87 != want87 || len(summaries) != 2 || summaries[1]["failed"] != float64(0) {
+					t.Fatalf("after two starts: #86 read %d times, #87 read %d times, summaries %v; want %d, %d and no failed retry",
+						total86, total87, summaries, want86, want87)
 				}
 			}
 		})

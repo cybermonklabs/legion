@@ -1,70 +1,3 @@
-// Package execlog reads the compact execution log (--execution_log_compact_file) of Bazel 8.9.0
-// and of Bazel 9.3.3, and computes the input key of a spawn.
-//
-// # The log
-//
-// The log is a zstd stream of ExecLogEntry messages, each preceded by its length as a varint.
-// The reader decodes each message with google.golang.org/protobuf/encoding/protowire against the
-// field numbers of src/main/protobuf/spawn.proto at Bazel's tags 8.9.0 and 9.3.3
-// (https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/protobuf/spawn.proto,
-// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/protobuf/spawn.proto), with no
-// generated code. The two differ in two fields: 9.3.3 adds SpawnMetrics.measured_memory_peak_bytes
-// (21) and drops RunfilesTree.legacy_external_runfiles (7, reserved), which an 8.9.0 log may set
-// and a 9.3.3 log never does; the reader takes both.
-//
-// The reader is strict: a field number that neither spawn.proto names for its message, an entry
-// of no case either names, and a reserved field are recorded in Log.Unknown, and a log that holds
-// any of them gives no spawn a key (Log.InputKey refuses, naming them). A field of a known number
-// with another wire type is an error.
-//
-// Log.Inputs expands a spawn's inputs into typed inputs as Bazel's own
-// src/main/java/com/google/devtools/build/lib/exec/SpawnLogReconstructor.java (at both tags)
-// expands them for the expanded log, and keeps what that expansion drops: nested input sets are
-// walked in postorder; a file is a file, an unresolved symlink a symlink with its target, and a
-// directory a directory record beside its files, so an empty directory stays; a runfiles tree is
-// a runfiles_tree record, its files, symlinks and directories at their runfiles paths, and its
-// mappings: runfiles_artifact (the exec path an artifact at a runfiles path came from),
-// runfiles_symlink and runfiles_root_symlink (the exec path a symlink entry points at, empty for
-// none). Files, symlinks and directories are kept once per path, the last for a path winning as in
-// the reconstructor; a mapping is kept once per kind and path, the last winning. The inputs are
-// sorted by path, then kind, then value.
-//
-// The log keeps the entries a spawn refers to and expands a spawn's inputs only when asked: most
-// readers never ask. Read checks each reference an entry holds when it reads that entry, so a
-// reference to an entry the log does not hold before it, or to an entry of another kind, is an
-// error of Read, and no expansion meets one.
-//
-// A log cut short, by a runner that stopped or a write that never finished, is read up to its
-// last whole entry, and Log.Cut says where it ends and why: the zstd stream ended inside a frame,
-// or the last entry is not whole. A log whose whole entries do not parse is an error.
-//
-// # The input key
-//
-// InputKey is a key of a spawn's inputs that runs of different kinds compute alike, encoded as
-// legion-input-key/v1. It is the lower-case hex SHA-256 of these bytes, where "a length" is an
-// unsigned 64-bit big-endian integer and "a string" is its length then its UTF-8 bytes:
-//
-//  1. the string "legion-input-key/v1";
-//  2. four sections, in this order: arguments, environment variables, platform properties,
-//     typed inputs; each section starts with its item count as a length, the count of an empty
-//     section (zero) included;
-//  3. each argument, in the spawn's order, as a string;
-//  4. each environment variable as two strings, its name and the lower-case hex SHA-256 of its
-//     value's bytes, sorted by name and then by that digest: the environment's values enter the
-//     key as their SHA-256, so the key's form needs no raw value;
-//  5. each platform property as two strings, its name and its value, sorted by name and then by
-//     value (no "=" joins a name and a value);
-//  6. each typed input as three strings, its kind, its path and its value, sorted by path, then
-//     kind, then value. The kinds and their values: "file", the lower-case hex SHA-256 of its
-//     content, or the empty file's (EmptySHA256) where the log gives none (an empty file of a
-//     runfiles tree, its .runfile, a symlink entry with no target); "directory", the empty
-//     string; "symlink" (an unresolved symlink), its target path; "runfiles_tree", the empty
-//     string; "runfiles_artifact", "runfiles_symlink" and "runfiles_root_symlink", the exec path
-//     the runfiles path maps to.
-//
-// No NUL or other separator is written: the lengths and counts are the only boundaries, so no
-// item can move between sections or fields without changing the bytes. TestInputKeyGolden holds
-// the encoding to the keys of real logs and to five controls of its boundaries.
 package execlog
 
 import (
@@ -86,23 +19,17 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-// KeyTag is the tag the input key's encoding starts with.
 const KeyTag = "legion-input-key/v1"
 
-// EmptySHA256 is the SHA-256 of the empty file, the digest of a file the log gives none.
 const EmptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
-// TestRunnerMnemonic is the mnemonic of a test's own spawn.
 const TestRunnerMnemonic = "TestRunner"
 
-// Digest is the digest of a file or of an action-cache entry.
 type Digest struct {
 	Hash      string
 	SizeBytes int64
 }
 
-// Invocation is the log's first entry: the invocation's settings and its ID, which equals the
-// build-event stream's BuildStarted.uuid.
 type Invocation struct {
 	HashFunctionName           string
 	WorkspaceRunfilesDirectory string
@@ -110,16 +37,13 @@ type Invocation struct {
 	ID                         string
 }
 
-// Property is a name and a value: an environment variable or a platform property.
 type Property struct {
 	Name  string
 	Value string
 }
 
-// InputKind is the kind of a typed input.
 type InputKind string
 
-// The kinds of typed input (the package documentation says what each one's value is).
 const (
 	InputFile                InputKind = "file"
 	InputDirectory           InputKind = "directory"
@@ -134,7 +58,6 @@ func (k InputKind) materialized() bool {
 	return k == InputFile || k == InputSymlink || k == InputDirectory
 }
 
-// Input is one typed input of a spawn.
 type Input struct {
 	Kind   InputKind
 	Path   string
@@ -144,7 +67,6 @@ type Input struct {
 	IsTool bool
 }
 
-// Spawn is one executed spawn of the log.
 type Spawn struct {
 	Entry                              int
 	Args                               []string
@@ -168,8 +90,6 @@ type Spawn struct {
 	inputSet, toolSet                  uint32
 }
 
-// ExecutedDuration returns the spawn's measured occupancy (SpawnMetrics.total_time, or
-// execution_wall_time where total_time is absent). A cache hit records lookup time only.
 func (s *Spawn) ExecutedDuration() (time.Duration, bool) {
 	if s.CacheHit {
 		return 0, false
@@ -180,7 +100,6 @@ func (s *Spawn) ExecutedDuration() (time.Duration, bool) {
 	return s.executionWallTime, s.hasExecutionWallTime
 }
 
-// Cut says where a log cut short ends.
 type Cut struct {
 	Offset int64
 	Err    error
@@ -192,7 +111,6 @@ func (c *Cut) Error() string {
 
 func (c *Cut) Unwrap() error { return c.Err }
 
-// Log is what a compact execution log holds.
 type Log struct {
 	Invocation *Invocation
 	Spawns     []Spawn
@@ -202,7 +120,6 @@ type Log struct {
 	entries    entries
 }
 
-// ReadFile reads the log at path.
 func ReadFile(path string) (*Log, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -216,7 +133,6 @@ func ReadFile(path string) (*Log, error) {
 	return log, nil
 }
 
-// Read reads a log from r. A log cut short is no error: it returns the whole entries and Cut.
 func Read(r io.Reader) (*Log, error) {
 	dec, err := zstd.NewReader(r, zstd.WithDecoderConcurrency(1))
 	if err != nil {
@@ -839,9 +755,6 @@ func (rd *reader) duration(b []byte) (time.Duration, error) {
 	return time.Duration(seconds)*time.Second + time.Duration(nanos), nil
 }
 
-// Inputs are the spawn's typed inputs, sorted by path, then kind, then value: its input set
-// expanded (the package documentation says how), each file or symlink also in its tool set
-// marked IsTool. The spawn is one of the log's.
 func (l *Log) Inputs(s *Spawn) []Input {
 	inputs := map[recordKey]Input{}
 	l.entries.visitInputSet(s.inputSet, func(in Input) { inputs[keyOf(in)] = in }, nil)
@@ -1179,8 +1092,6 @@ func (e entries) symlinkTarget(path string, id uint32) (string, []Input) {
 	return "", nil
 }
 
-// TestSpawns returns the target's own test spawns, in log order: its TestRunner spawns that do not
-// generate test.xml (IsTestXMLGeneration).
 func (l *Log) TestSpawns(label string) []*Spawn {
 	var spawns []*Spawn
 	for i := range l.Spawns {
@@ -1191,15 +1102,11 @@ func (l *Log) TestSpawns(label string) []*Spawn {
 	return spawns
 }
 
-// IsTestXMLGeneration says the spawn is the second TestRunner spawn Bazel runs for a test that
-// wrote no test.xml of its own (EXPERIMENTAL_SPLIT_XML_GENERATION): it runs
-// @bazel_tools//tools/test:generate-xml.sh on the test's test.log, and test.xml is its one output.
 func (s *Spawn) IsTestXMLGeneration() bool {
 	return s.Mnemonic == TestRunnerMnemonic && len(s.Args) > 0 && strings.HasSuffix(s.Args[0], "/tools/test/generate-xml.sh") &&
 		len(s.Outputs) == 1 && strings.HasSuffix(s.Outputs[0], "/test.xml")
 }
 
-// KeyParts are the four sections the input key encodes.
 type KeyParts struct {
 	Args     []string
 	Env      []Property
@@ -1207,13 +1114,10 @@ type KeyParts struct {
 	Inputs   []Input
 }
 
-// KeyParts returns the spawn's arguments, environment, platform and typed inputs (Inputs).
 func (l *Log) KeyParts(s *Spawn) KeyParts {
 	return KeyParts{Args: s.Args, Env: s.Env, Platform: s.Platform, Inputs: l.Inputs(s)}
 }
 
-// InputKey is the spawn's input key. The log's digests must be SHA-256, and the log must hold
-// nothing the reader does not know.
 func (l *Log) InputKey(s *Spawn) (string, error) {
 	if err := l.KeyError(); err != nil {
 		return "", err
@@ -1221,8 +1125,6 @@ func (l *Log) InputKey(s *Spawn) (string, error) {
 	return InputKey(l.KeyParts(s))
 }
 
-// KeyError reports why the log cannot supply input keys, before expanding any spawn's inputs.
-// Individual inputs must also satisfy InputKeyBytes.
 func (l *Log) KeyError() error {
 	if len(l.Unknown) > 0 {
 		return fmt.Errorf("the log holds what spawn.proto of Bazel 8.9.0 and 9.3.3 does not name (%s), so no spawn of it has a key", strings.Join(l.Unknown, ", "))
@@ -1236,22 +1138,17 @@ func (l *Log) KeyError() error {
 	return nil
 }
 
-// InputRecord is one canonical input's kind, path and encoded value.
 type InputRecord struct {
 	Kind        InputKind
 	Path, Value string
 }
 
-// KeyRecords holds the canonical key's records in encoded order. Env values are SHA-256
-// digests, not raw environment values. Input records hold kind, path and value.
 type KeyRecords struct {
 	Args          []string
 	Env, Platform []Property
 	Inputs        []InputRecord
 }
 
-// Records builds the sorted records shared by key encoding and diagnostics. It hashes environment
-// values before returning them. Args retains the spawn's order and shares its slice.
 func (p KeyParts) Records() (KeyRecords, error) {
 	r := KeyRecords{
 		Args: p.Args, Env: make([]Property, 0, len(p.Env)),
@@ -1286,9 +1183,6 @@ func (p KeyParts) Records() (KeyRecords, error) {
 	return r, nil
 }
 
-// InputKeyBytes returns the bytes the input key hashes (legion-input-key/v1, in the package
-// documentation). A file digest that is not lower-case hex SHA-256 and an input of no kind the
-// package names are errors.
 func InputKeyBytes(p KeyParts) ([]byte, error) {
 	r, err := p.Records()
 	if err != nil {
@@ -1321,7 +1215,6 @@ func InputKeyBytes(p KeyParts) ([]byte, error) {
 	return b, nil
 }
 
-// InputKey is the lower-case hex SHA-256 of InputKeyBytes.
 func InputKey(p KeyParts) (string, error) {
 	b, err := InputKeyBytes(p)
 	if err != nil {
@@ -1331,7 +1224,6 @@ func InputKey(p KeyParts) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// IsSHA256Hex says s is a SHA-256 digest in lower-case hex.
 func IsSHA256Hex(s string) bool {
 	if len(s) != 2*sha256.Size {
 		return false

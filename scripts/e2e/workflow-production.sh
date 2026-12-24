@@ -1,33 +1,4 @@
 #!/usr/bin/env bash
-# The live proof that work is taken into a running workflow end to end, with real agents on one
-# node (INFRA-3570's check v-workflow-production): a real Go daemon built from the release under
-# test, on tmux, with a scratch Dispatch, the listener, real Oh My Pi agents on a model route, the
-# release's own `dispatch` CLI for every write of the person's, and the real smoke repository. Each
-# run is one of three operations, on a deployment of its own:
-#   - take-in: the architect of a running issue takes in an unplanned, unclaimed issue the person
-#     filed in triage, plans it and starts it. The issue runs and merges on its original key.
-#   - takeover: the architect of a running issue takes over another tree's planned, running issue,
-#     with that issue's architect's acknowledged handover; the work keeps its generation, plan,
-#     attempts and worker sessions through the merge under the new manager.
-#   - subset: the architect of a running issue claims one ready task of its child, whose own
-#     architect and plan run its other tasks; the claimed task runs on the claim's agents, on the
-#     child's key, while the source keeps running its own unclaimed work.
-# The work of each run is real required work taken from existing cases, copied with the files it
-# changes at the commit before its fix: INFRA-8905's defects 395 and 328 (cybermonklabs/legion#11590)
-# and INFRA-3149's cache-superseded defect (#10972). The person seeds that copy under
-# cases/<project>/ of the smoke repository before it files the run's issues.
-# The run captures Dispatch's, the daemon's and GitHub's records before the operation, at its
-# receipt, and at the repository_unreadable wait for verification of the recorded merge. The judge
-# covers that prefix. Staging's t-tree-close checks issue close and runs the identity control.
-# --controls runs the driver's two identity mutations and the required unplanned-takeover,
-# handover and subset controls in the release's composed-workflows command.
-#
-# Run it as `LEGION_E2E_MODEL_ROUTE=<gateway|key-file> … bash scripts/e2e/workflow-production.sh
-# --operation <take-in|takeover|subset>` from the operator's own Oh My Pi session on a devbox, as
-# multi-task-release.sh runs: the model route, the GitHub routes, the proof human and the scratch
-# deployment are lib/tmux-proof.sh's and lib/tmux-deployment.sh's. WORKFLOW_PRODUCTION_RELEASE_TREE
-# names the release under test, a clean git checkout (this checkout when unset), and
-# WORKFLOW_PRODUCTION_EVIDENCE_DIR (optional) the evidence directory, kept and printed.
 set -Eeuo pipefail
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
 . "$(dirname "$0")/lib/subreaper.sh"
@@ -36,7 +7,6 @@ role_issue=${LEGION_ISSUE:-}
 # shellcheck source-path=SCRIPTDIR source=lib/tmux-deployment.sh
 . "$(dirname "$0")/lib/tmux-deployment.sh"
 drop_role_environment
-# Scratch Dispatch must not inherit an App that can act outside the test repository.
 unset DISPATCH_APP_CLIENT_ID DISPATCH_APP_PEM_B64 DISPATCH_GITHUB_API_BASE
 
 usage() {
@@ -83,16 +53,12 @@ nats_container="legion-e2ewp-nats-$$"
 proof_name="workflow production $operation"
 [ "$operation" = controls ] || proof_name+=" rehearsal"
 release_variable=WORKFLOW_PRODUCTION_RELEASE_TREE
-# The run's issues: the enclosing issue, whose architect takes the work in, the adopted issue,
-# whose work it takes, and every issue the person filed, in order.
 issue_enclosing=
 issue_adopted=
 filed=()
 # shellcheck source-path=SCRIPTDIR source=lib/tmux-proof.sh
 . "$root/scripts/e2e/lib/tmux-proof.sh"
 
-# ---- the existing cases --------------------------------------------------------------------------
-# Each file a run's work changes, at the commit before the fix of its case, as `COMMIT:PATH`.
 case_8905=1de0e61d8cbad414afd37a88ca4b72a5138bee3b
 case_3149=602387ab359e8042e218ec7e8482e1becacb3133
 case_files=(
@@ -110,8 +76,6 @@ seed_ref=
 seed_commit=
 seed_pull=
 
-# Check the current ref and the open pull request even if a create request lost its reply. An open
-# pull request on the same ref that we cannot attribute to this seed also keeps the branch intact.
 cleanup_scenario() {
   [ -n "$seed_ref" ] && [ -n "$proof_human" ] || return 0
   local branch=${seed_ref#refs/heads/} head pull
@@ -154,11 +118,6 @@ cleanup_scenario() {
   seed_ref=
 }
 
-# seed_case commits every case file under cases/<project>/ of the smoke repository's main, as the
-# proof human, through a pull request of a branch of the run's own (wp-seed/<project>) that it
-# merges once main's required check passes and then deletes. The branch is no `legion/<project>-…`
-# branch, so the run's relay never posts it to the daemon. The files stay on main, under a
-# directory no later run reads.
 seed_case() {
   local entry commit path mode blob base base_tree tree branch=wp-seed/$project tree_entries='[]' deadline state
   for entry in "${case_files[@]}"; do
@@ -174,8 +133,6 @@ seed_case() {
   base_tree=$(timeout 60 gh api "repos/$repo/git/commits/$base" --jq .tree.sha) || fail "GitHub answered no tree of $base"
   tree=$(jq -cn --arg base "$base_tree" --argjson entries "$tree_entries" '{base_tree: $base, tree: $entries}' |
     timeout 120 gh api -X POST "repos/$repo/git/trees" --input - --jq .sha) || fail "GitHub took no tree of the case files"
-  # The private work directory's suffix makes the commit distinct even if two runs chose the same
-  # project in the same second. Arm cleanup before the first write that can leave a branch.
   seed_commit=$(jq -cn --arg tree "$tree" --arg base "$base" \
     --arg message "Seed the existing cases of workflow production run $project (${work##*.})" \
     '{message: $message, tree: $tree, parents: [$base]}' | timeout 60 gh api -X POST "repos/$repo/git/commits" --input - --jq .sha) ||
@@ -205,11 +162,6 @@ seed_case() {
   note "the case files merged into $repo's main"
 }
 
-# ---- the person -----------------------------------------------------------------------------------
-# person ARGS… runs the release's own `dispatch` CLI as the person, on a person token Dispatch
-# minted for the run (POST /api/v1/me/agent-tokens), so every write of the person's goes through
-# the real client and the real routes. The token reaches the CLI through its environment, never its
-# command line.
 person() {
   (
     mkdir -p "$work/person"
@@ -225,10 +177,6 @@ mint_person_token() {
   (umask 077 && dispatch_human POST me/agent-tokens '{"name":"workflow-production-person","scopes":["person"]}' |
     jq -er .token >"$work/person-token") || fail "Dispatch minted the person no token"
 }
-# file_issue VAR TITLE SPEC VERIFICATION [PARENT] files an issue as the person, with SPEC as its
-# primary document and VERIFICATION as its Verification document, sets VAR to its key and records it
-# in filed and issues.txt. It stands in triage with no label. It runs in the run's own shell, never
-# a command substitution, so the run's list of filed issues keeps it.
 file_issue() {
   local out key
   out=$(person issue --project "$project" --title "$2" --repo "$repo" --spec-file - --force ${5:+--parent "$5"} <<<"$3") ||
@@ -241,12 +189,10 @@ file_issue() {
   printf '%s\n' "${filed[@]}" >"$evidence/issues.txt"
   printf -v "$1" '%s' "$key"
 }
-# start_issue KEY moves a root to todo and then labels it legion, the status before the label.
 start_issue() {
   person issue-update --issue "$1" --status todo >/dev/null || fail "the person could not move $1 to todo"
   person issue-update --issue "$1" --labels-add legion >/dev/null || fail "the person could not label $1 legion"
 }
-# tell_architect ISSUE TEXT sends ISSUE's live architect the person's message, in its own session.
 tell_architect() {
   local session response
   architect_ready "$1"
@@ -256,7 +202,6 @@ tell_architect() {
   note "the person told $1's architect ($session): ${2:0:200}"
 }
 
-# ---- the deployment's instructions ------------------------------------------------------------------
 write_instructions() {
   cat >"$work/instructions.md" <<EOF
 # Workflow production proof
@@ -299,13 +244,8 @@ EOF
   fi
 }
 
-# plan_fence prints a fenced block of the plan_task blocks on stdin, as each spec gives its plan.
 plan_fence() { printf '```text\n'; cat; printf '```\n'; }
 
-# The work of each existing case, as its spec states it and its Verification document checks it, each
-# text with @CASES@ for the run's copy of the case files (cases_text). rule_13_work is INFRA-8905's
-# defect 395, readers_work its defect 328, and maintenance_work INFRA-3149's cache-superseded
-# defect. Each check's command takes only single quotes, which a check block's run attribute holds.
 cases_text() {
   local text
   text=$(cat)
@@ -353,7 +293,6 @@ cache-superseded.sh turns off automatic maintenance in its repository, and its t
 :::
 EOF
 }
-# verification BLOCK… prints a Verification document of the check blocks given.
 verification() {
   printf '%s\n\n' "# Verification"
   printf '%s\n\n' "$@"
@@ -364,9 +303,6 @@ spec() {
   printf '## Summary\n\n%s\n\n## Requirements\n\n%s\n\n## Plan\n\n%s' "$summary" "$requirements" "$plan"
 }
 
-# ---- the captures ----------------------------------------------------------------------------------
-# read_to FILE CMD… writes what CMD prints to FILE, and leaves no FILE where CMD fails: an absent file
-# is evidence the judge names as unread, never as empty.
 read_to() {
   local file=$1 errors=$1.stderr.part status
   shift
@@ -382,8 +318,6 @@ read_to() {
   fi
   rm -f "$errors"
 }
-# operations prints every legion tool call of take_in, acknowledge_takeover or claim_tasks in the
-# run's Oh My Pi sessions, each with the session that made it and the text of its result.
 operations() {
   local file session
   {
@@ -400,7 +334,6 @@ operations() {
     done
   } | jq -s -c .
 }
-# run_pulls prints the run's pull requests on the smoke repository, as the judge reads them.
 run_pulls() {
   local numbers number
   numbers=$(timeout 60 gh api --paginate "repos/$repo/pulls?state=all&per_page=100" --jq ".[] | select(.head.ref | startswith(\"legion/$project-\")) | .number") || return 1
@@ -422,7 +355,6 @@ scratch_psql() {
   fi
 }
 
-# A subset reserves tasks without updating the issue or emitting an issue.updated event.
 subset_receipts() {
   scratch_psql dispatch <<'SQL'
 begin read only;
@@ -439,8 +371,6 @@ commit;
 SQL
 }
 
-# Dispatch records the worker's claim token, not the operation-bearing key on its plan step.
-# Read the binding from the daemon's own scratch store; neither this read nor the judge changes it.
 subset_agent_bindings() {
   scratch_psql legion <<'SQL'
 begin read only;
@@ -458,7 +388,6 @@ commit;
 SQL
 }
 
-# The daemon keeps which sessions acknowledged a takeover after it settles the operation.
 takeover_records() {
   scratch_psql legion <<'SQL'
 begin read only;
@@ -472,7 +401,6 @@ commit;
 SQL
 }
 
-# capture LABEL keeps, under capture/LABEL, every record the judge reads, as each source answers now.
 capture() {
   local dir=$evidence/capture/$1 key sessions='{}' session_file
   mkdir -p "$dir"
@@ -521,13 +449,9 @@ write_run() {
       daemon_actor: $daemon} + (if $operation == "subset" then {claimed: $claimed} else {} end)' >"$evidence/capture/run.json"
 }
 
-# ---- the waits ---------------------------------------------------------------------------------------
-# Each predicate reads once and rests 5 s when it does not hold (rest, lib/tmux-proof.sh).
 receipt_in() {
   dispatch_events "$issue_adopted" | jq -e --arg kind "$1" 'any(.[]; .payload.taken_in.kind? == $kind)' >/dev/null || rest
 }
-# Read steps first, then claims: an open Dispatch record can precede its worker's registration.
-# Keep the exact pair that passed this check rather than re-reading either side.
 capture_open_steps() {
   local dir=$1 steps="$1/$issue_adopted/steps.json"
   dispatch_steps "$issue_adopted" >"$steps" || { rest; return 1; }
@@ -538,8 +462,6 @@ capture_open_steps() {
         | any($claims[0].claims[]; .token == $step.agent and .issue == $step.issue
             and (.session | type == "string" and length > 0)))' "$steps" >/dev/null || rest
 }
-# waiting_subset_task ISSUE VAR sets VAR to the unstarted defect task and its selected
-# plan version while its shared implementer runs the other defect task. Both orders are legal.
 waiting_subset_task() {
   local selected
   selected=$(dispatch_steps "$1" | jq -er '
@@ -567,7 +489,6 @@ await_takeover() {
   until_true 3600 "the takeover receipt on $issue_adopted" receipt_in takeover
   capture transition
 }
-# Dispatch logs the architect's direct PATCH separately from the daemon's release_children call.
 take_in_release_refusal() {
   local sessions session response
   sessions=$(architect_sessions "$issue_enclosing") || { rest; return 1; }
@@ -600,7 +521,6 @@ await_close_stop() {
   until_true 7200 "$issue_adopted to reach merge verification without a Dispatch App" close_read_unavailable
   note "stop: repository_unreadable; staging verifies the recorded merge and the issue close"
 }
-# Each control must fail at its named check before the unmodified rehearsal capture can pass.
 judged() {
   local control want out status
   for control in missing-claim new-attempt unrelated-pass; do
@@ -623,11 +543,6 @@ judged() {
   note "the judge: $(tail -n 1 <<<"$out")"
 }
 
-# ---- the operations ---------------------------------------------------------------------------------
-# The plans the specs give, each a fenced block of plan_task blocks. defects_plan IMPLEMENTER gives
-# INFRA-8905's two defects a task each, whose implementer step is IMPLEMENTER (`implementer`, or
-# `implementer:k` for one agent of both, so the second task waits for it), and a task that tests
-# them together and merges both.
 readers_plan() {
   plan_fence <<'EOF'
 :::plan_task{#readers steps="implementer tester"}
@@ -753,9 +668,6 @@ subset_operation() {
   scenario repository-unreadable claimed -- await_close_stop
 }
 
-# ---- the composed-workflows controls -------------------------------------------------------------------
-# Each required control and its exact receipt assertion, grouped by the release cases:
-# unplanned-takeover (4), handover (4), subset (5). The readers controls are separate.
 composed_controls() {
   printf '%s\t%s\n' \
     identity 'copied work and unverified close were refused' \

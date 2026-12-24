@@ -283,6 +283,47 @@ func TestMicroVMLauncherReceivesOnlyOperatorMetadataInputs(t *testing.T) {
 	}
 }
 
+func TestMicroVMLauncherDoesNotGiveASeparateControllerTheWorkerGoogleAccount(t *testing.T) {
+	const account = "guest-worker@example-project.iam.gserviceaccount.com"
+	for _, separate := range []bool{true, false} {
+		opts := goldenOptions()
+		vm := testMicroVM()
+		vm.Metadata = &MetadataEndpoint{
+			WorkloadPool: "example-project.svc.id.goog", IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/region/clusters/example",
+			ServiceAccount: account,
+		}
+		opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
+		if separate {
+			opts.Pod.ControllerServiceAccount = "separate-controller"
+		}
+		r, err := configure(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			spec      runtime.SpawnSpec
+			container string
+			mints     bool
+		}{
+			{rootSpec(t), runtime.IssuePodContainer, true},
+			{controllerSpec(t), string(claim.RoleController), !separate},
+		} {
+			c := containerNamed(t, r.podTemplate(launchOf(t, r, tc.spec)).Spec, tc.container)
+			command := slices.Concat(c.Command, c.Args)
+			if !slices.Contains(command, "--metadata-workload-pool") {
+				t.Errorf("%s: legacy metadata route is missing", tc.container)
+			}
+			at := slices.Index(command, "--metadata-service-account")
+			if tc.mints && (at < 0 || at == len(command)-1 || command[at+1] != account) {
+				t.Errorf("%s: no configured Google account in launcher arguments %v", tc.container, command)
+			}
+			if !tc.mints && at >= 0 {
+				t.Errorf("%s: separate controller can mint the worker's Google account", tc.container)
+			}
+		}
+	}
+}
+
 func toEarlierLayout(p *corev1.Pod) {
 	var containers []corev1.Container
 	for _, role := range claim.Roles {

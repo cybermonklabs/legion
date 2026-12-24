@@ -301,6 +301,11 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case method == "POST" && path == runtimeRepoPath+"/check-runs":
 		var check runtimeCheck
 		_ = json.Unmarshal(body, &check)
+		if check.Status == "" && check.Conclusion != "" {
+			check.Status = "completed"
+		} else if check.Status == "" {
+			check.Status = "queued"
+		}
 		h.nextCheck++
 		check.ID = h.nextCheck
 		check.App.ID = 1
@@ -333,6 +338,8 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
+	case path == runtimeCIResultsListing("ci-results.yaml") || path == runtimeCIResultsListing("ci-results-push.yaml"):
+		return encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/") && strings.HasSuffix(path, "/pulls"):
 		sha := strings.TrimSuffix(strings.TrimPrefix(path, runtimeRepoPath+"/commits/"), "/pulls")
 		pulls := []json.RawMessage{}
@@ -748,4 +755,8 @@ func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 	}
 	b, _ := json.Marshal(map[string]any{"status": m.Status, "details": details})
 	return http.StatusOK, b
+}
+
+func runtimeCIResultsListing(file string) string {
+	return runtimeRepoPath + "/actions/workflows/.github/workflows/" + file + "/runs"
 }

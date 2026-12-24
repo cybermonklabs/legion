@@ -646,7 +646,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		previousEnv["DISPATCH_TEST_DELIVERY_SHORT_HOLDS"] = "1"
 		holdTTL /= 2
 	}
-	js, err := testnats.Connect(t, builds.nats).JetStream()
+	js, err := testnats.Connect(t, builds.nats).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}

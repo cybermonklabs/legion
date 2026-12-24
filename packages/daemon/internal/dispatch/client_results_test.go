@@ -43,7 +43,6 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 		openHead    = "2222222222222222222222222222222222222222"
 		partHead    = "0123456789abcdef0123456789abcdef01234567"
 		linkedMerge = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
-		m1          = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
 		m2          = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
 		onMain      = "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
 	)
@@ -82,14 +81,13 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 				PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonNoResult}},
 		}},
 		{fixture: "default-branch-merged-elsewhere-landed", checks: []CheckBlock{
-			{BlockID: "k5", When: CheckAfterMerge, ComparedWith: []CheckBasis{
-				{Kind: CheckBasisBranch, Branch: "legion/ACME-0", MergeCommit: m1}, {Kind: CheckBasisBranch, Branch: "main", MergeCommit: m2}},
+			{BlockID: "k5", When: CheckAfterMerge, ComparedWith: []CheckBasis{{Kind: CheckBasisBranch, Branch: "main", MergeCommit: m2}},
 				PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonNoResult}},
 			{BlockID: "k6", When: CheckDefaultBranch, ComparedWith: []CheckBasis{{Kind: CheckBasisBranch, Branch: "main", MergeCommit: m2}},
 				PassStands: PassStands{Answer: PassStandsYes, Results: []string{first}, Commit: onMain}},
 		}},
 		{fixture: "default-branch-merged-elsewhere-not-landed", checks: []CheckBlock{
-			{BlockID: "k5", When: CheckAfterMerge, ComparedWith: []CheckBasis{{Kind: CheckBasisBranch, Branch: "legion/ACME-0", MergeCommit: m1}},
+			{BlockID: "k5", When: CheckAfterMerge, ComparedWith: []CheckBasis{}, ComparedNothing: "not_merged",
 				PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonNoResult}},
 			{BlockID: "k6", When: CheckDefaultBranch, ComparedWith: []CheckBasis{{Kind: CheckBasisBranch, Branch: "main"}},
 				PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonNoResult}},

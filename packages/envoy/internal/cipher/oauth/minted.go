@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
-	"maps"
 	"time"
 
 	"authelia.com/provider/oauth2"
@@ -19,16 +18,17 @@ func (p *Provider) MintGrantToken(ctx context.Context, grant oauthstore.MintedGr
 	if jkt == "" {
 		return "", errors.New("oauth: a minted grant's token is minted only bound to the pod's DPoP key")
 	}
+	ctx, err := p.pinIssuer(ctx)
+	if err != nil {
+		return "", err
+	}
 	client, err := p.store.GetClient(ctx, oauthwire.ExchangeClientID)
 	if err != nil {
 		return "", err
 	}
 	session := oauthstore.NewExchangeSession()
 	session.Subject, session.Username = grant.Subject, grant.Principal
-	session.Extra = maps.Clone(grant.Extra)
-	if session.Extra == nil {
-		session.Extra = map[string]any{}
-	}
+	session.SetClaims(grant.Claims)
 	session.SetDPoPJWKThumbprint(jkt)
 	session.SetExpiresAt(oauth2.AccessToken, grant.ExpiresAt)
 	request := oauth2.NewRequest()

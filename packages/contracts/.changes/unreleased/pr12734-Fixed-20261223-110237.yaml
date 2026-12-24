@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Dispatch results help and API reference describe which default-branch merges count for after-merge checks.
+time: 2026-12-23T11:02:37.510479339Z
+custom:
+    Issue: pr12734

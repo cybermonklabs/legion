@@ -4,25 +4,34 @@ package natscallout
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) *Service {
@@ -158,6 +167,123 @@ func awaitViolation(t *testing.T, errs <-chan error, subject string) {
 	}
 }
 
+const authReplies = "$SYS._INBOX.>"
+
+const observerPublish = "authwire.publishes.nothing"
+
+type authWire struct {
+	static testnats.StaticUser
+	seed   string
+	issuer string
+	xkey   nkeys.KeyPair
+
+	mu       sync.Mutex
+	requests []wireRequest
+	answers  map[string][]byte
+}
+
+type wireRequest struct {
+	reply, serverXKey string
+	data              []byte
+}
+
+func newAuthWire(t *testing.T, keys testnats.CalloutKeys) *authWire {
+	t.Helper()
+	seed, key := testnats.User(t)
+	xkey, err := nkeys.FromSeed([]byte(keys.XKeySeed))
+	require.NoError(t, err)
+	return &authWire{
+		static:  testnats.StaticUser{NKey: key, Publish: []string{observerPublish}, Subscribe: []string{authSubject, authReplies}},
+		seed:    seed,
+		issuer:  keys.IssuerPublic,
+		xkey:    xkey,
+		answers: map[string][]byte{},
+	}
+}
+
+func (w *authWire) listen(t *testing.T, url string) {
+	t.Helper()
+	conn, err := testnats.ConnectSeed(t, url, w.seed)
+	require.NoError(t, err, "the hub did not admit the observer's static user")
+	t.Cleanup(conn.Close)
+	_, err = conn.Subscribe(authSubject, func(msg *nats.Msg) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.requests = append(w.requests, wireRequest{reply: msg.Reply, serverXKey: msg.Header.Get(serverXKeyHeader), data: msg.Data})
+	})
+	require.NoError(t, err)
+	_, err = conn.Subscribe(authReplies, func(msg *nats.Msg) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.answers[msg.Subject] = msg.Data
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.Flush())
+}
+
+func (w *authWire) admitted(t *testing.T, nc *nats.Conn) *jwt.UserClaims {
+	t.Helper()
+	serverID := nc.ConnectedServerId()
+	require.NotEmpty(t, serverID, "the connection names no server, so it is not connected")
+	clientID, err := nc.GetClientID()
+	require.NoError(t, err, "the hub gave the connection no client ID")
+	var request *jwt.AuthorizationRequestClaims
+	var serverXKey string
+	var answer []byte
+	testwait.Until(t, fmt.Sprintf("the observer to hear the answer to client %d of server %s", clientID, serverID), func() (string, bool) {
+		var heard string
+		request, serverXKey, answer, heard = w.exchange(serverID, clientID)
+		return heard, answer != nil
+	})
+	data := answer
+	if serverXKey != "" {
+		data, err = w.xkey.Open(answer, serverXKey)
+		require.NoError(t, err, "the answer to client %d did not open with the fixture's curve key", clientID)
+	}
+	response, err := jwt.DecodeAuthorizationResponseClaims(string(data))
+	require.NoError(t, err, "the answer to client %d is no signed authorization response", clientID)
+	require.Empty(t, response.Error, "the service refused client %d, which the hub admitted", clientID)
+	require.True(t, response.Issuer == w.issuer, "the answer to client %d is not signed by the callout's issuer", clientID)
+	require.True(t, response.Subject == request.UserNkey && response.Audience == serverID,
+		"the answer to client %d names another user key or another server than its request", clientID)
+	user, err := jwt.DecodeUserClaims(response.Jwt)
+	require.NoError(t, err, "the answer to client %d holds no signed user", clientID)
+	require.True(t, user.Issuer == w.issuer && user.Subject == request.UserNkey,
+		"the user admitted for client %d is not the issuer's user for the key the hub made", clientID)
+	return user
+}
+
+func (w *authWire) exchange(serverID string, clientID uint64) (request *jwt.AuthorizationRequestClaims, serverXKey string, answer []byte, heard string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var reply string
+	matched, unread := 0, 0
+	for _, msg := range w.requests {
+		data := msg.data
+		if msg.serverXKey != "" {
+			opened, err := w.xkey.Open(data, msg.serverXKey)
+			if err != nil {
+				unread++
+				continue
+			}
+			data = opened
+		}
+		claims, err := jwt.DecodeAuthorizationRequestClaims(string(data))
+		if err != nil {
+			unread++
+			continue
+		}
+		if claims.Server.ID == serverID && claims.ClientInformation.ID == clientID {
+			matched++
+			request, reply, serverXKey = claims, msg.reply, msg.serverXKey
+		}
+	}
+	heard = fmt.Sprintf("%d requests (%d unreadable), %d of them for this client, and %d answers", len(w.requests), unread, matched, len(w.answers))
+	if matched != 1 {
+		return nil, "", nil, heard
+	}
+	return request, serverXKey, w.answers[reply], heard
+}
 func TestTheHubAdmitsASessionThroughTheService(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -433,4 +559,119 @@ func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
 	}, Deps{}, Decide)
 	require.Error(t, err)
 	require.True(t, strings.HasPrefix(err.Error(), "natscallout: connect to the hub's 1 BROKER_NATS_URLS entry: "), "the error does not name one hub in the singular: %v", err)
+}
+
+// Every user the service admits expires at most 900 seconds after its decision began, whatever
+// credential its connection presented, read off the wire from the answer the service signed
+// (authWire). One connection of each kind of entry BROKER_NATS_SERVICES takes presents a platform
+// token of 3,660 seconds, the longest life the service admits a service's token with. Each of
+// those users expires 900 seconds after its decision began. A credential that expires sooner keeps
+// its own expiry: a session's token of 7 minutes, a session's not-held deadline 5 minutes ahead, a
+// daemon's token of 12 minutes. A person's session and a job's session present tokens that live
+// an hour, as a longer BROKER_ACCESS_TOKEN_SECONDS mints them, and their users expire ten minutes
+// after the decision (sessionLife), as the operator's does (operatorLife).
+//
+// The decision's clock (Deps.Now) reads one set moment through each decision and moves on ten
+// minutes as the decision returns, which stands for an answer sent late. A cap counted from the
+// answer, not from before the decision, would let each long credential's user live those ten
+// minutes longer, past the limit. The negative control removes the cap from admit: the service
+// tokens of 3,660 seconds are then admitted for their whole life, and their rows fail.
+func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
+	t.Parallel()
+	const limit = 900 * time.Second
+	const longest = 3660 * time.Second
+	const late = 10 * time.Minute
+	keys := testnats.NewCalloutKeys(t)
+	wire := newAuthWire(t, keys)
+	url := testnats.StartWithCallout(t, keys, wire.static)
+	wire.listen(t, url)
+
+	issued := time.Now().Truncate(time.Second)
+	hour := newSession(t, "ses_hour", time.Hour)
+	job := newJobSession(t, "ses_job", time.Hour, ciphertoken.ProjectScopeNamed, "ACME")
+	short := newSession(t, "ses_short", 7*time.Minute)
+	deadline := newSession(t, "ses_deadline", time.Hour)
+	deadline.answer.NotHeldUntil = time.Now().Add(5 * time.Minute).Unix()
+	edge, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount, boot.Settings{})
+	require.NoError(t, err)
+
+	capped := func(decided time.Time) time.Time { return decided.Add(limit) }
+	tenMinutes := func(decided time.Time) time.Time { return decided.Add(10 * time.Minute) }
+	at := func(expiry time.Time) func(time.Time) time.Time { return func(time.Time) time.Time { return expiry } }
+	long := func(account string) platformToken {
+		return platformToken{account: account, issued: issued, expiry: issued.Add(longest)}
+	}
+	type kindRow struct {
+		name  string
+		user  string
+		token platformToken
+		want  func(decided time.Time) time.Time
+	}
+	kinds := []kindRow{
+		{"dispatch", natscred.ServiceUser, long("system:serviceaccount:dispatch:dispatch"), capped},
+		{"listener", natscred.ServiceUser, long(listenerAccount), capped},
+		{"webhook-listener", natscred.ServiceUser, long(webhookListenerAccount), capped},
+		{"edge-listener", natscred.ServiceUser, long(edgeAccount), capped},
+		{"daemon", natscred.ServiceUser, long(daemonAccount), capped},
+		{"measure", natscred.ServiceUser, platformToken{account: measureAccount, google: true, issued: issued, expiry: issued.Add(longest)}, capped},
+		{"jsread", natscred.ServiceUser, long(jsreadAccount), capped},
+		{"stepdown", natscred.StepDownUser, long(stepdownAccount), capped},
+		{"ossv-find", natscred.ServiceUser, long(ossvFindAccount), capped},
+		{"ossv-find-consumers", natscred.ServiceUser, long(ossvFindConsumersAccount), capped},
+		{"probe", natscred.ServiceUser, long(probeAccount), capped},
+		{"operator", natscred.ServiceUser, long(operatorAccount), tenMinutes},
+		{"a daemon whose token expires in 12 minutes", natscred.ServiceUser,
+			platformToken{account: daemonAccount, issued: issued, expiry: issued.Add(12 * time.Minute)}, at(issued.Add(12 * time.Minute))},
+	}
+	tokens := map[string]platformToken{}
+	for _, row := range kinds {
+		tokens[row.name] = row.token
+	}
+
+	clock := clocktest.New(issued)
+	settings := serviceSettings(t, url, keys)
+	settings.Services = append(slices.Clone(holdServices), edge...)
+	introspect := introspector(hour, job, short, deadline)
+	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		decision, err := Decide(ctx, deps, services, req)
+		clock.Advance(late)
+		return decision, err
+	})
+
+	type admission struct {
+		name    string
+		connect func(t *testing.T) (*nats.Conn, error)
+		want    func(decided time.Time) time.Time
+	}
+	asSession := func(s *session) func(t *testing.T) (*nats.Conn, error) {
+		return func(t *testing.T) (*nats.Conn, error) { return connectSession(t, url, s, nil) }
+	}
+	admissions := []admission{
+		{"a session whose token lives an hour", asSession(hour), tenMinutes},
+		{"a job's session whose token lives an hour", asSession(job), tenMinutes},
+		{"a session whose token expires in 7 minutes", asSession(short), at(time.Unix(short.answer.ExpiresAt, 0))},
+		{"a session whose not-held deadline comes in 5 minutes", asSession(deadline), at(time.Unix(deadline.answer.NotHeldUntil, 0))},
+	}
+	for _, row := range kinds {
+		user, raw := row.user, row.name
+		admissions = append(admissions, admission{"service " + row.name, func(t *testing.T) (*nats.Conn, error) {
+			nc, err := nats.Connect(url, nats.UserInfo(user, raw), nats.Timeout(10*time.Second), nats.NoReconnect())
+			if err == nil {
+				t.Cleanup(nc.Close)
+			}
+			return nc, err
+		}, row.want})
+	}
+	for _, row := range admissions {
+		t.Run(row.name, func(t *testing.T) {
+			decided := time.Now().Truncate(time.Second)
+			clock.Set(decided)
+			nc, err := row.connect(t)
+			require.NoError(t, err, "the hub did not admit %s", row.name)
+			user := wire.admitted(t, nc)
+			expires, want := time.Unix(user.Expires, 0), row.want(decided)
+			require.False(t, expires.After(decided.Add(limit)), "the user of %s expires %s after its decision began, past %s", row.name, expires.Sub(decided), limit)
+			require.Equal(t, want.Unix(), user.Expires, "the user of %s expires at %s, want %s", row.name, expires.UTC(), want.UTC())
+		})
+	}
 }

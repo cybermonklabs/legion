@@ -58,7 +58,7 @@ Each item below names a function, then what it does.
 
 - `pane_rig_services`
 
-  builds the nats-server `packages/envoy` links, the nats-server fork's release, on every run (`lib/nats-server.sh`'s `build_nats_server`), whatever nats-server the host has, starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
+  builds the nats-server `packages/envoy` links on every run (`lib/nats-server.sh`'s `build_nats_server`), whatever nats-server the host has, starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
 
 - `pane_rig_daemon [PANE_USER]`
 

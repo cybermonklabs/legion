@@ -200,7 +200,16 @@ func decideOn(t *testing.T, provider *Provider, subject claimsSubject, session *
 	if subject.actor != nil {
 		session.SetActorToken(subject.actor)
 	}
-	if _, err := provider.decide(context.Background(), request, subject.token); err != nil {
+	var claims oauthwire.Claims
+	if subject.tokenType == tokenTypeAccessToken {
+		read, err := oauthwire.ReadClaims(subject.token)
+		if err != nil {
+			t.Fatalf("read the claims of the %s subject token this check decides against: %v", subject.tokenType, err)
+		}
+		claims = read
+	}
+	if _, err := provider.decide(context.Background(), request, subject.token, claims); err != nil {
 		t.Fatalf("decide refused fixture subject %s: %v", subject.tokenType, err)
 	}
+	session.SetClaims(session.Decided)
 }

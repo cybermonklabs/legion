@@ -14,12 +14,8 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// SqruffVersion is the sqruff release the report runs, which `sqruff --version` must print.
 const SqruffVersion = "0.44.0"
 
-// SqruffImage is the CI package's copy of sqruff 0.44.0's official image
-// (ghcr.io/quarylabs/sqruff:v0.44.0, for linux/amd64 and linux/arm64), by digest: the row of
-// .github/ci-images.yaml that copies it.
 const SqruffImage = "ghcr.io/cybermonklabs/legion/ci@sha256:15cd95b80257f7561f3382c8d08333de5992ec99ddfb0d079f51e630bfef3639"
 
 const sqruffConfig = ".sqruff"
@@ -28,20 +24,16 @@ type sqruff struct {
 	image string
 }
 
-// NewSqruff is the sqruff adapter: SqruffImage through docker when docker is on PATH, else the
-// sqruff on PATH.
 func NewSqruff() run.Tool { return sqruff{image: SqruffImage} }
 
 func (sqruff) Name() string       { return census.Sqruff }
 func (sqruff) Triggers() []string { return nil }
 func (sqruff) Configs() []string  { return []string{sqruffConfig} }
 
-// Plan has no units: sqruff reads each changed file alone, so a side reads only its own files.
 func (sqruff) Plan(context.Context, run.Env, []string, []string, bool) (run.Plan, error) {
 	return run.Plan{Pin: SqruffVersion}, nil
 }
 
-// Run lints the side's files under its root with the base's .sqruff.
 func (s sqruff) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) (run.Result, error) {
 	configPath, err := env.Config(sqruffConfig)
 	if err != nil {

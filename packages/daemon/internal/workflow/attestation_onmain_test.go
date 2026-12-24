@@ -75,8 +75,10 @@ func TestARejectionOfAnAttesterWhoseOwnWorkIsOnMainReturnsNothing(t *testing.T) 
 				t.Fatalf("C's reviewer's row after the rejection = completed %v, verdict %q, decision %s; want its completion at %v and its "+
 					"verdict pass kept, and the request for changes", row.CompletedAt, row.Verdict, joinWaitDecision(row), stepClock)
 			}
-			if len(told) != 1 || !strings.Contains(told[0], "task c's pull request at head head-c") || !strings.Contains(told[0], "Nothing was sent back") {
-				t.Fatalf("C's reviewer was told %q; want one notice naming the review at head-c and saying the work was not sent back", told)
+			if len(told) != 1 || !strings.Contains(told[0], "task c's pull request at head head-c") || !strings.Contains(told[0], "Nothing was sent back") ||
+				!strings.Contains(told[0], "Complete this step with its failure, naming those tasks: Legion records a defect") {
+				t.Fatalf("C's reviewer was told %q; want one notice naming the review at head-c, saying the work was not sent back "+
+					"and telling it to complete the step with its failure, which records a defect (R7)", told)
 			}
 			prefix := fmt.Sprintf("%s:%d:c:", f.issue.Key, f.issue.Generation)
 			if keys := processedKeys(t, f, "attestation-failure-on-main", prefix); len(keys) != 1 ||

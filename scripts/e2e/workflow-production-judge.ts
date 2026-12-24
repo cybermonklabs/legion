@@ -218,8 +218,6 @@ function noCopy(capture: Capture): string {
   return `${adopted} is the only issue with its title and the only filed issue with its tasks`;
 }
 
-// An open Dispatch step records its worker token before it has a handoff's session.
-// The operator's claim read supplies the live session at that checkpoint.
 function workerSession(capture: Capture, snapshot: Snapshot, step: StepRecord): string {
   if (isText(step.session)) return step.session;
   requireEvidence(step.ended_at === null, `ended step ${step.id} has no session`);
@@ -763,8 +761,6 @@ function identityReceipt(capture: Capture) {
     "the identity control needs a capture before the production checks stand"
   );
 
-  // The pinned release cannot restore the parent-proxy path. Model its duplicate execution
-  // by putting a passed task result under a new canonical issue while keeping the original plan.
   const step = records(capture, "end").find(
     (row) => row.kind === "step" && row.result === "passed"
   );
@@ -781,8 +777,6 @@ function identityReceipt(capture: Capture) {
   );
   step.issue = adopted;
 
-  // Keep the actual merge and unverified check results. Change only the canonical child's
-  // reported state to the premature close that a readiness-only implementation would write.
   issue(capture, "end", adopted).status = "done";
   const unverifiedClose = observedRefusal(
     () => openBeforeVerification(capture),
@@ -802,9 +796,7 @@ function dropClaims(capture: Capture): void {
     try {
       capture.read(path, "array");
       capture.files.set(path, []);
-    } catch {
-      // Keep missing or unreadable evidence unchanged so a check can report it.
-    }
+    } catch {}
   }
   for (const snapshot of ["transition", "end"] as const) {
     try {
@@ -820,9 +812,7 @@ function dropClaims(capture: Capture): void {
         `${snapshot}/${adopted}/events.json`,
         events.filter((event) => !Object.hasOwn(event.payload ?? {}, "taken_in"))
       );
-    } catch {
-      // Keep missing or unreadable evidence unchanged so a check can report it.
-    }
+    } catch {}
   }
 }
 

@@ -61,12 +61,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Image is one of the NATS server images Envoy's test containers run, beside HubImage and
-// LegacyImage: ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.4 (.github/ci-images.yaml),
-// the scratch image of the upstream release of the version this module requires. CI's test-arm64
-// and test-x86_64 jobs read this declaration and pull the image before each leg's bazel test
-// (.github/workflows/ci.yaml, "Pull the test container images"), so no test reaches the registry
-// mid-run; keep it a single-line string constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d"
 
 // HubImage is the NATS server image the clustered hub runs: ghcr.io/cybermonklabs/legion/ci, the
@@ -162,13 +156,11 @@ func sharedServer(t testing.TB) *accountServer {
 			attempt.run()
 		}
 	}()
-	server := startShared(attempt)
+	server := startAccountServer(attempt)
 	started = true
 	shared, sharedCleanup = server, attempt
 	return server
 }
-
-var startShared = startAccountServer
 
 type sharedTB struct {
 	testing.TB
@@ -332,11 +324,7 @@ func enableJetStream(account *natsserver.Account) error {
 
 func deleteStreams(t testing.TB, uri string) {
 	t.Helper()
-	deleteStreamsOn(t, Connect(t, uri))
-}
-
-func deleteStreamsOn(t testing.TB, conn *natsgo.Conn) {
-	t.Helper()
+	conn := Connect(t, uri)
 	defer conn.Close()
 	js, err := jetstream.New(conn, RequestTimeout(t))
 	if err != nil {
@@ -1589,47 +1577,17 @@ func (d endDialer) Dial(network, address string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	dialed := &deadlineConn{Conn: conn, dialedAt: time.Now()}
 	if !d.end.bounded {
-		return dialed, nil
+		return conn, nil
 	}
 	deadline := d.end.end
-	if own := dialed.dialedAt.Add(natsgo.DefaultTimeout); own.After(deadline) {
+	if own := time.Now().Add(natsgo.DefaultTimeout); own.After(deadline) {
 		deadline = own
 	}
-	dialed.deadline = deadline
-	if err := dialed.SetDeadline(deadline); err != nil {
+	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, errors.Join(err, conn.Close())
 	}
-	return dialed, nil
-}
-
-type deadlineConn struct {
-	net.Conn
-	dialedAt, deadline time.Time
-
-	mu   sync.Mutex
-	read time.Time
-}
-
-func (c *deadlineConn) SetDeadline(t time.Time) error {
-	c.mu.Lock()
-	c.read = t
-	c.mu.Unlock()
-	return c.Conn.SetDeadline(t)
-}
-
-func (c *deadlineConn) SetReadDeadline(t time.Time) error {
-	c.mu.Lock()
-	c.read = t
-	c.mu.Unlock()
-	return c.Conn.SetReadDeadline(t)
-}
-
-func (c *deadlineConn) readDeadline() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.read
+	return conn, nil
 }
 
 type dialAttempt struct {

@@ -1,23 +1,3 @@
-// Command go-import-skeleton writes the import skeleton of a Go source tree: each .go file cut
-// after its import declarations, so it holds what the go command reads to load a package's imports
-// (the build constraints and other comments above the package clause, the package clause, the
-// imports, and a cgo preamble) and nothing a change to a function body touches, and each go.mod
-// whole, since a nested module's go.mod marks where its parent module's packages end.
-//
-// A go command whose module downloads and requirement edits depend only on which packages import
-// which (go work sync and go mod tidy) reads the skeleton as
-// it reads the tree, so a Bazel target that runs one takes the skeleton in place of the tree, and
-// an edit below a file's imports leaves its key, and its cached result, as they were.
-//
-// Usage:
-//
-//	go-import-skeleton <out> <file>=<path>...
-//	go-import-skeleton <out> @<params>
-//
-// Each <file> is written to <out>/<path>: a .go file as its skeleton, or whole where it does not
-// parse up to its imports (the go command then reports the same error for both), and a go.mod
-// whole. Other files are not written. @<params> names a file of <file>=<path> arguments, one a
-// line, as a Bazel action's parameter file passes them.
 package main
 
 import (
@@ -75,8 +55,6 @@ func run(args []string) error {
 	return nil
 }
 
-// skeleton is src cut after its last import declaration, or after its package clause where it
-// imports nothing, with a final newline; src whole where it does not parse that far.
 func skeleton(src []byte) []byte {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "", src, parser.ImportsOnly|parser.ParseComments)
@@ -85,7 +63,6 @@ func skeleton(src []byte) []byte {
 	}
 	end := f.Name.End()
 	if len(f.Decls) > 0 {
-		// In ImportsOnly mode the file's declarations are its import declarations alone.
 		end = f.Decls[len(f.Decls)-1].End()
 	}
 	cut := fset.Position(end).Offset

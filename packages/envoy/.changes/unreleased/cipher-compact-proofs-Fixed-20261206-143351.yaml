@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Cipher accepts only compact JWS at its six internal proof readers and at the client's
+  unverified ID-token label reader. Internal proofs share one compact parser (one ES256
+  signature, protected type, public P-256 key and proof ID) and full signature verification.
+  Each caller keeps its existing whitespace grammar, audience, time, key-binding and replay
+  policy. Authority-bearing readers verify signatures in full without spending replay on
+  pre-reads or stored-key rereads; only the refusal-only edge login-hint pre-read uses the
+  compact parse alone before buckets and authenticates nobody. Migration tests check that
+  replay tables stay logged and no table becomes unlogged after any migration.
+time: 2026-12-06T14:33:51Z
+custom:
+    Issue: cipher-compact-proofs

@@ -2,15 +2,15 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -286,7 +286,20 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater: the loop runs as the server
+// runs it, woken by a hub of its own, and rests with no timer. (a) Once the server's reads of
+// Dispatch's CI record fail, a write marks the issue, whose k3 at H1 was published yes: the loop's
+// settle publishes k3 unknown for read_failed and leaves one retry mark, counting one failure, due
+// the schedule's retry on, and the loop arms its timer for that mark's due time, not a period on.
+// (b) A mark due 5 minutes on is inserted as another process's settle
+// leaves one, the release before this one's included: its insert notifies
+// (check_states_owed_notify_later), so the resting loop wakes and arms its timer for that due time.
+// (c) With its timer armed for a mark due 10 minutes on, the loop is woken by a mark due 5
+// minutes on and moves its timer earlier, to the new mark's due time: the earliest of the marks
+// held, read while a later timer stands. Each fails at a loop that, idle, arms its timer a second
+// on, a period; without the migration's trigger, and with no periodic pass, (b)'s and
+// (c)'s loops never wake; with the latest due time read in place of the earliest, (c)'s loop
+// keeps its timer for the later mark.
 func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testing.T) {
 	t.Parallel()
 	deadline := func(t *testing.T, rig *checkStatesRig, loop *loopWaits, what string, due, processBefore, dbBefore time.Time) {
@@ -302,27 +315,27 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 	}
 	t.Run("a mark its own settle left", func(t *testing.T) {
 		t.Parallel()
-		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{currentHeadExpiry: true})
-		owner, name, _ := strings.Cut(ciJobRepository, "/")
+		rig := newCheckStatesRig(t, checkStatesWithCI)
+		rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		settleOwed(t, rig)
+		wantCISuccess(t, "k3 at H1", eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1), eachHeadH1)
 		if held := marksOf(t, rig.database, rig.issue); held != 0 {
-			t.Fatalf("the settle of #70 at H1 with no CI record left %d marks of %s, want none", held, rig.issue)
+			t.Fatalf("the settle of #70 at H1 left %d marks of %s, want none", held, rig.issue)
 		}
+		rig.served.deps.CIEvidence = failingCIReader{err: errors.New("the CI record's tables do not answer")}
 		_, loop := startIdleHubbedLoop(t, rig)
-		rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", time.Now().UTC().Format(time.RFC3339))
 		after := lastEventID(t, rig.database)
 		processBefore, dbBefore := time.Now(), databaseNow(t, rig.database.Pool)
 		rig.owe(t, rig.issue)
-		testwait.Until(t, "the loop's settle to publish k3 at H1 yes", func() ([]string, bool) {
+		testwait.Until(t, "the loop's settle to publish k3 at H1 unknown", func() ([]string, bool) {
 			events := eventsOfCheck(checkStateEventsAfter(t, rig.database, after), "k3", eachHeadH1)
-			return eventLines(events), len(events) == 1 && events[0].state() == "yes"
+			return eventLines(events), len(events) == 1 && events[0].state() == "unknown"
 		})
 		marks := marksHeld(t, rig.database, rig.issue)
-		if len(marks) != 1 || marks[0].dueIn <= 2*checkStatesProduction.minGap {
-			t.Fatalf("the marks of %s after the settle are %+v, want one, due when H1's record leaves the bucket", rig.issue, marks)
+		if len(marks) != 1 || marks[0].failures != 1 || marks[0].dueIn <= 2*checkStatesProduction.minGap {
+			t.Fatalf("the marks of %s after the settle are %+v, want one retry mark, due %s on", rig.issue, marks, checkStatesProduction.retry)
 		}
-		deadline(t, rig, loop, "the loop's timer after the settle that left the mark for the record's expiry", marks[0].dueAt, processBefore, dbBefore)
+		deadline(t, rig, loop, "the loop's timer after the settle that left its retry mark", marks[0].dueAt, processBefore, dbBefore)
 	})
 	t.Run("a mark another process left", func(t *testing.T) {
 		t.Parallel()
@@ -434,25 +447,22 @@ func TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLeas
 	}
 }
 
-type countingCIRecords struct {
-	records interface {
-		Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
-	}
-	reads atomic.Int32
+type countingCIReader struct {
+	reader cievents.Reader
+	reads  atomic.Int32
 }
 
-func (c *countingCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (c *countingCIReader) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
 	c.reads.Add(1)
-	return c.records.Head(ctx, owner, repo, number, sha)
+	return c.reader.Read(ctx, repo, sha)
 }
 
 func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)
-	owner, name, _ := strings.Cut(ciJobRepository, "/")
-	rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", time.Now().UTC().Format(time.RFC3339))
-	counting := &countingCIRecords{records: rig.ci.reader}
-	rig.settler.ciRecords = counting
+	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+	counting := &countingCIReader{reader: cievents.StoreReader{Queryer: rig.database.Pool}}
+	rig.settler.evidence = counting
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	wantEventSet(t, "#70 at H1", settleOwed(t, rig),
 		stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"}, stateWant{"k3", eachHeadH1, "yes", ""})

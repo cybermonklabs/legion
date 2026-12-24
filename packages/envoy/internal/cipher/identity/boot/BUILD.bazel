@@ -35,8 +35,11 @@ go_test(
         "open_tokens_test.go",
         "servicebindings_test.go",
         "stored_principals_test.go",
+        "typed_claims_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",  # keep
+    ],
     embed = [":boot"],
     services = ["postgres"],
     deps = [

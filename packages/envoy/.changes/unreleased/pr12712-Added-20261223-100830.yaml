@@ -1,0 +1,5 @@
+kind: Added
+body: Keep task attestations per pull request and withdraw a failure across sources only when its run is corrected. After a writer starts naming pull requests, do not roll Dispatch back to a build without the named route and per-run storage.
+time: 2026-12-23T10:08:30.347698458Z
+custom:
+    Issue: pr12712

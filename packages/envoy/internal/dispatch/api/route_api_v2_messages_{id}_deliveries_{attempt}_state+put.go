@@ -20,8 +20,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"was accepted before (409 ACCEPT_ALREADY_ACCEPTED), which a person requested (409 " +
 			"ACCEPT_NOT_REQUESTED_BY_PERSON), that person being the message's author (409 " +
 			"ACCEPT_NOT_REQUESTED_BY_AUTHOR), which did not fail (409 ACCEPT_FAILED; a pending, sent or queued attempt is " +
-			"taken), within the last minute (409 ACCEPT_STALE). Answers the attempt with accepted_at and accepted_as and " +
-			"the message's stored body; leaves the attempt's state to the send, and appends message.accepted. The same " +
+			"taken). Dispatch accepts a qualifying attempt within one minute of the delivery request. For an older attempt, " +
+			"first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this " +
+			"session. Dispatch must verify that handoff occurred within the past minute. Connected-only deliveries " +
+			"(connected_only) and model or thinking switches expire one minute after the delivery request. Dispatch refuses " +
+			"an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt with accepted_at and accepted_as " +
+			"and the message's stored body; leaves the attempt's state to the send, and appends message.accepted. The same " +
 			"session accepting an attempt it already accepted answers 200 the same and writes nothing. 400 STATE_INVALID " +
 			"for any other state, 404 MESSAGE_NOT_FOUND, 404 DELIVERY_NOT_FOUND for an attempt the message does not have, " +
 			"and so for one that is not a whole number from 1 to 2147483647 (the largest attempt the store holds).",

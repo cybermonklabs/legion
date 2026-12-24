@@ -96,6 +96,7 @@ Inside the card's answer box only `Ctrl+Enter` and `Escape` work, so the other l
 | `1` – `9` | Pick option 1–9 |
 | `Enter` | Put the cursor in the answer box |
 | `r` | Rewrite the question |
+| `Shift+R` | Rewrite the question with your instructions: open the box above the question |
 | `b` | Send what the answer box holds as a question back |
 | `a` | Hand this question to… |
 | `n` | Decline to answer |
@@ -105,7 +106,7 @@ Inside the card's answer box only `Ctrl+Enter` and `Escape` work, so the other l
 | `Ctrl+Enter` | Send the answer, or the question back |
 | `Escape` | Close a definition |
 
-`r` and `n` do nothing on an approval request, which is not rewritten and cannot be declined.
+`r`, `Shift+R` and `n` do nothing on an approval request, which is not rewritten and cannot be declined.
 
 ## Project
 
