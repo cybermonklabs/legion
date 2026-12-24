@@ -816,6 +816,12 @@ _STUB_ENGINE_SPECS = {
     ],
 }
 
+_STUB_ENGINE_CPUS = {
+    "stub-firefox": 3,
+    "stub-webkit": 2,
+    "stub-webkit-iphone": 3,
+}
+
 [
     e2e_import_closure(
         name = project.replace("-", "_") + "_closure",
@@ -870,7 +876,7 @@ filegroup(
         overlay = ":" + project.replace("-", "_") + "_closure",
         tags = [
             "browser",
-            "cpu:2",
+            "cpu:%d" % _STUB_ENGINE_CPUS[project],
             "e2e-project:" + project,
             "x86_64",
         ],
