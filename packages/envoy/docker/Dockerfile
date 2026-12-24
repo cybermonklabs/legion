@@ -39,9 +39,7 @@ RUN bun install --frozen-lockfile --ignore-scripts \
 COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
-# The web build reads the design theme and the UI modules it imports.
 COPY packages/design/src packages/design/src
-# The SPA compiles in the document schema manifest the server embeds (web/src/features/doc/schema.ts).
 COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 WORKDIR /repo/packages/contracts
