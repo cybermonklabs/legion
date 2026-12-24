@@ -168,8 +168,10 @@ theorem wakeFitsInputs (merge : OpaqueMerge.State) (faulty : Bool) : CausalInput
   · intro n stop; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [tailNoStop]
   · intro n id seen
     simp only [Seen, atEvent] at seen
-    cases faulty <;> wake_cases n <;> simp [tailNotConnected] at seen
-    all_goals first | (subst id; exact ⟨6, by decide, rfl⟩) | (subst id; exact ⟨19, by decide, rfl⟩)
+    cases faulty <;> wake_cases n <;> simp only [labelsEvent] at seen
+    all_goals first
+      | exact (tailNotConnected _ _ _ seen).elim
+      | (simp at seen <;> subst id <;> first | exact ⟨6, by decide, rfl⟩ | exact ⟨19, by decide, rfl⟩)
   · intro n ask seen
     simp only [Seen, atEvent] at seen
     cases faulty <;> wake_cases n <;> simp only [labelsEvent, tailTimed] at seen <;> simp at seen
