@@ -3,8 +3,14 @@ import { readFileSync } from "node:fs";
 import type { BlockSchema } from "@legion/contracts";
 
 import { baseUrl } from "./api";
-import { type DispatchProcess, pinnedTo } from "./harness-processes";
+import {
+  type DispatchProcess,
+  dispatchProcesses,
+  harnessProcessCount,
+  pinnedTo,
+} from "./harness-processes";
 import { sql } from "./psql";
+import { expect } from "./test";
 
 export const ADDED_TYPE = "claim";
 
@@ -151,6 +157,29 @@ async function writeCreatableSince(
      where kind = '${kind}' and id = '${id}'
        and attributes->>'creatable_since' is distinct from '${version}'`
   );
+}
+
+export async function whileKindCreatable<T>(kind: string, act: () => Promise<T>): Promise<T> {
+  const shipped = shippedSchema.types.find((type) => type.name === kind);
+  if (shipped === undefined) throw new Error(`blocks.json declares no ${kind}`);
+  const shippedCreatable = shipped.creatable_since ?? 1;
+  const processes = harnessProcessCount === 2 ? dispatchProcesses : [undefined];
+  const served = async () =>
+    Promise.all(
+      processes.map(
+        async (process) =>
+          (await installedSchema(process)).types.find((type) => type.name === kind)
+            ?.creatable_since ?? 1
+      )
+    );
+  await writeCreatableSince("supertag", kind, builtSchemaVersion);
+  try {
+    await expect.poll(served).toEqual(processes.map(() => builtSchemaVersion));
+    return await act();
+  } finally {
+    await writeCreatableSince("supertag", kind, shippedCreatable);
+    await expect.poll(served).toEqual(processes.map(() => shippedCreatable));
+  }
 }
 
 export async function stageType(): Promise<void> {

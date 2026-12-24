@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import type { BlockSchema } from "@legion/contracts";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue } from "./api";
+import { whileKindCreatable } from "./block-schema";
 
 export const manifest = JSON.parse(
   readFileSync(
@@ -13,7 +14,7 @@ export const manifest = JSON.parse(
 export const kinds = [
   "plain",
   ...manifest.types
-    .filter((type) => (type.creatable_since ?? 1) <= manifest.version)
+    .filter((type) => (type.since ?? 1) <= manifest.version)
     .map((type) => type.name),
 ];
 
@@ -22,8 +23,13 @@ export function editorCreates(kind: string): boolean {
   return (declared?.creatable_since ?? 1) <= manifest.version;
 }
 
+function seedOf(kind: string): string {
+  if (editorCreates(kind)) return fixture(`editor-frames-${kind}`).markdown;
+  return `:::${kind}{#frames-${kind}}\nEdit the ${kind} body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n`;
+}
+
 export const SEEDS: Readonly<Record<string, string>> = Object.fromEntries(
-  kinds.map((kind) => [kind, fixture(`editor-frames-${kind}`).markdown])
+  kinds.map((kind) => [kind, seedOf(kind)])
 );
 
 export async function kindIssue(
@@ -32,7 +38,8 @@ export async function kindIssue(
 ) {
   const seed = SEEDS[kind];
   if (seed === undefined) throw new Error(`no seed for ${kind}`);
-  return createIssue({ project, spec: seed, title });
+  if (editorCreates(kind)) return createIssue({ project, spec: seed, title });
+  return whileKindCreatable(kind, () => createIssue({ project, spec: seed, title }));
 }
 
 export const PASTED = {

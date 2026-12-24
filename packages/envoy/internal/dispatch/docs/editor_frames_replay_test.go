@@ -118,7 +118,7 @@ func (frame editorFrame) syncKind(t *testing.T) (int, []byte) {
 func editorFrameKinds(schema pmdoc.BlockSchema) []string {
 	kinds := []string{"plain"}
 	for _, typ := range schema.Types {
-		if typ.CreatableSince <= schema.Version {
+		if typ.Since <= schema.Version {
 			kinds = append(kinds, typ.Name)
 		}
 	}
