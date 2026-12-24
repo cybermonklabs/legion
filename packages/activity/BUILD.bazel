@@ -1,12 +1,24 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-_TESTS = glob(["**/*.test.ts", "**/*.test.tsx"], allow_empty = True)
+_TESTS = glob(
+    [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+    ],
+    allow_empty = True,
+)
 
 _APP = glob(
-    ["server/**", "shared/**", "web/src/**", "web/index.html", "web/test/**"],
-    exclude = ["web/dist/**"],
+    [
+        "server/**",
+        "shared/**",
+        "web/src/**",
+        "web/index.html",
+        "web/test/**",
+    ],
     allow_empty = True,
+    exclude = ["web/dist/**"],
 ) + [
     "package.json",
     "tsconfig.json",
