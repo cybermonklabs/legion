@@ -34,7 +34,7 @@ A read answers for the inputs it compared; when the inputs a task needs change, 
 
 State and issue records list each wait's id, task, attempt, claim, text and wake time.
 `legion state --json` includes those facts under the issue's `waits`.
-An ordinary reminder, silence repair or backstop wake does not interrupt a standing wait.
+An ordinary reminder or backstop wake does not interrupt a standing wait, and the worker's plugin asks the daemon for no task while the wait stands.
 The same session retains its wait across a daemon restart, pod release and pod update.
 New work, actual session news, the wake time, a fresh session or the run's end ends it.
 
@@ -1646,48 +1646,59 @@ The list comes from the daemon's record, so a listed pull request is not proof t
 
 The issue stands in its phase, its worker does nothing, and the daemon's record of it reads like a healthy one.
 The claim is up and the state shows the tree at work.
-The daemon finds such a worker by itself and writes one `worker-silent` notice to the architect that owns the issue.
-The project's controller reads the same issue in the `silent` list of its periodic tick.
+The daemon sends no task to such a worker on its own because it is silent, and it writes no notice about it.
+The worker's own plugin asks the daemon for the task instead, and the project's controller reads the issue in the `silent` list of its periodic tick.
 
-The rule is this: the claim's process is up and between turns, it holds no task, and its agent's last recorded step is older than `worker_silence_minutes`.
-That bound is 30 minutes by default, and the configuration refuses a value under 6 minutes when it loads.
+While its phase is open, a phase worker's plugin keeps a reminder timer: five minutes after a turn that did not complete the phase (`LEGION_STALL_REMINDER_MS`), and two minutes after a resume (`LEGION_STALL_RESUME_MS`).
+When the timer comes due between turns, the plugin asks for the claim's current task (`POST /legion/v1/claims/task`), for a phase worker and an architect alike and whatever the owed answer (`POST /legion/v1/claims/owed`) says, unless a wait the worker declared stands.
+The daemon answers from its record: the task delivery the claim holds that no turn has confirmed, or else the phase's resume task (`Engine.ResumeTask`).
+The reminder carries that task, so a delivery that never reached a turn is recovered without a new attempt.
+While a wait the worker declared stands, the plugin asks for no task, and the daemon answers none before the wait's time ([A worker has declared a wait](#a-worker-has-declared-a-wait)).
 
-An issue the daemon records as waiting on another issue — one that gave its admission slot back for an unfinished Dispatch blocker or an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`.
-While that record stands, the daemon writes no start row for its worker, since the start would wait for the slot and hold the pod meanwhile.
-Past the 24 hours it writes one `worker-silent` notice that names that bound and says it sent nothing, and the controller's tick names the worker silent from then on.
-At the first pass after the issue takes a slot again the normal bound applies, so a worker quiet past `worker_silence_minutes` then gets its task at once.
+So for a worker that stays quiet, check three things:
+
+- The worker's session: each reminder shows in it, with the task the daemon answered.
+- The claim's plugin contract, `pluginContract` on `legion claims list` and in `legion state --json`.
+  A plugin built before the daemon API contract entry that adds `POST /legion/v1/claims/task` does not ask.
+  The daemon relaunches such a session onto its own plugin with the work the session owes: a task the workflow's start builder queues for a phase worker's step, and the boot's owner step for an architect, names that entry as its floor, so its send relaunches a session registered below the floor with that task (a task queued elsewhere, at a wait's due time, by a wake or by a released pod's resume, carries no floor), and at each boot a live claim registered below the floor that holds an open step and runs no turn is given its recorded task the same way ([Contract discipline](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/contract-discipline.md#contract-discipline)).
+  The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor.
+  The stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
+- The controller's tick: its `silent` list names the worker by the rule below.
+
+The tick's rule is this: the claim's process is up and between turns, it holds no task and no start of the daemon's is queued for it, its session's last report names no background work and no reminder due later, and its agent's last recorded step is older than `worker_silence_minutes`.
+That bound is 30 minutes by default, and the configuration refuses a value under 6 minutes when it loads, which leaves room for the plugin's 5-minute reminder before the tick lists a worker.
+A plugin that runs reports each reminder it arms, which explains the quiet until that reminder is due, so a worker the list names is most often one whose plugin's timer stopped: a dead or hung process, or a plugin that does not ask.
+The same rule and bound decide which workers the stalled-tree measure behind `stalled_tree_notice_hours` counts as no work under way, and the backstop of a released pod's architect reads the bound too ([An acceptance waits and its architect says nothing](#an-acceptance-waits-and-its-architect-says-nothing)).
+Neither the list nor the measure sends the worker anything.
+
+An issue the daemon records as waiting on another issue — one that gave its admission slot back for an unfinished Dispatch blocker or an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`, so the tick names its worker only past the 24 hours.
+At the first tick after the issue takes a slot again the normal bound applies.
 The idle backstop of that issue's released pod waits the same 24 hours from the release that armed it, in place of `backstop_minutes`.
 
-The daemon sends the worker its work again, chosen by the phase entry of the open run of the role's step: the work of that entry where the worker's claim was never given it, and the phase's task again where the claim is on that entry already.
-The notice says what the daemon wrote, which is that start row, so the worker is coming back and there is nothing to do.
-A suspension the operator or the controller holds over the agent is the one thing that refuses the start when the outbox runs it, and the notice says so as well.
-Resume the agent, or have the architect message the role and the controller start its session again with `fresh_session`.
+For a worker the tick names, resume the agent where the operator or the controller suspended it, or have the architect message the role and the controller start its session again with `fresh_session`.
 Under your own suspension, the daemon refuses the controller's `fresh_session` with `409 SUSPENDED_BY_OPERATOR`, so lift that hold first with your own `legion claims resume`.
-
-The daemon writes the same record to its own log, as `workflow: a phase worker nothing will prompt was found silent; its architect is told`, so an operator finds every silence without a Dispatch notice.
 
 A worker whose process comes back is given its phase's task at its ready, unless a rule says it needs none.
 The daemon then logs `workflow: a ready phase worker is given no phase task`, with `reason` naming that rule.
 One reason is `this session completed the assignment`: the session the worker resumed already ran its phase task to its end, so the daemon sends nothing, and the worker's plugin reminds it of the owed phase 2 minutes after the resume (`LEGION_STALL_RESUME_MS`).
 Another is `the claim holds work of the phase`: the claim still holds a task, and its send delivers that task.
 
-The rule measures silence from the claim's last recorded step alone.
-A daemon that was itself down for longer than the bound comes back and reads every live worker as silent.
-Each of those gets one prompt and one notice, nothing is stopped, and the floor under `worker_silence_minutes` is what keeps an ordinary restart out of it.
+The tick measures silence from the claim's last recorded step and its session's last report.
+A daemon that was itself down for longer than the bound comes back with every live worker's last step old, and its tick can name a worker until that worker's plugin reports its next reminder; the list sends nothing and stops nothing.
 
 A merged issue's merger is never named silent.
-The merge ends the merger's work, and the issue then stands in `verifying`, which no role works, until its checks pass, which can take days, so the daemon reads the issue's pull request and leaves alone a merger whose pull request the record holds as merged, as its own resume paths do.
+The merge ends the merger's work, and the issue then stands in `verifying`, which no role works, until its checks pass, which can take days, so the tick reads the issue's pull request and names no merger whose pull request the record holds as merged, as the daemon's own resume paths do.
 
-A worker whose own session — the process the claim runs now — reports background work of its own running, an async job, a subagent or a background task, is left alone, however long it has been quiet.
-No bound can tell a forty-minute job from a worker that stopped, so the daemon prompts no such worker at all.
-When the session has reported that work running for longer than `worker_background_hours`, four hours by default, the daemon writes one `worker-background-stalled` notice to the architect that owns the issue, naming the kinds the session reported and since when it has reported the work running, and sends the worker nothing, because a background job can hang.
+A worker whose own session — the process the claim runs now — reports background work of its own running, an async job, a subagent or a background task, is not named silent, however long it has been quiet.
+No bound can tell a forty-minute job from a worker that stopped.
+When the session has reported that work running for longer than `worker_background_hours`, four hours by default, the tick names the worker in its `silent` list with `backgroundSince`, the moment that stretch of reports began, and nothing is sent to the worker, because a background job can hang.
 The daemon counts from the first report of the stretch: every report since has said work runs.
 A session reports at the end of every turn and whenever what it reads changes, so its newest report is often minutes old while one job runs for hours; those reports do not start the count again.
-A report that nothing runs ends the stretch, and the next report of running work starts a new one, with a notice of its own once it too has run past the bound.
-The architect reads what the session says it is waiting on and decides.
+A report that nothing runs ends the stretch, and the next report of running work starts a new one.
+No notice comes of this: the daemon writes no `worker-background-stalled` notice, and the tick's `silent` list is the one place a long stretch of background work shows.
 The report counts for the process the claim runs now and for no other.
-A worker whose pod was replaced while a background task of its own ran left that report behind, and the work it names died with the pod, so the daemon reads such a worker as one that has reported nothing: it is prompted at the silence bound like any other, and it earns no `worker-background-stalled` notice.
-That is why the daemon clears a worker's report when it launches the worker again, and why a worker on the Claude Code backend is repaired at all: that session reports at the end of a turn alone, and a worker nothing prompts has no turn to end.
+A worker whose pod was replaced while a background task of its own ran left that report behind, and the work it names died with the pod, so the daemon reads such a worker as one that has reported nothing: the tick names it at the silence bound like any other, with no `backgroundSince`.
+That is why the daemon clears a worker's report when it launches the worker again.
 
 ## An acceptance waits and its architect says nothing
 
@@ -1696,16 +1707,17 @@ The acceptance is the step of the issue's own architect, never of an architect a
 The move into `accepting` tells it the step once, beside the reviewer's `phase-finished`, and so does a parent's return from `awaiting_children` to its acceptance.
 
 One notice can reach no turn: it can be dropped, refused by the listener, or reach an agent that died, or reach a pod the idle release then took.
-So the daemon tells the step again, with one more `owner-step`, while the run of the acceptance is open and no `owner-step` of that run waits to go:
+The architect's own plugin recovers such a step: two minutes after its session starts and five minutes after each turn ends, where no turn has come since, it asks the daemon for the architect's task (`POST /legion/v1/claims/task`), and while the architect owes the step of an open acceptance the daemon answers that step, which the plugin hands the architect.
+The daemon tells no step again because the architect is silent.
+It tells the step again itself, with one more `owner-step`, while the run of the acceptance is open, no `owner-step` of that run waits to go, and the architect holds no task of that run that no turn has confirmed (the boot's owner step for an architect on an older plugin, held for its relaunch), only:
 
 - after each catch-up the architect gets, where the last `owner-step` of the run did not reach the session the architect runs in: the catch-up after a launch, the launch after the operator's retry and the daemon's own restart of a failed architect among them, and the catch-up of a hand-over of a person's decision kept for the tree;
-- at the periodic pass, where the architect is up and silent past `worker_silence_minutes` since the latest of its last step, the start of the run and the end of the run's last `owner-step` (the moment its row left the queue, told or not);
-- when the backstop of the architect's released pod fires: the release of the pod while the acceptance waits arms that backstop, as it arms a phase worker's, and the fire tells the step and wakes the architect where it is silent by the same rule;
+- when the backstop of the architect's released pod fires, since no plugin runs in a released pod to ask: the release of the pod while the acceptance waits arms that backstop, as it arms a phase worker's, and the fire tells the step and wakes the architect where it is silent past `worker_silence_minutes` since the latest of its last step, the start of the run and the end of the run's last `owner-step` (the moment its row left the queue, told or not), and arms the backstop again for the end of that bound where it is not;
 - at each boot, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed. The daemon runs that repair at every boot, where it releases pods and where it does not (tmux, or `idle_minutes: 0`), and tries it again until it lands; a later boot finds nothing more to repair. Where the daemon releases pods, the first wake tick after the boot also arms the backstop of an owner that a release before released with none.
 
-So a notice that reached no turn, or that the listener refused, opens a silence of its own, and the next pass after that silence tells the step once more.
-No report of an architect names a later reminder, so the periodic pass tells the step once the silence bound passes, unless the architect's last report names background work of its own still running.
+The architect's plugin asks again at `reminderMs` (5 minutes) when it finds no task recorded, for as long as the architect is between turns, so an acceptance that opens after that timer asked is still sent its step.
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
+An architect whose plugin was built before the daemon API contract entry that adds `POST /legion/v1/claims/task` does not ask: check its `pluginContract` as for a phase worker ([A worker that stopped taking turns](#a-worker-that-stopped-taking-turns)); the daemon relaunches it onto its own plugin with the step it owes.
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
 Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.
@@ -1861,7 +1873,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   was pushed to `legion/<issue>` and each role's conversation, which lives in the session
   database; the next pod provisions the workspace from that branch, and the agent is told its
   workspace is newer than its conversation before its next turn.
-  A microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume` is the exception: its
+  A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume` is the exception: its
   volume stays through a node loss and a replacement of the pod, and the next pod finds the
   workspace as the last pod left it. That volume goes when the issue leaves the workflow, when its
   disk's shape changes, or when the daemon resets it after a failed init container
@@ -3130,44 +3142,10 @@ tells nothing: that completion decides the issue.
     `record_unread`, the read's error, and names the head and its holds without `running`,
     `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
     from that record, and a later record that is still held gets its own line.
-  - Where that record waits on a check run that has not finished or a suite that holds it, and a
-    webhook wrote it (the record's `webhook` mark), the listener also asks Dispatch to read the
-    head from GitHub, and writes `checks asked Dispatch to read a held head from GitHub` with
-    `asks` and `next_ask_in`; `pending` is true where the request it wrote before is still
-    waiting. It asks again after 20 minutes, then a wait that doubles up to 6 hours, while the
-    record keeps the same snapshot. Dispatch writes `ci verify read a held head from GitHub` for
-    each request it answers; a run GitHub finished then reaches the record and the head settles.
-  - A record without the `webhook` mark asks nothing: a fork's head, whose webhooks name no pull
-    request, held on a workflow run waiting for approval or not, and a head whose record a
-    listener of a release before #6376 wrote, until a webhook of a listener that marks records
-    marks it. Dispatch's CI reconcile reads such a head itself, while its pull request is open at
-    that commit. Beside a listener that marks records it does so only while its read shows that a
-    check run or suite names the head's pull request in no webhook of the repository (one that
-    lists pull requests but not the head's with the repository read as its base, whatever its head
-    branch, or one that lists none and is in no `refs/pull/<number>/head` suite, as for a fork's
-    pull request whose CI has started), GitHub answered commit statuses alone where its token holds
-    Commit statuses, the head's CI still runs, a commit status is pending, its status listing
-    failed or a verify stop holds it; otherwise it stamps the head, also where GitHub answered
-    nothing at all, a fork's head included, and writes `ci reconcile stamped a head from its read`
-    with `answer` and `expires`, the time it reads the head again. A fork's CI that starts
-    after such a stamp with no push reaches the record at that time. A head it does read itself it
-    reads 10 minutes after its first read and then on a wait that doubles up to 6 hours, and writes
-    `ci reconcile reads a head again later: its record carries nothing on by itself` with
-    `retry_in` at each read. Beside a listener
-    of the release before, which marks no record, it reads every open head again in turn, stamped
-    or not, those it has not read first, the newest event first, and then those it read longest
-    ago, and its pass line reads `listener_marks=false`; so a head it stamped beside a listener
-    that marks records is read again too, from an hour after the last mark a listener's webhook
-    wrote, and a head it gave up is read again once in each round. It tells the two listeners apart
-    by the newest webhook mark the CI bucket holds, which no write of Dispatch's moves, so a restart
-    of Dispatch beside a listener that marks records reads no head an event left read. No pass
-    clears the stamps of other heads. A pass whose read of those marks fails writes `ci reconcile
-    did not read the webhook marks of the CI bucket`, its line reads `marks_read=false`, and it goes
-    on with what the reads before it found; a process none of whose reads has succeeded, and one
-    whose last read that succeeded is more than an hour old and that has not served every period
-    of the last hour, as after a gap, reads every unread head in turn and no stamped head until a
-    read succeeds or it has served a whole hour. Approved or rerun CI reaches the record at its
-    next read.
+  - Such a head waits for a webhook of the run that holds it: the listener's record takes the
+    run's end only from a webhook of that run, so the head stays held until GitHub delivers one,
+    as it does when the run is re-run.
+  - Dispatch's own CI record is separate from the listener's record. [CI repair](/legion/dispatch/server/ci-repair/) reads an object only when a retained receipt names its lost copy. If the broker still has the copy, repair leaves it to the normal intake.
   - The listener writes `checks settlement published` for each settlement it publishes.
   - The daemon writes one line for each checks settlement it drops before it applies it:
     `intake: a checks settlement was dropped: the decoder refused it` (a warning that names the

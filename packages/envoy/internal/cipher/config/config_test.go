@@ -1297,6 +1297,59 @@ func TestAPrivateUpstreamNeedsOneBindingEntry(t *testing.T) {
 	}
 }
 
+func TestRestrictedWorkerServicesRequireOneListedRegistrar(t *testing.T) {
+	const target = "system:serviceaccount:remote-work:review-worker"
+	const launcher = "system:serviceaccount:source-work:review-launcher"
+	const other = "system:serviceaccount:source-work:other-launcher"
+	const binding = "example-service=" + target
+	const workerEntry = target + "=EXAMPLE=ada@example.test"
+	const separateRegistration = "example-service=system:serviceaccount:source-work:other-worker"
+	const restricted = "BROKER_RESTRICTED_POD_SERVICES"
+	for _, tt := range []struct {
+		name, restricted, pairs, services, exchangeEntry, exchangeIssuers, wantIssuer, wantSetting, want string
+	}{
+		{"exact", binding + "=" + launcher, "", separateRegistration, workerEntry + "==second", "first,second", "second", "", ""},
+		{"omitted issuer defaults to first OIDC issuer", binding + "=" + launcher, "", separateRegistration, workerEntry, "second,first", "first", "", ""},
+		{"first OIDC issuer not allowed by exchange", binding + "=" + launcher, "", separateRegistration, workerEntry, "second", "", "BROKER_EXCHANGE_ACCOUNTS", "it takes the first issuer of BROKER_K8S_OIDC_ISSUER"},
+		{"login service without registration", binding + "=" + launcher, "", "", workerEntry + "==second", "first,second", "", restricted, "must name an existing service"},
+		{"no registrar", binding, "", separateRegistration, workerEntry + "==second", "first,second", "", restricted, "service=pod account=registrar account"},
+		{"second registrar", binding + "=" + launcher + " " + binding + "=" + other, "", separateRegistration, workerEntry + "==second", "first,second", "", restricted, "twice"},
+		{"legacy registration", binding + "=" + launcher, other + "=" + target, separateRegistration, workerEntry + "==second", "first,second", "", restricted, "BROKER_POD_REGISTRARS"},
+		{"broad binding", binding + "=" + launcher, "", separateRegistration + " " + binding, workerEntry + "==second", "first,second", "", restricted, "BROKER_SERVICES"},
+		{"no worker exchange entry", binding + "=" + launcher, "", separateRegistration, "", "first,second", "", restricted, "exactly one pod issuer"},
+		{"two issuers", binding + "=" + launcher, "", separateRegistration, workerEntry + "==first,second", "first,second", "", restricted, "exactly one pod issuer"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := validEnv()
+			e["BROKER_K8S_OIDC_ISSUER"] = "first=https://first.example.test,second=https://second.example.test"
+			e["BROKER_K8S_OIDC_AUDIENCE"] = "pods"
+			e["BROKER_EXCHANGE_K8S_ISSUER"] = tt.exchangeIssuers
+			e["BROKER_EXCHANGE_K8S_AUDIENCE"] = "exchange"
+			e["BROKER_EXCHANGE_ACCOUNTS"] = strings.TrimSpace("system:serviceaccount:source-work:other-worker=EXAMPLE=ada@example.test==second " + tt.exchangeEntry)
+			e["BROKER_SERVICE_LOGINS"] = "example-service=" + launcher + "=first example-service=" + other + "=first"
+			e["BROKER_RESTRICTED_POD_SERVICES"] = tt.restricted
+			e["BROKER_POD_REGISTRARS"] = tt.pairs
+			e["BROKER_SERVICES"] = tt.services
+			cfg, err := Load(env(e))
+			if tt.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantSetting) || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("config error = %v, want %s and %s", err, tt.wantSetting, tt.want)
+				}
+				return
+			}
+			if err != nil || cfg.ServicesByAccount[target] != "example-service" || cfg.PodEnrollmentRegistrars[target] != launcher ||
+				!cfg.PodRegistrars.Lists(launcher, target) {
+				t.Fatalf("restricted config = %v, %v; error %v", cfg.ServicesByAccount, cfg.PodEnrollmentRegistrars, err)
+			}
+			accounts := podsOf(cfg).Accounts
+			i := slices.IndexFunc(accounts, func(a kubernetes.AccountEntry) bool { return a.Account == target })
+			if i < 0 || !slices.Equal(accounts[i].Issuers, []string{tt.wantIssuer}) {
+				t.Errorf("worker exchange entries = %v, want %s mapped only to %q", accounts, target, tt.wantIssuer)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestLoadReadsTheRegisteredServices(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
@@ -3785,7 +3838,7 @@ func TestLoadRefusesSignInOffBesideTheJudge(t *testing.T) {
 		delete(e, name)
 	}
 	e["BROKER_SIGNIN"] = "off"
-	const want = "BROKER_SIGNIN=off refuses at once every request that would wait for a person, so the broker's model judge, which decides such a request, would never run: unset the judge's settings (BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE, BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE) or BROKER_SIGNIN"
+	const want = "BROKER_SIGNIN=off refuses at once every request that would wait for a person, so the broker's model judge, which decides such a request, would never run: unset the judge's settings (BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE) or BROKER_SIGNIN"
 	if _, err := Load(env(e)); err == nil || err.Error() != want {
 		t.Fatalf("Load(BROKER_SIGNIN=off beside the judge) = %v, want %q", err, want)
 	}
@@ -3845,9 +3898,69 @@ func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 	}
 }
 
+func TestLoadReadsDispatchForAssigneesWithoutAModelJudge(t *testing.T) {
+	t.Parallel()
+	e := signInOffEnv()
+	e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.example"
+	e["BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE"] = "/var/run/broker-exchange/token"
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.JudgeModelURL != "" || cfg.JudgeDispatchURL != "https://dispatch.example" {
+		t.Fatalf("got judge model URL %q and Dispatch URL %q; want Dispatch without a model", cfg.JudgeModelURL, cfg.JudgeDispatchURL)
+	}
+}
+
+func TestJudgeStartupCheckRequiresOneDispatchURL(t *testing.T) {
+	t.Parallel()
+	const check = "EX-42,0ca0c519-0940-43a0-8d2d-ea8e99a2a34a"
+	for _, tc := range []struct {
+		name, access, check string
+		wantError           bool
+	}{
+		{"different URL while enabled", "https://access.example", check, true},
+		{"same URL while enabled", "https://judge.example/", check, false},
+		{"different URL while disabled", "https://access.example", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := validEnv()
+			e["BROKER_JUDGE_DISPATCH_URL"] = "https://judge.example"
+			e["BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE"] = "/var/run/broker-exchange/token"
+			e["BROKER_PROJECT_ACCESS_URL"] = tc.access
+			e["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = "/var/run/project-access/token"
+			e["BROKER_JUDGE_DISPATCH_CHECK"] = tc.check
+			_, err := Load(env(e))
+			if tc.wantError {
+				if err == nil || !strings.Contains(err.Error(), "BROKER_JUDGE_DISPATCH_CHECK requires BROKER_PROJECT_ACCESS_URL and BROKER_JUDGE_DISPATCH_URL to name the same Dispatch URL") {
+					t.Fatalf("Load returned %v; want the diagnostic to refuse differing URLs before startup", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesMalformedJudgeDispatchCheck(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{
+		"EX-42", "EX-42,fixture", "EX-42,00000000-0000-0000-0000-000000000000",
+		"ex-42,0ca0c519-0940-43a0-8d2d-ea8e99a2a34a", "EX-42,0CA0C519-0940-43A0-8D2D-EA8E99A2A34A",
+		"EX-42,0ca0c519-0940-43a0-8d2d-ea8e99a2a34a,extra",
+	} {
+		e := judgeEnv()
+		e["BROKER_PROJECT_ACCESS_URL"] = e["BROKER_JUDGE_DISPATCH_URL"]
+		e["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = "/var/run/project-access/token"
+		e["BROKER_JUDGE_DISPATCH_CHECK"] = input
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_JUDGE_DISPATCH_CHECK must be KEY,UUID") {
+			t.Errorf("Load with startup check %q returned %v; want a format refusal", input, err)
+		}
+	}
+}
+
 var judgeSettings = []string{
 	"BROKER_JUDGE_MODEL_URL", "BROKER_JUDGE_MODEL", "BROKER_JUDGE_MODEL_AUDIENCE",
-	"BROKER_JUDGE_DISPATCH_URL", "BROKER_JUDGE_DISPATCH_TOKEN_FILE",
 }
 
 func judgeEnv() map[string]string {
@@ -3856,7 +3969,7 @@ func judgeEnv() map[string]string {
 	e["BROKER_JUDGE_MODEL"] = "claude-opus-4-5"
 	e["BROKER_JUDGE_MODEL_AUDIENCE"] = "https://model.internal.example"
 	e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.internal.example"
-	e["BROKER_JUDGE_DISPATCH_TOKEN_FILE"] = "/var/run/secrets/dispatch/token"
+	e["BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE"] = "/var/run/secrets/exchange/token"
 	return e
 }
 
@@ -3866,7 +3979,7 @@ func TestLoadReadsTheJudgeSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.JudgeModelURL != "" || cfg.JudgeModel != "" || cfg.JudgeModelAudience != "" ||
-		cfg.JudgeDispatchURL != "" || cfg.JudgeDispatchTokenFile != "" || cfg.JudgeModelAccount != "" {
+		cfg.JudgeDispatchURL != "" || cfg.JudgeDispatchExchangeTokenFile != "" || cfg.JudgeModelAccount != "" {
 		t.Fatalf("with none of them set the judge reads %+v; want every field empty", cfg)
 	}
 
@@ -3879,7 +3992,7 @@ func TestLoadReadsTheJudgeSettings(t *testing.T) {
 		{"BROKER_JUDGE_MODEL", cfg.JudgeModel},
 		{"BROKER_JUDGE_MODEL_AUDIENCE", cfg.JudgeModelAudience},
 		{"BROKER_JUDGE_DISPATCH_URL", cfg.JudgeDispatchURL},
-		{"BROKER_JUDGE_DISPATCH_TOKEN_FILE", cfg.JudgeDispatchTokenFile},
+		{"BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE", cfg.JudgeDispatchExchangeTokenFile},
 	} {
 		if row.got != e[row.setting] {
 			t.Errorf("%s reads %q; want %q", row.setting, row.got, e[row.setting])

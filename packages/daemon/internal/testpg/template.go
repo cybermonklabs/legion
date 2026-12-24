@@ -29,7 +29,7 @@ func Clone(t testing.TB, prefix string) string {
 
 func CloneStore(t testing.TB, prefix string) *store.Store {
 	t.Helper()
-	st, err := store.OpenTraced(context.Background(), Clone(t, prefix), sqlcheck.Process)
+	st, err := store.OpenGated(context.Background(), Clone(t, prefix), pg.Gate{}, sqlcheck.Process)
 	if err != nil {
 		t.Fatalf("open the cloned database: %v", err)
 	}
@@ -79,7 +79,7 @@ func ForProject(pool store.TxPool) store.TxPool {
 var projectPools sync.Map
 
 func OpenStore(ctx context.Context, dsn string) (*store.Store, error) {
-	st, err := store.OpenTraced(ctx, dsn, sqlcheck.Process)
+	st, err := store.OpenGated(ctx, dsn, pg.Gate{}, sqlcheck.Process)
 	if err != nil {
 		return nil, err
 	}
