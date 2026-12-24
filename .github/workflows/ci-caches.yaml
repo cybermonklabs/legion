@@ -582,12 +582,7 @@ jobs:
           REF: ${{ github.ref }}
         run: .github/scripts/cache-superseded.sh hash go-envoy-infra
 
-<<<<<<< refs/ports/pr/8087
-  # The earlier Dispatch builds dispatch-two-builds restores and the daemon's fixed Dispatch floor,
-  # filled in main's scope.
-=======
   # The earlier Dispatch builds ci.yaml's test-x86_64 legs restore, filled in main's scope.
->>>>>>> refs/ports/new-main
   # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
   dispatch-builds:
     # Main alone: a dispatched run on another branch would save the builds in that branch's scope,
@@ -599,12 +594,6 @@ jobs:
       # The keys dispatch-builds-superseded keeps.
       previous: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
       first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
-<<<<<<< refs/ports/pr/8087
-      base: ${{ steps.dispatch-base.outputs.cache-primary-key }}
-      floor: ${{ steps.dispatch-floor.outputs.cache-primary-key }}
-      retry-rollback: ${{ steps.dispatch-retry-rollback.outputs.cache-primary-key }}
-=======
->>>>>>> refs/ports/new-main
     steps:
       # build-dispatch-build.sh resolves the release from the history and tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -673,63 +662,6 @@ jobs:
             ${{ runner.temp }}/dispatch-first-rollout
           key: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
 
-<<<<<<< refs/ports/pr/8087
-      - name: Read the base release's pin
-        run: .github/scripts/dispatch-build-pin.sh BASE_COMMIT >> "$GITHUB_ENV"
-
-      - id: dispatch-base
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-base
-          key: dispatch-base-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ env.BASE_COMMIT }}
-          lookup-only: true
-
-      - name: Build the base release
-        if: steps.dispatch-base.outputs.cache-hit != 'true'
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$BASE_COMMIT" --out "$RUNNER_TEMP/dispatch-base"
-
-      - if: steps.dispatch-base.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-base
-          key: ${{ steps.dispatch-base.outputs.cache-primary-key }}
-
-      - name: Read the daemon's fixed Dispatch floor
-        id: floor
-        run: |
-          tag=$(yq -r .tag .github/dispatch-floor.yaml)
-          commit=$(yq -r .commit .github/dispatch-floor.yaml)
-          resolved=$(packages/envoy/scripts/build-dispatch-build.sh --commit "$tag" --resolve)
-          if [ "$resolved" != "$commit" ]; then
-            echo "::error::Dispatch floor tag $tag names $resolved, not pinned commit $commit"
-            exit 1
-          fi
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-
-      - id: dispatch-floor
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/dispatch-floor
-          key: dispatch-floor-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.floor.outputs.commit }}
-          lookup-only: true
-
-      - name: Build the daemon's Dispatch floor
-        if: steps.dispatch-floor.outputs.cache-hit != 'true'
-        env:
-          FLOOR_COMMIT: ${{ steps.floor.outputs.commit }}
-          DELIVERY_RANK_BASE_DISPATCH_BUILD: ${{ runner.temp }}/dispatch-floor
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$FLOOR_COMMIT" --out "$DELIVERY_RANK_BASE_DISPATCH_BUILD"
-
-      - if: steps.dispatch-floor.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/dispatch-floor
-          key: ${{ steps.dispatch-floor.outputs.cache-primary-key }}
-
-=======
->>>>>>> refs/ports/new-main
   # The entries of the Dispatch builds this repository keeps no more.
   # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
   dispatch-builds-superseded:
@@ -738,11 +670,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-<<<<<<< refs/ports/pr/8087
-        build: [previous, first-rollout, base, floor]
-=======
         build: [previous, first-rollout]
->>>>>>> refs/ports/new-main
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:

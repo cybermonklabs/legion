@@ -49,16 +49,11 @@ type rankStep struct {
 	run  func(*deliveryRankProof)
 }
 
-<<<<<<< refs/ports/pr/8087
-func newDeliveryRankProof(t *testing.T, script string) deliveryRankProof {
-	t.Helper()
-=======
 //nolint:paralleltest // it is a live proof on the one NATS server LEGION_E2E_NATS_URL names, and each selected step owns its daemons until that step's cleanup completes.
 func TestDeliveryRankLive(t *testing.T) {
->>>>>>> refs/ports/new-main
 	broker := os.Getenv(liveNATSURLEnv)
 	if broker == "" {
-		t.Skipf("%s starts the proof's broker", script)
+		t.Skip("scripts/e2e/delivery-rank.sh starts the proof's broker")
 	}
 	root := os.Getenv(testbuild.RootEnv)
 	if root == "" {
@@ -69,13 +64,6 @@ func TestDeliveryRankLive(t *testing.T) {
 		p.daemonLog = evidenceFile(t, log)
 		p.dispatchLog = evidenceFile(t, filepath.Join(filepath.Dir(log), "dispatch.log"))
 	}
-	return p
-}
-
-// TestDeliveryRankLive runs each selected step with a fresh line, and stops at the first failure.
-func TestDeliveryRankLive(t *testing.T) {
-	// Not parallel: it is a live proof on the one NATS server LEGION_E2E_NATS_URL names, and each selected step owns its daemons until that step's cleanup completes.
-	p := newDeliveryRankProof(t, "scripts/e2e/delivery-rank.sh")
 	steps := []rankStep{
 		{"c-one-order-admission", false, true, (*deliveryRankProof).oneOrderAdmission},
 		{"c-one-order-window", false, false, (*deliveryRankProof).oneOrderWindow},
@@ -158,11 +146,7 @@ func TestDeliveryRankLive(t *testing.T) {
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.cli }) {
 		p.legion = filepath.Join(t.TempDir(), "legion")
-<<<<<<< refs/ports/pr/8087
-		rankRun(t, filepath.Join(p.root, "packages/daemon"), "env", "GOFLAGS=", "go", "build", "-p=1", "-o", p.legion, "./cmd/legion")
-=======
 		rankGo(t, filepath.Join(root, "packages/daemon"), []string{"GOFLAGS="}, "build", "-p=1", "-o", p.legion, "./cmd/legion")
->>>>>>> refs/ports/new-main
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.base }) {
 		p.buildBase()

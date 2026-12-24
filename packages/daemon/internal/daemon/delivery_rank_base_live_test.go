@@ -81,13 +81,6 @@ func rankWriteFile(t *testing.T, name, body string) string {
 	return path
 }
 
-<<<<<<< refs/ports/pr/8087
-// prepareBaseDispatch prepares the historical server; cached names a complete Dispatch build, or is empty to build it.
-func (p *deliveryRankProof) prepareBaseDispatch(cached string) (work, rev string) {
-	t := p.t
-	started := time.Now()
-	rev = os.Getenv("DELIVERY_RANK_BASE_COMMIT")
-=======
 func (p *deliveryRankProof) buildBase() {
 	p.buildBaseAt(os.Getenv("DELIVERY_RANK_BASE_COMMIT"))
 }
@@ -95,7 +88,6 @@ func (p *deliveryRankProof) buildBase() {
 func (p *deliveryRankProof) buildBaseAt(rev string) {
 	t := p.t
 	started := time.Now()
->>>>>>> refs/ports/new-main
 	if rev == "" {
 		main := "refs/remotes/origin/main"
 		shallow := rankRun(t, p.root, "git", "rev-parse", "--is-shallow-repository") == "true"
@@ -120,48 +112,11 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 		}
 	}
 	rev = rankRun(t, p.root, "git", "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
-	work = t.TempDir()
+	work := t.TempDir()
 	p.baseRoot = filepath.Join(work, "base")
 	if err := os.Mkdir(p.baseRoot, 0700); err != nil {
 		t.Fatal(err)
 	}
-<<<<<<< refs/ports/pr/8087
-	archive := []string{"env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "-o", "pipefail", "-c",
-		`git archive "$1" "${@:3}" | tar -xf - -C "$2"`, "archive", rev, p.baseRoot}
-	if cached != "" {
-		// oldBoard uses packages/envoy as the server's cwd, including its checkout config.
-		// Migrations are embedded; web/dist is absent from a source archive in either path.
-		archive = append(archive, "packages/envoy")
-	}
-	rankRun(t, p.root, archive...)
-	if cached != "" {
-		commit, err := os.ReadFile(filepath.Join(cached, "COMMIT"))
-		if err != nil || strings.TrimSpace(string(commit)) != rev {
-			t.Fatalf("DELIVERY_RANK_BASE_DISPATCH_BUILD must hold a complete build of %s: COMMIT %q, %v", rev, commit, err)
-		}
-		p.baseDispatch = filepath.Join(cached, "envoy-dispatch")
-		info, err := os.Stat(p.baseDispatch)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-			t.Fatalf("DELIVERY_RANK_BASE_DISPATCH_BUILD has no executable envoy-dispatch: %v", err)
-		}
-	} else {
-		p.baseDispatch = filepath.Join(work, "dispatch")
-		rankRun(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-o", p.baseDispatch, "./cmd/dispatch")
-	}
-	p.note("prepared Dispatch %s in %s", rev, time.Since(started).Round(time.Millisecond))
-	return work, rev
-}
-
-func (p *deliveryRankProof) buildBase() {
-	t := p.t
-	started := time.Now()
-	work, rev := p.prepareBaseDispatch("")
-	p.baseLegion = filepath.Join(work, "legion")
-	rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.baseLegion, "./cmd/legion")
-	p.baseStandin = filepath.Join(work, "omp-standin")
-	rankRun(t, filepath.Join(p.root, "packages/daemon"), "go", "build", "-o", p.baseStandin, "./internal/runtime/tmux/testdata/omp-standin.go")
-	p.baseContract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
-=======
 	rankRun(t, p.root, "env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "-o", "pipefail", "-c",
 		`git archive "$1" | tar -xf - -C "$2"`, "archive", rev, p.baseRoot)
 	p.base.legion = filepath.Join(work, "legion")
@@ -172,7 +127,6 @@ func (p *deliveryRankProof) buildBase() {
 	p.base.contract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
 	p.note("archived %s and built its legion and Dispatch serially in %s", rev, time.Since(started).Round(time.Millisecond))
 }
->>>>>>> refs/ports/new-main
 
 func rankStandinAndSeed(t *testing.T, root, work string) (standin, seedRepo, seedSHA string) {
 	t.Helper()
@@ -184,13 +138,6 @@ func rankStandinAndSeed(t *testing.T, root, work string) (standin, seedRepo, see
 	if err := os.WriteFile(filepath.Join(seedRepo, "README"), []byte("Delivery rank fixture\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-<<<<<<< refs/ports/pr/8087
-	git.Run(p.seedRepo, "git", "add", "README")
-	tree := git.Run(p.seedRepo, "git", "write-tree")
-	p.seedSHA = git.Run(p.seedRepo, "git", "commit-tree", tree, "-m", "Seed delivery rank fixture")
-	git.Run(p.seedRepo, "git", "update-ref", "refs/heads/main", p.seedSHA)
-	p.note("prepared %s's legion and Dispatch serially in %s", rev, time.Since(started).Round(time.Millisecond))
-=======
 	git.Run(seedRepo, "git", "add", "README")
 	tree := git.Run(seedRepo, "git", "write-tree")
 	seedSHA = git.Run(seedRepo, "git", "commit-tree", tree, "-m", "Seed delivery rank fixture")
@@ -200,7 +147,6 @@ func rankStandinAndSeed(t *testing.T, root, work string) (standin, seedRepo, see
 
 type rankDaemonBuild struct {
 	legion, contract, standin, seedRepo, seedSHA string
->>>>>>> refs/ports/new-main
 }
 
 func (p *deliveryRankProof) oldBoard() *rankBoardRig {

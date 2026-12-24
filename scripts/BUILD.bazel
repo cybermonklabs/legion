@@ -1,8 +1,4 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
-<<<<<<< refs/ports/pr/8087
-load("//bazel/go:srcs.bzl", "go_srcs")
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")
-=======
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -13,7 +9,6 @@ live_proofs()
 
 # gazelle:exclude nats-census
 # gazelle:exclude red-at-base
->>>>>>> refs/ports/new-main
 
 # keep
 tool_harness_test(
@@ -64,57 +59,6 @@ with_tools_test(
     ],
 )
 
-<<<<<<< refs/ports/pr/8087
-# Job dispatch-floor: both runs compile the e2e-tagged daemon driver with host Go and read git
-# history in the checkout. The control copies the three proof fixtures into a fixed old daemon.
-# Keep both uncached: each CI or release call must run its own proof against the service.
-# keep
-_DISPATCH_FLOOR_DATA = [
-    "e2e/dispatch-floor.sh",
-    "//:.github/dispatch-floor.yaml",
-    "//:go_work",
-    "//packages/daemon/internal/daemon:test_go_srcs",
-    "//packages/envoy/scripts:build-dispatch-build.sh",
-    "//scripts/e2e/lib:all_files",
-]
-
-# keep
-step_test(
-    name = "dispatch_floor_test",
-    timeout = "eternal",
-    command = [
-        "bash",
-        "scripts/e2e/dispatch-floor.sh",
-    ],
-    data = _DISPATCH_FLOOR_DATA,
-    tags = [
-        "no-cache",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "dispatch_floor_control_test",
-    timeout = "eternal",
-    command = [
-        "bash",
-        "scripts/e2e/dispatch-floor.sh",
-        "--negative-control",
-    ],
-    data = _DISPATCH_FLOOR_DATA,
-    tags = [
-        "no-cache",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# Job test (unit test/test): the daemon contract order script's test. Its cases read scratch git
-# repositories and run a copy of bazel/go/contract-order-status.sh beside the order script.
-=======
->>>>>>> refs/ports/new-main
 harness_test(
     name = "daemon_contract_order_test",
     size = "small",
