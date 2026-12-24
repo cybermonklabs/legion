@@ -317,7 +317,7 @@ private theorem parentQueuedEdge (merge : OpaqueMerge.State) :
     · rintro _ ⟨kind, id⟩ _ captured; cases kind <;> cases captured
     · rintro _ ⟨kind, id⟩ captured; cases kind <;> cases captured
 
-private def parentRecorded (merge : OpaqueMerge.State) : RuleRunner.State :=
+def parentRecorded (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := parentQueued merge
   parentBase s (.engine (.commit overdue)) {s.fleet.fleet.engine with
     owed := put s.fleet.fleet.engine.owed overdue (some parentNotice)}
@@ -462,14 +462,10 @@ private theorem parentSetupKeepsDrain (s : RuleRunner.State) (f : TimedFleet.Sta
     cases setup <;> cases kind <;> exact ⟨rfl, rfl⟩
   · rfl
 
-private theorem bootedParentOldRows (merge : OpaqueMerge.State) :
-    (bootedFirstExecutableParent merge).native.drain.rows 0 = (lateReverseTapeState merge 19).native.drain.rows 0 := by
+theorem parentRecordedOrdinaryRows (merge : OpaqueMerge.State) :
+    (parentRecorded merge).native.drain.rows 0 = (lateReverseTapeState merge 19).native.drain.rows 0 := by
   let rows (d : NativeDrain.State) := d.rows 0
   calc
-    _ = rows (bootedReopen merge).native.drain := rfl
-    _ = rows (bootedFence merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ .move)
-    _ = rows (bootedAway merge).native.drain := rfl
-    _ = rows (parentRecorded merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ .move)
     _ = rows (parentQueued merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.commit overdue))
     _ = rows (childDue merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.enqueue overdue))
     _ = rows (childEligible merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ .tick)
@@ -478,10 +474,22 @@ private theorem bootedParentOldRows (merge : OpaqueMerge.State) :
     _ = rows (currentRoot merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.create 1))
     _ = _ := rfl
 
-private def completeParentOldEffect (s : RuleRunner.State) (address : NativeDrain.Addr) : RuleRunner.State :=
+#print axioms parentRecordedOrdinaryRows
+
+private theorem bootedParentOldRows (merge : OpaqueMerge.State) :
+    (bootedFirstExecutableParent merge).native.drain.rows 0 = (lateReverseTapeState merge 19).native.drain.rows 0 := by
+  let rows (d : NativeDrain.State) := d.rows 0
+  calc
+    _ = rows (bootedReopen merge).native.drain := rfl
+    _ = rows (bootedFence merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ .move)
+    _ = rows (bootedAway merge).native.drain := rfl
+    _ = rows (parentRecorded merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ .move)
+    _ = _ := parentRecordedOrdinaryRows merge
+
+def completeParentOldEffect (s : RuleRunner.State) (address : NativeDrain.Addr) : RuleRunner.State :=
   {s with native := {s.native with drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose address .completed)}}
 
-private theorem completeParentOldEffectEdge (s : RuleRunner.State) (address : NativeDrain.Addr)
+theorem completeParentOldEffectEdge (s : RuleRunner.State) (address : NativeDrain.Addr)
     (effect : OpaqueModeDrain.Effect) (gap : s.gap = none) (unattached : s.modeIssue = none)
     (draining : NativeDrain.InDrain s.native.drain s.fleet 0)
     (openRow : NativeDrain.Open s.native.drain 0 address effect)
@@ -1064,6 +1072,25 @@ private def parentReopeningPrefix (merge : OpaqueMerge.State) : FairContinuation
   senderEvent _ := none
   valid := parentReopeningTapeStep merge
 
+/-- The shared boot prefix ends just after the parent duty is written,
+before any action can change its eligibility. -/
+def parentRecordedPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 24 where
+  state := parentReopeningState merge
+  owner := parentReopeningOwner
+  event := parentReopeningEvent
+  sender _ := {}
+  senderEvent _ := none
+  valid n early := parentReopeningTapeStep merge n (by omega)
+
+theorem parentRecordedPrefixEndsAt (merge : OpaqueMerge.State) :
+    (parentRecordedPrefix merge).state 24 = parentRecorded merge := rfl
+
+#print axioms parentRecorded
+#print axioms completeParentOldEffect
+#print axioms completeParentOldEffectEdge
+#print axioms parentRecordedPrefix
+#print axioms parentRecordedPrefixEndsAt
+
 private theorem parentA1HasNoRunningWorker (merge : OpaqueMerge.State) :
     ∀ id key, (world (concludeBootedParent merge false)).daemon.attempts id ≠ some ⟨key, .worker, .running⟩ := by
   intro id key found
@@ -1460,6 +1487,94 @@ theorem parentA1RunHasCausalInputs (merge : OpaqueMerge.State) :
 
 #print axioms parentA1Inputs
 #print axioms parentA1RunHasCausalInputs
+
+private def parentTransportReq : RuleRunner.RequestRef := .parent overdue
+private def parentGrantReq : RuleRunner.RequestRef := .grant 3
+
+private def offerParentReply (s : RuleRunner.SenderState) (req : RuleRunner.RequestRef) : RuleRunner.SenderState :=
+  {s with offered := put s.offered req (some ())}
+
+private def arriveParentReply (s : RuleRunner.SenderState) (req : RuleRunner.RequestRef) : RuleRunner.SenderState :=
+  {s with arrived := put s.arrived req (some ())}
+
+private def recordParentReply (s : RuleRunner.SenderState) (req : RuleRunner.RequestRef)
+    (reply : RuleRunner.ReplyPayload) : RuleRunner.SenderState :=
+  {s with
+    reply := put s.reply req (some reply)
+    offered := put s.offered req none
+    arrived := put s.arrived req none
+    expired := put s.expired req none}
+
+private def grantOffered : RuleRunner.SenderState := offerParentReply {} parentGrantReq
+private def grantArrived : RuleRunner.SenderState := arriveParentReply grantOffered parentGrantReq
+private def grantReceived : RuleRunner.SenderState :=
+  recordParentReply grantArrived parentGrantReq (.grant (.committed ⟨0, 2⟩))
+private def parentOffered : RuleRunner.SenderState := offerParentReply grantReceived parentTransportReq
+private def parentArrived : RuleRunner.SenderState := arriveParentReply parentOffered parentTransportReq
+private def parentReceived : RuleRunner.SenderState :=
+  recordParentReply parentArrived parentTransportReq (.parentCommitted parentNotice)
+
+private def parentTransportState : Nat → RuleRunner.SenderState
+  | 0 => {}
+  | 1 => grantOffered
+  | 2 => grantArrived
+  | 3 => grantReceived
+  | 4 => parentOffered
+  | 5 => parentArrived
+  | _ => parentReceived
+
+private def parentTransportEvent : Nat → RuleRunner.SenderAction
+  | 0 => .offer parentGrantReq
+  | 1 => .arrive parentGrantReq
+  | 2 => .receive parentGrantReq
+  | 3 => .offer parentTransportReq
+  | 4 => .arrive parentTransportReq
+  | _ => .receive parentTransportReq
+
+private def parentTransportOwner : Nat → Part
+  | 0 | 3 => .dispatch
+  | _ => .daemon
+
+private theorem parentTransportEdge (merge : OpaqueMerge.State) (n : Nat) (bounded : n < 6) :
+    ComposedStep Original (concludeBootedParent merge false) (parentTransportState n) (parentTransportOwner n)
+      (.sender (parentTransportEvent n)) (some (parentTransportEvent n))
+      (concludeBootedParent merge false) (parentTransportState (n + 1)) := by
+  have grantNotWork : ∀ id, parentGrantReq ≠ .work id := by intro _ h; cases h
+  have parentNotWork : ∀ id, parentTransportReq ≠ .work id := by intro _ h; cases h
+  have grantRecorded : RuleRunner.RequestRecorded (concludeBootedParent merge false) parentGrantReq := by
+    intro h; cases h
+  have parentRecorded : RuleRunner.RequestRecorded (concludeBootedParent merge false) parentTransportReq := by
+    intro h; cases h
+  have grantDurable : RuleRunner.DurableReply (concludeBootedParent merge false) parentGrantReq =
+      some (.grant (.committed ⟨0, 2⟩)) := rfl
+  have parentDurable : RuleRunner.DurableReply (concludeBootedParent merge false) parentTransportReq =
+      some (.parentCommitted parentNotice) := rfl
+  rcases n with _ | _ | _ | _ | _ | _ | n
+  all_goals first | omega | refine ⟨rfl, ⟨rfl, ?_⟩, Or.inr (Or.inl trivial)⟩
+  · exact .offer _ _ grantNotWork grantRecorded (by rw [grantDurable]; intro h; cases h) rfl rfl
+  · exact .arrive _ _ grantNotWork rfl rfl rfl
+  · exact .receive _ _ _ grantNotWork grantRecorded grantDurable rfl rfl rfl
+  · exact .offer _ _ parentNotWork parentRecorded (by rw [parentDurable]; intro h; cases h) rfl rfl
+  · exact .arrive _ _ parentNotWork rfl rfl rfl
+  · exact .receive _ _ _ parentNotWork parentRecorded parentDurable rfl rfl rfl
+
+/-- The installed A1 fixture can deliver both recorded transport replies
+without changing the fleet or the original parent duty’s clock. -/
+def parentTransportPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 6 where
+  state _ := concludeBootedParent merge false
+  owner := parentTransportOwner
+  event n := .sender (parentTransportEvent n)
+  sender := parentTransportState
+  senderEvent n := some (parentTransportEvent n)
+  valid := parentTransportEdge merge
+
+theorem parentTransportRelease (merge : OpaqueMerge.State) : (parentTransportPrefix merge).ReleaseCarry := by
+  intro n early episode active _
+  change Fleet.Release.ready 0 = _ at active
+  cases active
+
+#print axioms parentTransportPrefix
+#print axioms parentTransportRelease
 
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
