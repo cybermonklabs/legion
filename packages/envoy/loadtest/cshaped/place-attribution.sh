@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
 # place-attribution.sh <job.json> <out dir>: the attribution Job (prepare-attribution.sh) placed on
-# the record's machine type, c4d-highmem-96, by six tries in all. Each try is created by the freeze's
-# submit.sh (server dry run, create, CPU request = limit), and its pod's node is read as soon as the
-# pod is scheduled. Each of the first five tries is deleted, by its exact name, where it lands on
-# another machine type, before its first read (the run script builds and restores for about 15
-# minutes before any), or where it has no node after 30 minutes. Each delete is checked, the Job gone
-# from the manager and its pod from the worker cluster, and made again where the check fails; the
-# runner stops, exit 2, where three deletes leave it unconfirmed. The sixth try runs where it lands.
-# Each try's node, zone, machine type and pool go to <out dir>/place-attribution.log, with the nodes
-# the zone rule excluded at its submission; the kept try's CPU model, from the run script's JOB line,
-# follows once the pod writes it. The kept Job's follower (await.sh) starts detached and its name goes
-# to <out dir>/submission-h14-attribution.txt. PLACE_SUBMIT and PLACE_FOLLOW name another submit.sh
-# and follower.
+# the record's machine type, c4d-highmem-96, by six tries in all. Each try is created by
+# submit-attribution.sh (server dry run, create, CPU request = limit), and its pod's node is read as
+# soon as the pod is scheduled. Each of the first five tries is deleted, by its exact name, where it
+# lands on another machine type, before its first read (the run script builds and restores for about
+# 15 minutes before any), or where it has no node after 30 minutes. Each delete is checked, the Job
+# gone from the manager and its pod from the worker cluster, and made again where the check fails;
+# the runner stops, exit 2, where three deletes leave it unconfirmed. The sixth try runs where it
+# lands. Each try's node, zone, machine type and pool go to <out dir>/place-attribution.log, with the
+# nodes the zone rule excluded at its submission; the kept try's CPU model, from the run script's JOB
+# line, follows once the pod writes it. The kept Job's follower (follow-attribution.sh, its records
+# under FOLLOW_OUT, <out dir> unless set) starts detached and its name goes to
+# <out dir>/submission-h14-attribution.txt. PLACE_SUBMIT and PLACE_FOLLOW name another submit
+# script and follower.
 set -uo pipefail
 file=${1:?usage: place-attribution.sh <job.json> <out dir>} out=${2:?usage: place-attribution.sh <job.json> <out dir>}
 [ -f "$file" ] && [ -d "$out" ] || { echo "place-attribution.sh: no file $file or no directory $out" >&2; exit 1; }
-submit=${PLACE_SUBMIT:-/legion/scratch/tmp/i7290/freeze/shaped/jobs/submit.sh}
-follow=${PLACE_FOLLOW:-/legion/scratch/tmp/i7290/step2-h14/shaped/await.sh}
+here=$(cd "$(dirname "$0")" && pwd)
+submit=${PLACE_SUBMIT:-$here/submit-attribution.sh}
+follow=${PLACE_FOLLOW:-$here/follow-attribution.sh}
+export FOLLOW_OUT=${FOLLOW_OUT:-$out}
 manager=(env KUBECONFIG="$TMPDIR/multikueue-kubeconfig" kubectl -n builds)
 worker=(env -u KUBECONFIG kubectl -n builds)
 log=$out/place-attribution.log

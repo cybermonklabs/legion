@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""rowbench.py: the issue row statement's variants timed under pgbench -M prepared, for rowbench.sh.
-A diagnostic, not a reading.
+"""rowbench.py: the issue row statement's variants timed under pgbench -M prepared, for rowbench.sh
+and rowbench-pair.sh. A diagnostic, not a reading.
 
   capture <pg log> <reads tsv> <dir>       each capture read's one row statement bind: text and parameters
   build <dir>                              the variants, the G2 function and one pgbench script each
   check <dir> <db> <base db> <fixture db>  the gate of ROWBENCH_STUDY's variants on the copy's rows and on fixtures
+  gate <dir> <db> <base db>                the pair study's gate in ROWBENCH_STATE
   run <dir>                                the interleaved blocks of the study's steady runs and fresh connections
   judge <dir>                              medians, p90s and each variant against the study's references
 
@@ -15,7 +16,11 @@ calling a copy of the fingerprint function that has a SET clause both steady and
 base and one_lookup_and_g2_function; combine, on the primary set alone, times that statement with
 its key expressions in one function, with a twin of user_threads_login that has a SET clause, and
 with one more part taken out at a time, against the base, one_lookup_and_g2_function, the SET-clause
-statement and the key function. Every file is <dir>/rowbench-*. Lines start with $P-.
+statement and the key function; pair, on the primary set alone, times three builds' own statements
+as their servers sent them, with no variant built: the fixed head (head), the head before the fix
+(prev) and the base, steady and fresh, against the base and prev, in each ROWBENCH_STATE of the
+copy (miss, then hit), each state with its own gate, files (rowbench-<state>-*) and judgement.
+Every file is <dir>/rowbench-*. Lines start with $P-.
 """
 import array
 import csv
@@ -72,7 +77,17 @@ BASE_PARAMS = ('base', 'base_on_head_schema', 'plain')
 # Each line names its variant's role. plain drops the count column, and an ablation a part of the
 # stored count, so none of them can ever be a fix.
 ROLES = {'base': 'reference', 'base_on_head_schema': 'figure', 'full': 'head', 'plain': 'diagnostic',
-         'without_g2': 'ablation', **{c: 'candidate' for c in CANDIDATES}, **{a: 'ablation' for a in ABLATIONS + list(FP_SET_ABLATIONS)}}
+         'without_g2': 'ablation', **{c: 'candidate' for c in CANDIDATES}, **{a: 'ablation' for a in ABLATIONS + list(FP_SET_ABLATIONS)},
+         'prev': 'reference', 'head': 'head'}
+# The pair study's units, each a build's own statement as its server sent it: the base, the head
+# before the fix and the fixed head.
+PAIR = ['base', 'prev', 'head']
+# The pair study's states of the copy, in the order the Job times them: before any fill, no stored
+# count; after the fixed head's own fill.
+STATES = ['miss', 'hit']
+# The case's test that takes G2's fast path, around the G2 each count text compares the definition's
+# catalog_rows with.
+G2_TEST = ('when d.catalog_rows = ', ' then true')
 # checked: the variants the gate runs, timed: those of them the blocks time, readings: the timed
 # variants each reading times, references: the variants every other is judged against, the base
 # first, required: the variants whose failed gate stops the run, shape_only: the ablations the gate
@@ -91,6 +106,8 @@ STUDIES = {
                 'readings': {'steady': ['base', 'full', FINGERPRINT_SET, KEYS_FN, LOGIN_TWIN], 'fresh': COMBINE_TIMED},
                 'references': ['base', REFERENCE, FINGERPRINT_SET, KEYS_FN], 'required': ['full', REFERENCE, FINGERPRINT_SET],
                 'primary_only': True, 'shape_only': list(FP_SET_ABLATIONS), 'explain': [FINGERPRINT_SET, KEYS_FN, LOGIN_TWIN]},
+    'pair': {'checked': ['base', 'base_on_head_schema', 'prev', 'head'], 'timed': PAIR, 'readings': {'steady': PAIR, 'fresh': PAIR},
+             'references': ['base', 'prev'], 'required': ['head'], 'primary_only': True, 'shape_only': [], 'explain': []},
 }
 FRESH_EXECUTIONS = 6
 TAG = 'rowbench-measured'
@@ -107,6 +124,13 @@ def fail(line):
 
 def path(d, name):
     return os.path.join(d, 'rowbench-' + name)
+
+
+def state_path(d, name):
+    """A file of the gate, the run or the judgement: the pair study keeps one of each a state
+    (ROWBENCH_STATE), the other studies one."""
+    state = os.environ.get('ROWBENCH_STATE', '')
+    return path(d, f'{state}-{name}' if state else name)
 
 
 def sha(text):
@@ -181,8 +205,10 @@ def capture(log, reads_tsv, d):
         reads.append({'side': side, 'issue': issue, 'form': form, 'db': db, 'status': status, **b})
         say(f'CAPTURE side={side} set={issue}|{form} db={db} backend={b["pid"]} statement={b["name"]} (its text\'s sha256) '
             f'bind_ms={b["bind_ms"]} params={len(b["params"])}')
+    # The pair study's capture also holds the head before the fix (prev), which carries the count.
+    sides = ['head', 'base'] + (['prev'] if any(r['side'] == 'prev' for r in reads) else [])
     texts = {}
-    for side in ('head', 'base'):
+    for side in sides:
         seen = {r['text'] for r in reads if r['side'] == side}
         if len(seen) != 1:
             fail(f'capture: the {side} sent {len(seen)} row statement texts, want 1')
@@ -191,11 +217,14 @@ def capture(log, reads_tsv, d):
             f.write(texts[side])
     if 'public.issue_backlink_counts' not in texts['head'] or 'issue_backlink_counts' in texts['base']:
         fail('capture: the head text must carry the stored count column and the base text must not')
+    if 'prev' in texts and 'public.issue_backlink_counts' not in texts['prev']:
+        fail('capture: the prev text must carry the stored count column')
     for r in reads:
         del r['text']
     with open(path(d, 'capture.json'), 'w') as f:
         json.dump({'texts_sha256': {k: sha(v) for k, v in texts.items()}, 'reads': reads}, f, indent=1)
-    say(f'CAPTURED reads={len(reads)} head_text_sha256={sha(texts["head"])} base_text_sha256={sha(texts["base"])}')
+    say(f'CAPTURED reads={len(reads)} head_text_sha256={sha(texts["head"])} base_text_sha256={sha(texts["base"])}'
+        + (f' prev_text_sha256={sha(texts["prev"])}' if 'prev' in texts else ''))
 
 
 # ---- build
@@ -415,7 +444,49 @@ def script_of(name, text, n):
             '\\endif\n')
 
 
+def write_units(d, variants, orders):
+    """Each variant's text, and its pgbench script binding its parameters in its order."""
+    for name, text in variants.items():
+        with open(path(d, f'variant-{name}.sql'), 'w') as f:
+            f.write(text)
+        try:
+            script = script_of(name, text, len(orders[name]))
+        except ValueError as e:
+            fail(f'build: {e}')
+        with open(path(d, f'script-{name}.sql'), 'w') as f:
+            f.write(script)
+        say(f'VARIANT {name} params={len(orders[name])} binds={",".join(map(str, orders[name]))} bytes={len(text)} sha256={sha(text)}')
+
+
+def group_sets(reads, sides):
+    """The capture's reads in sets: the reads whose sides each bound the same parameters are one
+    set, and the set that holds ROWBENCH_PRIMARY is the primary one."""
+    by_set = {}
+    for r in reads:
+        by_set.setdefault(f'{r["issue"]}|{r["form"]}', {})[r['side']] = r['params']
+    primary = os.environ.get('ROWBENCH_PRIMARY', 'PRJC-1|noform')
+    if primary not in by_set:
+        fail(f'build: no capture of the primary set {primary}')
+    groups = {}
+    for member in [primary] + sorted(m for m in by_set if m != primary):
+        got = by_set[member]
+        if set(got) != set(sides):
+            fail(f'build: set {member} has captures of {sorted(got)}, want {" and ".join(f"the {side}" for side in sides)}')
+        groups.setdefault(tuple(tuple(got[side]) for side in sides), []).append(member)
+    sets = []
+    for i, (params, members) in enumerate(groups.items()):
+        bound_by = dict(zip(sides, params))
+        sets.append({'id': f's{i}', 'members': members, 'primary': primary in members, **{f'{side}_params': list(p) for side, p in bound_by.items()}})
+        say(f'SET s{i} members={"+".join(members)} primary={str(primary in members).lower()} '
+            + ''.join(f'{side}_params_sha256={sha(json.dumps(p))} ' for side, p in bound_by.items() if side != 'base')
+            + f'base_params={json.dumps(list(bound_by["base"]))}')
+    return sets
+
+
 def build(d):
+    if os.environ.get('ROWBENCH_STUDY') == 'pair':
+        build_pair(d)
+        return
     head = open(path(d, 'head-row.sql')).read()
     base = open(path(d, 'base-row.sql')).read()
     reads = json.load(open(path(d, 'capture.json')))['reads']
@@ -438,45 +509,56 @@ def build(d):
             fail(f'build: the stored count subquery of {name} binds {compact(text)[1]}, want $1 to $6')
         with open(path(d, f'subquery-{name}.sql'), 'w') as f:
             f.write(text)
-    for name, text in variants.items():
-        with open(path(d, f'variant-{name}.sql'), 'w') as f:
-            f.write(text)
-        try:
-            script = script_of(name, text, len(orders[name]))
-        except ValueError as e:
-            fail(f'build: {e}')
-        with open(path(d, f'script-{name}.sql'), 'w') as f:
-            f.write(script)
-        say(f'VARIANT {name} params={len(orders[name])} binds={",".join(map(str, orders[name]))} bytes={len(text)} sha256={sha(text)}')
+    write_units(d, variants, orders)
     say(f'VARIANT plain_equals_base={str(variants["plain"] == base).lower()} '
         f'(the head with its stored column taken off, against the base build\'s own text)')
-    by_set = {}
-    for r in reads:
-        by_set.setdefault(f'{r["issue"]}|{r["form"]}', {})[r['side']] = r['params']
-    primary = os.environ.get('ROWBENCH_PRIMARY', 'PRJC-1|noform')
-    if primary not in by_set:
-        fail(f'build: no capture of the primary set {primary}')
-    groups = {}
-    for member in [primary] + sorted(m for m in by_set if m != primary):
-        got = by_set[member]
-        if set(got) != {'head', 'base'}:
-            fail(f'build: set {member} has captures of {sorted(got)}, want the head and the base')
-        groups.setdefault((tuple(got['head']), tuple(got['base'])), []).append(member)
-    sets = []
-    for i, ((head_params, base_params), members) in enumerate(groups.items()):
-        sets.append({'id': f's{i}', 'members': members, 'primary': primary in members,
-                     'head_params': list(head_params), 'base_params': list(base_params)})
-        say(f'SET s{i} members={"+".join(members)} primary={str(primary in members).lower()} '
-            f'head_params_sha256={sha(json.dumps(head_params))} base_params={json.dumps(list(base_params))}')
+    sets = group_sets(reads, ['head', 'base'])
     with open(path(d, 'sets.json'), 'w') as f:
         json.dump({'keys': keys, 'orders': orders, 'extras': extras, 'bodies': bodies, 'sets': sets}, f, indent=1)
 
 
+def g2_of(text, name):
+    """What a count text's case compares the definition's catalog_rows with to take G2's fast path:
+    the inline G2 subquery of the head before the fix, the G2 function's call of the fixed head."""
+    if text.count(G2_TEST[0]) != 1:
+        fail(f'build: the {name} text holds {text.count(G2_TEST[0])} of {G2_TEST[0]!r}, want 1')
+    start = text.index(G2_TEST[0]) + len(G2_TEST[0])
+    end = text.find(G2_TEST[1], start)
+    if end < 0:
+        fail(f'build: the {name} text holds no {G2_TEST[1]!r} after its {G2_TEST[0]!r}')
+    return text[start:end]
+
+
+def build_pair(d):
+    """The pair study's units, each build's own captured text as it is: base, prev and head, and the
+    base's also as base_on_head_schema, which the gate runs on the fixed head's database and does not
+    time; and the G2 of prev and head, which the hit state's gate evaluates."""
+    texts = {side: open(path(d, f'{side}-row.sql')).read() for side in ('head', 'prev', 'base')}
+    variants = {'base': texts['base'], 'base_on_head_schema': texts['base'], 'prev': texts['prev'], 'head': texts['head']}
+    orders = {name: compact(text)[1] for name, text in variants.items()}
+    for name, used in orders.items():
+        if used != list(range(1, len(used) + 1)):
+            fail(f'build: {name} uses parameters {used}, want each of $1 to ${len(used)}')
+    for name in ('prev', 'head'):
+        if 'd.id = $2' not in variants[name]:
+            fail(f"build: the {name} text holds no 'd.id = $2', which the study binds to head's definition id")
+    g2 = {name: g2_of(variants[name], name) for name in ('prev', 'head')}
+    write_units(d, variants, orders)
+    say(f'VARIANT prev_equals_head={str(texts["prev"] == texts["head"]).lower()} (the head before the fix against the fixed head)')
+    sets = group_sets(json.load(open(path(d, 'capture.json')))['reads'], ['head', 'prev', 'base'])
+    with open(path(d, 'sets.json'), 'w') as f:
+        json.dump({'orders': orders, 'g2': g2, 'sets': sets}, f, indent=1)
+
+
 def variant_params(s, name, orders, extras):
     """The values set s binds for name, in the order of its parameters: the base's captured ones for
-    the base's statement and the plain one, else the head's, then the ablation's own that the gate
-    computed (extras)."""
-    values = s['base_params'] if name in BASE_PARAMS else s['head_params'] + extras.get(name, [])
+    the base's statement and the plain one; the head before the fix's own, but the fixed head's
+    definition id as $2, for prev; else the head's, then the ablation's own that the gate computed
+    (extras)."""
+    if name == 'prev':
+        values = s['prev_params'][:1] + s['head_params'][1:2] + s['prev_params'][2:]
+    else:
+        values = s['base_params'] if name in BASE_PARAMS else s['head_params'] + extras.get(name, [])
     return [values[i - 1] for i in orders[name]]
 
 
@@ -550,6 +632,8 @@ def check(d, db, base_db, fixture_db):
     candidates' stored count subqueries are explained on db, with a custom and a generic plan."""
     study = os.environ.get('ROWBENCH_STUDY', '')
     st = study_of(study)
+    if study == 'pair':
+        fail('check: the pair study has a gate of its own, rowbench.py gate')
     checked = st['checked']
     variants = {name: open(path(d, f'variant-{name}.sql')).read() for name in checked}
     databases = {name: base_db if name == 'base' else db for name in checked}
@@ -709,6 +793,168 @@ def check(d, db, base_db, fixture_db):
     say(f'CHECK timed={",".join(timed)}')
 
 
+def differing(headers, a, b, a_name, b_name):
+    """The columns whose values differ between two rows of one width, each shown short."""
+    return [f'{i + 1}:{headers[i] if i < len(headers) else "?"} {a_name}={short(x)} {b_name}={short(y)}'
+            for i, (x, y) in enumerate(zip(a, b)) if x != y]
+
+
+def one_line(text):
+    """text on one log line: a plan's constants can hold newlines and tabs."""
+    return text.replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t')
+
+
+def counts_reads(plan):
+    """Every node of an EXPLAIN (FORMAT JSON) plan that reads issue_backlink_counts."""
+    found, todo = [], [plan[0]['Plan']]
+    while todo:
+        node = todo.pop()
+        if node.get('Relation Name') == 'issue_backlink_counts':
+            found.append(node)
+        todo += node.get('Plans', [])
+    return found
+
+
+def plan_problems(plan, reads):
+    """What keeps a plan (custom or generic) of head's statement from the one the design names, given
+    its reads of issue_backlink_counts: each must be an Index Scan using issue_backlink_counts_pkey,
+    whose condition calls the keys function in the generic plan and holds the call folded to a
+    constant array in the custom plan."""
+    problems = [] if reads else ['it reads issue_backlink_counts nowhere']
+    for node in reads:
+        cond = one_line(node.get('Index Cond', ''))
+        if node.get('Node Type') != 'Index Scan' or node.get('Index Name') != 'issue_backlink_counts_pkey':
+            problems.append(f'{node.get("Node Type")}{" using " + node["Index Name"] if node.get("Index Name") else ""}, '
+                            'not an Index Scan using issue_backlink_counts_pkey')
+        elif plan == 'generic' and 'issue_backlink_count_keys_' not in cond:
+            problems.append(f'its index condition calls no keys function: {cond}')
+        elif plan == 'custom' and not re.search(r"= ANY \('\{.*\}'::text\[\]\)", cond):
+            problems.append(f'its index condition holds no folded constant array: {cond}')
+    return problems
+
+
+def pair_gate(d, db, base_db):
+    """The pair study's gate of ROWBENCH_STATE, before that state's timing. On the copy's own rows on
+    db, prev answers head's row, its stored count included, and the base's statement head's row less
+    that count; on base_db the base's statement answers one row as wide, and the columns whose values
+    differ from its row on db are a figure. head's count is null in the miss state and a stored count
+    in the hit state, or the copy is not in that state and nothing is timed in it. In the hit state
+    prev and head each take G2's fast path: its G2, over its own captured $4, $5, $6, answers
+    d.catalog_rows of head's definition ($2). head's statement is explained in both plan modes on db;
+    in the hit state each of its reads of issue_backlink_counts must be an Index Scan using
+    issue_backlink_counts_pkey whose index condition, in the generic plan, calls the keys function
+    and, in the custom plan, holds the folded constant array. With ROWBENCH_DRY_RUN=1, a run on a
+    stand-in for the saved copy, the plans are recorded and gate nothing. A unit that fails is left
+    out of the state's timing; head, which every comparison needs, stops it."""
+    study = os.environ.get('ROWBENCH_STUDY', '')
+    if study != 'pair':
+        fail(f'gate: rowbench.py gate is the pair study\'s, not ROWBENCH_STUDY={study}\'s')
+    state = os.environ.get('ROWBENCH_STATE', '')
+    if state not in STATES:
+        fail(f'ROWBENCH_STATE={state} names no state of the pair study: {" or ".join(STATES)}')
+    dry = os.environ.get('ROWBENCH_DRY_RUN', '') == '1'
+    st = STUDIES[study]
+    meta = json.load(open(path(d, 'sets.json')))
+    orders, checked = meta['orders'], st['checked']
+    variants = {name: open(path(d, f'variant-{name}.sql')).read() for name in checked}
+    databases = {name: base_db if name == 'base' else db for name in checked}
+    sets = [s for s in meta['sets'] if s['primary']]
+    out = {'study': study, 'state': state, 'sets': [s['id'] for s in sets], 'databases': databases, 'extras': {s['id']: {} for s in sets},
+           'copy_rows': {}, 'base_across_databases': {}, 'fast_path': {}, 'plans': {}, 'fixtures': {}}
+    excluded = {}
+    explained = open(state_path(d, 'explain.txt'), 'w')
+    for s in sets:
+        sid = s['id']
+        params = {name: variant_params(s, name, orders, {}) for name in checked}
+        rows, headers, errors = {}, {}, {}
+        for name in checked:
+            try:
+                got = psql(databases[name], bound(variants[name], params[name]), header=True)
+                headers[name], rows[name] = (got[0], got[1:]) if got else ([], [])
+            except RuntimeError as e:
+                rows[name], errors[name] = None, f'error {e}'
+        head = rows['head']
+        if not head or len(head) != 1:
+            fail(f'gate {state} {sid}: head on {db} answered {errors.get("head") or f"{len(head)} rows"}, want one row, so nothing is timed in the {state} state')
+        count = head[0][-1]
+        say(f'CHECK state={state} set={sid} variant=head role=head db={db} stored_count={count or "null"}')
+        if (count == '') != (state == 'miss'):
+            fail(f'gate {state} {sid}: head\'s stored count on {db} is {count or "null"}, so the copy is not in the {state} state '
+                 '(miss: null, before any fill; hit: a count, after the fill), and nothing is timed in it')
+        for name, unit, want, label in (('prev', 'prev', head, 'same_as_head'),
+                                        ('base_on_head_schema', 'base', [head[0][:-1]], 'same_as_head_less_its_count')):
+            got = rows[name]
+            same = got == want
+            out['copy_rows'][f'{sid}/{name}'] = {'db': db, 'same': same, 'rows': got}
+            say(f'CHECK copy-rows state={state} set={sid} variant={name} role={ROLES[name]} db={db} {label}={str(same).lower()} '
+                f'columns={len(got[0]) if got else 0}')
+            if not same:
+                why = errors.get(name) or ('; '.join(differing(headers['head'], got[0], want[0], name, 'head'))
+                                           if len(got) == 1 and len(got[0]) == len(want[0])
+                                           else f'{len(got)} rows of {len(got[0]) if got else 0} columns, want 1 of {len(want[0])}')
+                excluded.setdefault(unit, []).append(f'{sid} {name} on {db} answers otherwise than head'
+                                                     f'{"" if name == "prev" else " less its stored count"}: {why}')
+        base, figure, width = rows['base'], rows['base_on_head_schema'], len(head[0]) - 1
+        why = errors.get('base') or (f'{len(base)} rows, want 1' if len(base) != 1 else
+                                     f'{len(base[0])} columns, want {width}' if len(base[0]) != width else '')
+        out['copy_rows'][f'{sid}/base'] = {'db': base_db, 'rows': base}
+        if why:
+            excluded.setdefault('base', []).append(f'{sid} base on {base_db}: {why}')
+        elif figure and len(figure) == 1 and len(figure[0]) == width:
+            differ = differing(headers['base'], base[0], figure[0], base_db, db)
+            out['base_across_databases'][sid] = differ
+            say(f'CHECK base-across-databases state={state} set={sid} a figure that gates nothing: base on {base_db} against base_on_head_schema on {db} '
+                f'differing_columns={len(differ)}{": " + "; ".join(differ) if differ else ""}')
+        if state == 'hit':
+            for name in ('prev', 'head'):
+                sql, used = compact(f'select coalesce(({meta["g2"][name]}) = d.catalog_rows, false), ({meta["g2"][name]}), d.catalog_rows\n'
+                                    'from public.issue_backlink_count_definitions d where d.id = $2')
+                try:
+                    got = psql(db, bound(sql, [params[name][i - 1] for i in used]))
+                    shown = f'g2={short(got[0][1])} catalog_rows={short(got[0][2])}' if len(got) == 1 else f'{len(got)} definitions with head\'s id'
+                except RuntimeError as e:
+                    got, shown = [], f'error {e}'
+                fast = len(got) == 1 and got[0][0] == 't'
+                out['fast_path'][f'{sid}/{name}'] = {'fast': fast, 'shown': shown}
+                say(f'CHECK fast-path state={state} set={sid} variant={name} role={ROLES[name]} db={db} {shown} takes_the_fast_path={str(fast).lower()}')
+                if not fast:
+                    excluded.setdefault(name, []).append(f'{sid} its G2 over its captured $4, $5, $6 does not answer d.catalog_rows of head\'s '
+                                                         f'definition on {db}, so it would not take the fast path: {shown}')
+        gated = state == 'hit' and not dry
+        for plan in ('custom', 'generic'):
+            script = bound(variants['head'], params['head']) if plan == 'custom' else variants['head'] + '\n\\g\n'
+            generic = 'generic_plan, ' if plan == 'generic' else ''
+            try:
+                text = [one_line(r[0]) for r in psql(db, f'explain ({generic}costs on) ' + script)]
+                reads = counts_reads(json.loads(psql(db, f'explain ({generic}format json) ' + script)[0][0]))
+                problems = plan_problems(plan, reads)
+            except RuntimeError as e:
+                text, reads, problems = [f'error {e}'], [], [f'error {e}']
+            out['plans'][f'{sid}/{plan}'] = {'reads': reads, 'problems': problems, 'gated': gated}
+            explained.write(f'== state={state} set={sid} variant=head plan={plan} db={db}\n' + '\n'.join(text) + '\n')
+            say(f'CHECK plan state={state} set={sid} variant=head role=head db={db} plan={plan} reads_of_issue_backlink_counts='
+                + (' | '.join(f'{n.get("Node Type")} using {n.get("Index Name", "-")} cond={one_line(n.get("Index Cond", n.get("Filter", "-")))}' for n in reads)
+                   or 'none')
+                + f' index_scan_as_the_design_says={str(not problems).lower()}'
+                + ('' if gated else ' (recorded, gates nothing: ' + ('ROWBENCH_DRY_RUN=1, a stand-in copy' if dry else 'the plan gate is the hit state\'s') + ')'))
+            if problems and gated:
+                excluded.setdefault('head', []).append(f'{sid} its {plan} plan on {db}: ' + '; '.join(problems))
+    explained.close()
+    timed = [name for name in st['timed'] if name not in excluded]
+    for name, why in excluded.items():
+        say(f'CHECK excluded state={state} variant={name} (not timed in the {state} state): {"; ".join(why)}')
+    if 'head' not in timed:
+        fail(f'gate {state}: head, which every comparison of the pair study needs, did not pass, so nothing is timed in the {state} state: '
+             + '; '.join(excluded['head']))
+    if timed == ['head']:
+        fail(f'gate {state}: neither base nor prev passed, so head has nothing to be judged against and nothing is timed in the {state} state')
+    out['timed'] = timed
+    out['excluded'] = excluded
+    with open(state_path(d, 'equivalence.json'), 'w') as f:
+        json.dump(out, f, indent=1)
+    say(f'CHECK timed={",".join(timed)} state={state}')
+
+
 # ---- run
 
 def setting(name, default):
@@ -747,10 +993,10 @@ class Runner:
     def __init__(self, d, databases, params):
         self.d, self.databases, self.params = d, databases, params
         self.tmp = tempfile.mkdtemp(prefix='rowbench-', dir=os.environ.get('TMPDIR'))
-        self.plans = path(d, 'plans-raw.log')
+        self.plans = state_path(d, 'plans-raw.log')
         self.env = dict(os.environ, PGOPTIONS='-c jit=off')
-        self.out = open(path(d, 'pgbench.out'), 'a')
-        self.raw = {r: open(path(d, f'{r}-raw.log'), 'a') for r in ('steady', 'fresh')}
+        self.out = open(state_path(d, 'pgbench.out'), 'a')
+        self.raw = {r: open(state_path(d, f'{r}-raw.log'), 'a') for r in ('steady', 'fresh')}
 
     def pgbench(self, reading, block, s, name, run, transactions):
         """One pgbench connection: transactions runs of the variant's script, each line of its
@@ -789,25 +1035,25 @@ def run(d):
     if not re.fullmatch(r'[0-9]+', seed):
         fail(f'ROWBENCH_SEED={seed} is no whole number')
     meta = json.load(open(path(d, 'sets.json')))
-    gate = json.load(open(path(d, 'equivalence.json')))
+    gate = json.load(open(state_path(d, 'equivalence.json')))
     readings = STUDIES[gate['study']]['readings']
     sets = [s for s in meta['sets'] if s['id'] in gate['sets']]
     timed, databases = gate['timed'], gate['databases']
     dbs = sorted({databases[name] for name in timed})
     for f in ('plans-raw.log', 'steady-raw.log', 'fresh-raw.log', 'pgbench.out', 'order.tsv', 'blocks.tsv'):
-        open(path(d, f), 'w').close()
+        open(state_path(d, f), 'w').close()
     params = {(s['id'], name): variant_params(s, name, meta['orders'], gate['extras'][s['id']]) for s in sets for name in timed}
     runner = Runner(d, databases, params)
     rng = random.Random(int(seed))
     units = {reading: [(s, name) for s in sets for name in timed if name in names] for reading, names in readings.items()}
     steady = f'steady_tx={sz["steady_tx"]} steady_drop={sz["steady_drop"]} ' if 'steady' in readings else ''
-    say(f'RUN study={gate["study"]} seed={seed} blocks={sz["blocks"]} sets={",".join(gate["sets"])} units_per_set={len(timed)} '
+    say(f'RUN study={gate["study"]}{" state=" + gate["state"] if "state" in gate else ""} seed={seed} blocks={sz["blocks"]} sets={",".join(gate["sets"])} units_per_set={len(timed)} '
         f'variants={",".join(f"{n}@{databases[n]}" for n in timed)} '
         + ' '.join(f'{reading}={",".join(n for n in timed if n in names)}' for reading, names in readings.items())
         + f' {steady}fresh_conns={sz["fresh_conns"]} fresh_executions={FRESH_EXECUTIONS} '
         f'pgbench=-M prepared -c 1 -j 1 PGOPTIONS=-c jit=off')
-    order = open(path(d, 'order.tsv'), 'a')
-    blocks = open(path(d, 'blocks.tsv'), 'a')
+    order = open(state_path(d, 'order.tsv'), 'a')
+    blocks = open(state_path(d, 'blocks.tsv'), 'a')
     probes = 0
     for b in range(sz['blocks']):
         started = time.time()
@@ -975,10 +1221,11 @@ def comparison_lines(kind, subject, entry, references):
     return lines
 
 
-def subject(sid, name, databases, fixtures):
-    """A line's set, variant, role and database; for an ablation the gate gave fixture cases, the
-    set's cases where it answers otherwise than full, which keep it from ever being a fix."""
-    text = f'set={sid} variant={name} role={ROLES[name]} db={databases[name]}'
+def subject(sid, name, databases, fixtures, state=None):
+    """A line's state where the study has states, its set, variant, role and database; for an
+    ablation the gate gave fixture cases, the set's cases where it answers otherwise than full, which
+    keep it from ever being a fix."""
+    text = (f'state={state} ' if state else '') + f'set={sid} variant={name} role={ROLES[name]} db={databases[name]}'
     answered = [(key.split('/', 1)[1], f['answers']) for key, f in sorted(fixtures.items()) if key.startswith(sid + '/') and name in f['answers']]
     if ROLES[name] == 'ablation' and answered:
         differ = [f'{case}:{name}={a[name]},full={a["full"]}' for case, a in answered if a[name] != a['full']]
@@ -986,9 +1233,40 @@ def subject(sid, name, databases, fixtures):
     return text
 
 
+def pair_verdicts(state, sid, res, timed):
+    """The pair study's verdict lines of one state and set, figures that decide nothing. SLOWER: the
+    95% intervals of head minus prev, on the median, at steady state and at each fresh position, that
+    lie wholly above 0 µs. WORKS, the architect's bar, in the miss state alone: head minus base at
+    steady state above about +25 µs, or at one of positions 3 to 6 above about +200 µs, marks head
+    for the architect."""
+    head = [('steady', res['steady'].get('head', {}))] + [(f'position={p}', res['fresh'].get('head', {}).get(str(p), {}))
+                                                          for p in range(1, FRESH_EXECUTIONS + 1)]
+    lines = []
+    if 'prev' in timed:
+        intervals = [(at, e['median_vs_prev']['ci95_us']) for at, e in head if e.get('median_vs_prev')]
+        above = [f'{at} [{us(low)}, {us(high)}]' for at, (low, high) in intervals if low is not None and low > 0]
+        lines.append(f'VERDICT-SLOWER state={state} set={sid} head_minus_prev stat=median intervals_wholly_above_0_us={len(above)}_of_{len(intervals)}'
+                     + (': ' + '; '.join(above) if above else '') + ' (figures; the Job decides nothing)')
+    else:
+        lines.append(f'VERDICT-SLOWER state={state} set={sid} none: prev was not timed in the {state} state')
+    if state != 'miss':
+        return lines
+    if 'base' not in timed:
+        return lines + [f'VERDICT-WORKS state={state} set={sid} none: base was not timed in the {state} state']
+    bars = [(at, e.get('median_vs_base'), 25 if at == 'steady' else 200) for at, e in head
+            if at in ('steady', 'position=3', 'position=4', 'position=5', 'position=6')]
+    shown = [f'{at} {c["hl_us"]:+.1f} [{us(c["ci95_us"][0])}, {us(c["ci95_us"][1])}]' if c else f'{at} none' for at, c, _ in bars]
+    over = [at for at, c, bar in bars if c and c['hl_us'] > bar]
+    lines.append(f'VERDICT-WORKS state={state} set={sid} head_minus_base stat=median hl_us_ci95: {"; ".join(shown)}; '
+                 f'bars_us: steady +25, positions 3 to 6 +200; marked_for_the_architect={str(bool(over)).lower()}'
+                 + (f' ({", ".join(over)} over)' if over else '') + ' (figures; the Job decides nothing)')
+    return lines
+
+
 def judge(d):
     sz = sizes()
-    gate = json.load(open(path(d, 'equivalence.json')))
+    gate = json.load(open(state_path(d, 'equivalence.json')))
+    state = gate.get('state')
     st = STUDIES[gate['study']]
     references = st['references']
     sets = [s for s in json.load(open(path(d, 'sets.json')))['sets'] if s['id'] in gate['sets']]
@@ -997,7 +1275,7 @@ def judge(d):
     # latencies, the first steady_drop and the probe's last transaction left out;
     # fresh[sid][position][block][variant]: one latency a connection, the probe's seventh left out.
     steady, fresh = {}, {}
-    for line in open(path(d, 'steady-raw.log')):
+    for line in open(state_path(d, 'steady-raw.log')):
         b, sid, name, _, rest = line.rstrip('\n').split('\t')
         f = rest.split()
         if sz['steady_drop'] < int(f[1]) <= sz['steady_tx']:
@@ -1005,26 +1283,27 @@ def judge(d):
             if name not in by:
                 by[name] = array.array('l')
             by[name].append(int(f[2]))
-    for line in open(path(d, 'fresh-raw.log')):
+    for line in open(state_path(d, 'fresh-raw.log')):
         b, sid, name, _, rest = line.rstrip('\n').split('\t')
         f = rest.split()
         if int(f[1]) <= FRESH_EXECUTIONS:
             fresh.setdefault(sid, {}).setdefault(int(f[1]), {}).setdefault(int(b), {}).setdefault(name, []).append(int(f[2]))
     plans = {}
-    for line in open(path(d, 'plans-raw.log')):
+    for line in open(state_path(d, 'plans-raw.log')):
         f = line.split()
         reading, _, sid, name = f[0].split('.')[:4]
         plans.setdefault((reading, sid, name), []).append(
             (int(f[2]), int(f[4]), int(f[6]), f[8]) if len(f) == 9 and f[1:8:2] == ['statements', 'generic_plans', 'custom_plans', 'plan_cache_mode'] else line.strip())
-    result = {'study': gate['study'], 'references': references, 'sizes': sz, 'timed': timed, 'databases': {n: databases[n] for n in timed},
+    result = {'study': gate['study'], **({'state': state} if state else {}), 'references': references, 'sizes': sz, 'timed': timed,
+              'databases': {n: databases[n] for n in timed},
               'roles': {n: ROLES[n] for n in timed}, 'sets': {}}
     lines = []
     for s in sets:
         sid = s['id']
         res = result['sets'][sid] = {'members': s['members'], 'primary': s['primary'], 'steady': {}, 'fresh': {}}
-        lines.append(f'SET {sid} members={"+".join(s["members"])} primary={str(s["primary"]).lower()}')
+        lines.append(f'SET {sid} members={"+".join(s["members"])} primary={str(s["primary"]).lower()}' + (f' state={state}' if state else ''))
         for name in [n for n in timed if n in st['readings'].get('steady', ())]:
-            subj = subject(sid, name, databases, fixtures)
+            subj = subject(sid, name, databases, fixtures, state)
             e = res['steady'][name] = {'runs': sum(1 for by in steady.get(sid, {}).values() if name in by),
                                        'kept': sum(len(by.get(name, ())) for by in steady.get(sid, {}).values())}
             summarize(e, steady.get(sid, {}), name, references)
@@ -1042,7 +1321,7 @@ def judge(d):
         for position in range(1, FRESH_EXECUTIONS + 1):
             samples = fresh.get(sid, {}).get(position, {})
             for name in timed:
-                subj = f'{subject(sid, name, databases, fixtures)} position={position}'
+                subj = f'{subject(sid, name, databases, fixtures, state)} position={position}'
                 e = res['fresh'].setdefault(name, {})[str(position)] = {'connections': sum(len(by.get(name, [])) for by in samples.values())}
                 summarize(e, samples, name, references)
                 lines.append(f'FRESH {subj} connections={e["connections"]} median_us={us(e["median_us"])} p90_us={us(e["p90_us"])}')
@@ -1052,20 +1331,22 @@ def judge(d):
             for x in plans.get(('fresh', sid, name), []):
                 counts[str(x)] = counts.get(str(x), 0) + 1
             res['fresh'][name]['plans_after'] = counts
-            lines.append(f'FRESH-PLANS {subject(sid, name, databases, fixtures)} after={FRESH_EXECUTIONS + 1} executions '
+            lines.append(f'FRESH-PLANS {subject(sid, name, databases, fixtures, state)} after={FRESH_EXECUTIONS + 1} executions '
                          f'(statements, generic_plans, custom_plans, plan_cache_mode): ' + ' '.join(f'{k}x{v}' for k, v in sorted(counts.items())))
-    with open(path(d, 'judgement.json'), 'w') as f:
+        if gate['study'] == 'pair':
+            lines += pair_verdicts(state, sid, res, timed)
+    with open(state_path(d, 'judgement.json'), 'w') as f:
         json.dump(result, f, indent=1)
-    with open(path(d, 'judgement.txt'), 'w') as f:
+    with open(state_path(d, 'judgement.txt'), 'w') as f:
         f.write('\n'.join(lines) + '\n')
     for line in lines:
         say(line)
 
 
 def main():
-    commands = {'capture': (capture, 3), 'build': (build, 1), 'check': (check, 4), 'run': (run, 1), 'judge': (judge, 1)}
+    commands = {'capture': (capture, 3), 'build': (build, 1), 'check': (check, 4), 'gate': (pair_gate, 3), 'run': (run, 1), 'judge': (judge, 1)}
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
-        fail('usage: rowbench.py capture|build|check|run|judge ...')
+        fail('usage: rowbench.py capture|build|check|gate|run|judge ...')
     fn, want = commands[sys.argv[1]]
     if len(sys.argv) - 2 != want:
         fail(f'usage: rowbench.py {sys.argv[1]} takes {want} arguments')
