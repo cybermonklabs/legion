@@ -2,11 +2,13 @@ package claudebridge
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -686,6 +688,36 @@ func TestAUserPromptSubmitHookOfAnySettingsSourceIsForeign(t *testing.T) {
 			got := cfg.foreignPromptHook()
 			if row.why == "" && got != "" || !strings.Contains(got, row.why) {
 				t.Fatalf("foreignPromptHook = %q, want %q", got, row.why)
+			}
+		})
+	}
+}
+
+func TestCaptureStartupKeepsProviderCredentialsOutOfLog(t *testing.T) {
+	const secret = "query-credential-canary-5f2c"
+	for _, row := range []struct {
+		name, base string
+		started    bool
+	}{
+		{name: "a provider URL with no credential", base: "http://127.0.0.1:9/v1", started: true},
+		{name: "a credential in the provider URL's query", base: "http://127.0.0.1:9/v1?key=" + secret, started: true},
+		{name: "a credential in a provider URL that does not parse", base: "http://127.0.0.1:9/%zz?key=" + secret},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			logged := &lockedBuffer{}
+			cfg := nativeFixture(t, "")
+			cfg.Argv = []string{"claude"}
+			cfg.Env = append(cfg.Env, "ANTHROPIC_BASE_URL="+row.base)
+			b := &bridge{cfg: cfg, log: log.New(logged, "", 0), claudeVersion: fakeClaudeVersion}
+			_, _, stop := b.startCapture(context.Background(), withTestJournal(t, b))
+			stop()
+			text := logged.String()
+			if started := strings.Contains(text, "forwards Claude Code's model calls"); started != row.started {
+				t.Fatalf("the capture started: %t, want %t; the bridge logged:\n%s", started, row.started, text)
+			}
+			if strings.Contains(text, secret) {
+				t.Fatalf("the capture startup log holds the provider URL's query credential:\n%s", text)
 			}
 		})
 	}
