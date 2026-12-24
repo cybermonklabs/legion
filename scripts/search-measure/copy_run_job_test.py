@@ -15,6 +15,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -555,7 +556,7 @@ class SearchItemsRefreshJobTest(JobFixture):
         self.assertIn("to_regclass('public.search_items_refresh')", sql[0])
         self.assertEqual(len(sql), 5)
         self.assertTrue(all("coalesce(bool_and(done), false)" in statement.lower() for statement in sql[1:4]))
-        self.assertEqual(sql[-1], "VACUUM (FULL, ANALYZE) public.search_items;")
+        self.assertEqual(sql[-1].splitlines()[-1], "VACUUM (FULL, ANALYZE) public.search_items;")
         timings = [(row["step"], row["status"]) for row in self.records() if row["kind"] == "timing"]
         self.assertEqual(timings, [("search-items-refresh", "ok"), ("search-items-vacuum", "ok")])
 
@@ -590,9 +591,10 @@ class SearchItemsRefreshJobTest(JobFixture):
         run.database = job.local_database(job.PG_PORT, "dispatch_seed")
 
         def psql(sql, **kwargs):
-            if "search_items_refresh" in sql or sql.startswith("VACUUM"):
+            vacuum = "VACUUM" in sql
+            if "search_items_refresh" in sql or vacuum:
                 with self.events.open("a") as stream:
-                    stream.write("candidate:vacuum\n" if sql.startswith("VACUUM") else "candidate:refresh-read\n")
+                    stream.write("candidate:vacuum\n" if vacuum else "candidate:refresh-read\n")
                 return "t"
             return ""
 
@@ -601,6 +603,97 @@ class SearchItemsRefreshJobTest(JobFixture):
         events = self.events.read_text().splitlines()
         self.assertLess(events.index("candidate:healthz"), events.index("candidate:refresh-read"))
         self.assertLess(events.index("candidate:vacuum"), events.index("script"))
+
+    def test_vacuum_runs_in_the_session_that_disabled_parallel_builds(self):
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        self.plan.update(search_items_refresh_timeout_seconds=2, search_items_vacuum_timeout_seconds=3)
+        observed = []
+
+        def command(argv, *, sql, **_options):
+            self.assertEqual(Path(argv[0]).name, "psql")
+            session = {"max_parallel_maintenance_workers": 2}
+            answer = ""
+            for statement in sql.split(";"):
+                statement = statement.strip()
+                if statement.startswith("SET "):
+                    setting, value = statement.removeprefix("SET ").split("=", 1)
+                    session[setting.strip()] = int(value.strip())
+                elif statement.startswith("SELECT "):
+                    answer = "t"
+                elif statement.startswith("VACUUM "):
+                    observed.append(session.copy())
+            return 0, answer
+
+        with patch.object(run, "command", side_effect=command):
+            run.refresh_search_items(self.build("candidate"), interval=0)
+        [vacuum] = observed
+        self.assertEqual(vacuum["max_parallel_maintenance_workers"], 0)
+        self.assertGreater(vacuum.get("statement_timeout", 0), 0)
+
+    def test_vacuum_does_not_start_when_only_job_cleanup_time_remains(self):
+        run = self.job()
+        run.deadline = time.monotonic() + 20
+        self.plan.update(search_items_refresh_timeout_seconds=2, search_items_vacuum_timeout_seconds=3600)
+        with patch.object(run, "psql", return_value="t") as psql:
+            with self.assertRaisesRegex(job.JobError, "search-items-vacuum-timeout"):
+                run.refresh_search_items(self.build("candidate"), interval=0)
+        self.assertFalse(any("VACUUM" in call.args[0] for call in psql.call_args_list))
+
+    def test_vacuum_and_postgres_stop_timeouts_keep_prior_answers_and_the_named_refusal(self):
+        self.plan["builds"] = [self.build("baseline"), self.build("candidate") | {"rewrites_search_items": True}]
+        self.plan.update(search_items_refresh_timeout_seconds=2, search_items_vacuum_timeout_seconds=1,
+                         test={"no_textsearch": True})
+        packed = base64.b64encode(gzip.compress(
+            b'{"meta":{"version":2}}\n{"id":"q1","text":"seeded","filters":{},"pool":[]}\n')).decode()
+        real_popen = subprocess.Popen
+        timeouts = []
+
+        def output(args, **kwargs):
+            if args[0] == "dpkg-query":
+                return "postgresql-18\t18\npostgresql-18-pgvector\t0.8.7\n"
+            if args == ["go", "version"]:
+                return "go version fixture\n"
+            self.assertEqual(args[:2], ["df", "-Pk"])
+            return "fixture disk\n"
+
+        def popen(args, **kwargs):
+            tool = Path(args[0]).name
+            if args[0] == sys.executable:
+                return real_popen(args, **kwargs)
+            if tool == "go" and args[-1] == "./cmd/dispatch":
+                Path(args[args.index("-o") + 1]).symlink_to(self.server)
+            elif tool == "initdb":
+                data = Path(args[args.index("-D") + 1])
+                data.mkdir()
+                (data / "postmaster.pid").touch()
+            elif tool == "psql":
+                sql = kwargs["stdin"].read().decode()
+                if "VACUUM" in sql:
+                    timeouts.append("vacuum")
+                    return real_popen([sys.executable, "-c", "import time; time.sleep(2)"], **kwargs)
+                if "search_items_refresh" in sql:
+                    kwargs["stdout"].write(b"t\n")
+            return Mock(poll=lambda: 0, wait=lambda **_: 0)
+
+        def cleanup(args, **kwargs):
+            self.assertEqual(Path(args[0]).name, "pg_ctl")
+            self.assertIn("stop", args)
+            timeouts.append("pg_ctl")
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+        with (patch.dict(os.environ, {job.SET_PART + "0": packed}),
+              patch.object(job.subprocess, "check_output", side_effect=output),
+              patch.object(job.subprocess, "Popen", side_effect=popen),
+              patch.object(job.subprocess, "run", side_effect=cleanup)):
+            status = job.main([encode_run_plan(self.plan)], out=self.output, scratch=self.scratch)
+        self.assertEqual(status, 1)
+        self.assertEqual(timeouts, ["vacuum", "pg_ctl"])
+        records = read_frames(self.output.getvalue().splitlines())
+        self.assertEqual([(row["build"], row["mode"]) for row in records if row["kind"] == "saved_run"],
+                         [("baseline", "full"), ("baseline", "keywords_only")])
+        self.assertIn({"kind": "build_refused", "build": "candidate", "code": "search-items-vacuum-timeout"}, records)
+        self.assertFalse(any(row["kind"] == "error" for row in records))
 
 
 class RunRefusalTest(JobFixture):
