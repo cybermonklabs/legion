@@ -967,19 +967,32 @@ test("New Message opens offline for the first time after the Inbox has warmed it
   }
 });
 
-test("New Message reports a failed chunk and retries when the connection returns", async ({
+test("New Message reports an offline chunk failure and retries after reconnecting", async ({
   page,
+  context,
 }) => {
-  const asset = /\/assets\/ComposeDialogBody-[\w-]+\.js$/;
-  await page.route(asset, (route) => route.abort());
-  await page.goto("/");
-  await newMessage(page).click();
-  await expect(
-    page.getByRole("alert").filter({ hasText: "Could not load New Message" })
-  ).toBeVisible();
-  await page.unroute(asset);
-  await page.getByRole("button", { name: "Reload to retry", exact: true }).click();
-  await newMessage(page).click();
+  await openAgents(page);
+  await blurFocus(page);
+  await page.keyboard.press("i");
+  const drawer = page.getByTestId("inbox-drawer");
+  await expect(newMessage(drawer)).toBeVisible();
+  await context.setOffline(true);
+  try {
+    await newMessage(drawer).click();
+    await expect(composeDialog(page).getByRole("alert")).toContainText(
+      "Could not load New Message"
+    );
+  } finally {
+    await context.setOffline(false);
+  }
+  await Promise.all([
+    page.waitForEvent("load"),
+    composeDialog(page).getByRole("button", { name: "Reload to retry", exact: true }).click(),
+  ]);
+  await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+  await blurFocus(page);
+  await page.keyboard.press("i");
+  await newMessage(drawer).click();
   await expect(composeDialog(page).getByRole("button", { name: /^Recipients/ })).toBeVisible();
 });
 

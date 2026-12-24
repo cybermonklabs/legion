@@ -145,8 +145,8 @@ function spendAskedChunkReload(): void {
   spendChunkReload(askedAt);
 }
 
-function reloadForChunkFailure(event: Event): void {
-  if (event.defaultPrevented || leavingPage) {
+function reloadForChunkFailure(): void {
+  if (leavingPage) {
     return;
   }
   if (!navigator.onLine) {

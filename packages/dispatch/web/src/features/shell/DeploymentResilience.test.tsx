@@ -104,19 +104,6 @@ test("Vite preload errors reload the page three times in five minutes, then not,
   }
 });
 
-test("a chunk with a local recovery surface does not reload the whole page", () => {
-  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
-  installChunkFailureRecoveryForTest();
-  try {
-    const handled = new Event("vite:preloadError", { cancelable: true });
-    handled.preventDefault();
-    window.dispatchEvent(handled);
-    expect(reload).not.toHaveBeenCalled();
-  } finally {
-    reload.mockRestore();
-  }
-});
-
 test("a failure after the oldest recovery reload has left the five minutes reloads again", () => {
   window.sessionStorage.clear();
   const start = 1_800_000_000_000;

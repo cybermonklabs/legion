@@ -7,24 +7,12 @@ let pending: Promise<typeof ComposeDialogBody> | undefined;
 let ready: typeof ComposeDialogBody | undefined;
 
 function loadCompose(): Promise<typeof ComposeDialogBody> {
-  if (pending !== undefined) return pending;
-  const handleFailure = (event: Event) => {
-    const payload = (event as Event & { payload?: unknown }).payload;
-    if (
-      payload instanceof Error &&
-      /\/ComposeDialogBody(?:-[\w-]+\.js|\.tsx)\b/.test(payload.message)
-    ) {
-      event.preventDefault();
-    }
-  };
-  window.addEventListener("vite:preloadError", handleFailure, true);
-  pending = import("./ComposeDialogBody")
+  pending ??= import("./ComposeDialogBody")
     .then(({ ComposeDialogBody }) => (ready = ComposeDialogBody))
     .catch((error: unknown) => {
       pending = undefined;
       throw error;
-    })
-    .finally(() => window.removeEventListener("vite:preloadError", handleFailure, true));
+    });
   return pending;
 }
 
