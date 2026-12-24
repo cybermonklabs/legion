@@ -42,20 +42,30 @@ const RestoredRecordWindow = 60 * time.Minute
 // repair's report to close.
 const RepairReportPoll = time.Minute
 
-const (
-	markPartitionMaxDigits    = len("4294967295")
-	markSequenceMaxDigits     = len("18446744073709551615")
-	markHeaderFrameBytes      = len("NATS/1.0\r\n") + len("\r\n")
-	markExpectedSequenceBytes = len("Nats-Expected-Last-Subject-Sequence: \r\n") + markSequenceMaxDigits
-	markWriteHeaderMaxBytes   = markHeaderFrameBytes + markExpectedSequenceBytes
+// MarkCompareAndSetHeaderBytes is the header block of a compare-and-set write to a file-store
+// bucket at the largest sequence a file store keeps, 70 bytes: NATS/1.0 and CRLF, a
+// Nats-Expected-Last-Subject-Sequence line naming 2^62 - 1, 19 digits, and a CRLF. nats-server's
+// file store holds flags in a sequence's two top bits (server/filestore.go:9424-9426 at v2.15.4),
+// so it stores no sequence of 20 digits, and a compare-and-set that a bucket stores names a
+// sequence that bucket stores.
+const MarkCompareAndSetHeaderBytes = len("NATS/1.0\r\n") + len("Nats-Expected-Last-Subject-Sequence: 4611686018427387903\r\n") + len("\r\n")
 
-	markFanoutWriteHeaderMaxBytes = markHeaderFrameBytes +
+// MarkOwnerEndKeyHeaderBytes is the header block of an owner's put of its end key, 59 bytes:
+// NATS/1.0 and CRLF, a Nats-Msg-Id line of 32 hexadecimal characters, and a CRLF.
+const MarkOwnerEndKeyHeaderBytes = len("NATS/1.0\r\n") + len("Nats-Msg-Id: 0123456789abcdef0123456789abcdef\r\n") + len("\r\n")
+
+const (
+	markPartitionMaxDigits = len("4294967295")
+	markSequenceMaxDigits  = len("4611686018427387903")
+
+	markFanoutWriteHeaderMaxBytes = len("NATS/1.0\r\n") +
 		len("Nats-Batch-Id: \r\n") + 64 +
 		len("Nats-Batch-Sequence: \r\n") + markSequenceMaxDigits +
 		len("Nats-Expected-Stream: KV_"+native.FanoutBucket+"\r\n") +
-		markExpectedSequenceBytes +
+		len("Nats-Expected-Last-Subject-Sequence: \r\n") + markSequenceMaxDigits +
 		len("Nats-Expected-Last-Subject-Sequence-Subject: $KV."+native.FanoutBucket+".owner.\r\n") + markPartitionMaxDigits +
-		len("Nats-Batch-Commit: 1\r\n")
+		len("Nats-Batch-Commit: 1\r\n") +
+		len("\r\n")
 
 	sessionMarksMaxValueBytes = max(
 		native.MarkRecordMaxBytes,
@@ -64,7 +74,6 @@ const (
 		native.ReconcileGenMaxBytes,
 		native.FanoutFenceMaxBytes,
 	)
-	markEndKeyValueMaxBytes = 512
 )
 
 // SessionMarksFixedSettings declares SessionMarksBucket without capacity, as the stream its bucket
@@ -73,16 +82,15 @@ const (
 // the fenced record reads and Dispatch's suspension read need. Deletes are allowed, since fan-out
 // removes a key only by STREAM.MSG.DELETE of its one message, while purges and roll-ups are refused,
 // with no atomic batch and no per-message TTL. Its MaxValueSize is the largest value of its keys,
-// native.MarkRecordMaxBytes among them, and 71 bytes, the largest header block a write to it
-// carries: a compare-and-set's Nats-Expected-Last-Subject-Sequence at a sequence of 20 digits.
-// nats-server holds a message's header block and value together to its stream's MaxMsgSize
-// (server/stream.go:6779 at v2.15.4), so a record of the largest value written by compare-and-set
-// is stored. It is not a row of Declared: its byte limit is capacity sized by SessionMarksNeedBytes
-// from population inputs not yet measured, so production provisions none of it until the
-// provisioning table's owner adds a row derived from this value. Each call returns fresh values,
-// which a caller may change.
+// native.MarkRecordMaxBytes among them, and MarkCompareAndSetHeaderBytes, the header block fan-out's
+// writes to it carry: nats-server holds a message's header block and value together to its
+// stream's MaxMsgSize (server/stream.go:6779 at v2.15.4), so a record of the largest value written
+// by compare-and-set is stored. It is not a row of Declared: its byte limit is capacity sized by
+// SessionMarksNeedBytes from population inputs not yet measured, so production provisions none of
+// it until the provisioning table's owner adds a row derived from this value. Each call returns
+// fresh values, which a caller may change.
 func SessionMarksFixedSettings() Store {
-	marks := markBucketStream(SessionMarksBucket, int32(sessionMarksMaxValueBytes+markWriteHeaderMaxBytes))
+	marks := markBucketStream(SessionMarksBucket, int32(sessionMarksMaxValueBytes+MarkCompareAndSetHeaderBytes))
 	return Store{
 		Stream: &marks,
 		Owner:  "INFRA-9512",
@@ -93,13 +101,14 @@ func SessionMarksFixedSettings() Store {
 // SessionEndsFixedSettings declares SessionEndsBucket without capacity, with the settings of
 // SessionMarksFixedSettings, direct gets among them, since the operator's end command reads
 // end.<owner>.<sid>.op by a direct get, and a MaxValueSize of native.MarkEndMaxBytes and the larger
-// header block of the end keys' two writers: the 71 bytes of the operator's compare-and-set, above
-// the owner's 32-hex Nats-Msg-Id. It is not a row of Declared: its byte limit is capacity sized by
-// SessionEndsNeedBytes from population inputs not yet measured, so production provisions none of
-// it until the provisioning table's owner adds a row derived from this value. Each call returns
-// fresh values, which a caller may change.
+// header block of the end keys' two writers, the operator's compare-and-set
+// (MarkCompareAndSetHeaderBytes) above the owner's Nats-Msg-Id (MarkOwnerEndKeyHeaderBytes). It is
+// not a row of Declared: its byte limit is capacity sized by SessionEndsNeedBytes from population
+// inputs not yet measured, so production provisions none of it until the provisioning table's
+// owner adds a row derived from this value. Each call returns fresh values, which a caller may
+// change.
 func SessionEndsFixedSettings() Store {
-	ends := markBucketStream(SessionEndsBucket, int32(native.MarkEndMaxBytes+markWriteHeaderMaxBytes))
+	ends := markBucketStream(SessionEndsBucket, int32(native.MarkEndMaxBytes+max(MarkCompareAndSetHeaderBytes, MarkOwnerEndKeyHeaderBytes)))
 	return Store{
 		Stream: &ends,
 		Owner:  "INFRA-9512",
@@ -151,11 +160,21 @@ func EndKeysMaxCount(live, starts, owners uint64) uint64 {
 }
 
 func sessionMarksKeyBytes(key, value int) uint64 {
-	return uint64(StoredRecordBytes(len("$KV."+SessionMarksBucket+".")+key, markWriteHeaderMaxBytes, value))
+	return uint64(StoredRecordBytes(len("$KV."+SessionMarksBucket+".")+key, MarkCompareAndSetHeaderBytes, value))
 }
 
-func sessionEndsKeyBytes(key, value int) uint64 {
-	return uint64(StoredRecordBytes(len("$KV."+SessionEndsBucket+".")+key, markWriteHeaderMaxBytes, value))
+func sessionMarksRecordBytes() uint64 {
+	return sessionMarksKeyBytes(len(native.MarkRecordKeyPrefix)+native.NativeSessionIDMaxBytes, native.MarkRecordMaxBytes)
+}
+
+const sessionEndsOwnerKeyMaxBytes = len("$KV."+SessionEndsBucket+"."+native.EndKeyPrefix) + native.MarkOwnerMaxBytes + len(".") + native.NativeSessionIDMaxBytes
+
+func sessionEndsOwnerKeyBytes() uint64 {
+	return uint64(StoredRecordBytes(sessionEndsOwnerKeyMaxBytes, MarkOwnerEndKeyHeaderBytes, native.MarkEndMaxBytes))
+}
+
+func sessionEndsOperatorKeyBytes() uint64 {
+	return uint64(StoredRecordBytes(sessionEndsOwnerKeyMaxBytes+len(native.EndOperatorSuffix), MarkCompareAndSetHeaderBytes, native.MarkEndMaxBytes))
 }
 
 func fanoutMarkKeyBytes(key, value int) uint64 {
@@ -165,8 +184,8 @@ func fanoutMarkKeyBytes(key, value int) uint64 {
 // SessionMarksNeedBytes is the most bytes SessionMarksBucket holds, for live sessions live when the
 // window opens and starts session starts a minute: its terms alone, with no free room, each key at
 // its stored size at its bound (StoredRecordBytes), its subject at the longest session id
-// (native.NativeSessionIDMaxBytes), the 71-byte header block of a compare-and-set at a 20-digit
-// sequence and its largest value, times its count. Those are
+// (native.NativeSessionIDMaxBytes), the header block of fan-out's compare-and-set
+// (MarkCompareAndSetHeaderBytes) and its largest value, times its count. Those are
 // MarkRecordsMaxCount mark.<sid> records at native.MarkRecordMaxBytes, a held.<sid> key for each
 // record and tombstone, one each of fanout-identity, ends-identity, reconcile-gen and fanout-fence,
 // and the hold's hold.barrier and the role service's roles-fence, which no mark record bounds, each
@@ -175,7 +194,7 @@ func fanoutMarkKeyBytes(key, value int) uint64 {
 func SessionMarksNeedBytes(live, starts uint64) uint64 {
 	records := MarkRecordsMaxCount(live, starts)
 	held := records + MarkTombstonesMaxCount(live, starts)
-	return records*sessionMarksKeyBytes(len(native.MarkRecordKeyPrefix)+native.NativeSessionIDMaxBytes, native.MarkRecordMaxBytes) +
+	return records*sessionMarksRecordBytes() +
 		held*sessionMarksKeyBytes(len(native.HeldKeyPrefix)+native.NativeSessionIDMaxBytes, native.HeldMaxBytes) +
 		sessionMarksKeyBytes(len(native.FanoutIdentityKey), native.IdentityRecordMaxBytes) +
 		sessionMarksKeyBytes(len(native.EndsIdentityKey), native.IdentityRecordMaxBytes) +
@@ -187,16 +206,18 @@ func SessionMarksNeedBytes(live, starts uint64) uint64 {
 
 // SessionEndsNeedBytes is the most bytes SessionEndsBucket holds, for live sessions live when the
 // window opens, starts session starts a minute and owners owners: its terms alone, with no free
-// room, each key at its stored size at its bound (StoredRecordBytes), with the 71-byte header block
-// of a compare-and-set at a 20-digit sequence. Those are EndKeysMaxCount
-// end keys, each end.<owner>.<sid>.op at the longest owner token (native.MarkOwnerMaxBytes) and
-// session id and a value of 512 bytes, above native.MarkEndMaxBytes, and the hold's hold.barrier
-// at the bucket's largest value. A caller passes starts (S) rounded up to the next whole session
-// start a minute.
+// room, each key at its stored size at its bound (StoredRecordBytes) under the longest owner token
+// (native.MarkOwnerMaxBytes) and session id, with native.MarkEndMaxBytes of value. Those are the
+// EndKeysMaxCount end keys, half of them owner keys end.<owner>.<sid> under the owner's
+// Nats-Msg-Id (MarkOwnerEndKeyHeaderBytes) and half operator keys end.<owner>.<sid>.op under the
+// operator's compare-and-set (MarkCompareAndSetHeaderBytes), and the hold's hold.barrier at the
+// bucket's largest value under a compare-and-set. A caller passes starts (S) rounded up to the next
+// whole session start a minute.
 func SessionEndsNeedBytes(live, starts, owners uint64) uint64 {
-	endKey := len(native.EndKeyPrefix) + native.MarkOwnerMaxBytes + len(".") + native.NativeSessionIDMaxBytes + len(native.EndOperatorSuffix)
-	return EndKeysMaxCount(live, starts, owners)*sessionEndsKeyBytes(endKey, markEndKeyValueMaxBytes) +
-		sessionEndsKeyBytes(len("hold.barrier"), native.MarkEndMaxBytes)
+	each := owners * markEndedSessions(live, starts)
+	return each*sessionEndsOwnerKeyBytes() +
+		each*sessionEndsOperatorKeyBytes() +
+		uint64(StoredRecordBytes(len("$KV."+SessionEndsBucket+".hold.barrier"), MarkCompareAndSetHeaderBytes, native.MarkEndMaxBytes))
 }
 
 // FanoutMarkTermsBytes is the most bytes the mark core's keys take in envoy_fanout, for live
