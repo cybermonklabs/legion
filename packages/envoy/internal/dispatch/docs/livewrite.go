@@ -175,6 +175,9 @@ func (s *Service) forkLive(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseStaleContentAt(ctx, write.deletes); err != nil {
+		return nil, err
+	}
 	if s.afterForkRead != nil {
 		s.afterForkRead(write.artifactID)
 	}

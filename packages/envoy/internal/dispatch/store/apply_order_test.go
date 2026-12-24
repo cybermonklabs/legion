@@ -556,8 +556,9 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"removed": "true", "removed_at": "'2026-01-03 00:00:00+00'"},
 		},
 	},
-	"embedding_window_states.kind": {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
-	"embeddings.kind":              {meets: "embeddings_kind_check", literal: "'issue'"},
+	"embedding_window_states.kind":  {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
+	"embeddings.kind":               {meets: "embeddings_kind_check", literal: "'issue'"},
+	"embeddings_write_counts.class": {meets: "embeddings_write_counts_class_check", literal: "'insert'"},
 	"events": {
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},

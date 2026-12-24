@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"reflect"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -56,8 +55,9 @@ func settleSequences() []sequence {
 	standings := with(reviewing, func(s *State) {
 		s.Tasks[0].Wait = WaitAttestation
 		s.Tasks = append(s.Tasks,
-			Task{ID: "b", Line: stepOf("LEG-7/impl-b"), At: 1, State: TaskHeldForChildren},
-			Task{ID: "h", Line: stepOf("LEG-7/impl-h"), At: 1, State: TaskHeld})
+			Task{ID: "b", Line: stepOf("LEG-7/impl-b"), At: 1, State: TaskAwaitingChildren},
+			Task{ID: "h", Line: stepOf("LEG-7/impl-h"), At: 1, State: TaskRunning})
+		s.ChildrenWait = ChildrenWait{Owner: "b", Start: Implementing, Since: 200, Children: []string{"LEG-8"}}
 		s.OpenRuns = []OpenRun{reviewerStands, {Generation: 3, Task: "b", Place: 1, Role: Implementer, Claim: "LEG-7/impl-b", Entry: 2},
 			{Generation: 3, Task: "h", Place: 1, Role: Implementer, Claim: "LEG-7/impl-h", Entry: 3}}
 	})
@@ -86,34 +86,6 @@ func settleSequences() []sequence {
 		OpenRuns: []OpenRun{cRun},
 	}
 
-	held := with(reviewing, func(s *State) {
-		s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
-		s.Rows[3] = reviewedRow(DecisionApproved, "h2")
-		s.MovedAt = 200
-		s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].RetroHeldTold = 5, TaskHeldForChildren, []string{signOffChildInWorkflow}
-		s.LastEffect = 3
-	})
-	released := with(held, func(s *State) {
-		s.MovedAt = 300
-		s.Tasks[0].State, s.Tasks[0].RetroHeldTold = TaskRunning, nil
-		s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
-		s.Owed = []Owed{{Effect: 4, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
-		s.LastEffect = 5
-	})
-	childOpen := with(held, openChildren(OpenChild{Key: "LEG-8", Status: "todo"}))
-	childOpenTold := with(childOpen, func(s *State) {
-		s.Tasks[0].RetroHeldTold = []string{signOffChildInWorkflow, signOffChildOpen}
-		s.LastEffect = 4
-	})
-	besideMerge := with(held, func(s *State) { s.Tasks[0].Line = slices.Delete(slices.Clone(s.Tasks[0].Line), 4, 5) })
-	mergeReleased := with(besideMerge, func(s *State) {
-		s.MovedAt = 300
-		s.Tasks[0].State, s.Tasks[0].RetroHeldTold = TaskRunning, nil
-		s.Runs = append(s.Runs, run(5, Merger, cMerger, 1))
-		s.Owed = []Owed{{Effect: 4, Claim: cMerger, Task: "a", Place: 5, Role: Merger, Entry: 1}}
-		s.LastEffect = 5
-	})
-
 	carried := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, MovedAt: 100,
 		Tasks: []Task{{ID: "c", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester}}, At: 1, State: TaskRunning,
 			Wait: WaitJoin, JoinAttempt: 2, JoinUnqueued: true}}}
@@ -122,10 +94,10 @@ func settleSequences() []sequence {
 		s.LastEffect = 1
 	})
 
-	boundHeld := with(held, func(s *State) {
-		s.Tasks[0].RetroHeldTold = nil
+	boundWaiting := with(reviewing, func(s *State) {
+		s.Tasks[0].State = TaskAwaitingChildren
+		s.ChildrenWait = ChildrenWait{Owner: "a", Start: Reviewing, Since: 200, Children: []string{"LEG-8", "LEG-9"}}
 		s.Beneath = []string{"LEG-9"}
-		s.Resting = []RestingRoot{{Key: "LEG-20", Steps: []string{"spec"}, Phase: Implementing}}
 		s.OpenChildren = []OpenChild{{Key: "LEG-8", Status: "todo"}}
 		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "x1", Repo: "o/r", Number: 9, Task: "x"}}
 	})
@@ -141,7 +113,6 @@ func settleSequences() []sequence {
 	})
 	earlierRetroAt5 := OpenRun{Generation: 2, Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 1, RetroOpen: true}
 	retroRestarts := with(reviewing, func(s *State) { s.OpenRuns = []OpenRun{earlierRetroAt5, ownRetro} })
-	heldAndCarried := with(held, func(s *State) { s.Tasks = append(s.Tasks, carried.Tasks[0]) })
 
 	lingering := with(reviewing, func(s *State) {
 		s.Lingers = true
@@ -246,64 +217,6 @@ func settleSequences() []sequence {
 			},
 		},
 		{
-			name: "a settle enters the retro of the issue's own task held for its children once nothing holds it, carrying the report of " +
-				"its last step, and a second settle enters nothing",
-			control: "the settle never releases the held retro; or the release carries no report of the last step; or it keeps the holds " +
-				"told of the run it ended; or it leaves MovedAt; or a second settle owes the retro again",
-			start: held,
-			steps: []step{
-				{NewSettle(300), released, []Effect{
-					{ID: 4, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro, Entry: 2,
-						Report: reviewHandoff()}},
-					openStep(5, "LEG-7/a/5/implementer/2", 4),
-				}},
-				unchanged(400, released),
-			},
-		},
-		{
-			name:    "a hold that still holds the retro is told once at a settle, which releases nothing",
-			control: "a settle reads no hold and releases the retro under an open child; or it tells the hold at every settle",
-			start:   childOpen,
-			steps: []step{
-				{NewSettle(300), childOpenTold, []Effect{{ID: 4, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeRetroHeld, Task: "a",
-					Place: 5, Role: Implementer, Phase: Retro, Why: heldNoticeWords("these Dispatch children of it are open: LEG-8 (todo)",
-						"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. "+
-							"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it. "+
-							"A child that runs as a tree of its own is moved by its own architect or a person.", true)}}}},
-				unchanged(400, childOpenTold),
-			},
-		},
-		{
-			name:    "on the line of the retro beside the merge, a settle that finds nothing holding the held task enters its merge, owing the merger",
-			control: "the release reads a retro place alone",
-			start:   besideMerge,
-			steps: []step{
-				{NewSettle(300), mergeReleased, []Effect{
-					{ID: 4, Kind: EffectOweTask, Owe: Owe{Claim: cMerger, Role: Merger, Task: "a", Place: 5, Phase: Merging, Entry: 1,
-						Report: reviewHandoff()}},
-					openStep(5, "LEG-7/a/5/merger/1", 4),
-				}},
-			},
-		},
-		{
-			name:    "a settle releases no held retro while the tree lingers",
-			control: "the release reads no linger",
-			start:   with(held, func(s *State) { s.Lingers = true }),
-			steps:   []step{unchanged(300, with(held, func(s *State) { s.Lingers = true }))},
-		},
-		{
-			name:    "a settle releases no held retro while the tree waits to run",
-			control: "the release reads no wait of the tree",
-			start:   with(held, func(s *State) { s.TreeWaits = true }),
-			steps:   []step{unchanged(300, with(held, func(s *State) { s.TreeWaits = true }))},
-		},
-		{
-			name:    "a settle releases no held retro of an issue out of the workflow",
-			control: "the release reads no exit from the workflow",
-			start:   with(held, func(s *State) { s.OutOfWorkflow = true }),
-			steps:   []step{unchanged(300, with(held, func(s *State) { s.OutOfWorkflow = true }))},
-		},
-		{
 			name: "a settle joins again, at its own attempt, the issue's own task whose join wait a re-admission carried, keeping the start " +
 				"its row keeps, and a second settle joins nothing",
 			control: "the carried join is never made; or it raises the attempt; or it writes a start of its own over the kept one; or the " +
@@ -334,18 +247,10 @@ func settleSequences() []sequence {
 			steps:   []step{unchanged(300, with(carried, func(s *State) { s.Lingers = true }))},
 		},
 		{
-			name: "a settle of a parent held for the issues beneath it tells its own hold, and changes none of the tree's other issues, " +
-				"their links nor its own release",
-			control: "a settle releases the parent past the issues beneath it; or it writes a fact of another issue",
-			start:   boundHeld,
-			steps: []step{
-				{NewSettle(300), with(boundHeld, func(s *State) {
-					s.Tasks[0].RetroHeldTold = []string{signOffChildInWorkflow}
-					s.LastEffect = 4
-				}), []Effect{{ID: 4, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeRetroHeld, Task: "a", Place: 5, Role: Implementer,
-					Phase: Retro, Why: heldNoticeWords("these issues beneath it are still in the workflow: LEG-9",
-						"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true)}}}},
-			},
+			name:    "a settle leaves the issue's wait on its children before a review and its tree's facts unchanged",
+			control: "a settle ends the wait on the children or writes a fact of another issue",
+			start:   boundWaiting,
+			steps:   []step{unchanged(300, boundWaiting)},
 		},
 		{
 			name: "a settle of a lingering tree's member ends its own runs, the run its task stands in among them, and makes no join: " +
@@ -393,10 +298,10 @@ func settleSequences() []sequence {
 			},
 		},
 		{
-			name:    "a settle before a start runs the run end alone: it releases no held retro and makes no carried join",
+			name:    "a settle before a start does not run the carried join pass",
 			control: "the settle before a start runs a settle's other passes",
-			start:   heldAndCarried,
-			steps:   []step{unchangedBy(NewSettleStartAgain(300, "a", 5, 0, ""), heldAndCarried)},
+			start:   carried,
+			steps:   []step{unchangedBy(NewSettleStartAgain(300, "a", 5, 0, ""), carried)},
 		},
 		{
 			name:    "while the issue's tree lingers, the issue's own run its task stands in ends, and an open retro of no phase stays",

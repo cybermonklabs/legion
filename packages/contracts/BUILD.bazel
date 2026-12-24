@@ -1,5 +1,5 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test")
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _GO_READS = [
     "//packages/daemon/internal/dispatch:reads_contracts",
@@ -77,7 +77,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
     ],
     data = _IMPORTED_TEST_FIXTURES + glob(["src/**/*.test.ts"]) + [
@@ -220,7 +221,6 @@ filegroup(
         "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
-        "testdata/approval-readers.json",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
@@ -287,25 +287,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-filegroup(
-    name = "context_files",
-    srcs = glob(
-        ["**"],
-        exclude = CONTEXT_EXCLUDED + _GENERATED,
-    ),
-    visibility = ["//visibility:public"],
-)
-
 all_files()
-
-# keep
-exports_files(
-    ["testdata/approval-readers.json"],
-    visibility = [
-        "//packages/envoy-client:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)
 
 # keep
 exports_files(
@@ -669,6 +651,12 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/dispatchtool:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["src/dispatch-api-constants.ts"],
+    visibility = ["//packages/daemon/internal/answerloop:__pkg__"],
 )
 
 # keep

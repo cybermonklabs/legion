@@ -463,7 +463,8 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 		stored := make(chan struct{})
 		go func() {
 			defer close(stored)
-			service.storeParked(artifactID)
+			service.handOffParked(artifactID)
+			service.parkedAppends.Wait()
 		}()
 		failure.failTheWaitingCommit(t)
 		requireCommitFailed(t, "the parked append's commit to fail", failed)
@@ -473,7 +474,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 		testwait.Receive(t, "the store of the parked bytes to return", stored)
 		requireNoFailedVersionHeld(t, cursor, head+1)
 		if !roomFailed() {
-			t.Error("the room whose parked append failed is not failed by the append's caller (storeParked)")
+			t.Error("the room whose parked append failed is not failed by the append's caller (storeParkedEntry)")
 		}
 	})
 

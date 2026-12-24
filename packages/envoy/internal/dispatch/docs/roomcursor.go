@@ -19,12 +19,15 @@ type roomInstance struct {
 	catchUp   sync.Mutex
 	resident  *residentLoad
 	retired   map[crdt.ClientID]struct{}
+	refusedMu sync.Mutex
+	refused   map[crdt.ClientID]uint64
 
-	issueCloseStarted  atomic.Bool
-	deleteCloseStarted atomic.Bool
+	refusedAppendClose atomic.Uint32
 
 	unstoredMu sync.Mutex
 	unstored   []*queuedClass
+	delivery   roomDelivery
+	resyncs    parkedResyncs
 }
 
 type roomLoad struct {
@@ -153,14 +156,15 @@ func (s *Service) tookResidentVersions(room string, versions []persistence.Versi
 	return runs
 }
 
-func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, retired map[crdt.ClientID]struct{}, deletes int64) *roomInstance {
+func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, retired map[crdt.ClientID]struct{}, refused map[crdt.ClientID]uint64, deletes int64) *roomInstance {
 	value, ok := s.roomLoads.Load(room)
 	if !ok {
 		value = s.beginRoomLoad(room)
 	}
 	load := value.(*roomLoad)
 	instance := load.start(deletes)
-	instance.resident, instance.retired = counted, retired
+	instance.resident, instance.retired, instance.refused = counted, retired, refused
+	instance.resyncs.resync = s.srv.ResyncPeer
 	listResident(&s.instances, live, instance)
 	owner, record := weak.Make(s), weak.Make(load)
 	runtime.AddCleanup(live, func(struct{}) {

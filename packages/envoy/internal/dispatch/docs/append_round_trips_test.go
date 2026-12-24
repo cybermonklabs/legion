@@ -146,7 +146,8 @@ func (r *roundTripRecorder) connOf(t *testing.T, room, statement string, answere
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("a round trip running %q for document %s", statement, room), func() (*pgx.Conn, bool) {
 		for _, trip := range r.recorded() {
-			if !trip.batch && !trip.prepare && trip.names(room) && strings.Contains(trip.sql[0], statement) {
+			holds := slices.ContainsFunc(trip.sql, func(sql string) bool { return strings.Contains(sql, statement) })
+			if !trip.prepare && trip.names(room) && holds {
 				return trip.conn, true
 			}
 		}
@@ -219,6 +220,8 @@ func pipelineLabel(trip roundTrip, first string) string {
 	switch first {
 	case "begin":
 		return "the append's opening (one batch)"
+	}
+	switch first {
 	case "rollback":
 		return "the append's rollback (one batch)"
 	case "the prune checkpoint read":

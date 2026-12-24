@@ -124,6 +124,11 @@ func isBeginSQL(sql string) bool {
 	return strings.EqualFold(strings.TrimSpace(sql), "begin")
 }
 
+func isLockWaitSetting(sql string) bool {
+	line := oneLine(sql)
+	return line == oneLine(store.SaveStatementTimeout) || line == oneLine(store.LiftDefaultStatementTimeout)
+}
+
 func isCommitSQL(sql string) bool {
 	return strings.EqualFold(strings.TrimSpace(sql), "commit")
 }
@@ -177,12 +182,16 @@ func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatemen
 					t.Fatalf("%s: %s ran on pool=%q dedicated=%t (pid=%d), want pooled connection on %q",
 						what, wantFn, s.pool, s.dedicated, s.pid, wantPool)
 				}
-				if i == 0 || !isBeginSQL(seq[i-1].sql) {
+				opened := i - 1
+				for opened >= 0 && isLockWaitSetting(seq[opened].sql) {
+					opened--
+				}
+				if opened < 0 || !isBeginSQL(seq[opened].sql) {
 					prev := "<none>"
-					if i > 0 {
-						prev = strings.TrimSpace(seq[i-1].sql)
+					if opened >= 0 {
+						prev = strings.TrimSpace(seq[opened].sql)
 					}
-					t.Fatalf("%s: %s on pool=%q pid=%d was preceded by %q, want `begin` as the immediately preceding statement",
+					t.Fatalf("%s: %s on pool=%q pid=%d was preceded by %q, want `begin` before it, with nothing between but the lock wait's statement_timeout settings (store.ExecLockWait)",
 						what, wantFn, s.pool, s.pid, prev)
 				}
 				found = true
