@@ -52,9 +52,6 @@
 #            option or an option's value is not printed, and what `version`
 #            refuses before it reads a tag is refused here, with the same
 #            ::error:: and exit 2. It reads no repository, tag or npm.
-#            .github/scripts/check-legion-release-paths.sh runs it over
-#            release.yaml's LEGION_VERSION_ARGS to learn which words reach git
-#            as the release's paths.
 # tag:       create the release tag <tag> on RELEASE_SHA (or GITHUB_SHA when
 #            the caller supplies no pin), which must match the run's source.
 #            It pushes nothing (`push-tag` pushes) and commits nothing. Nothing of a
@@ -345,15 +342,10 @@
 #            legion, one <os>/<arch> a line in the list's order, and nothing
 #            else. Every script and workflow step of this repository that
 #            acts on that list runs it and reads its lines as they are:
-#            release-build-legion.sh, which builds the targets it prints;
-#            check-legion-release-paths.sh, a pull request's release path
-#            check; `legion-assets`, which release.yaml's publish job runs and
-#            which names the archives it checks after them; and
-#            go-release-notices.sh, which writes each target's notices and
-#            checks Bazel's legion builds (//.github/scripts:go_release_notices).
-#            No other reader holds a rule of the list: a list this refuses fails
-#            that target and check_legion_release_paths, which a change to the list
-#            runs. Each entry must
+#            release-build-legion.sh, which builds the targets it prints, and
+#            `legion-assets`, which release.yaml's publish job runs and which
+#            names the archives it checks after them. No other reader holds a
+#            rule of the list: a list this refuses fails that target. Each entry must
 #            be two names of lower-case letters and digits on each side of
 #            one /, as every GOOS and GOARCH go knows is: go builds an empty
 #            GOOS or GOARCH for the host's own and refuses a padded one only
@@ -400,10 +392,7 @@
 #            `git archive` copy) is an ::error::, never that exit 0. It reads
 #            HEAD's tree alone - no history, no tag, no working tree, no
 #            CHANGELOG.md - so a shallow checkout without the tags is enough
-#            for it. //.github/scripts:release_push_fold_orphans runs it over
-#            .github/changelog-packages in a test leg of ci.yaml, inside a
-#            required check: a fragment of a package no release and no
-#            documentation page renders is refused there. Each <package-dir>
+#            for it. Each <package-dir>
 #            is a relative path of letters, digits, '.', '_' and '-'; no
 #            directory at all, or one of another shape, is refused.
 # fold-notes: render one release of one package: the changelog entries
@@ -475,9 +464,6 @@
 #            each <package-dir> is one of fold-orphans'. changie is what
 #            renders them, so the command looks for it before anything else
 #            and refuses naming it where it is not on PATH.
-#            //.github/scripts:release_push_fold_check runs it over
-#            .github/changelog-packages in a test leg of ci.yaml, with the
-#            changie the leg installs (.github/actions/install-changie).
 set -euo pipefail
 # A function run in a command substitution keeps -e, so a command failing in it
 # fails the assignment, as it would outside one. bash still ignores -e in a

@@ -23,7 +23,7 @@ _BUILD_SOURCES = _PACKAGE + [
 ]
 
 _BUILD_DATA = _BUILD_SOURCES + [
-    "//.github/scripts:reads_claude_envoy_build",
+    "//:.github/scripts/release-push.sh",
 ]
 
 _ROOT_FILES = [
@@ -35,7 +35,6 @@ _ROOT_FILES = [
 _PACKS = ["//:bun_install_inputs"]
 
 _TEST_DATA = _BUILD_DATA + _ROOT_FILES + [
-    "//.github/scripts:reads_claude_envoy",
     "//packages/contracts:reads_claude_envoy",
     "//packages/envoy-client:test_support",
     "//packages/pi-shared:test_support",
@@ -72,7 +71,7 @@ bun_script_test(
         "--max-diagnostics=none",
         "--config-path=biome.json",
     ],
-    data = _PACKAGE + ["//:biome_sleep_plugin"],
+    data = _PACKAGE,
     tools = ["node"],
 )
 
@@ -358,7 +357,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 all_files()

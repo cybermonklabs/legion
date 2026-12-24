@@ -1,22 +1,13 @@
 """What a GitHub Actions workflow's path filters cover, read as GitHub reads them: a walk of the
 repository's files, a path glob as a regex, an ordered pattern list where `!` negates, and a
-workflow's events; the YAML helpers those checks use: a mapping's repeated scalar keys
-(repeated_keys), a loader that records where each key is written and the alias it is written as
-(KeyMarkLoader, whose record rule 4 of check-workflow-files.sh reads), a loader that refuses
-scalar keys with repeated raw text and aliased merge keys (UniqueKeyLoader), and the composed-node
-readers (mapping_get, scalar) that rules 5 and 6 of check-workflow-files.sh use. Rule 7
-(postgres_service_steps.py) and rule 10 (bun_test_steps.py) import those readers themselves. And
-what a Docker build's context holds: a `.dockerignore` read
-as Docker reads it, the instructions of a Dockerfile, the sources and the destination of a COPY
-or ADD, and the bind mounts of a RUN, each read one way for each check that reads them.
+workflow's events. The YAML loader refuses repeated scalar keys and aliased merge keys.
+The Docker helpers read a build context's `.dockerignore`, Dockerfile instructions,
+COPY and ADD operands and RUN bind mounts.
 
-check-image-trigger-paths.sh, check-image-build-inputs.sh and check-go-work-sum.sh import it from
-the repository they check, running
+check-image-trigger-paths.sh imports it from the repository it checks, running
 `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3` from
 that repository's root, which keeps the caller's PYTHONPATH, where a Bazel target's declared
 PyYAML is (bazel/tools/defs.bzl).
-check-workflow-files.sh imports it from beside its own file, which a test fixture's link to that
-script leads back to.
 """
 
 import json
@@ -31,9 +22,6 @@ import yaml
 # The directories walk does not enter. .codegraph is the launcher's CodeGraph index, which no
 # check reads.
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor", ".codegraph"}
-# A skipped job must not post a passing check under a name main's ruleset requires.
-REQUIRED_CHECKS = ("ci-ok", "pr-title")
-
 
 def walk(root: Path = Path(".")) -> list[str]:
     """Every file under root, as a path relative to the working directory. It walks the tree rather
@@ -147,9 +135,7 @@ def dockerfile_instructions(text: str) -> Iterator[tuple[int, str, str]]:
     lines as BuildKit ends them (docker_lines), comment lines dropped, also inside a continuation,
     continuation lines joined, blank lines skipped, also inside a continuation (BuildKit carries the
     instruction on past one, and warns NoEmptyContinuation), the command in upper case and ended by
-    any white space (_command), the line the one the instruction starts on.
-    check-image-trigger-paths.sh reads the context sources of each, check-image-build-inputs.sh
-    where each puts them, and check-go-work-sum.sh the go work edit flags of a stage's RUNs."""
+    any white space (_command), the line the one the instruction starts on."""
     pending, start = "", 0
     for number, raw in enumerate(docker_lines(text), start=1):
         stripped = raw.strip()
@@ -276,9 +262,7 @@ def repeated_keys(
     """Yield a (first, repeat) position pair for each repeated scalar key, in written order.
     The positions index this mapping's node.value.
     Keys repeat when `normal` returns the same text for them; None and non-scalar keys are not
-    compared. Only this mapping is read, not its children. check-workflow-files.sh compares
-    upper-cased ScalarNode.value strings; UniqueKeyLoader uses written_key's raw key text and
-    merge-tag exclusion."""
+    compared. Only this mapping is read, not its children."""
     first_seen: dict[str, int] = {}
     for position, (name, _) in enumerate(node.value):
         if not isinstance(name, yaml.ScalarNode):
@@ -317,23 +301,6 @@ def key_mark(node: yaml.MappingNode, position: int) -> tuple[yaml.Mark, str | No
 def written_key(name: yaml.ScalarNode) -> str | None:
     """The raw ScalarNode.value for comparison, or None for a merge-tagged key."""
     return None if name.tag == MERGE_TAG else name.value
-
-
-def mapping_get(node: object, key: str) -> object:
-    if not isinstance(node, yaml.MappingNode):
-        return None
-    for name, value in node.value:
-        if isinstance(name, yaml.ScalarNode) and name.value == key:
-            return value
-    return None
-
-
-def scalar(node: object) -> str | None:
-    return node.value.strip() if isinstance(node, yaml.ScalarNode) else None
-
-
-def one_line(text: object) -> str:
-    return " ".join(str(text).split())
 
 
 class UniqueKeyLoader(KeyMarkLoader):

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// StagingStepForTest exercises one staging step without the outer outcome rate claim.
 func StagingStepForTest(ctx context.Context, b *Bot, repo string) { b.stageStep(ctx, repo) }
 
 func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
@@ -68,7 +67,6 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	if got := strings.Count(logs.String(), "Contents: write"); got != 3 {
 		t.Fatalf("expired permission log = %d: %s", got, logs.String())
 	}
-	// Each permission keeps its own hour: a logged Contents refusal does not hide an Actions one.
 	for range 2 {
 		b.logTokenRefusal("acme/widgets", "Actions: write", errors.New("refused"))
 	}
@@ -77,8 +75,6 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	}
 }
 
-// Without ci-ok at the staging head, a failed job cannot lead to cause-based landing.
-// Such a job may belong to a run that never judged the staged tree.
 func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *testing.T) {
 	t.Parallel()
 	for _, jobs := range [][]RunJob{
@@ -151,7 +147,9 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure")}, RunRed},
 		{"one-job workflow passes", []RunJob{job("ci", "success")}, RunGreen},
 		{"one-job workflow fails", []RunJob{job("ci", "failure")}, RunRed},
-		{"one-job workflow skipped", []RunJob{job("ci", "skipped")}, RunIncomplete},
+		{"one-job workflow skipped", []RunJob{job(CICheck, "skipped")}, RunIncomplete},
+		{"one-job verdict at another head", []RunJob{{Name: CICheck, HeadSHA: "other", Status: "completed", Conclusion: "success"}}, RunIncomplete},
+		{"one-job verdict with no head", []RunJob{{Name: CICheck, Status: "completed", Conclusion: "success"}}, RunIncomplete},
 		{"ci from another workflow layout", []RunJob{job("ci", "success"), job("lint", "success")}, RunIncomplete},
 		{"legacy verdict cannot be replaced by ci", []RunJob{job(CIOKCheck, "skipped"), job("ci", "success")}, RunIncomplete},
 		{"wrong sole job cannot pass", []RunJob{job("ci (dispatch)", "success")}, RunIncomplete},
