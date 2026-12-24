@@ -41,7 +41,6 @@
 #
 # Run from anywhere: IMAGE=... TAG=... BUILT_SHA=... GH_TOKEN=... GITHUB_REPOSITORY=...
 #   GITHUB_SERVER_URL=... GITHUB_OUTPUT=... .github/scripts/worker-image-keep-tag.sh
-# Its tests are in worker-image-keep-tag.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 
 for input in IMAGE TAG BUILT_SHA GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_OUTPUT; do

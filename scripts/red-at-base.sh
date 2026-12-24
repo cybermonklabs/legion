@@ -15,6 +15,8 @@ usage: bash scripts/red-at-base.sh --base <commit> --list <file>
 Runs each test of the list at the base commit, and prints RED, BUILD-FAILED, GREEN or NO-TEST for
 each line. A line is <kind> <dir> <test regex or case> <file>..., its kind one of go, bun and e2e,
 or cmd <dir> <name> [<file>...] -- <command> [<argument>...].
+Each file of a line is copied from the checkout, and the base keeps its own copy of a file the
+checkout lacks; a file or directory that neither the checkout nor the base holds is refused.
 The header of this script says how each kind runs and how each verdict is read.
 exit: 0 every line is red (RED or BUILD-FAILED), 1 a line is not, 2 a refused argument or list
 EOF
@@ -68,11 +70,16 @@ safe_path() {
   [[ -n $2 && $2 != /* && /$2/ != */../* ]] || refuse "line $1 of $list: $2 is no path inside the checkout"
 }
 
+at_base() {
+  [[ "$(git -C "$repo" cat-file -t "${base_commit}:$2" 2>/dev/null)" == "$1" ]]
+}
+
 line_numbers=()
 kinds=()
 dirs=()
 tests=()
 line_files=()
+line_kept=()
 bun_tests=()
 commands=()
 number=0
@@ -101,17 +108,23 @@ while IFS= read -r raw || [[ -n $raw ]]; do
     ((${#command_words[@]} > 0)) || refuse "line $number of $list: nothing follows the field --, so the line names no command"
   fi
   safe_path "$number" "$dir"
+  kept=()
   for path in "${files[@]}"; do
     safe_path "$number" "$path"
-    [[ -f ${repo}/${path} ]] || refuse "line $number of $list: $path is no file of the checkout"
+    if [[ ! -f ${repo}/${path} ]]; then
+      at_base blob "$path" || refuse "line $number of $list: $path is no file of the checkout, nor of the base $base_commit"
+      kept+=("$path")
+    fi
   done
   case $kind in
   go | bun | cmd)
-    [[ -d ${repo}/${dir} ]] || refuse "line $number of $list: $dir is no directory of the checkout"
+    [[ -d ${repo}/${dir} ]] || at_base tree "$dir" ||
+      refuse "line $number of $list: $dir is no directory of the checkout, nor of the base $base_commit"
     ;;
   e2e)
-    [[ $dir == *.sh && -f ${repo}/${dir} ]] ||
-      refuse "line $number of $list: $dir is no e2e script (a .sh file) of the checkout"
+    [[ $dir == *.sh ]] || refuse "line $number of $list: $dir is no e2e script (a .sh file)"
+    [[ -f ${repo}/${dir} ]] || at_base blob "$dir" ||
+      refuse "line $number of $list: the e2e script $dir is no file of the checkout, nor of the base $base_commit"
     [[ $test =~ ^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$ ]] ||
       refuse "line $number of $list: $test is no case name, nor several with commas between them"
     ;;
@@ -143,6 +156,7 @@ while IFS= read -r raw || [[ -n $raw ]]; do
   dirs+=("$dir")
   tests+=("$test")
   line_files+=("${files[*]}")
+  line_kept+=("${kept[*]}")
   bun_tests+=("${bun_files# }")
   commands+=("${command_words[*]}")
 done <"$list"
@@ -225,11 +239,20 @@ parent_directory() {
   printf '%s' "$parent"
 }
 
+kept_at_base() {
+  local path
+  for path in "${kept[@]}"; do
+    [[ $path != "$1" ]] || return 0
+  done
+  return 1
+}
+
 remove_changed_tests() {
   local path directory
   ((${#removed_tests[@]} > 0)) || return 0
   for path in "${removed_tests[@]}"; do
     [[ -e ${wt}/${path} || -L ${wt}/${path} ]] || continue
+    ! kept_at_base "$path" || continue
     for directory in "$@"; do
       [[ "$(parent_directory "$path")" == "$directory" ]] || continue
       inside "${wt}/${path}" || continue
@@ -535,6 +558,11 @@ for i in "${!kinds[@]}"; do
   dir=${dirs[i]}
   test=${tests[i]}
   read -r -a files <<<"${line_files[i]}"
+  read -r -a kept <<<"${line_kept[i]}"
+  copied=()
+  for path in "${files[@]}"; do
+    kept_at_base "$path" || copied+=("$path")
+  done
   {
     echo
     echo "== line $number: $kind $dir $test ${line_files[i]}"
@@ -554,7 +582,10 @@ for i in "${!kinds[@]}"; do
     done
   fi
   if [[ -z $result ]]; then
-    copy_files "$number" "${files[@]}"
+    copy_files "$number" "${copied[@]}"
+    for path in "${kept[@]}"; do
+      echo "   kept the base's own $path, which the checkout lacks" >&2
+    done
     mirror_installed_packages
     case $kind in
     go)
@@ -590,7 +621,7 @@ for i in "${!kinds[@]}"; do
       read -r -a command_line <<<"${commands[i]}"
       run_command "${wt}/${dir}" "${command_line[@]}"
       start_verdict=NO-TEST
-      ! command_is_line_file "${wt}/${dir}" "${command_line[0]}" "${files[@]}" || start_verdict=BUILD-FAILED
+      ! command_is_line_file "${wt}/${dir}" "${command_line[0]}" "${copied[@]}" || start_verdict=BUILD-FAILED
       result="$(command_verdict "${commands[i]}" "$status" "$start_verdict")"
       ;;
     esac
@@ -605,7 +636,9 @@ for i in "${!kinds[@]}"; do
   GREEN) green=$((green + 1)) ;;
   *) no_test=$((no_test + 1)) ;;
   esac
-  printf '%s line %s: %s %s %s -- %s\n' "$verdict" "$number" "$kind" "$dir" "$test" "${result#*$'\t'}"
+  kept_note=''
+  [[ -z ${line_kept[i]} ]] || kept_note="; the base's own ${line_kept[i]}, which the checkout lacks"
+  printf '%s line %s: %s %s %s -- %s%s\n' "$verdict" "$number" "$kind" "$dir" "$test" "${result#*$'\t'}" "$kept_note"
 done
 
 {
