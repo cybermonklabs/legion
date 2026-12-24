@@ -48,7 +48,6 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 			return 0, err
 		}
 	}
-	writes := storedWrites(judged)
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for i, event := range moved {
 			if err := broker.QueueAppend(batch, event, func(written model.Event) { moved[i] = written }); err != nil {
@@ -82,9 +81,12 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 			moved = append(moved, finalized...)
 		}
 	}
-	if _, err := tx.Exec(ctx, writeStoredRows,
-		writes.repos, writes.numbers, writes.issues, writes.write, writes.readAt); err != nil {
-		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
+	writes := storedWrites(judged, limit)
+	if len(writes.repos) > 0 {
+		if _, err := tx.Exec(ctx, writeStoredRows,
+			writes.repos, writes.numbers, writes.issues, writes.write, writes.readAt); err != nil {
+			return 0, fmt.Errorf("attribute stored pull requests: %w", err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
@@ -521,12 +523,30 @@ type storedRowWrites struct {
 	changed int64
 }
 
-func storedWrites(judged []storedJudgement) storedRowWrites {
-	writes := storedRowWrites{
-		repos: make([]string, 0, len(judged)), numbers: make([]int, 0, len(judged)), issues: make([]*string, 0, len(judged)),
-		write: make([]bool, 0, len(judged)), readAt: make([]time.Time, 0, len(judged)),
+func storedWrites(judged []storedJudgement, limit int) storedRowWrites {
+	advanceWalk := len(judged) == limit
+	count := len(judged)
+	if !advanceWalk {
+		count = 0
+		for i := range judged {
+			if judged[i].write != writeNothing {
+				count++
+			}
+		}
 	}
-	for _, j := range judged {
+	if count == 0 {
+		return storedRowWrites{}
+	}
+	writes := storedRowWrites{
+		repos: make([]string, 0, count), numbers: make([]int, 0, count), issues: make([]*string, 0, count),
+		write: make([]bool, 0, count), readAt: make([]time.Time, 0, count),
+	}
+	for i := range judged {
+		j := &judged[i]
+		write := j.write != writeNothing
+		if !write && !advanceWalk {
+			continue
+		}
 		var issue *string
 		switch j.write {
 		case writeMoveHead, writeMoveUnheaded:
@@ -534,7 +554,6 @@ func storedWrites(judged []storedJudgement) storedRowWrites {
 		case writeFollow:
 			issue = j.followed
 		}
-		write := j.write != writeNothing
 		if write && !sameText(j.issue, issue) {
 			writes.changed++
 		}
