@@ -142,7 +142,7 @@ func sizedFile(t *testing.T, path string, size int64) {
 	}
 }
 
-func TestAnAssetPastTheKeptBoundGoesByItsOwnPathAndIsNotRefused(t *testing.T) {
+func TestAnAssetPastTheKeptBoundIsRefusedNamingItsSizeAndTheBound(t *testing.T) {
 	t.Parallel()
 	const repo = "invented-org/invented-repo"
 	for _, tc := range []struct {
@@ -162,31 +162,63 @@ func TestAnAssetPastTheKeptBoundGoesByItsOwnPathAndIsNotRefused(t *testing.T) {
 			word := asset + "#Linux build"
 			args := []string{"release", "create", "v1", word, "-R", repo}
 			answer, err := guard.GhCall(bound(t), GhRequest{Args: args, FileArguments: []GhFileArgument{{Index: 3, Path: asset, Asset: true}}, Sent: &GhSent{}, Repo: repo})
-			if err != nil {
-				answer.Close()
-				t.Fatalf("GhCall(%q) with an asset of %d bytes = %v, want it passed: the shared check reads an asset of any size", args, tc.size, err)
-			}
-			checked, err := os.ReadFile(record)
-			if err != nil {
-				t.Fatal(err)
-			}
-			read := strings.TrimSuffix(string(checked), "\n")
-			sent := word
+			sent := ""
 			if answer.Args != nil {
 				sent = answer.Args[3]
 			}
 			answer.Close()
-			if tc.kept {
-				if read == asset || !strings.HasPrefix(read, base+string(filepath.Separator)) || sent != read+"#Linux build" {
-					t.Errorf("the check read %q and gh was handed %q, want both at one kept copy under %s", read, sent, base)
-				}
-			} else if read != asset || sent != word {
-				t.Errorf("the check read %q and gh was handed %q, want the caller's %s for both: an asset of %d bytes, past the %d bytes a call keeps in the role's memory, is not copied there", read, sent, asset, tc.size, maxGhKept)
-			}
 			if dirs := keptDirs(t, base); len(dirs) != 0 {
 				t.Errorf("the call left %q", dirs)
 			}
+			checked, readErr := os.ReadFile(record)
+			read := strings.TrimSuffix(string(checked), "\n")
+			if !tc.kept {
+				said := setupFailure(t, err).Error()
+				for _, want := range []string{asset, "67108865 bytes", "67108864 bytes", "gh release upload", "release workflow"} {
+					if !strings.Contains(said, want) {
+						t.Errorf("an asset of %d bytes was refused with %q, want the refusal to name %q: the asset, its size, the bound, and what to do instead", tc.size, said, want)
+					}
+				}
+				if !os.IsNotExist(readErr) {
+					t.Errorf("the check read %q (%v), want it never run: the call is refused before the check", read, readErr)
+				}
+				return
+			}
+			if err != nil || readErr != nil {
+				t.Fatalf("GhCall(%q) with an asset of %d bytes = %v, and the check's record %v; want it passed", args, tc.size, err, readErr)
+			}
+			if read == asset || !strings.HasPrefix(read, base+string(filepath.Separator)) || sent != read+"#Linux build" {
+				t.Errorf("the check read %q and gh was handed %q, want both at one kept copy under %s", read, sent, base)
+			}
 		})
+	}
+}
+
+func TestTheDeploymentRulesReadAnAssetAsGitleaksReadsTheWholeAsset(t *testing.T) {
+	t.Parallel()
+	const repo = "invented-org/invented-repo"
+	content := "the " + leakguardtest.PairName + " notes " + strings.Repeat("x", maxGhFile) + " a " + leakguardtest.PairWord + " aside\n"
+	whole := refusal(t, fixtureRules(t).Check(bound(t), "the whole asset", Record{Label: "the whole asset", Text: content}))
+	if !slices.ContainsFunc(whole.Lines, func(line string) bool { return strings.Contains(line, leakguardtest.PairClass) }) {
+		t.Fatalf("gitleaks over the whole asset reported %q, want %q: this test proves nothing unless the whole input holds a match", whole.Lines, leakguardtest.PairClass)
+	}
+	path := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	guard := New(Options{
+		Visibility: answers(Public, nil), RoleState: t.TempDir(),
+		Env: withRules(t, fixtureenv.Isolated(t.TempDir())), PrivateCopyBase: base,
+	})
+	args := []string{"release", "create", "v1", path + "#notes", "-R", repo}
+	answer, err := guard.GhCall(bound(t), GhRequest{Args: args, FileArguments: []GhFileArgument{{Index: 3, Path: path, Asset: true}}, Sent: &GhSent{}, Repo: repo})
+	answer.Close()
+	refused := refusal(t, err)
+	if !slices.ContainsFunc(refused.Lines, func(line string) bool {
+		return strings.Contains(line, filepath.Base(path)) && strings.Contains(line, leakguardtest.PairClass)
+	}) {
+		t.Errorf("GhCall(%q) under the deployment rules alone was refused with %q, want a line naming %s and %q, the match gitleaks finds in the whole asset across its first 1 MiB", args, refused.Lines, filepath.Base(path), leakguardtest.PairClass)
 	}
 }
 
@@ -245,6 +277,56 @@ func TestTheDeploymentRulesReadEachFileTheCallKeeps(t *testing.T) {
 				return strings.Contains(line, filepath.Base(path)) && strings.Contains(line, leakguardtest.RulesHostClass)
 			}) {
 				t.Errorf("GhCall(%q) under the deployment rules alone was refused with %q, want a line naming %s and %q", args, refused.Lines, filepath.Base(path), leakguardtest.RulesHostClass)
+			}
+		})
+	}
+}
+
+func TestARefusalOfAGhSecretPrintsNoMatchedBytes(t *testing.T) {
+	t.Parallel()
+	const repo = "invented-org/invented-repo"
+	const named = "HOST=" + leakguardtest.RulesHost + "\n"
+	for _, tc := range []struct {
+		name   string
+		args   func(path string) []string
+		file   bool
+		masked bool
+	}{
+		{"a secret's --env-file", func(path string) []string { return []string{"secret", "set", "-R", repo, "--env-file", path} }, true, true},
+		{"a secret's --body", func(string) []string {
+			return []string{"-R", repo, "secret", "set", "HOST", "--body", "the runner answers at " + leakguardtest.RulesHost}
+		}, false, true},
+		{"a variable's --env-file", func(path string) []string { return []string{"variable", "set", "-R", repo, "--env-file", path} }, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "values.env")
+			if err := os.WriteFile(path, []byte(named), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			guard := New(Options{
+				Visibility: answers(Public, nil), RoleState: t.TempDir(),
+				Env: withRules(t, fixtureenv.Isolated(t.TempDir())), PrivateCopyBase: t.TempDir(),
+			})
+			args := tc.args(path)
+			var files []GhFileArgument
+			if tc.file {
+				files = []GhFileArgument{{Index: 5, Path: path, Option: "--env-file"}}
+			}
+			answer, err := guard.GhCall(bound(t), GhRequest{Args: args, FileArguments: files, Sent: &GhSent{}, Repo: repo})
+			answer.Close()
+			refused := refusal(t, err)
+			if !slices.ContainsFunc(refused.Lines, func(line string) bool { return strings.Contains(line, leakguardtest.RulesHostClass) }) {
+				t.Fatalf("GhCall(%q) was refused with %q, want a line of %q", args, refused.Lines, leakguardtest.RulesHostClass)
+			}
+			for _, line := range refused.Lines {
+				shows := strings.Contains(line, "still-meadow")
+				switch {
+				case tc.masked && (shows || !strings.Contains(line, "[redacted]")):
+					t.Errorf("GhCall(%q) printed %q, want the match of a gh secret call as [redacted], with none of its bytes", args, line)
+				case !tc.masked && !shows:
+					t.Errorf("GhCall(%q) printed %q, want the match shown: only a gh secret call's refusal is masked", args, line)
+				}
 			}
 		})
 	}

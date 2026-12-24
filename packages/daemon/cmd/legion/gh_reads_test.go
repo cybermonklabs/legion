@@ -100,6 +100,7 @@ func ghGuardRigWith(t *testing.T, checker, rules string) func(t *testing.T, chec
 	script := ghStandInPrefix(help) +
 		"prev=\nfor a; do\n  case $prev in --body-file|--env-file|-f|--recover) if [ -f \"$a\" ]; then cat \"$a\" >>\"$GH_STANDIN_RECORD.body\"; fi ;; esac\n  prev=$a\ndone\n" +
 		"case \"$1 $2\" in 'release create'|'release upload') (\n  shift 3\n  for a; do\n    case $a in -*) break ;; esac\n    printf 'asset %s\\n' \"${a##*/}\" >>\"$GH_STANDIN_RECORD.body\"\n    cat \"${a%%#*}\" >>\"$GH_STANDIN_RECORD.body\"\n  done\n) ;; esac\n" +
+		"case \"$1 $2 $3\" in 'repo deploy-key add') if [ -f \"$4\" ]; then cat \"$4\" >>\"$GH_STANDIN_RECORD.body\"; fi ;; esac\n" +
 		"printf 'gh %s\\n' \"$*\" >>\"$GH_STANDIN_RECORD\"\n" +
 		"printf 'env GH_PAGER=%s GH_BROWSER=%s BROWSER=%s GH_EDITOR=%s EDITOR=%s VISUAL=%s\\n' \"${GH_PAGER-unset}\" \"${GH_BROWSER-unset}\" \"${BROWSER-unset}\" \"${GH_EDITOR-unset}\" \"${EDITOR-unset}\" \"${VISUAL-unset}\" >>\"$GH_STANDIN_RECORD\"\n" +
 		"printf 'stdin %s\\n' \"$(cat)\" >>\"$GH_STANDIN_RECORD\"\n" +
@@ -500,6 +501,9 @@ func TestLegionGhSendsTheAssetsAndOptionFilesTheSharedCheckScanned(t *testing.T)
 		}, scanned},
 		{"an issue's --recover", "recover.json", func(path string) []string {
 			return []string{"issue", "create", "-R", "acme/widgets", "--recover", path}
+		}, scanned},
+		{"a repository's deploy key", "key.pub", func(path string) []string {
+			return []string{"repo", "deploy-key", "add", path, "-R", "acme/widgets", "--title", "a key"}
 		}, scanned},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
