@@ -211,7 +211,6 @@ func (m *newsModel) do(name string) {
 	case "starts":
 		m.entryStarts = true
 		m.r.later(time.Hour)
-		m.r.run(ofKind(record.OutboxKindIssueBranch))
 		m.r.run(reviewerStarts)
 	case "turn-start":
 		m.takeTask(rev)
@@ -418,7 +417,6 @@ func (m *newsModel) reenter() {
 
 func (m *newsModel) startReviewer() {
 	m.t.Helper()
-	m.r.run(ofKind(record.OutboxKindIssueBranch))
 	m.r.run(reviewerStarts)
 	m.settle(m.reviewer)
 }
@@ -430,7 +428,6 @@ func (m *newsModel) handover() {
 	m.markOpenings(m.child)
 	m.approve(false)
 	m.reconcile()
-	m.r.run(ofKind(record.OutboxKindIssueBranch))
 	tester := m.tester
 	tester.next = ""
 	if ran := m.r.run(startOf(pathChild, claim.RoleTester, false)); len(ran) == 0 {

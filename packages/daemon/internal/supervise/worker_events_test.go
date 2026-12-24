@@ -120,16 +120,18 @@ func TestALostPublishAnswerRepeatsTheSameSendAndItsCardConfirmsItOnce(t *testing
 				t.Fatalf("the send whose answer was lost reads %q, want %q", r, readUnknown)
 			}
 
-			h.must(StreamTurnStart{Claim: h.token})
+			finish := beginUnknownPublishRepeat(h, "row-1")
 			take := StreamCardTaken{Claim: h.token, EventID: card}
 			if tc.cardFirst {
-				h.must(take)
+				if err := h.m.Handle(h.ctx, take); err != nil {
+					t.Fatal(err)
+				}
 				wantTaskUnsettled(h, "row-1", false, "the card before its message's event id was known")
 				wantNoConfirmation(t, events(), "row-1", "the card before its message's event id was known")
 			}
-			h.observe(runtime.Alive)
+			finish()
 			if sent := h.tasks.all(); len(sent) != 2 || !sent[1].Answer.Duplicate || sent[1].DedupeKey != sent[0].DedupeKey {
-				t.Fatalf("publishes %+v, want the sweep to repeat the first publish under its key", sent)
+				t.Fatalf("publishes %+v, want the take bound to repeat the first publish under its key", sent)
 			}
 			intents = laneEvents(events(), workerevent.Prompt, "row-1")
 			if len(intents) != 2 || intents[1].Send != intent.Send || intents[1].Session != intent.Session {
@@ -144,10 +146,29 @@ func TestALostPublishAnswerRepeatsTheSameSendAndItsCardConfirmsItOnce(t *testing
 			if r := sendReading(events(), intent.Send); r != readDelivered {
 				t.Fatalf("the send whose card was taken reads %q, want %q: %v", r, readDelivered, factsOf(events(), intent.Send))
 			}
+			h.must(StreamAnswered{Claim: h.token, Generation: h.generation(), Model: "test/model", StopReason: "stop"})
 			h.must(StreamTurnEnd{Claim: h.token})
 			wantTaskSettled(h, "row-1", "the end of the turn that took the stored card")
 			wantConfirmedOnce(t, events(), intent, "the end of the turn that took the stored card")
 		})
+	}
+}
+
+func beginUnknownPublishRepeat(h *harness, delivery string) func() {
+	h.t.Helper()
+	gate := h.tasks.holdPublishes()
+	release := sync.OnceFunc(func() { gate.release <- struct{}{} })
+	h.t.Cleanup(release)
+	h.clock.Advance(testRPC)
+	if got := waitFor(h.t, "the same-key publish after the take bound", gate.entered); got != delivery {
+		h.t.Fatalf("repeated delivery %q, want %q", got, delivery)
+	}
+	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
+		h.t.Fatal(err)
+	}
+	return func() {
+		release()
+		h.settle(h.m)
 	}
 }
 

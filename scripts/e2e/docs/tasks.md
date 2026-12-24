@@ -18,8 +18,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   TASKS_CONTROL=<control> bash scripts/e2e/tasks.sh     # never passes: ends at the check the control names
 ```
 
-The header of `scripts/e2e/tasks.sh` holds the full walk of each check and the full text of each control.
-The drivers are `packages/daemon/internal/daemon/tasks_live_test.go` and `tasks_joined_live_test.go`.
+The drivers are `packages/daemon/internal/daemon/tasks_live_test.go` and `tasks_joined_live_test.go`. The [controls](#controls) are in `scripts/e2e/tasks.sh` and those drivers.
 
 ## Prerequisites
 
@@ -72,13 +71,13 @@ The first issue gets the example plan:
 - `c` and `d` are `implementer:cd reviewer:r`.
   `c` needs `b`, and `d` needs `a` and `c`.
 
-- `e` is `tester`, and needs `d`.
+- `e` is `implementer tester`, and needs `d`. Its implementer pushes the joined head without changing the tree and opens the pull request before the tester starts.
 
 | check | issue | what it holds |
 | :--- | :--- | :--- |
 | `tasks-at-one-time` | first | `a` and `b` run at one time, each later task starts once its needs passed their own steps, and the issue merges with every launch in its one pod |
 | `steps-read` | first | `dispatch steps` prints each task, its needs and the state of each step, while `a` and `b` run and again once the issue is done |
-| `step-waits-for-agent` | second: `x` and `y` each `implementer:k`, `z` a `tester` that needs both | `y`'s step waits until the agent `k` is free, and then runs in `k`'s one session |
+| `step-waits-for-agent` | second: `x` and `y` each `implementer:k reviewer`, `z` an `implementer tester` that needs both | `y` waits for `k`, then starts in `k`'s existing session after `x`'s implementation, without waiting for `x`'s review; `z` starts after both reviews pass |
 | `later-version` | third | version 2 adds, changes and removes tasks that have not started, and is taken, and version 3 changes the running task `a` and is refused `409 PLAN_REFUSED` |
 | `cycle-refused` | fourth | a plan where `a` needs `b` and `b` needs `a` is refused `409 PLAN_REFUSED`, and no plan row is written |
 
@@ -149,7 +148,7 @@ A control is one of two kinds:
 | `cycle-cut` | the driver's | `cycle-refused` |
 | `joined-shared-agent` | the driver's | `joined-concurrent` |
 | `joined-needs-attested` | source edit | `joined-start-after-own-pass` |
-| `joined-first-need-only` | the driver's | `joined-initial-ancestry` |
+| `joined-first-need-only` | the driver's | `joined-initial-ancestry`: the preparation agent leaves `b` out of the pushed head, and the daemon refuses the tester's handoff with `409 ATTESTATION_OLD_HEAD` for `b` |
 | `joined-return-both` | source edit | `joined-only-a-returned` |
 | `joined-old-rejoin` | the driver's | `joined-fix-ancestry` |
 | `joined-tester-new-session` | source edit | `joined-tester-session` |
@@ -197,6 +196,7 @@ Nothing reaches github.com or a deployed Dispatch.
 `TASKS_EVIDENCE_DIR` names the evidence directory.
 By default, the run makes a fresh directory under `TMPDIR`, keeps it and prints its path.
 It holds the files that [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) lists, and Dispatch's `dispatch.log`.
+`joined-first-need-only` always uses a fresh evidence directory, under `TASKS_EVIDENCE_DIR` if set, so a refusal from an earlier run cannot satisfy it.
 On a failure, `proof.log` also holds what the rig saw: tasks, starts, directories, commits, launches, pull requests and the end of the daemon's log.
 [A GitHub-hosted runner](./github-hosted-runner.md) runs the script with no `TASKS_CONTROL`.
 A run with a control is made by hand.

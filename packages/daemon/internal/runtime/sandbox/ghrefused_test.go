@@ -250,7 +250,7 @@ func TestALaunchWhoseRolesNameDifferentDefaultsFails(t *testing.T) {
 	}
 }
 
-func TestAnOwnerOnlyTheOtherAppIsRefusedForIsDriftForTheControllersPod(t *testing.T) {
+func TestAnOwnerOnlyOneAppCanMintDriftsItsSlots(t *testing.T) {
 	t.Parallel()
 	var implement, review atomic.Bool
 	implement.Store(true)
@@ -278,8 +278,16 @@ func TestAnOwnerOnlyTheOtherAppIsRefusedForIsDriftForTheControllersPod(t *testin
 	if len(named) != 1 || !strings.Contains(named[0], "acme") {
 		t.Errorf("the controller's pod holds %q, want one reason naming acme: the review App, which is the controller's own, reaches it", named)
 	}
-	if named := ghDriftReasons(t, g, issue, claim.RoleTester); len(named) != 0 {
-		t.Errorf("the issue pod reads %q as drift, want none: the implement App reaches no acme repository, so no pod of both Apps projects acme", named)
+	tester := slotGhReasons(t, g, issue, claim.RoleTester)
+	if len(tester) != 1 || tester[0].Kind != runtime.DriftGhOwner || !strings.Contains(tester[0].Text, "acme") {
+		t.Errorf("the tester slot's drift = %v, want one draining reason for the review App's acme owner", tester)
+	}
+	implementer, err := g.r.IssuePodDrift(g.ctx, testTree, issue.Sandbox.PodUID, []claim.Role{claim.RoleImplementer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if named := ghVolumeReasons(implementer, claim.RoleImplementer); len(named) != 0 {
+		t.Errorf("the implementer slot has drift %v for an owner its App cannot mint", named)
 	}
 }
 

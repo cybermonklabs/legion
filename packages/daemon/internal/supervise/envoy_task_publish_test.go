@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func TestTaskPublishRetriesUnchargedHolderRefusalsBeforeTheSweep(t *testing.T) {
@@ -84,23 +83,26 @@ func TestARepeatRecoversTheStoredCardAfterALostPublishAnswer(t *testing.T) {
 				t.Fatalf("pending %+v after the lost answer, want one failure and no known event id", p)
 			}
 			h.wantBudgets(Budgets{})
-			h.must(StreamTurnStart{Claim: h.token})
+			finish := beginUnknownPublishRepeat(h, "row-1")
 			take := StreamCardTaken{Claim: h.token, EventID: event}
 			if tc.cardBeforeRepeat {
-				h.must(take)
+				if err := h.m.Handle(h.ctx, take); err != nil {
+					t.Fatal(err)
+				}
 				wantTaskUnsettled(h, "row-1", false, "the card before its event id was known")
 			}
 
-			h.observe(runtime.Alive)
+			finish()
 			if sent := h.tasks.all(); len(sent) != 2 || sent[1].DedupeKey != "row-1" ||
 				!sent[1].Answer.Duplicate || sent[1].Answer.EventID != event || sent[1].EventID != "" {
-				t.Fatalf("publishes %+v, want the sweep to repeat the first publish and learn %q without storing another message", sent, event)
+				t.Fatalf("publishes %+v, want the take bound to repeat the first publish and learn %q without storing another message", sent, event)
 			}
 			if !tc.cardBeforeRepeat {
 				h.must(take)
 			}
-			wantTaskUnsettled(h, "row-1", true, "the stored card and the sweep's repeat answer")
+			wantTaskUnsettled(h, "row-1", true, "the stored card and the repeat's answer")
 
+			h.must(StreamAnswered{Claim: h.token, Generation: h.generation(), Model: "test/model", StopReason: "stop"})
 			h.must(StreamTurnEnd{Claim: h.token})
 			wantTaskSettled(h, "row-1", "the terminal end of the turn that took the stored card")
 			h.wantBudgets(Budgets{})
