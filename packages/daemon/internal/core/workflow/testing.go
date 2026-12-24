@@ -133,7 +133,7 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 	if !ok {
 		return false
 	}
-	head := row.TestedHead
+	head := TestedHeadOf(t, Report{Commit: row.Commit})
 	if head == "" {
 		if cause == causeReport {
 			st.tellTestingBoundOnce(t, row, entry, testingMove{WaitsFor: WaitsForTestedHead, Record: row.Record})
