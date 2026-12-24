@@ -19,10 +19,17 @@ trap 'rm -rf "$workdir"' EXIT
 (cd "$head_envoy" && go test -c -o "${workdir}/head.test" ./internal/dispatch/api)
 
 measure() {
-  local round="$1" name="$2" envoy="$3" measured
-  (cd "${envoy}/internal/dispatch/api" && "${workdir}/${name}.test" -test.run '^TestSearchLatencyOnCorpus$' -test.count=1 -test.v) \
-    >"${workdir}/${name}.log" 2>&1 || true
-  if ! measured="$(grep -o 'p50=[^ ]* p95=[^ ]*' "${workdir}/${name}.log")"; then
+  local round="$1" name="$2" envoy="$3" measured entry
+  local -a selector
+  entry=$(cd "${envoy}/internal/dispatch/api" && "${workdir}/${name}.test" -test.list '^(Test|Benchmark)SearchLatencyOnCorpus$')
+  case "$entry" in
+    BenchmarkSearchLatencyOnCorpus) selector=(-test.run '^$' -test.bench '^BenchmarkSearchLatencyOnCorpus$' -test.benchtime=1x) ;;
+    TestSearchLatencyOnCorpus) selector=(-test.run '^TestSearchLatencyOnCorpus$') ;;
+    *) printf '%s does not declare exactly one corpus measurement: %s\n' "$name" "$entry" >&2; exit 1 ;;
+  esac
+  if ! (cd "${envoy}/internal/dispatch/api" && "${workdir}/${name}.test" "${selector[@]}" -test.count=1 -test.v) \
+    >"${workdir}/${name}.log" 2>&1 ||
+    ! measured="$(grep -o 'p50=[^ ]* p95=[^ ]*' "${workdir}/${name}.log")"; then
     printf '%s produced no measurement; its log:\n' "$name" >&2
     cat "${workdir}/${name}.log" >&2
     exit 1

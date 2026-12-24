@@ -15,15 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// If this test fails because it is brittle, delete it.
-func TestSearchLatencyOnCorpus(t *testing.T) {
-	t.Parallel()
+func BenchmarkSearchLatencyOnCorpus(b *testing.B) {
 	databaseURL := os.Getenv("DISPATCH_BENCH_DATABASE_URL")
 	if databaseURL == "" {
-		t.Skip("DISPATCH_BENCH_DATABASE_URL must point at a restored corpus copy")
+		b.Skip("DISPATCH_BENCH_DATABASE_URL must point at a restored corpus copy")
 	}
 
-	handler := newCorpusSearchHandler(t, databaseURL)
+	handler := newCorpusSearchHandler(b, databaseURL)
 	terms := []string{
 		"dispatch",
 		"search",
@@ -38,16 +36,18 @@ func TestSearchLatencyOnCorpus(t *testing.T) {
 	}
 
 	for _, term := range terms {
-		assertCorpusSearchOK(t, handler, term)
+		assertCorpusSearchOK(b, handler, term)
 	}
 
 	const rounds = 10
 	latencies := make([]time.Duration, 0, len(terms)*rounds)
-	for range rounds {
-		for _, term := range terms {
-			started := time.Now()
-			assertCorpusSearchOK(t, handler, term)
-			latencies = append(latencies, time.Since(started))
+	for b.Loop() {
+		for range rounds {
+			for _, term := range terms {
+				started := time.Now()
+				assertCorpusSearchOK(b, handler, term)
+				latencies = append(latencies, time.Since(started))
+			}
 		}
 	}
 
@@ -55,10 +55,10 @@ func TestSearchLatencyOnCorpus(t *testing.T) {
 	p50 := latencies[(len(latencies)-1)/2]
 	p95 := latencies[(len(latencies)*95+99)/100-1]
 	maximum := latencies[len(latencies)-1]
-	t.Logf("search latency over %d requests: p50=%v p95=%v max=%v", len(latencies), p50, p95, maximum)
+	b.Logf("search latency over %d requests: p50=%v p95=%v max=%v", len(latencies), p50, p95, maximum)
 }
 
-func newCorpusSearchHandler(t *testing.T, databaseURL string) http.Handler {
+func newCorpusSearchHandler(t testing.TB, databaseURL string) http.Handler {
 	t.Helper()
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
@@ -95,9 +95,9 @@ func newCorpusSearchHandler(t *testing.T, databaseURL string) http.Handler {
 	return mux
 }
 
-func assertCorpusSearchOK(t *testing.T, handler http.Handler, term string) {
+func assertCorpusSearchOK(t testing.TB, handler http.Handler, term string) {
 	t.Helper()
-	response := searchRequest(t, handler, url.Values{"q": {term}}.Encode())
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search?"+url.Values{"q": {term}}.Encode(), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("search %q: status=%d body=%s", term, response.Code, response.Body.String())
 	}
