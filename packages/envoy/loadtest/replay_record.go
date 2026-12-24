@@ -201,7 +201,7 @@ const (
 	saturatedInflight = "inflight_at_end"
 )
 
-func collectReplayMeta(in replayInputs, pid int, root string, seedMaxEventID int64) replayMetaRecord {
+func collectReplayMeta(in replayInputs, pid int, root, configuredGOMAXPROCS string, seedMaxEventID int64) replayMetaRecord {
 	m := replayMetaRecord{SeedMaxEventID: seedMaxEventID}
 	if b, err := os.ReadFile(filepath.Join(root, "replay", "last-reset.json")); err == nil && json.Valid(b) {
 		m.LastReset = b
@@ -216,7 +216,7 @@ func collectReplayMeta(in replayInputs, pid int, root string, seedMaxEventID int
 			}
 		}
 	}
-	in.GOMAXPROCS = dispatchGOMAXPROCS(pid)
+	in.GOMAXPROCS = dispatchGOMAXPROCS(pid, configuredGOMAXPROCS)
 	if bld, ok := readDispatchBuild(root); ok {
 		in.DispatchCommit = bld.commit
 	}
@@ -227,13 +227,13 @@ func collectReplayMeta(in replayInputs, pid int, root string, seedMaxEventID int
 	return m
 }
 
-func dispatchGOMAXPROCS(pid int) int {
+func dispatchGOMAXPROCS(pid int, configured string) int {
 	if v, _ := readDispatchGOMAXPROCS(pid); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			return n
 		}
 	}
-	if n, err := strconv.Atoi(os.Getenv("LOADTEST_GOMAXPROCS")); err == nil && n > 0 {
+	if n, err := strconv.Atoi(configured); err == nil && n > 0 {
 		return n
 	}
 	return runtime.NumCPU()
