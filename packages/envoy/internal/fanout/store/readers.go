@@ -601,7 +601,12 @@ func (p *PresenceReader) CheckAbsence(ctx context.Context, core *protocol.Partit
 //
 //   - a write whose outcome is handled and that raises read_seq, mailbox_seq or both counts one
 //     receipt (Receipts), a handled copy from another mailbox, which raises only read_seq and
-//     source_seq, included, and one that raises neither counts none;
+//     source_seq, included, and one that raises neither counts none. Read_seq is weighed against
+//     the key's last read_seq only under the same registration (registration_seq and
+//     registration_stream) and mailbox stream, and mailbox_seq against the last mailbox_seq only
+//     under the same mailbox stream; otherwise each is weighed against 0. The bucket keeps one
+//     message a key, so a registration's or a new mailbox stream's own write may be replaced before
+//     the reader reads it, and the handled write after it still raises the new cursor from 0;
 //   - a write whose outcome is refused counts one refused receipt (RefusedReceipts);
 //   - every other outcome, a repeat, gap, transfer, registered and accounted one among them,
 //     counts neither;
@@ -709,7 +714,15 @@ func (p *PositionReader) take(m readMessage) {
 	}
 	switch next.Outcome {
 	case native.OutcomeHandled:
-		if next.ReadSeq > before.ReadSeq || next.MailboxSeq > before.MailboxSeq {
+		sameMailbox := next.MailboxStreamID == before.MailboxStreamID
+		var readBefore, mailboxBefore uint64
+		if sameMailbox {
+			mailboxBefore = before.MailboxSeq
+			if next.RegistrationSeq == before.RegistrationSeq && next.RegistrationStream == before.RegistrationStream {
+				readBefore = before.ReadSeq
+			}
+		}
+		if next.ReadSeq > readBefore || next.MailboxSeq > mailboxBefore {
 			p.receipts.Add(1)
 		}
 	case native.OutcomeRefused:

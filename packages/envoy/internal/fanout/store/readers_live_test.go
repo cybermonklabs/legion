@@ -652,7 +652,7 @@ func TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition(t *testing.T)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
 	notifications := w.streamID(t, bus.Stream)
 	context := w.positionWriter(t, sidA, ctxN(1))
-	context.write(t, func(p *native.NativePosition) {
+	retained := context.write(t, func(p *native.NativePosition) {
 		p.Outcome, p.ReadSeq, p.MailboxSeq, p.SourceStreamID, p.SourceSeq = native.OutcomeHandled, 5, 5, notifications, 5
 	})
 	reader, err := owner.ReadPositions(testnats.Context(t), partitions, scan.ReaderDurable(native.PositionsBucket, 0), store.ReaderPosition{})
@@ -660,6 +660,9 @@ func TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition(t *testing.T)
 		t.Fatalf("the owner's position reader: %v", err)
 	}
 	t.Cleanup(reader.Stop)
+	// The first row's write replaces the handled one: the rows wait until the reader has read or
+	// started past it, so a reader that starts below it reads it.
+	fanouttest.AwaitReaderDelivered(t, w.ops, native.PositionsBucket, 0, retained)
 
 	fence := w.positionWriter(t, sidA, ctxN(9))
 	// misfiled stores context 4's position under context 3's key.
@@ -757,6 +760,78 @@ func TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition(t *testing.T)
 				t.Errorf("delivered again = %d, want %d", got, again)
 			}
 			receipts, refused, again = reader.Receipts(), reader.RefusedReceipts(), reader.DeliveredAgain()
+		})
+	}
+}
+
+// The bucket keeps one message a key, so a write the next write of its key replaces before the
+// reader pulls is never read. The reader reads a handled write at read_seq 3 and mailbox_seq 3 under
+// registration 1, then its pull is held while the client writes its key twice, and let go:
+//   - a registered write under registration 20 and a handled one at read_seq 1: the handled write
+//     is weighed against the new registration's 0, not the 3 the reader read under registration 1,
+//     and counts one receipt;
+//   - a registered write under a new mailbox stream and a handled one at mailbox_seq 1 and
+//     read_seq 1: both cursors are weighed against 0, and it counts one receipt;
+//   - a handled write at read_seq 4 and one at read_seq 5 under registration 1: the record shows
+//     the second alone, and the reader counts one receipt for the two.
+func TestAHandledWriteAfterAReplacedWriteIsWeighedAgainstItsOwnRegistration(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		writes []func(*native.NativePosition)
+	}{
+		{"a new registration whose registered write was replaced", []func(*native.NativePosition){
+			func(p *native.NativePosition) {
+				p.Outcome, p.RegistrationSeq, p.ReadSeq = native.OutcomeRegistered, 20, 0
+			},
+			func(p *native.NativePosition) { p.Outcome, p.ReadSeq = native.OutcomeHandled, 1 },
+		}},
+		{"a new mailbox stream whose registered write was replaced", []func(*native.NativePosition){
+			func(p *native.NativePosition) {
+				p.Outcome, p.MailboxStreamID, p.RegistrationSeq, p.ReadSeq, p.MailboxSeq = native.OutcomeRegistered, "mailboxes-restored", 21, 0, 0
+			},
+			func(p *native.NativePosition) { p.Outcome, p.ReadSeq, p.MailboxSeq = native.OutcomeHandled, 1, 1 },
+		}},
+		{"a handled write replaced by the next under one registration", []func(*native.NativePosition){
+			func(p *native.NativePosition) { p.Outcome, p.ReadSeq = native.OutcomeHandled, 4 },
+			func(p *native.NativePosition) { p.Outcome, p.ReadSeq = native.OutcomeHandled, 5 },
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := startWorld(t)
+			const partitions = 1
+			sid := sessionOf(t, "ses_replaced", 0, partitions)
+			owner, _, proxy := w.acquire(t, 0, config(0, holderA))
+			durable := scan.ReaderDurable(native.PositionsBucket, 0)
+			reader, err := owner.ReadPositions(testnats.Context(t), partitions, durable, store.ReaderPosition{})
+			if err != nil {
+				t.Fatalf("the owner's position reader: %v", err)
+			}
+			t.Cleanup(reader.Stop)
+			context := w.positionWriter(t, sid, ctxN(1))
+			notifications := w.streamID(t, bus.Stream)
+			context.write(t, func(p *native.NativePosition) {
+				p.Outcome, p.ReadSeq, p.MailboxSeq, p.SourceStreamID, p.SourceSeq = native.OutcomeHandled, 3, 3, notifications, 3
+			})
+			testwait.Until(t, "the reader's receipt of the handled write at read_seq 3", func() (uint64, bool) {
+				got := reader.Receipts()
+				return got, got >= 1
+			})
+
+			held := proxy.Withhold("$JS.API.CONSUMER.MSG.NEXT.KV_"+native.PositionsBucket+"."+durable, "")
+			testwait.Receive(t, "a pull of the reader, held back", held.Held())
+			for _, change := range row.writes {
+				context.write(t, change)
+			}
+			held.Release()
+			fence := w.positionWriter(t, sid, ctxN(9))
+			fence.write(t, func(p *native.NativePosition) { p.Outcome, p.Repeats = native.OutcomeRepeat, p.Repeats+1 })
+			testwait.Until(t, "the reader's read of the fence context's write after the held writes", func() (uint64, bool) {
+				got := reader.DeliveredAgain()
+				return got, got >= 1
+			})
+			if got := reader.Receipts(); got != 2 {
+				t.Errorf("receipts = %d, want 2: one for the handled write at read_seq 3 and one for the last held write", got)
+			}
 		})
 	}
 }

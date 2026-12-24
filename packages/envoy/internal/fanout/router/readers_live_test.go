@@ -157,12 +157,16 @@ func TestAFirstStartReadsEveryPresenceAndCountsNoRetainedPosition(t *testing.T) 
 		t.Fatalf("the presence is stored at %d, want a first sequence above 1", first)
 	}
 	positions := w.positionWriter(t, sid, ctxN(1))
-	positions.Write(t, func(p *native.NativePosition) {
+	retained := positions.Write(t, func(p *native.NativePosition) {
 		p.Outcome, p.ReadSeq, p.MailboxSeq, p.SourceStreamID, p.SourceSeq = native.OutcomeHandled, 5, 5, w.notifications, 5
 	})
 	cfg := w.config("replica-a")
 	w.startRouter(t, 0, cfg)
 	owners, _ := w.startOwners(t, 0, cfg, 0)
+	// The bucket keeps one message a key, so the next write replaces the handled one: the writes
+	// below wait until the reader has read or started past it, so a reader that starts below it
+	// reads it.
+	fanouttest.AwaitReaderDelivered(t, w.ops, native.PositionsBucket, 0, retained)
 
 	positions.Write(t, func(p *native.NativePosition) { p.Outcome, p.Repeats = native.OutcomeRepeat, p.Repeats+1 })
 	positions.Write(t, func(p *native.NativePosition) {

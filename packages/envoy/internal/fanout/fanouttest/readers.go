@@ -122,6 +122,17 @@ func ReaderDelivered(t testing.TB, ops Operators, bucket string, partition uint3
 	return info.Delivered.Stream
 }
 
+// AwaitReaderDelivered waits until partition's reader durable on bucket has delivered the message at
+// seq, or has started past it. A bucket that keeps one message a key loses a write once the next
+// write of the key lands, so a test whose reader must see each write of a key waits on each.
+func AwaitReaderDelivered(t testing.TB, ops Operators, bucket string, partition uint32, seq uint64) {
+	t.Helper()
+	testwait.Until(t, "the reader of "+bucket+" to read or start past the write it must see", func() (uint64, bool) {
+		got := ReaderDelivered(t, ops, bucket, partition)
+		return got, got >= seq
+	})
+}
+
 // BucketLast is bucket's stream's last sequence, read as the operator of its account.
 func BucketLast(t testing.TB, ops Operators, bucket string) uint64 {
 	t.Helper()
