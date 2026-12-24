@@ -1,4 +1,6 @@
--- This migration carries no way back. Older releases name the columns they use.
--- Leave the column in place to preserve the plan's explicit choice on roll-forward.
+-- Keep the column on rollback so a shallow roll-forward keeps the plan's explicit choices.
+-- A deeper rollback can drop plan_tasks. Forget this migration so roll-forward can restore the column.
+--
+-- delete from schema_version where version = 20261224173145;
 
-alter table plan_tasks add column does_not_merge boolean not null default false;
+alter table plan_tasks add column if not exists does_not_merge boolean not null default false;

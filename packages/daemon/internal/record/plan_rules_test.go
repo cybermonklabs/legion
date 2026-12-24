@@ -2,7 +2,6 @@ package record_test
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"testing"
 
@@ -215,13 +214,11 @@ func TestAnExplicitMergeOptOutSurvivesAnImageRollbackAndPlanCarry(t *testing.T) 
 			{Issue: planIssue, Generation: 1, Task: "inspection", PlanVersion: 1, State: TaskWaiting, DoesNotMerge: true},
 		}, nil)
 	})
-	if down, err := migrations.WayBack(version); err == nil {
-		_, err := st.Pool().Exec(ctx, down)
-		must(t, err)
-	} else if !errors.Is(err, migrations.ErrNoWayBack) {
-		t.Fatal(err)
-	}
-	_, err := st.Migrate(ctx)
+	down, err := migrations.WayBack(version)
+	must(t, err)
+	_, err = st.Pool().Exec(ctx, down)
+	must(t, err)
+	_, err = st.Migrate(ctx)
 	must(t, err)
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, true))
@@ -233,6 +230,24 @@ func TestAnExplicitMergeOptOutSurvivesAnImageRollbackAndPlanCarry(t *testing.T) 
 			if !p.TaskMerges("delivery") || p.TaskMerges("inspection") {
 				t.Fatalf("generation %d merges %v, want delivery without inspection", generation, p.MergingTasks())
 			}
+		}
+	})
+	_, err = st.Pool().Exec(ctx, down)
+	must(t, err)
+	_, err = st.Pool().Exec(ctx, `alter table plan_tasks drop column does_not_merge`)
+	must(t, err)
+	_, err = st.Migrate(ctx)
+	must(t, err)
+	inTx(t, st, func(tx pgx.Tx) {
+		v := PlanVersion{Issue: planIssue, Generation: 4, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: 4, Task: "delivery", PlanVersion: 1, State: TaskWaiting},
+			{Issue: planIssue, Generation: 4, Task: "inspection", PlanVersion: 1, State: TaskWaiting, DoesNotMerge: true},
+		}, nil)
+		p := readPlan(t, tx, planIssue, 4)
+		if !p.TaskMerges("delivery") || p.TaskMerges("inspection") {
+			t.Fatalf("plan after the table's merge option was recreated merges %v, want only delivery", p.MergingTasks())
 		}
 	})
 }
