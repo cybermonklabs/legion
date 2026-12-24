@@ -124,7 +124,6 @@
 //.github/scripts:release_push_fold_orphans	medium	moderate	-
 //.github/scripts:release_push_host_keys_test	medium	moderate	-
 //.github/scripts:release_push_test	medium	long	-
-//.github/scripts:release_tree_check_test	medium	moderate	-
 //.github/scripts:repo_paths_test	medium	moderate	-
 //.github/scripts:select_e2e_proofs_test	medium	moderate	-
 //.github/scripts:shellcheck_tree	medium	moderate	-
