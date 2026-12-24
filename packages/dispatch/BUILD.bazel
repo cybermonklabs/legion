@@ -1209,7 +1209,7 @@ bun_script_test(
         _MULTIPROCESS_RELEASE,
     ],
     directory = "packages/dispatch",
-    env = _MULTIPROCESS_RUNFILES | {
+    env = _BUILT_RUNFILES | {
         "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
         "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
     },
