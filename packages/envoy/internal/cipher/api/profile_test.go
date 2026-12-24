@@ -190,14 +190,6 @@ func TestTheGitHubAppFieldIsRefusedWithItsOwnCode(t *testing.T) {
 	}
 }
 
-// TestAProfileMintRefusalIs422ProfileMintRefused: a profile's scope the minter refuses
-// (secrets.ErrMintNarrowingRefused: an empty cut, or GitHub's 422) is answered 422
-// PROFILE_MINT_REFUSED on both routes: at the release, with nothing released, never the 502
-// MINT_FAILED of an App that failed; and at POST /v1/requests, where the check mint refuses it
-// before anybody is asked, as it refuses an account with no installation
-// (secrets.ErrMintNoInstallation). Each is logged at WARN as a refused scope, never as the
-// operator's mint failure, beside the record of the refusal the answer recorder writes for it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
