@@ -378,7 +378,7 @@ func TestTheGraphReadOfARunWithdrawnBeforeItsEndingAnswersWhatItsStreamWillAnswe
 		t.Fatalf("record the run: %v", err)
 	}
 	given := going.Hit{Kind: "comment", ID: comment.ID}
-	if err := rig.server.recordGoingPosts(ctx, run.ID, []going.Hit{given}, map[string]going.Body{given.Key(): {Passage: body}}); err != nil {
+	if err := rig.server.recordGoingPromptSources(ctx, run.ID, []going.Hit{given}, map[string]going.Body{given.Key(): {Passage: body}}); err != nil {
 		t.Fatalf("record the comment as given to run %s: %v", run.ID, err)
 	}
 	if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, going.Text("The note says "+phrase+".")); err != nil {

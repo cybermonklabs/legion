@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -307,28 +306,28 @@ func (s *server) goingWithdrawal(ctx context.Context, requestID string, state go
 	return goingEvent{Sequence: ending, Event: graphstore.RunWithdrawal}, nil
 }
 
-func (s *server) recordGoingPosts(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
-	var comments, messages []string
-	for _, hit := range hits {
-		if _, given := texts[hit.Key()]; !given {
-			continue
-		}
-		switch refs.ItemKind(hit.Kind) {
-		case refs.ItemComment:
-			comments = append(comments, hit.ID)
-		case refs.ItemMessage:
-			messages = append(messages, hit.ID)
-		}
-	}
-	if len(comments) == 0 && len(messages) == 0 {
+func (s *server) recordGoingPromptSources(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
+	if len(hits) == 0 {
 		return nil
 	}
+	kinds, ids, bodies := make([]string, len(hits)), make([]string, len(hits)), make([]bool, len(hits))
+	for i, hit := range hits {
+		kinds[i], ids[i] = hit.Kind, hit.ID
+		_, bodies[i] = texts[hit.Key()]
+	}
 	_, err := s.deps.Store.Pool.Exec(ctx, `
+		with hits as (
+			select kind, id, has_body from unnest($2::text[], $3::text[], $4::boolean[]) as h(kind, id, has_body)
+		), recorded as (
+			insert into going_request_sources (request_id, kind, source_id)
+			select $1::uuid, kind, id from hits
+			on conflict do nothing
+		)
 		insert into going_request_posts (request_id, comment_id, message_id)
-		select $1::uuid, post, null::uuid from unnest($2::uuid[]) as post
+		select $1::uuid, id::uuid, null::uuid from hits where kind = 'comment' and has_body
 		union all
-		select $1::uuid, null::uuid, post from unnest($3::uuid[]) as post
-	`, requestID, comments, messages)
+		select $1::uuid, null::uuid, id::uuid from hits where kind = 'message' and has_body
+	`, requestID, kinds, ids, bodies)
 	return err
 }
 

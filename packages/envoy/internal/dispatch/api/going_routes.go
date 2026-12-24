@@ -303,7 +303,8 @@ func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit
 		if err != nil {
 			return nil, err
 		}
-		if err := s.recordGoingPosts(ctx, requestID, hits, texts); err != nil {
+		// Titles reach the model even when a hit has no body or is never cited.
+		if err := s.recordGoingPromptSources(ctx, requestID, hits, texts); err != nil {
 			return nil, err
 		}
 		return texts, nil

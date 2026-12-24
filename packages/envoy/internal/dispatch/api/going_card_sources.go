@@ -12,6 +12,7 @@ import (
 
 const shortCardSources = `select data->>'kind', data->>'id'
   from going_events where request_id = $1::uuid and name = $2
+  union select kind, source_id from going_request_sources where request_id = $1::uuid
   union select 'comment', comment_id::text from going_request_posts
     where request_id = $1::uuid and comment_id is not null
   union select 'message', message_id::text from going_request_posts
