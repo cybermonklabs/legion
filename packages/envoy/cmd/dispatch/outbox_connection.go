@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -23,6 +24,7 @@ var errOutboxInboxRefused = errors.New("the NATS server refuses the outbox conne
 type outboxConnection struct {
 	*bus.Client
 	probe   string
+	refused atomic.Bool
 	mu      sync.Mutex
 	changed chan struct{}
 }
@@ -35,6 +37,7 @@ func dialOutbox(urls []string, lookup func(string) (string, bool), machineID str
 		return nil, err
 	}
 	c := &outboxConnection{Client: client, probe: inbox + ".ready", changed: make(chan struct{})}
+	c.refused.Store(true)
 	if _, err := client.SubscribeCore(c.probe, func(*nats.Msg) {}); err != nil {
 		client.Close()
 		return nil, fmt.Errorf("subscribe %s: %w", c.probe, err)
@@ -60,7 +63,7 @@ func (c *outboxConnection) wake() {
 }
 
 func (c *outboxConnection) refusal() error {
-	if c == nil || c.CoreSubOK() {
+	if c == nil || !c.refused.Load() {
 		return nil
 	}
 	return fmt.Errorf("%w: %s", errOutboxInboxRefused, c.probe)
@@ -69,7 +72,7 @@ func (c *outboxConnection) refusal() error {
 func (c *outboxConnection) watch(ctx context.Context, clk clock.Clock) {
 	ticks := clock.NewTicker(clk, outboxInboxCheckEvery, false)
 	defer ticks.Stop()
-	ready := c.Connected()
+	ready := c.observe()
 	for {
 		connection := c.Client.ConnectionChanged()
 		woke := false
@@ -83,11 +86,16 @@ func (c *outboxConnection) watch(ctx context.Context, clk clock.Clock) {
 			ticks.Next()
 			c.sendRefusedAgain()
 		}
-		if now := c.Connected(); woke || now != ready {
+		if now := c.observe(); woke || now != ready {
 			ready = now
 			c.wake()
 		}
 	}
+}
+
+func (c *outboxConnection) observe() bool {
+	c.refused.Store(c.CoreSubRefused())
+	return c.Connected()
 }
 
 func (c *outboxConnection) sendRefusedAgain() {

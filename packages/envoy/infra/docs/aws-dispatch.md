@@ -62,7 +62,22 @@ such a machine id at startup. Dispatch's outbox takes the replies to its sends u
 NATS names (each `.`, `/` or `\` written as `%` and two hex digits). A NATS server that grants
 Dispatch's connection by hand, such as an `aws:NatsService` `authorization` whose `noAuthUser`
 Dispatch becomes, must let it subscribe `_INBOX_envoy.dispatch.<N>.outbox.>`; under a grant that
-does not, Dispatch reports itself not ready and sends no event.
+does not, Dispatch's `/healthz` and `/readyz` answer `503` naming the refusal
+(`outbox_inbox_refused`, `outbox_inbox`) and Dispatch sends no event.
+
+Behind a `listener`, the target group checks `/healthz`, and the service keeps ECS's rolling
+defaults (a maximum of 200% and a minimum of 100% healthy), so the earlier task serves until a new
+one passes the check, and a release whose grant lacks that inbox never replaces it.
+ECS replaces a task that fails the check once the service's 120-second grace period has passed, so
+such a release keeps failing; the apply fails when its 15-minute wait for a steady service ends,
+and `<N>-unhealthy-targets` pages.
+The container's own health check, on which ECS also replaces a task, reads `/livez`, which answers
+while the process listens, so a refused inbox, the database and NATS never fail it, and a NATS that
+is down or unreachable fails neither check.
+On a tailnet there is no target group, and the service stops the earlier task before it starts
+the new one, so no check can hold a release back: the NATS server must grant Dispatch's inbox
+before a release of Dispatch that takes it rolls out, or the new task serves with an outbox that
+sends nothing until the grant does.
 
 ### Inputs
 

@@ -461,9 +461,6 @@ func (d *dispatchSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 			if err := json.Unmarshal(copy.Data, &own); err != nil {
 				t.Fatalf("%s: read the copy on %s: %v", publish.Path, copy.Subject, err)
 			}
-			// The topic send's Nats-Msg-Id is its row's form, which a reader without the row
-			// cannot derive; the second send replays the id the stream holds, and the envelope's
-			// own identity stays the event's whatever the form.
 			if want := "dispatch-" + own.SourceEventID; own.EventID != want || own.DedupeKey != want {
 				t.Errorf("%s: the copy on %s is event %s named %q with dedupe key %q, want %s for both", publish.Path, copy.Subject, own.SourceEventID, own.EventID, own.DedupeKey, want)
 			}

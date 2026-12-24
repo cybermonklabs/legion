@@ -320,7 +320,7 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			{Key: "mountPoints", Value: mounts},
 			{Key: "secrets", Value: secrets},
 			{Key: "healthCheck", Value: core.Object{
-				{Key: "command", Value: []string{"CMD-SHELL", "curl -sf http://$(hostname -i | cut -d' ' -f1):" + strconv.Itoa(dispatchPort) + "/healthz || exit 1"}},
+				{Key: "command", Value: []string{"CMD-SHELL", "curl -sf http://$(hostname -i | cut -d' ' -f1):" + strconv.Itoa(dispatchPort) + "/livez || exit 1"}},
 				{Key: "interval", Value: 30}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 30},
 			}},
 			{Key: "logConfiguration", Value: awslogs(group, region, s.name)},
@@ -481,7 +481,7 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 	dimensions := pulumi.StringMap{"TargetGroup": b.targetGroup.arnSuffix, "LoadBalancer": l.LoadBalancerArnSuffix}
 	if err := b.alarm("unhealthy-targets", &cloudwatch.MetricAlarmArgs{
 		Name: pulumi.String(s.physical("unhealthy-targets")),
-		AlarmDescription: pulumi.String("The Dispatch target is failing its health check. `/healthz` reports the database as well as the process, so the usual causes are the database being unreachable (`\"db\":false`) or the task not serving; read " +
+		AlarmDescription: pulumi.String("The Dispatch target is failing its health check, `/healthz`, which answers 503 when the database is unreachable (`\"db\":false`) or when the NATS server refuses the outbox's inbox (`outbox_inbox_refused`: Dispatch's NATS grant lacks its reply-prefix row, and the outbox sends nothing), or the task is not serving; read " +
 			logGroup + " and the service events."),
 		Namespace: pulumi.String("AWS/ApplicationELB"), MetricName: pulumi.String("UnHealthyHostCount"), Dimensions: dimensions,
 		Statistic: pulumi.String("Maximum"), Period: pulumi.Int(60), EvaluationPeriods: pulumi.Int(2), DatapointsToAlarm: pulumi.Int(1),

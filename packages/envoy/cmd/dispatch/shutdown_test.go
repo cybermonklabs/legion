@@ -688,16 +688,14 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	}
 	released()
 	testwait.Receive(t, "shutdown to return once the outbox stopped", done)
-	// The outbox gives the hold up by letting it lapse, which keeps the row and the build it
-	// names, so the next take by a process of this build reverts nothing.
-	var lapsed bool
+	var lapsedKeepingItsBuild bool
 	if err := observer.Pool.QueryRow(ctx, `
 		select expires_at <= now() and coalesce(build_holder = holder, false) from duty_holds where name = 'dispatch-outbox' and holder::text = $1
-	`, holder).Scan(&lapsed); err != nil {
+	`, holder).Scan(&lapsedKeepingItsBuild); err != nil {
 		t.Fatalf("read the stopped outbox's publisher hold row: %v", err)
 	}
-	if !lapsed {
-		t.Fatal("the publisher hold's row outlived the shutdown live: the outbox did not let it lapse before the pool closed")
+	if !lapsedKeepingItsBuild {
+		t.Fatal("the publisher hold's row outlived the shutdown live: the outbox did not let it lapse, keeping the build it names, before the pool closed")
 	}
 	if _, err := database.Pool.Exec(ctx, "select 1"); err == nil {
 		t.Fatal("shutdown left the pool open")

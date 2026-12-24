@@ -86,7 +86,8 @@ The three share one module, which pins their dependency versions, and one image;
   An event whose form an earlier pass or holder recorded goes by a single publish, never in a batch: it may be in flight, and on a stream with more than one copy a fast batch counts as stored a message whose earlier copy the stream has not committed yet.
   Each topic send goes under the `Nats-Msg-Id` form recorded on its row at its first topic send, so a resend by any process or build is a repeat the stream drops.
   The outbox sends on a NATS connection of its own whose replies come under `natsgrant.DispatchOutboxInbox`, outside `_INBOX.`, which only Dispatch's grant names: a fast batch takes any message on its inbox as the stream's answer, so no session may publish there.
-  While the server refuses that inbox's subscription the outbox sends nothing and Dispatch reports itself not ready.
+  From that inbox's first subscription until the server confirms it, and while the server refuses it, the outbox sends nothing and `/healthz` and `/readyz` answer 503, so a rollout whose grant lacks the row keeps the earlier release where the deployment starts the new one first.
+  No probe that restarts a process reads that state, and a lost or reconnecting connection changes neither status.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 

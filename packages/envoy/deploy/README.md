@@ -282,7 +282,14 @@ passes. Dispatch serves while NATS is down or refuses its credential, so a
 `200` alone would keep an image whose NATS connection fails; such an image is
 rolled back instead, as it was when Dispatch exited at boot without NATS. A
 NATS outage fails the check for the previous image too, so its rollback then
-reports that it did not become healthy. After health succeeds, the deployer
+reports that it did not become healthy. `/healthz` answers `503` while the
+NATS server refuses the outbox's inbox, which Dispatch's grant for
+`ENVOY_MACHINE_ID` must hold, so an image whose outbox would send nothing fails
+the check. The deployer then stops it, and rolls back only an image that left
+the applied migrations as they were (below); a release that adds a migration,
+as the one that brought the outbox's inbox does, stays stopped. So grant the
+row on the NATS hub before such a release reaches this deployment, as for
+`gcp:Dispatch` at one replica and `aws:Dispatch` on a tailnet. After health succeeds, the deployer
 reads `DISPATCH_SERVER_URL` from `compose/.env` and checks that `/auth/start`
 emits exactly `$DISPATCH_SERVER_URL/auth/callback`. It persists the new
 `ENVOY_IMAGE_TAG` only after both checks. A pull that fails keeps the previous image serving.
@@ -704,6 +711,8 @@ When NATS is enabled, provision `ENVOY_NOTIFICATIONS` on the bus before starting
 A shared Envoy listener creates it.
 If NATS confirms the stream is missing, Dispatch exits before serving.
 If NATS is unreachable or the stream read fails, Dispatch starts and checks again in the background.
+The service's health check reads `/healthz`, which answers `503` while Postgres does not answer or the NATS server refuses the outbox's inbox, so `docker compose ps` shows Dispatch unhealthy then.
+Docker restarts a container only when it exits, never for a failed health check, and no service here waits on Dispatch's health; the auto-deployer reads `/healthz` itself and stops a release that fails it ([Auto-deployer](#auto-deployer)).
 
 See the [Dispatch configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) for server settings.
 This table lists what this Compose deployment requires or sets.

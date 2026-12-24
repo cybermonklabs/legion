@@ -8,8 +8,8 @@ import (
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_OUTBOX_LANE_WINDOW": func(t *testing.T) {
 		const name = "DISPATCH_OUTBOX_LANE_WINDOW"
-		if boot := resolveWith(t, nil); boot.OutboxLaneWindow != 200 {
-			t.Errorf("unset: OutboxLaneWindow = %d, want 200", boot.OutboxLaneWindow)
+		if boot := resolveWith(t, nil); boot.OutboxLaneWindow != 0 {
+			t.Errorf("unset: OutboxLaneWindow = %d, want 0, which the outbox reads as its default", boot.OutboxLaneWindow)
 		}
 		for _, want := range []int{1, 1000} {
 			t.Run(strconv.Itoa(want), func(t *testing.T) {

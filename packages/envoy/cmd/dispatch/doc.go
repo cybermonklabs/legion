@@ -11,24 +11,35 @@
 // `GET /healthz`, `GET /livez` and `GET /metrics` run before the application router. They do not
 // resolve the caller address or return `400 FORWARDED_FOR_INVALID`.
 //
-// GET /healthz is the readiness probe. It needs no credential.
+// GET /healthz is the readiness probe of a server without DISPATCH_MIGRATE_STEP, and the probe
+// that gates envoy-infra's aws:Dispatch target group, the Compose health check and the
+// auto-deployer. It needs no credential.
 //
-// Postgres alone determines readiness. If it answers within store.HealthProbeTimeout, the response
-// is 200 and ok is true.
+// Postgres and the NATS server's refusal of the outbox connection's inbox determine readiness.
+// If Postgres answers within store.HealthProbeTimeout and no refusal stands, the response is 200
+// and ok is true.
 //
 // The probe uses the dedicated health pool, not the shared pool.
 //
 // If Postgres does not answer within the probe deadline, the response is 503 with db and ok false.
 // Dispatch logs the reason.
 //
+// While the NATS server refuses the subscription under the outbox connection's inbox, which
+// Dispatch's grant for ENVOY_MACHINE_ID must hold, the response is 503 with ok false and
+// outbox_inbox_refused naming the refused subject, and the outbox sends nothing. GET /readyz
+// answers 503 naming outbox_inbox at the same time. Both read the refusal as the connection's
+// watch last saw it, so neither waits on NATS. A lost, reconnecting or closed NATS connection is
+// no refusal: it changes neither status.
+//
 // Use /livez for liveness. A liveness probe on /healthz would restart processes during a database
-// outage.
+// outage or while the grant lacks the outbox's inbox.
 //
 // No other field changes ok or the status. A deploy check that needs NATS, file storage or sign-in
 // must check nats, files or signin separately.
 //
-// nats reports whether the publisher is connected. With DISPATCH_NATS_DISABLED=1 it is null. An
-// outage reports false without changing readiness. The outbox waits for the bus.
+// nats reports whether the publisher is connected, and outbox_nats whether the outbox's own
+// connection is. With DISPATCH_NATS_DISABLED=1 both are null. An outage reports false without
+// changing readiness. The outbox waits for the bus.
 //
 // The NATS client pings at bus.silentCutPingInterval. It declares the connection lost when
 // the next tick would exceed bus.silentCutMaxPingsOut. A silent cut makes nats report false

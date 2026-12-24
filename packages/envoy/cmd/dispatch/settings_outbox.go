@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
@@ -19,13 +18,12 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 func outboxLaneWindow(env settingValues) (int, error) {
-	raw := strings.TrimSpace(env.get(outboxLaneWindowSetting))
-	if raw == "" {
-		return outbox.DefaultLaneWindow, nil
+	value, err := positiveSetting(env, outboxLaneWindowSetting)
+	if err != nil {
+		return 0, err
 	}
-	value, err := strconv.Atoi(raw)
-	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || value < 1 || value > outbox.MaxLaneWindow {
-		return 0, fmt.Errorf("%s=%q (expected a whole number from 1 to %d)", outboxLaneWindowSetting, raw, outbox.MaxLaneWindow)
+	if value > outbox.MaxLaneWindow {
+		return 0, fmt.Errorf("%s=%d (expected at most %d)", outboxLaneWindowSetting, value, outbox.MaxLaneWindow)
 	}
 	return value, nil
 }

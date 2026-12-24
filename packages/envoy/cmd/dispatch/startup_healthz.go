@@ -215,7 +215,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			serviceTokensOK = &discovered
 		}
 		<-filesProbed
-		ok := databaseOK
+		ok := databaseOK && outboxRefused == nil
 		status := http.StatusOK
 		if !ok {
 			status = http.StatusServiceUnavailable

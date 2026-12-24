@@ -547,28 +547,35 @@ check the release prerequisites again, and the file store does not decide readin
 NATS decides it only through the outbox's own connection: while the server refuses the
 subscription under that connection's inbox, which Dispatch's grant for `ENVOY_MACHINE_ID` admits,
 `/readyz` answers `503` with `"missing":["outbox_inbox"]` and the outbox sends nothing.
-A NATS that is down or unreachable does not decide readiness.
+`/readyz` reads that refusal as the connection last saw it, at most two seconds earlier, so it
+answers without waiting on NATS.
+A NATS that is down, unreachable or reconnecting, or a connection that NATS closed, does not
+decide readiness.
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
 application routes, `/healthz` and those routes answer `503 NOT_READY`, a body with none of the
-fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers:
+fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers and
+the NATS server takes the outbox connection's inbox:
 
 ```json
 {"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox_refused":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
 ```
 
-- `ok` is whether this server can serve requests, the same as `db`.
+- `ok` is whether this server can serve requests: `db` is true and `outbox_inbox_refused` is
+  `null`. `envoy-infra`'s `gcp:Dispatch` readiness probe without `migrateStep`, `aws:Dispatch`'s
+  load balancer target group, the Compose health check and its auto-deployer read this status, so
+  a release whose grant lacks the outbox's inbox does not pass them.
 - `db` is whether Postgres answered within two seconds. When it does not, the answer is `503` with
   `db: false`.
 - `nats` is whether NATS is connected, or `null` when NATS is turned off. A server serves while NATS
   is down, so it never decides `ok` or the status, and a NATS that stops answering without closing
   the connection reads `false` within three seconds.
 - `outbox_nats` is whether the outbox's own NATS connection is connected, or `null` when NATS is
-  turned off. It never decides `ok` or the status.
+  turned off. It never decides `ok`, the status or readiness.
 - `outbox_inbox_refused` is the server's refusal of the subscription under the outbox
   connection's inbox, or `null` while the server takes it or NATS is turned off. While it is set,
-  `/readyz` answers `503` and the outbox sends nothing; it does not decide `ok` or the status of
-  `/healthz`.
+  `/healthz` answers `503` with `ok: false`, `/readyz` answers `503`, and the outbox sends
+  nothing. A connection that is lost, reconnecting or closed sets no refusal.
 - `missing_streams` is `[]` if the last stream read found `ENVOY_NOTIFICATIONS` and `["ENVOY_NOTIFICATIONS"]` if it confirmed the stream was missing.
   It is `null` when presence is unknown or NATS is turned off.
   It reports a cached result and does not decide `ok` or the status.
