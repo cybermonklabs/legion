@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    `files_all` is visible to `packages/pi-legion`, whose `rig_plugins` packs pi-envoy and pi-legion
+    from it in Bazel, as the daemon's plugin pack does.
+time: 2026-12-24T20:01:00Z
+custom:
+    Issue: infra-8094-controller-p0-work

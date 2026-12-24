@@ -4,7 +4,7 @@ set -euo pipefail
 me=install-plugin-profile
 refuse() {
   echo "$me: $*" >&2
-  echo "usage: $0 --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir>" >&2
+  echo "usage: $0 --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir> [--tarball <file>]" >&2
   exit 2
 }
 
@@ -18,6 +18,7 @@ have_home=
 have_dest=
 omp_spec=
 omp_path=
+tarball=
 while [ $# -gt 0 ]; do
   case "$1" in
   --package)
@@ -50,6 +51,11 @@ while [ $# -gt 0 ]; do
     omp_path=$2
     shift 2
     ;;
+  --tarball)
+    [ $# -ge 2 ] && [ -n "$2" ] || refuse "--tarball needs a value: the package's tarball, as lib/pack-plugin.sh packs it"
+    tarball=$2
+    shift 2
+    ;;
   *) refuse "unknown argument: $1" ;;
   esac
 done
@@ -69,6 +75,7 @@ if [ -n "$omp_path" ]; then
   esac
   [ -f "$omp_path" ] && [ -x "$omp_path" ] || refuse "--omp-path $omp_path is not an executable file"
 fi
+[ -z "$tarball" ] || [ -f "$tarball" ] || refuse "--tarball $tarball is not a file"
 
 trimmed=${profile#"${profile%%[![:space:]]*}"}
 trimmed=${trimmed%"${trimmed##*[![:space:]]}"}
@@ -112,7 +119,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack")
+[ -n "$tarball" ] || tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack")
 packed=$(tar xzOf "$tarball" package/package.json)
 name=$(jq -r .name <<<"$packed")
 version=$(jq -r .version <<<"$packed")

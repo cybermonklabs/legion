@@ -480,9 +480,13 @@
 #   SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST
 #                                 absolute executable paths for this checkout; historical
 #                                 Dispatch checkouts still build their own server
-#   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds for the current checkout when its
-#                                 prebuilt is missing or its tree changed; historical checkouts
-#                                 still build their own code
+#   SKILL_SCENARIOS_PREBUILT_PLUGINS  absolute directory holding pi-envoy.tgz and pi-legion.tgz,
+#                                 this checkout's two plugins as lib/pack-plugin.sh packs them:
+#                                 `profile` of this checkout installs them in place of a pack
+#                                 (cmd_profile, install-plugin-profile.sh --tarball)
+#   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds and plugin packs for the current
+#                                 checkout when its prebuilt is missing or its tree changed;
+#                                 historical checkouts still build their own code
 #   SKILL_SCENARIOS_SOURCE_FEATURES  the original source head's feature record, which
 #                                 `source-features` writes before any control's tree exists: it
 #                                 alone decides every arm's sets (owner-cases.ts ownerCasesSet),
@@ -925,7 +929,7 @@ cmd_profile() {
   on_exit "$(printf 'drop_unready_keys %q %q' "$P/ready" "$P/model-key")"
   printf '%s\n' "$co" >"$P/checkout"
   printf '%s\n' "$profile" >"$P/profile"
-  local commit installer_path=$PATH digest dockerfile=$co/packages/daemon/docker/worker.Dockerfile
+  local commit installer_path=$PATH digest dockerfile=$co/packages/daemon/docker/worker.Dockerfile plugins='' package packed
   commit=$(checkout_commit "$co") || fail "cannot read the commit of $co with jj or git"
   {
     printf 'checkout %s\n' "$co"
@@ -942,10 +946,16 @@ cmd_profile() {
   digest=$(worker_omp_digest "$dockerfile") ||
     fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
   [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")" "$digest"):$PATH
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" >"$P/install.log" 2>&1 ||
-    fail "install-plugin-profile.sh --package pi-envoy failed; see $P/install.log"
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" >>"$P/install.log" 2>&1 ||
-    fail "install-plugin-profile.sh --package pi-legion failed; see $P/install.log"
+  if { [ -n "${SKILL_SCENARIOS_PREBUILT_PLUGINS:-}" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$co"; then
+    plugins=${SKILL_SCENARIOS_PREBUILT_PLUGINS:-}
+    [ -d "$plugins" ] || fail "SKILL_SCENARIOS_PREBUILT_PLUGINS is missing or not a directory: $plugins"
+  fi
+  for package in pi-envoy pi-legion; do
+    packed=()
+    [ -z "$plugins" ] || packed=(--tarball "$plugins/$package.tgz")
+    PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package "$package" --profile "$profile" --home "$P/home" --dest "$P/$package" "${packed[@]}" >>"$P/install.log" 2>&1 ||
+      fail "install-plugin-profile.sh --package $package failed; see $P/install.log"
+  done
   if [ -n "$envoy_json" ]; then
     local agent=$P/home/.omp/profiles/$profile/agent
     mkdir -p "$agent"

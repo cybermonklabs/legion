@@ -243,6 +243,51 @@ describe("a setup that fails after install_model_route", () => {
     expect(readFileSync(path.join(keptProfile, "pin-sha256"), "utf8")).toBe(`${pinDigest}\n`);
   });
 
+  test("cmd_profile installs the given plugin tarballs for the checkout they were built from, and packs for any other", () => {
+    const plugins = freshDir("prebuilt-plugins");
+    const installs = (current: boolean) => {
+      const co = checkout();
+      const calls = path.join(co, "install-calls");
+      writeFileSync(
+        path.join(co, "scripts/e2e/lib/install-plugin-profile.sh"),
+        `printf '%s\\n' "$*" >>${JSON.stringify(calls)}\n`
+      );
+      const ran = bash(
+        [
+          "set -euo pipefail",
+          ...[
+            "fail",
+            "label_dir",
+            "on_exit",
+            "drop_unready_keys",
+            "install_model_route",
+            "route_model_line",
+            "worker_omp_digest",
+            "cmd_profile",
+          ].map(fn),
+          "checkout_commit() { printf 'fixture parents=base\\n'; }",
+          `current_prebuilt() { ${current ? "return 0" : "return 1"}; }`,
+          'work=$1 maps=$1/maps; cmd_profile probe "$2"',
+        ].join("\n"),
+        [freshDir("tarball-work"), co],
+        { ...routeEnv(), SKILL_SCENARIOS_PREBUILT_PLUGINS: plugins }
+      );
+      expect({ code: ran.code, stderr: ran.stderr }).toEqual({ code: 0, stderr: "" });
+      return readFileSync(calls, "utf8")
+        .trimEnd()
+        .split("\n")
+        .map((line) => line.replace(/ --home \S+ --dest \S+/, ""));
+    };
+    expect(installs(true)).toEqual([
+      `--package pi-envoy --profile skills --tarball ${plugins}/pi-envoy.tgz`,
+      `--package pi-legion --profile skills --tarball ${plugins}/pi-legion.tgz`,
+    ]);
+    expect(installs(false)).toEqual([
+      "--package pi-envoy --profile skills",
+      "--package pi-legion --profile skills",
+    ]);
+  });
+
   const judgeProfiles = [
     "set -euo pipefail",
     ...["fail", "on_exit", "drop_unready_keys", "judge_profiles"].map(fn),
@@ -288,6 +333,62 @@ test("batch-scored runs the label's text tests once only for a scenario whose ru
     stdout: "build\nbuild --compile\nbuild --compile\n",
     stderr: "",
   });
+});
+
+test("install-plugin-profile.sh --tarball installs that tarball and packs nothing", () => {
+  if (realJq === null) throw new Error("the fake Oh My Pi's plugin list needs jq");
+  const co = freshDir("tarball-install-checkout");
+  const lib = path.join(co, "scripts/e2e/lib");
+  mkdirSync(lib, { recursive: true });
+  cpSync(
+    path.join(root, "scripts/e2e/lib/install-plugin-profile.sh"),
+    path.join(lib, "install-plugin-profile.sh")
+  );
+  writeFileSync(path.join(lib, "pack-plugin.sh"), "echo 'pack-plugin.sh ran' >&2\nexit 9\n");
+  const packed = freshDir("tarball-install-pack");
+  mkdirSync(path.join(packed, "package"));
+  const manifest = '{"name":"@sjawhar/pi-envoy","version":"1.2.3"}\n';
+  writeFileSync(path.join(packed, "package/package.json"), manifest);
+  const tarball = path.join(packed, "pi-envoy.tgz");
+  childSpawn({ ...RIG_STEP, part: "tar -czf" }, ["tar", "-czf", tarball, "-C", packed, "package"]);
+  const home = freshDir("tarball-install-home");
+  mkdirSync(path.join(home, ".omp"));
+  const omp = path.join(freshDir("tarball-install-omp"), "omp");
+  writeFileSync(
+    omp,
+    [
+      "#!/usr/bin/env bash",
+      'case "$1 $2" in',
+      '"plugin install") printf %s "$3" >"$HOME/installed" ;;',
+      `"plugin list") ${realJq} -cn --arg path "$(<"$HOME/installed")" '{npm: [{name: "@sjawhar/pi-envoy", version: "1.2.3", enabled: true, path: $path}]}' ;;`,
+      "*) exit 2 ;;",
+      "esac",
+      "",
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+  const dest = path.join(freshDir("tarball-install-dest"), "pi-envoy");
+  const installed = bash('bash "$1/scripts/e2e/lib/install-plugin-profile.sh" "${@:2}"', [
+    co,
+    "--package",
+    "pi-envoy",
+    "--profile",
+    "rig-tarball",
+    "--home",
+    home,
+    "--dest",
+    dest,
+    "--omp-path",
+    omp,
+    "--tarball",
+    tarball,
+  ]);
+  expect({ code: installed.code, stdout: installed.stdout }).toEqual({
+    code: 0,
+    stdout: `${dest}/package.json\n`,
+  });
+  expect(installed.stderr).not.toContain("pack-plugin.sh ran");
+  expect(readFileSync(path.join(dest, "package.json"), "utf8")).toBe(manifest);
 });
 
 describe("safe_url", () => {
