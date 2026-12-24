@@ -249,6 +249,7 @@ go_test(
         "worker_closed_test.go",
         "worker_event_confirmations_test.go",
         "worker_event_lane_writes_test.go",
+        "worker_event_owed_age_test.go",
         "worker_event_refusals_test.go",
         "worker_events_test.go",
         "working_copy_test.go",
@@ -295,6 +296,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_test.tsv",
 )
 
 # keep
@@ -308,6 +310,7 @@ go_test_part(
     ],
     services = [],
     tags = [],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_table_pins_test.tsv",
 )
 
 # keep

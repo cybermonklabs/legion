@@ -22,7 +22,6 @@ func floorHarness(t *testing.T) *harness {
 	return h
 }
 
-// A session registered at or above the task's floor is sent the task, as any task.
 func TestAMarkedTaskGoesToASessionAtOrAboveItsFloor(t *testing.T) {
 	t.Parallel()
 	for _, floor := range []int{floorContract, olderContract} {
@@ -39,11 +38,6 @@ func TestAMarkedTaskGoesToASessionAtOrAboveItsFloor(t *testing.T) {
 	}
 }
 
-// A session registered below the task's floor whose plugin no relaunch of this daemon can move is
-// sent nothing: the task stays owed, unconfirmed, with its floor, and the process is not replaced.
-// That holds for a claim whose launch installs no plugin (a Claude Code worker under Kubernetes runs
-// its image's own) and for a daemon that knows no plugin to relaunch onto. The same session is
-// still sent a task with no floor, as before: the floor alone holds the marked task back.
 func TestAMarkedTaskIsNeverSentToAnOlderPluginNoRelaunchCanMove(t *testing.T) {
 	t.Parallel()
 	for name, unmovable := range map[string]func(*harness){
@@ -82,12 +76,6 @@ func TestAMarkedTaskIsNeverSentToAnOlderPluginNoRelaunchCanMove(t *testing.T) {
 	}
 }
 
-// A task held for a session below its floor is judged once per delivery: the claim's install is
-// read at most once for it, and the stale-plugin check, which would read the install again, is not
-// asked, because the floor holds the task whatever that check reads. Here the launch installs no
-// plugin, so no relaunch can move the session, and the later sends of the same task read nothing.
-// Its red (prs2-red-floor-once-15905aaa): this test at 15905aaa, where the stale-plugin check
-// runs first and both read the install at every send.
 func TestAFlooredTaskReadsTheClaimsInstallOncePerDelivery(t *testing.T) {
 	t.Parallel()
 	h := floorHarness(t)
@@ -117,10 +105,6 @@ func TestAFlooredTaskReadsTheClaimsInstallOncePerDelivery(t *testing.T) {
 	}
 }
 
-// A marked task held for a session below its floor goes with the relaunch that moves the session
-// onto this daemon's plugin: the old process is sent nothing, the stale-plugin lane's relaunch
-// replaces it, and the replacement, registered on this daemon's contract, is sent the task at its
-// ready.
 func TestAMarkedTaskToAnOlderPluginGoesWithTheRelaunchThatMovesIt(t *testing.T) {
 	t.Parallel()
 	h := floorHarness(t)
@@ -143,14 +127,6 @@ func TestAMarkedTaskToAnOlderPluginGoesWithTheRelaunchThatMovesIt(t *testing.T) 
 	}
 }
 
-// A launch made for a marked task whose process registers a plugin below the task's floor is taken
-// as any launch: no refusal answers its registration or its ready, and the claim does not fail. The
-// task stays held, with its floor, and is not sent to the older plugin (gatePluginTask). Here the
-// launch installs no plugin (a Claude Code worker under Kubernetes runs its image's own), so no
-// relaunch can move the session, and the task waits for a launch that can.
-//
-// Its control (prs2-plant-floor-refusal.patch): a refusal of a registration below the held task's
-// floor put back, under which the registration is refused.
 func TestARegistrationBelowAHeldTasksFloorIsAcceptedAndTheTaskStaysHeld(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, floorContract)
