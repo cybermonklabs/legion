@@ -63,14 +63,15 @@ private theorem reserveChild (merge : OpaqueMerge.State) :
       s.fleet.fleet.admission.precedesOrTies 1 .needsGrant i route := by
     intro i x route ⟨⟨found, _, allowed⟩, routeOK, _⟩
     have same : i = 1 := by
-      by_contra! other
-      change put (fun _ => none) 1 (some ⟨child.row.basis, true⟩) i = some _ at allowed
-      simp [put, other] at allowed
+      by_cases same : i = 1
+      · exact same
+      · change put (fun _ => none) 1 (some ⟨child.row.basis, true⟩) i = some _ at allowed
+        simp [put, same] at allowed
     subst i
     have exact := Option.some.inj found
     subst x
     cases route with
-    | needsGrant => exact Nat.le_refl _
+    | needsGrant => Admission.State.precedesSelf _ _ _
     | alreadyWorking => rcases routeOK with x | x | x | x <;> cases x
   refine admissionEdge s (.reserve 3) _ .daemon (.reserve _ 1 3 child .needsGrant candidate (Nat.zero_lt_succ _) rfl priority)
     trivial ⟨0, rfl⟩ trivial trivial rfl rfl ⟨trivial, trivial⟩ ?_
@@ -101,15 +102,35 @@ private theorem reserveChild (merge : OpaqueMerge.State) :
   · rintro _ ⟨kind, _⟩ committed
     cases kind <;> cases committed
 
+private def blockerAdded : RuleRunner.EligibilityVerdict :=
+  ⟨1, ⟨child.row.basis, false⟩, .blockerEdit 0, 1, some .add⟩
+
 private def rejectedEligibility (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := reserved merge
   let a := s.fleet.fleet.admission
-  afterAdmission s (.eligibility 1) {a with eligibility := put a.eligibility 1 (some ⟨child.row.basis, false⟩)}
+  let next := afterAdmission s (.eligibility 1) {a with eligibility := put a.eligibility 1 (some blockerAdded.eligibility)}
+  {next with native := {next.native with
+    blockers := fun i => if i = 1 then [0] else s.native.blockers i
+    lastVerdict := put s.native.lastVerdict 1 (some 1)}}
 
 private theorem recheckChild (merge : OpaqueMerge.State) :
-    RuleRunner.Step Original (reserved merge) .dispatch (.fleet (admissionLabel (.eligibility 1)))
-      (rejectedEligibility merge) := by
-  refine admissionEdge _ _ _ _ (.eligibility _ 1 child false rfl) trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩ ?_
+    RuleRunner.Step Original (reserved merge) .dispatch (.eligibility blockerAdded) (rejectedEligibility merge) := by
+  let s := reserved merge
+  have authorized : blockerAdded.authorized s := by
+    refine ⟨rfl, ?_, child, rfl, rfl, (by decide : 1 ≠ 0), (by intro h; cases h), (by intro h; cases h)⟩
+    constructor
+    · intro h; cases h
+    · intro ready
+      obtain ⟨row, present, terminal | ⟨pr, _, recorded, _⟩⟩ := ready 0 (List.mem_cons_self ..)
+      all_goals
+        change some parent = some row at present
+        have same := Option.some.inj present
+        subst row
+      · cases terminal
+      · cases recorded
+  refine .eligibility s blockerAdded authorized
+    (.native (.base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 1 child false rfl) trivial trivial) trivial trivial))
+    rfl (Or.inl ⟨(by intro h; cases h), rfl⟩) (by intro i h; cases h) ?_
   refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro _ ⟨kind, _⟩ _ written; cases kind <;> cases written
   · rintro _ ⟨kind, _⟩ written; cases kind <;> cases written
@@ -129,8 +150,10 @@ private theorem fenceParent (merge : OpaqueMerge.State) :
 private def refusedChild (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := parentFenced merge
   let a := s.fleet.fleet.admission
-  afterAdmission s (.reply 3) {a with world := (a.answer reservation).2,
-    replies := put a.replies 3 (some (a.answer reservation).1)}
+  afterAdmission s (.reply 3) {
+    a with
+    world := (a.answer reservation).2
+    replies := put a.replies 3 (some (a.answer reservation).1) }
 
 private theorem refuseChild (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (parentFenced merge) .dispatch (.fleet (admissionLabel (.reply 3))) (refusedChild merge) := by
@@ -164,7 +187,7 @@ have not changed. The actual parent fence does not snapshot it. -/
 theorem refusedChildReservationReopensUntabledParentDuty (merge : OpaqueMerge.State) :
     ∃ initial held checked fenced refused released,
       RuleRunner.Step Original initial .daemon (.fleet (admissionLabel (.reserve 3))) held ∧
-      RuleRunner.Step Original held .dispatch (.fleet (admissionLabel (.eligibility 1))) checked ∧
+      RuleRunner.Step Original held .dispatch (.eligibility blockerAdded) checked ∧
       RuleRunner.Step Original checked .dispatch (.drain (.fence 0 .a1)) fenced ∧
       RuleRunner.Step Original fenced .dispatch (.fleet (admissionLabel (.reply 3))) refused ∧
       RuleRunner.Step Original refused .daemon (.fleet (admissionLabel (.release 3))) released ∧
