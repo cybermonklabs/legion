@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/config_test.go
-//
-// ~/.config/agent-secrets/config: the settings a process started with no environment of its own
-// (a systemd unit, a cron job) reads in place of the variables it was not given, as the AWS CLI
-// reads ~/.aws/config. A variable that is set wins over the file, and an empty one counts as unset.
 package main
 
 import (
@@ -14,9 +9,6 @@ import (
 	"testing"
 )
 
-// writeClientConfig points HOME at a directory of the test's own holding content as its
-// agent-secrets config file, and answers the file's path. The settings run read stay loaded for
-// the test alone.
 func writeClientConfig(t *testing.T, content string) string {
 	t.Helper()
 	home := t.TempDir()
@@ -32,7 +24,6 @@ func writeClientConfig(t *testing.T, content string) string {
 	return path
 }
 
-// unsetenv unsets name for the rest of t, restoring it after.
 func unsetenv(t *testing.T, name string) {
 	t.Helper()
 	t.Setenv(name, "")

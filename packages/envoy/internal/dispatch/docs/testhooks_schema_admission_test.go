@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -14,8 +14,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// The admission loop closes an already authenticated socket when a live process joins that
-// cannot read what the page creates. The test advances the service's clock, not the registry.
 func TestTheScheduledSchemaRecheckClosesANoLongerWritableSocket(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -46,7 +44,6 @@ func TestTheScheduledSchemaRecheckClosesANoLongerWritableSocket(t *testing.T) {
 	requireRevokedClose(t, connection, "the previously writable page's socket")
 }
 
-// A service built without test hooks refuses the count, as every test hook does.
 func TestSchemaRechecksAreRefusedWithoutTestHooks(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)

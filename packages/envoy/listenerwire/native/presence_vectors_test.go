@@ -100,11 +100,6 @@ func presenceFields(p native.Presence) map[string]any {
 	return m
 }
 
-// Each presence decodes to its record and encodes back to its exact bytes; two instances of one
-// session have two keys, and a missing instance id keeps <sid>._ and instance_missing with no id
-// made up; every refused value, a client timestamp among them, is refused, for its reason where it
-// names one, a body that is not UTF-8 and two unknown fields among them; and a refusal names the
-// first of two unknown fields in sorted order on every read, whatever order Go's map yields.
 func TestPresenceVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {

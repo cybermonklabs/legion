@@ -1,11 +1,3 @@
-// grant_readers_test.go holds the two checks of the statements that read grants for one
-// enrollment, one request or a person's grants among the broker's live grants (enrollmentRequestsQuery,
-// getRequestQuery, grantsForApproverQuery, proxyGrantsOfEnrollmentQuery, withholdReadQuery,
-// withholdWriteQuery and enrollmentHoldsForItsSession): that each answers the same rows in the
-// same order as its frozen reference statement on every state a broker writer produces, and that
-// each plan reads grants through an index and reads no grant the statement does not answer for,
-// where the reference statement, as main wrote it, reads every expired grant of the enrollment,
-// or every grant of the broker.
 package requests
 
 import (

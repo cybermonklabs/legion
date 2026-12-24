@@ -2,11 +2,8 @@ package sessionanswers
 
 import "github.com/sjawhar/envoy/internal/dispatch/model"
 
-// Older hosts record this before handoff: Claude Code writes an attempt error, and Oh My Pi
-// writes a reply. A generic transport failure is not a command outcome.
 const stoppedBeforeCommand = "The message was not sent: this session closed before the command ran."
 
-// Claude Code stores final output as a follow-up to this notice, not as the attempt's reply_id.
 const commandWaitingSuffix = " is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply."
 
 const (
@@ -16,12 +13,6 @@ const (
 	notKnown = `'` + string(model.SessionAnswerCommandNotKnown) + `'`
 )
 
-// legacyReplyOutcome returns only a scalar for a recognized host reply r, or NULL. No
-// unframed output is evidence. In particular the model and thinking refusals are specific
-// to their command; the output rejection says that Dispatch refused the output, not the run.
-// A nameless slash needs Claude's command.run-specific refusal: Oh My Pi can refuse the same
-// line as a model prompt, which proves no command outcome.
-// Current and older hosts wrap lost mod acknowledgments in "was not run". That proves no refusal.
 const legacyReplyOutcome = `case
 	when r.body in ('` + stoppedBeforeCommand + `', 'The message was not sent: this session is no longer the one open here.') then ` + notSent + `
 	when r.body like 'Your command ran, and Dispatch refused its output: _%' then ` + ran + `
@@ -51,15 +42,11 @@ const legacyReplyOutcome = `case
 	when cmd.head = '/compact' and starts_with(r.body, 'Compaction complete') then ` + ran + `
 	end`
 
-// The host ends the name at a colon and trims JavaScript whitespace from the argument.
 const (
 	modelQuery  = `m.body ~ U&'^/models?:?[` + model.JavaScriptWhitespaceSQL + `]*$'`
 	effortQuery = `m.body ~ U&'^/effort:?[` + model.JavaScriptWhitespaceSQL + `]*$'`
 )
 
-// A shell report echoes the exact stored Send before a blank line. Its refusal is outside a
-// fence. Use the first occurrence of the opening fence in the output as the closing candidate;
-// words inside stdout cannot be mistaken for a refusal.
 const legacyShellOutcome = `
 	select case
 		when report like 'The command was not run: _%' then ` + refused + `

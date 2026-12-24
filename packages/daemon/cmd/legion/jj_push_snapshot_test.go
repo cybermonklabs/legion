@@ -8,31 +8,11 @@ import (
 	"testing"
 )
 
-// The tests in this file are more of the step's (jj_push_test.go): those of its one snapshot of
-// the working copy, which it takes before it changes a commit or a word of the push, or before its
-// first read where git moved HEAD or a branch (jj_push_git_test.go), and which is then the push's
-// one snapshot: the order of the step's commands around that snapshot and the real push, the
-// role's own --ignore-working-copy, and a descendant of the working copy whose write no command
-// has snapshotted, with the helpers they use. descendant serves jj_push_race_test.go too, and
-// opsSince jj_push_test.go. As jj_push_test.go does, the file names nothing the step's change
-// adds, so it compiles and runs at the base too.
-
-// rolePushWaitingIgnoredForms are the waiting forms that send @ by legion/K-1 with the role's own
-// --ignore-working-copy, before the subcommand pair and after it: the push takes no snapshot, and
-// sends @ without the write.
 var rolePushWaitingIgnoredForms = []rolePushWaitingForm{
 	{name: "--bookmark on @ with --ignore-working-copy", args: []string{"--ignore-working-copy", "git", "push", "--bookmark", "legion/K-1"}, ref: "legion/K-1", bookmark: true},
 	{name: "--bookmark on @ with --ignore-working-copy after git push", args: []string{"git", "push", "--ignore-working-copy", "--bookmark", "legion/K-1"}, ref: "legion/K-1", bookmark: true},
 }
 
-// descendant makes the state of the rows of a descendant of the working copy: P on main, which the
-// reviewer made with the implementer's trailer; E on P and Y on E, which the implementer made with
-// its own trailer, under be and by; Q on main, which the reviewer made with the implementer's
-// trailer, under bq; each bookmark tracked, which origin holds at the seed; @ brought back to E by
-// jj edit, as restoreWorkspace (internal/launcher/restore.go) brings a saved working copy back; and
-// a write in E that no command has snapshotted. The implementer's mine() then names Y and E, which
-// descendant checks, and once the step has rewritten P, P too, and Q too once it has rewritten Q,
-// which heads(mine()) then names beside Y.
 func (f *rolePushFixture) descendant() (p, e, y, q rolePushChange) {
 	f.t.Helper()
 	impl, rev := rolePushImplementer, rolePushReviewer
@@ -54,18 +34,11 @@ func (f *rolePushFixture) descendant() (p, e, y, q rolePushChange) {
 	return p, e, y, q
 }
 
-// rolePushDescendantRows are the pushes of a descendant of the working copy whose write no command
-// has snapshotted (rolePushFixture.descendant, and a state of a row's own where it has nothing to
-// rewrite), each pushed by the implementer.
 func rolePushDescendantRows() []rolePushNamedRow {
 	impl, rev := rolePushImplementer, rolePushReviewer
-	// written is c as origin holds it after the push: with the write, and the implementer's
-	// author.
 	written := func(c rolePushChange) rolePushCommit {
 		return rolePushCommit{change: c.change, author: impl, file: "waiting.txt", content: rolePushWaitingContent}
 	}
-	// rewritten is c as origin holds it after the push through the form's jj, with the
-	// implementer's author, and held as it holds it after jj alone's, as it was.
 	rewritten := func(c rolePushChange) rolePushCommit { return rolePushCommit{change: c.change, author: impl} }
 	held := func(c rolePushChange) rolePushCommit {
 		return rolePushCommit{change: c.change, author: rev, commit: c.commit}
@@ -74,9 +47,6 @@ func rolePushDescendantRows() []rolePushNamedRow {
 		return rolePushRewrite{role: "implementer", author: impl, change: c.change, old: c.commit}
 	}
 	return []rolePushNamedRow{
-		// -r sends each bookmark that points at a commit it names: be on E and by on Y, and not bq
-		// on Q, which stays where track put it, the seed. mine() names P too once the step has
-		// rewritten it, so the real push gets the ids of Y and of @.
 		{name: "-r mine(), mine() naming E on be and Y on by, @ brought back to E with a waiting write", alone: true, setup: func(f *rolePushFixture) ([]string, rolePushWant, rolePushWant) {
 			p, e, y, q := f.descendant()
 			refs := func(under rolePushCommit) []rolePushRef {
@@ -93,8 +63,6 @@ func rolePushDescendantRows() []rolePushNamedRow {
 			alone := rolePushWant{refs: refs(held(p)), same: map[string]rolePushIdentity{p.commit: rev, q.commit: rev}}
 			return []string{"git", "push", "-r", "mine()"}, want, alone
 		}},
-		// -b bq sends Q, which the step rewrites with P: heads(mine()) names Q too after the step,
-		// so the real push gets n as the id of Y. be and by stay where track put them, the seed.
 		{name: "-b bq --named n=heads(mine()), heads(mine()) naming Y, @ brought back to E with a waiting write", alone: true, setup: func(f *rolePushFixture) ([]string, rolePushWant, rolePushWant) {
 			p, e, y, q := f.descendant()
 			refs := func(underY, onQ rolePushCommit) []rolePushRef {
@@ -111,12 +79,6 @@ func rolePushDescendantRows() []rolePushNamedRow {
 			alone := rolePushWant{refs: refs(held(p), held(q)), same: map[string]rolePushIdentity{p.commit: rev, q.commit: rev}}
 			return []string{"git", "push", "-b", "bq", "--named", "n=heads(mine())"}, want, alone
 		}},
-		// E on main under be and Y on E under by, both the implementer's with its own trailer, and
-		// H, Y's first commit, which a describe of Y hid: H stands for Y, its change's one visible
-		// commit, and the step has no commit to rewrite. -c of H changes a word of the push all the
-		// same, so the step takes the push's one snapshot first, which rebases Y onto E with the
-		// write, and gives the push the id of that Y. jj alone pushes H itself, and so has no row.
-		// The snapshot family's check that the two forms agree (rolePushNamedRow.bothForms).
 		{name: "-c <a hidden commit id of Y>, nothing to rewrite, @ brought back to E with a waiting write", bothForms: true, setup: func(f *rolePushFixture) ([]string, rolePushWant, rolePushWant) {
 			f.track("be")
 			f.track("by")
@@ -141,29 +103,11 @@ func rolePushDescendantRows() []rolePushNamedRow {
 	}
 }
 
-// A push that names a descendant of @ sends it as the step left it, with a write in @ that no
-// command has snapshotted: where the step has a commit or a word to change, it takes the push's one
-// snapshot first, and the real push then runs with --ignore-working-copy and takes no snapshot of
-// its own, so every commit id the step reads, Y's among them, names the commit the real push sees
-// (rolePushDescendantRows). Over P, the other role's commit with the implementer's trailer, E on P
-// under be and Y on E under by, the implementer's, and Q on main under bq, the other role's with
-// the implementer's trailer, with @ brought back to E by jj edit and a write in E, `-r mine()`
-// sends be and by, and `-b bq --named n=heads(mine())` puts n on Y, which the step gives the push
-// as its id, each commit of E's and Y's with the write. The push exits 0, origin holds the refs the
-// row names and no other beside main, P and Q, where sent, with the implementer's author, the step
-// prints each rewrite and the line of the ids, and no change is divergent; jj alone, on a twin
-// state made the same way, sends the same refs with the write, P and Q as they were. Over E on main
-// and Y on E alone, with nothing to rewrite, `-c <H>`, H the commit of Y that a describe hid, sends
-// Y as the step's one snapshot rebased it, with the write: the step takes that snapshot (a
-// recording jj ahead of the real one sees one command of the step's with no
-// --ignore-working-copy), runs no metaedit, prints the line of H's id, and no change is divergent.
 func TestADescendantOfTheWorkingCopyGoesWithItsWaitingWrite(t *testing.T) {
 	t.Parallel()
 	rolePushRunNamed(t, rolePushDescendantRows())
 }
 
-// opsSince is the description of each operation after op, an operation id, in the repository's
-// log, the newest first.
 func (f *rolePushFixture) opsSince(op string) []string {
 	f.t.Helper()
 	var descriptions []string
@@ -179,38 +123,8 @@ func (f *rolePushFixture) opsSince(op string) []string {
 }
 
 // If this test fails because it is brittle, delete it.
-// The step's jj commands run one after another, and the real push starts after the last of them
-// ends (a recording jj ahead of the real one writes when each starts and ends), each push with a
-// write in @ that no command has snapshotted. With a commit to rewrite, @ by the other role in each
-// waiting form, the recording jj sees one command of the step's with no --ignore-working-copy, its
-// snapshot, and none after the step's first metaedit, and the real push runs with
-// --ignore-working-copy as its first word, once, so that the step's snapshot is the push's one
-// snapshot (check); the repository's operation log holds that one snapshot, older than each
-// metaedit of the step; and the remote gets the write in the commit the step printed. What that
-// snapshot prints on standard error reaches the role once, as jj alone's push prints it, though
-// the stand-in that prints it runs at every command that takes a snapshot, a real push without
-// --ignore-working-copy among them; with the role's own --quiet, that snapshot runs with --quiet
-// too, and a line that --quiet silences, as jj's of the descendants of @ it rebased, never reaches
-// the role. A snapshot of an @ outside the push, with an empty author, runs with the push's own
-// --config user.email, which so becomes @'s author's email, as jj alone's push would leave it.
-// With nothing to rewrite, @ by its trailer's role, every command of the step's carries
-// --ignore-working-copy, the real push carries none, as the role wrote none, and the one snapshot
-// is the real push's own. Where the push takes a snapshot of its own, the step compares git's
-// HEAD and branches with jj's, which git left as jj's commands set them, with reads that carry
-// --ignore-working-copy (checkCompared); where it takes none, the step compares nothing. With the
-// role's own --ignore-working-copy, before the subcommand pair or after it, and a commit to
-// rewrite, every command of the step's carries --ignore-working-copy, the real push carries that
-// flag once, as the role wrote it, and the push adds no snapshot: the remote gets @ with the
-// implementer's author and without the write, as jj alone, on a twin state made the same way,
-// sends @ without the write, with its author as it was, and adds no snapshot either.
 func TestTheStepsCommandsRunOneAfterAnother(t *testing.T) {
 	t.Parallel()
-	// Each row is a push of a state that setup makes, which answers the push's arguments and what
-	// it leaves, or, where setup is nil, of a waiting form (rolePushFixture.waiting); whether the
-	// step has a commit to rewrite; the recording jj's behaviour, rolePushRecords where it is "";
-	// and, where after is not nil, more that the row checks of what the push left and printed.
-	// bothForms runs the row in each form (rolePushForEach): the row with a --config of the role's,
-	// which the pod's wrapper reads too, is this test's check that the two forms agree.
 	type row struct {
 		name      string
 		form      rolePushWaitingForm
@@ -225,8 +139,6 @@ func TestTheStepsCommandsRunOneAfterAnother(t *testing.T) {
 		rows = append(rows, row{name: waiting.name, form: waiting, rewrite: true})
 	}
 	for _, waiting := range rolePushWaitingIgnoredForms {
-		// A global flag in front of the command word is the expansion's (jjCommandWord in a pane,
-		// command_word in a pod), so that row runs in both forms.
 		rows = append(rows, row{name: waiting.name + ", a commit to rewrite", form: waiting, rewrite: true, bothForms: waiting.args[0] == "--ignore-working-copy"})
 	}
 	const another = "another@example.invalid"
@@ -264,7 +176,6 @@ func TestTheStepsCommandsRunOneAfterAnother(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			// ignores is whether the push takes no snapshot of its own.
 			ignores := slices.Contains(row.form.args, "--ignore-working-copy")
 			setup := row.setup
 			if setup == nil {
@@ -320,7 +231,6 @@ func TestTheStepsCommandsRunOneAfterAnother(t *testing.T) {
 						t.Errorf("the real push started at %d, before the step's %q ended at %d", push.start, call.args, call.end)
 					}
 				}
-				// Newest first: an operation after the snapshot's index is older than it.
 				ops := f.opsSince(before)
 				taken := slices.Index(ops, "snapshot working copy")
 				switch {

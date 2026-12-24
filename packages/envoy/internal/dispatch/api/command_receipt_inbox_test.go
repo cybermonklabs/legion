@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// acceptedSendAnswered: alice sends body to s1 as a Send, s1 accepts attempt 1 as its user turn
-// (as pi-envoy does before it runs a typed command) and answers it with reply, carrying the
-// command outcome when one is given (pi-envoy's typedInputAnswer).
 func acceptedSendAnswered(t *testing.T, body, reply, outcome string) (http.Handler, string) {
 	t.Helper()
 	live := true
@@ -37,9 +34,6 @@ func acceptedSendAnswered(t *testing.T, body, reply, outcome string) (http.Handl
 	return handler, root.ID
 }
 
-// A live-view command receipt is not an Inbox row: the person ran /model from the live view, the
-// session took it as a turn and answered with the command's printout, and the Inbox lists no row
-// for it in any state.
 func TestLiveViewCommandReceiptIsNoInboxRow(t *testing.T) {
 	t.Parallel()
 	handler, root := acceptedSendAnswered(t, "/model claude-sonnet", "Model: claude-sonnet", "ran")
@@ -51,8 +45,6 @@ func TestLiveViewCommandReceiptIsNoInboxRow(t *testing.T) {
 	}
 }
 
-// Control: the same setup, same login and same reads list an accepted Send's ordinary answer,
-// so the probe's reads can see an accepted root's row.
 func TestAcceptedSendAnswerIsAnInboxRow(t *testing.T) {
 	t.Parallel()
 	handler, root := acceptedSendAnswered(t, "Why are you flooded?", "Because of the fan-out.", "")

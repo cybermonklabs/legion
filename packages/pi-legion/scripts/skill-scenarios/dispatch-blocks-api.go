@@ -15,23 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// SkillScenariosRefusal is the status and the body every /api/v1 route answers err with
-// (writeHandlerError, called by the glue's form).
 func SkillScenariosRefusal(err error) (int, []byte) {
 	answer := httptest.NewRecorder()
 	skillScenariosWriteHandlerError(answer, err)
 	return answer.Code, answer.Body.Bytes()
 }
 
-// SkillScenariosKindMismatch is the upload route's own refusal of a different artifact kind.
 func SkillScenariosKindMismatch(name string, artifact model.Artifact, kind string) error {
 	return artifactKindMismatch(name, artifact, kind)
 }
 
-// SkillScenariosDocumentRole is the role a document of kind at slug on issue key takes, as the
-// upload route reads it (documentRole), or nil where it takes none: a role file's conversion and
-// the role repair of a held document (storeArtifact) ask it. Its target names the issue alone: of
-// artifactTarget, documentRole reads IssueKey and no other member.
 func SkillScenariosDocumentRole(key, kind, slug string) *string {
 	return documentRole(artifactTarget{IssueKey: &key}, kind, slug)
 }
@@ -44,13 +37,6 @@ type skillScenariosFileRoundTrip interface {
 	postFileRoundTrip(w http.ResponseWriter, r *http.Request)
 }
 
-// SkillScenariosRoundTrip is the status, the headers and the body route, one of Dispatch's two
-// round trips named by its method and pattern, answers body with: its own handler
-// (postMarkdownRoundTrip, postFileRoundTrip) given body as a JSON request whose caller the keyed
-// layer resolved (keyedWrites, resolvedCallerKey), as every write route's is before its handler
-// runs, so the handler decodes body within its route's limit, makes each refusal its route makes
-// of the text, and answers what the store would hold. A zero status means the route has no handler
-// in this commit; the program then asks the router's fallback. Its error names an unknown route.
 func SkillScenariosRoundTrip(route string, body []byte) (int, http.Header, []byte, error) {
 	var handler http.HandlerFunc
 	switch route {
@@ -77,22 +63,12 @@ func SkillScenariosRoundTrip(route string, body []byte) (int, http.Header, []byt
 	return answer.Code, answer.Header(), answer.Body.Bytes(), nil
 }
 
-// SkillScenariosEditInput is the ops and the precondition body holds, as POST
-// /api/v1/artifacts/{id}/edits reads its body before it reads the document, through the input
-// glue's form (skillScenariosEditInput), whether that form read it without the route's own input
-// type (untyped), and that read's refusal.
 func SkillScenariosEditInput(body []byte) ([]model.EditOp, *model.EditPrecondition, bool, error) {
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/document/edits", bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	return skillScenariosEditInput(request)
 }
 
-// SkillScenariosReadBody is the refusal route, one of the stand-in's write routes with a JSON body
-// named by its method and pattern, makes of body as it reads it, each route with its own reader:
-// the status and the body it answers, or 0 and no body where it reads body, and whether the input
-// glue's form read it without the route's own input type (untyped). A route whose input type a
-// commit may not name is read by that glue's form (skillScenariosReadInput). Its error names a
-// route the stand-in reads no JSON body of.
 func SkillScenariosReadBody(route string, body []byte) (int, []byte, bool, error) {
 	request := httptest.NewRequest(http.MethodPost, "/api/v1", bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
@@ -121,11 +97,6 @@ func SkillScenariosReadBody(route string, body []byte) (int, []byte, bool, error
 	return 0, nil, untyped, nil
 }
 
-// SkillScenariosUpload is what POST /api/v1/issues/{key}/artifacts reads of an upload before it
-// stores it: the fields its JSON or multipart reader leaves, as that reader decoded them, the
-// precondition through the upload-precondition glue's form (skillScenariosUploadPrecondition),
-// nil where the served input declares none, what artifactKind stores the upload as, and what the
-// route then refuses of the upload's text.
 type SkillScenariosUpload struct {
 	Name         string                  `json:"name"`
 	Content      []byte                  `json:"content"`
@@ -148,14 +119,6 @@ type skillScenariosRefused struct {
 	Body   json.RawMessage `json:"body"`
 }
 
-// SkillScenariosReadUpload is what POST /api/v1/issues/{key}/artifacts reads of body, sent under
-// contentType with the URL query query, as uploadArtifactFor reads it: through the reader its
-// mime.ParseMediaType of contentType chooses, and whether that is the multipart reader; or the
-// status and the body of the refusal that reader makes of body, or the route of an input type
-// neither reader reads. Of a read upload whose content type Go parses, it answers the refusal the
-// route makes of its text after artifactKind (storeUpload): a markdown document's, for its text,
-// or a file's or an image's, for its Content-Type. An upload the route so refuses, or refuses by
-// its size or its content type, holds no content.
 func SkillScenariosReadUpload(contentType string, body []byte, query string) (*SkillScenariosUpload, bool, int, []byte) {
 	request := httptest.NewRequest(http.MethodPost, "/api/v1?"+query, bytes.NewReader(body))
 	request.Header.Set("Content-Type", contentType)
@@ -212,9 +175,6 @@ func SkillScenariosReadUpload(contentType string, body []byte, query string) (*S
 	return upload, multipart, 0, nil
 }
 
-// SkillScenariosEventQuery is the refusal GET /api/v1/issues/{key}/events makes of query, its
-// raw query, as that route reads it before it reads the issue (listIssueEvents'
-// parseEventListOptions), or nil where the route reads it.
 func SkillScenariosEventQuery(query string) error {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/key/events", nil)
 	request.URL.RawQuery = query
@@ -222,9 +182,6 @@ func SkillScenariosEventQuery(query string) error {
 	return err
 }
 
-// SkillScenariosAskState is the state GET /api/v1/issues/{key}/asks lists by for query, its raw
-// query, as that route reads it before it reads the issue (listIssueAsks' parseAskListState), or
-// that read's refusal.
 func SkillScenariosAskState(query string) (string, error) {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/key/asks", nil)
 	request.URL.RawQuery = query
@@ -240,12 +197,6 @@ func (held skillScenariosHeldDocument) BlockPath(_ context.Context, _, blockID s
 	return docs.SkillScenariosBlockPath(held.tree, blockID)
 }
 
-// SkillScenariosAnchorPosition is the position GET /api/v1/comments/{id} gives anchor's block in
-// live, the anchored document's live tree: anchorBlock's own answer, from a server whose document
-// service holds live (skillScenariosHeldDocument): no position for no anchor or an anchor naming no
-// block, none for a block live no longer holds, else the block's path, or the code anchorBlock
-// names an error of the read by. Its error is anchorBlock's, a request gone away, which a
-// background context never is.
 func SkillScenariosAnchorPosition(live *pmdoc.Node, anchor *model.Anchor) (model.AnchorPosition, error) {
 	return (&server{deps: Deps{Docs: skillScenariosHeldDocument{tree: live}}}).anchorBlock(context.Background(), anchor)
 }

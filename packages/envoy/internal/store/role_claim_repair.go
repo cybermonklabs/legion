@@ -93,8 +93,6 @@ func (c *roleClaimRepairCounts) noteTookOut(role string) {
 	}
 }
 
-// RoleClaimRepairReport is what the role claim watcher's last whole read of the bucket that
-// completed found in the copy every claim view answers from (RoleClaimRepair).
 type RoleClaimRepairReport struct {
 	CompletedAt time.Time
 	PutBack     int
@@ -103,11 +101,6 @@ type RoleClaimRepairReport struct {
 	Age         time.Duration
 }
 
-// RoleClaimRepair reports the role claim watcher's last whole read of the bucket that completed:
-// when, how long ago, and what it put back and took out of the copy. Every read that completes
-// counts - the start's, a rewatch's, a re-read after a timed-out scan or a recreate, and the
-// scheduled read roleClaimRepairInterval after each of them - so the time is the copy's last repair
-// however it came. It makes no bucket call, so a report of the repair never waits on the bus.
 func (r *Registry) RoleClaimRepair() RoleClaimRepairReport {
 	r.holdersMu.RLock()
 	defer r.holdersMu.RUnlock()
@@ -124,13 +117,6 @@ func (r *Registry) RoleClaimRepair() RoleClaimRepairReport {
 	return report
 }
 
-// Err is nil while the read report names completed no longer ago than RoleClaimRepairBound, as of
-// the report, and otherwise an error that says no such read has completed, or how long ago the
-// last one did. A copy past the bound may have lost a claim, or kept one the bucket no longer
-// holds, for longer than the live window leaves its holder to renew it, so a caller that would
-// decide on that copy reads this first. It is a report on the repair, not on whether the view
-// answers (RoleViewErr): a copy that goes on following its bucket while no whole read completes -
-// each scheduled read's setup failing, say - still answers RolesHeldBy past the bound.
 func (report RoleClaimRepairReport) Err() error {
 	if report.Completed == 0 {
 		return errors.New("no whole read of the role claims has completed")

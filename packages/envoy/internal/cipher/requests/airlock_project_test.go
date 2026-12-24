@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/requests/airlock_project_test.go
-// c-private-secrets' second run: the airlock is a release path of its own, and a private
-// project's secret behind it goes only to a session that still names the project.
 package requests
 
 import (

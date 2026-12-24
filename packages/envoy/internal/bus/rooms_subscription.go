@@ -9,8 +9,6 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// RoomSubscription is an ordered stream of core room messages with a bounded receive
-// channel and a bounded handler queue. Messages held by a running callback are not queued.
 type RoomSubscription struct {
 	rooms          *Rooms
 	pattern        string
@@ -37,43 +35,28 @@ type RoomSubscription struct {
 	peak        RoomRetained
 }
 
-// Dropped returns the cumulative queue, channel and verification drops. A
-// connection loss may discard messages that none of the counts include.
 func (s *RoomSubscription) Dropped() RoomDrops {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.drops
 }
 
-// Lost signals possible loss on a channel drop, or once the reconnect hook covers a
-// connection event the subscription lived through. A subscription made after an event takes no
-// signal for it. A signal can cover multiple losses, or none (for example, if no message was
-// sent during an outage).
 func (s *RoomSubscription) Lost() <-chan struct{} { return s.lost }
 
-// Retained reports the messages in the receive channel and the messages and
-// payload bytes in the handler queue at the time of the read.
 func (s *RoomSubscription) Retained() RoomRetained {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return RoomRetained{ChannelMessages: len(s.incoming), QueueMessages: s.count, QueueBytes: s.bytes}
 }
 
-// PeakRetained reports the queue's high-water marks. ChannelMessages is zero:
-// the channel's capacity, set before binding, is the limit on its length.
 func (s *RoomSubscription) PeakRetained() RoomRetained {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.peak
 }
 
-// Done closes when the handler worker stops, after any in-progress handler returns.
 func (s *RoomSubscription) Done() <-chan struct{} { return s.done }
 
-// Close ends the subscription without waiting for callbacks, so the handler may
-// call it. It starts no further handler calls. The final channel drop-count
-// read is the cutoff: messages still held or received after it are discarded
-// without adding to any count.
 func (s *RoomSubscription) Close() error {
 	s.rooms.mu.Lock()
 	defer s.rooms.mu.Unlock()

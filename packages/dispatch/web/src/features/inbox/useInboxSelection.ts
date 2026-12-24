@@ -1,6 +1,7 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useMarkedKeys } from "../../hooks/useMarkedKeys";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import type { InboxFilters } from "./grouping";
@@ -109,6 +110,7 @@ export interface InboxSelection {
   readonly selectedAsks: readonly string[];
   readonly selectedThreads: readonly InboxDismissRow[];
   readonly snoozePick: (until: string) => Promise<void>;
+  readonly snoozePress: (id: string) => WritePress;
   readonly snoozeRefusal: string | undefined;
   readonly snoozeRefused: (id: string) => boolean;
   readonly snoozing: ReadonlySet<string>;
@@ -139,6 +141,7 @@ export function useInboxSelection({
   const barRef = useRef<HTMLElement>(null);
   const [snoozeRefusal, setSnoozeRefusal] = useState<string | undefined>(undefined);
   const refusedPick = useRef<ReadonlySet<string>>(new Set());
+  const pickTakes = useRef<{ readonly ids: Set<string>; readonly press: WritePress } | null>(null);
   const pressedHere = useRef<Set<string>>(new Set());
   const takenHere = useRef<Set<string>>(new Set());
   const dismissWrite = useInboxDismiss({
@@ -220,6 +223,9 @@ export function useInboxSelection({
   }
   const snoozePick = (until: string): Promise<void> => {
     const ids = [...selectedAsks];
+    const press = pressOfWrite();
+    const takes = { ids: new Set(ids), press };
+    pickTakes.current = takes;
     changedByReader();
     setSnoozeRefusal(undefined);
     refusedPick.current = new Set();
@@ -227,6 +233,9 @@ export function useInboxSelection({
     return bulkWrite.submit(ids, until).then(({ failed }) => {
       const refused = new Set(failed.map(({ askId }) => askId));
       refusedPick.current = refused;
+      for (const failure of failed) {
+        if (!failure.stopped) takes.ids.delete(failure.askId);
+      }
       flushSync(() => {
         changedByReader();
         setSnoozing(new Set());
@@ -298,6 +307,10 @@ export function useInboxSelection({
     selectedAsks,
     selectedThreads,
     snoozePick,
+    snoozePress: (id) => {
+      const takes = pickTakes.current;
+      return takes?.ids.has(id) === true ? takes.press : null;
+    },
     snoozeRefusal,
     snoozeRefused: (id) => refusedPick.current.has(id),
     snoozing,

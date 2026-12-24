@@ -1,15 +1,3 @@
-// Package ghrename holds the repository renames a deployment configures
-// (ENVOY_GITHUB_REPOSITORY_RENAMES) and answers, for a subject the listener is about to publish on,
-// the same subject under the former name of the repository that subject names.
-//
-// A rename on GitHub does not move a subscription. GitHub's events name the repository it holds
-// now, so the listener publishes on `notifications.github.cybermonklabs.legion.…` while every
-// session that subscribed before the move still waits on `notifications.github.sjawhar.legion.…`
-// and hears nothing. Publishing each envelope a second time under the former name is what keeps
-// those subscriptions delivering, for as long as the pair stays configured.
-//
-// The mapping is one-way: a subject naming the current repository answers the former name, never
-// the reverse. The former name is the compatibility address, and nothing publishes under it first.
 package ghrename
 
 import (
@@ -20,16 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Rename is one configured pair: the repository as it was named, and the one GitHub holds it under
-// now. Each side is an `<owner>/<name>`, spelled as the value spelled it, less the whitespace
-// around it.
 type Rename struct{ Former, Current string }
 
-// Renames holds the configured pairs. The zero value holds none and answers nothing for every
-// subject, so a deployment that configures no rename publishes exactly what it always published.
 type Renames struct {
-	pairs  []Rename
-	former map[string]renamed
+	pairs   []Rename
+	former  map[string]renamed
+	current map[string]string
 }
 
 type renamed struct {
@@ -37,20 +21,6 @@ type renamed struct {
 	pair         Rename
 }
 
-// Parse reads the value of ENVOY_GITHUB_REPOSITORY_RENAMES, a comma-separated list of
-// `<former owner>/<name>=<current owner>/<name>` — or a refusal naming the entry it cannot hold and
-// what in it was refused, since the listener prints that line and nothing else when it declines to
-// start, and an operator has to fix the value from it alone.
-//
-// An empty or all-whitespace value configures no rename and answers the zero Renames. Entries and
-// each side of an entry are trimmed, and an empty entry between commas is skipped, so a value
-// written over several shell lines reads as one written on one. An entry's index is its place in
-// the comma-separated value, counting skipped empty entries, which is the entry an operator counts.
-//
-// Two names are one repository when they are one subject prefix, compared without case: GitHub
-// compares names without case, and a name holding a dot is written with an underscore in a subject
-// (`acme/site.io` publishes under `acme.site_io`), so two names a subject cannot tell apart are one
-// repository here however they are spelled.
 func Parse(value string) (Renames, error) {
 	if strings.TrimSpace(value) == "" {
 		return Renames{}, nil
@@ -114,12 +84,15 @@ func Parse(value string) (Renames, error) {
 	}
 
 	renames := Renames{
-		pairs:  make([]Rename, 0, len(accepted)),
-		former: make(map[string]renamed, len(accepted)),
+		pairs:   make([]Rename, 0, len(accepted)),
+		former:  make(map[string]renamed, len(accepted)),
+		current: make(map[string]string, len(accepted)),
 	}
 	for _, kept := range accepted {
 		renames.pairs = append(renames.pairs, kept.pair)
 		renames.former[kept.current] = renamed{formerPrefix: kept.formerPrefix, pair: kept.pair}
+		canonical, _ := repositoryPrefix(kept.pair.Current)
+		renames.current[strings.ToLower(kept.formerPrefix)] = canonical
 	}
 	return renames, nil
 }
@@ -139,25 +112,29 @@ func (r Renames) rewrite(subject string) (former string, pair Rename, named bool
 	return renamed.formerPrefix + subject[end:], renamed.pair, true
 }
 
-// IsZero reports whether r holds no pair, the zero value a deployment that configures none carries.
+func (r Renames) FormerTopic(subject string) string {
+	former, _, _ := r.rewrite(subject)
+	if len(former) > contracts.SubjectMaxBytes {
+		return ""
+	}
+	return former
+}
+
+func (r Renames) CanonicalTopic(subject string) string {
+	if r.current != nil {
+		if end := repositoryPrefixEnd(subject); end >= 0 {
+			if canonical := r.current[strings.ToLower(subject[:end])]; canonical != "" {
+				return canonical + subject[end:]
+			}
+		}
+	}
+	return subject
+}
+
 func (r Renames) IsZero() bool { return len(r.pairs) == 0 }
 
-// Pairs are the configured pairs, in configured order, as a copy no caller can use to change what
-// the renames answer.
 func (r Renames) Pairs() []Rename { return slices.Clone(r.pairs) }
 
-// String spells, for each configured pair in configured order, the pair as
-// ENVOY_GITHUB_REPOSITORY_RENAMES spells it and the subject prefix that pair's copies are
-// published under: `<former>=<current> copies to <prefix>`, joined by `, `. The value's grammar
-// is written here, in the package that parses it, so a caller that prints the renames cannot
-// spell them another way. The zero Renames is the empty string.
-//
-// The prefix is spelled out because the former name is written into the subject exactly as the
-// value spells it, while the current name is matched without case. A NATS subject is compared
-// with case, and a subscriber holds the subject GitHub's own spelling of the repository
-// produced, so a former name written in a case GitHub never used addresses every copy to a
-// subject nothing subscribes to. The listener logs this line at start, so that operator reads
-// the subject in the log's first lines rather than meeting the silence later.
 func (r Renames) String() string {
 	spelled := make([]string, 0, len(r.pairs))
 	for _, pair := range r.pairs {

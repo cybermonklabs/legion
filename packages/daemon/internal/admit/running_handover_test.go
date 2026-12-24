@@ -8,26 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A4's last clause, for a root that arrived from another tree: "a person's todo on a running root
-// that holds no slot does not put it in the line as a root that never ran."
-//
-// A handed-over root can run with no slot row of its own — the row it holds is the row of the
-// tree it left, and this fixture seeds none — so a person who moves it to todo on the dashboard
-// leaves a record that reads, by status alone, exactly like one
-// that has still to be promoted. The hand-over mark used to say the tree had never been opened for
-// the whole life of that tree, so the line took it as a root that never ran and promoted it again:
-// a second in_progress write, a second architect start, a new issue branch, and a resume of every
-// mid-phase member, whose ResumePhase leaves merging where it stands — where the merger's claim is
-// live, no task is queued, and the pull request's own merge no longer closes the issue.
-//
-// The promotion clears the mark, so the record says the tree is open and this is a running root.
 func TestAPersonsTodoOnARunningHandedOverRootDoesNotPromoteItAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 
-	// The handed-over root as its own promotion left it: the tree opened, the phase it carried
-	// from the tree it left, and no slot, since the row it holds is the row of the tree it left.
 	const root = "LEGION-300"
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: testProject, Title: "a carried root that ran", Phase: phase.Merging,
@@ -44,10 +29,6 @@ func TestAPersonsTodoOnARunningHandedOverRootDoesNotPromoteItAgain(t *testing.T)
 	if holders := slots(t, pool); len(holders) != 0 {
 		t.Fatalf("slots = %#v, want none: the fixture seeds no row, and the pass promotes nothing that would take one for a running root", holders)
 	}
-	// The repair of a worker with no task reaches issues in accepting, retro or merging with
-	// no live binding, since they hold no row of the cap's (record.SlotRule.InSlotlessPhase,
-	// admit's resumeSlottedWorkers). The repair starts this root's merger again. A second
-	// promotion would write the architect's own start, which must not be here.
 	for _, started := range startsOf(t, pool, root) {
 		if started.role != claim.RoleMerger {
 			t.Fatalf("a %s of %s was started, want the merger alone: nothing of a running root is promoted again", started.role, root)

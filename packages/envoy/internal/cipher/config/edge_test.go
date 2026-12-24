@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// edgeEnv is validEnv with the broker's edge configured: its listener on 0.0.0.0:13383, the
-// address the edge's callers reach it at, and the machine-login page it sends them to.
 func edgeEnv() map[string]string {
 	e := validEnv()
 	e["BROKER_EDGE_LISTEN_ADDR"] = "0.0.0.0:13383"
@@ -16,16 +14,6 @@ func edgeEnv() map[string]string {
 	return e
 }
 
-// TestTheEdgeAddressSharesNoPortWithTheBrokersOtherListeners: the edge's address is refused when
-// its port is the port of the broker's API, its metrics port or its airlock's proxy port, each at
-// its default address and at one a deployment names, and the refusal names both settings, since
-// an operator reads from it which two collide. A port is the number the bind reads (net.Listen
-// reads 013382 as 13382), so the same number written with a leading zero, on either side or
-// beside another host, is the same port. 13383, the port the deployment gives the edge, is none
-// of them and loads.
-//
-// The named reverts: drop the port comparison from Load, and the 13382 row loads; compare the
-// ports as text, and the 013382 rows load.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeAddressSharesNoPortWithTheBrokersOtherListeners(t *testing.T) {
 	for _, row := range []struct {
@@ -67,10 +55,6 @@ func TestTheEdgeAddressSharesNoPortWithTheBrokersOtherListeners(t *testing.T) {
 	}
 }
 
-// TestTheEdgeSettingsAreAllThreeOrNone: the edge's three settings are set together or not at
-// all. With none the broker has no edge, as every broker before it; with some, the start is
-// refused naming the ones missing, since an edge with no address of its own, or no page to send
-// a person to, could not be reached or followed.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeSettingsAreAllThreeOrNone(t *testing.T) {
 	settings := []string{"BROKER_EDGE_LISTEN_ADDR", "BROKER_EDGE_URL", "BROKER_EDGE_MACHINE_LOGIN_URL"}
@@ -106,16 +90,6 @@ func TestTheEdgeSettingsAreAllThreeOrNone(t *testing.T) {
 	}
 }
 
-// TestTheEdgeSettingsAreHeldToTheirForm: the edge's address is the one its callers' proofs and
-// request objects name, so it is held to BROKER_PUBLIC_URL's form and its origin must differ from
-// BROKER_PUBLIC_URL's, compared as a DPoP proof's htu is: the scheme and the host without regard
-// to case, and the scheme's default port the same as none, on either setting; its page is an
-// absolute http(s) URL; its listen address is host:port with a decimal port; and it needs the two
-// things its routes stand on, the device grant (BROKER_MACHINE_LOGIN_URL) and a Workspace to
-// refuse (BROKER_SIGNIN_DOMAIN, which BROKER_SIGNIN=off takes away). Another port of the public
-// URL's host is another origin, and loads.
-//
-// The named revert: compare the two URLs' raw hosts, and the :443 and :80 rows load.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeSettingsAreHeldToTheirForm(t *testing.T) {
 	for _, row := range []struct {
@@ -163,12 +137,6 @@ func TestTheEdgeSettingsAreHeldToTheirForm(t *testing.T) {
 	}
 }
 
-// TestTheEdgeReadsTheWorkspaceDomains: BROKER_SIGNIN_WORKSPACE_DOMAINS names the domains the
-// Workspace owns beside BROKER_SIGNIN_DOMAIN, separated by commas as Dispatch's setting of the
-// same name lists them, each a lowercase domain name, an internationalized one in Unicode or as
-// its A-labels and kept as its A-labels; an empty entry or one in capitals is refused by its
-// position, and the setting needs the sign-in domain it lists the others beside, so
-// BROKER_SIGNIN=off refuses it.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeReadsTheWorkspaceDomains(t *testing.T) {
 	e := edgeEnv()

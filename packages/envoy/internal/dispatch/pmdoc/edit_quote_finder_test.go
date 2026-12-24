@@ -5,13 +5,6 @@ import (
 	"testing"
 )
 
-// An edit's finder counts only a quote's matches inside one textblock, on each path a document
-// edit resolves a quote by: the plain cascade and its markdown reading (FindSpelling), the reading
-// as written that a list-marker quote takes first (FindWritten), and the item a list marker selects
-// (FindListItem). Each document holds the quote once inside a paragraph and once across the join of
-// two list items, which a comment's anchor still counts as a second place (Find); the edit's finder
-// resolves the quote to the paragraph's match. A list marker's selection is an item's first
-// paragraph from its start, so it never spans blocks and both finders count it the same.
 func TestAnEditFinderCountsNoMatchThatSpansTextblocks(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -70,9 +63,6 @@ func TestAnEditFinderCountsNoMatchThatSpansTextblocks(t *testing.T) {
 	}
 }
 
-// A quote whose only matches span textblocks resolves, for an edit's finder, to the first of them,
-// whatever occurrence it names, so the edit refuses it as spanning blocks rather than as ambiguous
-// or out of range; and one with several matches inside textblocks is ambiguous among those alone.
 func TestAnEditFinderResolvesAQuoteOfSpansAloneToTheFirst(t *testing.T) {
 	t.Parallel()
 	doc := parseFixture(t, "- Passes (the gate on v46).\n- The errors are read.\n\n- Fails (the gate on v46).\n- The errors are kept.\n")

@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/proxy/log_masking_test.go
-//
-// What of a request reaches the broker's log. The airlock exists so that a secret is never
-// written down, and a log line is the first place one would leak: these rows plant made-up values
-// where a command really puts them, and the placeholder itself wherever a line reads a command's
-// or a service's own text, and read every line the broker would write about them.
 package proxy
 
 import (

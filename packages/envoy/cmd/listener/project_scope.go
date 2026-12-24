@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -27,21 +27,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// ErrEdgeNotAdmitted is every refusal EdgeAdmits answers; the refusal's text says which rule.
 var ErrEdgeNotAdmitted = errors.New("this edge listener does not admit the access token")
 
-// EdgeAdmits is the admission: whether an edge listener serving edgeProjects admits caller, the
-// session a broker token names. It admits a token of project scope named or person whose projects
-// are all among edgeProjects, and at least one, and refuses a read-only token and every other
-// project scope. A job's named token, which names a service, no person and exactly one project,
-// is admitted for that project as a person's named token is. A job's public token is refused,
-// whatever private projects it lists: it reaches every public project besides them, and no
-// edge's list bounds the public projects such a token reaches. nil is admitted; every refusal
-// wraps ErrEdgeNotAdmitted and names the rule and what the token carries, and never a project the
-// edge serves: the refusal reaches the token's holder (apiAuth), who may not know another
-// customer's project, so the projects served go to apiAuth's log line alone. It reads nothing but
-// its arguments. apiAuth never hands it a read-only token: the listener's verifier refuses one as
-// no session (ciphertoken.ErrNotASession), the 401 of a request with no session.
 func EdgeAdmits(edgeProjects []string, caller ciphertoken.Caller) error {
 	switch {
 	case caller.ReadOnly:
@@ -87,6 +74,11 @@ func (e *edgeRefusal) write(w http.ResponseWriter) {
 		w.Header().Set("Retry-After", strconv.Itoa(e.retryAfter))
 	}
 	writeJSON(w, e.status, e.body)
+}
+
+func (e *edgeRefusal) writeRegistration(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, cause registrationRefusal) {
+	refusals.count(r, cause)
+	e.write(w)
 }
 
 type edgeHoldKey struct{}
@@ -327,13 +319,13 @@ func (h *edgeTopicHold) releasedRoleWarning(role string) string {
 
 const edgeReleaseFailedPrefix = "envoy: a role claim of a project the session's token does not list could not be released and stands, so the session is not registered here"
 
-func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, err error) {
+func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, err error) {
 	if !storeAnswered(ctx, err) {
-		writeBusUnavailable(w, err)
+		refusals.writeBusUnavailable(w, r, refusedEdgeBusUnavailable, err)
 		return
 	}
 	w.Header().Set("Retry-After", "1")
-	writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
+	refusals.writeError(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
 }
 
 func (h *edgeTopicHold) holdsRole(role string) bool {
@@ -524,7 +516,7 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 	return plan, refused, nil
 }
 
-func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
+func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
 	if h.private != nil {
 		h.logger.Warn("listener could not read which projects are private, and the registration follows a topic that needs it; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
@@ -535,7 +527,7 @@ func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.Respo
 	registry.RecordRenewalFailures(h.sessionID, err)
 	h.renewThroughOutage(ctx, sessions, machineID)
 	if h.private != nil {
-		privateProjectsUnknownRefusal().write(w)
+		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
 		return
 	}
 	refusal := refuseEdge(http.StatusServiceUnavailable, edgeRepositoriesUnknown,
@@ -543,7 +535,7 @@ func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.Respo
 	if wait, named := serverwait.WaitIn(err); named {
 		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
 	}
-	refusal.write(w)
+	refusal.writeRegistration(w, r, refusals, refusedRepositoriesUnknown)
 }
 
 func holdOutage(err error) bool {

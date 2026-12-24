@@ -324,8 +324,6 @@ func answerWords(n int) string {
 	return out.String()
 }
 
-// TestNewAnswererRefusesAnAnswererWithoutAModel: an answerer with no model, or one whose endpoint
-// reads no credential, is a programming error, refused at boot rather than at the first question.
 func TestNewAnswererRefusesAnAnswererWithoutAModel(t *testing.T) {
 	model := testModel(goingtest.NewModel(t))
 	tokenless := model
@@ -340,11 +338,6 @@ func TestNewAnswererRefusesAnAnswererWithoutAModel(t *testing.T) {
 	}
 }
 
-// TestAnswerThroughAgentloop: one real call through agentloop, asked for the Final object, whose
-// answer streams as the answer property grows: the reader is given it in several text frames
-// while the model writes, each cleared by the filter - the link to a hit the model was given
-// reaches the reader as the item frame and its own visible text, and markdown punctuation is
-// escaped. The block is handed to the caller and is no frame of the stream.
 func TestAnswerThroughAgentloop(t *testing.T) {
 	link := fmt.Sprintf("[%s](%s)", routeHit.Title, routeRef)
 	spec := `{"series":[{"name":"opened","points":[3,5,2]}]}`
@@ -444,9 +437,6 @@ func TestAnswerThroughAgentloop(t *testing.T) {
 	}
 }
 
-// TestAnswerThroughAgentloopCutsAtTheWordCap: an answer property far past the cap is cut at
-// contracts.GoingAnswerWordMax, cut says so with that count, and end still follows - a cut answer
-// is an answer.
 func TestAnswerThroughAgentloopCutsAtTheWordCap(t *testing.T) {
 	model := goingtest.NewModel(t, goingtest.Reply{Final: &goingtest.Final{Answer: answerWords(300)}, Chunk: 7})
 	answerer := testAnswerer(t, model, going.AnswererConfig{})
@@ -466,9 +456,6 @@ func TestAnswerThroughAgentloopCutsAtTheWordCap(t *testing.T) {
 	}
 }
 
-// TestAnswerThroughAgentloopDropsALinkOutsideTheCitationSet: a link to something the model was
-// never given reaches a reader as its own text and no more - no target, no link syntax, no item
-// - and the stream says the answer was changed.
 func TestAnswerThroughAgentloopDropsALinkOutsideTheCitationSet(t *testing.T) {
 	model := goingtest.NewModel(t, goingtest.Reply{
 		Final: &goingtest.Final{Answer: "The order is settled on [another issue](" + outsideAnswerHref + ") instead."},
@@ -494,10 +481,6 @@ func TestAnswerThroughAgentloopDropsALinkOutsideTheCitationSet(t *testing.T) {
 	}
 }
 
-// TestRunSaysNoneWhenTheModelWroteNothing: none is the model producing no answer text at all,
-// and nothing else. A run whose model answered with no text says none, then ends; a run whose
-// answer linked nothing is still an answer, and its end's items of 0 is what says it rests on
-// no source.
 func TestRunSaysNoneWhenTheModelWroteNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -534,10 +517,6 @@ func TestRunSaysNoneWhenTheModelWroteNothing(t *testing.T) {
 	}
 }
 
-// TestStructuredOutputRefusedByA400FallsBackToProse: a service that refuses the structured
-// request with a 400 is asked the same again for prose, which streams through the filter as the
-// structured answer does; the run has no block and reports the refusal, and the process now knows
-// its model draws no block.
 func TestStructuredOutputRefusedByA400FallsBackToProse(t *testing.T) {
 	link := fmt.Sprintf("[%s](%s)", routeHit.Title, routeRef)
 	model := goingtest.NewModel(t, goingtest.Reply{
@@ -566,9 +545,6 @@ func TestStructuredOutputRefusedByA400FallsBackToProse(t *testing.T) {
 	}
 }
 
-// TestStructuredOutputRefusedForAnotherCauseFallsBackForThatRunAlone: a 400 whose error names no
-// structured output - a content filter's, a context too long - is that run's alone: the run
-// answers in prose, and the next run asks for the Final object again and gets blocks.
 func TestStructuredOutputRefusedForAnotherCauseFallsBackForThatRunAlone(t *testing.T) {
 	model := goingtest.NewModel(t,
 		goingtest.Reply{Status: http.StatusBadRequest,
@@ -598,10 +574,6 @@ func TestStructuredOutputRefusedForAnotherCauseFallsBackForThatRunAlone(t *testi
 	}
 }
 
-// TestAStructuredCallRefusedWithA400IsOneOfTheRunsCalls: the structured request a service refuses
-// with a 400 is a call the run made, so the prose attempt after it has what is left of
-// contracts.GoingModelCallMax and no more, even where its model keeps asking for a tool it is not
-// offered (R15).
 func TestAStructuredCallRefusedWithA400IsOneOfTheRunsCalls(t *testing.T) {
 	t.Parallel()
 	search := func(id string) goingtest.Reply {
@@ -623,12 +595,6 @@ func TestAStructuredCallRefusedWithA400IsOneOfTheRunsCalls(t *testing.T) {
 	}
 }
 
-// TestARefusalOnTheRunsLastCallEndsTheRunAnswerFailed: a structured call the service refuses on
-// the run's last model call - with a 400, or with a reply that does not fit the schema - leaves no
-// call to ask for prose with, so the run ends ANSWER_FAILED, as it does where the service refuses
-// the prose call that follows the same refusal one call earlier (the control), and logs no prose
-// answer it never asks for. The first call of the first two rows asks for a tool the call is not
-// offered, which spends it.
 func TestARefusalOnTheRunsLastCallEndsTheRunAnswerFailed(t *testing.T) {
 	unoffered := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_1", Name: "search_dispatch", Arguments: `{"q":"broadcast order"}`}}}
 	refused := goingtest.Reply{Status: http.StatusBadRequest,
@@ -669,9 +635,6 @@ func TestARefusalOnTheRunsLastCallEndsTheRunAnswerFailed(t *testing.T) {
 	}
 }
 
-// TestRunTellsTheStructuredCallItDrawsNoBlock: a block is filled by a read and the card's call makes
-// none, so the structured call is told to write block kind none, though the words name a chart; the
-// prose call that follows a refusal is told nothing of blocks, since prose carries none.
 // If this test fails because it is brittle, delete it.
 func TestRunTellsTheStructuredCallItDrawsNoBlock(t *testing.T) {
 	model := goingtest.NewModel(t, goingtest.Reply{
@@ -708,10 +671,6 @@ func TestRunTellsTheStructuredCallItDrawsNoBlock(t *testing.T) {
 	}
 }
 
-// TestStructuredOutputRefusedByAMalformedReplyFallsBackForThatRunAlone: a service that ignores
-// the response format answers 200 with a reply that does not fit the schema, and the run asks
-// again for prose; one such reply says less about the service than a 400, so the next run asks
-// for the Final object again.
 func TestStructuredOutputRefusedByAMalformedReplyFallsBackForThatRunAlone(t *testing.T) {
 	link := fmt.Sprintf("[%s](%s)", routeHit.Title, routeRef)
 	model := goingtest.NewModel(t, goingtest.Reply{
@@ -742,18 +701,6 @@ func TestStructuredOutputRefusedByAMalformedReplyFallsBackForThatRunAlone(t *tes
 	}
 }
 
-// TestTheShortAnswerAskedAgainThenRefusedIsGivenTheServersSentence: the check refuses a reply
-// that writes a number no read returned, which had streamed, and the run asks the model again
-// once. The service answers that ask with a 400, or with a reply that does not fit the schema,
-// whose words had streamed or had not. No check reads the reply to the ask, and a prose attempt
-// runs with no check, so the run asks for no prose: the reader is shown the server's own sentence
-// beside no block, after a replace frame for each refused reply whose words had streamed, and the
-// run ends as answered after the call that answered the ask. The prose the model would have
-// written, the same number again, is never asked for. A 400 on the ask again whose detail names
-// the structured output is remembered as one on a run that has not asked again is: the next run
-// of the same answerer asks for prose alone. A 400 or a reply that does not fit on a run that has
-// not asked again still falls back to prose
-// (TestStructuredOutputRefusedByA400FallsBackToProse and the rows after it).
 func TestTheShortAnswerAskedAgainThenRefusedIsGivenTheServersSentence(t *testing.T) {
 	t.Parallel()
 	const (
@@ -860,9 +807,6 @@ func assertProseAnswer(t *testing.T, stream *answerStream) {
 	}
 }
 
-// TestStructuredOutputRefusedOnceMakesTheNextRunOneCall: once the service refused a structured
-// request with a 400, a later run of the same process asks for prose alone, so a deployment
-// whose model serves no structured output pays one call an answer and not two.
 func TestStructuredOutputRefusedOnceMakesTheNextRunOneCall(t *testing.T) {
 	model := goingtest.NewModel(t, goingtest.Reply{
 		Final:        &goingtest.Final{Answer: "Dispatch holds no answer to that question."},
@@ -898,15 +842,6 @@ func TestStructuredOutputRefusedOnceMakesTheNextRunOneCall(t *testing.T) {
 	}
 }
 
-// TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers: a model that holds its response open past
-// the caller's deadline ends the run with ANSWER_DID_NOT_ARRIVE, the code of a window that ends
-// while the model call waits on its reply, and the run takes the time its caller gave it: the
-// model's call is sent under the caller's own deadline, with no shorter bound of the run's or of
-// the client's put on it, and the run is still waiting once the model holds the call. The
-// caller's deadline lies inside the run's own window
-// (contracts.GoingRunWindow), which the run puts on the context (Answerer.Run), so a run that
-// keeps it sends the call with exactly that deadline.
-// The caller's deadline expires on virtual time only after the model holds the call.
 func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
 	synctest.Test(t, checkCallerDeadlineAtTheModel)
 }
@@ -954,17 +889,6 @@ func checkCallerDeadlineAtTheModel(t *testing.T) {
 	}
 }
 
-// TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn: what a run waits on as its window ends names
-// the code it ends with. A model call waiting on its reply ends it ANSWER_DID_NOT_ARRIVE
-// (TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers); every other wait ends it SERVER_BUSY: the
-// pacer, which cannot fit the call into the time left; the time before the run's second model
-// call; the time before the prose attempt's call, after the service refused the structured
-// attempt's call, which waited on its reply; and a window that passed before any model call. A
-// 429 the model service answered that agentloop did not or could not wait out - its Retry-After
-// lies past the window, or it answered the one retry - ends the run SERVER_BUSY too, as the
-// pacer's refusal does. Each row but the last has a control that has the time its row lacks, where
-// the run answers; the two 429 rows share one. A row whose ending waits on something ends the
-// window itself once the run waits there (endableDeadline), so no clock decides the verdict.
 func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 	const (
 		words      = "who owns the broadcast order"
@@ -1127,11 +1051,6 @@ type windowRun struct {
 	emit     func(going.Event) error
 }
 
-// TestTheShortAnswerSaysItWaitsForTheModelService: a short answer whose model call the model
-// service answers with a 429 that names 2 s, which agentloop waits out before it makes the call
-// again, tells its reader so: the stream carries a wait frame whose until, an RFC 3339 UTC time,
-// is the moment the wait ends, 2 s after the 429, then a wait frame with no until once it ended,
-// and then the answer's text, of which the wait frames change nothing.
 func TestTheShortAnswerSaysItWaitsForTheModelService(t *testing.T) {
 	synctest.Test(t, checkModelRetryWaitEvents)
 }
@@ -1208,11 +1127,6 @@ func (d *endableDeadline) Err() error {
 	}
 }
 
-// AfterFunc runs f as end ends the deadline, on end's own goroutine, or at once on a goroutine of
-// its own where end already has. The context package asks a parent for this method, so a context
-// made from this one is ended within end, before end returns, rather than by a goroutine of the
-// context package's own some moment later: a run whose window the test ends between two of its
-// steps finds it ended at the next. stop keeps f from running, and reports whether it did.
 func (d *endableDeadline) AfterFunc(f func()) (stop func() bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1274,12 +1188,6 @@ func (d *deadlineTransport) sent() ([]time.Time, int) {
 	return slices.Clone(d.deadlines), d.unbounded
 }
 
-// TestARunsEstimateCountsTheMessagesItSends: what the quota charges a run's model call before it is
-// made is a quarter of the characters the call sends - its messages, the system prompt among them;
-// the call is offered no tool. Of a share of twice that, two runs of the same question each make
-// their call; of a share a token short of it, the second run is refused SERVER_BUSY, and makes
-// none. The pacer's clock stands an hour ahead, so the share earns nothing back, and a call it
-// cannot pace at once would wait past the run's window.
 func TestARunsEstimateCountsTheMessagesItSends(t *testing.T) {
 	const words = "who owns the broadcast order"
 	probe := goingtest.NewModel(t, answer("The probe's answer."))
@@ -1347,14 +1255,6 @@ func TestARunsEstimateCountsTheMessagesItSends(t *testing.T) {
 	}
 }
 
-// TestEachCallIsChargedWhatItSpentPastItsDraw: a run's model call that spends more tokens than the
-// quota drew for it - its prompt and its reply, with the reasoning a provider counts apart from
-// the completion tokens - is charged the rest as it ends, and the next run waits for it. Of a
-// share of 100,000 tokens a minute, a call that spent 200,000, 139,000 of them reasoning the
-// provider counts apart, leaves the next run a minute's wait, which the 10 s its caller's context
-// leaves it cannot hold, so it ends SERVER_BUSY and makes no call. A call
-// that spent 61,000, its reasoning among its completion tokens, leaves the next run room, and it
-// makes its call. The pacer's clock stands still, so the share earns nothing back.
 func TestEachCallIsChargedWhatItSpentPastItsDraw(t *testing.T) {
 	for _, c := range []struct {
 		name, usage string
@@ -1402,13 +1302,6 @@ func TestEachCallIsChargedWhatItSpentPastItsDraw(t *testing.T) {
 	}
 }
 
-// TestACallThatSpentLessThanItsDrawGivesTheRestBack: a run's model call whose provider reports it
-// spent fewer tokens than the quota drew for it gives the rest back as it ends
-// (modelpace.Reservation.Settle), so of a share of one and a half calls' draws a second run of the
-// same question makes its call too. A call whose provider reports no usage keeps its whole draw,
-// since what it spent is then unknown, so there the second run cannot be paced inside the 10 s its
-// caller's context leaves it: it ends SERVER_BUSY and makes no call. The pacer's clock stands
-// still, so the share earns nothing back.
 func TestACallThatSpentLessThanItsDrawGivesTheRestBack(t *testing.T) {
 	const words = "who owns the broadcast order"
 	estimate := 0
@@ -1465,9 +1358,6 @@ func TestACallThatSpentLessThanItsDrawGivesTheRestBack(t *testing.T) {
 	}
 }
 
-// TestRunFailsWhenTheModelRefusesTheCall: a model service that answers a status other than a
-// 400 ends the run with the failure code, with no fallback, and the reader is told nothing the
-// service said.
 func TestRunFailsWhenTheModelRefusesTheCall(t *testing.T) {
 	model := goingtest.NewModel(t, goingtest.Reply{Status: http.StatusUnauthorized})
 	answerer := testAnswerer(t, model, going.AnswererConfig{})
@@ -1488,8 +1378,6 @@ func TestRunFailsWhenTheModelRefusesTheCall(t *testing.T) {
 	}
 }
 
-// TestRunFailsWhenTheStoreCannotBeRead: the seeding search is a store read, and a store that
-// cannot answer it ends the run with the failure code.
 func TestRunFailsWhenTheStoreCannotBeRead(t *testing.T) {
 	model := goingtest.NewModel(t, answer("An answer nobody will see."))
 	answerer := testAnswerer(t, model, going.AnswererConfig{})
@@ -1509,9 +1397,6 @@ func TestRunFailsWhenTheStoreCannotBeRead(t *testing.T) {
 	}
 }
 
-// TestRunGivesAHitPastTheRuneBudgetNoBody: the bodies are spent in rank order against the run's
-// one budget of contracts.GoingRequestRuneMax runes, and the hit past it still reaches the model
-// with its kind, its id and its title - what the model received is what the test asserts.
 func TestRunGivesAHitPastTheRuneBudgetNoBody(t *testing.T) {
 	const marker = "marker-of-item-"
 	count := contracts.GoingRequestRuneMax/contracts.GoingHitRuneMax + 1
@@ -1558,8 +1443,6 @@ func TestRunGivesAHitPastTheRuneBudgetNoBody(t *testing.T) {
 	}
 }
 
-// TestRunHandsBackTheStreamWritersFailure: the writer's failure is the one failure Run reports to
-// its caller, whether it comes on the first frame or on the last, and nothing is emitted after it.
 func TestRunHandsBackTheStreamWritersFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1589,8 +1472,6 @@ func TestRunHandsBackTheStreamWritersFailure(t *testing.T) {
 	}
 }
 
-// The mandatory rules and search argument schema set the actual lower bound. A shortest real
-// run is still larger, and a quota of just that least serves no call.
 func TestNoCallFitsAQuotaOfTheLeastACallIsCharged(t *testing.T) {
 	run := func(quota int) (*goingtest.Model, *answerStream) {
 		t.Helper()
@@ -1635,8 +1516,6 @@ func TestNoCallFitsAQuotaOfTheLeastACallIsCharged(t *testing.T) {
 	}
 }
 
-// An agentloop resend is another HTTP attempt, so it must reserve another prompt before
-// reading its credential. Another server caller can spend only what both attempts left.
 func TestEachHTTPAttemptOfTheAnswererChargesTheSharedQuota(t *testing.T) {
 	t.Parallel()
 	const quota = testTokensPerMinute
@@ -1672,11 +1551,6 @@ func TestEachHTTPAttemptOfTheAnswererChargesTheSharedQuota(t *testing.T) {
 	}
 }
 
-// TestAnAttemptWhoseCredentialCouldNotBeReadGivesItsChargeBack: an HTTP attempt the pacer served
-// but whose credential could not be read is never sent, so it gives its whole reservation back at
-// once (modelpace.Reservation.Settle with nothing): the run sends the model no call, and another
-// caller of the deployment can then take the whole quota. The pacer's clock stands an hour ahead,
-// so the quota earns nothing back.
 func TestAnAttemptWhoseCredentialCouldNotBeReadGivesItsChargeBack(t *testing.T) {
 	t.Parallel()
 	const quota = testTokensPerMinute
@@ -1707,11 +1581,6 @@ func TestAnAttemptWhoseCredentialCouldNotBeReadGivesItsChargeBack(t *testing.T) 
 	}
 }
 
-// TestTheOutcomeCountsTheRunsCallsSearchesAndSeed: a run tells its caller what the card's
-// readings need of it beside its usage: its model calls, a refused first reply and the ask again
-// counted both; its searches, the seeding search one; its first model call's usage alone, with the
-// prompt tokens its provider served from the cache; and the characters of each body the seed gave
-// the first call, in the seed's rank order, as cut.
 func TestTheOutcomeCountsTheRunsCallsSearchesAndSeed(t *testing.T) {
 	t.Parallel()
 	model := goingtest.NewModel(t,
@@ -1745,10 +1614,6 @@ func TestTheOutcomeCountsTheRunsCallsSearchesAndSeed(t *testing.T) {
 	}
 }
 
-// TestTheCardAnswersFromItsSeedInOneCall: the card's call is offered no tool, so it answers from
-// what the seeding search gave it; it makes one model call, two where the check refuses the first
-// reply and the model is asked once again, and no more, though its model asks for a tool on
-// every call.
 func TestTheCardAnswersFromItsSeedInOneCall(t *testing.T) {
 	t.Parallel()
 	ask := func(t *testing.T, words string, replies ...goingtest.Reply) *goingtest.Model {

@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// WithBodies has GitHubHandler carry, when on is true, GitHub's event and its body as GitHub sent
-// it on each envelope of a non-CI kind it publishes (contracts.GithubEnvelopes), as
-// ENVOY_GITHUB_BODIES asks (GitHubWebhook.Bodies). Off, or without the option, the envelopes are
-// what they were before bodies.
 func WithBodies(on bool) GitHubOption {
 	return func(o *githubOptions) { o.bodies = on }
 }
@@ -50,7 +46,7 @@ func (b *deliveryBody) fields(item contracts.Envelope) string {
 	state := "none"
 	switch {
 	case item.GithubBody != "":
-		state = "whole"
+		return fmt.Sprintf(" body=projected body_bytes=%d body_projection_bytes=%d", b.size, len(item.GithubBody))
 	case item.GithubBodyOmitted != nil:
 		state = "omitted"
 	}

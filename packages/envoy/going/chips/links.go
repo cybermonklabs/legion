@@ -8,11 +8,6 @@ import (
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// RewriteLinks is markdown with each of its links outside code written by link, which is given
-// the link as written, its words and its href and writes what stands in its place to out. The
-// links are markdown's inline links, [words](href), and its autolinks, <dispatch://...>, whose
-// words are their href. Code spans and code blocks, escaped characters, pictures and all other
-// text stay as written.
 func RewriteLinks(markdown string, link func(out *strings.Builder, written, words, href string)) string {
 	return rewriteMarkdown(markdown, link, writeText)
 }
@@ -109,11 +104,6 @@ func fencedBlocks(markdown string) iter.Seq[fencedBlock] {
 	}
 }
 
-// DropCodeBlocks is markdown with each fenced code block that drop reports true for taken out,
-// its fence lines with it. drop is given the block's info string, the words after its opening
-// fence, and its body, the lines between its fences. Every other block, and all other text, stays
-// byte for byte. A block whose fence closes nowhere runs to the end of markdown, as CommonMark
-// reads one.
 func DropCodeBlocks(markdown string, drop func(info, body string) bool) string {
 	var out strings.Builder
 	written := 0

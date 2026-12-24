@@ -11,23 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// MarkHeld writes revision, read in the stream stream (VerifyRequests), as the VerifyHeldRev of
-// head's record and the writer's moment as its VerifyHeldAt: the caller held its answer to the
-// verify request it read at that revision, having read the head from GitHub whole, written what
-// it read and found a check suite GitHub still runs. It authorizes nothing: the listener waiting
-// on the request reads it only to tell a request Dispatch holds from one it has not answered, and
-// logs no ERROR of a request Dispatch holds (checkVerify).
-//
-// It refuses (errStreamChanged) when the bucket is held in another stream than stream, as
-// MarkVerified does, and it writes stream as the record's VerifyHeldStream. Within one stream, a
-// hold of a revision below the record's VerifyHeldRev writes nothing, so a hold of an earlier
-// request never moves the hold of a newer one; a hold the record carries of another stream, as
-// where the bucket was created again between the stream check and the write, does not compare,
-// and this one replaces it whatever its revision. A record the bucket no longer holds is not made
-// again for it. Like RetireVerify it is one compare-and-swap of the record as read (casHead),
-// outside the batched observation writes and their bounds (write): a hold never drops a record's
-// statuses or marks it Overflowed. It moves no Generation, LastEventAt or snapshot, and answers
-// whether it changed the record.
 func (w *Writer) MarkHeld(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
 	kv := w.store.kv()
 	if _, err := w.checkStream(ctx, kv, stream); err != nil {

@@ -8,13 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A start of a role the issue's plan named after its pod was built, which
-// waits on that pod (the outbox's roleWaitsForItsPod), opens the pod's update round at the next
-// sweep, and so does a claim whose pod the runtime reads as built without its role
-// (TestAStartThatWaitsOnThePodOpensARoundAtOnce). While the project release holds the daemon, the
-// sweep runs no pod update round (supervision.sweepOnce), so neither opens one: a round would ask
-// the pod's roles again and replace a pod the release asks and deletes itself. The sweep after the
-// mark is clear opens it.
 func TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

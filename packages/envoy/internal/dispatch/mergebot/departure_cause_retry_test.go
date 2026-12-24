@@ -44,7 +44,6 @@ func TestDepartureAssociationSurvivesCauseRetryAndLaterMerge(t *testing.T) {
 	if got := recordedOutcomes(t, s); len(got) != 0 {
 		t.Fatalf("controlled failed cause read produced an outcome: %v", got)
 	}
-	// Both kinds of later evidence must be irrelevant to the frozen association.
 	gh.pulls[1] = mergebot.PullRequestState{Head: botHead(1), Merged: true, MergedAt: botPassAt.Add(-10 * time.Minute)}
 	gh.runs["g"] = append(gh.runs["g"], mergebot.GroupRun{ID: 22, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: ended})
 	reads.ready = true

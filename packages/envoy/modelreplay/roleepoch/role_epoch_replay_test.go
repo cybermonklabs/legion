@@ -9,9 +9,9 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -43,29 +43,37 @@ var storeProcesses = map[string]string{
 
 var replayedActions = []string{"grant", "renewal", "adoption", "hand-back mark", "release", "reap", "restore", "raise"}
 
-// TestTheRoleEpochCodeFollowsTheOneHolderModel replays each trace against a store.Registry on an
-// in-process NATS server, with a clock the trace sets, and compares each role's record with the
-// model's after every step: the holder, the hand-back mark and the epoch of a claim
-// (RoleClaim.HolderEpoch, read from the bucket stream's leader), the Envoy-Holder-Epoch header of a
-// delete marker, and no message where the model keeps nothing.
-//
-// Not parallel: modelreplay.Quint and repositoryRoot read the working directory, which
-// TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt moves while its fault subtests run.
 func TestTheRoleEpochCodeFollowsTheOneHolderModel(t *testing.T) {
+	t.Parallel()
 	root := repositoryRoot(t)
 	entry := readModelEntry(t, root)
-	_, url := testnats.Start(t)
 	quint := modelreplay.Quint(t)
+	seedCounts := make([]map[string]int, len(replaySeeds))
+	if !t.Run("seeds", func(t *testing.T) {
+		for i, seed := range replaySeeds {
+			t.Run(seed, func(t *testing.T) {
+				t.Parallel()
+				_, url := testnats.Start(t)
+				counts := map[string]int{}
+				opts := modelreplay.RunOptions{Main: entry.Main, Seed: seed, Traces: replayTraces, Samples: replayTraces, Steps: replaySteps}
+				t.Logf("Quint replay seed=%s, traces=%d, samples=%d, steps=%d", opts.Seed, opts.Traces, opts.Samples, opts.Steps)
+				for _, trace := range quint.Run(t, opts) {
+					if !t.Run(trace.Name, func(t *testing.T) {
+						replayTrace(t, url, decodeTrace(t, trace), counts)
+					}) {
+						return
+					}
+				}
+				seedCounts[i] = counts
+			})
+		}
+	}) {
+		return
+	}
 	taken := map[string]int{}
-	for _, seed := range replaySeeds {
-		opts := modelreplay.RunOptions{Main: entry.Main, Seed: seed, Traces: replayTraces, Samples: replayTraces, Steps: replaySteps}
-		t.Logf("Quint replay seed=%s, traces=%d, samples=%d, steps=%d", opts.Seed, opts.Traces, opts.Samples, opts.Steps)
-		for _, trace := range quint.Run(t, opts) {
-			if !t.Run(seed+"/"+trace.Name, func(t *testing.T) {
-				replayTrace(t, url, decodeTrace(t, trace), taken)
-			}) {
-				return
-			}
+	for _, counts := range seedCounts {
+		for action, count := range counts {
+			taken[action] += count
 		}
 	}
 	for _, action := range replayedActions {

@@ -1,59 +1,3 @@
-// Package testsleep holds the rule that a Go test of the repository takes no new real-clock sleep.
-// A test that sleeps waits for time to pass, not for the fact it needs: on a loaded machine the
-// span is too short and the test fails, and on an idle one it is longer than the fact takes, so
-// the suite runs slower than it must. A test waits for its fact (envoy's internal/testwait: Until,
-// Receive, Eventually; the daemon's internal/testwait), advances a fake clock (clocktest.Fake), or
-// runs in a testing/synctest bubble, whose clock moves only when every goroutine of the bubble is
-// blocked; a span that proves an absence is testwait.Span, with its reason.
-//
-// The rule reads each _test.go file of the repository, whatever Go module holds it (Scope), and
-// each non-test file of a test helper package of the Dispatch server tree
-// (packages/envoy/internal/dispatch, packages/envoy/cmd/dispatch and dispatch): a package whose
-// import path holds an element that ends in "test" (store/storetest, horizontest) or that
-// HelperPackages names. It reads no file under a testdata directory, a directory go ignores (a
-// name that starts with . or _) or node_modules, and no file go ignores. It reads each file on its
-// syntax alone, whatever its build constraint, so a file no tag set of CI compiles (a //go:build
-// race file, an odatrace one) is read too. A package's test reads its files by their path
-// (Scope.Reads, with no map): a helper that a move puts in a directory whose path makes no helper
-// of it is a helper again only once HelperPackages names its new directory. The list follows the
-// maps of tools/moves/registry since the change's base, in the order main's first-parent history
-// applies them, which @moves_since_base reads at fetch time (moves.bzl): a line of the base keyed
-// by a file's old path counts for each path the maps took it to (Groups) when the list is compared
-// with the base's, so a change that records a move renames the lines of each file it moves. Only a
-// map records a move: a file git alone renamed is a new file, which the list at the change's base does
-// not name, so a rename of a file that holds a sleep fails until a map in tools/moves/registry
-// records it. The rule does not see a sleep that a change moves out of a file it reads into a new
-// non-test file of a package that is no test helper package, since it reads no such file at the
-// base or the head.
-//
-// A real-clock sleep is a call of time.Sleep or of envoy's internal/testwait.Pause; each other
-// reference that takes either function as a value (f := time.Sleep, Sleep: time.Sleep,
-// run(time.Sleep)), counted at the reference, since a call through the value sleeps where the rule
-// does not follow it; and a statement that only receives from a call of time.After or time.Tick:
-// <-time.After(d) as an expression statement, parentheses aside, that is not the receive of a
-// select case; an assignment of such a receive to blanks alone, _ = <-time.After(d); and a
-// declaration of blanks alone whose one value is such a receive, var _ = <-time.After(d). A select
-// case on time.After, testwait.Span, a receive whose value is used and a call through a function
-// value are not sleeps. Nor is a sleep inside a function literal passed to testing/synctest.Test or
-// to testwait.Bubble, which runs it in a bubble: there it advances the bubble's clock, not the
-// real one. synctest.Sleep is none of the forms.
-//
-// A selector names time's or testwait's function where the file imports that package under the
-// name that qualifies it, and a bare name does where a dot import brings it in, unless it is a name
-// a declaration declares, a selected name, a composite literal's key or a label; a local name that
-// shadows an import is read as the import.
-//
-// The sleeps that stay are listed in sleeps.txt, beside this file, each file with its count and its
-// reason (ParseList says the form). Each Bazel package that holds a Go file, in its own directory
-// or in a subdirectory that no package of its own holds, has its own small Bazel test,
-// go_sleep_test (defs.bzl, which bazel/go/defs.bzl's all_files() calls): it judges the package's
-// files that the rule reads, whatever their build constraint, against the package's lines of the
-// list (JudgePackage), and its data are those files and those lines, so an edit reruns only the
-// tests of the packages whose files or lines it changed. A line of a package that no longer holds a
-// Go file is judged by no test. The list's own test, :testsleep_test (list_test.go), judges the
-// list and the seed by their form and against those at the change's base (JudgeList, Compare),
-// which @testsleep_base holds, keyed on LEGION_BASE_SHA (bazel/change_base.bzl). The command
-// sleeplist makes both judgments over a whole checkout.
 package testsleep
 
 import (
@@ -66,14 +10,11 @@ import (
 
 const testwaitPackage = "github.com/sjawhar/envoy/internal/testwait"
 
-// Sleep is one real-clock sleep of a file: where it is, and its form as a message names it
-// ("time.Sleep", "testwait.Pause", "time.Sleep taken as a value", "<-time.After", "<-time.Tick").
 type Sleep struct {
 	Line, Column int
 	Form         string
 }
 
-// found is a sleep while its file is read: its position in the file set, and the Sleep it becomes.
 type found struct {
 	at token.Pos
 	Sleep
@@ -126,8 +67,6 @@ func timerReceive(packagePath, name string) bool {
 	return packagePath == "time" && (name == "After" || name == "Tick")
 }
 
-// bubble is whether the function name of package packagePath runs a function literal passed to it
-// in a testing/synctest bubble: synctest.Test, and testwait.Bubble, which calls it.
 func bubble(packagePath, name string) bool {
 	return packagePath == "testing/synctest" && name == "Test" || packagePath == testwaitPackage && name == "Bubble"
 }

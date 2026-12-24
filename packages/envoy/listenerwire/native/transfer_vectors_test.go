@@ -159,14 +159,6 @@ func largestTransfer(t *testing.T) native.Transfer {
 	}
 }
 
-// Each transfer state decodes to its record and encodes back to its exact bytes, in the stated
-// field order, naming its source stream and profile version by their SHA-256 digests, under the
-// key <sid>, whose subject $KV.envoy_transfers.<sid> answers no project; every refused value is
-// refused, for its reason where it names one, among them a committed state with no transition
-// identity, an open or activated state with no role-side cut, a prepared one with a start, a body
-// that is not UTF-8 and a state that names its source stream or profile version in full; the
-// transition reason names its transfer alone; and the largest legal committed, open and activated
-// states fit their exported maxima.
 func TestTransferVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readTransferVectors(t)
@@ -270,13 +262,6 @@ func TestTransferVectors(t *testing.T) {
 	}
 }
 
-// Each transfer topic key is t.<tkey>.<topic>: its tkey the length-prefixed digest of
-// envoy-transfer-key-v1, the session id and the transfer id, shared by every subject of one
-// transfer and another for each transfer, and its topic the subject's topic digest. As a subject it
-// is 151 bytes at every session id up to the native bound, and its value is the subject, of at most
-// SubjectMaxBytes; a session id one byte past the bound is refused, and the transfer key stays the
-// session id alone. A committed, open or activated state names its followed subjects by those
-// digests, each under its topic key.
 func TestTransferTopicKeyVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readTransferVectors(t)

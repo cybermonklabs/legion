@@ -1,8 +1,3 @@
-// pod_self_enroll_test.go drives the pods a service's token login may enrol: the pod whose own
-// token made it, and the pods of an account BROKER_SERVICES binds to its service — the Legion
-// daemon's workers — and nothing else. It also drives the per-pod machine login behind the first
-// of those: every pod of an account may hold a login at the same time, each with its own key and
-// its own pod.
 package enroll
 
 import (
@@ -19,25 +14,14 @@ import (
 )
 
 const (
-	// podLoginService is the service every login below logs in as.
-	podLoginService = "legion-daemon"
-	// selfAccount is an account BROKER_SERVICE_LOGINS lists: the pods that run as it hold a
-	// login of their own and enrol themselves. newPodRig leaves BROKER_SERVICES binding it for
-	// no service's pods, and each test of an account both settings name binds it to
-	// podLoginService itself.
-	selfAccount = "system:serviceaccount:legion:k8s-session"
-	// launcherAccount is the account a launcher logs in as, and workerPodAccount the account the
-	// pods it launches run as, which BROKER_SERVICES binds to the launcher's service.
-	launcherAccount  = "system:serviceaccount:legion:legion-daemon"
-	workerPodAccount = "system:serviceaccount:legion:legion-worker"
-	// otherLauncherAccount is a second service's launcher login.
+	podLoginService      = "legion-daemon"
+	selfAccount          = "system:serviceaccount:legion:k8s-session"
+	launcherAccount      = "system:serviceaccount:legion:legion-daemon"
+	workerPodAccount     = "system:serviceaccount:legion:legion-worker"
 	otherLauncherAccount = "system:serviceaccount:other:other-daemon"
-	// strangerPodAccount is an account no setting binds to anything: no login enrols its pods.
-	strangerPodAccount = "system:serviceaccount:other:stranger"
+	strangerPodAccount   = "system:serviceaccount:other:stranger"
 )
 
-// podRig is a Service with a pod verifier and the one BROKER_SERVICES binding of the deployment
-// this file models, so a test mints projected tokens and the token logins that present them.
 type podRig struct {
 	svc    *Service
 	issuer *oidctest.Issuer
@@ -53,7 +37,6 @@ func newPodRig(t *testing.T) podRig {
 	return podRig{svc: svc, issuer: issuer, key: key}
 }
 
-// token is account's projected token, bound to pod podUID ("" for a token bound to no pod).
 func (r podRig) token(t *testing.T, account, podUID string) string {
 	t.Helper()
 	if podUID == "" {
@@ -62,14 +45,11 @@ func (r podRig) token(t *testing.T, account, podUID string) string {
 	return mintPodToken(t, r.issuer, r.key, account, podUID)
 }
 
-// login issues account's launcher credential as its token login does, from a token bound to pod
-// podUID ("" for one bound to no pod), with a fresh key, and reads it back as Create sees it.
 func (r podRig) login(t *testing.T, account, podUID string) Credential {
 	t.Helper()
 	return r.loginWithKey(t, account, podUID, newLoginKey(t))
 }
 
-// loginKey is one machine login's key, as its request object proved it.
 type loginKey struct {
 	thumbprint string
 	jwk        []byte
@@ -92,13 +72,10 @@ func newLoginKey(t *testing.T) loginKey {
 	return loginKey{thumbprint: thumbprint, jwk: jwk}
 }
 
-// serviceOf is the service BROKER_SERVICE_LOGINS gives account, as machine.Service.TokenLogin
-// resolves it before issuing the credential.
 func (r podRig) serviceOf(account string) string {
 	return r.svc.ServiceLogins[account].Service
 }
 
-// loginWithKey is login proving key, so a test can log in twice with one key as a daemon does.
 func (r podRig) loginWithKey(t *testing.T, account, podUID string, key loginKey) Credential {
 	t.Helper()
 	ctx := context.Background()
@@ -117,8 +94,6 @@ func (r podRig) loginWithKey(t *testing.T, account, podUID string, key loginKey)
 	return cred
 }
 
-// podEnrollment is the pod enrollment account's pod podUID presents under cred, the one row
-// enroll and enrollSession both send.
 func (r podRig) podEnrollment(t *testing.T, cred Credential, account, podUID string) Enrollment {
 	t.Helper()
 	return Enrollment{
@@ -127,15 +102,11 @@ func (r podRig) podEnrollment(t *testing.T, cred Credential, account, podUID str
 	}
 }
 
-// enroll enrols podUID under cred with the token account presents for it.
 func (r podRig) enroll(t *testing.T, cred Credential, account, podUID string) (Enrollment, error) {
 	t.Helper()
 	return r.svc.Create(context.Background(), cred, r.podEnrollment(t, cred, account, podUID))
 }
 
-// enrollSession is enroll stating session as the agent session the enrollment belongs to: what
-// the daemon sends for each worker pod it starts, and what a pod picking a name for itself would
-// send.
 func (r podRig) enrollSession(t *testing.T, cred Credential, account, podUID, session string) (Enrollment, error) {
 	t.Helper()
 	in := r.podEnrollment(t, cred, account, podUID)
@@ -143,12 +114,6 @@ func (r podRig) enrollSession(t *testing.T, cred Credential, account, podUID, se
 	return r.svc.Create(context.Background(), cred, in)
 }
 
-// TestAPodsOwnLoginEnrolsItsOwnPodAlone: a pod that logs in with its own projected token holds a
-// credential bound to that one pod, and it enrols that pod. Another pod UID of the same account,
-// whose token it would have to have read out of that pod, is refused ErrPodSelfEnrollOnly — the
-// narrowing kind vm already makes, without which one pod holding such a login enrols every pod
-// whose token it can read. A request carrying both faults, another pod UID and a session name,
-// is answered the pod UID's refusal: podUnderTokenLogin reads the pod UID first.
 // If this test fails because it is brittle, delete it.
 func TestAPodsOwnLoginEnrolsItsOwnPodAlone(t *testing.T) {
 	r := newPodRig(t)
@@ -176,12 +141,6 @@ func TestAPodsOwnLoginEnrolsItsOwnPodAlone(t *testing.T) {
 	}
 }
 
-// TestAnAccountInBothListsEnrolsItsOwnPodAlone: a session pod runs as an account that
-// BROKER_SERVICE_LOGINS lists and BROKER_SERVICES binds for the service's pods, the pair
-// config.Load accepts, so every such pod logs the service in and enrols itself. The binding
-// does not widen that login: podUnderTokenLogin reads the login's own account first, so the same
-// pod asking for another pod UID of the account is ErrPodSelfEnrollOnly and never allowed as a
-// pod its service launches.
 // If this test fails because it is brittle, delete it.
 func TestAnAccountInBothListsEnrolsItsOwnPodAlone(t *testing.T) {
 	r := newPodRig(t)
@@ -202,17 +161,6 @@ func TestAnAccountInBothListsEnrolsItsOwnPodAlone(t *testing.T) {
 	}
 }
 
-// TestAPodEnrollingItselfStatesNoSessionNameAndTakesNoSiblingsGrant: the account these pods run
-// as is in both settings — BROKER_SERVICE_LOGINS lists it, so each of its pods logs the service
-// in and enrols itself, and BROKER_SERVICES binds it, so the daemon enrols pods of that account
-// and states each one's session name. Every pod of the account therefore enrols under one carry
-// principal, so a session name a pod picked for itself is a name a sibling pod holds, and the
-// enrolment would take that sibling's live grant off it (adopt) and leave the sibling running
-// with nothing. Create refuses the name instead (ErrPodSelfEnrollNoSession) before it writes
-// anything: the sibling keeps its grant and its enrollment, and the pod enrols itself with no
-// name, as `agent-secrets enroll --pod` has always sent it. The launcher's own enrolment is left
-// alone — it states a session name for each pod it starts, and the next pod of that session
-// takes the grant as before.
 func TestAPodEnrollingItselfStatesNoSessionNameAndTakesNoSiblingsGrant(t *testing.T) {
 	r := newPodRig(t)
 	r.svc.ServicesByAccount[selfAccount] = podLoginService
@@ -251,9 +199,6 @@ func TestAPodEnrollingItselfStatesNoSessionNameAndTakesNoSiblingsGrant(t *testin
 	}
 }
 
-// TestEveryPodOfAnAccountHoldsItsOwnLoginAtOnce: several pods run as one self-enrolling account at
-// the same time, so each holds a machine login of its own, with its own key and its own pod, and
-// one pod's login never takes another's over. Each enrols its own pod and is refused the other's.
 func TestEveryPodOfAnAccountHoldsItsOwnLoginAtOnce(t *testing.T) {
 	r := newPodRig(t)
 	firstKey := newLoginKey(t)
@@ -283,12 +228,6 @@ func TestEveryPodOfAnAccountHoldsItsOwnLoginAtOnce(t *testing.T) {
 	}
 }
 
-// TestRevokingOnePodsLoginEndsThatPodsEnrollmentsAlone: a person revoking the machine login of one
-// pod of a ServiceAccount (RevokeCredential, the revoke of the machine-logins page) ends the
-// enrollment that login made and nothing of a sibling pod's. Each pod's login is a credential of
-// its own, so the sibling's credential and the enrollment it made stay live. Were the account to
-// hold one login, both pods would enrol under it, and revoking either pod's login would end
-// every pod's enrollment of the account.
 func TestRevokingOnePodsLoginEndsThatPodsEnrollmentsAlone(t *testing.T) {
 	r := newPodRig(t)
 	ctx := context.Background()
@@ -317,9 +256,6 @@ func TestRevokingOnePodsLoginEndsThatPodsEnrollmentsAlone(t *testing.T) {
 	}
 }
 
-// TestALoginBoundToNoPodIsItsAccountsOne: a token `kubectl create token` mints carries no pod, so
-// every such login of an account is the same credential, as a launcher's is, and it belongs to no
-// pod, so it enrols none of its own account's pods.
 func TestALoginBoundToNoPodIsItsAccountsOne(t *testing.T) {
 	r := newPodRig(t)
 	first := r.login(t, selfAccount, "")
@@ -335,9 +271,6 @@ func TestALoginBoundToNoPodIsItsAccountsOne(t *testing.T) {
 	}
 }
 
-// TestALoginRelogsInFromItsOwnPodUnderTheSameCredential: a daemon that logs in again from the same
-// pod, proving the key it already holds, keeps its credential id, so every pod it enrolled stays
-// under it. The same holds when it mints a new key, as a restarted process does.
 func TestALoginRelogsInFromItsOwnPodUnderTheSameCredential(t *testing.T) {
 	r := newPodRig(t)
 	key := newLoginKey(t)
@@ -353,9 +286,6 @@ func TestALoginRelogsInFromItsOwnPodUnderTheSameCredential(t *testing.T) {
 	}
 }
 
-// TestALaunchersLoginEnrolsThePodsItsServiceLaunches: the Legion daemon logs in as its own account
-// from its own pod and enrols pods running as the account BROKER_SERVICES binds to its service,
-// several of them, none of them its own pod.
 func TestALaunchersLoginEnrolsThePodsItsServiceLaunches(t *testing.T) {
 	r := newPodRig(t)
 	cred := r.login(t, launcherAccount, "pod-uid-daemon")
@@ -367,11 +297,6 @@ func TestALaunchersLoginEnrolsThePodsItsServiceLaunches(t *testing.T) {
 	}
 }
 
-// TestATokenLoginEnrolsNoPodOfAnAccountItsServiceDoesNotLaunch: the whole authorization of a token
-// login is the deployment's settings, so a pod token it was handed proves whose pod the token is
-// and never who may enrol it. A pod of an account BROKER_SERVICES binds to no service, or to
-// another service than the login's, is ErrPodNotLaunched — including under a pod's own login,
-// which would otherwise reach every account but its own.
 // If this test fails because it is brittle, delete it.
 func TestATokenLoginEnrolsNoPodOfAnAccountItsServiceDoesNotLaunch(t *testing.T) {
 	r := newPodRig(t)
@@ -389,10 +314,6 @@ func TestATokenLoginEnrolsNoPodOfAnAccountItsServiceDoesNotLaunch(t *testing.T) 
 	}
 }
 
-// TestAServiceLoginAPersonApprovedEnrolsPodsAsBefore: a service's login a person approved through a
-// machine-login code carries no subject at all. A person's approval is its authorization, not the
-// deployment's settings, so neither rule reaches it and it enrols the pods it launches, whatever
-// account they run as.
 func TestAServiceLoginAPersonApprovedEnrolsPodsAsBefore(t *testing.T) {
 	r := newPodRig(t)
 	cred := mintCredential(t, r.svc, nil, str(podLoginService), "legion/legion-daemon")
@@ -403,7 +324,6 @@ func TestAServiceLoginAPersonApprovedEnrolsPodsAsBefore(t *testing.T) {
 	}
 }
 
-// rows counts the enrollments naming podUID, live or not.
 func (r podRig) rows(t *testing.T, podUID string) int {
 	t.Helper()
 	var n int
@@ -413,7 +333,6 @@ func (r podRig) rows(t *testing.T, podUID string) int {
 	return n
 }
 
-// liveRows counts account's live launcher credentials.
 func (r podRig) liveRows(t *testing.T, account string) int {
 	t.Helper()
 	var n int
@@ -424,7 +343,6 @@ func (r podRig) liveRows(t *testing.T, account string) int {
 	return n
 }
 
-// revoked reports whether the enrollment has ended.
 func (r podRig) revoked(t *testing.T, enrollmentID string) bool {
 	t.Helper()
 	var ended bool
@@ -435,12 +353,6 @@ func (r podRig) revoked(t *testing.T, enrollmentID string) bool {
 	return ended
 }
 
-// TestAReplacedLauncherPodEndsItsPredecessorsEnrollments: a machine login is per pod, so the pod
-// that replaces a launcher holds a credential of its own, not its predecessor's. Without this it
-// could end none of the enrollments the pods before it made, and the first boot after a deploy
-// replaces every launcher at once, leaving every enrollment they made to run to its lease with
-// nothing able to revoke it. The new credential ends them at once: same ServiceAccount, same
-// service, and a pod of an account BROKER_SERVICES binds to that service.
 func TestAReplacedLauncherPodEndsItsPredecessorsEnrollments(t *testing.T) {
 	r := newPodRig(t)
 	ctx := context.Background()
@@ -462,8 +374,6 @@ func TestAReplacedLauncherPodEndsItsPredecessorsEnrollments(t *testing.T) {
 	}
 }
 
-// TestALauncherStillEndsItsOwnEnrollments: the rule above adds to the enrolling credential's own
-// revoke and replaces nothing — a launcher ends the pods it enrolled itself, as before.
 // If this test fails because it is brittle, delete it.
 func TestALauncherStillEndsItsOwnEnrollments(t *testing.T) {
 	r := newPodRig(t)
@@ -481,10 +391,6 @@ func TestALauncherStillEndsItsOwnEnrollments(t *testing.T) {
 	}
 }
 
-// TestASelfEnrolledPodEndsNoOtherPodsEnrollment: the account these session pods run as is one
-// BROKER_SERVICES binds to nothing, so no service launches them and one session pod can never
-// end another's enrollment, whichever of them logged in last. This is what keeps the
-// replaced-launcher rule to launchers; the account BROKER_SERVICES does bind is the test below.
 // If this test fails because it is brittle, delete it.
 func TestASelfEnrolledPodEndsNoOtherPodsEnrollment(t *testing.T) {
 	r := newPodRig(t)
@@ -503,14 +409,6 @@ func TestASelfEnrolledPodEndsNoOtherPodsEnrollment(t *testing.T) {
 	}
 }
 
-// TestAPodOfAnAccountInBothListsEndsNoOtherPodsEnrollment: an account BROKER_SERVICE_LOGINS
-// lists and BROKER_SERVICES binds for the service's pods — the pair config.Load accepts —
-// makes every session pod of that account both a login of the service and a pod that service
-// launches, so the launcher relation holds between any two of them and, left at that, either
-// could end the other's enrollment. Revoke's own-account branch answers a pod enrollment of the
-// login's own account itself (ownPod), before the launcher relation is read at all, so the
-// second pod is refused the first's enrollment. The half that keeps working: the credential
-// that made the enrollment, which is the first pod's own, still ends it.
 func TestAPodOfAnAccountInBothListsEndsNoOtherPodsEnrollment(t *testing.T) {
 	r := newPodRig(t)
 	r.svc.ServicesByAccount[selfAccount] = podLoginService
@@ -543,16 +441,6 @@ func TestAPodOfAnAccountInBothListsEndsNoOtherPodsEnrollment(t *testing.T) {
 	}
 }
 
-// TestUnderARowTwoPodsSharedAPodEndsNoOtherPodsEnrollment: a row made before migration 0064 can
-// hold the enrollments of two pods of one account, since until then each login of any pod of the
-// account moved that one row onto its own key and pod. The row then names the pod that logged in
-// last, and that pod's credential is the enrolling credential of the other pod's enrollment as
-// well, so the enrolling-credential test reads true for it and sameLauncher is never consulted.
-// The other pod stays live, its enrollment key renewing on, since Renew holds no pod enrollment
-// to its launcher's liveness, so only the pod uid in Revoke's own-account branch keeps one live
-// session pod from ending another's. The pod that holds the row still ends its own enrollment.
-// The other pod's next login is a credential of its own, which made none of the row's
-// enrollments, so its enrollment under the row ends at its lease.
 func TestUnderARowTwoPodsSharedAPodEndsNoOtherPodsEnrollment(t *testing.T) {
 	r := newPodRig(t)
 	r.svc.ServicesByAccount[selfAccount] = podLoginService
@@ -599,9 +487,6 @@ func TestUnderARowTwoPodsSharedAPodEndsNoOtherPodsEnrollment(t *testing.T) {
 	}
 }
 
-// TestATokenLoginEndsNoEnrollmentOfAnotherServicesPods: the same ServiceAccount is not enough on
-// its own — the pod's account must be one BROKER_SERVICES binds to the login's own service, so a
-// login of one service ends nothing of another's pods.
 func TestATokenLoginEndsNoEnrollmentOfAnotherServicesPods(t *testing.T) {
 	r := newPodRig(t)
 	ctx := context.Background()
@@ -623,8 +508,6 @@ func TestATokenLoginEndsNoEnrollmentOfAnotherServicesPods(t *testing.T) {
 	}
 }
 
-// tokenLoginOf is one token login of account from pod podUID, as machine.Service.TokenLogin
-// hands it to IssueTokenLoginTx.
 func (r podRig) tokenLoginOf(account, podUID string, key loginKey) TokenLogin {
 	expires := time.Now().Add(time.Hour)
 	return TokenLogin{
@@ -633,10 +516,6 @@ func (r podRig) tokenLoginOf(account, podUID string, key loginKey) TokenLogin {
 	}
 }
 
-// TestTwoLoginsInFlightDoNotWaitForEachOther: two pods of one account log in at once, each in a
-// transaction of its own and neither committed, and both finish. Each login writes the row of its
-// own pod, so neither waits on the other's; were the account to hold one login, the second would
-// wait on the first's uncommitted row and then move it onto its own key.
 func TestTwoLoginsInFlightDoNotWaitForEachOther(t *testing.T) {
 	r := newPodRig(t)
 	ctx := context.Background()

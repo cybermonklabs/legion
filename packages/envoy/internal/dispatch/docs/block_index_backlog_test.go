@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A build counts as its backlog only the documents it would list: a mark of a higher marking rule
-// on a document whose stand is at its version is that rule's to drain, so neither the owed count
-// the tick logs nor the debts `census --store --sizing` reads (refs.OwedBlockIndexDebts) counts it
-// for a build of a lower rule. A build of rule 1 after a rollback from rule 2 would otherwise
-// report the marks of rule 2 as a backlog that only grows, since it never drains them (R13).
 func TestABuildsBacklogCountsOnlyTheDocumentsItLists(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -59,10 +54,6 @@ func dateOwedVersion(t *testing.T, database *store.Store, artifactID string, at 
 	}
 }
 
-// A backlog nobody can read is one nobody will notice, so a tick reports both figures: how many
-// documents are still owed a block index, and when the oldest of those debts was incurred. The
-// age must follow the oldest owed document and not the newest, since a backlog dated by its
-// newest arrival reads as fresh however long its oldest has waited.
 // If this test fails because it is brittle, delete it.
 func TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument(t *testing.T) {
 	t.Parallel()
@@ -107,11 +98,6 @@ func TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument(t *testi
 	}
 }
 
-// A document that holds no markdown version is owed a block index all the same - rebuild-refs
-// marks every document, and a tick passes over one with no version to index - so no version
-// dates its debt. It is dated by its own creation, which is when it started being owed. Dating
-// it by nothing would leave it counted in the backlog and invisible in the age, which is the
-// one row whose age an operator most needs: no tick will ever settle it.
 // If this test fails because it is brittle, delete it.
 func TestADocumentWithNoVersionIsDatedByItsOwnCreation(t *testing.T) {
 	t.Parallel()

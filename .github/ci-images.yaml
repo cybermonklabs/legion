@@ -43,9 +43,12 @@
 # A consumer pins a digest of the package. The gate refuses a consumer that names another
 # registry or no digest, and a FROM whose digest no row holds, because rule 7 of
 # check-ci-images.sh and .github/scripts/check-bun-version.sh read a base image's Go or Bun
-# release from its row. Any other consumer may pin a digest no current row holds: a row's
-# digest moves when its image moves, and the package keeps the digest it left under the tag it
-# had, so a branch pinned on that digest still pulls it. The gate's package mode,
+# release from its row. It refuses a CI job's `services:` image whose digest no current row
+# holds too: a service names a row's digest, so the server a job's tests run against is the
+# image that row names and moves with it (rule 6 of check-ci-images.sh). Any other consumer may
+# still pin a digest the package keeps and no current row holds: a row's digest moves when its
+# image moves, and the package keeps the digest it left under the tag it had, so a branch pinned
+# on that digest still pulls it. The gate's package mode,
 # //.github/scripts:check_ci_images_package, reads that the package holds every digest a
 # consumer pins, in the change's own run.
 #
@@ -60,7 +63,8 @@
 # pgvector-textsearch rows and at main for the tar-build row, and only then moves the row's
 # `digest:` and `tag:` and every tracked file that pins the old ones, leaving testdata
 # snapshots and history as they were. A pin that names neither, such as one written as another
-# digest, moves by hand in that push or stays where it is. A browser or pgvector-textsearch pin's
+# digest, moves by hand in that push or stays where it is, unless it is a CI `services:` image on
+# a digest no current row holds, which the gate refuses. A browser or pgvector-textsearch pin's
 # provenance names the ref and commit that built it, which need not be on main. The tar-build row
 # is built on main alone, so a change to its recipe keeps the row's digest, which rule 10 admits
 # at the digest the change base pins; after that change merges, a change of its own runs pin-built
@@ -125,6 +129,21 @@ images:
   - upstream: docker.io/library/postgres@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
     tag: postgres-3950ad7c
     digest: sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
+
+  # The PostgreSQL 16 server for the aws:Dispatch script tests, with pgvector.
+  - upstream: docker.io/pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a
+    tag: pgvector-7b822b0a
+    digest: sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a
+
+  # The client image named by the rendered bootstrap, dump and restore containers.
+  - upstream: docker.io/library/postgres:16.11-alpine@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2
+    tag: postgres-16.11-alpine-4327b9fd
+    digest: sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2
+
+  # The AWS CLI image named by Dispatch's dump upload, asset copy and broker caller.
+  - upstream: public.ecr.aws/aws-cli/aws-cli@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4
+    tag: aws-cli-bdb0dd07
+    digest: sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4
 
   # NATS 2.10: packages/envoy-client/test/nats-server.ts and packages/envoy's testnats.LegacyImage,
   # the older server the listener's refusal tests and internal/bus's natslive rows of the consumer
@@ -341,3 +360,8 @@ images:
   - built: .github/tar-build/tar-build.Dockerfile
     tag: tar-build-50cf277a
     digest: sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5
+
+  # The Linux Bazel runner for amd64 and arm64. No CI job uses it yet.
+  - built: .github/runner-image/runner.Dockerfile
+    tag: runner-ebb7d26f
+    digest: sha256:ebb7d26f403cdba022146dd2e24711cc5d0996518be80a261299a3b99b230d98

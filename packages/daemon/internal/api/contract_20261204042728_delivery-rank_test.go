@@ -28,9 +28,6 @@ func unreadRankAdmission() Admission {
 	}})
 }
 
-// With no current decision the slots reading has no belowFirstWaiting. A caller at this entry is
-// served the reading without the key, and a caller at the slots-reading entry, which requires it,
-// is served `{"count": 0}`, as that entry's daemon served it. The source's reading stays as it was.
 func TestDeliveryRankContractServesNoBelowFirstWaitingWithoutACurrentDecision(t *testing.T) {
 	t.Parallel()
 	reading := record.SlotsReadingOf(2, nil, nil, nil, nil)

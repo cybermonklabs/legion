@@ -25,7 +25,8 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { ApiError, api } from "../../api/client";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, NetworkError } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import {
   issueCoverageQuery,
@@ -70,6 +71,8 @@ import { focusPageMain } from "../shell/roving";
 import { dialogOpen } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stepRecord } from "../steps/step-record-fixture";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import {
@@ -727,6 +730,68 @@ test("an Unsubscribe that goes with its agent hands the focus on only where the 
     unsubscribeIssueSession.mockRestore();
   }
 });
+
+test.each([
+  ["the read the stop starts", true],
+  ["a later read", false],
+] as const)(
+  "an Unsubscribe the reader stopped, drawn made by %s, hands the focus to the next agent's Unsubscribe",
+  async (_read, drawnAtStop) => {
+    const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
+    const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
+    let subscribed = [SUBSCRIBER, tester, reviewer];
+    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
+      async () => subscribed
+    );
+    const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
+      new NetworkError(`/api/v1/issues/${KEY}/subscribers/tester`, new TypeError("Failed"))
+    );
+    const view = renderPeople();
+    try {
+      await onFakeClock(async () => {
+        const user = userOnFakeClock();
+        await tick(100);
+        const subscribers = screen.getByRole("button", { name: SUBSCRIBERS });
+        act(() => subscribers.focus());
+        await user.keyboard("{Enter}");
+        const [, testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
+        if (testerOff === undefined) throw new Error("the tester's Unsubscribe is not drawn");
+        act(() => testerOff.focus());
+        await user.keyboard("{Enter}");
+        act(() =>
+          within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" }).focus()
+        );
+        await user.keyboard("{Enter}");
+        expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "tester", keyedAttempt);
+        expect(document.activeElement).toBe(testerOff);
+        await tick(SEND_DEADLINE_MS + 1_000);
+        if (drawnAtStop) subscribed = [SUBSCRIBER, reviewer];
+        const [late] = writesOf(view.client).rows();
+        expect(late?.status).toBe("late");
+        act(() => {
+          writesOf(view.client).stop(late?.id ?? 0);
+        });
+        await tick(1_000);
+        if (!drawnAtStop) {
+          expect(screen.getByRole("alert")).toBeDefined();
+          expect(document.activeElement).toBe(testerOff);
+          subscribed = [SUBSCRIBER, reviewer];
+          await act(() => view.client.invalidateQueries({ queryKey: ["subscribers", KEY] }));
+          await tick(100);
+        }
+        expect(
+          document.activeElement === reviewerOff,
+          `Focus was ${document.activeElement?.textContent}`
+        ).toBe(true);
+        expect(testerOff.isConnected).toBe(false);
+      });
+    } finally {
+      view.unmount();
+      getIssueSubscribers.mockRestore();
+      unsubscribeIssueSession.mockRestore();
+    }
+  }
+);
 
 test("an Unsubscribe whose write lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };

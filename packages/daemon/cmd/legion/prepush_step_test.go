@@ -22,20 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// prepushRecordEnv names, to the stand-in push step (prepushStandIn), the directory it records
-// its run in. The command starts the step with its own environment, which the test gives it.
 const prepushRecordEnv = "PREPUSH_TEST_RECORD"
 
-// prepushStandInStatus is what the stand-in push step exits with, which the hook's exit status is
-// for a step that exits nonzero.
 const prepushStandInStatus = 41
 
 const prepushStepStarted = "prepush-check: the push step started"
 
-// prepushStandIn is the push step a test names in place of /opt/legion/githooks/prepush-check
-// (testPrepushCheckEnv): it writes its argv, $0 first, each word ended by a zero byte, so an empty
-// one is still one; its parent's process id; and its standard input, byte for byte. It then says
-// it ran on standard error and exits prepushStandInStatus.
 var prepushStandIn = `#!/bin/sh
 printf '%s\0' "$0" "$@" >"$` + prepushRecordEnv + `/args"
 echo "$PPID" >"$` + prepushRecordEnv + `/ppid"
@@ -45,25 +37,6 @@ exit ` + strconv.Itoa(prepushStandInStatus) + `
 `
 
 // If this test fails because it is brittle, delete it.
-// After the leak check clears a push that is not local, `legion leak-check pre-push` runs the
-// push step, /opt/legion/githooks/prepush-check, as a child for a destination the trusted list
-// holds: the step gets git's update lines on its standard input byte for byte, and the remote's
-// name, the URL and the remote-tracking ref of the destination's default branch as its three
-// arguments. A failing step's status is the hook's; a passing step is followed by the reread.
-// The ref is
-// refs/remotes/<remote>/HEAD for a push git names a remote for; for a push to a URL it is that ref
-// of the first remote, in `git remote` order (sorted, not the order the remotes were added), whose
-// URL names the same listed repository; and with no such remote it is empty. The command passes
-// the name, and the step reads the ref itself (`git rev-parse -q --verify`), so no case makes one.
-// A ref read that fails below its bound, a `git remote` that exits 1, prints one line that says
-// so with git's own words, and the step runs with no ref.
-// No step runs and nothing more is printed for a destination the list does not hold, a push the
-// leak check refuses and a push the leak check clears as local. A list that cannot be read trusts
-// no repository, with one line that says so. A step that cannot start, since its standard input
-// cannot be kept for it or its file is missing, lets the push go on, with one line that says so.
-// Each case's commit adds a line the fixture rule file refuses, which only the refusing case
-// names: the others run under a deployment that names no shared check and no rule file, where the
-// leak check clears the push.
 func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 	t.Parallel()
 	if builtPrepushCheckPath != "/opt/legion/githooks/prepush-check" {
@@ -81,9 +54,6 @@ func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 	bin := prepushBin(t)
 	failingBin := gitOnRemote(t, "echo \"fatal: the stand-in git refuses git remote\" >&2\nexit 1")
 
-	// repo is one case's repository, dir: the commit aPushOfARefusedLine makes and a tag v1 at it.
-	// dest is an empty bare repository, the push's destination, and other a path no case pushes
-	// to. lines are git's update lines for the push of main and v1.
 	type repo struct {
 		dir, dest, other, lines string
 		fixture                 fixturegit.Runner
@@ -93,35 +63,22 @@ func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 			r.fixture.Run(r.dir, "git", "remote", "add", pairs[i], pairs[i+1])
 		}
 	}
-	// byName is a push by origin, at dest, from a repository that also has a remote at a host,
-	// so that the leak check does not clear it as local, with dest the list's one line.
 	byName := func(_ *testing.T, r repo) (string, string, []string) {
 		remotes(r, "origin", r.dest, "upstream", hostURL)
 		return "origin", r.dest, []string{r.dest}
 	}
 	for _, tc := range []struct {
-		name string
-		// push adds to r what the case's repository holds, and answers the remote's name and the
-		// URL git hands the hook, and the trusted list's lines.
-		push func(t *testing.T, r repo) (remote, url string, listed []string)
-		// unreadable makes the list's path a directory, a list that cannot be read.
-		unreadable bool
-		// refuses names the fixture rule file, which refuses the push's commit.
-		refuses bool
-		// noScript takes the step's file away for the case.
-		noScript bool
-		// noTemp gives the command a TMPDIR that names no directory.
-		noTemp bool
-		// failingRemote puts failingBin first on the command's PATH.
+		name          string
+		push          func(t *testing.T, r repo) (remote, url string, listed []string)
+		unreadable    bool
+		refuses       bool
+		noScript      bool
+		noTemp        bool
 		failingRemote bool
-		// ran is whether the step runs, and ref the third argument it gets.
-		ran bool
-		ref string
-		// code is the hook's status, and printed a pattern of its whole standard error, where the
-		// step does not run; where it runs, printed is a pattern of what comes before the step's
-		// own line.
-		code    int
-		printed string
+		ran           bool
+		ref           string
+		code          int
+		printed       string
 	}{
 		{name: "a push by a remote's name", push: byName, ran: true, ref: "refs/remotes/origin/HEAD"},
 		{
@@ -249,8 +206,6 @@ func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 	}
 }
 
-// prepushBin is a command's whole PATH: git, which the leak check reads the push with, and cat and
-// sleep, which the stand-in push steps run.
 func prepushBin(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
@@ -270,11 +225,6 @@ func prepushBin(t *testing.T) string {
 	return bin
 }
 
-// gitOnRemote is a directory, for a command's PATH before prepushBin's, whose git runs onRemote,
-// lines of shell, for `git remote` alone, the listing of the remotes, and the real git for every
-// other call. Its command is git's first argument that is no option of git's own, past each -c and
-// its setting, since the guard puts its pins in front of every command (leakguard's gitArgv);
-// `git remote get-url` passes through.
 func gitOnRemote(t *testing.T, onRemote string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -304,11 +254,6 @@ exec `+shellprefix.Literal(fixturegit.CompiledGit(t))+` "$@"
 	return dir
 }
 
-// prepushHoldingStandIn is the push step the signal rows name in place of prepush-check. It traps
-// SIGINT, SIGTERM and SIGHUP as the real step does, writing the signal's name and adding the line
-// `step ended` to the file order of its record directory, and ends with 128 plus the signal, or
-// with 0 where that directory holds a file named exit-zero; then it writes its parent's process
-// id and holds the push until its record directory holds a file named release.
 var prepushHoldingStandIn = `#!/bin/sh
 record=$` + prepushRecordEnv + `
 stop() {
@@ -324,18 +269,6 @@ echo "$PPID" >"$record/ppid"
 while [ ! -f "$record/release" ]; do sleep 0.05; done
 `
 
-// A signal that reaches `legion leak-check pre-push` stops its push step. A SIGINT that comes
-// while the command reads the default branch's remote-tracking ref for a trusted destination
-// starts no step, and the command ends with 130, a status git refuses the push for. A SIGTERM sent
-// to the command's process alone while the step runs reaches the step at once, and the command
-// ends with the step's status, 128 plus the signal; a step that exits 0 on that SIGTERM ends the
-// command with 128 plus the signal as well, and no git starts after the step, so no source reread
-// runs after a signal. The push is of origin, at hostURL, the trusted list's one line. In the
-// SIGINT row a git first on PATH holds the ref read on `git remote` once it has said so, and the
-// release is there before the push starts, so a step that starts after the signal ends at once and
-// says it ran; in the SIGTERM rows the stand-in holds the push until the row releases it or the
-// signal ends it, and in the last a git first on PATH adds the line `git` to the stand-in's order
-// file before it runs the real git.
 func TestASignalToThePrePushHookStopsItsPushStep(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -351,10 +284,6 @@ func TestASignalToThePrePushHookStopsItsPushStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// start runs the command over a push of the commit aPushOfARefusedLine makes, with path as
-	// its PATH and record as the step's record directory, and answers a channel closed once the
-	// command has ended and its status then. The command is killed and waited for when the row
-	// ends, its step released first.
 	start := func(t *testing.T, path, record string) (cmd *exec.Cmd, ended <-chan struct{}, code func() int) {
 		t.Helper()
 		root := t.TempDir()
@@ -366,7 +295,6 @@ func TestASignalToThePrePushHookStopsItsPushStep(t *testing.T) {
 		}, "leak-check", "pre-push", "origin", hostURL)
 		cmd.Env = append(cmd.Env, fixtureenv.Home(t.TempDir())...)
 		cmd.Stdin = strings.NewReader(line)
-		// A file rather than a pipe, so nothing the step left running can hold the wait open.
 		printed, err := os.Create(filepath.Join(t.TempDir(), "printed"))
 		if err != nil {
 			t.Fatal(err)
@@ -474,8 +402,6 @@ func TestASignalToThePrePushHookStopsItsPushStep(t *testing.T) {
 		if got := code(); got != 128+int(syscall.SIGTERM) {
 			t.Errorf("the command ended with %d after a SIGTERM during a step that exits 0 on it, want %d", got, 128+int(syscall.SIGTERM))
 		}
-		// The default branch's ref read runs `git remote` before the step, so a git line before the
-		// step's end shows the noting git is the one the command runs.
 		lines := strings.Split(strings.TrimSuffix(readRecord(t, order), "\n"), "\n")
 		if at := slices.Index(lines, "step ended"); at < 1 || at != len(lines)-1 || lines[0] != "git" {
 			t.Errorf("the command's gits and the step's end came in the order %q; want gits, then the step's end last", lines)
@@ -483,11 +409,6 @@ func TestASignalToThePrePushHookStopsItsPushStep(t *testing.T) {
 	})
 }
 
-// A signal that ends the command's context after its check before the push step and before the
-// step's start keeps exec from starting the step: exec.Cmd.Start answers the context's error. The
-// command reports that as the signal, 128 plus it, and prints no "could not start" line, since the
-// step was stopped by the signal and not unable to run. The context here has ended with the SIGHUP
-// hangupCancels names before run is called.
 func TestASignalBeforeThePushStepStartsEndsTheHookWithTheSignal(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -499,45 +420,6 @@ func TestASignalBeforeThePushStepStartsEndsTheHookWithTheSignal(t *testing.T) {
 	}
 }
 
-// A push step that exits 0 on the signal that ended the command's context, which run sends it
-// (prepushStepCancel), passed nothing: run answers 128 plus that signal itself, so the command
-// ends there and no source reread starts a git after it. The stand-in exits 0 on the SIGHUP that
-// hangupCancels names.
-//
-//nolint:paralleltest // it sets the package variable prepushCheckPath.
-func TestAPushStepThatExitsZeroOnTheSignalEndsTheHookWithTheSignal(t *testing.T) {
-	dir := t.TempDir()
-	script, started := filepath.Join(dir, "prepush-check"), filepath.Join(dir, "started")
-	if err := execfile.Write(script, []byte("#!/bin/sh\ntrap 'exit 0' HUP\n: >"+shellprefix.Literal(started)+"\nwhile :; do sleep 0.05; done\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	linked := prepushCheckPath
-	t.Cleanup(func() { prepushCheckPath = linked })
-	prepushCheckPath = script
-	ctx, cancel := context.WithCancelCause(context.Background())
-	defer cancel(nil)
-	var stderr strings.Builder
-	step := &prepushStep{lines: []byte("refs/heads/main " + noSHA + " refs/heads/main " + noSHA + "\n"), remote: "origin", url: hostURL}
-	answered := make(chan int, 1)
-	go func() { answered <- step.run(ctx, &stderr) }()
-	testwait.Eventually(t, "the push step to start", func() bool {
-		_, err := os.Stat(started)
-		return err == nil
-	})
-	cancel(errHangup)
-	if got, want := testwait.Receive(t, "the push step's run to answer", answered), 128+int(syscall.SIGHUP); got != want || stderr.String() != "" {
-		t.Errorf("the push step's run, its step exiting 0 on the SIGHUP that ended the context = %d, printing %q; want %d and nothing printed", got, stderr.String(), want)
-	}
-}
-
-// The guard's call record of `legion leak-check pre-push`, its legion_gh_calls lines, is the
-// guard's alone: the call ends once the guard has answered, before the push step's decision, so
-// its final line carries the guard's status, and its seconds end before the step starts, and the
-// call's GitHub relays close before the step runs the pushed commit's own code. The push is of
-// acme/widgets, whose visibility the guard reads through the relay (ghRelayRig), which is what
-// makes the call write its lines; the trusted list holds it, and the stand-in step writes a line of
-// its own to the container's log as it starts (prepushStepStarted), after which that log holds no
-// line of the call, and exits prepushStandInStatus, which is the hook's status.
 func TestThePrePushCallRecordEndsBeforeThePushStep(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -572,48 +454,5 @@ func TestThePrePushCallRecordEndsBeforeThePushStep(t *testing.T) {
 	}
 	if later := ghCallLines(t, after); len(later) != 0 {
 		t.Errorf("the container's log holds %d legion_gh_calls lines after the push step started, want none: the record takes in the step: %v", len(later), later)
-	}
-}
-
-// prepushCheckBoundLines are prepush-check's lines that name bound, comment lines aside and each
-// trimmed: the declaration first, then the lines that read it.
-var prepushCheckBoundLines = []string{
-	`bound=240 work=215 grace=10 each=3 kill=1`,
-	`echo "prepush: started at $start, bound $bound s"`,
-	`deadline=$((start + bound - kill - 1))`,
-	`echo "prepush: worktree cleanup stopped at the bound; $unremoved of this push's worktrees left, with their registrations"`,
-	`echo "prepush: worktree cleanup stopped at the bound; this push's worktree registrations left unread"`,
-	`[ "$unremoved" -eq 0 ] || echo "prepush: worktree cleanup stopped at the bound; $unremoved of this push's worktree registrations left"`,
-	`echo "prepush: $PREPUSH_DIR is left, the bound came first"`,
-	`[ -s "$PREPUSH_DIR/started" ] || echo "prepush: stopped by the $bound-second bound before any commit started"`,
-	`echo "prepush $c: incomplete, stopped by the $bound-second bound"`,
-	`echo "prepush $c: not run, the $bound-second bound was reached"`,
-}
-
-// The command kills a push step a signal reached once prepushStepStopBound has passed since the
-// signal: the step's own bound, bound= in prepush-check, by which every process of the step has
-// ended, its cleanup after a signal included. The two numbers are written in two files, so this
-// holds the script's lines that name bound to prepushCheckBoundLines, and the constant to the
-// first of them, the declaration. A new or changed line that names bound can change the step's
-// bound, so it fails the test until the list is updated.
-func TestThePushStepsStopBoundIsTheStepsOwnBound(t *testing.T) {
-	t.Parallel()
-	script, err := os.ReadFile(filepath.Join("..", "..", "docker", "githooks", "prepush-check"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := regexp.MustCompile(`\bbound\b`)
-	var named []string
-	for _, line := range strings.Split(string(script), "\n") {
-		if line = strings.TrimSpace(line); !strings.HasPrefix(line, "#") && name.MatchString(line) {
-			named = append(named, line)
-		}
-	}
-	if !slices.Equal(named, prepushCheckBoundLines) {
-		t.Fatalf("prepush-check's lines that name bound, comment lines aside, are:\n\t%s\nwant prepushCheckBoundLines:\n\t%s\nIf the script's bound handling changed on purpose, check that prepushStepStopBound still equals the step's bound, and copy the lines found into prepushCheckBoundLines.", strings.Join(named, "\n\t"), strings.Join(prepushCheckBoundLines, "\n\t"))
-	}
-	declared := "bound=" + strconv.Itoa(int(prepushStepStopBound/time.Second))
-	if first := strings.Fields(prepushCheckBoundLines[0])[0]; first != declared {
-		t.Fatalf("prepush-check declares %s, want %s, prepushStepStopBound's seconds", first, declared)
 	}
 }

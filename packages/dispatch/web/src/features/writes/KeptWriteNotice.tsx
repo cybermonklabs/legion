@@ -10,19 +10,21 @@ export function KeptWriteNotice({
   message,
   onDiscard,
   onRetry,
+  retrying = false,
   ...line
 }: Omit<ComponentProps<"div">, "children"> & {
   readonly alert?: boolean;
   readonly message: string;
   readonly onDiscard: () => void;
   readonly onRetry?: () => void;
+  readonly retrying?: boolean;
 }): ReactNode {
   return (
     <div
       className={`${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3`}
       {...line}
     >
-      <QueryError alert={alert} message={message} onRetry={onRetry} />
+      <QueryError alert={alert} message={message} onRetry={onRetry} retrying={retrying} />
       <RefusableButton look="secondary-compact" onPress={onDiscard} refusal={null}>
         {DISCARD_LABEL}
       </RefusableButton>

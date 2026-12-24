@@ -94,11 +94,23 @@ export function RecordEntry({
       )}
       {deleted !== null || edit !== undefined ? null : (
         <p className="flex gap-2 text-xs">
-          <button className={ENTRY_CONTROL} onClick={onReply} type="button" {...pageChrome}>
+          <button
+            className={ENTRY_CONTROL}
+            data-entry-reply={post.id}
+            onClick={onReply}
+            type="button"
+            {...pageChrome}
+          >
             {CONTROL_LABELS.reply}
           </button>
           {onEdit === undefined ? null : (
-            <button className={ENTRY_CONTROL} onClick={onEdit} type="button" {...pageChrome}>
+            <button
+              className={ENTRY_CONTROL}
+              data-entry-edit={post.id}
+              onClick={onEdit}
+              type="button"
+              {...pageChrome}
+            >
               {CONTROL_LABELS.edit}
             </button>
           )}

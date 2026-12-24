@@ -16,7 +16,7 @@ export type ItemLanding =
   | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
   | { kind: "turn" }
   | { kind: "missing" }
-  | { kind: "unavailable"; retry: () => void };
+  | { kind: "unavailable"; retry: () => void; retrying: boolean };
 
 export function isItemRoute(route: IssueRoute): route is ItemRoute {
   return route.kind === "ask" || route.kind === "comment" || route.kind === "message";
@@ -61,7 +61,11 @@ export function useItemLanding(
         (resolution.error.status === 404 || resolution.error.status === 400);
       return dead
         ? { kind: "missing" }
-        : { kind: "unavailable", retry: () => void resolution.refetch() };
+        : {
+            kind: "unavailable",
+            retry: () => void resolution.refetch(),
+            retrying: resolution.isFetching,
+          };
     }
     return whole === undefined
       ? { kind: "missing" }
@@ -98,7 +102,9 @@ export function useItemLanding(
   if (query.isError) {
     const dead =
       query.error instanceof ApiError && (query.error.status === 404 || query.error.status === 400);
-    return dead ? { kind: "missing" } : { kind: "unavailable", retry: () => void query.refetch() };
+    return dead
+      ? { kind: "missing" }
+      : { kind: "unavailable", retry: () => void query.refetch(), retrying: query.isFetching };
   }
 
   if (item === undefined) {

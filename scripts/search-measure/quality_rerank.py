@@ -70,12 +70,12 @@ def _invoke(callback, *, model, deployment, timeout_ms, clock):
         try:
             _http(receipt, error.code)
         except RunRefused:
-            # An HTTPError can carry any status http.client accepts (100 to 999); one outside
-            # 100 to 599 is recorded as no status, so the run goes on.
+
+
             _http(receipt, None)
         error.close()
     except Exception as error:
-        # Fixed classes only: even a custom exception's type name can contain private text.
+
         if isinstance(error, TimeoutError) or (isinstance(error, urllib.error.URLError)
                                                and isinstance(error.reason, TimeoutError)):
             receipt.update(outcome="timeout", error_class="timeout", censored=True)
@@ -156,7 +156,7 @@ def measurement_hook(candidate, *, model, deployment, timeout_ms, billing_unit=N
                     except RunRefused:
                         invalid = True
             if invalid:
-                # Keep valid billing/HTTP evidence, but never persist the malformed value.
+
                 receipt["error_class"] = "invalid_response"
                 if receipt["outcome"] == "ok":
                     receipt["outcome"] = "invalid_response"

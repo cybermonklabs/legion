@@ -111,11 +111,6 @@ type copyHeaderInput struct {
 	Predecessor     uint64              `json:"predecessor,string"`
 }
 
-// TestPublicationDigestVectors runs the committed publication digest vectors (empty fields,
-// multi-byte UTF-8, a sender ending with the start of the publication id, subjects at the longest
-// admitted subject, publication ids of both kinds), the tuples whose plain concatenations are
-// equal, which the length prefixes keep apart, the message id and position of one text, which the
-// kind byte keeps apart, the Envoy-Publication-Digest header's decode and the copy ids.
 func TestPublicationDigestVectors(t *testing.T) {
 	var vectors digestVectors
 	readVectors(t, "digest", &vectors)
@@ -195,11 +190,6 @@ func TestPublicationDigestVectors(t *testing.T) {
 	}
 }
 
-// TestSessionContextsHeaderVectors runs the committed Envoy-Session-Contexts vectors: the builder
-// writes one id, several ids in bytewise order and the cap's number of ids, and refuses no id, more
-// than the cap, a repeated id, an id of another alphabet or length and a cap out of range; the
-// decoder reads back what the builder writes and refuses an empty value, an id of another length or
-// alphabet, a repeated id, ids out of order and more ids than the cap.
 func TestSessionContextsHeaderVectors(t *testing.T) {
 	var vectors digestVectors
 	readVectors(t, "digest", &vectors)

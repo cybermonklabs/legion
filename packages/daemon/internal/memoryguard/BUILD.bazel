@@ -27,8 +27,7 @@ go_library(
 
 go_test(
     name = "memoryguard_test",
-    size = "small",
-    timeout = "long",  # keep
+    size = "medium",
     srcs = [
         "aftergiveup_test.go",
         "agent_test.go",
@@ -44,8 +43,8 @@ go_test(
         "wake_linux_test.go",
         "warmup_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/memoryguard/memoryguard_test.tsv",
     data = glob(["testdata/**"]),
-    deadline = 900,  # keep
     embed = [":memoryguard"],
     tags = ["x86_64"],
     deps = [

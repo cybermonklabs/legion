@@ -1,10 +1,3 @@
-// Package sockettest reads a socket's holders from Linux's /proc by the socket's inode: which
-// descriptors of a process are the socket, and whether the TCP tables still list it. It is for a
-// test that checks a socket by its identity rather than by its port: once a socket is closed, any
-// other process on the machine may bind its port, so a bind of the port says nothing about who held
-// the socket. It is an ordinary package rather than a _test.go file so that the tests of the infra
-// module, which builds apart from this one, can import it. Each call returns what it could not read
-// as an error, and its caller decides what that means for its test.
 package sockettest
 
 import (
@@ -18,11 +11,6 @@ import (
 	"strings"
 )
 
-// Descriptors returns, in ascending order, the descriptors of process pid that are the socket of
-// inode: those whose /proc/<pid>/fd link reads socket:[<inode>]. A process with no /proc/<pid>/fd,
-// one that has exited and been reaped, holds none, and a descriptor closed while the listing is
-// read, the listing's own among them, is passed over. Any other failure to read is the error, such
-// as a process of another user's, whose descriptors this process may not read (fs.ErrPermission).
 func Descriptors(pid int, inode uint64) ([]int, error) {
 	dir := filepath.Join("/proc", strconv.Itoa(pid), "fd")
 	entries, err := os.ReadDir(dir)
@@ -55,18 +43,12 @@ func Descriptors(pid int, inode uint64) ([]int, error) {
 	return descriptors, nil
 }
 
-// Row is one row of /proc/net/tcp or /proc/net/tcp6: its local address and state as the kernel
-// prints them (127.0.0.1 port 8080 is 0100007F:1F90 on the little-endian machines the tests run on,
-// and state 0A is LISTEN), and its socket's inode.
 type Row struct {
 	Local string
 	State string
 	Inode uint64
 }
 
-// TCPRows returns every row of /proc/net/tcp and /proc/net/tcp6. The two list a TCP socket while it
-// listens or is connected; a socket that is only bound is in neither. A machine with IPv6 off has
-// no /proc/net/tcp6, and any other failure to read either table is the error.
 func TCPRows() ([]Row, error) {
 	var rows []Row
 	for _, table := range []string{"tcp", "tcp6"} {

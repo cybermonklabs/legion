@@ -43,10 +43,6 @@ func expiryOf(raw string) (time.Time, error) {
 	return time.Unix(read.Expiry, 0), nil
 }
 
-// Identity is the account raw, a platform identity token, names, read unverified: a Google
-// identity token's email, and otherwise its subject, which for a projected Kubernetes token is
-// system:serviceaccount:<namespace>:<name>. It is what a service says it connects as; the auth
-// service verifies the token and decides for itself.
 func Identity(raw string) (string, error) {
 	read, err := claimsOf(raw)
 	if err != nil {

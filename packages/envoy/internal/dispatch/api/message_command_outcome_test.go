@@ -120,7 +120,7 @@ func TestCommandReplyRecordsTerminalMetadata(t *testing.T) {
 			}
 			stopped := f.send("!echo hello", "steer", true)
 			failure := f.fail(stopped.ID, "Canceled before handoff.", "not_sent")
-			f.fail(stopped.ID, *failure.Error, "ran") // A repeated failed receipt does not replace the fact.
+			f.fail(stopped.ID, *failure.Error, "ran")
 
 			deferred := f.send("/cost", "steer", true)
 			waiting := f.body(deferred.ID, waitingForCost, "", false, http.StatusCreated)
@@ -210,8 +210,6 @@ func TestCommandReplyOnlyTheAcceptedOriginalSessionMayReportAnOutcome(t *testing
 			}
 			refuse(command.ID, 2, "s1", "ran", false, http.StatusForbidden, "REPLY_FORBIDDEN")
 			refuse(command.ID, 1, "s2", "ran", false, http.StatusForbidden, "REPLY_FORBIDDEN")
-			// The listener does allow this successor's ordinary reply. That reply cannot
-			// start a command-outcome thread even if the original session comes back.
 			if ordinary := f.reply(command.ID, 1, "s2", false, map[string]any{"body": "A plain reply from the successor."}); ordinary.Code != http.StatusCreated {
 				t.Fatalf("successor's plain reply: status=%d body=%s", ordinary.Code, ordinary.Body.String())
 			}
