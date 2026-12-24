@@ -16,7 +16,8 @@ set -u
 # /work/fi-out); INVARIANTS_ONLY=1 stops a split run after its invariants, NO_FAULTS=1 leaves out its
 # faults, TEMPORAL names its temporal properties in order, CASE_ONLY=1 stops a guided run after its case
 # search (INVARIANTS_ONLY=1 after its invariants), and LEAVE_OUT names invariants that the combined run
-# leaves out; after a violation whose last state names failure bits, the run repeats without them.
+# leaves out; after a violation whose last state names failure bits, the run repeats without them. DIAG
+# names a TLA+ expression that a split or guided run checks as its one invariant instead.
 kind=$1 config=$2
 shift 2
 out=${OUT:-/work/fi-out}
@@ -216,6 +217,10 @@ case $kind in
     rules=("pure val HOST_BUDGET = \\d+=>pure val HOST_BUDGET = $hb" "pure val ENV_BUDGET = \\d+=>pure val ENV_BUDGET = $eb"
       "BUDGET = \\d+\\)=>BUDGET = $((hb + eb)))")
     d=$(tree "$prefix" "" "${rules[@]}") || exit 92
+    if [ -n "${DIAG:-}" ]; then
+      label=$prefix.diag tlc "$d" diag_run 'INVARIANT q_inv' "q_inv == $DIAG"
+      exit 0
+    fi
     inv_runs "$d" "$prefix"
     if [ "$inv_code" != 0 ] && [ "$inv_code" != 12 ]; then
       echo "$prefix: the invariant run did not finish; no temporal run" | tee -a "$out/sweep.txt"
@@ -233,6 +238,10 @@ case $kind in
       d=$(tree "$prefix" "" "$rule") || exit 92
       if [ -n "${CASE_ONLY:-}" ]; then
         label=$prefix.case tlc "$d" case_run 'INVARIANT q_inv' 'q_inv == ~caseReached'
+        continue
+      fi
+      if [ -n "${DIAG:-}" ]; then
+        label=$prefix.diag tlc "$d" diag_run 'INVARIANT q_inv' "q_inv == $DIAG"
         continue
       fi
       inv_runs "$d" "$prefix"
