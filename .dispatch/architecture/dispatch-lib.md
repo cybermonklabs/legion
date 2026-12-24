@@ -3,7 +3,7 @@ title: Dispatch libraries
 parent: dispatch-server
 depends_on: [clock, weborigin]
 paths:
-  - packages/envoy/dispatchbody/lineending
+  - packages/envoy/internal/dispatch/blockwire
   - packages/envoy/internal/dispatch/itemblocks
   - packages/envoy/internal/dispatch/rank
   - packages/envoy/internal/dispatch/bytelru
@@ -18,4 +18,5 @@ paths:
   - packages/envoy/dispatchwire/blocks
   - packages/envoy/dispatchwire/doctree
   - packages/envoy/dispatchwire/events
+  - packages/envoy/dispatchbody/lineending
 ---

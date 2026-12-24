@@ -7,7 +7,7 @@ import (
 
 	"github.com/yuin/goldmark/ast"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
 type SourceBlock struct {
@@ -19,7 +19,7 @@ type SourceBlock struct {
 
 type TypedSource struct {
 	From, To   int
-	Attributes []model.BlockAttributeValue
+	Attributes []blockwire.BlockAttributeValue
 }
 
 func VersionSource(markdown string) ([]SourceBlock, error) {
@@ -120,12 +120,12 @@ func sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBl
 	return blocks
 }
 
-func heldAttributes(span typedSpan, node *Node) []model.BlockAttributeValue {
+func heldAttributes(span typedSpan, node *Node) []blockwire.BlockAttributeValue {
 	typ, _ := typedBlock(span.name)
-	var held []model.BlockAttributeValue
+	var held []blockwire.BlockAttributeValue
 	for _, attribute := range typ.Attributes {
 		if value, ok := span.attrs[attribute.Name].(string); ok {
-			listed := model.BlockAttributeValue{Name: attribute.Name, Value: value, Kind: string(attribute.Kind)}
+			listed := blockwire.BlockAttributeValue{Name: attribute.Name, Value: value, Kind: string(attribute.Kind)}
 			if attribute.Kind == BlockAttributeMinutes {
 				listed.Minutes = minutesDigits(node.Attrs.Block[attribute.Name])
 			}
