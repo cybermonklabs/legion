@@ -823,9 +823,6 @@ func TestBeginTXJoinsTheCallersTransaction(t *testing.T) {
 	}
 }
 
-// pinIssuer makes the ring's first key where the database has none (Secret) and answers ctx
-// carrying the store's ring snapshot, as an issuance entry pins it before it generates a
-// credential (PinIssuer).
 func pinIssuer(t *testing.T, s *oauthstore.Store, ctx context.Context) context.Context {
 	t.Helper()
 	if _, err := s.Secret(ctx); err != nil {

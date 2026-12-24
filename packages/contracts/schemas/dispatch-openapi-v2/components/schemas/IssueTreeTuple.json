@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "from": {
+      "$ref": "#/components/schemas/IssueTreeEnd"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "to": {
+      "$ref": "#/components/schemas/IssueTreeEnd"
+    }
+  },
+  "required": [
+    "kind",
+    "from",
+    "to"
+  ],
+  "type": "object"
+}

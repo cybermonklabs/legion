@@ -14,12 +14,14 @@ go_library(
 
 go_test(
     name = "stagefault_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "machine_test.go",
         "main_test.go",
         "seam_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 60,  # keep
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     deps = [

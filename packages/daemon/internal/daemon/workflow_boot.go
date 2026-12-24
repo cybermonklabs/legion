@@ -155,11 +155,18 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		w.log.Info("legion daemon is replaying the terminal facts no daemon applied", "count", len(unapplied), "terminalClaims", len(terminal))
 	}
 	for _, c := range unapplied {
+		if w.heldBack(terminalFact(c, c.State)) {
+			continue
+		}
 		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 		err := w.applyTerminal(fact, c, c.State)
+		ends := err != nil && replayEnds(ctx, fact, err)
 		cancel()
-		if err != nil {
+		if ends {
 			return err
+		}
+		if err != nil {
+			w.terminalUnapplied(ctx, c, c.State, err)
 		}
 	}
 	return nil
@@ -173,7 +180,7 @@ const (
 )
 
 func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
-	retryUntilApplied(ctx, w.log, bootRetryFirst, bootRetryMax, func(ctx context.Context) error {
+	retryUntilApplied(ctx, w.log, bootRetryFirst, bootRetryMax, "apply its boot", func(ctx context.Context) error {
 		if err := w.booted(ctx, bootID); err != nil {
 			return err
 		}
@@ -181,14 +188,14 @@ func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
 	})
 }
 
-func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.Duration, apply func(context.Context) error) {
+func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.Duration, what string, apply func(context.Context) error) {
 	wait := first
 	for attempt := 1; ; attempt++ {
 		err := apply(ctx)
 		if err == nil || ctx.Err() != nil {
 			return
 		}
-		log.Error("legion daemon could not apply its boot; retrying", "attempt", attempt, "retryIn", wait, "error", err)
+		log.Error("legion daemon could not "+what+"; retrying", "attempt", attempt, "retryIn", wait, "error", err)
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
