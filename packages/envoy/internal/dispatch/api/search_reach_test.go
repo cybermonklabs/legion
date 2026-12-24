@@ -27,30 +27,6 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 		searchWithoutApproximateIndexes, "set local jit = off")
 	exactPlanSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
-	page := []string{"text", "text", "bigint", "text", "text", "bigint", "bigint", "int", "vector", "double precision", "text"}
-	mainTypes := append(slices.Clone(page), "text", "text", "text[]", "text", "text", "timestamptz", "jsonb")
-	liveTypes := append(slices.Clone(page), "text[]", "text", "text", "timestamptz", "jsonb", "jsonb",
-		"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "bigint")
-	candidateQuery := func(t *testing.T, statement, columns, source string, types []string) string {
-		t.Helper()
-		before, _, found := strings.Cut(statement, "kinds as (select * from (")
-		if !found {
-			t.Fatal("statement has no kinds CTE")
-		}
-		typed := make([]string, len(types))
-		for at, name := range types {
-			typed[at] = "$" + strconv.Itoa(at+1) + "::" + name
-		}
-		return before + `reach_bound_parameters as (
-  select ` + strings.Join(typed, ", ") + `
-)
-select ` + columns + " from " + source
-	}
-	livePlanArguments := func(arguments []any) []any {
-		bound := append([]any{pgx.QueryExecModeSimpleProtocol}, arguments...)
-		bound[searchMeaningSeenParam+1] = string(bound[searchMeaningSeenParam+1].([]byte))
-		return bound
-	}
 	requireWalk := func(t *testing.T, statement string, arguments []any, indexName string) {
 		t.Helper()
 		var raw []byte
@@ -102,10 +78,28 @@ select ` + columns + " from " + source
 				if kind.kind == "issue" && shape.status != "" && shape.field != "meaningJoined" {
 					candidates = "meaning_issue_filtered_candidates"
 				}
+				countQuery := func(statement, source string, types []string) string {
+					before, _, found := strings.Cut(statement, "kinds as (select * from (")
+					if !found {
+						t.Fatal("statement has no kinds CTE")
+					}
+					typed := make([]string, len(types))
+					for at, name := range types {
+						typed[at] = "$" + strconv.Itoa(at+1) + "::" + name
+					}
+					return before + `reach_bound_parameters as (
+  select ` + strings.Join(typed, ", ") + `
+)
+select count(*) from ` + source
+				}
+				page := []string{"text", "text", "bigint", "text", "text", "bigint", "bigint", "int", "vector", "double precision", "text"}
+				mainTypes := append(slices.Clone(page), "text", "text", "text[]", "text", "text", "timestamptz", "jsonb")
+				liveTypes := append(slices.Clone(page), "text[]", "text", "text", "timestamptz", "jsonb", "jsonb",
+					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "bigint")
+				liveArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, arguments...)
+				liveArguments[searchMeaningSeenParam+1] = string(liveArguments[searchMeaningSeenParam+1].([]byte))
 				mainCountArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, mainArguments...)
-				liveArguments := livePlanArguments(arguments)
-				liveCount := candidateQuery(t, live, "count(*)", candidates, liveTypes)
-				mainCount := candidateQuery(t, main, "count(*)", "meaning_"+kind.kind+"_candidates", mainTypes)
+				liveCount, mainCount := countQuery(live, candidates, liveTypes), countQuery(main, "meaning_"+kind.kind+"_candidates", mainTypes)
 				indexName := searchMeaningArmIndexes[kind.kind]
 				requireWalk(t, liveCount, liveArguments, indexName)
 				count := func(statement string, countArguments []any, settings []string) int64 {
@@ -179,8 +173,8 @@ select ` + columns + " from " + source
 			fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
 		statement := parameters.kinds.statements().meaningScoped
 		var raw []byte
-		distances := candidateQuery(t, statement, "distance", "meaning_ask_candidates", liveTypes)
-		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+distances, livePlanArguments(arguments), exactPlanSettings,
+		planStatement := strings.Replace(statement, searchStatusCommentBodySQL("c.body", "c.author", searchViewer), "c.body", 1)
+		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+planStatement, arguments, exactPlanSettings,
 			func(row pgx.CollectableRow) error { return row.Scan(&raw) })
 		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 		computingReads := countMeaningDistanceReads(t, nodes)

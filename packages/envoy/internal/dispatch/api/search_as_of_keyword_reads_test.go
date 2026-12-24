@@ -49,9 +49,12 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 			if node.Relation != "document_search" {
 				continue
 			}
-			for arm := at; tree.nodes[arm].Parent >= 0 && tree.nodes[arm].SubplanName == ""; arm = tree.nodes[arm].Parent {
+			for arm, input := at, at; tree.nodes[arm].Parent >= 0 && tree.nodes[arm].SubplanName == ""; arm, input = tree.nodes[arm].Parent, arm {
 				parent := tree.nodes[tree.nodes[arm].Parent].Type
 				if parent == "Append" || parent == "Merge Append" {
+					if tree.nodes[arm].Type == "Subquery Scan" {
+						arm = input
+					}
 					arms[arm] = struct{}{}
 					break
 				}
@@ -61,8 +64,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 		for arm := range arms {
 			for _, at := range explaintest.Subtree(tree.nodes, arm) {
 				node := tree.nodes[at]
-				alias, _, _ := strings.Cut(node.Alias, "_")
-				if node.Relation != "artifacts" || alias != "a" || node.Subplan != tree.nodes[arm].Subplan {
+				if node.Relation != "artifacts" {
 					continue
 				}
 				own := node.SharedHitBlocks + node.SharedReadBlocks
@@ -133,8 +135,11 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 					if explicit {
 						artifactBound, totalBound = oldArtifacts, oldTotal
 					}
-					if artifacts > artifactBound || total > totalBound {
-						t.Errorf("%s reads artifact/total buffers %.0f/%.0f, over its unchanged baseline %.0f/%.0f", target, artifacts, total, artifactBound, totalBound)
+					if artifacts > artifactBound {
+						t.Errorf("%s reads %.0f artifact buffers, over its unchanged baseline %.0f", target, artifacts, artifactBound)
+					}
+					if total > totalBound {
+						t.Errorf("%s reads %.0f total buffers, over its unchanged baseline %.0f", target, total, totalBound)
 					}
 				}
 			})
