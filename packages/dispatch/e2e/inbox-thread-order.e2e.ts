@@ -194,12 +194,15 @@ async function switchBothWays(
   await expect(trigger, "the View menu before it opens").toHaveAttribute("aria-expanded", "false");
   await scriptClick(trigger);
   await expect(menu).toHaveCount(1);
+  const field = menu.getByRole("button", { exact: true, name: "Thread order" });
+  const labels = { newest: "Newest first", oldest: "Oldest first" } as const;
   for (const order of orders) {
+    await scriptClick(field);
     const choice = displayChoice(menu, "Thread order", order);
     await scriptClick(choice);
     await expectAfterSwitch(order);
     await expect(menu, `the View menu after ${order}`).toBeVisible();
-    await expect(choice).toBeChecked();
+    await expect(field).toHaveAttribute("aria-description", labels[order]);
   }
   await scriptClick(trigger);
   await expect(menu).toHaveCount(0);
