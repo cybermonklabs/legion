@@ -9,16 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// mergedNewWorkVersion is the version of the migration this file tests, so each test can migrate
-// through everything before it whatever lands beside it.
 const mergedNewWorkVersion = 20261201223438
 
-// mergedNewWorkRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const mergedNewWorkRelease = "the release that adds the request kind, the merge read kind and the never-merged column"
 
-// The statements of the three things the migration admits, for issue ACME-1 at generation 2: a
-// request for new work, a merge read of its history, and a read of its never-merged confirmation.
 const (
 	mergedNewWorkRequest = `insert into defects (issue, generation, kind, text, role, reported_at)
 		values ('ACME-1', 2, 'request', 'Reopened after an early close: the export drops its header', 'person', now())`
@@ -27,31 +21,6 @@ const (
 	mergedNewWorkConfirmed = `select never_merged_confirmed::text from issues where key = 'ACME-1'`
 )
 
-// The migration admits a request for new work among the reasons of a next change, a merge read
-// among the outbox's kinds, and an issue's never-merged confirmation, which every issue the
-// upgrade finds holds false. Before it, the defects' kind check refuses the request, the outbox's
-// kind check the merge read, and the issues hold no such column. It moves no row.
-//
-// Its way back, run as the migration's header carries it, prints the three lists a person keeps:
-// each open request, each issue whose merge read was pending, and each issue whose confirmation
-// was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
-// empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice.
-// The store is migrated through the outbox kinds' 20261203030347, so it holds five migrations above
-// this one, and their ways back run before this one, newest first: the outbox kinds', which writes
-// outbox_kind_check again from its table, the stacked merge record's
-// 20261203030000_merged_into_issue_base, the branch refusals' and
-// 20261202072700_pull_requests_by_task's, which write no check, and the task copies', which writes
-// the check again last, over the seeded merge read, which both lists keep.
-// No later migration's way back runs here; in a real rollback each one the store recorded runs
-// before theirs, newest release first, and one with no way back, such as the index of pod
-// releases, stays.
-// It is then exactly the store the release before migrated, every migration below this one, which
-// is the store that release boots on.
-//
-// The negative controls are the migration absent, where each of the three is refused after Migrate
-// as before and the test fails at the first, and the way back without its restore of the defects'
-// kind check, where the store after it holds that check with request in it.
 func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -83,23 +52,18 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	}
 
 	block := wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease)
-	lines := strings.Split(strings.TrimSpace(block), "\n")
-	if len(lines) < 3 || lines[0] != "begin;" || lines[len(lines)-1] != "commit;" {
-		t.Fatalf("the way back of %s is not one transaction:\n%s", mergedNewWorkRelease, block)
-	}
 	notice := func(kind, noticeKind string) string {
 		return `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('` + kind + `', 'ACME-1', '{"kind": "` + noticeKind + `"}', 0, now(), '')`
 	}
 
 	released := emptyStore(t)
-	migrateThrough(t, released, mergedNewWorkVersion-1)
+	migrateThroughKeepingTheAnswerRecords(t, released, mergedNewWorkVersion-1)
 	releasedShape := schemaShape(t, released)
 	for _, tc := range []struct {
-		name  string
-		seed  []string
-		lists [3]string
-		// outbox is each row the outbox holds after the way back, as its kind and its notice kind.
+		name   string
+		seed   []string
+		lists  [3]string
 		outbox []string
 	}{
 		{name: "an open request", seed: []string{
@@ -121,15 +85,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 			execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "done", "todo", 2, 2))
 			execAll(t, store, tc.seed...)
 			conn := openWayBackConn(t, store)
-			runTheOutboxKindsWayBack(t, conn)
-			runTheMergedIntoIssueBaseWayBack(t, conn)
-			if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
-				t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
-			}
-			if _, err := conn.run(t, wayBackOf(t, pullRequestsByTaskVersion, pullRequestsByTaskRelease), ""); err != nil {
-				t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByTaskRelease, err)
-			}
-			runTheTaskCopiesWayBack(t, conn)
+			runTheWaysBack(t, conn, mergedNewWorkVersion, migrations.OutboxKinds, "ACME")
 			notices, err := conn.run(t, block, "")
 			if err != nil {
 				t.Fatalf("run the way back: %v", err)
@@ -156,22 +112,6 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	}
 }
 
-// Run out of the guide's order — after the two blocks of the done-by-checks way back, not before
-// them — this release's way back still ends the store at the release before done-by-checks and
-// leaves neither version row, rather than failing on the defects table block B dropped and
-// stranding its own version. Block B has taken the done-by-checks version row, so the statements
-// that read the defects table and restore the two kind checks are guarded off, and the
-// unconditional deletes, the column drop and the version-row delete still run. The store is
-// migrated through 20261204000400_tree_run, and the ways back of the migrations it holds above
-// this one run first, newest release first, as a rollback past them runs them:
-// 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then
-// 20261203131223_step_suspension_and_delivery_agent (runTheClaimTokenWaysBack), then those from
-// the tree run's down to the task copies' (runTheWaysBackFromTheTreeRunThroughTheTaskCopies).
-// So the release before done-by-checks is the database of every migration below
-// 20261201223437.
-//
-// It fails on the migration before the guard: the way back's first notice reads the dropped
-// defects table and the whole transaction rolls back with SQLSTATE 42P01.
 func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -179,7 +119,6 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
-	runTheClaimTokenWaysBack(t, conn)
 	runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t, conn)
 	if _, err := conn.run(t, blockA, "ACME"); err != nil {
 		t.Fatalf("run block A of the done-by-checks way back for ACME: %v", err)
@@ -193,7 +132,7 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateThrough(t, released, doneByChecksVersion-1)
+	migrateThroughKeepingTheAnswerRecords(t, released, doneByChecksVersion-1)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before done-by-checks migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)

@@ -1,21 +1,11 @@
 services:
-  # Acceptance run of the Playwright suite against a deployed image, isolated from production. The
-  # suite signs in through the fenced dev sign-in route, so it uses cookie identity, loopback
-  # listener, origin, and database, and no signing key is passed or mounted. The server generates
-  # one key for its process alone. ENVOY_URL derives from the harness port, and no Envoy token is
-  # set, so this server reaches only the fake listener Playwright starts. It presents the suite's
-  # stand-in identity token (packages/dispatch/e2e/fake-listener-account-token) to that listener,
-  # which checks no bearer: a Dispatch with no identity refuses every send, to a session: route and
-  # to a role: route alike. The acceptance service builds its own image, so the recipe needs none
-  # of the production service's variables.
   postgres-acceptance:
-    image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+    image: ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
     network_mode: host
-    # The old image left postgresql.conf without a preload line on dispatch-acceptance-pg18.
-    # The command-line setting applies to both new and existing volumes.
+    shm_size: 1g
     command:
       ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "port=${DISPATCH_ACCEPTANCE_PG_PORT:-55434}",
-       "-c", "shared_preload_libraries=pg_textsearch"]
+       "-c", "shared_preload_libraries=pg_textsearch", "-c", "pg_textsearch.compress_segments=off"]
     environment:
       POSTGRES_PASSWORD: ${DISPATCH_ACCEPTANCE_PG_PASSWORD:-dispatch}
       POSTGRES_DB: dispatch_acceptance
@@ -29,12 +19,15 @@ services:
       start_period: 5s
 
   dispatch-acceptance:
-    image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see deploy/README.md)}
+    image: legion-dispatchd-test:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see deploy/README.md)}
     build:
       context: ../../../..
       dockerfile: packages/envoy/docker/Dockerfile
+      target: dispatchd-test
+      args:
+        DISPATCH_TEST_HOOKS: "1"
     network_mode: host
-    entrypoint: ["/usr/local/bin/envoy-dispatch"]
+    entrypoint: ["/out/dispatchd-test"]
     depends_on:
       postgres-acceptance:
         condition: service_healthy

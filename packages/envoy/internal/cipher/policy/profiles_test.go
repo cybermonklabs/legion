@@ -61,6 +61,7 @@ func repositories(n int) string {
 // it refuses, so the author of the pull request can find it. The control is the rows' own first
 // profile, with a profile of each other kind beside it and one whose name and source are dotted:
 // a file the broker serves.
+// If this test fails because it is brittle, delete it.
 func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -154,6 +155,7 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 // Token, beside installations and token, and the profile is read with that value. A value of none
 // of the three is refused naming all three, and an app value beside repositories is refused naming
 // them, since the App's token is the whole App's and reaches no repository of its own.
+// If this test fails because it is brittle, delete it.
 func TestParseProfilesTakesTheAppValue(t *testing.T) {
 	const app = `{"name": "github.legion.app", "source": "github.legion", "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app"}, "proxy": "github"}`
 	profiles, err := policy.ParseProfiles([]byte(profilesFile(githubRead, app)))
@@ -197,14 +199,11 @@ const resultsProxy = `"proxy": {"hosts": ["dispatch.example.test"], "headers": [
 // with a proxy block of no kind or of kind aws, is refused naming proxy and saying it must be a
 // proxy block of kind dpop. The control is the name and the dpop block alone, which parses into
 // the airlock's entry of kind dpop.
+// If this test fails because it is brittle, delete it.
 func TestParseProfilesHoldsTheResultsProfileToANameAndAProxyBlock(t *testing.T) {
-	// results is a profile of the results capability's name: the fields given, then its proxy
-	// block.
 	results := func(fields string) string {
 		return `{"name": "` + oauthwire.AirlockResultsName + `", ` + fields + resultsProxy + `}`
 	}
-	// resultsOfKind is the results capability's profile with resultsProxy's block, its kind member
-	// written as kind ("" for none).
 	resultsOfKind := func(kind string) string {
 		return `{"name": "` + oauthwire.AirlockResultsName + `", ` + strings.Replace(resultsProxy, `"kind": "dpop",`, kind, 1) + `}`
 	}
@@ -262,6 +261,7 @@ func TestParseProfilesHoldsTheResultsProfileToANameAndAProxyBlock(t *testing.T) 
 // so, {"profiles": []}. A proxy key takes a kind's name or a proxy block alone: a number, a list,
 // a boolean and an empty string are each refused, naming the key, what it is and the byte where
 // it starts.
+// If this test fails because it is brittle, delete it.
 func TestParseProfilesRefusesUnknownFieldsAndASecondValue(t *testing.T) {
 	for name, c := range map[string]struct {
 		file string
@@ -270,6 +270,7 @@ func TestParseProfilesRefusesUnknownFieldsAndASecondValue(t *testing.T) {
 		"a field of the file":          {`{"profiles": [], "secrets": []}`, []string{`unknown field "secrets"`, "byte offset 18, line 1, column 18"}},
 		"a field of a profile":         {profilesFile(githubRead, `{"name": "GITHUB_ADMIN_PAT", "lifetime": 5, "proxy": "github"}`), []string{`unknown field "lifetime"`, "byte offset", "line 4, column 30"}},
 		"a field of a github block":    {profilesFile(githubWrite(`{"accounts": ["example-org"], "owner": "example-org", "permissions": {"contents": "read"}}`)), []string{`unknown field "owner"`, "byte offset 114, line 1, column 114"}},
+		"operations in a github block": {profilesFile(githubRead, githubWrite(`{"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app", "operations": "webhook-deliveries"}`)), []string{`unknown field "operations"`, "in profiles.1.github"}},
 		"a field of a google block":    {profilesFile(`{"name": "GOOGLE_READ", "google": {"scopes": ["cloud-platform"], "audience": "x"}}`), []string{`unknown field "audience"`, "byte offset 80, line 1, column 80"}},
 		"a name in a proxy block":      {profilesFile(adminPAT(`{"name": "GITHUB_ADMIN_PAT", "hosts": ["api.github.com"]}`)), []string{`unknown field "name"`, "byte offset 54, line 1, column 54"}},
 		"a field of an allow entry":    {profilesFile(adminPAT(`{"hosts": ["api.github.com"], "allow": [{"method": "GET", "path": "/"}]}`)), []string{`unknown field "path"`, "byte offset 111, line 1, column 111"}},
@@ -325,6 +326,7 @@ func TestParseProfilesRefusesUnknownFieldsAndASecondValue(t *testing.T) {
 // ParseProfiles refuses one that is no label (an uppercase letter, an underscore, a dot) and one
 // the list gives twice, naming it by its index and as written. DecodeProfiles, which reads the
 // file in force for `profiles check --against`, reads the list without those rules.
+// If this test fails because it is brittle, delete it.
 func TestParseProfilesReadsTheNamespaces(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(`{"namespaces": ["legion", "acme"], "profiles": [` + githubRead + `], "kinds": ` + policytest.Kinds + `}`))
 	if err != nil {
@@ -372,6 +374,7 @@ func TestParseProfilesReadsTheNamespaces(t *testing.T) {
 // present empty one, which allows nothing. Lookup answers the one profile the file holds by that
 // name, the same each time, and nil for a name it does not hold. The file's kinds are Kinds, in
 // the file's order, each list as the file writes it.
+// If this test fails because it is brittle, delete it.
 func TestParseProfilesReadsEachFieldAsTheBrokerServesIt(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(profilesFile(
 		`{"name": "GITHUB_WRITE", "source": "LEGION_IMPLEMENT_APP", "tier": "agent", "requesters": ["legion-daemon", "ada@example.com"], "maxGrant": "1h30m",
@@ -496,6 +499,7 @@ func TestProfilesIndexEachProfilesSource(t *testing.T) {
 // requester's shape alone (it runs where no services setting is), and the boot then reads each
 // service entry against the deployment's registered services, as the loader reads a requesters
 // tag; a person is no service and needs no registration.
+// If this test fails because it is brittle, delete it.
 func TestCheckRequestersRefusesAServiceTheDeploymentDoesNotRegister(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(profilesFile(githubRead,
 		`{"name": "GITHUB_ADMIN_PAT", "requesters": ["ada@example.com", "legion-daemon"], "proxy": "github"}`)))
@@ -528,6 +532,7 @@ func TestCheckRequestersRefusesAServiceTheDeploymentDoesNotRegister(t *testing.T
 // and its allow among them, an absent allow, a present empty one and one of a row each apart. A
 // name the file does not hold has no digest, as a deployment with no profiles file gives every
 // name none.
+// If this test fails because it is brittle, delete it.
 func TestProfilesDigestMovesWithEachFieldOfTheEntry(t *testing.T) {
 	digest := func(t *testing.T, name, profile string) string {
 		t.Helper()
@@ -595,6 +600,7 @@ func TestProfilesDigestMovesWithEachFieldOfTheEntry(t *testing.T) {
 // moves. So a digest the kinds moved here would end every such grant in production at the first
 // broker of this release. A profile whose proxy block the kinds replace has a digest of its new
 // form, which its grants end at once on: its kind is what the move to kinds changes.
+// If this test fails because it is brittle, delete it.
 func TestADigestIsTheOneItHadBeforeTheKinds(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(profilesFile(
 		githubRead,
@@ -623,6 +629,7 @@ func TestADigestIsTheOneItHadBeforeTheKinds(t *testing.T) {
 // ones. A profile behind a kind by its proxy string has no binding here: its way is its source's
 // type's, which the policy load reads (Set.ProxyRules). The rules are valid, and bind the dpop
 // block's hosts beside the kinds'.
+// If this test fails because it is brittle, delete it.
 func TestFileRulesHoldTheKindsAndABindingPerDPoPBlock(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(profilesFile(
 		githubRead,
@@ -715,6 +722,7 @@ func TestDecodeProfilesReadsAFileTheRulesRefuse(t *testing.T) {
 // to the policy load's rules of the fields the decision does not read (proxyrules.CheckKind: its
 // ways, a kind row naming no host, a max_grant of a second at least, variables of shell names).
 // The control is policytest.Kinds, a file the broker serves.
+// If this test fails because it is brittle, delete it.
 func TestParseProfilesRefusesEachMalformedKind(t *testing.T) {
 	const valid = `{"name": "slack", "hosts": ["slack.com"], "ways": ["swap"]}`
 	for _, c := range []struct {
@@ -749,4 +757,91 @@ func TestParseProfilesRefusesEachMalformedKind(t *testing.T) {
 			t.Fatalf("ParseProfiles of the test kinds: %v", err)
 		}
 	})
+}
+
+// TestAnAllowRowOfAnOperationIsAPOSTOfAQuery: an allow row may name the GraphQL operation it
+// admits alone, "query", on a POST, the method a GraphQL request is sent with. A row naming
+// another operation, or an operation on another method, is refused in a kind and in a profile,
+// naming the row. The control: a kind and a profile each holding POST /graphql of the operation
+// query load, the profile holds the row with its operation, and a refusal's words (RowWords) tell
+// it from the same row of no operation.
+// If this test fails because it is brittle, delete it.
+func TestAnAllowRowOfAnOperationIsAPOSTOfAQuery(t *testing.T) {
+	const query = `{"method": "POST", "pathPrefix": "/graphql", "operation": "query"}`
+	kinds := func(row string) string {
+		return `[{"name": "kv", "hosts": ["kv.example.com"], "ways": ["swap"], "allow": [` + row + `]}]`
+	}
+	profile := func(row string) string {
+		return `{"name": "KV_READ", "source": "KV_TOKEN", "proxy": "kv", "allow": [` + row + `]}`
+	}
+	for _, row := range []struct {
+		name, row, says string
+	}{
+		{"an operation on a GET", `{"method": "GET", "pathPrefix": "/graphql", "operation": "query"}`, "POST"},
+		{"the operation mutation", `{"method": "POST", "pathPrefix": "/graphql", "operation": "mutation"}`, `"mutation"`},
+	} {
+		t.Run("a kind row of "+row.name, func(t *testing.T) {
+			_, err := policy.ParseProfiles([]byte(policytest.KindsFileOf(kinds(row.row))))
+			if err == nil || !strings.Contains(err.Error(), `kinds[0] "kv"`) || !strings.Contains(err.Error(), row.says) {
+				t.Errorf("ParseProfiles of a kind row of %s = %v; want a refusal naming kinds[0] and %s", row.name, err, row.says)
+			}
+		})
+		t.Run("a profile row of "+row.name, func(t *testing.T) {
+			_, err := policy.ParseProfiles([]byte(policytest.KindsFileOf(kinds(query), profile(row.row))))
+			if err == nil || !strings.Contains(err.Error(), `profiles[0] "KV_READ": allow[0]`) || !strings.Contains(err.Error(), row.says) {
+				t.Errorf("ParseProfiles of a profile row of %s = %v; want a refusal naming allow[0] and %s", row.name, err, row.says)
+			}
+		})
+	}
+	t.Run("the control: a kind and a profile row of the operation query", func(t *testing.T) {
+		profiles, err := policy.ParseProfiles([]byte(policytest.KindsFileOf(kinds(query), profile(query))))
+		if err != nil {
+			t.Fatalf("ParseProfiles of a row of the operation query: %v", err)
+		}
+		want := []proxyrules.Allow{{Method: "POST", PathPrefix: "/graphql", Operation: proxyrules.OperationQuery}}
+		if got := profiles.Lookup("KV_READ").Allow; !reflect.DeepEqual(got, want) {
+			t.Errorf("KV_READ's allow = %+v; want %+v", got, want)
+		}
+		if policy.RowWords(want[0]) == policy.RowWords(proxyrules.Allow{Method: "POST", PathPrefix: "/graphql"}) {
+			t.Errorf("RowWords names a row of the operation query as one of no operation: %q", policy.RowWords(want[0]))
+		}
+	})
+}
+
+func TestLegionStatusOperationRequiresTheExactStatusPath(t *testing.T) {
+	const entry = `{"name":"GITHUB_LEGION_FULL_SUITE_STATUS","source":"LEGION_IMPLEMENT_APP","proxy":"github",
+	"github":{"accounts":["cybermonklabs"],"repositories":["cybermonklabs/legion"],"permissions":{"metadata":"read","statuses":"write"},"value":"token"},
+	"allow":[{"method":"POST","pathPrefix":"/repos/cybermonklabs/legion/statuses/","operation":"legion-full-suite-status"}]}`
+	if _, err := policy.ParseProfiles([]byte(profilesFile(entry))); err != nil {
+		t.Fatalf("read the scoped status profile: %v", err)
+	}
+	const legacy = `{"profiles":[{"name":"GITHUB_LEGION_FULL_SUITE_STATUS","source":"LEGION_IMPLEMENT_APP",
+	"requesters":["legion-full-suite-publisher"],
+	"github":{"accounts":["cybermonklabs"],"repositories":["cybermonklabs/legion"],"permissions":{"metadata":"read","statuses":"write"},"value":"token"},
+	"proxy":{"hosts":["api.github.com"],"headers":["Authorization"],
+	"allow":[{"method":"GET","pathPrefix":"/repos/cybermonklabs/legion/commits/"},
+	{"method":"POST","pathPrefix":"/repos/cybermonklabs/legion/statuses/","operation":"legion-full-suite-status"}]}}]}`
+	p, err := policy.ParseProfiles([]byte(legacy))
+	if err != nil {
+		t.Fatalf("read the deployed profile shape: %v", err)
+	}
+	found := false
+	for _, k := range p.FileRules().Kinds {
+		for _, row := range k.Allow {
+			found = found || row.Method == "POST" && row.PathPrefix == "/repos/cybermonklabs/legion/statuses/" &&
+				row.Operation == "legion-full-suite-status"
+		}
+	}
+	if !found {
+		t.Fatal("the proxy rules lost the status operation from the deployed profile")
+	}
+	for name, invalid := range map[string]string{
+		"other repository": strings.Replace(entry, "/repos/cybermonklabs/legion/", "/repos/cybermonklabs/other/", 1),
+		"other path":       strings.Replace(entry, "/statuses/", "/check-runs/", 1),
+		"other method":     strings.Replace(entry, `"method":"POST"`, `"method":"PUT"`, 1),
+	} {
+		if _, err := policy.ParseProfiles([]byte(profilesFile(invalid))); err == nil {
+			t.Errorf("ParseProfiles accepted a status allow row with %s", name)
+		}
+	}
 }

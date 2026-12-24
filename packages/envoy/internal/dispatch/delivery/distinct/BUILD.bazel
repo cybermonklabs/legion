@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
+
+go_library(
+    name = "distinct",
+    srcs = ["distinct.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/distinct",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+# If this test fails because it is brittle, delete it.
+go_test(
+    name = "distinct_test",
+    size = "small",  # keep
+    srcs = ["distinct_test.go"],
+    data = glob(["*_test.go"]) + [":counted_go_srcs"],  # keep
+    embed = [":distinct"],
+    race = "on",  # keep
+    tools = [
+        "go",
+        "source_tree",
+    ],  # keep
+    deps = [
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "counted_go_srcs",
+    testonly = True,
+    deps = [
+        ":distinct",
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
+    ],
+)

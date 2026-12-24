@@ -7,18 +7,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// holderAt is the instant every holder of TestHolderState is timed from.
 var holderAt = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
-// holderMinutesBefore is the instant minutes before holderAt, as the pointer a time HolderFacts
-// may not hold is carried in.
 func holderMinutesBefore(minutes int) *time.Time {
 	at := holderAt.Add(-time.Duration(minutes) * time.Minute)
 	return &at
 }
 
-// holderFactsAt is a slot holder standing at stands that took its slot three hours before
-// holderAt and of which nothing else is known: a root of its own tree, handed to Legion.
 func holderFactsAt(stands phase.Phase) HolderFacts {
 	return HolderFacts{
 		Issue: Issue{Key: "ACME-1", Tree: "ACME-1", Project: "ACME", Title: "ACME-1", Phase: stands, Generation: 1,
@@ -27,7 +22,6 @@ func holderFactsAt(stands phase.Phase) HolderFacts {
 	}
 }
 
-// heldHolderFacts is a holder in phase held, held from implementing, whose hold began at since.
 func heldHolderFacts(since *time.Time) HolderFacts {
 	facts := holderFactsAt(phase.Held)
 	facts.Issue.Hold = &Hold{From: phase.Implementing}
@@ -35,8 +29,6 @@ func heldHolderFacts(since *time.Time) HolderFacts {
 	return facts
 }
 
-// awaitingHolderFacts is a root in awaiting_person on what waiting names, whose wait began at
-// since.
 func awaitingHolderFacts(waiting Awaiting, since *time.Time) HolderFacts {
 	facts := holderFactsAt(phase.AwaitingPerson)
 	waiting.Since = EventMark{Seq: 4, At: *since}
@@ -45,7 +37,6 @@ func awaitingHolderFacts(waiting Awaiting, since *time.Time) HolderFacts {
 	return facts
 }
 
-// holderTimeSaid is a time HolderStateOf may give, as a failure message reads it.
 func holderTimeSaid(at *time.Time) string {
 	if at == nil {
 		return "no time"
@@ -53,16 +44,8 @@ func holderTimeSaid(at *time.Time) string {
 	return at.Format(time.RFC3339)
 }
 
-// The state of a slot holder and the time it entered it, one row for each way a holder
-// enters a state, read in its order of precedence: working, stopped, person, issue, idle.
-// Three rows follow for a state whose start the record holds no time for, which a holder whose
-// state began before the record kept that time is: the state stands and its time is absent.
-//
-// The precedence itself is taken from record.HolderStates as data: for every pair of states of
-// that list, a holder for which both hold is given the earlier one, with the earlier one's time,
-// so a list reordered or a state added moves the rows with it, and a state of the list no
-// builder below can make fails here by its name.
 func TestHolderState(t *testing.T) {
+	t.Parallel()
 	type row struct {
 		name  string
 		facts HolderFacts
@@ -78,13 +61,13 @@ func TestHolderState(t *testing.T) {
 		}(),
 		func() row {
 			facts := holderFactsAt(phase.Implementing)
-			facts.Starting = []time.Time{*holderMinutesBefore(15)}
+			facts.OnItsWay = []time.Time{*holderMinutesBefore(15)}
 			return row{name: "no claim in a turn and a start of one of its roles queued",
 				facts: facts, state: HolderWorking, since: holderMinutesBefore(15)}
 		}(),
 		func() row {
 			facts := holderFactsAt(phase.Implementing)
-			facts.PendingTasks = []time.Time{*holderMinutesBefore(10)}
+			facts.OnItsWay = []time.Time{*holderMinutesBefore(10)}
 			return row{name: "no turn and a claim holding a task no turn has taken",
 				facts: facts, state: HolderWorking, since: holderMinutesBefore(10)}
 		}(),
@@ -149,9 +132,6 @@ func TestHolderState(t *testing.T) {
 		})
 	}
 
-	// One way to make each state hold for a holder, touching no field another of them touches,
-	// and the time it gives that state. Stopped is made by a stranded claim rather than by
-	// phase held, because person sets the phase too.
 	makes := map[HolderState]func(*HolderFacts) *time.Time{
 		HolderWorking: func(facts *HolderFacts) *time.Time {
 			at := holderMinutesBefore(7)

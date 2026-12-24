@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// countedUpdates counts the conditional writes the registry sends through it, with the revision
-// each was fenced on.
 type countedUpdates struct {
 	natsgo.KeyValue
 
@@ -32,26 +30,13 @@ func (kv *countedUpdates) fences() []uint64 {
 	return append([]uint64(nil), kv.last...)
 }
 
-// An interest write meets a delete marker the server copied onto the session's key from another
-// key's. Every write of a row is one Update at the revision of the key's newest entry its read
-// found (putInterestAt), and a direct get reports the copy at its source's sequence, the
-// Nats-Sequence header the copy carries first, so the first write is refused. The write made again
-// reads the key from the stream's leader (readLeader: UpsertWithin's retry, and
-// PlanInterestAfterConflict for the planned write), which reports the sequence the marker is stored
-// at, and that one retry lands: the row is the session's own, under its own key, and no third write
-// is sent.
-//
-// Control: with the retry reading the bucket by a direct get as the first try does (readBucket in
-// place of readLeader in UpsertWithin's retry and in PlanInterestAfterConflict), every retry is
-// fenced on the copy's reported revision again and refused, and the merging write ends with
-// ErrInterestTopicsNotMerged, and the planned write with ErrInterestPlanConflict, after its
-// attempts.
 func TestAnInterestWriteOverACopiedMarkerLandsOnOneRetryFromTheLeader(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	reg := openRegistry(t, conn)
 	ctx := context.Background()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -68,7 +53,7 @@ func TestAnInterestWriteOverACopiedMarkerLandsOnOneRetryFromTheLeader(t *testing
 			if _, err := write.write(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {
 				t.Fatalf("register %s: %v", victim, err)
 			}
-			putInterest(t, kv, Interest{SessionID: source, MachineID: "shared-a", Topics: []string{bindingPubTopic}})
+			putInterest(t, kv, Interest{SessionID: source, MachineID: "shared-a", Topics: []string{bindingPubTopic}}, reg.now)
 			if err := kv.Delete(source); err != nil {
 				t.Fatalf("delete %s: %v", source, err)
 			}

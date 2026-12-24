@@ -17,18 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// servedEntry is the phase entry the role's worker is still on when the return lands: the entry
-// before it, whose task its turn may outlive, since the daemon ends no turn when a phase ends.
 const servedEntry = 1
 
-// returnIssue is the issue every return of the table below stands on, which the package's own
-// readers (issuePhase, startTask) name.
 const returnIssue = "LEGION-208"
 
-// seedReturningWorker records the claim of role as a worker between turns is left: live, holding
-// no task, and still serving the phase entry it last worked. A claim in that state is what the
-// return's start row finds, and what a completion of the earlier entry would be weighed against
-// (intake.EntryFence).
 func seedReturningWorker(t *testing.T, pool *pgxpool.Pool, role claim.Role) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken("LEGION")
@@ -48,9 +40,6 @@ func seedReturningWorker(t *testing.T, pool *pgxpool.Pool, role claim.Role) clai
 	return token
 }
 
-// startRow is one supervise start row of the issue, as the one row a start is written as leaves
-// it (StartOrOwe): it carries the task, the entry that task is of, and waits for the issue's
-// slot.
 type startRow struct {
 	id        int64
 	role      claim.Role
@@ -60,8 +49,6 @@ type startRow struct {
 	claimable bool
 }
 
-// startRowsOf is every supervise start row the issue holds, oldest first, each marked with
-// whether a lane may run it now (record.Store.DueRows, the one predicate the outbox claims by).
 func startRowsOf(t *testing.T, pool *pgxpool.Pool, issue string, now time.Time) []startRow {
 	t.Helper()
 	var rows []startRow
@@ -95,25 +82,17 @@ func startRowsOf(t *testing.T, pool *pgxpool.Pool, issue string, now time.Time) 
 	return rows
 }
 
-// assertTransitionApplied is A3's first assertion: the issue's phase, the role's phase entry on
-// its phases row and the Dispatch status write are all there the moment the fact's transaction
-// commits, whatever the admission cap is. ApplyFact commits one transaction and nothing else has
-// run, so what is readable here was written in the fact's own.
-//
-// A start that hands the role work it was not already on raises that role's entry (enter); a held
-// phase's retry hands back the work its worker already has, so it raises none and the row keeps
-// the entry its worker is on.
 func assertTransitionApplied(t *testing.T, pool *pgxpool.Pool, want phase.Phase, role claim.Role, status string, keeps bool) int64 {
 	t.Helper()
 	if got := issuePhase(t, pool); got != want {
 		t.Fatalf("the issue is in %s, want %s: the transition applies in the fact's own transaction", got, want)
 	}
-	entry := entryRow(t, pool, role).Entry
+	entry := entryOf(t, pool, returnIssue, role).Entry.Entry
 	switch {
 	case keeps && entry != servedEntry:
-		t.Fatalf("the %s's row is at entry %d, want the %d its worker is still on: a retry hands back the work it has", role, entry, servedEntry)
+		t.Fatalf("the %s's run is at entry %d, want the %d its worker is still on: a retry hands back the work it has", role, entry, servedEntry)
 	case !keeps && entry <= servedEntry:
-		t.Fatalf("the %s's row is at entry %d, want one above the %d its worker is on: the transition hands it work it was not on", role, entry, servedEntry)
+		t.Fatalf("the %s's run is at entry %d, want one above the %d its worker is on: the transition hands it work it was not on", role, entry, servedEntry)
 	}
 	var written string
 	if err := pool.QueryRow(context.Background(), `select coalesce((select payload->>'status' from outbox
@@ -126,10 +105,6 @@ func assertTransitionApplied(t *testing.T, pool *pgxpool.Pool, want phase.Phase,
 	return entry
 }
 
-// assertOwesOneStart is A3's second and third assertions: the issue owes its worker exactly one
-// start, however many transitions wrote one, and that row waits for the issue's slot and is
-// runnable by nobody until it comes. The claim is left as a worker between turns is — ready or
-// idle, holding no task — because nothing of the start runs before the slot.
 func assertOwesOneStart(t *testing.T, pool *pgxpool.Pool, role claim.Role, entry int64, task string, now time.Time) {
 	t.Helper()
 	rows := startRowsOf(t, pool, returnIssue, now)
@@ -155,11 +130,6 @@ func assertOwesOneStart(t *testing.T, pool *pgxpool.Pool, role claim.Role, entry
 	}
 }
 
-// assertNotStranded is A3's fourth assertion: nothing reports the worker whose task waits for a
-// slot as a claim nothing will wake. A claim between turns is no candidate of Stranded at all,
-// and the rule that carries the case is the one for a suspended worker: the start it waits for is
-// queued, unclaimable until the slot comes, and StartFor counts that queued row, so the worker is
-// covered whatever suspends it next.
 func assertNotStranded(t *testing.T, pool *pgxpool.Pool, role claim.Role, token claim.Token, stands phase.Phase) {
 	t.Helper()
 	project, err := claim.ProjectToken("LEGION")
@@ -195,12 +165,6 @@ func assertNotStranded(t *testing.T, pool *pgxpool.Pool, role claim.Role, token 
 	})
 }
 
-// assertTheSlotDeliversOnce is A3's fifth assertion: the slot's grant makes the owed row runnable
-// and nothing else of the issue, so one task is delivered however many transitions wrote it, and
-// that task is the last transition's. The row that carries it is of the later entry while the
-// claim has served only the earlier one, which is the pair the entry fence refuses a completion
-// on (intake.EntryFence; internal/api's TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases
-// drives that refusal through the route).
 func assertTheSlotDeliversOnce(t *testing.T, pool *pgxpool.Pool, role claim.Role, entry int64, task string, now time.Time) {
 	t.Helper()
 	seedSlot(t, pool, record.Slot{Issue: returnIssue, Index: 0, AdmittedAt: now})
@@ -223,70 +187,37 @@ func assertTheSlotDeliversOnce(t *testing.T, pool *pgxpool.Pool, role claim.Role
 	}
 }
 
-// A3. Every return the daemon makes for a worker applies its transition at once and owes that
-// worker one start, which waits for the issue's admission slot and for nothing else.
-//
-// StartOrOwe marks a start that requires a slot (record.SlotRule.KeepsSlotAt). The transition
-// writes the phase, the role's entry and its work, the Dispatch status, the notices and the
-// start in the fact's transaction. The outbox holds a marked start unclaimable until the
-// issue has a slot (store.go's outboxInOrder), so the worker comes back with its work rather
-// than ahead of it.
-//
-// The rows are the returns the spec names that start a worker on the change again, each of
-// which starts a worker on an issue that held a slot before: a red head, the merge queue's
-// failed_checks removal, a push past READY, a backward move and a held worker's retry. A head that
-// conflicts with its base is no return: the issue keeps its phase and owes no start
-// (TestAConflictKeepsPhaseAndAsksTheImplementerToMergeForward). The last, a re-admitted tree's
-// mid-phase children, is admission's own start and is proven where it lives (internal/admit's
-// TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot). An issue in retro needs a slot
-// only with a live binding (record.SlotRule.KeepsSlotAt). TestAcceptingRetroAndMergingRunWithNoSlot
-// in internal/admit proves that a sign-off's retro start for an unbound issue does not wait.
-// A later step whose start requires a slot waits if the issue holds none, as these returns do.
-//
-// Two transitions before the slot start the worker once: the second takes out the pending row
-// and writes its own in its place (record.Store.EnqueueStart), carrying that row's creation time
-// — the waiting line's ordering key — and the later task, so one task is delivered when the slot
-// comes.
 func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 	t.Parallel()
 	readyRoot := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string) {
 		t.Helper()
-		seedIssue(t, pool, record.Issue{Key: returnIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: returnIssue, Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: status, Rank: "U", HandedOver: true})
+		seedAt(t, pool, record.Issue{Key: returnIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: returnIssue, Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: status, Rank: "U", HandedOver: true}, at)
 		seedTreeLifecycle(t, pool, returnIssue)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: returnIssue, Repo: "sjawhar/legion",
 			Number: 42, Branch: "legion/" + returnIssue, HeadSHA: "head"})
 		seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleMerger, Claim: "merge-claim", HandoffCommit: "head", Summary: "READY #42 at head"})
 	}
 	for _, tc := range []struct {
-		name string
-		// seed records the issue as the return finds it, with the phases row of the role the
-		// return starts naming the entry its worker is still on.
-		seed func(t *testing.T, pool *pgxpool.Pool)
-		// fact is the return, and second a transition that lands before the slot does.
+		name         string
+		seed         func(t *testing.T, pool *pgxpool.Pool)
 		fact, second intake.Fact
 		engine       func() *Engine
 		role         claim.Role
 		want         phase.Phase
-		// status is the Dispatch status the transition writes, "" where the board already shows it.
-		status string
-		// keeps says the start hands the role back the work it already has, so it raises no
-		// entry and the row keeps the one its worker is on.
-		keeps bool
-		// task is a phrase the delivered task carries, which tells the later transition's task
-		// from the earlier one's.
-		task string
+		status       string
+		keeps        bool
+		task         string
 	}{
 		{
-			// Two transitions before the slot, each into a phase that keeps a row, which is
-			// what the coalescing is for. An unbound issue's retro start waits for no slot
-			// and coalesces with nothing (internal/admit's TestAcceptingRetroAndMergingRunWithNoSlot).
 			name: "a backward move, and a second one before the slot comes",
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
 				readyRoot(t, pool, phase.Merging, "retro")
-				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleReviewer, Claim: "review-claim", Entry: servedEntry,
+				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleReviewer, Claim: "review-claim",
 					HandoffRecord: "review-1", HandoffVersion: 1, Summary: "reviewed"})
-				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleImplementer, Claim: "implement-claim", Entry: servedEntry})
+				seedEntry(t, pool, returnIssue, claim.RoleReviewer, record.RunEntry{Entry: servedEntry}, seededRaisedAt)
+				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleImplementer, Claim: "implement-claim"})
+				seedEntry(t, pool, returnIssue, claim.RoleImplementer, record.RunEntry{Entry: servedEntry}, seededRaisedAt)
 			},
 			fact:   intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleMerger, To: phase.Reviewing, Reason: "the packet names no migration"},
 			second: intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleReviewer, To: phase.Implementing, Reason: "the migration is still to be written"},
@@ -297,8 +228,9 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 			name: "a backward move",
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
 				readyRoot(t, pool, phase.Merging, "retro")
-				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleReviewer, Claim: "review-claim", Entry: servedEntry,
+				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleReviewer, Claim: "review-claim",
 					HandoffRecord: "review-1", HandoffVersion: 1, Summary: "reviewed"})
+				seedEntry(t, pool, returnIssue, claim.RoleReviewer, record.RunEntry{Entry: servedEntry}, seededRaisedAt)
 			},
 			fact:   intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleMerger, To: phase.Reviewing, Reason: "the packet names no migration"},
 			engine: func() *Engine { return testEngine(config.DesignGateRootIssues, nil) },
@@ -307,11 +239,12 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 		{
 			name: "a held worker's retry",
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
-				seedIssue(t, pool, record.Issue{Key: returnIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				seedAt(t, pool, record.Issue{Key: returnIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 					Tree: returnIssue, Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing},
-					Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+					Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Held)
 				seedTreeLifecycle(t, pool, returnIssue)
-				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleTester, Claim: "test-claim", Entry: servedEntry})
+				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleTester, Claim: "test-claim"})
+				seedEntry(t, pool, returnIssue, claim.RoleTester, record.RunEntry{Entry: servedEntry}, seededRaisedAt)
 			},
 			fact:   intake.RetryOrEscalate{Issue: returnIssue, Decision: intake.RetryDecision},
 			engine: func() *Engine { return testEngine(config.DesignGateRootIssues, nil) },
@@ -326,10 +259,10 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 
 			applyRefusingNothing(t, pool, engine, tc.fact)
 			if tc.second != nil {
-				first := entryRow(t, pool, tc.role).Entry
+				first := entryOf(t, pool, returnIssue, tc.role).Entry.Entry
 				applyRefusingNothing(t, pool, engine, tc.second)
-				if again := entryRow(t, pool, tc.role).Entry; again <= first {
-					t.Fatalf("the second transition left the %s's row at entry %d, want one of its own above it", tc.role, first)
+				if again := entryOf(t, pool, returnIssue, tc.role).Entry.Entry; again <= first {
+					t.Fatalf("the second transition left the %s's run at entry %d, want one of its own above it", tc.role, first)
 				}
 			}
 

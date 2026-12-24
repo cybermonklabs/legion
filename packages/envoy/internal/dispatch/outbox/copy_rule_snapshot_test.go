@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The copy rule reads an earlier event's record in one snapshot (copyrule.Holder,
-// model.MentionCopyRuleSQL). Earlier event K of T-1 owes only the role topic of reviewer - its topic
-// family reached, its forward to the role's holder not yet - recorded as of T-1's last event, and
-// session S holds the role. A later comment mentions S. Right after the rule's first statement has
-// read, the route moves to session:S, with issue.updated, and a batch records K again, owing S's
-// own subject, whose send fails. Read as two statements - the earlier events that owe a key S may
-// take, then the role routes they owe - the first finds no key and the second no role, and S's copy
-// passes K, which owes S a send before the write and after it. Read in one snapshot, the copy
-// waits behind K. The controls in the same run are the rule read alone before the write and after
-// it, each of which holds the copy behind K, and the record the batch left, which shows the write
-// fell where the test put it.
 func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -48,13 +37,11 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 			Mentions: []model.Mention{{Target: "session:" + session, Delivery: "steer"}},
 		}},
 	})
-	// K as a batch that read T-1 as of the comment recorded it: its topic family reached, the
-	// forward to the role's holder owed.
 	if _, err := database.Pool.Exec(ctx, `
-		update events set published_destinations = array[$2], owed_keys = array[$3],
+		update events set published_destinations = $2, owed_keys = array[$3],
 		       owed_seq = (select last_seq from issues where key = 'T-1'), attempt_count = 1
 		where id = $1
-	`, earlier.ID, "notifications.dispatch.issue.T-1.message.created", contracts.RoleTopicPrefix+"reviewer"); err != nil {
+	`, earlier.ID, []string{"notifications.dispatch.issue.T-1.message.created", "notifications.dispatch.issue.TT.T-1.message.created"}, contracts.RoleTopicPrefix+"reviewer"); err != nil {
 		t.Fatalf("record the earlier event owing the role's topic: %v", err)
 	}
 	holds := func(_ context.Context, role string) bool { return role == "reviewer" }
@@ -110,8 +97,6 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 	}
 }
 
-// afterFirstStatement is a pool on which then runs once, as the first statement's rows are
-// closed: between that statement and any the reader makes after it.
 type afterFirstStatement struct {
 	pool copyrule.Querier
 	then func()
@@ -127,7 +112,6 @@ func (q *afterFirstStatement) Query(ctx context.Context, sql string, args ...any
 	return &rowsThen{Rows: rows, then: q.then}, nil
 }
 
-// rowsThen runs then once its rows are closed.
 type rowsThen struct {
 	pgx.Rows
 	then func()

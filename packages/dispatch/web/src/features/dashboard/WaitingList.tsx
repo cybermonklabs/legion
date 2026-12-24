@@ -9,22 +9,19 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import {
-  cardPaths,
-  fromEntry,
-  textBelowHeading,
-  withStatementTexts,
-} from "../decision-card/adapters";
+import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
 import { decisionDocumentId } from "../decision-card/change-anchor";
 import {
   type CardPalette,
   DecisionCard,
   type DecisionCardProps,
+  type DecisionText,
 } from "../decision-card/DecisionCard";
+import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
-import { useSetFocusedNode } from "../issue-page/focused-node";
+import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import {
@@ -35,29 +32,19 @@ import {
 } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
 import { buildDispatchReference } from "../refs/routes";
-import { textSourceOf } from "../refs/text-references";
+import { type TextSource, textSourceOf } from "../refs/text-references";
 import { DashboardAskBody } from "./DashboardAskBody";
 import { textMarks } from "./row-text";
 import { ThreadItem } from "./ThreadItem";
 import type { DashboardNames } from "./useDashboardNames";
 import type { WaitingItem } from "./useWaitingItems";
 
-/** The page Dashboard is drawn on: today's issue page, as its first tab, or the new page, as its
- *  opening view. */
 export type DashboardPage = "today" | "new";
 
-/** The palette the ask body and the decision card draw in on each page: the new page's own
- *  colours on the new page (dispatch://INFRA-3940 R13), and on today's page the classes they
- *  always drew there. */
 const PALETTES: Readonly<Record<DashboardPage, CardPalette>> = { new: "page", today: "main" };
 
-/** How many items the list draws at a time (R4). */
 export const WAITING_STEP = 5;
 
-/** A question or an approval request, by the ask body, answered in place (`DashboardAskBody`),
- *  in the page's palette on the new page. On the new page, the focus going inside the item sets
- *  the page's focused node to the ask, so Details draws that ask's facts where it draws a focused
- *  node's (dispatch://INFRA-5702/spec#b-r-reads); today's page draws no Details panel. */
 function AskItem({
   ask,
   issueKey,
@@ -70,8 +57,6 @@ function AskItem({
   const setFocusedNode = useSetFocusedNode();
   const body = <DashboardAskBody ask={ask} palette={PALETTES[page]} />;
   if (page === "today") return body;
-  // The ask as the page's focused node reads it: the ask by its own id, its address, its words,
-  // who asked it and how it stands, which is open for every ask the list holds.
   const focus = () =>
     setFocusedNode({
       author: ask.author,
@@ -84,10 +69,8 @@ function AskItem({
       ...(ask.question_tree === undefined ? {} : { tree: ask.question_tree }),
       type: "ask",
     });
-  // The focus leaving the item hands the page back to the issue itself, as the outline does
-  // (`IssueTree.tsx`'s `useReleaseFocus`), unless it went to Details, where the reader reads the
-  // ask's facts, or stays inside the item.
   const release = (event: FocusEvent<HTMLDivElement>) => {
+    if (isBlurringKeptSlot()) return;
     const to = event.relatedTarget;
     if (to instanceof Node && event.currentTarget.contains(to)) return;
     if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
@@ -101,9 +84,6 @@ function AskItem({
   );
 }
 
-/** An approval a newer version made stale, by the one approval control, in the page's words:
- *  the document by the page's word for it, the version approved and the newer one, and Approve
- *  and Request changes (R5). */
 function StaleItem({
   document,
   issue,
@@ -116,9 +96,7 @@ function StaleItem({
       <span className={`text-sm font-medium ${pageInkText}`} {...pageChrome}>
         {document.id === issue.primary_artifact_id ? PRESET_NAMES.spec : PRESET_NAMES.verification}
       </span>
-      {/* The one approval control draws its own words, not the page's: a hosted control, marked
-          as the margin's own cards are (`IssueMargin.tsx`), and `contents` keeps the chip this
-          line's item. */}
+      {}
       <div className="contents" {...authorText}>
         <ApprovalChip artifact={document} variant="header" />
       </div>
@@ -126,10 +104,19 @@ function StaleItem({
   );
 }
 
-/** A decision to review, by the decision card with its author line and level word on (R5), its
- *  text and heading drawn by `RowText`, in the palette of the page it is drawn on. A statement
- *  it shaped is drawn by the words the batched name read gives it, so the card reads no
- *  statement of its own (R8). */
+function WaitingDecisionText({
+  name,
+  source,
+  text,
+}: {
+  readonly name: string | undefined;
+  readonly source: TextSource | undefined;
+  readonly text: DecisionText;
+}): ReactNode {
+  const body = useTextBelowHeading(text, name);
+  return <RowText markdown={body.markdown} source={source} tabStops tree={body.tree} />;
+}
+
 function DecisionItem({
   decision,
   issue,
@@ -144,37 +131,29 @@ function DecisionItem({
   const documentId = decisionDocumentId(issue, decision);
   const source = textSourceOf("artifact", documentId, issue.key);
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
+  const card = useMemo(() => fromEntry(decision), [decision]);
   const shown = useMemo(
-    () =>
-      withStatementTexts(fromEntry(decision), (reference) => ({
-        text: names.excerptOf(reference),
-      })),
-    [decision, names]
+    () => withStatementTexts(card, (reference) => ({ text: names.excerptOf(reference) })),
+    [card, names]
   );
+  const headingReading = useMemo(() => headingWords(headingTree), [headingTree]);
   const props: DecisionCardProps = {
     authorLine: true,
     decision: shown,
     heading: {
-      node: (
-        <RowText
-          markdown={decisionHeading(decision)}
-          source={source}
-          tabStops
-          tree={headingWords(headingTree)}
-        />
-      ),
+      node: <RowText markdown={card.heading} source={source} tabStops tree={headingReading} />,
       words: name,
     },
     marks: textMarks,
     palette,
     paths: cardPaths(issue.key, primarySpec(issue)),
-    renderText: (text) => {
-      // The card draws the decision's heading above the text, so neither the text's own heading
-      // nor the plain block that names it is drawn again, as the margin leaves them out
-      // (`textBelowHeading`).
-      const body = textBelowHeading(text, decision.question === null ? shown.heading : undefined);
-      return <RowText markdown={body.markdown} source={source} tabStops tree={body.tree} />;
-    },
+    renderText: (text) => (
+      <WaitingDecisionText
+        name={decision.question === null ? shown.heading : undefined}
+        source={source}
+        text={text}
+      />
+    ),
   };
   return (
     <>
@@ -193,9 +172,6 @@ function DecisionItem({
   );
 }
 
-/** The reading of a decision's heading as the card's own heading element draws it: the card's
- *  heading is the one heading the reader's tools name, so a heading block of the reading is drawn
- *  as a paragraph of its words, as the heading parsed from its words is (`decisionHeading`). */
 function headingWords(tree: DisplayTree | undefined): DisplayTree | undefined {
   const content = tree?.content;
   if (tree === undefined || !Array.isArray(content)) return tree;
@@ -250,13 +226,6 @@ function ItemBody({
   }
 }
 
-/**
- * Dashboard's second part, first and largest (dispatch://INFRA-5702/spec#b-r-waiting): what waits
- * on the reader under its count, which is the number of items. It draws five items at a time,
- * newest first, each whole and acted on in place, with a control that says how many are left and
- * draws the next five; where nothing waits, one line of the page's words says so. Until the reads
- * the items come from have answered, it draws neither a count nor a line.
- */
 export function WaitingList({
   drawn,
   issue,
@@ -267,13 +236,10 @@ export function WaitingList({
   viewer,
 }: {
   drawn: number;
-  /** The issue, once its read has answered. */
   issue: IssueDetails | undefined;
-  /** R4's items, newest first, once the reads they come from have answered. */
   items: readonly WaitingItem[] | undefined;
   names: DashboardNames;
   onMore: () => void;
-  /** The page the list is drawn on. */
   page: DashboardPage;
   viewer: string | undefined;
 }): ReactNode {

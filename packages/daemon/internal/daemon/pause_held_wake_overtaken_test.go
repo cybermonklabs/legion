@@ -16,25 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A pause's resume wakes every lane at once (projectPause.Resumed), so two delivery rows of one
-// released role can take their wakes at the same moment. One of them takes the wake, as that
-// pause's held wake. The other one's take began before the first one's commit, so its own read
-// found no open resume, and the first one's resume then refused it. That is the order
-// logRefusedByOpenResume calls normal for a pause's held wake ("it comes here only between the
-// earlier row's take and its resume. Nothing is wrong in any of these, and the line says so at
-// Info"): the refused row says so at Info, naming the pause, writes no Warn that the resume stands
-// open with no process behind it, and resumes the role.
-//
-// The row that takes the wake is this test's own transaction, which holds the claim's row and the
-// wake's uncommitted resume until the notice's take waits on it, so the notice's take reads
-// before that commit whatever it waits on: the claim's row, or the index that keeps one open
-// resume a role (pod_resumes_one_open_per_role).
 func TestANoticeOvertakenByAPauseHeldWakeDoesNotWarnOfAStuckResume(t *testing.T) {
 	t.Parallel()
 	const stuck = `"msg":"wake: a released pod's resume stands open with no process behind it; this wake resumes it"`
-	const heldWake = `"msg":"wake: a released role's open resume is its pause's held wake; this wake resumes the role through the wake pacing"`
+	const heldWake = `"msg":"wake: a released role's open resume is its pause's held wake; this wake resumes the role"`
 	r := newPauseRig(t, claim.RoleArchitect)
-	// The record holds the architect as an idle release left it, as the machine below does.
 	if err := r.st.PutClaim(r.ctx, r.claim(claim.RoleArchitect, supervise.StateSuspended)); err != nil {
 		t.Fatalf("record the architect as released: %v", err)
 	}
@@ -52,12 +38,10 @@ func TestANoticeOvertakenByAPauseHeldWakeDoesNotWarnOfAStuckResume(t *testing.T)
 
 	logs := &testlog.Buffer{}
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
-		dispatchProject: "LEGION", notices: &outboxPublisher{}, log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now}
+		dispatchProject: "LEGION", notices: &outboxPublisher{}, log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	notice := leasedOutboxRow(t, r.pool, runner.records, mustOutboxRow(t, pauseIssue,
-		record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now()))
+		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
 
-	// The other row's take, held open: the claim's row locked, and the pause's held wake taken
-	// and not yet committed.
 	ctx := testwait.Context(t)
 	other, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -72,7 +56,7 @@ func TestANoticeOvertakenByAPauseHeldWakeDoesNotWarnOfAStuckResume(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if took, err := podRecords.TakePodWake(ctx, other, pauseIssue, claim.RoleArchitect, architect, pods.WakeDelivery, time.Now(), held.ID); err != nil || !took {
+	if took, err := podRecords.TakePodWake(ctx, other, pauseIssue, architect, claim.RoleArchitect, pods.WakeDelivery, time.Now(), held.ID); err != nil || !took {
 		t.Fatalf("the other row's take of the pause's held wake = %t, %v; want it taken", took, err)
 	}
 

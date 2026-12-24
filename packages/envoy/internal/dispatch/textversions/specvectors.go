@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The keyword table's pass narrows each issue version that a later version of the same issue has
@@ -38,8 +40,9 @@ import (
 // first sweep of each hold, and then the keys of the issues whose versions the fill wrote since
 // (filler.keep). SweepToEnd runs one whole first sweep, for tests and tools.
 const (
-	// sweepRows and sweepBytes bound one batch of the pass: at most 200 issue rows, and at most
-	// 2 MB of the vectors it reads, each row's stored search and its spec version's
+	// sweepRows and sweepBytes are the bounds of one batch of the pass and of the restore that
+	// newFiller gives (filler.maxSweepRows, filler.maxSweepBytes): at most 200 issue rows, and at
+	// most 2 MB of the vectors it reads, each row's stored search and its spec version's
 	// artifact_versions.search as pg_column_size gives them, which reads no TOAST value. The first
 	// row is in the batch whatever its bytes, so a row whose vectors pass the bound alone is a
 	// batch alone.
@@ -85,7 +88,7 @@ const (
 // version of its primary document that it names, as the relation spells them
 // (store.TextVersionParts), so the pass compares a row with the whole vector the relation answers
 // once it is narrowed, and the restore writes that vector back.
-var specVectorParts = store.TextVersionPartsOf("v.search", "av.search")
+var specVectorParts = store.TextVersionPartsOf("v.search", versions.SearchOf("av"))
 
 // specVectorSourceSQL joins an issue row v of the keyword table to the version of its primary
 // document that it names (av, none where it names none) and makes the two parts its whole vector
@@ -117,24 +120,25 @@ const specVectorNarrowedSQL = `w.head || strip(w.spec)`
 // joins it: 'version' where its vector equals its whole vector made again from its parts
 // (specVectorWholeSQL), byte for byte; 'row' where it does not, where the spec version's vector
 // holds no lexeme, where the parts pass the size guard (specVectorBoundSQL), and where the row names
-// no spec version or one with no markdown; and null, for a later sweep, where the spec version has
-// markdown and no vector (specVectorLeftSQL).
+// no spec version or one that is a file version (versions.IsFile); and null, for a later sweep,
+// where the spec version is a document version with no vector (specVectorLeftSQL).
 //
 // It never raises: the case tests the guard before the comparison, and PostgreSQL evaluates a
 // case's arms in order.
 var specVectorDecisionSQL = `case
 	         when ` + specVectorLeftSQL + ` then null
-	         when av.markdown is null then 'row'
+	         when ` + versions.IsFile("av") + ` then 'row'
 	         when length(w.spec) = 0 or ` + specVectorBoundSQL + ` then 'row'
 	         when v.search = (` + specVectorWholeSQL + `) then 'version'
 	         else 'row'
 	       end`
 
-// specVectorLeftSQL is whether the spec version av that an issue row names has markdown and no
-// vector, which only a write of artifact_versions.search past its trigger leaves: the pass cannot
-// compare such a row, and leaves it unmarked for a later first sweep (specVectorDecisionSQL,
-// sweepKeysQuery). It reads whether each column is null, and so no TOAST value.
-const specVectorLeftSQL = `av.markdown is not null and av.search is null`
+// specVectorLeftSQL is whether the spec version av that an issue row names is a document version
+// (versions.IsDocument) with no vector (versions.SearchOf), which only a write of
+// artifact_versions.search past its trigger leaves: the pass cannot compare such a row, and leaves
+// it unmarked for a later first sweep (specVectorDecisionSQL, sweepKeysQuery). It reads whether
+// each column is null, and so no TOAST value.
+var specVectorLeftSQL = versions.IsDocument("av") + ` and ` + versions.SearchOf("av") + ` is null`
 
 // specVectorBoundSQL is the size guard of the join of an issue row's parts (specVectorWholeSQL),
 // true where the join may raise. The join raises (SQLSTATE 54000) where the parts' lexemes and
@@ -153,8 +157,8 @@ const specVectorBoundSQL = `pg_column_size(w.head) + pg_column_size(w.spec) >= 1
 // mark, read once (m: spec_vector and spec_vector_bytes, null for a row with none); whether it is
 // unmarked and replaced (a later row of the same issue), the mark tested first, so a marked row
 // reads no later row; and, for a row that is both, the bytes of its vectors, its own stored search
-// and its spec version's (sweepBytes), as pg_column_size gives them of the stored values.
-const sweepCandidatesSQL = `
+// and its spec version's (filler.maxSweepBytes), as pg_column_size gives them of the stored values.
+var sweepCandidatesSQL = `
 	  left join lateral (
 	    select s.spec_vector, s.spec_vector_bytes from public.search_text_versions_spec s
 	     where s.id = k.id and s.event_seq = k.event_seq
@@ -167,7 +171,7 @@ const sweepCandidatesSQL = `
 	  cross join lateral (
 	    select case when c.candidate
 	             then pg_column_size(k.search)
-	                  + coalesce((select pg_column_size(a.search) from public.artifact_versions a
+	                  + coalesce((select ` + versions.SearchSizeOf("a") + ` from public.artifact_versions a
 	                               where a.artifact_id = k.spec_artifact_id and a.number = k.spec_version), 0)
 	           end as bytes
 	    offset 0) b`
@@ -179,11 +183,11 @@ const sweepCandidatesSQL = `
 // and of the vector stored now (pg_column_size(av.search), which reads the TOAST pointer alone),
 // null where none is. The keys are read through the primary key, in its order; the rows a batch
 // takes are read again by their keys.
-const sweepFromQuery = `
+var sweepFromQuery = `
 	select k.id, k.event_seq, c.candidate, coalesce(b.bytes, 0),
 	       case when m.spec_vector = 'version' then m.spec_vector_bytes end,
 	       case when m.spec_vector = 'version'
-	         then (select pg_column_size(a.search) from public.artifact_versions a
+	         then (select ` + versions.SearchSizeOf("a") + ` from public.artifact_versions a
 	                where a.artifact_id = k.spec_artifact_id and a.number = k.spec_version)
 	       end
 	  from (select t.id, t.event_seq, t.search, t.spec_artifact_id, t.spec_version
@@ -198,7 +202,7 @@ const sweepFromQuery = `
 // a row the decision leaves for a later sweep (specVectorLeftSQL). Such a row stays replaced and
 // unmarked, so a round over its issue's key that took it would take it again in each batch and
 // never end; a first sweep, whose cursor moves past it, examines it and counts it left.
-const sweepKeysQuery = `
+var sweepKeysQuery = `
 	select k.id, k.event_seq, coalesce(b.bytes, 0)
 	  from public.search_text_versions k` + sweepCandidatesSQL + `
 	 where k.kind = 'issue' and k.id = any($1::text[]) and c.candidate
@@ -219,7 +223,7 @@ const sweepKeysQuery = `
 var sweepNarrowQuery = `
 	with decided as materialized (
 	  select v.id, v.event_seq, x.spec_vector, pg_column_size(v.search) as whole_bytes,
-	         pg_column_size(av.search) as spec_bytes,
+	         ` + versions.SearchSizeOf("av") + ` as spec_bytes,
 	         case when x.spec_vector = 'version' then ` + specVectorNarrowedSQL + ` end as narrowed
 	    from unnest($1::text[], $2::integer[]) as r (id, event_seq)
 	    join public.search_text_versions v on v.kind = 'issue' and v.id = r.id and v.event_seq = r.event_seq` +
@@ -296,9 +300,11 @@ func (s *SpecVectorSweep) add(r sweepResult) {
 // the sweep with ErrSpecVectorsHeld, and one that finds the event log reset under the cursor ends
 // it with an error, both having written nothing; a fill batch then empties the table. A sweep that
 // reaches the last issue row logs the rows whose spec vector changed, as the pass does
-// (filler.reportChanged), to the default logger, where FillToHorizon logs too.
+// (filler.reportChanged), to the default logger, where FillToHorizon logs too. The pass reads the
+// spec versions' vectors in the head schema's form (specVectorParts), so it runs on a migrated
+// database, and its filler takes versions.HeadForm.
 func SweepToEnd(ctx context.Context, db *store.Store) (SpecVectorSweep, error) {
-	f := newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin)
+	f := newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin, versions.HeadForm)
 	var swept SpecVectorSweep
 	var changed []changedSpecVector
 	var after sweepKey
@@ -336,7 +342,7 @@ type sweepResult struct {
 	keys int
 	// examined is how many rows the batch decided or left, of which narrowed it narrowed and marked
 	// 'version', keptWhole it marked 'row' and left it left for a later sweep; bytesRead is what
-	// their vectors count against sweepBytes, and bytesBefore and bytesAfter the bytes of the
+	// their vectors count against maxSweepBytes, and bytesBefore and bytesAfter the bytes of the
 	// narrowed rows' vectors before and after.
 	examined, narrowed, keptWhole, left int
 	bytesRead, bytesBefore, bytesAfter  int64
@@ -403,7 +409,7 @@ func (f *filler) reportChanged(count int, rows []changedSpecVector) {
 	f.logger.Error(changedMessage, "count", count, "rows", named)
 }
 
-// sweepRow is a row a batch takes, and its vectors' bytes (sweepBytes).
+// sweepRow is a row a batch takes, and its vectors' bytes (filler.maxSweepBytes).
 type sweepRow struct {
 	key   sweepKey
 	bytes int64
@@ -411,15 +417,15 @@ type sweepRow struct {
 
 // batchFull is whether a batch of the pass or of the restore that has taken rows rows, of
 // bytesRead bytes of vectors, is full before a row of bytes more: it holds maxSweepRows rows, or
-// it holds one and the row would take it past sweepBytes. The first row is in a batch whatever its
-// bytes, so a row whose vectors pass the bound alone is a batch alone.
+// it holds one and the row would take it past maxSweepBytes. The first row is in a batch whatever
+// its bytes, so a row whose vectors pass the bound alone is a batch alone.
 func (f *filler) batchFull(rows int, bytesRead, bytes int64) bool {
-	return rows == f.maxSweepRows || (rows > 0 && bytesRead+bytes > sweepBytes)
+	return rows == f.maxSweepRows || (rows > 0 && bytesRead+bytes > f.maxSweepBytes)
 }
 
 // sweepFrom writes one batch of a first sweep: it reads at most sweepKeysRead keys of issue rows
 // after the key after, in the primary key's order, and takes of them the replaced and unmarked
-// rows within the batch's bounds (maxSweepRows, sweepBytes). It reads them in pages of
+// rows within the batch's bounds (maxSweepRows, maxSweepBytes). It reads them in pages of
 // maxSweepRows+1 keys (sweepFromQuery), each after the last key the one before read, and reads
 // another only while no bound has cut it, the last page came back full and it has read fewer than
 // sweepKeysRead keys, so a batch that a bound cuts reads no page past the one it was cut in. The
@@ -478,11 +484,11 @@ func (f *filler) sweepFrom(ctx context.Context, after sweepKey) (sweepResult, er
 }
 
 // sweepKeys writes one batch over the replaced and unmarked rows of the issues keys, by the
-// primary key's prefix (kind, id), within the batch's bounds (maxSweepRows, sweepBytes): the work
-// of the pass once a first sweep has ended, over the issues whose versions the fill wrote since.
-// It takes no row the decision would leave for a later sweep (sweepKeysQuery), so the rows one
-// batch takes are marked and the next batch of the round takes others. Its full is whether it left
-// rows it can take for another batch.
+// primary key's prefix (kind, id), within the batch's bounds (maxSweepRows, maxSweepBytes): the
+// work of the pass once a first sweep has ended, over the issues whose versions the fill wrote
+// since. It takes no row the decision would leave for a later sweep (sweepKeysQuery), so the rows
+// one batch takes are marked and the next batch of the round takes others. Its full is whether it
+// left rows it can take for another batch.
 func (f *filler) sweepKeys(ctx context.Context, keys []string) (sweepResult, error) {
 	return f.sweep(ctx, false, func(ctx context.Context, tx pgx.Tx, result *sweepResult) ([]sweepRow, error) {
 		rows, err := tx.Query(ctx, sweepKeysQuery, keys, f.maxSweepRows+1)
@@ -528,7 +534,7 @@ func (f *filler) sweepKeys(ctx context.Context, keys []string) (sweepResult, err
 // commits.
 func (f *filler) sweep(ctx context.Context, first bool, pick func(context.Context, pgx.Tx, *sweepResult) ([]sweepRow, error)) (sweepResult, error) {
 	started := f.clock.Now()
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := f.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return sweepResult{}, fmt.Errorf("keyword spec vector pass: begin a batch: %w", err)

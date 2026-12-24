@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Whether a delivery is a task of news alone (supervise.Delivery.NewsOnly) is a column of the
-// delivery's own (pending_task_deliveries.news_only), written and read beside the news it carries
-// and never inside it. The news here is built by a writer that sets no mark of any kind — the news
-// a send renders again, or any later writer of record.DeliveryNews — so the mark can only come back
-// from the column. Both readers of a claim's pending task read it back — the claim store's restore
-// (claimSelect) and a role run's (record's readRoleClaims) — so a task of news alone restored after
-// a restart is still no task of its phase to the two rules every reader of a pending task asks
-// (supervise.Delivery.StillWorked, supervise.HoldsWork), and a phase task carrying the same news
-// is that phase's task.
 func TestATaskOfNewsAloneIsReadBackMarkedSoByBothReadersOfAClaimsTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -43,7 +34,7 @@ func TestATaskOfNewsAloneIsReadBackMarkedSoByBothReadersOfAClaimsTask(t *testing
 				t.Fatalf("queue the task: %v", err)
 			}
 
-			claims, err := r.store.Claims(r.ctx)
+			claims, err := everyStoredClaim(r.ctx, r.store)
 			if err != nil {
 				t.Fatalf("read the claims back: %v", err)
 			}

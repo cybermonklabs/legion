@@ -11,14 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A confirmed UNSUB leaves the drain open while receive is held. A reconnect in
-// that state must be reported even when Release returns every held message by NAK.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseWhoseConnectionReconnectsDuringDrainReportsTheReconnectAndReturnsItsMessages(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	const session = "ses_reconnect_during_drain"
 	agent := contracts.LegacyAgentSubject(session)
-	if _, err := consumers.Ensure(forgedWait(t), session, []string{agent}, 0); err != nil {
+	if _, err := consumers.Ensure(rowWait(t), session, []string{agent}, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
 	requireAckWait(t, consumers, session, consumers.ackWait)
@@ -52,7 +51,7 @@ func TestAReleaseWhoseConnectionReconnectsDuringDrainReportsTheReconnectAndRetur
 		returned int
 		err      error
 	}
-	live, cancelLive := context.WithCancel(forgedWait(t))
+	live, cancelLive := context.WithCancel(rowWait(t))
 	released := make(chan answer, 1)
 	done := make(chan struct{})
 	t.Cleanup(func() {
@@ -74,8 +73,6 @@ func TestAReleaseWhoseConnectionReconnectsDuringDrainReportsTheReconnectAndRetur
 		pull.detachMu.Unlock()
 		return fmt.Sprintf("detachConfirmed %t", confirmed), confirmed
 	})
-	// Info's processWaiting retires the unsubscribed request before the reconnect
-	// restores inbox interest, so it cannot take Release's NAKs from the next pull.
 	testwait.Until(t, "the confirmed unsubscribe to leave no waiting pull request before reconnect", func() (string, bool) {
 		info := consumerInfo(t, consumers, session)
 		return fmt.Sprintf("NumWaiting %d", info.NumWaiting), info.NumWaiting == 0

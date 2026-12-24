@@ -13,6 +13,8 @@
 -- restarted in the middle of a ladder goes on climbing it rather than starting again at 30
 -- seconds. It is a fact of the task rather than of the claim, so a new task starts at 0, and the
 -- column goes with the delivery when the delivery is retired.
+--
+-- It carries no way back.
 alter table pending_task_deliveries add column provider_error_retries integer not null default 0;
 
 -- pending_task_deliveries.provider_error_note is the sentence the re-sent prompt carries in front

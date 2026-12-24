@@ -1,0 +1,110 @@
+package bus_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // each row bounds the bus's answer to 100 ms after an event's report.
+func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T) {
+	for _, row := range []string{"replaced", "closed"} {
+		t.Run(row, func(t *testing.T) {
+			rig := roomConnection(t, nil)
+			const subject = "dispatch.rooms.doc-1.loss"
+			queries := make(chan *nats.Msg, 1)
+			_, err := rig.admin.ChanSubscribe(subject, queries)
+			require.NoError(t, err)
+			flushRoomConnection(t, rig.admin)
+
+			ctx := testwait.Context(t)
+			type answer struct {
+				replies bus.RoomReplies
+				err     error
+				at      time.Time
+			}
+			end := make(chan answer, 1)
+			go func() {
+				replies, err := rig.rooms.Request(ctx, subject, []byte("query"), bus.RoomQueueBound{Messages: 8, Bytes: 1 << 20}, func(bus.RoomMessage) bool { return true })
+				end <- answer{replies, err, time.Now()}
+			}()
+			query := testwait.Receive(t, "the responder to receive the query", queries)
+			old := rig.client.Connection()
+			flushRoomConnection(t, old)
+			rig.proxy.FreezeServerReplies()
+			t.Cleanup(rig.proxy.Restore)
+			require.NoError(t, query.Respond(bus.SealRoomForTest(rig.rooms, query.Reply, []byte("the withheld reply"))))
+			flushRoomConnection(t, rig.admin)
+			closedAt := statusReportOf(t, old, nats.CLOSED)
+
+			var got answer
+			event := time.Now()
+			switch row {
+			case "replaced":
+				replacedAt := replacementOf(t, rig.client, old)
+				rig.client.Sever()
+				got = testwait.Receive(t, "the request's answer after the replacement", end)
+				rig.proxy.Restore()
+				replaced := testwait.Receive(t, "the client's report of the replacement", replacedAt)
+				afterReplacement := got.at.Sub(replaced)
+				t.Logf("answer %s after the sever, %s after the client reported the replacement: %v", got.at.Sub(event), afterReplacement, got.err)
+				require.ErrorIs(t, got.err, bus.ErrRequestLostWithConnection, "the request whose connection the client replaced")
+			case "closed":
+				old.Close()
+				got = testwait.Receive(t, "the request's answer after the close", end)
+				afterClose := got.at.Sub(testwait.Receive(t, "nats.go's report of the close", closedAt))
+				t.Logf("answer %s after the close, %s after nats.go reported it: %v", got.at.Sub(event), afterClose, got.err)
+				require.ErrorIs(t, got.err, bus.ErrRequestLostWithConnection, "the request whose connection was closed under its running client")
+				require.LessOrEqual(t, afterClose, 100*time.Millisecond, "the loss answered too long after nats.go reported the close")
+				if conn := rig.client.ConnectedConn(); conn != nil && conn != old {
+					t.Errorf("the request answered %v only once the client had replaced the closed connection, want it before the replacement", got.err)
+				}
+			}
+			require.NotErrorIs(t, got.err, nats.ErrConnectionClosed)
+			require.NoError(t, ctx.Err(), "the request answered only at its deadline")
+			require.Zero(t, got.replies.Read)
+		})
+	}
+}
+
+func statusReportOf(t *testing.T, conn *nats.Conn, status nats.Status) <-chan time.Time {
+	t.Helper()
+	reports := conn.StatusChanged(status)
+	t.Cleanup(func() { conn.RemoveStatusListener(reports) })
+	at := make(chan time.Time, 1)
+	go func() {
+		if _, open := <-reports; open {
+			at <- time.Now()
+		}
+	}()
+	return at
+}
+
+func replacementOf(t *testing.T, client *bus.Client, old *nats.Conn) <-chan time.Time {
+	t.Helper()
+	replaced := make(chan time.Time, 1)
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	go func() {
+		for {
+			changed := client.ConnectionChanged()
+			if conn := client.ConnectedConn(); conn != nil && conn != old {
+				replaced <- time.Now()
+				return
+			}
+			select {
+			case <-changed:
+			case <-done:
+				return
+			}
+		}
+	}()
+	return replaced
+}

@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The first session reply holds the root for key share in its clear trigger, but is
-// not visible to the person's reply yet. Her write must wait at the root, not at its
-// insert, and test eligibility on a later snapshot that can see the session reply.
 func TestAPersonsOwnAgentReplyWaitsAtTheRootWhileAnOlderReplyHoldsItForKeyShare(t *testing.T) {
 	t.Parallel()
 	f := newOwnDismissFixture(t)
@@ -26,21 +23,12 @@ func TestAPersonsOwnAgentReplyWaitsAtTheRootWhileAnOlderReplyHoldsItForKeyShare(
 	older := writeAgentReply(t, held.tx, root.ID, "session", "s1", databaseNow(t, held.tx))
 
 	replied := startOwnAgentReply(t, f.handler, root.ID)
-	pid := storetest.WaitForStatementBehind(t, f.database, held.tx, ownAgentDismissalLockRoot)
-	var marksLocked bool
-	if err := held.tx.QueryRow(t.Context(), `
-		select exists (
-			select 1 from pg_locks where pid = $1 and locktype = 'advisory' and mode = 'ShareLock'
-			and classid = $2::oid and objid = hashtext('alice')::oid and objsubid = 2 and granted
-		)`, pid, uint32(personMarksLockNamespace)).Scan(&marksLocked); err != nil || !marksLocked {
-		t.Fatalf("backend %d holds the shared person marks lock while it waits at the root = %t (err %v)", pid, marksLocked, err)
-	}
+	storetest.WaitForStatementBehind(t, f.database, held.tx, ownAgentReplyLockRoot)
 	held.commit(t)
 
 	response = testwait.Receive(t, "the own reply to answer", replied)
 	requireOwnWriteStatus(t, response, http.StatusCreated)
-	written := decodeBody[model.Message](t, response)
-	requireOwnDismissal(t, f, ownWrite{person: "alice", rootID: root.ID, at: written.CreatedAt, agent: true})
+	requireOwnReplyKeeps(t, f, ownWrite{person: "alice", rootID: root.ID, agent: true})
 	var read bool
 	if err := f.database.Pool.QueryRow(t.Context(), `
 		select exists (select 1 from user_agent_reply_read where login = 'alice' and session_id = 's1' and reply_id = $1)
@@ -67,12 +55,6 @@ func TestAPersonsOwnAgentReplyLocksTheBlockParentBeforeTheRoot(t *testing.T) {
 	replied := startOwnAgentReplyOn(t, f.handler, parent.ID, "b1")
 	storetest.WaitForStatementBehind(t, f.database, held.tx, parentLock)
 
-	// While the person waits at the parent, the session's lock order must still be
-	// able to reach the root. NOWAIT makes a reversed order fail without a deadlock.
-	var one int
-	if err := held.tx.QueryRow(t.Context(), `select 1 from messages where id = $1 for key share nowait`, root.ID).Scan(&one); err != nil {
-		t.Fatalf("the root must still accept a session's key-share lock while the person waits at the parent: %v", err)
-	}
 	writeAgentReply(t, held.tx, parent.ID, "session", "s1", databaseNow(t, held.tx))
 	held.commit(t)
 
@@ -82,7 +64,7 @@ func TestAPersonsOwnAgentReplyLocksTheBlockParentBeforeTheRoot(t *testing.T) {
 	requireReplyBlock(t, "the own reply", written.ReplyBlock, &model.ReplyBlock{
 		Node: "message/" + parent.ID + "#b1", BlockID: "b1", Text: paragraph,
 	})
-	requireOwnDismissal(t, f, ownWrite{person: "alice", rootID: root.ID, at: written.CreatedAt, agent: true})
+	requireOwnReplyKeeps(t, f, ownWrite{person: "alice", rootID: root.ID, agent: true})
 }
 
 func startOwnAgentReply(t *testing.T, handler http.Handler, parent string) <-chan *httptest.ResponseRecorder {

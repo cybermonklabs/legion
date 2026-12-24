@@ -14,15 +14,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldStatement is a tracer that holds the first statement containing match, once armed, after it
-// ran and before its caller reads on: the transaction that sent it keeps every lock the statement
-// took while the test starts the request it is to meet. reached closes when the statement is held;
-// release lets it go, and the test's end lets it go whatever happened: ended is t.Context's, which
-// is cancelled before the test's cleanups run, so a test that failed while the statement was held
-// never leaves the server's shutdown waiting on it.
 type heldStatement struct {
 	match   string
 	armed   atomic.Bool
@@ -36,7 +31,7 @@ type heldStatementKey struct{}
 
 func newHeldStatement(t *testing.T, match string) *heldStatement {
 	held := &heldStatement{match: match, reached: make(chan struct{}), release: make(chan struct{}), ended: t.Context().Done()}
-	t.Cleanup(held.let)
+	testcleanup.Add(t, held.let)
 	return held
 }
 
@@ -60,21 +55,6 @@ func (h *heldStatement) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tr
 	}
 }
 
-// TestASessionsIssueCreateBesideTheDaemonsBootPublishOfGatedStepsIsCreated is the daemon's
-// person-handover proof against a scratch Dispatch (packages/daemon, person_handover_scratch_
-// dispatch_test.go), reduced to the two writes that met there: the daemon publishes its gated
-// steps onto the project's row at boot (PUT /api/v1/projects/{key}/gated-steps) while a session
-// creates the project's first labelled issue with a spec. The create holds the project's owner
-// lock from its read phase and then updates the project's row for the issue's number; the
-// publish updates that row and appends its project.updated event, which takes the same owner
-// lock. A publish that updated the row before it took the lock held the row the create waited
-// on while it waited on the lock the create held, and Postgres broke the cycle by failing the
-// create: 500 INTERNAL, `deadlock detected`.
-//
-// The publish is held just after its update ran, so the create starts while the publish's
-// transaction holds whatever that update left it holding; once the create waits on a lock, the
-// publish goes on. Both must succeed, and the issue must be the one the session asked for,
-// assigned to the person the project names.
 func TestASessionsIssueCreateBesideTheDaemonsBootPublishOfGatedStepsIsCreated(t *testing.T) {
 	t.Parallel()
 	held := newHeldStatement(t, "update projects set gated_steps")

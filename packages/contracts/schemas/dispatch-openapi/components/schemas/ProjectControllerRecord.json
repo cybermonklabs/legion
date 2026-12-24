@@ -13,6 +13,15 @@
         "string"
       ]
     },
+    "status_session": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    },
     "written_at": {
       "format": "date-time",
       "type": [
@@ -23,6 +32,7 @@
   },
   "required": [
     "session",
+    "status_session",
     "written_at",
     "revision"
   ],

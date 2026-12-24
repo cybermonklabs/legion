@@ -17,29 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A head that conflicts with its base can still have checks running, and a merge pushed onto it
-// while they run cancels them. So where the base's rules decide a
-// confirmed conflict - implementing, an acceptance a step of the task follows (the plan
-// `implementer acceptance:owner reviewer`, whose line is implementing, accepting, reviewing,
-// retro, merging), and held from implementing - a required check with no pass asks for nothing
-// while the read shows a check of the head running (record.HeadChecksRunning): the conflict is on
-// record, no merge-forward row is queued and the record holds no ask. The settlement of the
-// head's checks owes a read of its merge state (Config.ReadMergeState), and that read of the
-// same head, with nothing pushed to the head or the base in between, decides again on the checks
-// as they ended: one ask of required-check-not-green that names the required check that failed,
-// and not the one that passed, on the record's ask and on its row, whose message names it;
-// and nothing where every required check passed.
 func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 	t.Parallel()
-	// The base requires ci and lint. While the head's checks run, no settlement stands for it, so
-	// neither has a pass on it.
 	rules := &record.BaseRules{Required: []string{"ci", "lint"}}
 	running := conflictingRead(rules)
 	running.HeadChecks = record.HeadChecksRunning
 	for _, place := range []struct {
-		name string
-		seed func(t *testing.T) *pgxpool.Pool
-		// at is the phase the ask names, and stands the phase the issue stands in.
+		name       string
+		seed       func(t *testing.T) *pgxpool.Pool
 		at, stands phase.Phase
 	}{
 		{"implementing", func(t *testing.T) *pgxpool.Pool {
@@ -57,8 +42,7 @@ func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 		for _, ended := range []struct {
 			name    string
 			settled intake.Fact
-			// checks is what the ask names, nil where nothing is asked.
-			checks []string
+			checks  []string
 		}{
 			{"the required check ci failed", settledRunsAt(conflictHead, 1, []record.AttemptRun{{Name: "ci", ID: 1}, {Name: "lint", ID: 2}}, "ci"),
 				[]string{"ci"}},
@@ -84,7 +68,6 @@ func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 					t.Fatalf("the settlement of the head's checks asked for reads of %v, want one read of sjawhar/legion#42: the conflict put off while they ran is decided again once they end", asked)
 				}
 
-				// The read the settlement owed: the same head, still conflicting, its checks ended.
 				applyRefusingNothing(t, pool, readsAfter(3*time.Minute), conflictingRead(rules))
 				pr := recordedPR(t, pool, "LEGION-208")
 				if pr.HeadSHA != conflictHead || pr.ConflictingHead != conflictHead {
@@ -104,7 +87,7 @@ func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 				if !reflect.DeepEqual(messages, []record.MergeForwardMessage{want}) {
 					t.Fatalf("the merge-forward messages are %+v, want the one ask %+v", messages, want)
 				}
-				if said := messages[0].Message("LEGION-208", "sjawhar/legion"); !strings.Contains(said, strconv.Quote("ci")) || strings.Contains(said, strconv.Quote("lint")) {
+				if said := messages[0].MessageOf("LEGION-208", pr, settling.cfg.Deployment.ReviewsRecordedHead(messages[0].Role, nil)); !strings.Contains(said, strconv.Quote("ci")) || strings.Contains(said, strconv.Quote("lint")) {
 					t.Fatalf("the ask reads %q, want it to name the required check ci, which failed, and not lint, which passed", said)
 				}
 				if asked := pr.MergeForward; asked == nil || asked.Head != conflictHead || asked.Asked() != claim.RoleImplementer || asked.Phase != place.at ||
@@ -116,30 +99,12 @@ func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 	}
 }
 
-// A read of the merge state can be in flight across the last CI settlement of the head: it read
-// GitHub's rollup while ci still ran, and it applies its fact only once the settlement has
-// committed. So the settlement owes a read of the merge state (Config.ReadMergeState) wherever the
-// decision on the head's conflict reads the head's checks, whatever the record holds of them: a
-// first conflicting read waiting for its second, whose confirming read is the one in flight, in
-// implementing and in reviewing after the reviewer's technical handoff at the head; and a
-// confirmed conflict whose record holds the checks concluded, every required check passed, before
-// ci is run again and fails. The stale read in flight asks nothing either way: applied first, it
-// confirms the conflict and puts it off for the check it saw running (classify.ConflictNeedsMerge);
-// applied after the owed read, it was read before the read the record holds
-// (record.PullRequest.StateReadAt) and is dropped. The owed read, made after the settlement,
-// decides the conflict on the checks as they ended. In implementing that is one ask of
-// required-check-not-green naming ci, on the record and on its row. In reviewing after the
-// technical handoff it is the review's own decision, which asks a merge only for a required check
-// with no result at the head: ci failed there, so nothing is asked, and the issue stays in
-// reviewing with the handoff at the conflicting head.
 func TestASettlementDuringTheConfirmingReadIsDecidedAgain(t *testing.T) {
 	t.Parallel()
 	rules := &record.BaseRules{Required: []string{"ci"}}
-	// stale is the read that confirms the first one conflictConfirmWait after it, made while ci ran.
 	stale := conflictingRead(rules)
 	stale.ReadAt = firstConflictRead.Add(conflictConfirmWait)
 	stale.HeadChecks = record.HeadChecksRunning
-	// owed is the read the settlement owes, made after the settlement, with the head's checks ended.
 	owed := conflictingRead(rules)
 	owed.ReadAt = firstConflictRead.Add(conflictConfirmWait + 2*time.Second)
 	firstRead := func(t *testing.T, pool *pgxpool.Pool) {
@@ -155,30 +120,23 @@ func TestASettlementDuringTheConfirmingReadIsDecidedAgain(t *testing.T) {
 	inImplementing := func(t *testing.T) *pgxpool.Pool {
 		return seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
 	}
-	// reviewed is the issue in reviewing after the reviewer's technical handoff at the head, which
-	// decides nothing, applied by an engine whose reads of the merge state are not the settlement's.
 	reviewed := func(t *testing.T) *pgxpool.Pool {
 		pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{})
 		handing := readsAfter(0)
 		handing.cfg.ReadMergeState = func(PullRequestKey) {}
 		applyRefusingNothing(t, pool, handing, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-			Claim: "reviewer-claim", Summary: "technical review finished", Commit: conflictHead, HandoffRecord: "review-1", HandoffVersion: 1})
+			Claim: seededClaim(t, claim.RoleReviewer), Summary: "technical review finished", Commit: conflictHead, HandoffRecord: "review-1", HandoffVersion: 1})
 		return pool
 	}
 	failed := settledRunsAt(conflictHead, 1, []record.AttemptRun{{Name: "ci", ID: 1}}, "ci")
 	for _, tc := range []struct {
-		name string
-		// seed leaves the issue standing in at before its conflict.
-		seed func(t *testing.T) *pgxpool.Pool
-		at   phase.Phase
-		// conflict leaves the head's conflict on record before the settlement: a first read
-		// waiting for its second, or a confirmed conflict.
+		name     string
+		seed     func(t *testing.T) *pgxpool.Pool
+		at       phase.Phase
 		conflict func(t *testing.T, pool *pgxpool.Pool)
 		settled  intake.Fact
-		// reads are the reads applied after the settlement, in order, and asksAt the one that asks,
-		// len(reads) where none does.
-		reads  []intake.PullRequestMergeability
-		asksAt int
+		reads    []intake.PullRequestMergeability
+		asksAt   int
 	}{
 		{"a first conflicting read, its confirming read applied after the settlement and before the owed read",
 			inImplementing, phase.Implementing, firstRead, failed, []intake.PullRequestMergeability{stale, owed}, 1},

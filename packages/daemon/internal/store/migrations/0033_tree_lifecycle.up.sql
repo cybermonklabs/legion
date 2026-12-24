@@ -3,6 +3,8 @@
 -- release, and only a fresh root admission opens the next epoch. Keyed by the normalized project
 -- token claims and runtime labels use (claim.ProjectToken), not the issue row's Dispatch key. The
 -- project controller's claim (0032, tree '') belongs to no tree and binds no lifecycle.
+--
+-- It carries no way back.
 create table tree_lifecycles (
     project text not null,
     tree text not null,

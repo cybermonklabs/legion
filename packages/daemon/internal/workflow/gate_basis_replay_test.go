@@ -12,22 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The events of an ancestor's document, request and issue can reach a step that waits on the
-// ancestor's approval request late: main's #4590 replays a record the intake gave up on through
-// the handling a live delivery takes, after later events applied (dispatch://INFRA-4728). Such an
-// event opens and ends nothing itself: it queues the step's pending-basis seed, and only the
-// seed's read of Dispatch as it stands now (intake.PendingBasisRead) opens or ends the wait. Each
-// case here applies, after the pending registration, an event a later act undid, which queues one
-// seed and moves nothing (cueThenRead), and then that seed's read. The first three cases' reads
-// show the request still open, and the step must stay pending; the fourth's shows the changes
-// request that superseded the approval, so the step's wait ends on it, and that changes request,
-// applied after, adds nothing. Each control applies an event and the read that shows its act, and
-// the step must move. So the cases fail where the engine acts on the event, and the controls where
-// it acts on nothing.
-
-// stillPending fails t unless LEGION-208's spec step still waits on ask-100 at version 4 after
-// what, with nothing opened or ended, nobody told, and one pending-basis seed queued beside the
-// registration's: the late event's.
 func stillPending(t *testing.T, pool *pgxpool.Pool, what string) {
 	t.Helper()
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() || gate.Basis.Pending.Ask != "ask-100" ||
@@ -47,8 +31,6 @@ func stillPending(t *testing.T, pool *pgxpool.Pool, what string) {
 	}
 }
 
-// ended fails t unless LEGION-208's spec step no longer waits and stands closed on its own
-// document with no basis, after one basis-ended notice naming act, and nothing opened.
 func ended(t *testing.T, pool *pgxpool.Pool, act string) {
 	t.Helper()
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.Basis != nil || record.GateOpen(gate) || gate.ArtifactID != gateDoc {
@@ -62,22 +44,6 @@ func ended(t *testing.T, pool *pgxpool.Pool, act string) {
 	}
 }
 
-// The tester's three late events (dispatch://INFRA-4728's probe) and the fourth, each applied
-// after the pending registration, then the read of Dispatch the seed it queues makes. Before the
-// registration, the person asked for changes on version 4 at sequence 3, and the architect then
-// asked for approval of version 4 again, as ask-100: so Dispatch shows ask-100 open, with that
-// changes request as the latest review (latestThree).
-//
-//   - An approval of version 4 older than that changes request, given up then and replayed now,
-//     opens nothing: Dispatch's latest review is no approval.
-//   - That changes request itself, older than ask-100, replayed now, ends nothing: ask-100 is open.
-//   - The withdrawal of ask-100 that the ancestor's close recorded, given up, replayed after the
-//     ancestor's reopen opened ask-100 again (Dispatch records no restore of an approval request:
-//     the reopen's own ask.opened is the event), ends nothing: the read shows ask-100 open and the
-//     ancestor at work.
-//   - The person's approval at 60, delivered after their changes request at 62 superseded it,
-//     opens nothing, and the seed's read ends the wait on the changes request it shows; that
-//     changes request, applied after, adds nothing.
 func TestALateEventOnAPendingBasisChangesNothingDispatchNoLongerShows(t *testing.T) {
 	t.Parallel()
 	reason := "name the rollback path"
@@ -140,13 +106,6 @@ func TestALateEventOnAPendingBasisChangesNothingDispatchNoLongerShows(t *testing
 	})
 }
 
-// The control of the late events: the person's approval at 60, delivered after they asked for
-// changes at 61 and approved again at 63, queues the seed whose read shows the approval at 63 as
-// Dispatch's latest review of the latest version. The read opens the step, on that latest
-// review's place in the ancestor's event log and its reviewer, as a registration on that approval
-// would, not on the event's. The open step keeps that place as its approval (BasisChangesRequest's
-// mark.After), so the changes request at 61, delivered after the opening, passes nothing on and
-// leaves the step open, while one recorded after the approval at 63 is passed on.
 func TestAnApprovalTheReadShowsOpensTheStepAndAnOlderChangesRequestPassesNothing(t *testing.T) {
 	t.Parallel()
 	pool, _, apply := registeredPending(t)
@@ -183,26 +142,39 @@ func TestAnApprovalTheReadShowsOpensTheStepAndAnOlderChangesRequestPassesNothing
 	}
 }
 
-// Every event that is a cue for a waiting step opens and ends nothing on its own, whatever it
-// says: it queues the step's pending-basis seed, whose read the workflow judges instead. The
-// person's approval, a close of the request and the ancestor's done are each such a cue here.
 func TestACueQueuesThePendingBasisSeedAndChangesNothing(t *testing.T) {
 	t.Parallel()
+	ancestorAt := func(status string, seq int64) intake.DispatchIssue {
+		return intake.DispatchIssue{Key: basisAncestor, Seq: seq, Type: "issue.updated", Status: status, Title: "ancestor", Rank: "T", HandedOver: true}
+	}
 	for _, tc := range []struct {
-		name string
-		fact intake.Fact
+		name  string
+		fact  intake.Fact
+		newer int64
+		ends  string
 	}{
-		{"the person's approval", ancestorReview(intake.DispatchArtifactApproved, 4, 60, "")},
-		{"a session's close of the request", intake.DispatchAskClosed{Key: basisAncestor, Ask: "ask-100", Kind: record.AskApproval, Artifact: basisDoc,
+		{name: "the person's approval", fact: ancestorReview(intake.DispatchArtifactApproved, 4, 60, "")},
+		{name: "a session's close of the request", fact: intake.DispatchAskClosed{Key: basisAncestor, Ask: "ask-100", Kind: record.AskApproval, Artifact: basisDoc,
 			State: "resolved", Actor: basisPerson, Mark: askSeq(61)}},
-		{"the ancestor done", intake.DispatchIssue{Key: basisAncestor, Seq: 70, Type: "issue.updated", Status: record.DoneStatus, Title: "ancestor", Rank: "T",
-			HandedOver: true}},
+		{name: "the ancestor done", fact: ancestorAt(record.DoneStatus, 70)},
+		{name: "the ancestor in Dispatch's retro, delivered after the copy took a newer reading at work", fact: ancestorAt("retro", 70), newer: 71},
+		{name: "the ancestor in Dispatch's retro", fact: ancestorAt("retro", 70), ends: "Dispatch shows LEGION-100 retro, so LEGION-100 is accepted."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, _, apply := registeredPending(t)
+			pool, engine, _ := registeredPending(t)
+			if tc.newer != 0 {
+				copyReading(t, pool, basisAncestor, "in_progress", tc.newer)
+			}
 
-			apply("cue", tc.fact)
+			applyMirrored(t, pool, engine, "cue", tc.fact)
 
+			if tc.ends != "" {
+				ended(t, pool, tc.ends)
+				if seeds := pendingSeeds(t, pool, gatedRoot); len(seeds) != 1 {
+					t.Errorf("pending-basis seeds = %#v, want the registration's alone: the event ended the wait itself", seeds)
+				}
+				return
+			}
 			if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() || record.GateOpen(gate) {
 				t.Fatalf("the spec step = %#v, want it still pending on ask-100", gate)
 			}
@@ -218,10 +190,6 @@ func TestACueQueuesThePendingBasisSeedAndChangesNothing(t *testing.T) {
 	}
 }
 
-// The ancestor's done, given up and replayed while its reopen is not yet applied, ends no wait
-// on its request: the seed it queues reads the ancestor at work and labelled (R1's first
-// condition), with the request still open. The control: the same event whose seed reads the
-// ancestor done ends the wait, naming that.
 func TestALateAncestorDoneEndsNoWaitWhileDispatchShowsItOpen(t *testing.T) {
 	t.Parallel()
 	done := intake.DispatchIssue{Key: basisAncestor, Seq: 70, Type: "issue.updated", Status: record.DoneStatus, Title: "ancestor", Rank: "T", HandedOver: true}
@@ -243,15 +211,6 @@ func TestALateAncestorDoneEndsNoWaitWhileDispatchShowsItOpen(t *testing.T) {
 	})
 }
 
-// A seed's read decides only the wait of the step it was queued for: an event that is a cue for
-// two steps queues a seed for each, and one step's read never decides the other's wait. Here
-// LEGION-209 registers a step on version 4 (on ask-200, which the architect opened on that version
-// after the changes request and the reopen, or on ask-100 itself) beside LEGION-208's wait on
-// ask-100, and an event that is a cue for both arrives: the person's changes request on version 4,
-// ask-100 closed, or the ancestor done. LEGION-208's seed reads that wait's end and ends it, and
-// LEGION-209's wait stays, with its own seed queued, though LEGION-208's read would end it. The
-// same holds for LEGION-208 itself registered again on ask-200: the read of its seed for ask-100
-// changes nothing of its wait on ask-200, whose own seed the cue queued.
 func TestEachSeedsReadDecidesOnlyItsOwnStepsWait(t *testing.T) {
 	t.Parallel()
 	const later, laterDoc = "LEGION-209", "artifact-209"

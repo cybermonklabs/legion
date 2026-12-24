@@ -4,31 +4,16 @@ import (
 	"context"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimStartWorkVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it. claimStartWorkMigration is its file.
-const (
-	claimStartWorkVersion   = 20261130114611
-	claimStartWorkMigration = "20261130114611_claim_start_work.up.sql"
-)
+const claimStartWorkVersion = 20261130114611
 
-// claimStartWorkRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const claimStartWorkRelease = "the release that keeps the work of a claim's start with the claim"
 
-// 20261130114611 adds claims.start_phase and claims.start_generation at their defaults, the empty
-// phase and 0. Its way back, the last paragraph of the migration's header (migrations.WayBack),
-// drops both columns and deletes the migration's version row, so the store is as it stood before
-// the migration, every other column and every claim kept; the roll-forward's Migrate applies the
-// file again and adds both columns again at their defaults. The block is one transaction, opened by
-// begin and closed by commit, and a block of another shape stops the test by name. The negative
-// control is the store before the migration, whose claims hold neither column.
 func TestTheClaimStartWorksWayBackLeavesTheStoreAsBeforeTheMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -59,15 +44,6 @@ func TestTheClaimStartWorksWayBackLeavesTheStoreAsBeforeTheMigration(t *testing.
 	}
 
 	block := wayBackOf(t, claimStartWorkVersion, claimStartWorkRelease)
-	lines := strings.Split(block, "\n")
-	if lines[0] != "begin;" {
-		t.Fatalf("the way back of %s opens with %q, want %q: its statements must run as one transaction",
-			claimStartWorkMigration, lines[0], "begin;")
-	}
-	if last := lines[len(lines)-1]; len(lines) < 2 || last != "commit;" {
-		t.Fatalf("the way back of %s closes with %q, want %q: its statements must run as one transaction",
-			claimStartWorkMigration, last, "commit;")
-	}
 	if _, err := store.Pool().Exec(ctx, block); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}

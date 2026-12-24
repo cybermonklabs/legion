@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/identitytest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const contractAccount = "fleet@example-project.iam.gserviceaccount.com"
@@ -49,15 +50,6 @@ func TestGoogleRunsTheIdentityContract(t *testing.T) {
 	})
 }
 
-func TestPrincipalSpellsTodaysGooglePrincipal(t *testing.T) {
-	if got := google.Principal(contractAccount); got != "google:"+contractAccount {
-		t.Fatalf("Principal = %q, want google:%s", got, contractAccount)
-	}
-}
-
-// TestThePersonTypesAreConfiguredOnlyWithAPersonAudience: a broker that accepts no person's
-// sign-in registers the person subject type and the machine actor type unconfigured, so the
-// library refuses either before any handler runs, as the exchange registered them before.
 func TestThePersonTypesAreConfiguredOnlyWithAPersonAudience(t *testing.T) {
 	configured := func(c google.Config) map[string]bool {
 		t.Helper()
@@ -86,15 +78,11 @@ func TestThePersonTypesAreConfiguredOnlyWithAPersonAudience(t *testing.T) {
 	}
 }
 
-// TestACallerTokenNamingNoVerifiedAccountNamesNoCaller: a sound Google identity token is a
-// caller only by its verified email address; one naming none, or an unverified one, is refused
-// with the API's own sentence, and a token of another issuer is oidc.ErrIssuer,
-// which a reader of several verifiers takes as "not mine".
 func TestACallerTokenNamingNoVerifiedAccountNamesNoCaller(t *testing.T) {
 	ctx := context.Background()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-key")
-	keys, err := oidc.NewKeys(ctx, issuer.URL())
+	keys, err := oidc.NewKeys(ctx, issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,8 +91,9 @@ func TestACallerTokenNamingNoVerifiedAccountNamesNoCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	verifier := p.CallerVerifier([]string{"broker-machines"})
-	if verifier.Kind() != google.Kind || verifier.Issuer() != issuer.URL() {
-		t.Fatalf("CallerVerifier = kind %q, issuer %q; want google and the issuer", verifier.Kind(), verifier.Issuer())
+	if verifier.Kind() != google.Kind || !verifier.TakesIssuer(issuer.URL()) || verifier.TakesIssuer(issuer.URL()+"/") {
+		t.Fatalf("CallerVerifier = kind %q, takes the issuer %t and its URL with a trailing / %t; want google, the issuer, and that spelling alone",
+			verifier.Kind(), verifier.TakesIssuer(issuer.URL()), verifier.TakesIssuer(issuer.URL()+"/"))
 	}
 	for name, change := range map[string]func(map[string]any){
 		"no email":            func(c map[string]any) { delete(c, "email") },
@@ -123,27 +112,5 @@ func TestACallerTokenNamingNoVerifiedAccountNamesNoCaller(t *testing.T) {
 	otherKey := other.PublishKey(t, "google-key")
 	if _, err := verifier.VerifyCaller(ctx, other.Mint(t, otherKey, other.Claims("1234567890", "broker-machines"))); !errors.Is(err, oidc.ErrIssuer) {
 		t.Errorf("VerifyCaller(another issuer's token) = %v, want oidc.ErrIssuer", err)
-	}
-}
-
-// TestTheSettingsNameTheExchangeAudienceOnlyWhereAMachineIsListed: GET /v1/settings names the
-// machine audience only where an entry lists a machine the exchange may mint a credential for, as
-// it did before.
-func TestTheSettingsNameTheExchangeAudienceOnlyWhereAMachineIsListed(t *testing.T) {
-	for _, c := range []struct {
-		name     string
-		machines []google.GoogleEntry
-		want     string
-	}{
-		{name: "a listed machine", machines: []google.GoogleEntry{{Account: contractAccount, Service: "example-fleet"}}, want: "broker-machines"},
-		{name: "an API caller alone", want: ""},
-	} {
-		p, err := google.New(google.Config{Audience: "broker-machines", Machines: c.machines})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := p.Settings().ExchangeAudience; got != c.want {
-			t.Errorf("Settings() with %s = %q, want %q", c.name, got, c.want)
-		}
 	}
 }

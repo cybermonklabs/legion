@@ -1,0 +1,25 @@
+* Request at 2026-12-08 12:49:25.179499062 +0000 UTC m=+0.058458622
+* Request to http://api.github.localhost/repos/o/r/pulls/1
+> GET /repos/o/r/pulls/1 HTTP/1.1
+> Host: api.github.localhost
+> Accept: */*
+> Authorization: token ████████████████████
+> Content-Type: application/json; charset=utf-8
+> Time-Zone: UTC
+> User-Agent: GitHub CLI 2.98.0
+> X-Github-Api-Version: 2022-11-28
+
+< HTTP/1.0 410 Gone
+< Content-Length: 84
+< Content-Type: application/json; charset=utf-8
+< Date: Tue, 08 Dec 2026 12:49:25 GMT
+< Server: BaseHTTP/0.6 Python/3.12.3
+
+{
+  "message": "Gone",
+  "documentation_url": "https://docs.github.com/rest",
+  "status": "410"
+}
+
+* Request took 3.29311ms
+gh: Gone (HTTP 410)

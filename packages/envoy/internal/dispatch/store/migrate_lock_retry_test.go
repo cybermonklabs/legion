@@ -16,20 +16,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withOwedTrigger is censusBase plus a pending 0002 that adds a row trigger to things: a function and
-// a create trigger, which takes SHARE ROW EXCLUSIVE on things and so waits behind an open write.
 func withOwedTrigger() fstest.MapFS {
 	return fstest.MapFS{
-		"migrations/0001_things.up.sql": censusBase["migrations/0001_things.up.sql"],
+		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
 		"migrations/0002_things_owed.up.sql": {Data: []byte(
 			"create function owe() returns trigger language plpgsql as $$ begin return null; end $$;\n" +
 				"create trigger things_owed after insert on things for each row execute function owe();")},
 	}
 }
 
-// holdWrite opens a connection of its own and leaves a transaction open that has written to
-// things, holding ROW EXCLUSIVE on it, as a request that writes and has not committed does. It
-// returns the transaction and the holder's backend pid.
 func holdWrite(t *testing.T, store *Store) (pgx.Tx, uint32) {
 	t.Helper()
 	ctx := context.Background()
@@ -49,24 +44,8 @@ func holdWrite(t *testing.T, store *Store) (pgx.Tx, uint32) {
 	return held, holder.PgConn().PID()
 }
 
-// A migration queued behind an open write gives up at its lock_timeout, rolls back, holding
-// nothing while it pauses, and tries again; once the writer commits, the next attempt applies it.
-// The timed-out attempt is logged with the lock, the writer, the writer's diagnosis and the
-// budget it is retried within, production's pgmigrate.LockTimeoutRetryBudget.
-//
-// The store runs under production's Timeout, 5 s, on a fake clock: the logged lock and writer are
-// what the lock watch read, and its reading must land inside the wait (watchReadsTheWait). Under a
-// shorter Timeout a runner whose wait gives up sooner passes - one that sets a shorter lock_timeout
-// after its pin, locks NOWAIT, or bounds the wait by anything else short of 5 s - and no assertion
-// that ends sooner fails on each of those. So the test waits out the 5 s:
-// the first attempt's wait for the writer, read on the database's clock from the moment
-// pg_locks gives as its start (lockWaitBegan) to the runner's pause after it (waitedSince), lasts
-// at least 5 s, which each of those fails. The wall clock from migrate's start would not do: it
-// also counts what the runner does before that wait begins, so a slow start lets a shorter wait
-// pass. The writer commits in the pause the runner arms on the store's clock once its first
-// attempt has timed out (awaitThePause), and the test then moves the clock past that pause.
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the runner's attempt lines.
 func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the runner's attempt lines.
 	ctx := context.Background()
 	store, _ := migratedToOne(t)
 	fake := underLocking(store, 0)
@@ -74,12 +53,9 @@ func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.
 	held, pid := holdWrite(t, store)
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, withOwedTrigger()) }()
-	// The trigger's wait for the writer, which the runner's pause after the first attempt, or
-	// migrate's return, says is over.
 	pause := fake.Now().Add(retryPause(1))
 	began := lockWaitBegan(t, store, "relation", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
 	watchReadsTheWait(t, store, fake, "things", "ShareRowExclusiveLock")
-	// Past the first attempt's lock_timeout and into the pause, then let the writer go.
 	awaitThePause(t, fake, 1)
 	if waited := waitedSince(t, store, began); waited < pgmigrate.LockTimeout {
 		t.Errorf("the first attempt gave up %s after its wait for the writer began, on the database's clock, short of the store's %s lock_timeout: something shorter ended its wait",
@@ -110,14 +86,8 @@ func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.
 	}
 }
 
-// A migration whose lock wait outlasts its lock_timeout on every attempt fails the runner after
-// three attempts under threeAttempts, applies nothing, and its error names the writer it was
-// queued behind with the writer's diagnosis. Each attempt is logged.
-//
-// The store runs under production's Timeout on a fake clock: the error's writer is what the lock
-// watch read, and its reading must land inside the wait (everyAttemptTimesOut).
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read and count the runner's attempt lines.
 func TestMigrateFailsNamingTheWriterOnceEveryAttemptTimesOut(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read and count the runner's attempt lines.
 	ctx := context.Background()
 	store, _ := migratedToOne(t)
 	store.locking = threeAttempts

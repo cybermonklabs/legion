@@ -1,14 +1,3 @@
-// Package bep reads Bazel's newline-delimited JSON build-event stream (--build_event_json_file)
-// and holds the invocation artifact that each CI job's collector writes from it: the results
-// directory's manifest.json and its report associations (artifact.go), and Bundle, the collector
-// itself (bundle.go).
-//
-// The reader follows the messages of Bazel 8.9.0's build_event_stream.proto
-// (https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/buildeventstream/proto/build_event_stream.proto)
-// in their proto3 JSON form. It keeps BuildStarted, TargetConfigured, TargetCompleted (or its
-// Aborted payload), each TestResult whole (its full BuildEventId.TestResultId and every
-// testActionOutput reference), TestSummary and BuildFinished, each with the ordinal of its event:
-// the event's line in the stream, from 0.
 package bep
 
 import (
@@ -25,25 +14,25 @@ import (
 	"time"
 )
 
-// Stream is what a build-event stream holds.
 type Stream struct {
-	// Events is the count of events read.
-	Events        int
-	Started       *Started
-	Configured    []Configured
-	Completed     []Completed
-	TestResults   []TestResult
-	TestSummaries []TestSummary
-	Finished      *Finished
-	// ActionsStart is BuildMetrics.timingMetrics.actionsExecutionStartInMs: elapsed time
-	// from invocation start to first action, including any overlapping analysis.
-	// Nil means the stream does not measure it.
-	ActionsStart *time.Duration
-	// LastMessage says the stream holds the event Bazel marks as its last.
-	LastMessage bool
+	Events           int
+	Started          *Started
+	CommandLine      *CommandLine
+	Canonical        *CanonicalCommandLine
+	Configurations   []Configuration
+	Configured       []Configured
+	Completed        []Completed
+	TestResults      []TestResult
+	TestSummaries    []TestSummary
+	Finished         *Finished
+	Actions          []Action
+	AnnouncedTargets []TargetID
+	AnnouncedTests   []ResultID
+	ActionsStart     *time.Duration
+	LastMessage      bool
+	actionAt         map[ActionID]int
 }
 
-// Started is BuildStarted.
 type Started struct {
 	Event            int
 	UUID             string
@@ -51,7 +40,23 @@ type Started struct {
 	BuildToolVersion string
 }
 
-// Configured is TargetConfigured.
+type CommandLine struct {
+	Event int
+	Args  []string
+}
+
+type CanonicalCommandLine struct {
+	Event   int
+	Options []string
+}
+
+type Configuration struct {
+	Event    int
+	ID       string
+	Mnemonic string
+	CPU      string
+}
+
 type Configured struct {
 	Event      int
 	Label      string
@@ -61,23 +66,55 @@ type Configured struct {
 	Tags       []string
 }
 
-// Aborted is the payload of an event whose action did not complete.
 type Aborted struct {
 	Reason      string
 	Description string
 }
 
-// Completed is TargetCompleted: Success, or Aborted when the target did not complete.
-type Completed struct {
-	Event         int
+type TargetID struct {
 	Label         string
 	Configuration string
 	Aspect        string
-	Success       bool
-	Aborted       *Aborted
 }
 
-// TestSummary is TestSummary.
+type FailureDetail struct {
+	Message       string
+	Category      string
+	Code          string
+	SpawnExitCode int32
+}
+
+type ActionID struct {
+	PrimaryOutput string
+	Label         string
+	Configuration string
+}
+
+type Action struct {
+	Event         int
+	ID            ActionID
+	Success       bool
+	Type          string
+	ExitCode      int32
+	Stderr        *File
+	FailureDetail *FailureDetail
+}
+
+type Completed struct {
+	Event              int
+	Label              string
+	Configuration      string
+	Aspect             string
+	Success            bool
+	Aborted            *Aborted
+	HasPayload         bool
+	FailureDetail      *FailureDetail
+	RootCauses         []ActionID
+	Stderr             *File
+	TestTimeoutSeconds int64
+	Tags               []string
+}
+
 type TestSummary struct {
 	Event          int
 	Label          string
@@ -88,18 +125,18 @@ type TestSummary struct {
 	AttemptCount   int32
 	ShardCount     int32
 	TotalNumCached int32
+	HasPayload     bool
+	Aborted        *Aborted
 }
 
-// Finished is BuildFinished.
 type Finished struct {
 	Event          int
 	OverallSuccess bool
 	ExitCode       int32
 	ExitName       string
+	HasExitCode    bool
 }
 
-// ResultID is BuildEventId.TestResultId whole: Bazel's own run, shard and attempt numbers (from
-// 1), not a GitHub attempt or matrix index, and the opaque configuration id.
 type ResultID struct {
 	Label         string `json:"label"`
 	Configuration string `json:"configuration"`
@@ -108,7 +145,6 @@ type ResultID struct {
 	Attempt       int32  `json:"attempt"`
 }
 
-// ExecutionInfo is TestResult.ExecutionInfo.
 type ExecutionInfo struct {
 	Strategy       string
 	CachedRemotely bool
@@ -117,30 +153,24 @@ type ExecutionInfo struct {
 	TimeoutSeconds int32
 }
 
-// TestResult is one TestResult event: one run, shard and attempt of a test.
 type TestResult struct {
-	Event int
-	ID    ResultID
-	// Status is the TestStatus name; NO_STATUS where the event has none.
+	Event         int
+	ID            ResultID
+	HasPayload    bool
+	Aborted       *Aborted
 	Status        string
 	StatusDetails string
-	// CachedLocally says Bazel's persistent local cache served the result.
 	CachedLocally bool
 	ExecutionInfo ExecutionInfo
-	// Start and Duration are the attempt's testAttemptStart and testAttemptDuration, or their
-	// testAttemptStartMillisEpoch and testAttemptDurationMillis forms where the event has only
-	// those; zero where it has neither.
-	Start    time.Time
-	Duration time.Duration
-	// Outputs are the testActionOutput references, in the event's order.
-	Outputs  []File
-	Warnings []string
+	Start         time.Time
+	Duration      time.Duration
+	HasDuration   bool
+	Outputs       []File
+	Warnings      []string
 }
 
-// FileKind is which of File's file fields a reference sets.
 type FileKind string
 
-// The kinds of File.
 const (
 	FileNone     FileKind = ""
 	FileURI      FileKind = "uri"
@@ -148,9 +178,6 @@ const (
 	FileSymlink  FileKind = "symlink"
 )
 
-// File is a reference to a file (build_event_stream.proto's File): its name, its path prefix,
-// one of a URI, inline contents and an unresolved symlink's target, and the digest and length
-// Bazel supplies. Its JSON form is the build-event stream's.
 type File struct {
 	Name              string
 	PathPrefix        []string
@@ -162,7 +189,6 @@ type File struct {
 	Length            int64
 }
 
-// Equal says f and g are the same reference, field for field.
 func (f File) Equal(g File) bool {
 	return f.Name == g.Name && slices.Equal(f.PathPrefix, g.PathPrefix) && f.Kind == g.Kind && f.URI == g.URI &&
 		bytes.Equal(f.Contents, g.Contents) && f.SymlinkTargetPath == g.SymlinkTargetPath && f.Digest == g.Digest && f.Length == g.Length
@@ -178,7 +204,6 @@ type fileJSON struct {
 	Length            int64Text `json:"length,omitempty"`
 }
 
-// MarshalJSON writes the reference as the build-event stream does (proto3 JSON).
 func (f File) MarshalJSON() ([]byte, error) {
 	j := fileJSON{Name: f.Name, PathPrefix: f.PathPrefix, Digest: f.Digest, Length: int64Text(f.Length)}
 	switch f.Kind {
@@ -199,7 +224,6 @@ func (f File) MarshalJSON() ([]byte, error) {
 	return json.Marshal(j)
 }
 
-// UnmarshalJSON reads the build-event stream's form of a reference.
 func (f *File) UnmarshalJSON(data []byte) error {
 	var j fileJSON
 	if err := json.Unmarshal(data, &j); err != nil {
@@ -228,7 +252,6 @@ func (f *File) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// int64Text is an int64 that proto3 JSON writes as a string; it reads a number too.
 type int64Text int64
 
 func (n int64Text) MarshalJSON() ([]byte, error) {
@@ -259,57 +282,148 @@ func (c *configurationJSON) id() string {
 	return c.ID
 }
 
+type actionIDJSON struct {
+	PrimaryOutput string             `json:"primaryOutput"`
+	Label         string             `json:"label"`
+	Configuration *configurationJSON `json:"configuration"`
+}
+
+func (a *actionIDJSON) id() ActionID {
+	return ActionID{PrimaryOutput: a.PrimaryOutput, Label: a.Label, Configuration: a.Configuration.id()}
+}
+
+type failureDetailJSON FailureDetail
+
+func (d *failureDetailJSON) UnmarshalJSON(data []byte) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	*d = failureDetailJSON{}
+	for name, value := range members {
+		if name == "message" {
+			if err := json.Unmarshal(value, &d.Message); err != nil {
+				return fmt.Errorf("failureDetail message: %w", err)
+			}
+			continue
+		}
+		if d.Category != "" {
+			return fmt.Errorf("a failureDetail with two categories, %s and %s", d.Category, name)
+		}
+		var category struct {
+			Code          json.RawMessage `json:"code"`
+			SpawnExitCode int32           `json:"spawnExitCode"`
+		}
+		if err := json.Unmarshal(value, &category); err != nil {
+			return fmt.Errorf("failureDetail %s: %w", name, err)
+		}
+		d.Category, d.SpawnExitCode = name, category.SpawnExitCode
+		if len(category.Code) > 0 && json.Unmarshal(category.Code, &d.Code) != nil {
+			var number json.Number
+			if err := json.Unmarshal(category.Code, &number); err != nil {
+				return fmt.Errorf("failureDetail %s code %s is no enum name or number", name, category.Code)
+			}
+			d.Code = number.String()
+		}
+	}
+	return nil
+}
+
+func (d *failureDetailJSON) detail() *FailureDetail {
+	if d == nil {
+		return nil
+	}
+	detail := FailureDetail(*d)
+	return &detail
+}
+
+type eventIDJSON struct {
+	Started                 *struct{}          `json:"started"`
+	Configuration           *configurationJSON `json:"configuration"`
+	UnstructuredCommandLine *struct{}          `json:"unstructuredCommandLine"`
+	TargetConfigured        *struct {
+		Label  string `json:"label"`
+		Aspect string `json:"aspect"`
+	} `json:"targetConfigured"`
+	ActionCompleted *actionIDJSON `json:"actionCompleted"`
+	TargetCompleted *struct {
+		Label         string             `json:"label"`
+		Configuration *configurationJSON `json:"configuration"`
+		Aspect        string             `json:"aspect"`
+	} `json:"targetCompleted"`
+	TestResult *struct {
+		Label         string             `json:"label"`
+		Configuration *configurationJSON `json:"configuration"`
+		Run           int32              `json:"run"`
+		Shard         int32              `json:"shard"`
+		Attempt       int32              `json:"attempt"`
+	} `json:"testResult"`
+	TestSummary *struct {
+		Label         string             `json:"label"`
+		Configuration *configurationJSON `json:"configuration"`
+	} `json:"testSummary"`
+	BuildFinished         *struct{} `json:"buildFinished"`
+	BuildMetrics          *struct{} `json:"buildMetrics"`
+	StructuredCommandLine *struct {
+		CommandLineLabel string `json:"commandLineLabel"`
+	} `json:"structuredCommandLine"`
+}
+
 type eventJSON struct {
-	ID struct {
-		Started          *struct{} `json:"started"`
-		TargetConfigured *struct {
-			Label  string `json:"label"`
-			Aspect string `json:"aspect"`
-		} `json:"targetConfigured"`
-		TargetCompleted *struct {
-			Label         string             `json:"label"`
-			Configuration *configurationJSON `json:"configuration"`
-			Aspect        string             `json:"aspect"`
-		} `json:"targetCompleted"`
-		TestResult *struct {
-			Label         string             `json:"label"`
-			Configuration *configurationJSON `json:"configuration"`
-			Run           int32              `json:"run"`
-			Shard         int32              `json:"shard"`
-			Attempt       int32              `json:"attempt"`
-		} `json:"testResult"`
-		TestSummary *struct {
-			Label         string             `json:"label"`
-			Configuration *configurationJSON `json:"configuration"`
-		} `json:"testSummary"`
-		BuildFinished *struct{} `json:"buildFinished"`
-		BuildMetrics  *struct{} `json:"buildMetrics"`
-	} `json:"id"`
-	Started *struct {
+	ID       *eventIDJSON  `json:"id"`
+	Children []eventIDJSON `json:"children"`
+	Started  *struct {
 		UUID             string `json:"uuid"`
 		Command          string `json:"command"`
 		BuildToolVersion string `json:"buildToolVersion"`
 	} `json:"started"`
+	StructuredCommandLine *struct {
+		Sections []struct {
+			SectionLabel string `json:"sectionLabel"`
+			OptionList   *struct {
+				Option []struct {
+					CombinedForm string `json:"combinedForm"`
+				} `json:"option"`
+			} `json:"optionList"`
+		} `json:"sections"`
+	} `json:"structuredCommandLine"`
+	UnstructuredCommandLine *struct {
+		Args []string `json:"args"`
+	} `json:"unstructuredCommandLine"`
+	Configuration *struct {
+		Mnemonic string `json:"mnemonic"`
+		CPU      string `json:"cpu"`
+	} `json:"configuration"`
 	Configured *struct {
 		TargetKind string   `json:"targetKind"`
 		TestSize   string   `json:"testSize"`
 		Tag        []string `json:"tag"`
 	} `json:"configured"`
 	Completed *struct {
-		Success bool `json:"success"`
+		Success       bool               `json:"success"`
+		TestTimeout   string             `json:"testTimeout"`
+		Tag           []string           `json:"tag"`
+		FailureDetail *failureDetailJSON `json:"failureDetail"`
 	} `json:"completed"`
+	Action *struct {
+		Success       bool               `json:"success"`
+		Type          string             `json:"type"`
+		ExitCode      int32              `json:"exitCode"`
+		Stderr        *File              `json:"stderr"`
+		FailureDetail *failureDetailJSON `json:"failureDetail"`
+	} `json:"action"`
 	Aborted *struct {
 		Reason      string `json:"reason"`
 		Description string `json:"description"`
 	} `json:"aborted"`
 	TestResult *struct {
-		Status                      string    `json:"status"`
-		StatusDetails               string    `json:"statusDetails"`
-		CachedLocally               bool      `json:"cachedLocally"`
-		TestAttemptStart            string    `json:"testAttemptStart"`
-		TestAttemptDuration         string    `json:"testAttemptDuration"`
-		TestAttemptStartMillisEpoch int64Text `json:"testAttemptStartMillisEpoch"`
-		TestAttemptDurationMillis   int64Text `json:"testAttemptDurationMillis"`
+		Status                      string     `json:"status"`
+		StatusDetails               string     `json:"statusDetails"`
+		CachedLocally               bool       `json:"cachedLocally"`
+		TestAttemptStart            string     `json:"testAttemptStart"`
+		TestAttemptDuration         string     `json:"testAttemptDuration"`
+		TestAttemptStartMillisEpoch int64Text  `json:"testAttemptStartMillisEpoch"`
+		TestAttemptDurationMillis   *int64Text `json:"testAttemptDurationMillis"`
 		ExecutionInfo               *struct {
 			TimeoutSeconds int32  `json:"timeoutSeconds"`
 			Strategy       string `json:"strategy"`
@@ -343,7 +457,6 @@ type eventJSON struct {
 	LastMessage bool `json:"lastMessage"`
 }
 
-// ReadFile reads the build-event stream at path.
 func ReadFile(path string) (*Stream, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -357,23 +470,42 @@ func ReadFile(path string) (*Stream, error) {
 	return s, nil
 }
 
-// Read reads a build-event stream: one JSON event per line.
 func Read(r io.Reader) (*Stream, error) {
+	s, err := ReadPrefix(r)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func ReadPrefix(r io.Reader) (*Stream, error) {
+	return ReadPrefixObserved(r, nil)
+}
+
+func ReadPrefixObserved(r io.Reader, observe func(*Stream) error) (*Stream, error) {
 	s := &Stream{}
 	in := bufio.NewReader(r)
 	for {
 		line, err := in.ReadBytes('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return s, err
+		}
 		if len(bytes.TrimSpace(line)) > 0 {
+			if s.LastMessage {
+				return s, fmt.Errorf("event %d: an event after lastMessage", s.Events)
+			}
 			if perr := s.event(line); perr != nil {
-				return nil, fmt.Errorf("event %d: %w", s.Events, perr)
+				return s, fmt.Errorf("event %d: %w", s.Events, perr)
 			}
 			s.Events++
-		}
-		if errors.Is(err, io.EOF) {
-			return s, nil
+			if observe != nil {
+				if err := observe(s); err != nil {
+					return s, err
+				}
+			}
 		}
 		if err != nil {
-			return nil, err
+			return s, nil
 		}
 	}
 }
@@ -383,11 +515,12 @@ func (s *Stream) event(line []byte) error {
 	if err := json.Unmarshal(line, &e); err != nil {
 		return err
 	}
-	n := s.Events
-	if e.LastMessage {
-		s.LastMessage = true
+	if e.ID == nil {
+		return errors.New("a build event with no id")
 	}
+	n := s.Events
 	id := e.ID
+	aborted := (*Aborted)(e.Aborted)
 	switch {
 	case id.Started != nil:
 		if e.Started == nil {
@@ -397,31 +530,97 @@ func (s *Stream) event(line []byte) error {
 			return fmt.Errorf("a second BuildStarted, after event %d", s.Started.Event)
 		}
 		s.Started = &Started{Event: n, UUID: e.Started.UUID, Command: e.Started.Command, BuildToolVersion: e.Started.BuildToolVersion}
+	case id.StructuredCommandLine != nil && id.StructuredCommandLine.CommandLineLabel == "canonical":
+		if s.Canonical != nil {
+			return fmt.Errorf("a second canonical StructuredCommandLine, after event %d", s.Canonical.Event)
+		}
+		if p := e.StructuredCommandLine; p != nil {
+			c := &CanonicalCommandLine{Event: n, Options: []string{}}
+			for _, section := range p.Sections {
+				if section.SectionLabel != "command options" || section.OptionList == nil {
+					continue
+				}
+				for _, option := range section.OptionList.Option {
+					c.Options = append(c.Options, option.CombinedForm)
+				}
+			}
+			s.Canonical = c
+		}
+	case id.Configuration != nil:
+		c := Configuration{Event: n, ID: id.Configuration.ID}
+		if p := e.Configuration; p != nil {
+			c.Mnemonic, c.CPU = p.Mnemonic, p.CPU
+		}
+		if i := slices.IndexFunc(s.Configurations, func(o Configuration) bool { return o.ID == c.ID }); i < 0 {
+			s.Configurations = append(s.Configurations, c)
+		} else if o := s.Configurations[i]; o.Mnemonic != c.Mnemonic || o.CPU != c.CPU {
+			return fmt.Errorf("configuration %s names output directory %q and CPU %q, and event %d named %q and %q", c.ID, c.Mnemonic, c.CPU, o.Event, o.Mnemonic, o.CPU)
+		}
+	case id.UnstructuredCommandLine != nil:
+		if e.UnstructuredCommandLine == nil {
+			return errors.New("an UnstructuredCommandLine id with no unstructuredCommandLine payload")
+		}
+		if s.CommandLine != nil {
+			return fmt.Errorf("a second UnstructuredCommandLine, after event %d", s.CommandLine.Event)
+		}
+		s.CommandLine = &CommandLine{Event: n, Args: e.UnstructuredCommandLine.Args}
 	case id.TargetConfigured != nil:
 		c := Configured{Event: n, Label: id.TargetConfigured.Label, Aspect: id.TargetConfigured.Aspect}
 		if e.Configured != nil {
 			c.TargetKind, c.TestSize, c.Tags = e.Configured.TargetKind, e.Configured.TestSize, e.Configured.Tag
 		}
 		s.Configured = append(s.Configured, c)
+	case id.ActionCompleted != nil:
+		a := Action{Event: n, ID: id.ActionCompleted.id()}
+		if p := e.Action; p != nil {
+			a.Success, a.Type, a.ExitCode, a.Stderr, a.FailureDetail = p.Success, p.Type, p.ExitCode, p.Stderr, p.FailureDetail.detail()
+		}
+		if _, seen := s.actionAt[a.ID]; !seen {
+			if s.actionAt == nil {
+				s.actionAt = map[ActionID]int{}
+			}
+			s.actionAt[a.ID] = len(s.Actions)
+		}
+		s.Actions = append(s.Actions, a)
+		for i := range s.Completed {
+			if slices.Contains(s.Completed[i].RootCauses, a.ID) {
+				s.Completed[i].Stderr = s.rootCauseStderr(s.Completed[i].RootCauses)
+			}
+		}
 	case id.TargetCompleted != nil:
-		c := Completed{Event: n, Label: id.TargetCompleted.Label, Configuration: id.TargetCompleted.Configuration.id(), Aspect: id.TargetCompleted.Aspect}
+		c := Completed{Event: n, Label: id.TargetCompleted.Label, Configuration: id.TargetCompleted.Configuration.id(), Aspect: id.TargetCompleted.Aspect, HasPayload: e.Completed != nil, Aborted: aborted}
 		if e.Completed != nil {
-			c.Success = e.Completed.Success
+			c.Success, c.FailureDetail, c.Tags = e.Completed.Success, e.Completed.FailureDetail.detail(), e.Completed.Tag
+			if t := e.Completed.TestTimeout; t != "" {
+				d, err := time.ParseDuration(t)
+				if err != nil || !strings.HasSuffix(t, "s") {
+					return fmt.Errorf("TargetCompleted %s: testTimeout %q is no proto3 JSON Duration", c.Label, t)
+				}
+				c.TestTimeoutSeconds = int64(d / time.Second)
+			}
 		}
-		if e.Aborted != nil {
-			c.Aborted = &Aborted{Reason: e.Aborted.Reason, Description: e.Aborted.Description}
+		for _, child := range e.Children {
+			if a := child.ActionCompleted; a != nil {
+				c.RootCauses = append(c.RootCauses, a.id())
+			}
 		}
+		c.Stderr = s.rootCauseStderr(c.RootCauses)
 		s.Completed = append(s.Completed, c)
 	case id.TestResult != nil:
 		tid := id.TestResult
-		r := TestResult{Event: n, ID: ResultID{Label: tid.Label, Configuration: tid.Configuration.id(), Run: tid.Run, Shard: tid.Shard, Attempt: tid.Attempt}, Status: "NO_STATUS"}
+		r := TestResult{Event: n, ID: ResultID{Label: tid.Label, Configuration: tid.Configuration.id(), Run: tid.Run, Shard: tid.Shard, Attempt: tid.Attempt}, Status: "NO_STATUS", HasPayload: e.TestResult != nil, Aborted: aborted}
 		if p := e.TestResult; p != nil {
 			if p.Status != "" {
 				r.Status = p.Status
 			}
 			r.StatusDetails, r.CachedLocally, r.Outputs, r.Warnings = p.StatusDetails, p.CachedLocally, p.TestActionOutput, p.Warning
 			var err error
-			if r.Start, r.Duration, err = attemptTime(p.TestAttemptStart, p.TestAttemptDuration, int64(p.TestAttemptStartMillisEpoch), int64(p.TestAttemptDurationMillis)); err != nil {
+			var durationMillis int64
+			if p.TestAttemptDurationMillis != nil {
+				durationMillis = int64(*p.TestAttemptDurationMillis)
+			}
+			r.HasDuration = p.TestAttemptDuration != "" || p.TestAttemptDurationMillis != nil
+			if r.Start, r.Duration, err = attemptTime(p.TestAttemptStart, p.TestAttemptDuration, int64(p.TestAttemptStartMillisEpoch), durationMillis); err != nil {
 				return fmt.Errorf("TestResult %+v: %w", r.ID, err)
 			}
 			if x := p.ExecutionInfo; x != nil {
@@ -433,16 +632,20 @@ func (s *Stream) event(line []byte) error {
 		}
 		s.TestResults = append(s.TestResults, r)
 	case id.TestSummary != nil:
-		t := TestSummary{Event: n, Label: id.TestSummary.Label, Configuration: id.TestSummary.Configuration.id()}
+		t := TestSummary{Event: n, Label: id.TestSummary.Label, Configuration: id.TestSummary.Configuration.id(), HasPayload: e.TestSummary != nil, Aborted: aborted}
 		if p := e.TestSummary; p != nil {
 			t.OverallStatus, t.TotalRunCount, t.RunCount, t.AttemptCount, t.ShardCount, t.TotalNumCached = p.OverallStatus, p.TotalRunCount, p.RunCount, p.AttemptCount, p.ShardCount, p.TotalNumCached
 		}
 		s.TestSummaries = append(s.TestSummaries, t)
 	case id.BuildFinished != nil:
+		if s.Finished != nil {
+			return fmt.Errorf("a second BuildFinished, after event %d", s.Finished.Event)
+		}
 		f := &Finished{Event: n}
 		if p := e.Finished; p != nil {
 			f.OverallSuccess = p.OverallSuccess
 			if p.ExitCode != nil {
+				f.HasExitCode = true
 				f.ExitName, f.ExitCode = p.ExitCode.Name, p.ExitCode.Code
 			}
 		}
@@ -458,12 +661,29 @@ func (s *Stream) event(line []byte) error {
 			s.ActionsStart = &d
 		}
 	}
+	for _, child := range e.Children {
+		if c := child.TargetCompleted; c != nil {
+			s.AnnouncedTargets = append(s.AnnouncedTargets, TargetID{Label: c.Label, Configuration: c.Configuration.id(), Aspect: c.Aspect})
+		}
+		if r := child.TestResult; r != nil {
+			s.AnnouncedTests = append(s.AnnouncedTests, ResultID{Label: r.Label, Configuration: r.Configuration.id(), Run: r.Run, Shard: r.Shard, Attempt: r.Attempt})
+		}
+	}
+	if e.LastMessage {
+		s.LastMessage = true
+	}
 	return nil
 }
 
-// attemptTime reads a TestResult's start (a proto3 JSON Timestamp, RFC 3339) and duration (a
-// proto3 JSON Duration, decimal seconds and "s"), each from its millisecond field where the event
-// has no Timestamp or Duration form.
+func (s *Stream) rootCauseStderr(causes []ActionID) *File {
+	for _, cause := range causes {
+		if i, ok := s.actionAt[cause]; ok && s.Actions[i].Stderr != nil {
+			return s.Actions[i].Stderr
+		}
+	}
+	return nil
+}
+
 func attemptTime(start, duration string, startMillis, durationMillis int64) (time.Time, time.Duration, error) {
 	var t time.Time
 	switch {

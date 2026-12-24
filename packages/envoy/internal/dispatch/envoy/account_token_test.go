@@ -1,7 +1,6 @@
 package envoy
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -19,10 +18,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// accountToken is a compact token whose payload carries exp, signed by nobody: the client reads
-// the expiry a projected token states and nothing else of it, and the listener is what verifies it.
 func accountToken(t *testing.T, subject string, exp time.Time) string {
 	t.Helper()
 	encode := func(value any) string {
@@ -36,8 +35,6 @@ func accountToken(t *testing.T, subject string, exp time.Time) string {
 		encode(map[string]any{"sub": subject, "exp": exp.Unix()}) + ".c2lnbmF0dXJl"
 }
 
-// writeAccountToken writes token into path as the kubelet writes a projected token: the whole
-// file replaced at once, a trailing newline after it (replaceAccountToken).
 func writeAccountToken(t *testing.T, path, token string) {
 	t.Helper()
 	if err := replaceAccountToken(path, token); err != nil {
@@ -45,8 +42,6 @@ func writeAccountToken(t *testing.T, path, token string) {
 	}
 }
 
-// replaceAccountToken is writeAccountToken's write, for a caller off the test's goroutine (a
-// stand-in's hook), which reports a failure with t.Error rather than end a goroutine it does not own.
 func replaceAccountToken(path, token string) error {
 	next := path + ".next"
 	if err := os.WriteFile(next, []byte(token+"\n"), 0o600); err != nil {
@@ -58,14 +53,8 @@ func replaceAccountToken(path, token string) error {
 	return nil
 }
 
-// testAccountToken is what sendIdentity's file holds: no compact JWT, so the client presents it as
-// it is (accountTokenFromFile), and a stand-in that checks a send's bearer checks it against this.
 const testAccountToken = "dispatch-test-account-token"
 
-// sendIdentity is the identity a test whose subject is not Dispatch's identity gives a client it
-// sends on: Send refuses every send of a client that presents none (ErrNoListenerIdentity), so such
-// a client names a file holding testAccountToken (WithAccountTokenFile), which a stand-in listener
-// that checks no bearer takes like any other.
 func sendIdentity(t *testing.T) Option {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "listener-account-token")
@@ -73,8 +62,6 @@ func sendIdentity(t *testing.T) Option {
 	return WithAccountTokenFile(path)
 }
 
-// authorizations is a listener stand-in that records the Authorization of every send it is made
-// and answers each as a send the stream stored.
 type authorizations struct {
 	mu   sync.Mutex
 	seen []string
@@ -93,13 +80,6 @@ func (a *authorizations) presented() []string {
 	return append([]string(nil), a.seen...)
 }
 
-// Dispatch's own identity is the projected service-account token the kubelet writes into the
-// file the client names, and rewrites before that token expires. Every call reads the file when
-// it is made, so the call after a rotation presents the new token, with no restart and no 401 in
-// between. A file whose token has expired by its own exp, and one that cannot be read or holds
-// nothing, make no call at all: the listener would refuse such a token, and the error names the
-// file by its setting, ENVOY_ACCOUNT_TOKEN_FILE, never by its path, rather than reading as the
-// listener's answer.
 func TestEachCallPresentsTheAccountTokenTheFileHoldsWhenTheCallIsMade(t *testing.T) {
 	stand := &authorizations{}
 	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
@@ -147,15 +127,6 @@ func TestEachCallPresentsTheAccountTokenTheFileHoldsWhenTheCallIsMade(t *testing
 	}
 }
 
-// The listener takes a send's role mark from Dispatch's own identity alone and refuses it from
-// every other credential (cmd/listener, sendHandler). So a client that presents that identity
-// marks a send for a role with the role, and a client that presents the shared token, or none,
-// refuses a send for a role (ErrNoListenerIdentity) rather than make it unmarked, since the session
-// that takes the role from the target would not receive an unmarked one: the refusal makes no
-// listener call, names the setting that gives Dispatch an identity and the README section, and
-// writes one Error line naming the role. Such a client refuses a send with no role as well
-// (TestEverySendIsMadeOnDispatchsIdentityAlone); the control is the identity client's send with no
-// role, which it makes unmarked.
 func TestASendForARoleIsMadeOnlyOnDispatchsOwnIdentity(t *testing.T) {
 	var mu sync.Mutex
 	var bodies []map[string]any
@@ -172,7 +143,7 @@ func TestASendForARoleIsMadeOnlyOnDispatchsOwnIdentity(t *testing.T) {
 	defer listener.Close()
 	path := filepath.Join(t.TempDir(), "listener-account-token")
 	writeAccountToken(t, path, accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour)))
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logger := WithLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
 
 	clients := []*Client{New(listener.URL, WithAccountTokenFile(path), logger), New(listener.URL, WithToken("shared"), logger), New(listener.URL, logger)}
@@ -204,23 +175,13 @@ func TestASendForARoleIsMadeOnlyOnDispatchsOwnIdentity(t *testing.T) {
 	}
 }
 
-// refusedSendLine is the Error line a client with no identity writes for each send it refuses
-// (Send).
 const refusedSendLine = "dispatch: a send is refused: this Dispatch presents no identity to the Envoy listener"
 
-// sharedTokenLine is the WARN line a call that is no send writes when the listener did not take
-// Dispatch's identity token on two tries and the client makes the call again on the shared token
-// (do).
 const sharedTokenLine = "dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is made again on the shared token"
 
-// identityRefusedLine is the Error line a call writes when the listener did not take Dispatch's
-// identity token on two tries and the call is made on no other credential: every send, and every
-// call of a client that holds no shared token (do).
 const identityRefusedLine = "dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is not made on any other credential"
 
-// logLines counts the JSON log lines in logs at level whose msg is msg and whose fields include
-// each of fields.
-func logLines(logs *bytes.Buffer, level, msg string, fields map[string]any) int {
+func logLines(logs *logtest.Buffer, level, msg string, fields map[string]any) int {
 	count := 0
 	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
 		var record map[string]any
@@ -238,9 +199,6 @@ func logLines(logs *bytes.Buffer, level, msg string, fields map[string]any) int 
 	return count
 }
 
-// A send the listener kept on the role's kept lane, because the role's claim named another
-// session than the one Dispatch resolved, is answered 202 with kept and kept_until beside the
-// send's answer. The client reads it as a send the listener took, naming the copy it kept.
 func TestASendTheListenerKeptForTheRoleNamesTheKeptCopy(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
@@ -256,14 +214,10 @@ func TestASendTheListenerKeptForTheRoleNamesTheKeptCopy(t *testing.T) {
 	}
 }
 
-// identityStand is a listener stand-in that answers 401 to every bearer but the ones it takes,
-// and records each call's route, Authorization and role mark. A call it takes it answers as a
-// send the stream stored, or, for a read (a GET), with the registry's record of s1.
 type identityStand struct {
-	mu    sync.Mutex
-	takes map[string]bool
-	calls []identityCall
-	// before, when set, runs on each call before it is answered, with the call's number from 1.
+	mu     sync.Mutex
+	takes  map[string]bool
+	calls  []identityCall
 	before func(n int)
 }
 
@@ -303,15 +257,6 @@ func (s *identityStand) taken() []identityCall {
 	return calls
 }
 
-// A call the listener answered 401 on the account token is made once more on the token the file
-// holds then, since the kubelet rewrites a projected token in place: a token rotated between the
-// two tries is taken, and a send for a role keeps its mark. A token the listener refuses on both
-// tries ends there for a send, which is made on Dispatch's identity alone
-// (TestEverySendIsMadeOnDispatchsIdentityAlone): a send for a role fails naming the role, with one
-// Error line, and is never made on the shared token. A read is made on the shared token after the
-// two tries, with one WARN line, as a listener of the release before verifies no account token
-// while a deploy rolls; the control is such a read by a client holding no shared token, which
-// makes no third call, writes no WARN line, and reports the 401.
 func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "listener-account-token")
 	account := accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour))
@@ -320,7 +265,7 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
 	defer listener.Close()
 	marked := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "reviewer"}
-	client := func(logs *bytes.Buffer, options ...Option) *Client {
+	client := func(logs *logtest.Buffer, options ...Option) *Client {
 		return New(listener.URL, append(options, WithAccountTokenFile(path), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))...)
 	}
 
@@ -329,7 +274,6 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 		stand.mu.Lock()
 		stand.takes["Bearer "+rotated] = true
 		stand.before = func(n int) {
-			// The hook runs on the stand's server goroutine.
 			if n == 1 {
 				if err := replaceAccountToken(path, rotated); err != nil {
 					t.Error(err)
@@ -338,7 +282,7 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 		}
 		stand.mu.Unlock()
 		t.Cleanup(func() { stand.mu.Lock(); stand.before = nil; stand.mu.Unlock() })
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		if _, err := client(&logs, WithToken("shared")).Send(context.Background(), marked); err != nil {
 			t.Fatalf("a send whose token was rotated after its 401: %v", err)
 		}
@@ -350,7 +294,7 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 
 	t.Run("a send for a role refused on two tries fails naming the role and is never made on the shared token", func(t *testing.T) {
 		writeAccountToken(t, path, account)
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		_, err := client(&logs, WithToken("shared")).Send(context.Background(), marked)
 		if err == nil || !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "for role reviewer") {
 			t.Fatalf("a send for a role refused on two tries = %v, want ErrUnavailable naming role reviewer", err)
@@ -369,7 +313,7 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 
 	t.Run("a read refused on two tries is made on the shared token", func(t *testing.T) {
 		writeAccountToken(t, path, account)
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		if _, err := client(&logs, WithToken("shared")).Session(context.Background(), "s1"); err != nil {
 			t.Fatalf("a read refused on the account token, with the shared token held: %v", err)
 		}
@@ -384,7 +328,7 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 
 	t.Run("control: with no shared token held, a read refused on two tries reports the 401", func(t *testing.T) {
 		writeAccountToken(t, path, account)
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		if _, err := client(&logs).Session(context.Background(), "s1"); err == nil || !strings.Contains(err.Error(), "unauthorized") {
 			t.Fatalf("a read refused on the account token with no shared token held = %v, want the listener's 401", err)
 		}
@@ -400,7 +344,7 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			t.Fatalf("remove the token file: %v", err)
 		}
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		shared := client(&logs, WithToken("shared"))
 		if _, err := shared.Session(context.Background(), "s1"); err != nil {
 			t.Fatalf("a read with no readable account token, with the shared token held: %v", err)
@@ -417,18 +361,6 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 	})
 }
 
-// Every send Dispatch makes carries the source dispatch, which the listener takes from Dispatch's
-// own identity alone (cmd/listener, sendHandler), so a send with no role is made on that identity
-// alone too, as a send for a role is, and never on the shared token. A client that presents no
-// identity refuses it before any listener call, whether it holds the shared token or no credential
-// at all: the error is ErrNoListenerIdentity, not ErrUnavailable since no try repeats it, and names
-// the source dispatch and the setting that gives Dispatch an identity, and each refusal writes one
-// Error line naming the target. A send whose identity token the listener refuses on both tries
-// ends with that refusal and one Error line, and no third call is made on the shared token the
-// client holds. A send the listener refuses 403 naming source, as it refuses a credential that
-// does not prove Dispatch's principal, is that refusal in the listener's own words. The control is
-// the same client's read, which after its two refused tries is made on the shared token, with one
-// WARN line, as a listener of the release before verifies no identity token while a deploy rolls.
 func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "listener-account-token")
 	account := accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour))
@@ -437,10 +369,10 @@ func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
 	defer listener.Close()
 	unmarked := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"}
-	loggingTo := func(logs *bytes.Buffer) Option { return WithLogger(slog.New(slog.NewJSONHandler(logs, nil))) }
+	loggingTo := func(logs *logtest.Buffer) Option { return WithLogger(slog.New(slog.NewJSONHandler(logs, nil))) }
 
 	t.Run("a client that presents no identity refuses a send with no role before any call", func(t *testing.T) {
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		for _, row := range []struct {
 			holding string
 			client  *Client
@@ -462,11 +394,11 @@ func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 		}
 	})
 
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	client := New(listener.URL, WithAccountTokenFile(path), WithToken("shared"), loggingTo(&logs))
 
 	t.Run("a send whose identity token the listener refuses on two tries ends with that refusal, and none is made on the shared token", func(t *testing.T) {
-		stand.taken() // Each row reads its own calls alone, whatever a row before it left.
+		stand.taken()
 		_, err := client.Send(context.Background(), unmarked)
 		if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNoListenerIdentity) || !strings.Contains(err.Error(), "unauthorized") {
 			t.Fatalf("a send with no role refused on the identity token on two tries = %v, want the listener's 401 as ErrUnavailable", err)
@@ -503,7 +435,7 @@ func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 	})
 
 	t.Run("control: the same client's read is made on the shared token after its two refused tries", func(t *testing.T) {
-		stand.taken() // Each row reads its own calls alone, whatever a row before it left.
+		stand.taken()
 		if _, err := client.Session(context.Background(), "s1"); err != nil {
 			t.Fatalf("a read refused on the identity token, with the shared token held: %v", err)
 		}
@@ -518,9 +450,6 @@ func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 	})
 }
 
-// writeFailingTransport answers the first round trip 401, as a listener refusing the account token
-// does, and fails every later one before it writes anything, with a timeout: a second try that
-// never reached the listener.
 type writeFailingTransport struct {
 	calls atomic.Int32
 }
@@ -535,11 +464,6 @@ func (f *writeFailingTransport) RoundTrip(r *http.Request) (*http.Response, erro
 	return nil, context.DeadlineExceeded
 }
 
-// A send whose first try the listener refused 401 and whose second try timed out before it was
-// written never reached a route: the 401 came from the listener's authentication. It is the plain
-// unreachable failure, not a receipt timeout, which would say the message may already be
-// published. The control is a send whose one call was written and then timed out: that one is the
-// receipt timeout.
 func TestASecondTryThatWasNeverWrittenIsNoReceiptTimeout(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "listener-account-token")
 	writeAccountToken(t, path, accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour)))
@@ -556,7 +480,7 @@ func TestASecondTryThatWasNeverWrittenIsNoReceiptTimeout(t *testing.T) {
 		t.Fatalf("a second try that was never written = %v, want ErrUnreachable and not ErrReceiptTimeout", err)
 	}
 
-	if control := sendTransportError(context.DeadlineExceeded, true); !errors.Is(control, ErrReceiptTimeout) {
+	if control := sendTransportError(sendRoute, context.DeadlineExceeded, true); !errors.Is(control, ErrReceiptTimeout) {
 		t.Fatalf("control: a written send that timed out = %v, want ErrReceiptTimeout", control)
 	}
 }

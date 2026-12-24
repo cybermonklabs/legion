@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "routing",
+    srcs = [
+        "compare.go",
+        "mount.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/routing",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "routing_test",
+    srcs = ["mount_test.go"],
+    embed = [":routing"],
+)

@@ -1,13 +1,12 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
+import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { waitFor } from "@testing-library/react";
 
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { cancelBlockScroll, scrollBlockToTop } from "./scroll-block";
+import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "./scroll-block";
 
 const CONTAINER_TOP = 100;
 
-/** A scrolling container whose top edge is at `CONTAINER_TOP`, holding one block whose top edge
- * is `below` pixels under it. happy-dom lays nothing out, so both boxes are the ones stated. */
 function containerHolding(blockId: string, below: number) {
   const container = document.createElement("div");
   container.getBoundingClientRect = () => ({ top: CONTAINER_TOP }) as DOMRect;
@@ -50,11 +49,27 @@ test("a block id a CSS selector would read as syntax is found by its own name", 
   expect(container.scrollTop).toBe(120);
 });
 
-// The skip's re-run watches the document drawn in the column, so a card, a picture or a font
-// drawing above the block the reader skipped to, which pushes it down, puts it back at the top:
-// with no drawn root to watch and no diagram to wait on there would be no re-run at all.
-// happy-dom lays nothing out, so the column's overflow and sizes, and where the document and the
-// block stand in it, are stated here.
+test("a block a fold hides is scrolled to its fold's top, and its own box is never read", () => {
+  const container = document.createElement("div");
+  container.getBoundingClientRect = () => ({ top: CONTAINER_TOP }) as DOMRect;
+  container.scrollTop = 60;
+  const hidden = document.createElement("ul");
+  hidden.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+  hidden.setAttribute("hidden", "until-found");
+  hidden.getBoundingClientRect = () => ({ top: CONTAINER_TOP + 240 }) as DOMRect;
+  const block = document.createElement("li");
+  block.setAttribute("data-block-id", "inside");
+  const blockBox = mock(() => ({ top: CONTAINER_TOP + 900 }) as DOMRect);
+  block.getBoundingClientRect = blockBox;
+  hidden.append(block);
+  container.append(hidden);
+
+  scrollElementToTop(block, container);
+
+  expect(container.scrollTop).toBe(300);
+  expect(blockBox).not.toHaveBeenCalled();
+});
+
 test("a block the reader skipped to is put back at the top when the document drawn above it grows", async () => {
   const sizes = installResizeObserver();
   let grown = 0;
@@ -77,7 +92,6 @@ test("a block the reader skipped to is put back at the top when the document dra
     expect(scrollBlockToTop("answer", container, drawn)).toBe(true);
     expect(container.scrollTop).toBe(600);
 
-    // What stands above it draws at its full height: 450 px more than it stood at.
     grown = 450;
     sizes.resize(drawn);
     await waitFor(() => expect(container.scrollTop).toBe(1_050));

@@ -13,9 +13,25 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The failed-reconnect WARN names how many servers the client was configured with and the
-// failure's class, and the refusal of a remote server names that server by its position; both are
-// logged, so neither carries a URL's userinfo or host.
+func TestNATSURLWithoutUserinfo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw, want string
+	}{
+		{"nats://user:secret@nats.example.test:4222", "nats://nats.example.test:4222"},
+		{"nats://token@127.0.0.1:4223", "nats://127.0.0.1:4223"},
+		{"u:secret@127.0.0.1:4224", "nats://127.0.0.1:4224"},
+		{" nats://127.0.0.1:4222 ", "nats://127.0.0.1:4222"},
+		{"127.0.0.1:4222", "127.0.0.1:4222"},
+		{"nats://user:secret@host:4222/%zz", "host:4222/%zz"},
+		{"nats://user:secret@host:4222/a@b", "b"},
+	} {
+		if got := NATSURLWithoutUserinfo(tc.raw); got != tc.want {
+			t.Errorf("NATSURLWithoutUserinfo(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
 func TestLoggedNATSURLsCarryNoUserinfo(t *testing.T) {
 	t.Parallel()
 	logs := captureLogs()
@@ -29,7 +45,6 @@ func TestLoggedNATSURLsCarryNoUserinfo(t *testing.T) {
 	lines := newCallbackLines(logs.logger, "log-url-test")
 	options(lines, "log-url-test", urls, connectCallbacks{}, nil).ReconnectErrCB(nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED})
 
-	// Only records that name the client count, so the WARN must carry its client's name.
 	mine := recordsHandedBefore(t, lines, logs, "log-url-test")
 	if len(mine) != 1 {
 		t.Fatalf("%d records logged, want 1: %s", len(mine), logs)
@@ -62,9 +77,6 @@ func TestLoggedNATSURLsCarryNoUserinfo(t *testing.T) {
 	}
 }
 
-// The reconnected INFO names the server the connection reached by its position, never by the URL
-// nats.go renders with its userinfo (ConnectedUrl); testnats.URL is a user:password URL, so the
-// line must hold neither part, nor the host.
 func TestTheReconnectedLineCarriesNoUserinfo(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

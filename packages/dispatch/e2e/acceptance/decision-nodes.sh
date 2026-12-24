@@ -1,129 +1,4 @@
 #!/usr/bin/env bash
-# The check c-census: the child's census over a corpus half of which the release
-# before wrote, the conversion of every section of the old decisions document, and the node read
-# set beside the document read it replaces.
-#
-# It drops and creates the database DATABASE_URL names (seed_reset_database: a database on this
-# machine whose name begins infra_1150_), boots the base release on it through lib-baseline.sh
-# (BASELINE_BINARY, default $TMPDIR/base-dispatch, the stamped build of BASELINE_SHA) with the dev
-# sign-in, the pinned agent bearer e2e-token and the hold setting (DISPATCH_TEST_HOOKS=1 and
-# DISPATCH_TEST_HOLD_DECISIONS_STEP=1, through BASELINE_EXTRA_ENV), and has seed-decisions.sh write
-# the corpus through that server's API (seed_decisions, then seed_decisions_further_kinds, which
-# adds to issue A one section of each of R9's four further kinds and a section under `## Replaced`
-# citing two answered asks, and writes issue E, whose decisions.md holds two sections citing the
-# answered ask its person removed from the spec, one of them under `## Replaced`), with
-# one more ask the base writes on a project document, so the asks rows it wrote name an anchor, an
-# owner and a follower. Before this head boots it captures the document answer, the base's
-# GET /api/v1/issues/{key}/decisions of each issue that holds a decisions.md - A, B and E - with
-# the ask node each section names or holds, the author of the version each section last changed
-# in, and stops the server. The fourth such issue, C, takes its decisions.md later, and its answer
-# is captured then (below).
-#
-# BASELINE_SHA, the commit of the release this branch lands after, is required and has no
-# default: only the caller knows which release that is. Once the base server has booted, the
-# commit it is stamped with (the `commit` of its /healthz, the one it registers in
-# server_processes) must be the commit BASELINE_SHA names in this checkout, or the run fails
-# naming both, so that a binary built from another commit never stands in for that release. In
-# the same way this head's server must be stamped with the commit this checkout stands on (`git
-# rev-parse HEAD`, which the Verification preamble stamps HEAD_BINARY with), so that a binary left
-# from an earlier head never stands in for the head the result is recorded at.
-#
-# It boots this head, HEAD_BINARY (default $TMPDIR/bin/envoy-dispatch), with the hold setting, and
-# reads graph_edges over two asks rows the base wrote: the old anchored_to, owned_by and followed_by
-# arms answer them and the tuple arm does not (the rows are unmarked and their nodes state no such
-# tuple); it runs `envoy-dispatch backfill-graph-store`, the step's first phase, and reads the
-# reverse - the rows marked with asks.node_kind and asks.node_address, the tuples stated, each edge
-# still answered once - with the three old arms still in the view, and the census's unmarked rows,
-# a class of their own, read before and after. It then writes this head's half through this head's
-# API (project NODES): a spec holding four requirements, an ask a person answers in their own words
-# that shapes the first and the fourth, one left open, one declined with a note, a session that
-# follows the answered ask, and an agent's decision with its uncertainty and its reason that shapes
-# the first three, settles the ask and holds a reading; and a second document holding an ask, a
-# copy of the answered ask and an agent's decision whose block id repeats the spec's.
-#
-# It runs the restore and the conversion through their entry points
-# (`envoy-dispatch restore-answered-asks` and `convert-decisions`, --project SEED). It reads every
-# ask block of each version the conversion wrote - the versions its line of each issue names
-# (spec_version, decisions_version) and counts (other_versions), as the artifact.version events the
-# step appends in its own name name them, every such event after the conversion started read with
-# no limit and held to as many as the lines count, so no version it wrote goes unread - and each
-# holds the form R10 keeps, each value equal to
-# its ask's node as the store states it: `state` where the ask is answered or resolved and none
-# where it is open, `answered_by` and `answered_at` where it is answered, and `copied_from` and
-# `copied_from_document` on a copy of an ask of another document; a block that has no ask row and
-# is no copy of an ask holds none of the eight server-owned attributes; and no block holds
-# `selected`, `answer` or `invalid`. A block that differs fails the run, which prints the block, its
-# attributes and the ones its ask's node gives. Then it runs the store census
-# (`envoy-dispatch census --store`). It first reads the section of issue E, which cites the
-# answered ask its person removed from the spec through the base release: R9 deletes it, its
-# heading takes one moved_to to that ask's node, and the census's moved_to store-only line counts
-# every moved_to the store states now, that one among them, with unresolved=0, which a moved_to
-# reads only where its far end is a block that stands or an ask node not gone. For each of shaped,
-# from_ask, decided_by, followed_by, reading_parent, ask_parent, ask_anchor and ask_answer it then
-# prints the store's count, the projection's count and the differences in each direction, and
-# requires rows on both sides and zero differences; it does the same for graph_edges against the
-# store for each of those kinds graph_edges answers (shaped, from_ask, decided_by, followed_by,
-# ask_parent's owned_by and ask_anchor; no arm of it answers a reading's or an ask's part_of),
-# each a `census pair <kind>: … (graph_edges)` line; it prints the store-only lines of copied_from
-# and moved_to and requires every far end to resolve; it requires the census's count of
-# unconverted sections, and of decisions documents, to read zero; and it reports the two halves of
-# every projection, the base release's (project SEED) and this head's (project NODES), each above
-# zero.
-#
-# It reads each rule of R9 on the section that carries it, in A, B and E, and fails where the
-# capture holds no section with an `Unsure:` paragraph, none under `## Replaced`, none with a
-# standing Keep, none citing an answered ask a person removed or none such under `## Replaced`, each
-# of which the fixture seeds; a reading's part_of is read from the store against the ask the capture
-# names. E's two sections, which the fixture records as the ones citing the answered ask its person
-# removed (deleted_by), are read by R9's deleting rule: each heading takes one current moved_to, to
-# kind ask and id that ask; no reading hangs under that ask; no decision keeps its heading id, as a
-# node or a document's block; and the ask's node still answers the person's answer, character for
-# character the answer the base's capture holds for that ask. Every moved_to of a section's heading
-# is read as the current tuple out of it (current_of: the newest tuple of each far end, where it
-# asserts), so a tuple asserted and later retracted is none. It reads the approved specs still
-# approved at their newest version, as the server's own approval read answers, and its comparison
-# of that version's markdown with the restore's finds no change but decision blocks of the
-# `## Decisions` part, reading blocks inside the blocks of answered asks, and shaped pointers added
-# to ask blocks, each a link of a captured section naming that block's ask, none taken out; it
-# pairs each captured section of A, B and E with the ask node the
-# capture names for it or with the decision node that keeps its heading block id, which entries and
-# the old `decisions` member must each answer once under the address entries give it, and prints
-# missing, extra and unpaired with every reference, a `deleted:` line for each of E's sections,
-# which it pairs with the removed ask's node and counts as one a rule of R9 deleted rather than one in no
-# spec, and the issues holding a section no rule dropped and no spec holds; and it sets the old
-# `decisions` member beside `entries` for each decision, by its address, and finds the same
-# decisions, each under the same block id, in both, an answered ask no document holds read under
-# the block id its asks row names (each decision's stale, changed_version and changed_at, which
-# the handler fills in both members from one value, are held equal too, which proves that wiring
-# alone, so its pass line claims them not). It reads each of R9's four further kinds on its
-# section: the ask block a section held, which no row names, moved into the spec and the rest a
-# decision; and the sections citing two answered asks, an issue-level answered ask, and one answered
-# ask with a body no reading holds, each a decision that keeps its heading id, takes its links as
-# shaped and no from_ask, cites its asks and waits for a person's review with uncertainty high; and
-# the decisions.md retired. Then the two cases planSection takes before the replaced rule, each a
-# section under `## Replaced` the capture holds as such: A's, which cites two answered asks, stays
-# one decision (one live decision node and one decision block keep its heading id, and its heading
-# moves to it), marked replaced, with uncertainty high, a citation of both asks in the spec and no
-# from_ask; E's, which cites the answered ask its person removed, is deleted by that ask's rule: its
-# heading moves to the ask's node and no decision keeps its id.
-#
-# Last it stops this head, boots the base alone and has it write a decisions.md on issue C, whose
-# document answer it captures through the base as it captured A's, B's and E's; boots this head
-# without the hold setting and the base beside it, both stamped, has the base answer an ask this
-# head created, and reads the answer, the selection, the answerer and the time on the ask node, each
-# under that ask.answered event; then it stops both, boots this head alone without the hold
-# setting, and reads that the step at boot leaves no decisions document within a bound, that
-# /healthz then answers decisions_step_owed zero, and that every ask block of each version the step
-# wrote at boot, each an artifact.version event it appended in its own name, holds the form R10
-# keeps, as those of the versions the conversion by hand wrote do. Then it compares C as it compared
-# A, B and E: it pairs C's section, which cites no ask, with the decision node of C's spec that
-# keeps its heading id, and prints missing, extra, unpaired and the issues in no spec again, those
-# counts now over all four issues; sets C's old member beside its entries; and reads C's section by
-# R9's rule for a section that cites no ask.
-#
-# Each passing check prints `PASS: <section> <what>`; the first failing one prints
-# `FAIL: <section> <what>: <observed>` on stderr and the run exits 1; a missing input exits 2. It
-# prints no SKIP line. Every check is `cmd || fail …`, never part of an `&&` list.
 set -euo pipefail
 set +x
 
@@ -161,29 +36,20 @@ head_binary="${HEAD_BINARY:-$TMPDIR/bin/envoy-dispatch}"
   exit 2
 }
 readonly head_binary
-# The commit BASELINE_SHA names, in full: the one the base server booted below must be stamped with.
 base_sha="$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --verify --quiet "${BASELINE_SHA}^{commit}")" || {
   printf 'BASELINE_SHA %s names no commit of this checkout\n' "$BASELINE_SHA" >&2
   exit 2
 }
 readonly base_sha
-# The commit this checkout stands on, in full: the one this head's server must be stamped with.
 head_sha="$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --verify --quiet HEAD)" || {
   printf 'this checkout stands on no commit (git rev-parse HEAD)\n' >&2
   exit 2
 }
 readonly head_sha
 readonly project=SEED nodes_project=NODES
-# The kinds of this child the census holds to their projections.
 readonly -a kinds=(shaped from_ask decided_by followed_by reading_parent ask_parent ask_anchor ask_answer)
-# Those of them graph_edges answers, which the census also holds graph_edges to, each as the kind
-# <kind>_edge: every one but reading_parent, whose part_of no arm answers, and ask_answer, which is
-# values; ask_parent's is its owned_by, since no arm answers an ask's part_of either.
 readonly -a edge_kinds=(shaped from_ask decided_by followed_by ask_parent ask_anchor)
-# How long the step at boot gets to leave no decisions document.
 readonly step_bound_seconds=180
-# The eight server-owned ask attributes. R10 takes `selected` and `answer` out of markdown, keeps
-# the others a version can store in the form keptAskState writes, and no rendering writes `invalid`.
 readonly -a server_attributes=(state answered_by answered_at selected answer invalid copied_from copied_from_document)
 
 work_dir
@@ -202,12 +68,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir "$work/capture" "$work/home"
 
-# ---------------------------------------------------------------------------------------------
-# The helpers.
-# ---------------------------------------------------------------------------------------------
-# send AS METHOD PATH [JSON]: METHOD PATH to $server as AS, `agent` (the bearer, in $work/auth) or
-# `person` (the dev sign-in's cookie in $work/jar and the server's origin). The answer's body goes
-# to $work/body and its status to $status.
 send() {
   local -a auth data=()
   case "$1" in
@@ -219,12 +79,10 @@ send() {
     "$server$3" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
 }
 
-# field SECTION WHAT JQ: one value of the last answer's body, which must be there, in $value.
 field() {
   value="$(jq -er "$3" "$work/body" 2>/dev/null)" || fail "$1" "$2" "no $3 in: $(body)"
 }
 
-# sign_in SECTION: signs the person in at $server, the cookie in $work/jar.
 sign_in() {
   status="$(curl -sS -o "$work/body" -w '%{http_code}' -c "$work/jar" \
     "$server/auth/_dev/signin?login=$seed_person" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
@@ -232,16 +90,12 @@ sign_in() {
   grep -q $'\t' "$work/jar" || fail "$1" "sign $seed_person in at $server" "the dev sign-in set no cookie"
 }
 
-# commit_of SECTION: the commit $server registers, from its /healthz, in $value; it must be one.
 commit_of() {
   send agent GET /healthz
   want_status 200 "$1" "read /healthz of $server"
   field "$1" "the commit $server is stamped with" '.commit'
 }
 
-# dispatch_command NAME ARGS…: this head's `envoy-dispatch ARGS` over the database, in an
-# environment holding only PATH, a home and a TMPDIR of this run's and DATABASE_URL, its output in
-# $work/NAME.out and its exit in $command_code.
 dispatch_command() {
   local name="$1"
   shift
@@ -251,14 +105,11 @@ dispatch_command() {
     "$head_binary" "$@" >"$work/$name.out" 2>&1 || command_code=$?
 }
 
-# census SECTION NAME: `envoy-dispatch census --store` into $work/NAME.out, which exits 1 where a
-# kind of another child holds no row; this check reads its lines, not that verdict.
 census() {
   dispatch_command "$2" census --store
   [[ "$command_code" -le 1 ]] || fail "$1" "run the store census" "exited $command_code: $(<"$work/$2.out")"
 }
 
-# kind_line NAME KIND: the census line of KIND in $work/NAME.out, in $line, its fields in $fields.
 kind_line() {
   line="$(grep -E "^census: store kind=$2 (tuples|nodes)=" "$work/$1.out" || true)"
   [[ -n "$line" ]] || fail census "the census prints a line for $2" "no such line in $1"
@@ -270,8 +121,6 @@ kind_line() {
   done
 }
 
-# wait_settled SECTION: waits, within two minutes, until no document owes a settlement or its block
-# index, so a read that follows reads every write before it.
 wait_settled() {
   local waited=0
   while true; do
@@ -284,8 +133,6 @@ wait_settled() {
   done
 }
 
-# wait_ask SECTION ISSUE BLOCK: waits for the ask of block BLOCK of ISSUE's documents, its id in
-# $value.
 wait_ask() {
   local waited=0
   while true; do
@@ -299,15 +146,11 @@ wait_ask() {
   done
 }
 
-# rows SQL: SQL's rows, `|` between columns, into $work/rows.
 rows() {
   env -u PGHOSTADDR psql "$database_url" -XAtq -F '|' -c "$1" >"$work/rows" 2>"$work/psql" ||
     fail sql "read $1" "psql: $(<"$work/psql")"
 }
 
-# current_of FROM_KIND FROM_ID TUPLE: the far ends of the current TUPLE tuples out of the node
-# FROM_KIND/FROM_ID - the newest tuple of each far end, where it asserts - `to_kind:to_id` one a
-# line, sorted, in $work/rows. A tuple asserted and later retracted is none of them.
 current_of() {
   rows "select c.to_kind || ':' || c.to_id from (
           select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.asserted from graph_tuples t
@@ -315,14 +158,11 @@ current_of() {
           order by t.to_kind, t.to_id, t.seq desc) c where c.asserted order by 1"
 }
 
-# value_of FROM_KIND FROM_ID ATTRIBUTE: the newest value of ATTRIBUTE on the node, in $answer.
 value_of() {
   query value "read $3 of $1 $2" \
     "select coalesce((select t.to_id from graph_tuples t where t.from_kind = '$1' and t.from_id = '$2' and t.kind = '$3' and t.to_kind = 'value' and t.asserted order by t.seq desc limit 1), '')"
 }
 
-# ask_block ID FILE: the markdown of the ask block ID in FILE, its fence and attributes included,
-# on stdout; nothing where FILE holds no such block.
 ask_block() {
   awk -v id="$1" '
     !open && match($0, /^:+ask\{#/) {
@@ -335,9 +175,6 @@ ask_block() {
   ' "$2"
 }
 
-# attribute_of OPENING NAME: the attribute NAME as the opening line OPENING of an ask block holds
-# it, `NAME="<value>"`, or `NAME=` and what follows up to a space or a brace where its value is not
-# quoted; nothing where OPENING holds no such attribute.
 attribute_of() {
   if [[ "$1" =~ \ $2=\"([^\"]*)\" ]]; then
     printf '%s="%s"' "$2" "${BASH_REMATCH[1]}"
@@ -456,10 +293,6 @@ kept_form() {
   pass "$section" "the $blocks ask blocks of version $number of $document, $what, each hold the form R10 keeps, each value its ask's node's"
 }
 
-# step_events SECTION MARKER ISSUE: every artifact.version event the decisions step appended in its
-# own name (docs.DecisionStepActor) after event MARKER, of ISSUE ("" for every issue), `document
-# number` one a line, oldest first, in $work/step-events. It reads them all, with no limit, so a
-# version the step wrote and no line of it reports is read too.
 step_events() {
   env -u PGHOSTADDR psql "$database_url" -XAtq -F ' ' -c "
     select e.payload->>'artifact_id', e.payload->'version'->>'number' from events e
@@ -469,17 +302,6 @@ step_events() {
     fail "$1" "read the versions the decisions step wrote after event $2" "psql: $(<"$work/psql")"
 }
 
-# step_versions SECTION NAME MARKER: each version the decisions step run by hand, whose output is
-# $work/NAME.out, wrote, `document number` one a line, into $work/NAME.versions. Its line of each
-# issue names the version it wrote of the spec (spec_version) and of the decisions document
-# (decisions_version), 0 for none, and counts the versions it wrote of the issue's other documents
-# (other_versions). It writes each with its artifact.version event in its own name, and nothing
-# else writes in that name while the step is held, so every such event of the issue after event
-# MARKER, read once the command has ended and with no limit, is one of its versions: there must be
-# as many as the line counts, none for an issue whose line counts none, and they must hold the
-# spec's and the decisions document's under the numbers the line names, and name the other
-# documents. Every such event of any issue after MARKER must then be one the lines count, so a
-# version of an issue no line names fails too. The caller reads each version's ask blocks after.
 step_versions() {
   local section="$1" name="$2" marker="$3" line issue spec_version decisions_version others count spec reported=0
   : >"$work/$name.versions"
@@ -511,9 +333,6 @@ step_versions() {
       "it appended $(wc -l <"$work/step-events"): $(tr '\n' ';' <"$work/step-events")"
 }
 
-# ---------------------------------------------------------------------------------------------
-# The base release writes its half.
-# ---------------------------------------------------------------------------------------------
 seed_reset_database "$database_url"
 DISPATCH_TOKEN=e2e-token
 BASELINE_EXTRA_ENV=$'DISPATCH_TEST_HOOKS=1\nDISPATCH_TEST_HOLD_DECISIONS_STEP=1'
@@ -521,16 +340,12 @@ baseline_start
 unset DISPATCH_TOKEN DATABASE_URL BASELINE_EXTRA_ENV
 printf 'Authorization: Bearer %s\n' "$baseline_token" >"$work/auth"
 server="$baseline_url"
-# The base server is the release BASELINE_SHA names, as the commit it is stamped with says, before
-# it writes a row.
 commit_of capture
 readonly base_commit="$value"
 [[ "$base_commit" == "$base_sha" ]] ||
   fail capture "the base release is stamped with the commit BASELINE_SHA names" \
     "it serves '$base_commit', and BASELINE_SHA $BASELINE_SHA is $base_sha"
 pass capture "the base release serves $base_commit, the commit BASELINE_SHA names"
-# database_url stays writable: lib-baseline.sh's baseline_boot, which boots this head, holds a
-# local of that name.
 seed_decisions
 seed_decisions_further_kinds
 
@@ -540,7 +355,6 @@ readonly spec_a="${seed_ids[spec_a]}" spec_b="${seed_ids[spec_b]}"
 readonly decisions_a="${seed_ids[decisions_a]}" decisions_b="${seed_ids[decisions_b]}"
 readonly decisions_e="${seed_ids[decisions_e]}"
 
-# An ask the base writes on a project document, so an asks row it wrote names an owner.
 send agent POST "/api/v1/projects/$project/artifacts" \
   "$(jq -cn --argjson a "$(seed_actor)" '{name: "project-notes.md", content: "# Project notes\n\nThe corpus has one owner.\n", actor: $a}')"
 want_status 201 capture "upload a project document through the base release"
@@ -554,12 +368,6 @@ readonly owned_ask="$value"
 readonly kept_ask="${seed_ids[ask_kept]}"
 seed_wait_settled "the project document's ask settles"
 
-# The document answer of each issue that holds a decisions.md, and what the capture records of each
-# section: the ask node it names or holds, and the author of the version it last changed in. A
-# section of R9's four further kinds is restated by no ask: it pairs with the decision that keeps
-# its heading block id, and the checks of `kinds` below read each. The section of issue E cites the
-# answered ask its person removed from the spec, which R9 deletes (deleted_by): it pairs with that
-# ask's node, and the rules below read it by that rule.
 declare -A decisions_of=()
 declare -A further_kinds=(
   ["${seed_ids[section_held]}"]=held
@@ -567,17 +375,9 @@ declare -A further_kinds=(
   ["${seed_ids[section_issue_level]}"]=issue_level
   ["${seed_ids[section_body]}"]=body
 )
-# The sections R9 deletes, by their heading block ids, and the answered ask its person removed,
-# which each cites: issue E's `##` section, and its `###` section under `## Replaced`, which
-# planSection takes by the removed ask's rule before the replaced rule.
 declare -A deleted_by=(["${seed_ids[section_removed]}"]="${seed_ids[ask_e_removed]}"
   ["${seed_ids[section_replaced_removed]}"]="${seed_ids[ask_e_removed]}")
 
-# capture ISSUE DECISIONS: the document answer of ISSUE, whose decisions.md is DECISIONS, through the
-# base release at $server: its Decisions read in $work/capture/decisions.ISSUE.json, its asks in
-# $work/capture/asks.ISSUE.json, and one line for each section in $work/capture/sections.ISSUE -
-# the issue, the heading block id, the ask the section names or holds (- for none), and the author
-# of the version the section last changed in. The base must answer at least one section.
 capture() {
   local issue="$1" heading_id changed named held ask author
   decisions_of["$issue"]="$2"
@@ -598,7 +398,6 @@ capture() {
     [[ -z "${further_kinds[$heading_id]:-}" ]] || ask=""
     send agent GET "/api/v1/artifacts/${decisions_of[$issue]}/versions/$changed"
     want_status 200 capture "read version $changed of the decisions document of $issue"
-    # A version names a person as a user; the node the store states for them is a person's.
     author="$(jq -r '.authors[0] | "\(if .kind == "user" then "person" else .kind end):\(.id)"' "$work/body")"
     printf '%s\t%s\t%s\t%s\n' "$issue" "$heading_id" "${ask:--}" "$author" >>"$work/capture/sections.$issue"
   done < <(jq -r '.decisions[] | [.block_id, (.changed_version | tostring),
@@ -615,9 +414,6 @@ printf 'captured sections (issue, heading block, ask, author of its newest versi
   "$(cat "$work/capture/sections.$issue_a" "$work/capture/sections.$issue_b" "$work/capture/sections.$issue_e")"
 baseline_stop_server
 
-# ---------------------------------------------------------------------------------------------
-# This head, held: graph_edges over the rows the base wrote, before and after the first phase.
-# ---------------------------------------------------------------------------------------------
 baseline_boot head "$head_binary" "$baseline_database_url"
 head_pid="$baseline_boot_pid"
 server="$baseline_boot_url"
@@ -629,14 +425,10 @@ readonly head_commit="$value"
 pass head "this head serves $head_commit, the commit this checkout stands on, over the database the base release ($base_commit) wrote, the step held"
 sign_in head
 
-# edges_of ASK: the graph_edges rows out of ask ASK of the three kinds the old arms answer, one a
-# line, sorted, in $work/rows.
 edges_of() {
   rows "select kind || ' ' || to_kind || ':' || to_id from graph_edges
         where from_kind = 'ask' and from_id = '$1' and kind in ('anchored_to', 'owned_by', 'followed_by') order by 1"
 }
-# arm_state ASK: whether the asks row of ASK and its ask_followers rows are marked, and how many
-# anchored_to, owned_by and followed_by tuples its node states, in $answer.
 arm_state() {
   query edges "read the marks and the tuples of ask $1" "
     select (select coalesce(node_kind, 'none') || ':' || coalesce(node_address, 'none') from asks where id = '$1')
@@ -705,9 +497,6 @@ for kind in ask_parent ask_anchor ask_answer followed_by; do
 done
 pass edges "the census's class of unmarked rows reads zero after the backfill"
 
-# ---------------------------------------------------------------------------------------------
-# This head writes its half.
-# ---------------------------------------------------------------------------------------------
 send agent POST /api/v1/projects "$(jq -cn --arg k "$nodes_project" --arg p "$seed_person" --argjson a "$(seed_actor)" \
   '{key: $k, name: "This head'"'"'s half", default_assignee: $p, actor: $a}')"
 want_status 201 half "create the project $nodes_project at this head"
@@ -748,9 +537,6 @@ want_status 201 half "an agent writes a second document holding an ask, a copy o
 wait_settled half
 pass half "this head wrote its half of the corpus in $issue_n"
 
-# ---------------------------------------------------------------------------------------------
-# The restore and the conversion, through their entry points.
-# ---------------------------------------------------------------------------------------------
 dispatch_command restore restore-answered-asks --project "$project"
 grep '^restore-answered-asks: ' "$work/restore.out" | sed 's/^/  /' || true
 [[ "$command_code" == 0 ]] || fail convert "envoy-dispatch restore-answered-asks --project $project" "exited $command_code: $(<"$work/restore.out")"
@@ -765,8 +551,6 @@ for spec in "$spec_a" "$spec_b"; do
   want_status 200 convert "read version $value of $spec"
   jq -j '.markdown' "$work/body" >"$work/restored.$spec.md"
 done
-# The newest event before the conversion bounds the artifact.version events of the versions it
-# writes (step_versions).
 query convert "read the newest event before the conversion" "select coalesce(max(id), 0) from events"
 readonly before_conversion="$answer"
 dispatch_command convert convert-decisions --project "$project"
@@ -775,13 +559,6 @@ grep '^convert-decisions: ' "$work/convert.out" | sed 's/^/  /' || true
 wait_settled convert
 pass convert "envoy-dispatch restore-answered-asks and convert-decisions ran over $project"
 
-# ---------------------------------------------------------------------------------------------
-# The form R10 keeps, in every version the conversion wrote.
-# ---------------------------------------------------------------------------------------------
-# Every ask block of each version the conversion wrote - each spec's, which holds the restored
-# blocks, the blocks it held already and the copy of questions.md's ask that the restore moved in,
-# each decisions document's it took the sections out of, and any other its lines count - holds the
-# form R10 keeps, each value equal to its ask's node (kept_form).
 step_versions kept convert "$before_conversion"
 [[ -s "$work/convert.versions" ]] || fail kept "the conversion wrote a version" "its lines name none: $(<"$work/convert.out")"
 while read -r document number <&3; do
@@ -789,15 +566,7 @@ while read -r document number <&3; do
 done 3<"$work/convert.versions"
 pass kept "every ask block of the $(wc -l <"$work/convert.versions") versions the conversion wrote holds the form R10 keeps, each value its ask's node's"
 
-# ---------------------------------------------------------------------------------------------
-# The census.
-# ---------------------------------------------------------------------------------------------
 census census census
-# The section of issue E, which cites the answered ask its person removed from the spec through the
-# base release: R9 deletes it, and its heading takes one moved_to to the ask's node. The census's
-# moved_to store-only line counts every moved_to the store states now - the newest tuple of each
-# near and far end out of a block or an ask's node, while it asserts, as the census reads them -
-# that one among them, and reads it resolved only while the ask's node is live.
 readonly removed_ask="${seed_ids[ask_e_removed]}"
 readonly removed_heading="$issue_e/decisions-md#${seed_ids[section_removed]}"
 current_of block "$removed_heading" moved_to
@@ -833,7 +602,6 @@ for kind in "${kinds[@]}"; do
   [[ "${missing//,/}" == 0 && "${extra//,/}" == 0 ]] ||
     fail census "the store and the projection of $kind agree triple by triple" "$line"
 done
-# graph_edges against the store, for each kind it answers.
 for kind in "${edge_kinds[@]}"; do
   kind_line census "${kind}_edge"
   printf '%s\n' "$line"
@@ -863,7 +631,6 @@ printf '%s\n' "${line:-no decisions line}"
   fail census "no issue of the fixture holds an unconverted section after the conversion" "${line:-no line}"
 pass census "the census counts zero unconverted sections and zero decisions documents after the conversion"
 
-# The two halves of every projection: the base release's (project SEED) and this head's (NODES).
 rows "select p.key,
         (select count(*) from asks k join issues i on i.key = k.issue_key where i.project_key = p.key),
         (select count(*) from ask_followers f join asks k on k.id = f.ask_id join issues i on i.key = k.issue_key where i.project_key = p.key),
@@ -880,11 +647,7 @@ done <"$work/rows"
 [[ "$(wc -l <"$work/rows")" == 2 ]] || fail halves "both halves are read" "$(<"$work/rows")"
 pass halves "both halves, the base release's and this head's, hold rows the census compared"
 
-# ---------------------------------------------------------------------------------------------
-# Each rule of R9, on the section that carries it.
-# ---------------------------------------------------------------------------------------------
 declare -A entries_file=()
-# read_entries SECTION ISSUE…: the node read of each ISSUE at this head, in $work/entries.ISSUE.json.
 read_entries() {
   local section="$1" issue
   shift
@@ -896,43 +659,29 @@ read_entries() {
   done
 }
 read_entries rules "$issue_a" "$issue_b" "$issue_e"
-# entry ISSUE KIND ID: the entry of node KIND/ID in ISSUE's node read, into $work/entry and, for
-# lib.sh's expect, $work/body; empty when there is none.
 entry() {
   jq --arg k "$2" --arg i "$3" '[.entries[] | select(.node.kind == $k and .node.id == $i)] | .[0] // empty' \
     "${entries_file[$1]}" >"$work/entry"
   cp "$work/entry" "$work/body"
 }
-# section_text ISSUE HEADING_ID: the captured text of the section.
 section_text() {
   jq -r --arg h "$2" '.decisions[] | select(.block_id == $h) | .text' "$work/capture/decisions.$1.json"
 }
-# normal TEXT: TEXT with its whitespace collapsed and its case folded.
 normal() { tr -s '[:space:]' ' ' <<<"${1,,}" | sed -E 's/^ //; s/ $//'; }
 
-# How many sections each conditional rule below read. The fixture seeds a section of each, so a
-# rule that read none fails after the loop rather than passing over nothing. The same holds for the
-# rule that deletes a section citing an answered ask its person removed, which issue E carries.
 unsure_read=0
 replaced_read=0
 kept_read=0
 deleted_read=0
 replaced_deleted_read=0
-# read_rules ISSUE…: reads each rule of R9 on each captured section of each ISSUE that carries it,
-# but the sections of R9's four further kinds, which the checks of `kinds` below read.
 read_rules() {
   local issue heading ask author heading_node moved text ask_block answer_text body body_words held_block
   local reading_text reading_node decision reason removed captured_answer sections_read=0
   for issue in "$@"; do
     while IFS=$'\t' read -r _ heading ask author; do
-      # A section of R9's four further kinds is read by the checks of `kinds` below.
       [[ -z "${further_kinds[$heading]:-}" ]] || continue
       sections_read=$((sections_read + 1))
       heading_node="$issue/decisions-md#$heading"
-      # A section that cites an answered ask a person removed from its spec, by the fixture's record
-      # of it: R9 deletes it, because the person removed the decision it reads. Its heading takes
-      # one moved_to to the ask's node, whose address still answers the person's answer, no reading
-      # goes under that ask, and no decision keeps its heading id in any document.
       if [[ -n "${deleted_by[$heading]:-}" ]]; then
         removed="${deleted_by[$heading]}"
         [[ "$ask" == "$removed" ]] ||
@@ -975,8 +724,6 @@ read_rules() {
         pass rules "the section $heading of $issue cites ask $removed, which its person removed from the spec, and R9 deletes it: one moved_to from its heading to ask:$removed, no reading under that ask, no decision keeping its heading id, and the ask's node still answers $captured_answer, character for character as the base did"
         continue
       fi
-      # The current moved_to tuples out of the heading, `to_kind:to_id`: a tuple asserted and later
-      # retracted is none of them.
       current_of block "$heading_node" moved_to
       moved="$(<"$work/rows")"
       [[ "$(wc -l <<<"$moved")" == 1 && -n "$moved" ]] || fail rules "one current moved_to tuple from the heading of section $heading" "${moved:-none}"
@@ -1012,8 +759,6 @@ read_rules() {
             fail rules "the reading under ask $ask holds the section's words" "reading: $reading_text; section: $body_words"
           expect rules "the reading of section $heading is authored by the author of its newest version, $author" \
             "\"$author\"" '.readings[0].authored_by | "\(.kind):\(.id)"'
-          # The entry is picked by the ask's node, so its own node says nothing: the store's part_of
-          # tuple out of the reading is read against the ask the capture names for this section.
           reading_node="$(jq -r '.readings[0].node | "\(.kind)|\(.id)"' "$work/entry")"
           current_of "${reading_node%%|*}" "${reading_node#*|}" part_of
           [[ "$(<"$work/rows")" == "ask:$ask" ]] ||
@@ -1023,7 +768,6 @@ read_rules() {
         fi
         continue
       fi
-      # A section that cites no ask: a decision block that keeps its heading block id.
       decision="$issue/spec#$heading"
       [[ "$moved" == "block:$decision" ]] || fail rules "the section $heading moves to the decision that keeps its id" "it moves to $moved, want block:$decision"
       entry "$issue" block "$decision"
@@ -1071,11 +815,6 @@ pass rules "the conditional rules each read a section: $unsure_read with Unsure:
   fail rules "the capture holds a section under ## Replaced citing an answered ask its person removed, which the fixture seeds in $issue_e" "the deleting rule read none under ## Replaced"
 pass rules "the rule that deletes a section citing an answered ask its person removed read $deleted_read sections, $replaced_deleted_read of them under ## Replaced"
 
-# ---------------------------------------------------------------------------------------------
-# R9's four further kinds, each on the section that carries it.
-# ---------------------------------------------------------------------------------------------
-# moved_from ADDRESS: the far end of the one current moved_to tuple out of the block ADDRESS,
-# `to_kind:to_id`, in $moved; there must be one. A tuple asserted and later retracted is none.
 moved_from() {
   current_of block "$1" moved_to
   moved="$(<"$work/rows")"
@@ -1085,8 +824,6 @@ send agent GET "/api/v1/artifacts/$spec_a/text"
 want_status 200 kinds "read the newest version of $spec_a"
 jq -j '.markdown' "$work/body" >"$work/converted-a.md"
 
-# The section whose body held an ask block no row names: the block moved into the spec by R6's
-# second shape, under its own id, and the rest of the section converted by R9's rules.
 held_heading="${seed_ids[section_held]}"
 moved_from "$issue_a/decisions-md#q-shelf"
 [[ "$moved" == "block:$issue_a/spec#q-shelf" ]] ||
@@ -1105,9 +842,6 @@ entry "$issue_a" block "$held_decision"
 expect kinds "the rest of the section $held_heading is an agent's decision" '"agent"' '.kind'
 pass kinds "the section $held_heading held the ask block q-shelf, which no row names: it moved by R6's second shape to $issue_a/spec#q-shelf, and the rest of the section is the decision $held_decision"
 
-# The three sections the conversion cannot place under one ask: each a decision that keeps its
-# heading id, takes the section's links as shaped and no from_ask, cites each of its asks, and
-# waits for a person's review.
 declare -A further_cause=(
   [two_asks]="it cites more than one answered ask"
   [issue_level]="the answered ask it cites has its block in no document of the issue"
@@ -1157,12 +891,6 @@ query kinds "read whether the decisions document of $issue_a is retired" \
 [[ "$answer" == true ]] || fail kinds "the decisions.md of $issue_a, holding a section of each further kind, retires" "retired: $answer"
 pass kinds "the decisions.md of $issue_a, which held a section of each of R9's four further kinds, is retired"
 
-# ---------------------------------------------------------------------------------------------
-# The cases planSection takes before the replaced rule, each under `## Replaced`.
-# ---------------------------------------------------------------------------------------------
-# A section under `## Replaced` that cites two answered asks stays one decision: marked replaced,
-# with uncertainty high, citing both asks and taking no from_ask. The capture holds it under
-# `## Replaced`, citing both asks, so the fixture is the case the words name.
 replaced_two="${seed_ids[section_replaced_two_asks]}"
 jq -e --arg h "$replaced_two" --arg s "${seed_ids[ask_first_store]}" --arg f "${seed_ids[ask_first_format]}" \
   '[.decisions[] | select(.block_id == $h)] | length == 1 and .[0].replaced == true and (.[0].asks | sort) == ([$s, $f] | sort)' \
@@ -1190,17 +918,12 @@ expect replaced "the decision of section $replaced_two holds uncertainty high" '
 current_of block "$replaced_decision" from_ask
 [[ ! -s "$work/rows" ]] || fail replaced "the decision of section $replaced_two takes no from_ask" "$(tr '\n' ' ' <"$work/rows")"
 for cited in "${seed_ids[ask_first_store]}" "${seed_ids[ask_first_format]}"; do
-  # Only this section cites the two asks, so a mention of either in the spec is its decision's.
   query replaced "read the spec's mentions of ask $cited" \
     "select count(*) from block_refs where artifact_id = '$spec_a' and to_kind = 'ask' and kind = 'mentions' and to_id = '$cited'"
   [[ "$answer" -gt 0 ]] ||
     fail replaced "the decision of section $replaced_two cites ask $cited, which the block index records" "no mention of it in $spec_a"
 done
 pass replaced "the section $replaced_two under ## Replaced cites two answered asks and stays one decision, $replaced_decision: replaced, uncertainty high, citing ${seed_ids[ask_first_store]} and ${seed_ids[ask_first_format]}, and no from_ask"
-# A section under `## Replaced` that cites an answered ask a person removed from the spec is deleted
-# by R9's rule for that ask: its heading moves to the ask, and no decision keeps its id. The rules
-# above read it as R9 deletes it (deleted_by); this reads that the capture holds it under
-# `## Replaced`, so the removed ask's rule, and not the replaced rule, is what took it.
 replaced_removed="${seed_ids[section_replaced_removed]}"
 jq -e --arg h "$replaced_removed" --arg k "$removed_ask" \
   '[.decisions[] | select(.block_id == $h)] | length == 1 and .[0].replaced == true and .[0].asks == [$k]' \
@@ -1218,19 +941,6 @@ query replaced "count the decisions that keep the heading id $replaced_removed" 
   fail replaced "the converter writes no decision for the section $replaced_removed under ## Replaced, which cites ask $removed_ask, which its person removed" "$answer nodes and blocks keep its id"
 pass replaced "the section $replaced_removed under ## Replaced cites ask $removed_ask, which its person removed from the spec, and is deleted by R9's rule for that ask: its heading moves to ask:$removed_ask, and no decision keeps its id"
 
-# The approved specs still read approved, at a version whose only change is the conversion's. That
-# the approval stands is the server's own answer (approval.state and approval.version below); what
-# changed is this run's comparison of the two versions' markdown, which takes out only what the
-# conversion may add and holds what it added to the sections the capture read.
-# conversion_only FILE ANSWERED: FILE without each decision block of its `## Decisions` part (from
-# that heading to the next heading of level one or two), each reading block nested in an ask block
-# whose id ANSWERED, a space-separated list, names, and the shaped attribute of every ask block,
-# which shaped_given compares on its own; an ask block's wider fence is written as the narrowest,
-# and repeated blank lines as one. A decision block anywhere else, and a reading block anywhere
-# else - at the top level, in a decision, or in an ask block ANSWERED does not name - stays, so the
-# comparison shows it. The blank lines before a removed block go with it: they are the separator
-# its insertion wrote, so a reading added after an ask's last option leaves no blank line above the
-# ask's closing fence.
 conversion_only() {
   awk -v answered=" $2 " '
     skip { if ($0 == fence) { skip = 0 } ; next }
@@ -1250,8 +960,6 @@ conversion_only() {
     { print }
   ' "$1" | cat -s | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
 }
-# shaped_pointers FILE: each shaped pointer each ask block of FILE holds, `<block id> <pointer>` one
-# a line, sorted, read off the block's opening line (attribute_of).
 shaped_pointers() {
   local opening id shaped pointer
   local -a pointers
@@ -1267,13 +975,6 @@ shaped_pointers() {
     done
   done < <(grep -E '^:+ask\{' "$1" || true) | LC_ALL=C sort -u
 }
-# shaped_given SPEC ISSUE: every shaped pointer an ask block of the restore's version of SPEC holds,
-# the same block of the converted version ($work/converted.md) holds too, and each pointer that block
-# holds beyond them is a link of a captured section of ISSUE that names the block's ask - the
-# capture's ask column, the one answered ask a section cites or holds - as R9 gives such a section's
-# links to its ask: `dispatch://<document>#b-<block>` of each link's node. read_rules holds the
-# store's side of the same rule: each such section's links are among its ask's shaped tuples. The
-# pointers added, `<block id> <pointer>` one a line, go to $work/shaped.added.
 shaped_given() {
   local spec="$1" issue="$2" heading ask
   shaped_pointers "$work/restored.$spec.md" >"$work/shaped.restored"
@@ -1312,7 +1013,6 @@ for spec in "$spec_a" "$spec_b"; do
   send agent GET "/api/v1/artifacts/$spec/versions/$latest"
   want_status 200 approval "read version $latest of $spec"
   jq -j '.markdown' "$work/body" >"$work/converted.md"
-  # The block ids of the spec's answered asks, by their asks rows.
   query approval "read the answered asks of $spec" \
     "select coalesce(string_agg(block_id, ' ' order by block_id), '') from asks where block_artifact_id = '$spec' and block_id is not null and state = 'answered'"
   answered_blocks="$answer"
@@ -1325,11 +1025,6 @@ for spec in "$spec_a" "$spec_b"; do
   pass approval "$spec reads approved at version $latest, as the server's approval read answers; this run's comparison of its markdown with version ${restored_version[$spec]} finds no change but decision blocks of its ## Decisions part, reading blocks inside the blocks of its answered asks ($answered_blocks) and $(wc -l <"$work/shaped.added") shaped pointers added to ask blocks, each a link of a captured section naming that block's ask, none taken out"
 done
 
-# ---------------------------------------------------------------------------------------------
-# The node answer beside the document answer, and the old member beside entries.
-# ---------------------------------------------------------------------------------------------
-# The pairing's counts, over every issue paired so far: A, B and E here, and C once the step at
-# boot has converted it.
 missing=0
 extra=0
 unpaired=0
@@ -1339,11 +1034,6 @@ sections_paired=0
 issues_paired=()
 declare -A outside_issues=()
 declare -A paired_nodes=()
-# pair ISSUE…: sets each captured section of each ISSUE beside the node it became - the ask node the
-# capture names for it, or the decision node that keeps its heading block id - which entries must
-# hold once and the old decisions member once, under the address entries name it by; then counts
-# each decision node of the issue no section became. A section a rule of R9 deleted (deleted_by) is
-# paired with the ask its heading moved to, and counted as deleted rather than as in no spec.
 pair() {
   local issue heading ask file node ref in_entries in_member block_id document
   for issue in "$@"; do
@@ -1364,8 +1054,6 @@ pair() {
       in_entries="$(jq --arg n "$node" '[.entries[] | select("\(.node.kind):\(.node.id)" == $n)] | length' "$file")"
       block_id="$(jq -r --arg n "$node" '[.entries[] | select("\(.node.kind):\(.node.id)" == $n)][0].document.block_id // ""' "$file")"
       document="$(jq -r --arg n "$node" '[.entries[] | select("\(.node.kind):\(.node.id)" == $n)][0].document.ref // ""' "$file")"
-      # The old member names a decision by the address entries name it by; an ask entries leave out
-      # is looked for under its own address.
       ref="$(jq -r --arg n "$node" '[.entries[] | select("\(.node.kind):\(.node.id)" == $n)][0].ref // ""' "$file")"
       [[ -n "$ref" || "$node" != ask:* ]] || ref="dispatch://$issue/ask/${node#ask:}"
       in_member="$(jq --arg r "$ref" '[.decisions[] | select(.ref == $r)] | length' "$file")"
@@ -1396,7 +1084,6 @@ pair() {
     done < <(jq -r '.entries[] | select(.kind == "agent") | "\(.node.kind):\(.node.id)"' "$file")
   done
 }
-# pairing_verdict: the pairing's counts over every issue paired so far, which must each read zero.
 pairing_verdict() {
   printf 'pairing: missing=%s extra=%s unpaired=%s\n' "$missing" "$extra" "$unpaired"
   printf 'issues holding a section no rule dropped and no spec holds: %s%s\n' "${#outside_issues[@]}" \
@@ -1411,15 +1098,6 @@ pairing_verdict
 [[ "$deleted" -gt 0 ]] ||
   fail pairing "the section of $issue_e that R9 deletes is paired with the ask its person removed" "no section was"
 
-# compare_members ISSUE: the old decisions member of ISSUE's node read beside its entries. Both
-# answer the same decisions, each by its node's address (ref), and each decision reads the same
-# block id in both. An entry's block id is the block a document holds of it. An answered ask whose
-# block stands in no document - an ask on the issue itself, or one a person removed from its spec
-# - names none in entries, and the old member answers it under the block id its asks row names: ""
-# where the row names none. Each decision's stale, changed_version and changed_at are held equal
-# in both too, but the handler fills both members' from one model.Decision (api/decisions.go,
-# decisionEntries), so that holds only the wiring, and the pass line claims the decisions and their
-# block ids alone.
 compare_members() {
   local issue="$1" file="${entries_file[$1]}" ref node block_id member_block_id
   jq -r '[.entries[] | select(.kind == "agent" or (.kind == "person" and .answer != null)) | .ref] | sort | .[]' "$file" >"$work/entry-refs"
@@ -1455,9 +1133,6 @@ for issue in "$issue_a" "$issue_b" "$issue_e"; do
   compare_members "$issue"
 done
 
-# ---------------------------------------------------------------------------------------------
-# The catch-up: the base answers an ask this head created, beside it.
-# ---------------------------------------------------------------------------------------------
 baseline_stop_pid "$head_pid"
 head_pid=""
 baseline_boot base "$BASELINE_BINARY" "$baseline_database_url"
@@ -1471,12 +1146,9 @@ want_status 201 catchup "the base release writes a decisions.md on $issue_c"
 field catchup "the id of the decisions.md of $issue_c" '.artifact.id'
 readonly decisions_c="$value"
 seed_wait_settled "the decisions.md of $issue_c settles"
-# The document answer of issue C, captured while the base still serves it, as A's, B's and E's were:
-# the step at boot converts that decisions.md below, and C is compared once it has.
 capture "$issue_c" "$decisions_c"
 printf 'captured sections of %s (issue, heading block, ask, author of its newest version):\n%s\n' \
   "$issue_c" "$(<"$work/capture/sections.$issue_c")"
-# This head, without the hold setting, beside the base.
 baseline_extra_env=(DISPATCH_TEST_HOOKS=1)
 baseline_boot head-unheld "$head_binary" "$baseline_database_url"
 head_pid="$baseline_boot_pid"
@@ -1533,11 +1205,6 @@ query catchup "compare the stated time with the answer's" \
 [[ "$answer" == true ]] || fail catchup "the time on the ask node is the answer's" "${stated[answered_at]} against $answered_at"
 pass catchup "the answer, the selection, the answerer and the time of the base's answer stand on the ask node, each under ask.answered event $answered_event"
 
-# ---------------------------------------------------------------------------------------------
-# The step at boot leaves no decisions document.
-# ---------------------------------------------------------------------------------------------
-# This head goes first: with the base still live it converts nothing, so the decisions document of
-# issue C still stands when the next boot starts.
 baseline_stop_pid "$head_pid"
 head_pid=""
 baseline_stop_pid "$beside_pid"
@@ -1545,8 +1212,6 @@ beside_pid=""
 query boot "read the decisions documents left" "select count(*) from decisions_documents()"
 [[ "$answer" -gt 0 ]] || fail boot "a decisions document stands before this head boots" "decisions_documents() answers none"
 printf 'decisions documents standing before the boot: %s\n' "$answer"
-# The newest event before this head boots bounds the artifact.version events of the versions its
-# step writes at boot.
 query boot "read the newest event before the boot" "select coalesce(max(id), 0) from events"
 readonly before_boot="$answer"
 started="$(date +%s)"
@@ -1563,9 +1228,6 @@ done
 elapsed=$(($(date +%s) - started))
 pass boot "the step at boot left no decisions document, ${elapsed} s after this head started, within ${step_bound_seconds} s"
 
-# /healthz answers decisions_step_owed zero once a tick of the step has counted nothing owed: every
-# decisions.md retired, no answered ask left out of its spec, and no list of gated steps holding
-# `decisions`. The member is absent before the process's first tick has counted.
 started="$(date +%s)"
 while true; do
   send agent GET /healthz
@@ -1578,9 +1240,6 @@ while true; do
 done
 pass owed "/healthz answers decisions_step_owed 0, $(($(date +%s) - started)) s after the last decisions document left"
 
-# Every ask block of each version the step wrote at boot - the conversion of the decisions.md of
-# issue C among them - holds the form R10 keeps, as those of the versions the conversion by hand
-# wrote do.
 wait_settled boot
 step_events boot "$before_boot" ""
 cp "$work/step-events" "$work/boot.versions"
@@ -1592,13 +1251,6 @@ while read -r document number <&3; do
 done 3<"$work/boot.versions"
 pass boot "every ask block of the $(wc -l <"$work/boot.versions") versions the step wrote at boot, the conversion of $issue_c among them, holds the form R10 keeps, each value its ask's node's"
 
-# ---------------------------------------------------------------------------------------------
-# Issue C, whose decisions.md the base wrote after the capture of A, B and E and the step at boot
-# converted: its node answer beside the document answer the base gave before it stopped.
-# ---------------------------------------------------------------------------------------------
-# Its section is paired first, so a conversion that loses its heading id reads in the pairing's
-# own counts, which now cover all four issues; the old member is set beside entries; and the rules
-# of R9 are read on it last, as on the sections of A, B and E.
 wait_settled compare
 read_entries compare "$issue_c"
 pair "$issue_c"

@@ -10,9 +10,6 @@ import { codexDispatchClient } from "../src/codex/codex-server"
 
 afterEach(() => jest.useRealTimers())
 
-// The Codex accept client names its budget as its own deadline: a write Dispatch is still running
-// at its end is then answered as still running, naming its key, rather than as a failure or held
-// for Dispatch's whole run window.
 test("the Codex accept client names its own deadline and reports a write still running", async () => {
   jest.useFakeTimers()
   const started = performance.now()
@@ -40,7 +37,7 @@ test("the Codex accept client names its own deadline and reports a write still r
         ended = { at: performance.now() - started, error }
       },
     )
-  await turnsUntil(() => ended !== undefined, "the write to end at the client's own deadline", {
+  await turnsUntil("the write to end at the client's own deadline", () => ended !== undefined, {
     each: () => jest.advanceTimersByTime(1_000),
   })
   await request

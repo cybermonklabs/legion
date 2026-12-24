@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
 )
 
-// publishCaptured publishes, through Publish, the topic, message, payload and dedupe key of the
-// request fixture saved (sent, its bytes as publishfixture.Read gives them), to a stand-in
-// listener that answers with the answer fixture captured: its status, its headers but
-// Content-Length, and its body. It answers what Publish answered and the body of the one request
-// the stand-in took. The payload is the notice as the request carried it, a JSON document in a
-// string, handed to Publish as that document (json.RawMessage), whose encoding is its own bytes.
 func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) (string, []byte, error) {
 	t.Helper()
 	var request struct {
@@ -64,13 +58,6 @@ func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) 
 	return holder, bodies[0], err
 }
 
-// For each captured fixture, the request Publish sends with that fixture's topic, message, payload
-// and dedupe key holds every key of the request body saved with the fixture, each with the same
-// bytes, and no other key: the request each fixture saved is the role publish request Publish
-// sends for those four, "handoff": false among its keys (testdata/publish/README.md).
-//
-// The control: publish with a request that leaves "handoff" out sends a body without that key,
-// which the saved request holds.
 func TestPublishSendsTheCapturedRequest(t *testing.T) {
 	t.Parallel()
 	for _, id := range slices.Sorted(maps.Keys(capturedAnswerRules)) {
@@ -102,7 +89,6 @@ func TestPublishSendsTheCapturedRequest(t *testing.T) {
 	}
 }
 
-// excerptOf is value as a failure names it: its first 120 bytes.
 func excerptOf(value json.RawMessage) string {
 	if len(value) > 120 {
 		return string(value[:120]) + "…"
@@ -110,34 +96,20 @@ func excerptOf(value json.RawMessage) string {
 	return string(value)
 }
 
-// capturedReading is how Publish reads an answer of the publish route, and so what a role-notice
-// outbox row does with it (the daemon's noticeAnswered).
 type capturedReading int
 
 const (
-	// readHolder is a 200: the holder its body names, told.
 	readHolder capturedReading = iota
-	// readNoHolder is ErrNoHolder: held for the architect.
 	readNoHolder
-	// readUnresponsive is ErrHolderUnresponsive: the row waits.
 	readUnresponsive
-	// readRefusedByHolder is ErrRefusedByHolder naming the holder its body names: finished
-	// undelivered.
 	readRefusedByHolder
-	// readPublishDenied is ErrPublishDenied: finished undelivered.
 	readPublishDenied
-	// readNotDelivered is ErrNotDelivered with the reason and the holder its body names: held
-	// again under the same key for receipt_timeout, retried under it for delivery_failed.
 	readNotDelivered
-	// readMessageRefused is ErrMessageRefused with the answer's status: retried.
 	readMessageRefused
-	// readRetried is a plain error: retried on the row's backoff under the same dedupe key.
 	readRetried
 )
 
-// endsParksOrHolds is the name of each error by which a role-notice outbox row is finished, waits
-// or is held for the architect rather than published again under its key, and "" for none.
-func endsParksOrHolds(err error) string {
+func typedRefusal(err error) string {
 	var refused ErrRefusedByHolder
 	var denied ErrPublishDenied
 	switch {
@@ -153,17 +125,6 @@ func endsParksOrHolds(err error) string {
 	return ""
 }
 
-// Publish reads every captured answer of the publish route as its rule's reading says: the
-// holder each 200 names, read from its body's holder; ErrNoHolder, ErrHolderUnresponsive,
-// ErrRefusedByHolder naming the holder for 403-capability apart from ErrPublishDenied for
-// 403-publish-denied, ErrNotDelivered with its reason and holder, and ErrMessageRefused with the
-// answer's status; and for every answer the row publishes again under its key, the 503s that say
-// the message may be stored among them, an error that is none of the four that finish, park or
-// hold the row. Each fixture is replayed by a stand-in listener as it was captured.
-//
-// The controls: the parser that reads the holder from another key fails on 200-holder; one that
-// reads every 403 as the holder's capability refusal fails on 403-publish-denied; one that reads
-// every refusal naming no holder as ErrNoHolder fails on each 503.
 func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 	t.Parallel()
 	for _, id := range slices.Sorted(maps.Keys(capturedAnswerRules)) {
@@ -206,12 +167,12 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 				}
 				return
 			case readRefusedByHolder:
-				if !errors.As(err, &refused) || refused.Holder != answer.Holder || endsParksOrHolds(err) != "ErrRefusedByHolder" {
+				if !errors.As(err, &refused) || refused.Holder != answer.Holder || typedRefusal(err) != "ErrRefusedByHolder" {
 					t.Fatalf("Publish answered %v, want ErrRefusedByHolder naming %q", err, answer.Holder)
 				}
 				return
 			case readPublishDenied:
-				if endsParksOrHolds(err) != "ErrPublishDenied" {
+				if typedRefusal(err) != "ErrPublishDenied" {
 					t.Fatalf("Publish answered %v, want ErrPublishDenied", err)
 				}
 				return
@@ -228,8 +189,8 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 					t.Fatalf("Publish answered %v, want a plain refusal", err)
 				}
 			}
-			if named := endsParksOrHolds(err); named != "" {
-				t.Fatalf("Publish answered %v, read as %s, which ends, parks or holds the row; want it published again under its key", err, named)
+			if named := typedRefusal(err); named != "" {
+				t.Fatalf("Publish answered %v, read as %s; want none of ErrNoHolder, ErrHolderUnresponsive, ErrRefusedByHolder and ErrPublishDenied", err, named)
 			}
 		})
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The five children of the parent change whose writes the sizing sums (R4), each with the kinds
@@ -27,9 +28,8 @@ const (
 	movedWithBlocks = "blocks-child"
 )
 
-// StoreKind is one term of the projection: one kind of write the five children of
-// the parent change move, the child that moves it, how many nodes and how many tuples one such
-// write appends, and how many such writes the database's own history holds inside the window.
+// StoreKind is one term of the projection: a kind of graph write, the change that projects it,
+// how many nodes and tuples one such write appends, and how many such writes the window holds.
 // Rows a day is the sum over the terms of writes a day times tuples a write (R4).
 //
 // Every term a table can count reads tables that exist before this branch's first migration, so
@@ -90,9 +90,9 @@ const movedParents = "block_parent_moved"
 //     parent moved, the retraction of the old parent and the assertion of the new; and a block
 //     reference, the pair's assertion and, at most, the retraction that ends it, which no table
 //     records once the pair is gone;
-//   - the node and three base attributes of an issue, an artifact, an ask and a message, and the
-//     gone state a document's removal states of its node, each written by this build's own create
-//     or removal;
+//   - the node and three base attributes of an issue, an artifact, an ask and a message, each
+//     written by this build's own create, and the gone state of the node of a document a removal
+//     took away, which the build that removed it or this build's block-index tick states;
 //   - the blocks child's text value and rank value of each block whose text a version wrote;
 //   - the inbox child's delivered_to of a message, and one tuple for each read mark, clear,
 //     dismissal and snooze. Each of the tables those four are written to keeps the newest mark of
@@ -263,10 +263,15 @@ func storeKinds() []StoreKind {
 		count: `((select count(*) from sized_comments where replies) + (select count(*) from sized_messages where replies))`,
 	}, {
 		Name: "mention", MovedBy: movedWithInbox, Tuples: 1,
-		Driver: "comment_mentions of the comments written in the window: a mentions tuple for each target, and a" +
-			" second for each role target that resolved to a session",
-		count: `(select count(*) + count(m.resolved_session_id)
-			from comment_mentions m join sized_comments c on c.id = m.comment_id)`,
+		Driver: "comment_mentions written in the window (with their comment, or added by an edit): a mentions tuple for each target",
+		// The mentions a comment of the window was written with, joined to that window's comments
+		// alone (sized_comments), plus the ones an edit added inside it, which name their own
+		// moment and need no comment. The two are disjoint - added_at is null for the first and
+		// set for the second - so no mention is counted twice, and no mention of a comment older
+		// than the window is read.
+		count: `((select count(*) from comment_mentions m join sized_comments c on c.id = m.comment_id
+			where m.added_at is null)
+			+ (select count(*) from comment_mentions where added_at > ` + sizingWindow + `))`,
 	}, {
 		Name: "participation", MovedBy: movedWithInbox, Tuples: 1,
 		Driver: "user_threads rows whose thread's root ask, comment or message was written in the window: a" +
@@ -335,10 +340,13 @@ func storeKinds() []StoreKind {
 		count:  `(select count(*) from artifacts where created_at > ` + sizingWindow + `)`,
 	}, {
 		Name: "artifact_removed", MovedBy: movedHere, Tuples: 1,
-		Driver: "artifact.removed and " + model.DocumentRetiredEventType + " events in the window: the removed or retired" +
-			" document's node stated gone (api's removeArtifact, docs' RetireDocument)",
-		count: `(select count(*) from events where type in ('artifact.removed', '` + model.DocumentRetiredEventType + `')
-			and created_at > ` + sizingWindow + `)`,
+		Driver: "artifact.removed events in the window whose document's row is gone, and " + model.DocumentRetiredEventType +
+			" events: the removed or retired document's node stated gone, by the release that removed it, by the" +
+			" block-index tick's orphan sweep (StateOrphanedGone), or by docs' RetireDocument; a delete that keeps" +
+			" the row and marks it states nothing of the node",
+		count: `(select count(*) from events e where e.created_at > ` + sizingWindow + `
+			and (e.type = '` + model.DocumentRetiredEventType + `' or (e.type = 'artifact.removed'
+				and not exists (select 1 from artifacts a where a.id::text = e.payload->'artifact'->>'id'))))`,
 	}, {
 		Name: "document_version", MovedBy: movedWithBlocks, Nodes: 1, Tuples: 2,
 		Driver: "artifact_versions.created_at: the document version node each accepted write appends, and its visibility" +
@@ -478,6 +486,11 @@ func storeKinds() []StoreKind {
 		Name: "frame", MovedBy: movedWithLenses, Tuples: 1, Assumed: 500 * sizingWindowDays,
 		Driver: "assumed at 50 for each assumed run, 500 a day, since a run's going_events rows go with its" +
 			" going_requests row an hour after it was asked: one frame value each",
+	}, {
+		Name: "command_bar_run", MovedBy: "command-bar", Nodes: 1, Tuples: 7, Assumed: 10 * sizingWindowDays,
+		Driver: "assumed at 10 command-bar runs a day, using the short-answer rate as a separate planning assumption" +
+			" because going_runs keeps no full window: each run's interaction node, visibility, state, optional project," +
+			" source, conversation, authored_by and the gone state on expiry",
 	}, {
 		// Counted off api's invokeLens and writeReasoningNodes: graphstore.Write's visibility, state
 		// and project, the issue's; the part_of, the has_kind and, where the body names them, the
@@ -667,8 +680,9 @@ var sizingWritesWith = `
 
 // readStoreKinds reads how many writes of each term the window holds: every term a statement
 // counts in one statement over sizingWritesWith, so each set of rows it names is read once, the
-// moved parents by replayParents, and an assumed term from the writes it is assumed at.
-func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
+// moved parents by replayParents, over a database of form, and an assumed term from the writes it
+// is assumed at.
+func readStoreKinds(ctx context.Context, tx pgx.Tx, form versions.Form) ([]StoreKind, error) {
 	if err := installStoreBlockSchema(ctx, tx); err != nil {
 		return nil, err
 	}
@@ -689,7 +703,7 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
 		kind := &kinds[index]
 		switch {
 		case kind.Name == movedParents:
-			replayed, err := replayParents(ctx, tx)
+			replayed, err := replayParents(ctx, tx, form)
 			if err != nil {
 				return nil, err
 			}

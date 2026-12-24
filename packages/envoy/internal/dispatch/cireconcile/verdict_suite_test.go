@@ -11,16 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 )
 
-// verdictApp is the verdict App's id, as GitHub's own JSON carries it: the App that writes
-// `legion-verdict` and that GitHub makes a check suite for on every push.
 const verdictApp = 5341240
 
-// Pin the fixture identity independently of the production filter.
 const actionsApp = 15368
 
-// A read leaves every App's legion-verdict run out of the record, and the configured verdict
-// App's completed suite too, even when the App is GitHub Actions and its suites could otherwise
-// hold the head. The check run still settles it.
 func TestAReadLeavesVerdictRunsAndTheVerdictAppsSuiteOutOfTheRecord(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -68,17 +62,11 @@ func TestAReadLeavesVerdictRunsAndTheVerdictAppsSuiteOutOfTheRecord(t *testing.T
 	}
 }
 
-// With no verdict App set, a pass records only the check suites whose App can hold a head
-// (contracts.GithubSuiteCanHold): GitHub Actions' and one naming no App. The completed suites of
-// Apps 900 and 901 are left out, while every check run of theirs, the merge window's
-// `merge-window` among them, is recorded. Once the head has settled on App 900's merge-window run,
-// a pass that reads App 900's completed suite changes nothing and publishes no second settlement,
-// which a pass that recorded the suite would do: the change re-arms the settled record.
 func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 	t.Parallel()
 	t.Run("the pass records Actions' and unnamed suites and every run", func(t *testing.T) {
 		t.Parallel()
-		h := newHarness(t, "")
+		h := windowHarness(t, "900")
 		h.listHead()
 		h.github.setCheckRuns(gitHubRepository, headSHA,
 			checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z"),
@@ -108,7 +96,7 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 	})
 	t.Run("a pass over the window App's suite after its run settled publishes nothing", func(t *testing.T) {
 		t.Parallel()
-		h := newHarness(t, "")
+		h := windowHarness(t, "900")
 		h.listHead()
 		run := checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z")
 		suite := checkSuite(800, "completed", "success", actionsApp, "2026-11-29T03:01:05Z")
@@ -156,6 +144,14 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 			t.Fatalf("the record holds the window App's suite: %+v", state.Suites)
 		}
 	})
+}
+
+func windowHarness(t *testing.T, app string) *harness {
+	t.Helper()
+	h := newHarnessBeforeTheListener(t, "")
+	h.mergeWindowApp = app
+	h.startListener()
+	return h
 }
 
 func TestOnlyTheVerdictAppsVerdictIsRecorded(t *testing.T) {

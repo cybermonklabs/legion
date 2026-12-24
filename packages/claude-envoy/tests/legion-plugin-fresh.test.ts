@@ -1,32 +1,151 @@
-import { expect, test } from "bun:test"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { afterAll, beforeAll, expect, test } from "bun:test"
+import { exists, lstat, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
+import { ROLE_SKILL_ROWS, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { buildLegionPlugin, claudeAgent } from "../scripts/build"
 
-// The daemon's boot requires legion/.claude-plugin/plugin.json under LEGION_CLAUDE_PLUGIN_DIR
-// (packages/daemon/internal/daemon/tools.go), and a Claude Code pane loads the directory with
-// --plugin-dir. It is generated from the repository's skills/ and pi-legion's agents, and nothing
-// commits it, so the test below reads a fresh generation.
-test("the Legion plugin is named legion, so its skills and agents load as legion:<name>", async () => {
-  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-legion-"))
-  try {
-    await buildLegionPlugin(scratch)
-    const manifest = JSON.parse(
-      await readFile(join(scratch, ".claude-plugin", "plugin.json"), "utf8"),
-    ) as { readonly name: string }
-    expect(manifest.name).toBe("legion")
-    // The reviewer's pair ships in this package, not in the generated plugin, so its agents must
-    // name the rubric as claude-envoy:<skill>: a legion:<skill> there resolves to nothing.
-    for (const agent of ["thermonuclear-deep-review", "thermonuclear-code-quality"]) {
-      const text = await readFile(join(scratch, "agents", `${agent}.md`), "utf8")
-      expect(text).toContain(`skills: [claude-envoy:${agent}]`)
+let scratch = resolve(import.meta.dir, "..", "legion")
+let builtHere = false
+
+beforeAll(async () => {
+  if (process.env["BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT"]) return
+  scratch = await mkdtemp(join(tmpdir(), "claude-envoy-legion-"))
+  builtHere = true
+  await buildLegionPlugin(scratch)
+}, 120_000)
+
+afterAll(async () => {
+  if (builtHere) await rm(scratch, { recursive: true, force: true })
+}, 120_000)
+
+// If this test fails because it is brittle, delete it.
+test("generated plugins expose the canonical task agents", async () => {
+  expect(await exists(join(scratch, "skills"))).toBe(false)
+  expect(await exists(join(scratch, "agents"))).toBe(false)
+  const canonicalAgents = (await readdir(resolve(import.meta.dir, "../../pi-legion/agents")))
+    .filter((file) => file.endsWith(".md"))
+    .sort()
+  expect(canonicalAgents.length).toBeGreaterThan(0)
+  for (const row of ROLE_SKILL_ROWS) {
+    const rebuiltAgents = await readdir(join(scratch, "roles", row, "legion", "agents"))
+    expect(rebuiltAgents.sort(), row).toEqual(canonicalAgents)
+    expect(rebuiltAgents).toContain("spec-reviewer.md")
+    expect(rebuiltAgents).toContain("fresh-reader.md")
+    expect(rebuiltAgents).not.toContain("plan-gap-analyst.md")
+    expect(rebuiltAgents).not.toContain("oracle.md")
+  }
+})
+
+// If this test fails because it is brittle, delete it.
+test("each generated role plugin carries its row but does not duplicate skills installed in the base plugin", async () => {
+  expect((await readdir(join(scratch, "roles"))).sort()).toEqual([...ROLE_SKILL_ROWS].sort())
+  const baseSkills = new Set(await readdir(resolve(import.meta.dir, "..", "skills")))
+  expect(baseSkills.has("sdd")).toBe(true)
+  for (const row of ROLE_SKILL_ROWS) {
+    const sources = (await readdir(join(scratch, "roles", row))).sort()
+    expect(sources, row).toEqual([...SKILL_SOURCES].sort())
+    for (const source of SKILL_SOURCES) {
+      const root = join(scratch, "roles", row, source)
+      const manifest = JSON.parse(
+        await readFile(join(root, ".claude-plugin", "plugin.json"), "utf8"),
+      ) as { readonly name: string; readonly version?: string }
+      expect(manifest.name, `${row}/${source}`).toBe(source)
+      const skills = roleSkills(row)[source].filter(
+        (name) => source !== "legion" || !baseSkills.has(name),
+      )
+      const entries =
+        source === "legion" ? [".claude-plugin", "agents", "hooks"] : [".claude-plugin", "LICENSE"]
+      if (skills.length > 0) entries.push("skills")
+      expect((await readdir(root)).sort(), `${row}/${source}`).toEqual(entries.sort())
+      if (source !== "legion") {
+        const upstream = resolve(import.meta.dir, "..", "node_modules", source)
+        const pinned = JSON.parse(
+          await readFile(join(upstream, ".claude-plugin", "plugin.json"), "utf8"),
+        ) as { readonly version: string }
+        expect(manifest.version).toBe(pinned.version)
+        expect(await readFile(join(root, "LICENSE"), "utf8")).toBe(
+          await readFile(join(upstream, "LICENSE"), "utf8"),
+        )
+      }
+      if (skills.length === 0) continue
+      expect((await readdir(join(root, "skills"))).sort(), `${row}/${source}`).toEqual([...skills])
+      for (const skill of skills) {
+        expect((await lstat(join(root, "skills", skill, "SKILL.md"))).isFile()).toBe(true)
+      }
     }
+  }
+  for (const row of ROLE_SKILL_ROWS) {
+    const brainstorming = join(scratch, "roles", row, "superpowers", "skills", "brainstorming")
+    expect(await exists(brainstorming), row).toBe(row === "architect")
+  }
+  const dogfood = join(scratch, "roles", "tester", "compound-engineering", "skills", "ce-dogfood")
+  expect(await exists(join(dogfood, "references", "phases.md"))).toBe(true)
+  for (const agent of ["thermonuclear-deep-review", "thermonuclear-code-quality"]) {
+    const text = await readFile(
+      join(scratch, "roles", "reviewer", "legion", "agents", `${agent}.md`),
+      "utf8",
+    )
+    expect(text).toContain(`skills: [claude-envoy:${agent}]`)
+  }
+}, 60_000)
+
+test("the implementer's executing-plans task-start, run by its path, runs subagent-driven-development's task-brief by its path", async () => {
+  const repo = await mkdtemp(join(tmpdir(), "claude-envoy-task-start-"))
+  try {
+    const env = { PATH: process.env["PATH"] ?? "", HOME: repo, GIT_CONFIG_NOSYSTEM: "1" }
+    const git = async (...args: string[]) => {
+      const identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+      const run = Bun.spawn(["git", ...identity, ...args], {
+        cwd: repo,
+        env,
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const [code, out, err] = await Promise.all([
+        run.exited,
+        new Response(run.stdout).text(),
+        new Response(run.stderr).text(),
+      ])
+      if (code !== 0) throw new Error(`git ${args.join(" ")} exited ${code}: ${err}`)
+      return out.trim()
+    }
+    await git("init", "-q")
+    await writeFile(join(repo, "plan.md"), "# Plan\n\n### Task 1: Say hello\n\nRun `true`.\n")
+    await git("add", "plan.md")
+    await git("commit", "-q", "-m", "plan")
+    const head = await git("rev-parse", "HEAD")
+    const taskStart = join(
+      scratch,
+      "roles",
+      "implementer",
+      "superpowers",
+      "skills",
+      "executing-plans",
+      "scripts",
+      "task-start",
+    )
+    const run = Bun.spawn([taskStart, "plan.md", "1"], {
+      cwd: repo,
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [code, stdout, stderr] = await Promise.all([
+      run.exited,
+      new Response(run.stdout).text(),
+      new Response(run.stderr).text(),
+    ])
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+    const printed = /^brief: (.+)\nbase: ([0-9a-f]{40})\n$/.exec(stdout)
+    expect(printed?.[2]).toBe(head)
+    expect(await readFile(printed?.[1] ?? "", "utf8")).toContain("### Task 1: Say hello")
   } finally {
-    await rm(scratch, { recursive: true, force: true })
+    await rm(repo, { recursive: true, force: true })
   }
 }, 30_000)
 
+// If this test fails because it is brittle, delete it.
 test("an agent's tools take Claude Code's names, and its autoloaded skills its skills field", () => {
   const source = [
     "---",
@@ -37,16 +156,14 @@ test("an agent's tools take Claude Code's names, and its autoloaded skills its s
     "# a comment about the model role",
     'model: ["@deep"]',
     "tools: read, glob, grep, bash, edit, write, todo",
-    "autoloadSkills: [legion-worker, simplify-settled-diff]",
+    "autoloadSkills: [legion-retro, legion-fast-feedback]",
     "color: cyan",
     "---",
     "",
     "The body, kept as it is: read, glob.",
     "",
   ].join("\n")
-  expect(
-    claudeAgent("worker.md", source, new Set(["legion-worker", "simplify-settled-diff"])),
-  ).toBe(
+  expect(claudeAgent("worker.md", source, new Set(["legion-retro", "legion-fast-feedback"]))).toBe(
     [
       "---",
       "name: worker",
@@ -54,7 +171,7 @@ test("an agent's tools take Claude Code's names, and its autoloaded skills its s
       "  Two lines",
       "  of description.",
       "tools: Read, Bash, Edit, Write",
-      "skills: [legion:legion-worker, legion:simplify-settled-diff]",
+      "skills: [legion:legion-retro, legion:legion-fast-feedback]",
       "color: cyan",
       "---",
       "",
@@ -64,6 +181,7 @@ test("an agent's tools take Claude Code's names, and its autoloaded skills its s
   )
 })
 
+// If this test fails because it is brittle, delete it.
 test("an agent naming a tool with no Claude Code mapping, or keeping none, is refused", () => {
   expect(() => claudeAgent("a.md", "---\nname: a\ntools: read, lsp\n---\n")).toThrow(
     "a.md lists the tool lsp, which CLAUDE_TOOL_NAMES does not map",

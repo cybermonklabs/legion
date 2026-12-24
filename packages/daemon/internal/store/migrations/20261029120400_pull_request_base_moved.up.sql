@@ -13,4 +13,6 @@
 -- owed for a base push the daemon never saw. A base that moved before this release is read again
 -- at the issue's next event or handoff, and at the daemon's next start, so there is nothing for
 -- the migration to derive.
+--
+-- It carries no way back.
 alter table pull_requests add column base_moved text not null default '';

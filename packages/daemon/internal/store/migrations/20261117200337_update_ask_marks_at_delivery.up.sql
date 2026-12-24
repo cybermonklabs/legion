@@ -29,6 +29,8 @@
 -- so every daemon of one database moves to this release together, as 20261113110610 asks: a
 -- daemon of the earlier release still running would mark the asks it queues after this ran, and
 -- those asks would be dropped unsent by this release's rows.
+--
+-- It carries no way back: it alters no table, so it leaves nothing to reverse.
 update claims c
 set update_tasked_at = null
 where c.update_tasked_at is not null

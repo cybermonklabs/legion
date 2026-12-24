@@ -15,27 +15,33 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The artifact upload handler (api's storeArtifact) and CreateDocument share the functions that
-// insert an artifact row and write a markdown document's whole text. CreateDocument makes those
-// writes without an upload request. The functions run in the read phase of a transaction joined
-// with the document service (Join). They queue writes on the ledger, which Commit sends as one
-// batch in the write phase.
+// ArtifactColumns is the canonical artifact column list ScanArtifact reads, from the artifacts
+// table named as itself and joined to its deleted mark (ArtifactDeletionJoin). role is read
+// through coalesce because model.Artifact carries it as "" when the document plays no role.
+// deleted_at and deleted_by are a deleted document's mark, its row of artifact_deletions
+// (migration 20261210055750_artifact_deletions), so every read of an artifact row carries it, and
+// a write that reads the row first sees whether its document is deleted. model.Artifact.Retired
+// independently records whether artifact_retirements holds a row for the document.
+const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, artifact_deletions.deleted_at, artifact_deletions.deleted_by, exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
 
-// ArtifactColumns is the canonical artifact column list ScanArtifact reads. role is read through
-// coalesce because model.Artifact carries it as "" when the document plays no role, and
-// model.Artifact.Retired as whether artifact_retirements holds a row for the document.
-const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
+// ArtifactDeletionJoin joins the artifacts table, named as itself, to the document's row of
+// artifact_deletions, which ArtifactColumns reads the mark from: a statement that selects
+// ArtifactColumns writes it after `from artifacts`. A document never deleted has no row, and a
+// restored one a row whose mark is null, so either reads live. One probe of the table's primary
+// key gives both columns of the mark.
+const ArtifactDeletionJoin = ` left join artifact_deletions on artifact_deletions.artifact_id = artifacts.id`
 
 // ScanArtifact reads ArtifactColumns; extra receives the columns a row carries after them. A
 // session-owned artifact's project is "".
 func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 	var artifact model.Artifact
 	var project *string
-	var createdBy []byte
-	targets := make([]any, 0, 13+len(extra))
+	var createdBy, deletedBy []byte
+	targets := make([]any, 0, 15+len(extra))
 	targets = append(targets,
 		&artifact.ID, &artifact.IssueKey, &project, &artifact.SessionID, &artifact.RefKey, &artifact.Slug,
-		&artifact.Name, &artifact.Kind, &artifact.Primary, &artifact.Role, &createdBy, &artifact.CreatedAt, &artifact.Retired,
+		&artifact.Name, &artifact.Kind, &artifact.Primary, &artifact.Role, &createdBy, &artifact.CreatedAt,
+		&artifact.DeletedAt, &deletedBy, &artifact.Retired,
 	)
 	targets = append(targets, extra...)
 	if err := row.Scan(targets...); err != nil {
@@ -46,6 +52,10 @@ func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 	}
 	if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
 		return model.Artifact{}, fmt.Errorf("decode artifact author: %w", err)
+	}
+	var err error
+	if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(artifact.DeletedAt, deletedBy); err != nil {
+		return model.Artifact{}, fmt.Errorf("decode the actor that deleted the artifact: %w", err)
 	}
 	return artifact, nil
 }
@@ -136,7 +146,6 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 	}
 	var documentNode graphstore.Uncaused
 	if graphstore.AddressFits(artifact.RefKey) {
-		// The document is the node this create makes (graphstore.Created).
 		node := graphstore.Created(graphstore.ArtifactNode(artifact.RefKey, artifact.Project, stringOf(row.Session), row.CreatedBy, artifact.CreatedAt))
 		held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey)
 		if err != nil {
@@ -161,14 +170,6 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 			return model.Artifact{}, graphstore.Uncaused{}, err
 		}
 	}
-	// The document work that follows runs before the insert below, so the address that insert
-	// gives the row - its key, the issue holding it, none for a project's or a session's
-	// document, its project or session, and its own dispatch:// address - is recorded for the
-	// reads of this transaction that need it: a block pointer of a new document is held to the
-	// document's key and its issue (addressOfDocument), the nodes of its blocks carry its project
-	// or its session's party, and text this transaction indexes that cites the new document
-	// resolves to that row (refs.Pending). The issue already has its row, so the address names no
-	// pending parent (refs.DocumentAddress).
 	ledger.RegisterPendingArtifact(artifact.ID, refs.DocumentAddress{
 		RefKey: artifact.RefKey, IssueKey: stringOf(row.IssueKey), Ref: refs.ArtifactRef(artifact.IssueKey, artifact.Project, artifact.SessionID, artifact.Slug, artifact.Kind, artifact.Primary),
 		Project: artifact.Project, Session: stringOf(row.Session),
@@ -205,6 +206,11 @@ func stringOf(value *string) string {
 // schedules once the transaction has committed (Service.ScheduleSettlement). Every write does but
 // the seed of a document CreateDocument creates whose tree a settlement has nothing to write into
 // (seedOwesSettlement), which records nothing owed (SeedText).
+//
+// Repaired is whether the write replaced a live tree outside the Proof schema, which has no token
+// to name: a repair, which ReplaceText knows under the write's own locks and records on the ledger
+// (Ledger.wroteWholeText). The upload route counts a repair apart from a replacement that names no
+// token. A seed repairs nothing.
 type WrittenText struct {
 	Markdown       string
 	Version        model.Version
@@ -213,6 +219,7 @@ type WrittenText struct {
 	Blocks         graphstore.Uncaused
 	Node           graphstore.Uncaused
 	OwesSettlement bool
+	Repaired       bool
 }
 
 // WriteDocumentText writes markdown as the whole text of the document artifactID and queues it as
@@ -228,7 +235,9 @@ type WrittenText struct {
 // and indexes the version's references. ctx is the context Join returned: every read runs in the
 // transaction it joined, and every write is queued on its ledger. It answers whether the write
 // left the document owing a settlement (WrittenText.OwesSettlement): a replacement does, and so
-// does a seed, unless CreateDocument made it and its tree needs no settlement (SeedText).
+// does a seed, unless CreateDocument made it and its tree needs no settlement (SeedText). It
+// answers too whether the replacement repaired a tree outside the Proof schema, as ReplaceText
+// noted on the ledger (WrittenText.Repaired), which the upload route counts apart from those.
 //
 // It appends no event, so it states none of Blocks: the caller appends them under the event
 // that records the write (graphstore.QueueCaused). An upload appends its event after any
@@ -239,7 +248,7 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	if !joined {
 		return WrittenText{}, errUnjoined
 	}
-	var stored string
+	var stored Stored
 	var err error
 	if created {
 		stored, err = documents.SeedText(ctx, artifactID, markdown, actor)
@@ -249,25 +258,24 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	if err != nil {
 		return WrittenText{}, err
 	}
-	version, err := ledger.QueueVersion(ctx, artifactID, stored, []model.Actor{actor}, summary)
+	version, err := ledger.QueueVersion(ctx, artifactID, stored.Markdown, []model.Actor{actor}, summary, ledger.SchemaVersionOf(artifactID, stored.Markdown))
 	if err != nil {
 		return WrittenText{}, err
 	}
-	// The version credits the writer alone, and holds the write to the document, which clears the
-	// credit of every edit that write read when it changed the document. It carries the markdown
-	// it stored, whose display tree the commit stores (Ledger.storeVersionTrees), since this write
-	// queues the row itself.
-	ledger.WroteVersion(artifactID, version, stored)
-	readBack := ledger.ReadBackOf(artifactID, stored)
-	if err := RecordWrittenTaskProgress(ctx, tx, artifactID, readBack, stored); err != nil {
+	ledger.WroteVersion(artifactID, version)
+	if err := RecordTaskProgress(ctx, tx, artifactID, stored.Tree); err != nil {
 		return WrittenText{}, err
 	}
-	changes, blocks, err := documents.IndexDocumentReferences(ctx, artifactID, version.Number, stored)
+	changes, blocks, err := documents.IndexDocumentReferences(ctx, artifactID, version.Number, stored.Markdown)
 	if err != nil {
 		return WrittenText{}, err
 	}
 	owes := !created || ledger.seedOwes(artifactID)
-	return WrittenText{Markdown: stored, Version: version, ReadBack: readBack, Changes: changes, Blocks: blocks, OwesSettlement: owes}, nil
+	return WrittenText{
+		Markdown: stored.Markdown, Version: version, ReadBack: ledger.ReadBackOf(artifactID, stored.Markdown),
+		Changes: changes, Blocks: blocks, OwesSettlement: owes,
+		Repaired: ledger.repairedOf(artifactID, stored.Markdown),
+	}, nil
 }
 
 // CreateDocument creates a markdown document with no request behind it: it queues row's insert
@@ -307,12 +315,6 @@ func CreateDocument(ctx context.Context, documents API, row NewArtifact, markdow
 
 type versionedSeedContextKey struct{}
 
-// withVersionedSeed marks the seed made with ctx (SeedText) as CreateDocument's: its first version
-// is queued in the seed's own transaction, at the head the seed leaves (WriteDocumentText), so a
-// settlement of it writes no version, and the seed owes one only where its tree needs one
-// (seedOwesSettlement). A seed made without the mark owes a settlement, as every seed did before
-// the mark: a test's, which no caller versions, and a new issue's spec and an upload's (api's
-// createIssue and storeArtifact), which schedule the settlement of every document they write.
 func withVersionedSeed(ctx context.Context) context.Context {
 	return context.WithValue(ctx, versionedSeedContextKey{}, true)
 }
@@ -322,36 +324,11 @@ func isVersionedSeed(ctx context.Context) bool {
 	return versioned
 }
 
-// seedOwesSettlement is whether a seed of tree that its caller versions at the seed's head
-// (withVersionedSeed) still owes its document a settlement: whether a settlement could write
-// anything into the tree. It errs toward owing, reading the tree as each stage of a settlement
-// that writes reads it: a block lacking an id, or repeating one, which the stamp gives a new one
-// (pmdoc.BlockIDRepairCount, applyStamp; the parse gives every block of a written tree an id, so
-// none should); any ask block, with an id or without, which the reconciliation indexes, repairs
-// or flags (reconcileAskBlocks); and any check block carrying `ci_check`, which it holds to the
-// four rules (reconcileCICheckBlocks), though the seed's own refusal has held it to them already
-// (refuseCICheckBlocks). A check block carrying `ci_repo` carries `ci_check` too, or the seed
-// refuses it (refuseCICheckText), so this counts each check block a settlement holds to the rules
-// of `ci_repo`. The rest of a settlement writes nothing for such a seed: the version is the
-// caller's, at the seed's head, so no content follows it (contentChangedSinceVersion); the parse
-// took out every anchor mark (asUploaded), so the sweep finds none (sweepUnrecordedMarks); and a
-// new document has no ask row, pending author or check result to reconcile.
 func seedOwesSettlement(tree *pmdoc.Node) bool {
 	return pmdoc.BlockIDRepairCount(tree) > 0 || pmdoc.HoldsAskBlock(tree) ||
 		slices.ContainsFunc(checkBlockNodes(tree), func(node *pmdoc.Node) bool {
 			return CarriesCICheck(CheckAttributesOf(node))
 		})
-}
-
-// RecordWrittenTaskProgress records the task count of the document a write just stored, queued on
-// the ledger ctx carries after the write's own version. readBack is the rendering that write
-// stored, read back by its own parse (Ledger.ReadBackOf): the count reads that tree rather than
-// parsing the same markdown again, and parses markdown itself when the write left none.
-func RecordWrittenTaskProgress(ctx context.Context, tx pgx.Tx, artifactID string, readBack *pmdoc.Node, markdown string) error {
-	if readBack != nil {
-		return RecordTaskProgress(ctx, tx, artifactID, readBack)
-	}
-	return RecordTaskProgressMarkdown(ctx, tx, artifactID, markdown)
 }
 
 // ArtifactCreatedEventPayload is the payload of an `artifact.created` event. A version event is

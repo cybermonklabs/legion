@@ -1,6 +1,6 @@
 /** @stack real the server's decisions read sorts the view; a sent Change is re-read */
 import { isIdPrefix } from "@legion/contracts";
-import type { Page } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
 
 import { IDENTITY_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -10,11 +10,23 @@ import {
   NODE_STATE_WORDS,
 } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
-import { getArtifact, getAsk, getIssueDecisions, listComments } from "./api";
-import { nextFrames } from "./frames";
+import {
+  answerAsk,
+  createAsk,
+  createIssue,
+  createProject,
+  editArtifact,
+  getArtifact,
+  getAsk,
+  getIssueDecisions,
+  listComments,
+  patchIssue,
+} from "./api";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { seedDecisionsFilter, seedReviewList } from "./issue-layout-seed";
+import { asPlanner } from "./issue-layout-seed-support";
 import { OPEN_QUESTION_BLOCK_ID } from "./issue-layout-seed-text";
-import { gotoIssue, phase } from "./issue-page";
+import { gotoIssue, openDetails, phase } from "./issue-page";
 import {
   DESKTOP,
   drawnRows,
@@ -32,6 +44,7 @@ import {
   rowOf,
   unfoldEveryBranch,
 } from "./issue-page-g";
+import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import {
   expectFallbackLine,
   FALLBACK_LINES,
@@ -44,6 +57,7 @@ import {
   tabStopRow,
 } from "./issue-page-i";
 import { planBody } from "./issue-page-k";
+import { withIssuePage } from "./issue-page-option";
 import {
   computedBorderWidth,
   controlLook,
@@ -60,13 +74,9 @@ import {
 } from "./issue-page-q";
 import { openSettledView, verificationBody } from "./issue-page-v";
 import { expect, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
+import { asUser } from "./users";
 
-/** A stored text as the renderer draws its paragraphs and `drawnRows` reads them back: the blocks
- *  between its blank lines, each with the up to three spaces of indentation its first line may
- *  carry left out, which markdown reads as no part of the paragraph, and every other character
- *  as stored; joined as `answerText` joins the drawn paragraphs. A word changed, a paragraph
- *  dropped, two paragraphs run together or an inner double space collapsed each still differ. */
 function paragraphForm(stored: string): string {
   return stored
     .split(/\n[ \t]*\n/u)
@@ -74,62 +84,10 @@ function paragraphForm(stored: string): string {
     .join("\n\n");
 }
 
-/**
- * The browser rows of the new issue page that read one of its views:
- * the Decisions view - the open questions, the decisions that wait for the reader's review with
- * Keep and Change, the reader's own decisions, and the agents' other decisions folded at the
- * foot - read on the real stack. Each row turns the new page on for its reader through D's
- * `phase`, seeds what it reads with the seeds of `e2e/issue-layout-seed.ts` or the Decisions
- * view's own `e2e/issue-page-q.ts`, and reads the page through D's `e2e/issue-page.ts`, G's
- * `e2e/issue-page-g.ts`, I's `e2e/issue-page-i.ts` and the view's own `e2e/issue-page-q.ts`. The
- * row of the address a view draws no row for reads the Verification and Plan views too, through
- * V's `e2e/issue-page-v.ts` and K's `e2e/issue-page-k.ts`.
- *
- * Seven rows, each under the title of the check it answers:
- *
- * - **c-groups**, three rows that come from the checkpoint's `e2e/issue-layout.e2e.ts`: "the
- *   Decisions filter draws its four parts and quotes the person's answer"; "only a decision
- *   that changed a statement waits for review", whose words draw no source (the tester's F20);
- *   and "a change sent on a decision is drawn on it, and the decision leaves the review list"
- *   (the tester's F6), read again at 390 px and from an address that names the change.
- * - **c-keep**, two rows: "the Decisions view draws Keep and Change on each decision that
- *   waits, and Keep moves it": the two controls before any focus and their colours, Keep,
- *   `Shift+C`, `Shift+K`, where a load and, at 1440 px, `t d` leave the focus (the tester's
- *   F23), and a press on the link of a row that has no focus; and its 390 px `t d` reading, a
- *   row of its own that reads part P's header band first (decisions 80, 127, 135 and 141).
- * - **c-layout**, "under Decisions a row draws the outline's layout, short names and the
- *   six-line cut": G's layout and group readings on every row of the view, each statement named
- *   within 32 characters, the cut of a long answered question, and the view's width.
- * - **the address the view draws no row for**, one row: "an address the view draws no row for
- *   draws the outline's line for it in the view's place, with the focus on that line": under
- *   Verification a comment of the issue, which the view draws as a row of its own, a comment
- *   the issue holds none of, and a plan task under a statement, which the view draws no row for
- *   and the outline lands on in its place; under Decisions a comment the issue holds none of, a
- *   block no node carries and a comment id written short that names none; under Plan a comment
- *   the issue holds none of, and a plan task, which the view draws as a step and lands on, then
- *   the first statement's fragment and the task's again, each changed with no load. Each is
- *   named on the view's address, and each that names nothing draws part I's line for it where
- *   the view was.
- *
- * Each row's first reading waits out the page's load under a message of its own, before G's
- * `expectIssuePageDrawn`: on a build whose slot draws nothing, every row fails on what the view
- * does not draw rather than on the page's frame (plan t6 and t11).
- */
-
-/** The decisions' violet (`--color-page-decision`) and the page's paper (`--color-page-paper`),
- *  as computed: Keep is the violet with words of paper, Change paper with violet words and a
- *  violet border (the prototype's `.dbtn`). */
 const VIOLET = "rgb(124, 58, 237)";
 const PAPER = "rgb(255, 255, 255)";
 
-// c-decisions. Clause by clause, at 1440 px and at 390 px. Each decision is a `decision` block of
-// the spec, whose `shaped` attribute is its tie and whose `from_ask` names the question it
-// settles (`issue-layout-seed-text.ts`'s `decisionsPart`). What is not read here: an agent
-// decision's author (`decided_by`), its level of uncertainty and its reason, and the reading
-// under an agent's decision. What waits on the conversion of issues: the unconverted issue,
-// `?view=decisions`, and "the page makes no request to /decisions".
 // SLOW(>=2s): the whole issue seeded with three more writes, the view loaded and read at two
-// widths with a focus and the foot's unfolding waited on each time, then the outline loaded.
 test("the Decisions filter draws its four parts and quotes the person's answer", async ({
   browser,
 }) => {
@@ -140,8 +98,6 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
     const open = blockNodeId(specSlug, OPEN_QUESTION_BLOCK_ID);
     const stored = (await getAsk(seeded.optionedAskId)).ask.answer;
     expect(stored?.text ?? "", "the seed's answered ask holds no answer").not.toBe("");
-    // A heading is its words and its count; the foot's is its control's, which says whether the
-    // rows under it are drawn. White space between the parts of one is the browser's to lay out.
     const squeezed = (text: string) => text.replace(/\s+/gu, "");
     const headings = {
       agents: squeezed(`3 ${DECISIONS_WORDS.agents_many}`),
@@ -158,12 +114,6 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
       const at = `at ${size.width} px`;
       await page.setViewportSize(size);
       await openPreset(page, seeded.key, "decisions");
-      // Four parts under their own headings, in this order: the open question first, the three
-      // decisions waiting for review newest first - the two the seed wrote in one edit in the
-      // order the outline draws them, the one under no question before the one that settles the
-      // answered question - the reader's own decisions newest first - the one kept, the question
-      // declined, the two answered - and the foot, folded. This is the row's first reading, so a
-      // page whose view draws nothing fails here.
       await expect.poll(parts, { message: `the four parts ${at}` }).toEqual([
         { count: "1", heading: headings.open_questions, part: "open_questions", rows: [open] },
         { count: "3", heading: headings.review, part: "review", rows: [D(5), D(0), D(1)] },
@@ -176,7 +126,6 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
         { count: "3", heading: headings.agents, part: "agents", rows: [] },
       ]);
       await expectIssuePageDrawn(page);
-      // No other sentence stands over them or between them.
       expect(
         await page.evaluate(() => {
           const body = document.querySelector("[data-decisions-body]")?.cloneNode(true);
@@ -193,7 +142,6 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
         text: `${headings.open_questions}${headings.review}${headings.yours}${headings.agents}`,
       });
 
-      // A declined ask reads as a question the person declined, never as an answer.
       const declined = nodeRow(page, seeded.declinedAskId).first();
       await expect(declined.locator("[data-ask-declined] p").first()).toHaveText(
         `alice ${DECISIONS_WORDS.declined}`
@@ -208,12 +156,6 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
         stateWord: NODE_STATE_WORDS.ask.declined,
       });
 
-      // The answered ask draws its question and options; with the focus on it, the person's
-      // answer as the store holds it, by who answered. The answer is drawn by the renderer, a
-      // paragraph to each block of its words, so it is read paragraph by paragraph (`drawnRows`'
-      // `answerText`): each paragraph's words and inner spaces as stored, and only the indentation
-      // a paragraph's first line may carry, up to three spaces, which markdown reads as no part of
-      // it, left out, as the outline's answer row reads it (part Q's decision 416).
       const asked = nodeRow(page, seeded.optionedAskId).first();
       await asked.focus();
       await expect
@@ -228,11 +170,8 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
         rowOf(await drawnRows(page), seeded.optionedAskId)?.answerAuthor,
         `the answered ask does not name who answered ${at}`
       ).toBe(stored?.user);
-      // The decision that settles the seed's answered question (`from_ask`) is an agent's own:
-      // one row, of the review list as read above, and drawn nowhere in the answer's place.
       expect(await nodeRow(page, D(1)).count(), `the settling decision's rows ${at}`).toBe(1);
 
-      // The three states, as words: waiting for review, kept with the keeper's name, replaced.
       await decisionsFoot(page).click();
       await expect
         .poll(async () => (await decisionsPartRows(page, "agents")).length, {
@@ -256,9 +195,6 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
         CONTROL_LABELS.unsure
       );
 
-      // The person's decision is one entry with one node id - the answered ask itself - and the
-      // agent's decision that settles it reaches each of the three statements it shaped; the
-      // first decision reaches its two.
       expect(await nodeRow(page, seeded.answeredAskId).count()).toBe(1);
       await expect(
         nodeRow(page, D(1)).locator("[data-decision-statement] a"),
@@ -266,7 +202,6 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
       ).toHaveCount(3);
       await expect(nodeRow(page, D(0)).locator("[data-decision-statement] a")).toHaveCount(2);
 
-      // Each entry links to the node that holds it, in the conversation.
       expect(
         await page.evaluate(() =>
           [...document.querySelectorAll("[data-decisions-body] [data-node-row]")]
@@ -280,11 +215,6 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
       ).toHaveAttribute("href", `/issues/${seeded.key}/asks/${seeded.optionedAskId}`);
     }
 
-    // The same three words wherever a decision is drawn: with no filter on too, where the
-    // decision that settles the person's answer hangs under the ask it settles. The tree is
-    // drawn with the issue alone and the decisions and the asks arrive after it, each maybe
-    // folded where it lands, so the facts are read again, every branch unfolded first, until
-    // the reads are in.
     await page.setViewportSize(DESKTOP);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
@@ -314,15 +244,9 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
   });
 });
 
-// c-review-list, the rule for what waits on the reader's review. A tie is a decision block's
-// `shaped` attribute naming a block of the spec, which the seed writes in its words as well.
 // SLOW(>=2s): a seeded issue whose view is loaded and read at two widths with the foot's
-// unfolding waited on each time, then the outline loaded with two rows focused.
 test("only a decision that changed a statement waits for review @phone", async ({ browser }) => {
   test.setTimeout(150_000);
-  // The `iphone` project is the phone half of the pair, so it reads 390 px alone and leaves the
-  // outline at the desktop's width to `chromium`: a fixed width every project reads would only
-  // repeat that run (`AGENTS.md`, phone acceptance).
   const phone = test.info().project.name === "iphone";
   const sizes = phone ? [PHONE] : [DESKTOP, PHONE];
   await phase(browser, seedReviewList, async (page, seeded) => {
@@ -331,23 +255,17 @@ test("only a decision that changed a statement waits for review @phone", async (
       const at = `at ${size.width} px`;
       await page.setViewportSize(size);
       await openPreset(page, seeded.key, "decisions");
-      // The review list holds the two a tie names a statement for, newest first. This is the
-      // row's first reading, so a page whose view draws nothing fails here.
       await expect
         .poll(() => decisionsPartRows(page, "review"), { message: `the review list ${at}` })
         .toEqual([id(seeded.tiedNewer), id(seeded.tiedOlder)]);
       await expectIssuePageDrawn(page);
-      // Each with its Keep and Change controls, with no focus on it.
       for (const block of [seeded.tiedNewer, seeded.tiedOlder]) {
         await expect(
           nodeRow(page, id(block)).locator("button[data-row-action]"),
           `${block} draws no Keep and Change ${at}`
         ).toHaveText([CONTROL_LABELS.keep_decision, CONTROL_LABELS.change_decision]);
       }
-      // The Decisions control's flag holds those two and neither other decision, where the
-      // controls stand apart (part D's view row, from 1280 px up).
       if (size === DESKTOP) await expect(reviewFlag(page), `the flag ${at}`).toHaveText("2");
-      // The other two are in the filter's foot, with no Keep and no Change.
       expect(
         await decisionsPartRows(page, "agents"),
         `the foot draws its rows unasked ${at}`
@@ -364,10 +282,6 @@ test("only a decision that changed a statement waits for review @phone", async (
           `${block} draws a Keep or a Change ${at}`
         ).toHaveCount(0);
       }
-      // No row's words draw the source they were written in: the seed writes each decision as
-      // "Shapes dispatch://<key>/spec#b-…", and the excerpt of the statement it names opens with
-      // its `:::requirement{#…}` fence, but a reference is drawn as plain words (the tester's
-      // F20).
       await expect
         .poll(() => decisionsWordsWithSource(page), {
           message: `a decision's words draw their source ${at}`,
@@ -375,8 +289,6 @@ test("only a decision that changed a statement waits for review @phone", async (
         .toEqual([]);
     }
     if (phone) return;
-    // The other two are drawn in the outline under the issue, with no Keep or Change control,
-    // the focus on them included.
     await page.setViewportSize(DESKTOP);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
@@ -393,16 +305,7 @@ test("only a decision that changed a statement waits for review @phone", async (
   });
 });
 
-// The tester's F6, under R7 and R35: a Change sent on a decision is a comment anchored to the
-// decision's words. Once it is sent the decision says a change was asked for, leaves the review
-// list for the reader's own decisions, takes no Keep and no Change, and draws the change under
-// its words with a link to it; the Decisions control's flag drops by one. At 390 px a new load
-// draws the decision the same way. An address that names the change opens the view on the
-// change's own row, first and in no part, with the focus on it. With no filter on the decision
-// says the same and the change hangs under it.
 // SLOW(>=2s): a seeded issue whose view is loaded and a Change sent and waited on until the
-// server's reads redraw the list, then three more loads: at 390 px, at the change's address,
-// and the outline.
 test("a change sent on a decision is drawn on it, and the decision leaves the review list", async ({
   browser,
 }) => {
@@ -414,7 +317,6 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
 
     await page.setViewportSize(DESKTOP);
     await openPreset(page, seeded.key, "decisions");
-    // The row's first reading, so a page whose view draws nothing fails here.
     await expect
       .poll(() => decisionsPartRows(page, "review"), {
         message: "the review list before the Change",
@@ -428,7 +330,6 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
     await row.getByLabel(CONTROL_LABELS.your_change).fill(words);
     await row.getByRole("button", { exact: true, name: CONTROL_LABELS.send_change }).click();
 
-    // The decision leaves the review list and stands with the reader's own decisions.
     await expect
       .poll(() => decisionsPartRows(page, "review"), {
         message: "the changed decision still waits for review",
@@ -438,14 +339,11 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
       await decisionsPartRows(page, "yours"),
       "the changed decision is not among the reader's own"
     ).toEqual([changed]);
-    // It says a change was asked for, by a word and a shape, and takes no Keep and no Change.
     expect(rowOf(await drawnRows(page), changed)).toMatchObject({
       state: "change_requested",
       stateWord: NODE_STATE_WORDS.decision.change_requested,
     });
     await expect(row.locator("button[data-row-action]")).toHaveCount(0);
-    // The change is drawn under the decision's words, word for word, by who asked, with a link
-    // to it in the conversation.
     const comment = (await listComments(seeded.key)).find((one) => one.body === words);
     expect(comment, "the server holds no comment for the change").toBeDefined();
     await expect(row.locator("[data-decision-change] [data-change-words]")).toHaveText(words);
@@ -454,13 +352,9 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
       "href",
       `/issues/${seeded.key}/comments/${comment?.id}`
     );
-    // The flag moves: one decision fewer waits for the reader's review.
     await expect(reviewFlag(page), "the flag did not move").toHaveText("1");
     const commentId = comment?.id ?? "";
 
-    // At 390 px, from a new load and with no second Change, the decision stands with the
-    // reader's own, says so, takes no Keep and no Change, and draws the change under its words.
-    // The flag is not read here: the view row draws it from 1280 px up alone.
     await page.setViewportSize(PHONE);
     await openPreset(page, seeded.key, "decisions");
     await expect
@@ -480,9 +374,6 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
       `/issues/${seeded.key}/comments/${commentId}`
     );
 
-    // An address that names the change under the view, which is the view's own address with
-    // `?comment=` beside it (`issue-address.ts`): the comment is neither a question nor a
-    // decision, so its row stands first in the list, in no part, and takes the focus.
     await page.setViewportSize(DESKTOP);
     await gotoIssue(page, `${presetPath(seeded.key, "decisions")}?comment=${commentId}`);
     await expect
@@ -496,9 +387,6 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
       })
       .toBe(commentId);
 
-    // With no filter on, the decision says the same and the change hangs under it. The
-    // decisions and the comments arrive after the tree is drawn, each maybe folded where it
-    // lands, so the facts are read again, every branch unfolded first, until the reads are in.
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await expect
@@ -528,24 +416,11 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
   });
 });
 
-// c-keep (Keep, Change, where they leave the focus, and their keys): Keep and Change stand on
-// each decision that waits for the reader's review before any focus, in the decisions' violet,
-// and on no other row. Keep moves the decision to the reader's own as kept by her, the server
-// holds the Keep, and the focus goes on to the next decision that waits, where `Shift+C` opens
-// Change with the caret in its field. A direct load leaves the focus on the list's first row
-// (the tester's F23), and a press on the link of a row under it that has no focus follows the
-// link; `Shift+K` keeps the last decision that waits and the review part goes; and `t c` then
-// `t d` leave the focus on a row of the list, on screen.
 // SLOW(>=2s): a seeded issue whose view is loaded three times, with a Keep and a Shift+K each
-// waited on until the server's answer redraws the list, a link followed, and two chords each
-// waited on until it moves.
 test("the Decisions view draws Keep and Change on each decision that waits, and Keep moves it @phone", async ({
   browser,
 }) => {
   test.setTimeout(150_000);
-  // Each project at its own width: `chromium` the desktop's and `iphone` the phone's. The
-  // `iphone` project's own viewport is 390 by 664 and `phase` opens every page at 1440 by 900,
-  // so the row sets the size the check names.
   const size = test.info().project.name === "iphone" ? PHONE : DESKTOP;
   const at = `at ${size.width} px`;
   await phase(browser, seedReviewList, async (page, seeded) => {
@@ -556,10 +431,6 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
 
     await page.setViewportSize(size);
     await openPreset(page, seeded.key, "decisions");
-    // Keep on both decisions that wait while neither has the focus: the stage puts it on the
-    // list's first row, an open question. Both facts in one reading, so it fails on a view that
-    // draws nothing and on a view that draws Keep only on the focused row. This is the row's
-    // first reading.
     await expect
       .poll(
         async () => ({
@@ -571,7 +442,6 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
       .toEqual({ keeps: 2, reviewFocused: false });
     await expectIssuePageDrawn(page);
 
-    // Each row of the review part draws Keep and then Change, and no other row draws either.
     const rows = await decisionsRows(page);
     expect(
       rows.filter((row) => row.part === "review"),
@@ -585,10 +455,6 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
       `a row outside the review part draws Keep or Change ${at}`
     ).toEqual([]);
 
-    // Keep is the violet with words of paper; Change is paper with violet words and a violet
-    // border 1.5 px wide, read on each of its four sides. The width is compared with what the
-    // browser computes for a border written 1.5px wide, which it rounds down to whole device
-    // pixels: 1px at the desktop's device scale of 1, 1.33333px at the phone's 3.
     const border = await computedBorderWidth(page, "1.5px");
     for (const decision of [newer, older]) {
       const row = nodeRow(page, decision).first();
@@ -607,8 +473,6 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
       });
     }
 
-    // Keep on the newer decision: it stands with the reader's own, kept by her, the server
-    // holds her Keep, and the focus goes on to the older one, the next that waits.
     await nodeRow(page, newer).first().locator('button[data-row-action="keep"]').click();
     await expect
       .poll(() => decisionsPartRows(page, "yours"), {
@@ -628,14 +492,12 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
         message: `Keep did not leave the focus on the next decision that waits ${at}`,
       })
       .toBe(older);
-    // There `Shift+C` opens Change with the caret in its field.
     await page.keyboard.press("Shift+C");
     await expect(
       nodeRow(page, older).first().getByLabel(CONTROL_LABELS.your_change),
       `Shift+C did not put the caret in ${CONTROL_LABELS.your_change} ${at}`
     ).toBeFocused();
 
-    // A direct load of the view leaves the focus on the list's first row (the tester's F23).
     const focusOnFirst = async () => {
       const first = (await decisionsRows(page))[0]?.id ?? null;
       const focused = await focusedNodeId(page);
@@ -647,9 +509,6 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
         message: "a direct load of the Decisions view leaves the focus off the list",
       })
       .toMatchObject({ onFirst: true });
-    // A press on the link of a row under it, which has no focus, follows the link. The focused
-    // row's body is open, so a focus taken before the press ends would close it and move the
-    // link up from under the pointer, and the click would be lost.
     const { first } = await focusOnFirst();
     await expect(
       rowBody(nodeRow(page, first ?? "").first()),
@@ -659,14 +518,12 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
     const address = await link.evaluate((element) => (element as HTMLAnchorElement).href);
     await link.click();
     await expect(page, `a press on a row without the focus is lost ${at}`).toHaveURL(address);
-    // The view again, with its focus placed on its first row before a key acts on a row.
     await openPreset(page, seeded.key, "decisions");
     await expect
       .poll(focusOnFirst, {
         message: `the Decisions view loaded again leaves the focus off the list ${at}`,
       })
       .toMatchObject({ onFirst: true });
-    // `Shift+K` on the older decision keeps it, and with nothing left to review the part goes.
     await focusRow(page, older);
     await page.keyboard.press("Shift+K");
     await expect
@@ -675,20 +532,11 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
       })
       .toBe(0);
 
-    // `t c` turns the view off, and `t d` turns it on again with the focus on a row of its list,
-    // on screen. At 390 px that reading stands below part P's header band, which is a row of its
-    // own below (decisions 80, 127, 135 and 141).
     if (size === DESKTOP) await expectTdReachesTheList(page, seeded.key, at);
   });
 });
 
-// c-keep's reading at 390 px (decisions 80, 127, 135 and 141): after `t c` and `t d` the focus
-// is on a row of the list, on screen, below the band that stays at the top of the page. Where
-// that band ends is part P's header, which publishes `--issue-identity-height`, and P is under Q,
-// so the row reads that the header has published it before the chords. Its title carries
-// c-keep's words, so c-keep's run (`-g 'Keep and Change on each decision that waits'`) runs it.
 // SLOW(>=2s): a seeded issue whose view is loaded at 390 px, and two chords each waited on until
-// the page moves.
 test("the Decisions view draws Keep and Change on each decision that waits, and t d at 390 px leaves the focus on a row of its list @phone @phone-only", async ({
   browser,
 }) => {
@@ -718,8 +566,6 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
   });
 });
 
-/** `t c` turns the Decisions view of `key` off, and `t d` turns it on again with the focus on a
- *  row of its list, on screen (R6). */
 async function expectTdReachesTheList(page: Page, key: string, at: string): Promise<void> {
   await page.keyboard.press("t");
   await page.keyboard.press("c");
@@ -744,23 +590,11 @@ async function expectTdReachesTheList(page: Page, key: string, at: string): Prom
     .toEqual({ inList: true, onScreen: true });
 }
 
-// c-layout (the outline's layout and its six-line cut, kept under this view): the
-// checkpoint's c-row walk of the Decisions view. Every row the view draws, the foot's included,
-// reads G's layout and groups: one left edge, the kind's tag after the first line, the group's
-// place, no "Author unknown" in a group, the colours of a link in a node's words, which the
-// seed writes into one question. A statement on an "informs" line is named within 32 characters
-// and by no address, which G's group reading, of chips alone, does not see. At 1440 px a long
-// question a person answered is cut at six lines and a long one that waits on the reader is
-// drawn whole, in a list 960 px wide; at 390 px nothing is wider than the screen.
 // SLOW(>=2s): the whole issue seeded with three questions, two of them long, then the view
-// loaded and every row read off the page's layout at two widths, with the foot's unfolding and
-// the cut waited on.
 test("under Decisions a row draws the outline's layout, short names and the six-line cut @phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
-  // The `iphone` project is the phone half of the pair, so it reads 390 px alone: the desktop
-  // is `chromium`'s to read, and 1440 px in a phone's context is a layout no reader has.
   const sizes = test.info().project.name === "iphone" ? [PHONE] : [DESKTOP, PHONE];
   await phase(browser, seedDecisionsLayout, async (page, seeded) => {
     const addresses = new RegExp(`dispatch://|${seeded.key} \\S+( block)?$|-md\\b`, "u");
@@ -768,16 +602,12 @@ test("under Decisions a row draws the outline's layout, short names and the six-
       const where = `Decisions at ${size.width} px`;
       await page.setViewportSize(size);
       await openPreset(page, seeded.key, "decisions");
-      // The row's first reading, before anything is pressed.
       await expect
         .poll(() => decisionsBody(page).locator("[data-node-row]").count(), {
           message: `${where} draws no row`,
         })
         .toBeGreaterThan(0);
       await expectIssuePageDrawn(page);
-      // The seed's agents wrote two decisions that shape no statement and one that was
-      // replaced, so the view draws its foot; its rows are rows of the view and read with the
-      // rest. The press takes the focus off every row, so no row's body is open below.
       await decisionsFoot(page).click();
       await expect(decisionsFoot(page), `${where} does not unfold its foot`).toHaveAttribute(
         "aria-expanded",
@@ -787,8 +617,6 @@ test("under Decisions a row draws the outline's layout, short names and the six-
         decisionsBody(page).locator("[data-node-body]"),
         `${where} keeps a row's body open after the foot's press`
       ).toHaveCount(0);
-      // The two long questions are drawn, and the statements the decisions shaped are named by
-      // their own words, which come with the coverage read.
       for (const question of [seeded.answered, seeded.waiting]) {
         await expect(nodeRow(page, question), `${where} draws no row for ${question}`).toHaveCount(
           1
@@ -799,8 +627,6 @@ test("under Decisions a row draws the outline's layout, short names and the six-
         .not.toEqual([]);
 
       expectRowLayouts(await rowLayouts(page, seeded.spec), where, false, size.width);
-      // The seed's linked question draws its link in its words, so the links' colours below are
-      // read on at least one link.
       await expect
         .poll(async () => (await rowGroups(page)).flatMap((row) => row.links).length, {
           message: `${where} draws no link in a row's words`,
@@ -818,23 +644,15 @@ test("under Decisions a row draws the outline's layout, short names and the six-
       ).toEqual([]);
 
       if (size.width === DESKTOP.width) {
-        // Ruling 1 on a question: the long one a person answered is cut, with more than 20
-        // words held back, and the long one that waits on the reader is drawn whole.
-        // The page measures a row's cut once the row stands within a screen of the viewport, in
-        // the frames after it comes there, and draws a far row whole until then, so each cut
-        // read here is of a row brought into view and read two frames later.
         const cutOf = async (question: string) => {
           await nodeRow(page, question).first().scrollIntoViewIfNeeded();
           await nextFrames(page);
           return (await rowLayouts(page, seeded.spec)).find((row) => row.id === question);
         };
-        // The control that opens a cut text, in the page's own words: "more · N words".
         const more = new RegExp(
           `^${CONTROL_LABELS.read_more} · ([\\d,]+) ${CONTROL_LABELS.read_more_words}$`,
           "u"
         );
-        // The cut is waited for, and the words it holds back are read off the very layout the
-        // wait matched, so no later reading of the row stands in for it.
         const answered: { layout?: RowLayout } = {};
         await expect
           .poll(
@@ -850,10 +668,6 @@ test("under Decisions a row draws the outline's layout, short names and the six-
           hidden,
           `${where} holds back 20 words or fewer of the answered question`
         ).toBeGreaterThan(20);
-        // A row drawn whole is read once, two frames after it came into view. Two frames are an
-        // assumed bound, not one the page promises: its measurer reads at most one slice of a
-        // batch a frame and carries the rest into later frames (`clamp-measurer.ts`), so a row
-        // it has not reached yet would read as whole here too.
         expect(
           await cutOf(seeded.waiting),
           `${where} cuts the long question that waits on the reader`
@@ -874,51 +688,11 @@ test("under Decisions a row draws the outline's layout, short names and the six-
   });
 });
 
-/** The same id written short, its first eight hex digits, which name no comment either: the
- *  graph read that resolves an id written short finds nothing for it. */
 const SHORT_GONE_COMMENT = GONE_COMMENT.slice(0, 8);
 
-/** A block id no node of the seeded issue carries. */
 const NO_BLOCK = "no-such-block";
 
-// An address on a view that names a node beside it: the view tells the stage whether it draws a
-// row of the node, and where it draws none the stage draws part I's outline in the view's place,
-// which lands on the node, or draws part I's line for an address that names nothing, with the
-// focus on that line's heading and never left on the page's body.
-//
-// The Verification view first. A comment of the issue is of no kind the view draws, and the view
-// keeps it as the address's own node and draws it as a row of its own, in the view and not in the
-// outline, with the focus on the view's tab stop, which is the issue's row by the view's own rule.
-// A comment id of the right shape that no comment of the issue has draws part I's line. A node
-// the view keeps but draws no row for - one the tree places under a statement that is no check,
-// since the view draws a statement's checks alone - answers false as that gone comment does, and
-// the outline drawn in the view's place lands on the node's row as the conversation's address
-// does, with the focus on that row. A plan task that serves a statement stands for such a node
-// here: the tree places a comment under what it answers and never under the block it is anchored
-// to (`tree-drafts.ts`'s `addTurns`), so the seed holds no comment under a statement.
-//
-// Then the Decisions view, with three addresses that name nothing the issue holds, each opened by
-// a load of its own: the gone comment, a `#b-` fragment naming a block no node carries, and that
-// comment id written short.
-//
-// Then the Plan view, which draws a row for a plan task alone: the gone comment draws part I's
-// line, and the plan task under the statement keeps the view, which lands on the task's step as
-// its own address does, with the focus on that step's row once the page has gone quiet. Then the
-// fragment alone changes, with no load, as a browser changes it, and the browser gives its entry
-// the key it gave the load's: the first statement's fragment draws the outline in the view's
-// place, with the focus on the statement's row, and the task's again draws the view, with the
-// focus on its step.
-//
-// Each view is read first at its own address, so each line is drawn where the view drew its
-// rows; its gone comment is the first address read whose node the view draws no row for, so a
-// stage that keeps the view fails on the words of that comment's line, and the Verification view
-// comes first, so such a stage fails there. Each project at its own width: `chromium` the
-// desktop's and `iphone` the phone's.
 // SLOW(>=2s): the whole issue seeded with three more writes, then eleven loads and two changes of
-// the fragment alone: one waited on until the view settles, two until the view draws its rows,
-// four until the page goes quiet, one until the outline puts the focus on the plan task's row,
-// one until the block's line is drawn, and four until the item's read, which the page asks again
-// before it says the item is missing, has settled.
 test("an address the view draws no row for draws the outline's line for it in the view's place, with the focus on that line @phone", async ({
   browser,
 }) => {
@@ -926,9 +700,6 @@ test("an address the view draws no row for draws the outline's line for it in th
   const size = test.info().project.name === "iphone" ? PHONE : DESKTOP;
   const at = `at ${size.width} px`;
   await phase(browser, seedDecisionsFilter, async (page, seeded) => {
-    // What makes each address name nothing: the issue holds comments, none of them under the
-    // gone id or under an id that begins with its eight digits, and the eight digits are an id
-    // written short where the whole id is not.
     const comments = (await listComments(seeded.key)).map((comment) => comment.id);
     expect(comments.length, "the seeded issue holds no comment").toBeGreaterThan(0);
     expect(
@@ -942,14 +713,13 @@ test("an address the view draws no row for draws the outline's line for it in th
 
     await page.setViewportSize(size);
     const verification = presetPath(seeded.key, "verification");
-    // The Verification view's first reading: it draws each statement with the check that serves
-    // it at its own address.
     await openSettledView(page, seeded);
     await expectIssuePageDrawn(page);
     const thread = seeded.comments.threads[0] ?? "";
     const traffic = watchApiRequests(page);
-    await gotoIssue(page, `${verification}?comment=${thread}`);
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, () =>
+      gotoIssue(page, `${verification}?comment=${thread}`)
+    );
     await expect(
       verificationBody(page).locator(`[data-verification-other][data-node-id="${thread}"]`),
       `a comment of the issue draws no row of its own in the Verification view ${at}`
@@ -969,9 +739,6 @@ test("an address the view draws no row for draws the outline's line for it in th
       verificationBody(page),
       `a gone comment under Verification ${at}`
     );
-    // A plan task that serves the spec's first statement, which the tree places under that
-    // statement, where the view draws its checks alone: the outline is drawn in the view's place
-    // and lands on the task's row, as the conversation's address does.
     const [{ slug: planSlug }, { slug: specSlug }] = await Promise.all([
       getArtifact(seeded.planArtifactId),
       getArtifact(seeded.specArtifactId),
@@ -1001,7 +768,6 @@ test("an address the view draws no row for draws the outline's line for it in th
     ).toHaveCount(0);
 
     await openPreset(page, seeded.key, "decisions");
-    // The Decisions view's first reading: it draws its rows at its own address.
     await expect
       .poll(() => decisionsBody(page).locator("[data-node-row]").count(), {
         message: `the Decisions view draws no row ${at}`,
@@ -1033,7 +799,6 @@ test("an address the view draws no row for draws the outline's line for it in th
     );
 
     await openPreset(page, seeded.key, "plan");
-    // The Plan view's first reading: it draws its steps at its own address.
     await expect
       .poll(() => planBody(page).locator("[data-node-row]").count(), {
         message: `the Plan view draws no step ${at}`,
@@ -1049,10 +814,10 @@ test("an address the view draws no row for draws the outline's line for it in th
       planBody(page),
       `a gone comment under Plan ${at}`
     );
-    // The plan task the Verification view drew no row for is a step of the Plan view, which keeps
-    // the view and lands on the step once every read has answered, as the page going quiet says.
-    await gotoIssue(page, `${plan}#b-${taskBlock}`);
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, async () => {
+      await gotoIssue(page, `${plan}#b-${taskBlock}`);
+      await expect(planBody(page).locator(`[data-node-row][data-node-id="${task}"]`)).toBeVisible();
+    });
     await expect
       .poll(() => focusedNodeId(page), {
         message: `a plan task under Plan leaves the focus off its step, on the page's body or elsewhere ${at}`,
@@ -1066,10 +831,7 @@ test("an address the view draws no row for draws the outline's line for it in th
       outlineRows(page),
       `a plan task under Plan draws the outline in the view's place ${at}`
     ).toHaveCount(0);
-    // The first statement's fragment, then the task's again, each changed alone with no load, and
-    // each read once the page has gone quiet.
-    await gotoIssue(page, `${plan}#b-${statementBlock}`);
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, () => gotoIssue(page, `${plan}#b-${statementBlock}`));
     await expect
       .poll(() => focusedNodeId(page), {
         message: `the first statement's fragment under Plan leaves the focus off its row of the outline ${at}`,
@@ -1079,8 +841,10 @@ test("an address the view draws no row for draws the outline's line for it in th
       planBody(page),
       `the first statement's fragment under Plan draws the view beside the outline ${at}`
     ).toHaveCount(0);
-    await gotoIssue(page, `${plan}#b-${taskBlock}`);
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, async () => {
+      await gotoIssue(page, `${plan}#b-${taskBlock}`);
+      await expect(planBody(page).locator(`[data-node-row][data-node-id="${task}"]`)).toBeVisible();
+    });
     await expect(
       planBody(page).locator(`[data-node-row][data-node-id="${task}"]`),
       `the task's fragment again under Plan leaves the focus off the view's step for it ${at}`
@@ -1090,4 +854,154 @@ test("an address the view draws no row for draws the outline's line for it in th
       `the task's fragment again under Plan draws the outline in the view's place ${at}`
     ).toHaveCount(0);
   });
+});
+
+// SLOW(>=2s): seeds an untied decision, holds the asks read, and waits for a live parent removal.
+test("a late Decisions foot after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "VLF", name: "View landings" });
+  const parent = await createIssue({ project: "VLF", title: "Parent" });
+  const issue = await createIssue({
+    force: true,
+    parent: parent.key,
+    project: "VLF",
+    spec: ":::requirement{#r1}\nThe page draws the agents' decisions at its foot.\n:::\n",
+    title: "Only the folded foot",
+  });
+  await editArtifact(
+    issue.primary_artifact_id ?? "",
+    {
+      ops: [
+        {
+          after: "end",
+          markdown:
+            "## Decisions\n\n:::decision{#d-untied}\n### Tie nothing\n\nA choice no statement rests on.\n:::\n",
+          op: "insert",
+        },
+      ],
+    },
+    asPlanner
+  );
+  const reader = await asUser(browser, "alice");
+  try {
+    await withIssuePage(reader, "alice");
+    const page = await reader.newPage();
+    await page.setViewportSize(DESKTOP);
+    const release = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/asks`,
+      async (route) => {
+        if (route.request().method() === "GET") {
+          held += 1;
+          await release.promise;
+        }
+        await route.continue();
+      }
+    );
+    const traffic = await watchLoad(page);
+    await gotoIssue(page, presetPath(issue.key, "decisions"));
+    await expect.poll(() => held).toBeGreaterThan(0);
+    const foot = decisionsFoot(page);
+    await expect(foot).toBeVisible();
+    await expect(foot).not.toBeFocused();
+    await expect(decisionsBody(page).locator("[data-node-row]")).toHaveCount(0);
+    await openDetails(page);
+    await liveUpdateTakesTheParentLink(page, issue.key, parent.key);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    release.resolve();
+    await expectNothingLater(page, traffic, () => expect(foot).toBeVisible());
+    await expectStillOnBody(page, offsets, before, "the foot's asks read answered");
+  } finally {
+    await reader.close();
+  }
+});
+
+async function lateDecisionRow(browser: Browser, addressed: boolean): Promise<void> {
+  await createProject({ key: "VLD", name: "View landings" });
+  const parent = await createIssue({ project: "VLD", title: "Parent" });
+  const issue = await createIssue({ parent: parent.key, project: "VLD", title: "A late decision" });
+  await patchIssue(issue.key, { assignee: "alice" });
+  const asked = await createAsk(
+    issue.key,
+    { question: "Which transport do the services speak?", urgency: "med" },
+    asPlanner
+  );
+  await answerAsk(asked.id, {
+    expected_edited_at: null,
+    selected: [],
+    text: "Plain HTTP for every service.",
+  });
+  const reader = await asUser(browser, "alice");
+  try {
+    await withIssuePage(reader, "alice");
+    const page = await reader.newPage();
+    await page.setViewportSize(DESKTOP);
+    const released = Promise.withResolvers<void>();
+    let requests = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/asks`,
+      async (route) => {
+        requests += 1;
+        await released.promise;
+        await route.continue();
+      }
+    );
+    const traffic = await watchLoad(page);
+    await gotoIssue(
+      page,
+      `${presetPath(issue.key, "decisions")}${addressed ? `?ask=${asked.id}` : ""}`
+    );
+    await expect.poll(() => requests).toBeGreaterThan(0);
+    await expect(decisionsBody(page)).toBeAttached();
+    const row = nodeRow(page, asked.id);
+    await expect(row).toHaveCount(0);
+    await expect(decisionsBody(page).locator("[data-node-row]")).toHaveCount(0);
+    const mutations = await page.evaluateHandle(() => {
+      const box = document.querySelector("[data-decisions-body]")?.parentElement;
+      if (box === undefined || box === null) throw new Error("The view has no stage");
+      const counted = { held: 0 };
+      new MutationObserver(() => {
+        const active = document.activeElement;
+        if (active !== null && active !== document.body && !active.contains(box)) counted.held += 1;
+      }).observe(box, { childList: true, subtree: true });
+      return counted;
+    });
+    await openDetails(page);
+    await liveUpdateTakesTheParentLink(page, issue.key, parent.key);
+    await expect(row).toHaveCount(0);
+    await nextFrames(page);
+    expect(
+      await mutations.evaluate((counted) => counted.held),
+      "a held focus already ended the old take"
+    ).toBe(0);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    released.resolve();
+    await expectNothingLater(page, traffic, () => expect(row).toHaveCount(1));
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      addressed ? "the addressed decision was drawn" : "the view's first row was drawn"
+    );
+  } finally {
+    await reader.close();
+  }
+}
+
+// SLOW(>=2s): seeds and answers a question, holds its read, and waits for a live parent removal.
+test("a late decision address after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  await lateDecisionRow(browser, true);
+});
+
+// SLOW(>=2s): seeds and answers a question, holds its read, and waits for a live parent removal.
+test("a view's late first row after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  await lateDecisionRow(browser, false);
 });

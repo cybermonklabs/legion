@@ -11,7 +11,7 @@ import {
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 
-const RELAY = "relay";
+export const RELAY = "relay";
 
 export interface Room {
   alice: EditorView;
@@ -27,15 +27,16 @@ export interface Room {
 }
 
 interface RoomOptions
-  extends Pick<CreateProofEditorOptions, "blockSchema" | "proofMarks" | "undo"> {
+  extends Pick<CreateProofEditorOptions, "blockSchema" | "highlightCode" | "proofMarks" | "undo"> {
   awareness?: boolean;
   observerAccess?: "comment" | "read";
+  store?: (server: Y.Doc) => void;
 }
 
-/** The `withTwoEditors` options that open a room whose editors run shared Undo. */
 export const SHARED_UNDO = { awareness: true, undo: "shared" } as const;
 
-/** Opens separate replicas. The relay holds each update until `sync()`. */
+export const LOCAL_UNDO = { awareness: true, undo: "local" } as const;
+
 export async function withTwoEditors(
   markdown: string,
   run: (room: Room) => void | Promise<void>,
@@ -44,6 +45,7 @@ export async function withTwoEditors(
   const { parseMarkdown } = await createHeadlessProof({ blockSchema: options.blockSchema });
   const server = new Y.Doc();
   prosemirrorToYXmlFragment(parseMarkdown(markdown), server.getXmlFragment("prosemirror"));
+  options.store?.(server);
   const peers = [
     { name: "alice", doc: new Y.Doc(), access: "edit" },
     { name: "bob", doc: new Y.Doc(), access: "edit" },
@@ -81,6 +83,7 @@ export async function withTwoEditors(
             awareness: options.awareness ? new Awareness(doc) : undefined,
             blockSchema: options.blockSchema,
             heatMapMode: "hidden",
+            highlightCode: options.highlightCode,
             onMarkClick: () => {},
             onMarkHover: () => {},
             proofMarks: options.proofMarks,
@@ -112,7 +115,6 @@ export async function withTwoEditors(
           sync,
         });
       } finally {
-        // Plugin teardown needs the DOM. Destroy the documents afterwards, including awareness.
         for (const handle of handles) await handle.destroy();
       }
     });

@@ -2,13 +2,10 @@ import { expect, test } from "bun:test";
 
 import type { CheckBlock, CheckResult } from "../../api/types";
 import { checkFacts, resultFacts } from "./check-node-facts";
-import { nodeFactLabel, RESULT_STANDS_WORDS } from "./page-words";
+import { nodeFactLabel, RESULT_STANDS_WORDS, STATE_LINES } from "./page-words";
 
-/** The commit the result ran at, which is also the one its check compares results with. */
 const RESULT_COMMIT = "c".repeat(40);
 
-/** One recorded pass at the commit its check compares with, against the words of the check as
- *  they stand, with whatever the case changes about it. */
 function recorded(extra: Partial<CheckResult> = {}): CheckResult {
   return {
     actor: { id: "tester", kind: "session" },
@@ -38,7 +35,6 @@ function recorded(extra: Partial<CheckResult> = {}): CheckResult {
   };
 }
 
-/** What the result's body says of where it stands, or `undefined` where it draws no such fact. */
 function standsWord(result: CheckResult): string | undefined {
   return resultFacts(result).find((fact) => fact.name === "stands")?.value;
 }
@@ -55,11 +51,6 @@ test("a result the work has moved past reads as out of date", () => {
   expect(RESULT_STANDS_WORDS.other_commit).toBe("Out of date");
 });
 
-// "Up to date" means both halves: at the commit the work stands at, and against the words the
-// result proved. A check reworded since keeps the first half and loses the second, and the
-// result once read as current over words it never ran against (`checkState` reads the same
-// field). The moved words are read before the commit, so a commit Dispatch could not place
-// does not hide them.
 test("a result under a check whose words moved since does not read as up to date", () => {
   expect(standsWord(recorded({ check_words_moved: true }))).toBe("Out of date");
   expect(
@@ -67,15 +58,18 @@ test("a result under a check whose words moved since does not read as up to date
   ).toBe("Out of date");
 });
 
+test("a result at its basis that the server counts for nothing does not read as up to date", () => {
+  const notCounted =
+    "it names a commit that the current deploy of the program this check reads does not run";
+  expect(standsWord(recorded({ not_counted: notCounted }))).toBe("Out of date");
+  expect(standsWord(recorded())).toBe("Up to date");
+});
+
 test("a result whose commit Dispatch could not place draws no word for where it stands", () => {
   expect(standsWord(recorded({ commit_stands: { answer: "unknown" } }))).toBeUndefined();
   expect(standsWord(recorded({ commit_stands: undefined }))).toBeUndefined();
 });
 
-// A result that counts for nothing says so in the server's own words (`not_counted`), as the
-// Verification tab ends its entry with them: a reading recorded before the current deploy of the
-// program its check reads. It says so right after where it stands, which it qualifies. A result
-// that counts draws no such fact (the control).
 test("a result that counts for nothing says why, and one that counts says nothing of it", () => {
   const reason = "it was recorded before the current deploy of the program this check reads";
   const facts = resultFacts(recorded({ not_counted: reason }));
@@ -87,10 +81,6 @@ test("a result that counts for nothing says why, and one that counts says nothin
   }
 });
 
-// A result's role is the one its recording session holds on the issue it was recorded on, and
-// empty where it holds none there. Its body draws that in words, never as a missing fact, and
-// names the recording issue where it is not the check's. Control: the body before this rule
-// left the role out for an empty role.
 test("a result whose session held no role draws that in words", () => {
   const role = (result: CheckResult) =>
     resultFacts(result).find((fact) => fact.name === "role")?.value;
@@ -99,8 +89,6 @@ test("a result whose session held no role draws that in words", () => {
   expect(role(recorded({ role: "", issue_key: "CORE-2" }))).toBe("no role of CORE-2");
 });
 
-/** A check of the Verification document as the results read answers one, with whatever the case
- *  changes about it. */
 function check(extra: Partial<CheckBlock> = {}): CheckBlock {
   return {
     artifact_id: "artifact-verification",
@@ -121,7 +109,6 @@ function check(extra: Partial<CheckBlock> = {}): CheckBlock {
   };
 }
 
-/** What the server read of a CI run at the issue's pull request head (`CheckBlock.ci`). */
 function ciRead(extra: Partial<NonNullable<CheckBlock["ci"]>> = {}): NonNullable<CheckBlock["ci"]> {
   return {
     case: "success",
@@ -133,14 +120,23 @@ function ciRead(extra: Partial<NonNullable<CheckBlock["ci"]>> = {}): NonNullable
   };
 }
 
-/** The facts of `block`, by name, and the value each draws. */
 function factsByName(block: CheckBlock): Record<string, string> {
   return Object.fromEntries(checkFacts(block).map((fact) => [fact.name, fact.value]));
 }
 
-// A check CI proves names the CI run that proves it, under the label the document draws its
-// `ci_check` under, and its one result is the one the server derived from that run, drawn under
-// it as a recorded one is (main's #3972, which the Verification tab drew as "CI check").
+test("check facts name the branches and say when none has a pull request of the issue", () => {
+  const facts = factsByName(
+    check({
+      branches: ["legion/ACME-1-p1", "legion/ACME-1-p2"],
+      compared_nothing: "no_pull_request_on_branches",
+      pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
+    })
+  );
+  expect(facts.branches).toBe("legion/ACME-1-p1, legion/ACME-1-p2");
+  expect(facts.compared_nothing).toBe(STATE_LINES.no_pull_request_on_branches);
+  expect(factsByName(check()).branches).toBeUndefined();
+});
+
 test("a check CI proves names the CI run that proves it", () => {
   const derived = recorded({ id: "ci-run:9001", role: "ci", run: "contracts" });
   const facts = factsByName(
@@ -152,8 +148,6 @@ test("a check CI proves names the CI run that proves it", () => {
   expect(Object.keys(facts)).toEqual(["when", "surface", "run", "ci_check", "negative_control"]);
 });
 
-// A check CI proves whose run proved nothing and that holds no result at all draws, in place of a
-// body that says nothing of why, the server's own sentence saying what the run showed.
 test("a check CI proves with no result says why its run proved nothing", () => {
   const detail = `CI run contracts concluded skipped at ${RESULT_COMMIT}, the head of acme/widgets#7, which proves nothing.`;
   const facts = factsByName(
@@ -168,15 +162,8 @@ test("a check CI proves with no result says why its run proved nothing", () => {
   expect(nodeFactLabel("ci_unproved")).toBe("why no result");
 });
 
-/** The head of the other open pull request, whose run derived a result of its own. */
 const OTHER_HEAD = "d".repeat(40);
 
-// The check's `ci` is the read of one head, and `ci.result` names the result that read derived,
-// the only result of it. Catches: a body that reads any result the check holds as the read's own,
-// so a check whose read derived nothing while it holds a result derived at another head says
-// nothing of why, where `dispatch results --issue` heads the check with "no result: <detail>".
-// The control: a read that names the result it derived, which the check holds beside the other,
-// draws no such sentence.
 test("a check CI proves whose read derived nothing says why, whatever other result it holds", () => {
   const detail = `CI run contracts is in_progress at ${RESULT_COMMIT}, the head of acme/widgets#8, and has not concluded.`;
   const unproved = ciRead({
@@ -210,8 +197,6 @@ test("a check CI proves whose read derived nothing says why, whatever other resu
   expect(facts.ci_unproved).toBeUndefined();
 });
 
-// A block that carries `ci_check` and holds a recorded result is no check CI proves, so the
-// server gives it no `ci`: it reads as the ordinary check it is, with no CI fact at all.
 test("a check the server gives no ci draws no CI fact", () => {
   for (const block of [
     check({ ci_check: "contracts", results: [recorded()], run: "" }),

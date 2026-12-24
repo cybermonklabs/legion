@@ -15,24 +15,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/reearth/ygo/crdt"
-)
 
-// The tests of the exchange form (ExchangeFormat). Two kinds of document go through it: every
-// corpus document as the headless editor reads it (testdata/fixtures.json, the shared engine
-// fixtures of testdata/corpus), and the schema fixture (exchangeSchemaFixture), Markdown in the
-// shared grammar the parser reads, holding every block class, inline node and mark of the schema
-// the head installs and every typed attribute in every state, with the shapes only a tree holds
-// added to the tree the parser made of it. A tree read back is held to its document's canonical
-// inline projection (roundTripExchange), and
-// TestExchangeReadsInlineContentBackAsItsCanonicalProjection spells by hand what that projection
-// does not carry. Their subtests rt.codec-inventory, rt.codec-bytes, rt.ids-all-structural and
-// rt.metadata are supporting cases of c-round-trip: they prove the codec, not an import, which
-// writes through a store.
+	"github.com/sjawhar/envoy/internal/contracts"
+)
 
 var exchangeTestHeader = ExchangeHeader{Base: "tx-41", Document: "CORE-1/spec"}
 
-// exchangeRevisionOf is the base revision the tests give each block, so that a block's revision
-// read back names the block it was written for.
 func exchangeRevisionOf(blockID string) string { return "r:" + blockID }
 
 func renderExchangeForTest(t *testing.T, doc *Node) string {
@@ -53,12 +41,6 @@ func parseExchangeForTest(t *testing.T, exchange string) Exchange {
 	return read
 }
 
-// roundTripExchange writes doc as an exchange, reads it back and writes what it read again. It
-// fails t where the tree read back holds a block otherwise than doc's canonical inline projection
-// does (asWritten): each block with doc's type, id and attributes, and a paragraph's or a heading's
-// inline content as the canonical rendering writes it. It fails t, too, where a block reads back
-// with any revision but its own, and where the tree read back is written as other bytes. It
-// returns the exchange and what was read from it; name names doc in a failure.
 func roundTripExchange(t *testing.T, name string, doc *Node) (string, Exchange) {
 	t.Helper()
 	exchange := renderExchangeForTest(t, doc)
@@ -84,8 +66,6 @@ func roundTripExchange(t *testing.T, name string, doc *Node) (string, Exchange) 
 
 var refusalLine = regexp.MustCompile(`\bline (\d+)\b`)
 
-// refusedLine is the first line refusal names, the line of the exchange its reader refused, or 0
-// where it names none.
 func refusedLine(refusal error) int {
 	match := refusalLine.FindStringSubmatch(refusal.Error())
 	if match == nil {
@@ -98,8 +78,6 @@ func refusedLine(refusal error) int {
 	return line
 }
 
-// engineTrees is every corpus document as the headless editor reads it, with the id it gave each
-// block.
 func engineTrees(t *testing.T) []namedTree {
 	t.Helper()
 	fixtures := loadFixtures(t)
@@ -114,12 +92,6 @@ func engineTrees(t *testing.T) []namedTree {
 	return trees
 }
 
-// exchangeDifference is the first way got, an exchange read back, holds a block of want otherwise
-// than want does, or "" where it holds every one as want does: a block of another type or id, an
-// attribute lost, gained or of another value, each compared in the JSON form of the typed
-// attributes (Attrs.asMap) by its presence, so a null held is not an attribute left out, though
-// Equal reads the two alike, another count of blocks, or a textblock whose content differs. The
-// trees are walked in step, so the answer names the block where they part.
 func exchangeDifference(want, got *Node) string {
 	wantAttrs, gotAttrs := want.Attrs.asMap(want.Type, false), got.Attrs.asMap(got.Type, false)
 	name := "the document"
@@ -178,7 +150,6 @@ func inlineJSON(nodes []*Node) string {
 	return string(encoded)
 }
 
-// firstDifferentLine names the first line where two exchanges part.
 func firstDifferentLine(want, got string) string {
 	wantLines, gotLines := strings.Split(want, "\n"), strings.Split(got, "\n")
 	for index := range min(len(wantLines), len(gotLines)) {
@@ -189,11 +160,6 @@ func firstDifferentLine(want, got string) string {
 	return fmt.Sprintf("%d lines, written again as %d", len(wantLines), len(gotLines))
 }
 
-// exchangeSchemaNames is the names the schema the head installs (SchemaJSON) declares, in its
-// order, as the exchange's tests read them: its built-in blocks, each of which an exchange writes an
-// envelope for, its inline nodes, which a body holds, its typed blocks and its marks. An element the
-// schema adds is among them, so each test that covers every one of them fails until its fixture
-// holds the new element.
 type exchangeSchemaNames struct {
 	builtIn, inline, typed, marks []string
 }
@@ -220,14 +186,8 @@ func installedExchangeSchema(t *testing.T) (BlockSchema, exchangeSchemaNames) {
 	return schema, names
 }
 
-// exchangeDelimiterText is a string attribute holding a line feed, both quotes, an ampersand, an
-// angle bracket, a backslash, text outside ASCII and the exchange's own delimiters: JSON escapes the
-// line feed, so the header stays one line, and the rest is written as it is.
 const exchangeDelimiterText = "Ünïcödé “q” \"quoted\" & <b> \\ ::::dispatch-node {}\n::::dispatch-children"
 
-// exchangeHeldValues is the values the schema fixture holds attribute, of the typed block named
-// block, in: every choice of an enum, both bools, an empty and a marked-up string, an empty list and
-// a full one, and for an actor, a timestamp or an ask, values of that kind's form.
 func exchangeHeldValues(t *testing.T, block string, attribute BlockAttribute) []any {
 	t.Helper()
 	switch attribute.Kind {
@@ -252,25 +212,22 @@ func exchangeHeldValues(t *testing.T, block string, attribute BlockAttribute) []
 			return []any{[]string{}, []string{"dispatch://CORE-1/artifact/plan-md#b-t1"}}
 		}
 		return []any{[]string{}, []string{"dispatch://CORE-1/spec#b-r1", "dispatch://CORE-1/artifact/plan-md#b-t1"}}
+	case BlockAttributeMinutes:
+		return []any{float64(1), float64(90), float64(contracts.MinutesAttributeMax)}
 	case BlockAttributeAsk:
 		return []any{"dispatch://CORE-1/ask/0b6f4c0e-3d1a-4f5e-9a7b-2c8d1e0f3a4b"}
+	case BlockAttributeIssue:
+		return []any{"dispatch://ACME-2"}
 	}
 	t.Fatalf("attribute %q of %s is of kind %q, which the schema fixture holds no value of", attribute.Name, block, attribute.Kind)
 	return nil
 }
 
-// exchangeVariant is one block of a typed block's type in the schema fixture: the attributes it
-// holds, under the name its id carries.
 type exchangeVariant struct {
 	name  string
 	attrs BlockValues
 }
 
-// exchangeAttributeVariants is the blocks of typ the schema fixture holds: one holding no
-// attribute, one holding null for each attribute a null reads as absent for (nullReadsAbsent), one
-// holding each attribute that has a schema default at that default, and as many holding every
-// attribute as the longest list of held values (exchangeHeldValues) has values, the i-th holding
-// each attribute's i-th value, so each value of each attribute stands in one block.
 func exchangeAttributeVariants(t *testing.T, typ BlockTypeSchema) []exchangeVariant {
 	t.Helper()
 	variants := []exchangeVariant{{name: "absent", attrs: BlockValues{}}}
@@ -302,9 +259,6 @@ func exchangeAttributeVariants(t *testing.T, typ BlockTypeSchema) []exchangeVari
 	return variants
 }
 
-// exchangeTypedContent is what a typed block of the type named name holds in the schema fixture: a
-// paragraph, which every content rule of the schema admits, with an ask's options after it and a
-// plan role's heading before it.
 func exchangeTypedContent(name string) string {
 	switch name {
 	case "ask":
@@ -319,11 +273,6 @@ func exchangeTypedMarkdown(name, id, fence string) string {
 	return fence + name + "{" + TypedBlockIDAttribute(id) + "}\n" + exchangeTypedContent(name) + "\n" + fence
 }
 
-// exchangeBuiltInMarkdown is, in the shared grammar the parser reads, front matter, a block of
-// every built-in class, every inline node, every mark a span writes, nested quotes and lists, task
-// items, a table whose columns are aligned, footnotes, text outside ASCII, and code and front
-// matter whose lines are shaped as every line of the exchange's grammar: its first line, an opening
-// line, a children line and a closing line, the longest of seven colons.
 const exchangeBuiltInMarkdown = "---\n" +
 	"title: Exchange ü\n" +
 	"::::dispatch-node {\"attrs\":{}}\n" +
@@ -367,11 +316,6 @@ const exchangeBuiltInMarkdown = "---\n" +
 	"\n" +
 	"[^n1]: The note ✓.\n"
 
-// exchangeSchemaFixture is the schema fixture: exchangeBuiltInMarkdown and, for each typed block of
-// the schema the head installs, a block of each of its variants (exchangeAttributeVariants), one
-// whose type names parents standing in a block of each, parsed by the shared parser with an id
-// outside ASCII minted for every block its markdown names none for, each typed block then given its
-// variant's attributes, and the shapes only a tree holds added (addExchangeOnlyShapes).
 func exchangeSchemaFixture(t *testing.T) *Node {
 	t.Helper()
 	variants := map[string]BlockValues{}
@@ -419,11 +363,6 @@ func exchangeSchemaFixture(t *testing.T) *Node {
 	return doc
 }
 
-// addExchangeOnlyShapes adds to doc what a tree holds and no markdown writes, which the exchange
-// carries: two empty paragraphs side by side, an empty quote, an empty list item, an empty code
-// block and code ending in two line feeds, an empty table row, a cell spanning two columns and two
-// rows with its widths, a third-level heading holding a line break, and the anchor marks no span
-// of markdown writes. Each block's id is outside ASCII.
 func addExchangeOnlyShapes(t *testing.T, doc *Node) {
 	t.Helper()
 	empty := func(id string) *Node { return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}} }
@@ -612,8 +551,6 @@ func TestExchangeInventoryCoversEverySchemaBlockAndAttribute(t *testing.T) {
 		}
 
 		exchange, _ := roundTripExchange(t, "the schema fixture", fixture)
-		// The code's longest line of colons is seven, so N is eight and the document's blocks open
-		// with nine.
 		if _, rest, _ := strings.Cut(exchange, "\n"); colonRun(rest) != 9 {
 			t.Errorf("the first block opens with %d colons, want 9: one more than N, which is one more than the longest run of colons opening a body's line", colonRun(rest))
 		}
@@ -629,14 +566,16 @@ func TestExchangePreservesAllIdentifiedStructuralNodes(t *testing.T) {
 		t.Parallel()
 		exchanged := map[string]bool{}
 		for _, named := range trees {
+			if holdsTextblockLedByHTML(named.tree) {
+				requireBlockHTMLRefusal(t, named.name, renderExchangeForTest(t, named.tree))
+				continue
+			}
 			_, read := roundTripExchange(t, named.name, named.tree)
 			Walk(read.Doc, func(node *Node) bool {
 				exchanged[node.Type] = true
 				return true
 			})
 		}
-		// The corpus holds every built-in class, list items, rows, cells and empty containers among
-		// them (empty-containers.md), so each is written as an envelope and read back from one.
 		for _, name := range names.builtIn {
 			if !exchanged[name] {
 				t.Errorf("no corpus document's exchange holds a %q", name)
@@ -659,9 +598,6 @@ func TestExchangePreservesAllIdentifiedStructuralNodes(t *testing.T) {
 		}
 	})
 
-	// The two controls change an exchange as a faulty codec would, and the comparison every case
-	// above rests on must name what changed; a control whose change does not take is a failure,
-	// not a pass.
 	byName := map[string]*Node{}
 	for _, named := range trees {
 		byName[named.name] = named.tree
@@ -698,9 +634,6 @@ func TestExchangePreservesAllIdentifiedStructuralNodes(t *testing.T) {
 	})
 }
 
-// smallExchangeDoc is a document of a paragraph outside ASCII, a list of one item, code holding a
-// line of three colons and ending in a line feed, and an empty paragraph, whose exchange
-// smallExchangeLines spells out byte for byte.
 func smallExchangeDoc() *Node {
 	return &Node{Type: "doc", Children: []*Node{
 		{Type: "paragraph", Attrs: Attrs{BlockID: Some("p-ü")}, Children: []*Node{{Type: "text", Text: "Grüße, 世界 😀"}}},
@@ -714,11 +647,6 @@ func smallExchangeDoc() *Node {
 	}}
 }
 
-// smallExchangeLines is smallExchangeDoc's exchange under exchangeTestHeader, one string a line,
-// written from the grammar rather than by the codec: the code's line of three colons makes N four,
-// so the document's blocks open with five colons, the list item with six and its paragraph with
-// seven; the list's and the empty paragraph's bodies are each one empty line, and the code's body is
-// its text, line feed and all, and the framing line feed after it.
 func smallExchangeLines() []string {
 	return []string{
 		`dispatch-exchange-v1 {"base":"tx-41","document":"CORE-1/spec"}`,
@@ -751,23 +679,21 @@ func smallExchangeLines() []string {
 	}
 }
 
-// The indexes in smallExchangeLines of the lines the refusal rows change, each named for what it
-// holds. Each row names the line its refusal names too, so a row that changed another line fails.
 const (
-	smallHeader               = 0  // the document's header
-	smallFirstBody            = 2  // the first paragraph's body
-	smallFirstChildren        = 3  // the first paragraph's children line
-	smallListOpening          = 5  // the list's opening line
-	smallListBody             = 6  // the list's body, one empty line
-	smallItemOpening          = 8  // the list item's opening line
-	smallItemParagraph        = 11 // the opening line of the item's paragraph
-	smallItemBody             = 12 // that paragraph's body
-	smallItemParagraphClosing = 14 // that paragraph's closing line
-	smallItemClosing          = 15 // the list item's closing line
-	smallCodeFirst            = 18 // the code's first line, three colons
-	smallLastOpening          = 23 // the empty paragraph's opening line
-	smallLastBody             = 24 // the empty paragraph's body, one empty line
-	smallLastClosing          = 26 // the empty paragraph's closing line, the exchange's last
+	smallHeader               = 0
+	smallFirstBody            = 2
+	smallFirstChildren        = 3
+	smallListOpening          = 5
+	smallListBody             = 6
+	smallItemOpening          = 8
+	smallItemParagraph        = 11
+	smallItemBody             = 12
+	smallItemParagraphClosing = 14
+	smallItemClosing          = 15
+	smallCodeFirst            = 18
+	smallLastOpening          = 23
+	smallLastBody             = 24
+	smallLastClosing          = 26
 )
 
 func joinExchangeLines(lines []string) string {
@@ -789,11 +715,6 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 		}
 	})
 
-	// A body is framed by one line feed and nothing else: each of these code texts is written
-	// between its opening line and its children line as it is, and read back to the same bytes, its
-	// real line feeds kept, while N grows past every run of colons opening one of its lines. Each
-	// row's delimiters hold colons counted by hand: N+1, where N is three, or one more than the
-	// longest run of colons opening a line of the text where that is more.
 	t.Run("framing", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {
@@ -848,13 +769,11 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 		}
 		small := joinExchangeLines(smallExchangeLines())
 		for _, row := range []struct {
-			name string
-			// text is the exchange the row reads, or change makes it of smallExchangeLines.
+			name   string
 			text   string
 			change func([]string) []string
 			want   error
-			// line is the line the refusal names, and 0 for one that names none.
-			line int
+			line   int
 		}{
 			{"another format version", "", replace(smallHeader, ExchangeFormat, "dispatch-exchange-v2"), ErrExchangeFormat, 0},
 			{"ordinary markdown", "Grüße, 世界 😀\n", nil, ErrExchangeFormat, 0},
@@ -884,8 +803,6 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 				`::::::::dispatch-node {"attrs":{},"id":"p9","kind":"node","revision":"","type":"paragraph"}`, ``, `::::::::dispatch-children`, `::::::::`,
 			), ErrExchange, 15},
 			{"a paragraph's body reading as a heading", "", set(smallItemBody, "# item"), ErrSchema, 13},
-			// The schema's content rule refuses the whole tree, once every envelope is read, so the
-			// refusal names the list and no line.
 			{"a list holding a quote", "", set(smallItemOpening, `::::::dispatch-node {"attrs":{},"id":"i1","kind":"node","revision":"r:i1","type":"blockquote"}`), ErrSchema, 0},
 			{"U+0000 in a body", "", set(smallFirstBody, "Grüße\x00"), ErrExchange, 3},
 			{"a byte that is not UTF-8", "", set(smallFirstBody, "Gr\xffße"), ErrExchange, 3},
@@ -912,9 +829,6 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 			}
 		}
 
-		// An escape in the document's header that decodes to U+0000 is refused, naming line 1,
-		// whether the exchange is read for its document or for none, as RenderExchange refuses to
-		// write that header: the text holds the escape and no U+0000 of its own.
 		escapedBase := joinExchangeLines(replace(smallHeader, `"base":"tx-41"`, `"base":"tx\u0000-41"`)(smallExchangeLines()))
 		escapedDocument := joinExchangeLines(replace(smallHeader, `"document":"CORE-1/spec"`, `"document":"CORE-1/spec\u0000"`)(smallExchangeLines()))
 		for _, row := range []struct {
@@ -936,11 +850,6 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 			}
 		}
 
-		// The stand-in definition of a footnote a body calls stands before the body, and goldmark
-		// continues a definition with a line indented four columns, across blank lines too. A body
-		// opening with such a line is refused, naming the body's line, whether the stand-in takes in
-		// all of it or only its first lines, which would be lost while the rest read as the
-		// paragraph. The body is the exchange's third line.
 		calling := renderExchangeForTest(t, &Node{Type: "doc", Children: []*Node{
 			{Type: "paragraph", Attrs: Attrs{BlockID: Some("p")}, Children: []*Node{{Type: "text", Text: "a"}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("n")}}}}},
 			{Type: "footnote_definition", Attrs: Attrs{BlockID: Some("d"), Core: FootnoteAttrs{Label: Some("n")}}, Children: []*Node{
@@ -962,6 +871,35 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 			}
 			if read.Doc != nil {
 				t.Errorf("%s: a refused exchange returns a tree", row.name)
+			}
+		}
+
+		atom := func(value string) *Node {
+			return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+		}
+		words := func(value string) *Node { return &Node{Type: "text", Text: value} }
+		hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
+		paragraph := func(children ...*Node) *Node {
+			return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some("p")}, Children: children}}}
+		}
+		for _, pair := range []struct {
+			name          string
+			first, second *Node
+		}{
+			{"A and B", paragraph(atom("<div>"), hardBreak, words("WORDS")), paragraph(atom("<div>\\\nWORDS"))},
+			{"C and D", paragraph(atom("<!-- -->")), paragraph(atom("<!--"), words(" -->"))},
+		} {
+			exchange := renderExchangeForTest(t, pair.first)
+			if other := renderExchangeForTest(t, pair.second); other != exchange {
+				t.Errorf("%s write two exchanges, so the pair shares no body: %s", pair.name, firstDifferentLine(exchange, other))
+				continue
+			}
+			read, err := ParseExchange(exchange, exchangeTestHeader.Document, NewWriteBudget())
+			if !errors.Is(err, ErrBlockHTML) || !strings.Contains(err.Error(), "block HTML is not accepted by Proof") {
+				t.Errorf("%s: ParseExchange of the exchange both write = %v, want the refusal of block HTML", pair.name, err)
+			}
+			if read.Doc != nil || read.Revisions != nil {
+				t.Errorf("%s: the exchange both write reads back as a tree, which one of the two is not", pair.name)
 			}
 		}
 	})
@@ -990,11 +928,6 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 			{"a base holding U+0000", smallExchangeDoc(), ExchangeHeader{Base: "tx\x00-41", Document: exchangeTestHeader.Document}, ErrExchange},
 			{"a document holding U+0000", smallExchangeDoc(), ExchangeHeader{Base: exchangeTestHeader.Base, Document: exchangeTestHeader.Document + "\x00"}, ErrExchange},
 			{"a tree outside the schema", &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{BlockID: Some("l")}, Children: []*Node{paragraph("p", "a")}}}}, exchangeTestHeader, ErrSchema},
-			// Validate refuses such an object on a typed block, as an attribute its type does not
-			// declare or a declared one of another kind, but not under a blockId key of its Block
-			// map, which undeclaredAttributes passes and validateAttributeValue holds to no kind. No
-			// writer outside tests builds that key (decodeBlockValues skips it), so the row puts the
-			// object on a mark.
 			{"a written mark's attribute holding U+0000 in a Y.Text attribute object", &Node{Type: "doc", Children: []*Node{paragraph("p", "a", Mark{
 				Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com")}, carried: carriedAttrs{"extra": crdt.Attributes{"note": "a\x00b"}}},
 			})}}, exchangeTestHeader, ErrSchema},
@@ -1016,8 +949,6 @@ func TestExchangeMetadataIsDataNotAuthority(t *testing.T) {
 		t.Parallel()
 		exchange := joinExchangeLines(smallExchangeLines())
 
-		// The header binds the exchange to its document: read for another, it is refused before
-		// anything else of it is read; read for none, its document is data the caller gets.
 		if _, err := ParseExchange(exchange, "CORE-2/spec", NewWriteBudget()); !errors.Is(err, ErrExchangeDocument) {
 			t.Errorf("an exchange of CORE-1/spec read for CORE-2/spec: ParseExchange = %v, want ErrExchangeDocument", err)
 		}
@@ -1029,9 +960,6 @@ func TestExchangeMetadataIsDataNotAuthority(t *testing.T) {
 			t.Errorf("an exchange read for no document names %+v, want %+v", unbound.Header, exchangeTestHeader)
 		}
 
-		// The base transaction and each revision are what the exchange says, checked against
-		// nothing and changing nothing the tree holds: every block of the exchanged document reads
-		// back with the revision its envelope writes, and no other.
 		bound := parseExchangeForTest(t, exchange)
 		stale := strings.NewReplacer(`"revision":"r:`, `"revision":"stale:`, `"base":"tx-41"`, `"base":"tx-1"`).Replace(exchange)
 		read := parseExchangeForTest(t, stale)
@@ -1053,16 +981,11 @@ func TestExchangeMetadataIsDataNotAuthority(t *testing.T) {
 			t.Errorf("the other revisions read back are %q, want %q", read.Revisions, wantStale)
 		}
 
-		// A kind is the schema's to say: a header naming another is refused, never read as a
-		// reclassification of the block.
 		if _, err := ParseExchange(strings.Replace(exchange, `"kind":"node","revision":"r:p2"`, `"kind":"typed block","revision":"r:p2"`, 1), "", NewWriteBudget()); !errors.Is(err, ErrExchange) {
 			t.Errorf("a paragraph named a typed block: ParseExchange = %v, want ErrExchange", err)
 		}
 	})
 
-	// The server's attributes, the ones markdown never carries among them, read back as the exchange
-	// holds them: the codec neither takes them off (StripServerOwnedAttrs) nor writes them into the
-	// canonical rendering, so which of them an import may keep is the importer's to judge.
 	t.Run("server attributes are values the exchange carries", func(t *testing.T) {
 		t.Parallel()
 		minted := 0
@@ -1110,34 +1033,33 @@ func TestExchangeMetadataIsDataNotAuthority(t *testing.T) {
 			}
 		}
 	})
-
-	// A staged element this build reads but may not create is read from an exchange as the tree
-	// holds it; the write path, not the codec, refuses to create it.
-	t.Run("a staged element is data, and creating it is the writer's", func(t *testing.T) {
-		t.Parallel()
-		minted := 0
-		doc, err := ParseWithBlockIDs(":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\nProbe the change.\n:::\n\n:::check{#k1 ci_repo=\"acme/widgets\"}\nRuns in CI.\n:::\n", func() string {
-			minted++
-			return fmt.Sprintf("b-%d", minted)
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, read := roundTripExchange(t, "the staged elements", doc)
-		canonical, err := Render(read.Doc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := ParseForWrite(canonical, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "cannot write it yet") {
-			t.Errorf("a write of the staged elements read from an exchange: ParseForWrite = %v, want the refusal of an element this build cannot write yet", err)
-		}
-	})
 }
 
-// Each row's weight is what ParseExchange charges its exchange, counted by hand from the weights
-// elementWeight gives; where the row's canonical Markdown makes the same blocks, it is also what
-// that markdown weighs (MeasureDocument). Each row is read with exactly its weight left in the
-// write, with one element less, and twice on one budget.
+//nolint:paralleltest // it installs the process-wide manifest of the build before the raise to 19.
+func TestAStagedElementOfAnExchangeIsDataAndCreatingItIsTheWriters(t *testing.T) {
+	restore, err := UseManifestForTest(manifestAsOf(t, 18))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	minted := 0
+	doc, err := ParseWithBlockIDs(":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\nProbe the change.\n:::\n\n:::check{#k1 ci_repo=\"acme/widgets\"}\nRuns in CI.\n:::\n", func() string {
+		minted++
+		return fmt.Sprintf("b-%d", minted)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, read := roundTripExchange(t, "the staged elements", doc)
+	canonical, err := Render(read.Doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseForWrite(canonical, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "cannot write it yet") {
+		t.Errorf("a write of the staged elements read from an exchange: ParseForWrite = %v, want the refusal of an element this build cannot write yet", err)
+	}
+}
+
 func TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode(t *testing.T) {
 	t.Parallel()
 	block := func(typeName, id string, children ...*Node) *Node {
@@ -1165,11 +1087,9 @@ func TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode(t *testing.T)
 		{Type: "footnote_definition", Attrs: Attrs{BlockID: Some("d"), Core: FootnoteAttrs{Label: Some("n")}}, Children: []*Node{block("paragraph", "dp", text("x"))}},
 	}
 	for _, row := range []struct {
-		name   string
-		blocks []*Node
-		weight int
-		// canonical says the row's canonical Markdown makes the same blocks, so it weighs what an
-		// upload of that markdown weighs.
+		name      string
+		blocks    []*Node
+		weight    int
 		canonical bool
 	}{
 		{"two empty paragraphs", []*Node{block("paragraph", "p1"), block("paragraph", "p2")}, 2 * blockWeight, false},
@@ -1218,8 +1138,6 @@ func TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode(t *testing.T)
 			if read.Doc != nil {
 				t.Error("an exchange refused for its elements returns a tree")
 			}
-			// One budget counts every exchange a write reads: the first of two fits, and the second
-			// takes the write one element past its bound.
 			shared := NewWriteBudget()
 			shared.elements.made = MaxDocumentElements - 2*row.weight + 1
 			if _, err := ParseExchange(exchange, exchangeTestHeader.Document, shared); err != nil {
@@ -1231,8 +1149,6 @@ func TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode(t *testing.T)
 		})
 	}
 
-	// Two envelopes of empty paragraphs, with one block's weight left in the write, are refused,
-	// though nothing in them is parsed.
 	t.Run("control/two-empty-paragraphs-past-the-last-block", func(t *testing.T) {
 		t.Parallel()
 		exchange := renderExchangeForTest(t, &Node{Type: "doc", Children: []*Node{block("paragraph", "p1"), block("paragraph", "p2")}})
@@ -1243,8 +1159,6 @@ func TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode(t *testing.T)
 		}
 	})
 
-	// A body of blank lines, from which the parser reads no block, reads as an empty paragraph and
-	// costs a block, as an empty body does.
 	t.Run("a body of blank lines", func(t *testing.T) {
 		t.Parallel()
 		lines := []string{
@@ -1282,10 +1196,6 @@ func TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode(t *testing.T)
 	})
 }
 
-// RenderExchange leaves the tree it writes as it was, so the tree's canonical rendering after an
-// exchange is the one before it; the exchange read back renders to that canonical Markdown and
-// those block offsets; and neither reader reads the other's form. That the canonical rendering's
-// bytes are those of a build without the exchange is held by the rendering's own pinned tests.
 func TestCanonicalRenderingIsUnchangedByExchangeSupport(t *testing.T) {
 	t.Parallel()
 	for _, named := range engineTrees(t) {
@@ -1307,20 +1217,21 @@ func TestCanonicalRenderingIsUnchangedByExchangeSupport(t *testing.T) {
 			if again != markdown || !reflect.DeepEqual(againOffsets, offsets) {
 				t.Errorf("the canonical rendering after an exchange differs from the one before it")
 			}
-			read := parseExchangeForTest(t, exchange)
-			readMarkdown, readOffsets, err := RenderWithBlockOffsets(read.Doc)
-			if err != nil {
-				t.Fatal(err)
+			if holdsTextblockLedByHTML(named.tree) {
+				requireBlockHTMLRefusal(t, named.name, exchange)
+			} else {
+				read := parseExchangeForTest(t, exchange)
+				readMarkdown, readOffsets, err := RenderWithBlockOffsets(read.Doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if readMarkdown != markdown {
+					t.Errorf("the canonical rendering of the exchange read back differs:\n got: %q\nwant: %q", readMarkdown, markdown)
+				}
+				if !reflect.DeepEqual(readOffsets, offsets) {
+					t.Errorf("the block offsets of the exchange read back differ:\n got: %+v\nwant: %+v", readOffsets, offsets)
+				}
 			}
-			if readMarkdown != markdown {
-				t.Errorf("the canonical rendering of the exchange read back differs:\n got: %q\nwant: %q", readMarkdown, markdown)
-			}
-			if !reflect.DeepEqual(readOffsets, offsets) {
-				t.Errorf("the block offsets of the exchange read back differ:\n got: %+v\nwant: %+v", readOffsets, offsets)
-			}
-			// Neither reader reads the other's form: the default parser refuses an exchange, whose
-			// delimiter lines are no typed block's, and the exchange's reader refuses canonical
-			// Markdown.
 			if _, err := Parse(exchange); !errors.Is(err, ErrSchema) {
 				t.Errorf("Parse of an exchange = %v, want a refusal of the schema", err)
 			}
@@ -1331,11 +1242,36 @@ func TestCanonicalRenderingIsUnchangedByExchangeSupport(t *testing.T) {
 	}
 }
 
-// A paragraph's or a heading's inline content travels as its canonical inline projection
-// (ExchangeFormat), so each shape the browser editor writes that the projection does not tell
-// apart reads back as the projection, spelled here by hand: the tree read back differs from the
-// stored tree in that block's text alone, renders to the same canonical Markdown, and is written
-// again to the same exchange.
+func holdsTextblockLedByHTML(tree *Node) bool {
+	held := false
+	Walk(tree, func(node *Node) bool {
+		held = exchangeBodyOf(node.Type) == exchangeInlineBody && len(node.Children) > 0 && ruledTextblockLead(node.Children[0])
+		return !held
+	})
+	return held
+}
+
+func ruledTextblockLead(first *Node) bool {
+	if first.Type != "html" {
+		return false
+	}
+	_, err := Parse(attrsOf[HTMLAttrs](first.Attrs.Core).Value.Value() + "\n")
+	return errors.Is(err, ErrBlockHTML)
+}
+
+func requireBlockHTMLRefusal(t *testing.T, name, exchange string) {
+	t.Helper()
+	read, err := ParseExchange(exchange, exchangeTestHeader.Document, NewWriteBudget())
+	switch {
+	case err == nil:
+		t.Errorf("%s: the exchange reads it back: the rule no longer holds, remove it (holdsTextblockLedByHTML)", name)
+	case !errors.Is(err, ErrBlockHTML) || !strings.Contains(err.Error(), "block HTML is not accepted by Proof"):
+		t.Errorf("%s: ParseExchange = %v, want the refusal of a textblock that starts with an html atom opening a block of HTML, %q", name, err, "block HTML is not accepted by Proof")
+	case read.Doc != nil || read.Revisions != nil:
+		t.Errorf("%s: a refused exchange returns a tree or revisions", name)
+	}
+}
+
 func TestExchangeReadsInlineContentBackAsItsCanonicalProjection(t *testing.T) {
 	t.Parallel()
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
@@ -1390,9 +1326,6 @@ func TestExchangeReadsInlineContentBackAsItsCanonicalProjection(t *testing.T) {
 	}
 }
 
-// Inline HTML on the line a hard break of the written tree opens, in each inline body, a heading's
-// included, reads back from an exchange as the written tree, and the tree read back writes the same
-// exchange (roundTripExchange).
 func TestExchangeKeepsAHardBreakBeforeInlineHTML(t *testing.T) {
 	t.Parallel()
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
@@ -1427,8 +1360,6 @@ func TestExchangeKeepsAHardBreakBeforeInlineHTML(t *testing.T) {
 	}
 }
 
-// withCore is a setter of a node's core attributes of type T: set changes a copy of them, which
-// the node then holds.
 func withCore[T CoreAttrs](set func(*T)) func(*Node) {
 	return func(node *Node) {
 		core := attrsOf[T](node.Attrs.Core)
@@ -1437,17 +1368,6 @@ func withCore[T CoreAttrs](set func(*T)) func(*Node) {
 	}
 }
 
-// A built-in block's attributes are held to the names and shapes its writers give them
-// (exchangeBuiltInAttributes). Values only the browser editor writes, an ordered item's label and
-// type, a heading's slug and a column's width, read back as the exchange holds them; every other
-// value is refused (ErrSchema), naming the line of its block's header, before anything renders it.
-// RenderExchange refuses each value in a stored tree too, naming the block, so no export writes an
-// exchange its import refuses. The first row is a level a heading's typed field does not hold
-// (coreHeadingLevel), which the tree carries as written and the rendering reads as 1, and the
-// second a value whose rendering would write blocks the tree does not hold. A value Go code sets
-// on a typed field itself, as SetHeadingLevel sets a level, reaches that field's own rule in
-// RenderExchange (the level, order, width and span rules), which refuses it, naming the block and
-// the value. No decode leaves such a level or order there (coreHeadingLevel, coreListOrder).
 func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 	t.Parallel()
 	paragraph := func(id, text string) *Node {
@@ -1471,8 +1391,6 @@ func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 	}}
 	exchange, _ := roundTripExchange(t, "the editor's attribute values", doc)
 	lines := strings.Split(exchange, "\n")
-	// refusedStored fails t unless RenderExchange refuses doc with set applied to block id
-	// (ErrSchema), naming the block and holding words.
 	refusedStored := func(name, id string, set func(*Node), words string) {
 		t.Helper()
 		stored := cloneNode(doc)
@@ -1537,9 +1455,6 @@ func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 		if read.Doc != nil {
 			t.Errorf("%s: a refused exchange returns a tree", row.name)
 		}
-		// The stored tree holding the value, as the typed attributes hold it once decoded as its JSON
-		// form is, as open decodes it: RenderExchange refuses it, naming the block, before it writes
-		// anything.
 		_, value, _ := strings.Cut(changed[opening], exchangeNodeMarker+" ")
 		var header exchangeEnvelopeHeader
 		if err := json.Unmarshal([]byte(value), &header); err != nil {
@@ -1568,12 +1483,6 @@ func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 	}
 }
 
-// exchangeAttributeFault names the first faulty attribute in byte order, whatever order the map
-// gives the attributes in: the empty name, which sorts first and which no block holds, before any
-// other, and otherwise the least of several faults, of a name or of a shape. Each row's attributes
-// are decoded into the typed attributes as their JSON form is, as open decodes them, which carries
-// a value its typed field does not hold, a level of 7 or an id of 1, as written. Each refusal is
-// held to naming that attribute and no other the block holds, whatever its wording.
 func TestExchangeNamesTheFirstFaultyAttributeInByteOrder(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1586,7 +1495,6 @@ func TestExchangeNamesTheFirstFaultyAttributeInByteOrder(t *testing.T) {
 		{"a fault of shape before one of name", map[string]any{"id": 1.0, "level": 2.0, "slug": "x"}, "id"},
 	} {
 		attrs := decodeNodeAttrs("heading", row.attrs, false, false)
-		// Go ranges over a map's keys in another order each time, so each row is asked many times.
 		for range 64 {
 			fault := exchangeAttributeFault("heading", attrs)
 			for name := range row.attrs {
@@ -1601,12 +1509,6 @@ func TestExchangeNamesTheFirstFaultyAttributeInByteOrder(t *testing.T) {
 	}
 }
 
-// A code language is read from an exchange, and written to one, only where the canonical Markdown
-// reads it back as written (fenceLanguageReadsBack). Each language taken is read back so: words
-// holding the characters the parser keeps as written, a backslash before a letter and an ampersand
-// that opens no character reference, one holding the other fence's character, and the empty
-// language the editor gives a bare fence, which the parser reads as null. Each language refused is
-// read back as another word by Parse, or refused.
 func TestExchangeTakesOnlyACodeLanguageTheCanonicalMarkdownReadsBack(t *testing.T) {
 	t.Parallel()
 	code := func(language string) *Node {
@@ -1642,14 +1544,6 @@ func TestExchangeTakesOnlyACodeLanguageTheCanonicalMarkdownReadsBack(t *testing.
 	}
 }
 
-// A cell's spans and widths are carried as the editor stores them, whatever the canonical
-// rendering writes of them: a colspan of 2000, which the editor keeps from a pasted table and the
-// rendering writes as maxColspan columns, with one width for each column it spans, as the editor's
-// column resizing writes them, over a body row of 2000 cells; and a rowspan of 65535 in a table of
-// one body row, which the rendering writes as the rows the table has left and the editor's table
-// plugin cuts to them on the table's next edit (fixTables). A cell's widths are carried too where
-// they are fewer or more than the columns it spans: a merge of two cells and a resize of their
-// column, made at once, store a colspan of 2 holding one width.
 func TestExchangeCarriesTheSpansTheEditorStores(t *testing.T) {
 	t.Parallel()
 	cell := func(typeName, id string, colspan, rowspan float64, colwidth Attr[[]float64]) *Node {
@@ -1697,6 +1591,143 @@ func TestExchangeCarriesTheSpansTheEditorStores(t *testing.T) {
 				row("table_row", "body", cells...),
 			}}
 			roundTripExchange(t, stored.name, &Node{Type: "doc", Children: []*Node{table}})
+		})
+	}
+}
+
+func TestExchangeKeepsCarriageReturnText(t *testing.T) {
+	t.Parallel()
+	for name, markdown := range map[string]string{
+		"after a hard break":      "a\\\n&#13;b\n",
+		"beside a delimiter pair": "a&#13; \\*!\\*\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			doc, err := Parse(markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc.Children[0].Attrs.BlockID = Some("p")
+			roundTripExchange(t, name, doc)
+		})
+	}
+}
+
+func TestWriteBackKeepsCarriageReturnsInLinksAndImages(t *testing.T) {
+	t.Parallel()
+	linked := func(href string, title Attr[string]) *Node {
+		return &Node{Type: "text", Text: "x", Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: title}}}}}
+	}
+	for _, test := range []struct {
+		name     string
+		inline   *Node
+		place    func(inline *Node) string
+		rendered string
+	}{
+		{
+			name:   "a link title (titleSuffix)",
+			inline: linked("u", Some("a\rb")),
+			place:  func(inline *Node) string { return linkOf(inline.Marks).title },
+		},
+		{
+			name:   "an image alt (imageAlt)",
+			inline: &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("u"), Alt: Some("a\rb"), Title: Null[string]()}}},
+			place:  func(inline *Node) string { return attrsOf[ImageAttrs](inline.Attrs.Core).Alt.Value() },
+		},
+		{
+			name:     "an image alt with a bracket (imageAlt's written form)",
+			inline:   &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("u"), Alt: Some("a].\rb"), Title: Null[string]()}}},
+			place:    func(inline *Node) string { return attrsOf[ImageAttrs](inline.Attrs.Core).Alt.Value() },
+			rendered: "![a\\].&#13;b](u)\n",
+		},
+		{
+			name:   "an image alt with a backslash before the carriage return (imageAlt's fallback)",
+			inline: &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("u"), Alt: Some("a\\\rb"), Title: Null[string]()}}},
+			place:  func(inline *Node) string { return attrsOf[ImageAttrs](inline.Attrs.Core).Alt.Value() },
+		},
+		{
+			name:   "a link destination after a backslash (escapeDestination)",
+			inline: linked("a\\\rb", Null[string]()),
+			place:  func(inline *Node) string { return linkOf(inline.Marks).href },
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			want := test.place(test.inline)
+			placed := func(read *Node) (string, bool) {
+				if len(read.Children) != 1 || len(read.Children[0].Children) != 1 || read.Children[0].Children[0].Type != test.inline.Type {
+					return "", false
+				}
+				return test.place(read.Children[0].Children[0]), true
+			}
+			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some("p")}, Children: []*Node{test.inline}}}}
+			markdown := mustRender(t, doc)
+			if test.rendered != "" && markdown != test.rendered {
+				t.Errorf("Render() = %q, want %q", markdown, test.rendered)
+			}
+			written, err := ParseForWrite(markdown, nil)
+			if err != nil {
+				t.Fatalf("ParseForWrite(%q) = %v", markdown, err)
+			}
+			if got, ok := placed(written); !ok || got != want {
+				t.Errorf("ParseForWrite(%q) reads back %q (as one %s: %v), want %q", markdown, got, test.inline.Type, ok, want)
+			}
+			exchange, read := roundTripExchange(t, test.name, doc)
+			if got, ok := placed(read.Doc); !ok || got != want {
+				t.Errorf("the exchange %q reads back %q (as one %s: %v), want %q", exchange, got, test.inline.Type, ok, want)
+			}
+		})
+	}
+}
+
+func TestWriteBackKeepsABackslashBeforeWhiteSpaceInAFootnoteLabel(t *testing.T) {
+	t.Parallel()
+	paragraph := func(id string, children ...*Node) *Node {
+		return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}, Children: children}
+	}
+	alone := func(definition *Node) *Node { return definition }
+	inItem := func(definition *Node) *Node {
+		item := &Node{
+			Type:     "list_item",
+			Attrs:    Attrs{BlockID: Some("i"), Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(true)}},
+			Children: []*Node{paragraph("i-p"), definition},
+		}
+		return &Node{Type: "bullet_list", Attrs: Attrs{BlockID: Some("l"), Core: BulletListAttrs{Spread: Some(true)}}, Children: []*Node{item}}
+	}
+	for _, test := range []struct {
+		name, label string
+		place       func(definition *Node) *Node
+		laterLine   bool
+	}{
+		{"a backslash before a space (escapeFootnoteLabel)", "a\\ b", alone, false},
+		{"a backslash before a carriage return (escapeFootnoteLabel)", "a\\\rb", alone, false},
+		{"a backslash before a space, defined on a later line (escapeFootnoteLabel)", "a\\ b", inItem, true},
+		{"a backslash before a carriage return, defined on a later line (escapeFootnoteLabel)", "a\\\rb", inItem, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			label := FootnoteAttrs{Label: Some(test.label)}
+			reference := &Node{Type: "footnote_reference", Attrs: Attrs{Core: label}}
+			definition := &Node{Type: "footnote_definition", Attrs: Attrs{BlockID: Some("d"), Core: label}, Children: []*Node{
+				paragraph("d-p", &Node{Type: "text", Text: "d"}),
+			}}
+			doc := &Node{Type: "doc", Children: []*Node{paragraph("p", &Node{Type: "text", Text: "x"}, reference), test.place(definition)}}
+			want := []string{test.label, test.label}
+			markdown := mustRender(t, doc)
+			if later := strings.Contains(markdown, "]:\n"); later != test.laterLine {
+				t.Fatalf("Render() = %q opens the definition on the line after its marker: %v, want %v", markdown, later, test.laterLine)
+			}
+			written, err := ParseForWrite(markdown, nil)
+			if err != nil {
+				t.Fatalf("ParseForWrite(%q) = %v", markdown, err)
+			}
+			if got := footnoteLabelsInDocument(written); !slices.Equal(got, want) {
+				t.Errorf("ParseForWrite(%q) reads back the labels %q, want %q", markdown, got, want)
+			}
+			exchange, read := roundTripExchange(t, test.name, doc)
+			if got := footnoteLabelsInDocument(read.Doc); !slices.Equal(got, want) {
+				t.Errorf("the exchange %q reads back the labels %q, want %q", exchange, got, want)
+			}
 		})
 	}
 }

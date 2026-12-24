@@ -4,6 +4,7 @@ import type { MentionFieldHandle } from "./MentionField";
 
 export function useComposerFocus(
   autoFocus: boolean,
+  takeAutoFocus: (() => boolean) | undefined,
   field: RefObject<MentionFieldHandle | null>,
   optionCount: number,
   optionLabelFields: RefObject<Array<MentionFieldHandle | null>>,
@@ -12,9 +13,10 @@ export function useComposerFocus(
   const autoFocused = useRef(false);
   useEffect(() => {
     if (!autoFocus || autoFocused.current) return;
+    if (takeAutoFocus !== undefined && !takeAutoFocus()) return;
     autoFocused.current = true;
     field.current?.textarea()?.focus();
-  }, [autoFocus, field]);
+  }, [autoFocus, field, takeAutoFocus]);
   useEffect(() => {
     if (focusAddedOptionRef.current) {
       optionLabelFields.current[optionCount - 1]?.textarea()?.focus();

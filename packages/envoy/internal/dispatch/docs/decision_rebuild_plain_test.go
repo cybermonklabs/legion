@@ -1,10 +1,5 @@
 //go:build !race
 
-// The decisions step reaches the upload's rebuild only past maxUpdateItems, the fixed decode cap
-// of 1 << 20 items. This history cannot shrink under the race detector. The full-size proof and
-// its controls run in envoy-go-race-impossible's existing plain step; upload_rebuild_test.go keeps
-// the shared rebuild's concurrent paths under the detector.
-
 package docs
 
 import (
@@ -27,26 +22,28 @@ import (
 // rolls the issue's whole pass back, without retirement or lost debt. Once it leaves, the pass
 // converts every section, retires the decisions document and owes nothing. Every saved version,
 // existing block id, comment anchor and margin record survives the spec's rebuilt history.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it holds a history of about a million CRDT items, as the upload regression does.
 func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testing.T) {
-	// Not parallel: it holds a history of about a million CRDT items, as the upload regression does.
 	const (
 		kept      = "Kept paragraph."
 		seed      = "# Spec\n\n" + kept + "\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n"
 		commentID = "00000000-0000-4000-8000-000000000049"
 		paragraph = "Each reading stays in the database."
 		other     = "We write no file beside the database."
+
+		historyParagraphs    = 12288
+		conversionParagraphs = 256
 	)
 	issue := newRestoreIssue(t, seed+"\nThe first saved version keeps this sentence.\n")
 	issue.replaceAsPerson(issue.spec, seed)
 	service := issue.service
 	ctx := context.Background()
-	// The rollback assertions compare stored rows, so no background fold may change them.
 	resume := service.compactions.pause(ctx)
 	defer resume()
 	versioned := NewPgVersioned(service.store)
-	// The fixture's settlement leaves the spec's room resident in this process, which the rebuild
-	// refuses as an open room (roomOpenHere). The history below is stored beside no room, as no
-	// editor holds a document that has gone this long between writes.
 	if service.srv.GetDoc(issue.spec) != nil {
 		if err := closeRoomJoined(t, service, issue.spec, true); err != nil {
 			t.Fatalf("close the spec's room: %v", err)
@@ -54,10 +51,6 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		waitForNoLiveDocument(t, service, issue.spec)
 	}
 
-	// Grow the actual spec, not an unrelated seed: ParseForWrite carries its block ids through
-	// every version, and Update writes each over the preceding tree, as the upload fixture does.
-	// Store the versions as separate, individually decodable updates. The last returns to the
-	// spec's own seeded text, with enough deleted items left that the conversion crosses the cap.
 	loaded := loadDocument(t, versioned, issue.spec)
 	writer := crdt.New(crdt.WithClientID(7))
 	if err := crdt.ApplyUpdateV1(writer, crdt.EncodeStateAsUpdateV1(loaded.Doc, nil), nil); err != nil {
@@ -94,47 +87,62 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		}
 		return count
 	}
-	version := func(index int) string {
-		return seed + "\n" + strings.Repeat(string(rune('a'+index%26))+"\n\n", 4096)
+	version := func(index, paragraphs int) string {
+		return seed + "\n" + strings.Repeat(string(rune('a'+index%26))+"\n\n", paragraphs)
 	}
-	const margin = 256 // Room for the original seed, the final short version and the comment.
-	write(version(0))
+	const margin = 256
+	write(version(0, historyParagraphs))
 	first := items()
-	write(version(1))
-	added := items() - first
+	write(version(1, historyParagraphs))
+	second := items()
+	if second <= first || (second-first)%historyParagraphs != 0 {
+		t.Fatalf("the first two history versions hold %d and %d added items, want positive whole-item growth per paragraph", first, second)
+	}
+	added := second - first
+	itemsPerParagraph := added / historyParagraphs
 	versions := 1 + int((maxUpdateItems-margin-first)/added)
 	for index := 2; index < versions; index++ {
-		write(version(index))
+		write(version(index, historyParagraphs))
 	}
-	if count := items(); count > maxUpdateItems-margin || count+added <= maxUpdateItems-margin {
+	count := items()
+	if count > maxUpdateItems-margin || count+added <= maxUpdateItems-margin {
 		t.Fatalf("%d versions left %d added items, %d each, want less than one version below %d", versions, count, added, maxUpdateItems-margin)
 	}
+	partialParagraphs := int((maxUpdateItems - margin - count) / itemsPerParagraph)
+	write(version(versions, partialParagraphs))
 	write(seed)
+	if count := items(); count > maxUpdateItems-margin || count+itemsPerParagraph <= maxUpdateItems-margin {
+		t.Fatalf("the history after %d full versions and %d partial paragraphs holds %d added items, want within one paragraph's %d items below %d", versions, partialParagraphs, count, itemsPerParagraph, maxUpdateItems-margin)
+	}
 	writer, tree, fragment = nil, nil, nil
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedMarkQuote(service, issue.spec, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, kept, nil); err != nil {
-		t.Fatalf("mark the spec's comment anchor: %v", err)
-	}
 	anchor, err := json.Marshal(model.Anchor{ArtifactID: issue.spec, MarkID: commentID, Version: 2, Quote: kept})
 	if err != nil {
 		t.Fatalf("encode the spec's comment anchor: %v", err)
 	}
-	if _, err := issue.database.Pool.Exec(ctx, `
-		insert into comments (id, issue_key, author, body, anchor)
-		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
-	`, commentID, anchor); err != nil {
-		t.Fatalf("create the spec's anchored comment: %v", err)
-	}
-	if err := joinedProjectMark(service, issue.spec, commentID, MarkRecord{Kind: "comment", By: "user:alice", Text: "Anchored comment"}, alice); err != nil {
-		t.Fatalf("write the spec's comment margin record: %v", err)
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		if _, err := service.MarkQuote(ctx, issue.spec, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, kept, nil); err != nil {
+			return err
+		}
+		tx, _ := txFromContext(ctx)
+		if _, err := tx.Exec(ctx, `
+			insert into comments (id, issue_key, author, body, anchor)
+			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
+		`, commentID, anchor); err != nil {
+			return err
+		}
+		return service.ProjectMark(ctx, issue.spec, commentID, MarkRecord{Kind: "comment", By: "user:alice", Text: "Anchored comment"}, alice)
+	}); err != nil {
+		t.Fatalf("write the spec's comment anchor, row and margin record: %v", err)
 	}
 
-	// A successful load is not enough: establish that the current whole state is decodable too.
-	// The refused state below is the write's RESULT, not an inherently undecodable fixture.
 	loaded = loadDocument(t, versioned, issue.spec)
 	if refusal := refuseUndecodable(loaded.Doc); refusal != nil {
 		t.Fatalf("the spec's history is refused before the decisions step writes anything: %v", refusal)
+	}
+	if count := loaded.Doc.StructCount(); count < maxUpdateItems-margin || count >= maxUpdateItems {
+		t.Fatalf("the loadable spec holds %d items, want at least %d and strictly below the unchanged decode cap of %d", count, maxUpdateItems-margin, maxUpdateItems)
 	}
 	before, err := treeOf(loaded.Doc)
 	if err != nil {
@@ -147,13 +155,10 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	marginBefore := loaded.Doc.GetMap(marksMapName).Entries()
 	before, loaded = nil, LoadedDocument{}
 
-	// Twice a history version's paragraphs makes this write pass the cap whatever remainder
-	// the history left below it, just as TestAnUploadPastTheDecodeCapRebuildsTheDocument does.
-	body := strings.Repeat(paragraph+"\n\n", 8192)
+	body := strings.Repeat(paragraph+"\n\n", conversionParagraphs)
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 		"## Keep each reading\n\n"+body+"## Keep files out\n\n"+other+"\n")
 	drainBlockIndex(t, service, "the complete decisions document before conversion")
-	// JSONB's stable spelling captures each complete saved row, including persisted metadata.
 	versionsOf := func(document string) map[int]string {
 		t.Helper()
 		rows, err := issue.database.Pool.Query(ctx, `select number, to_jsonb(v)::text from artifact_versions v where artifact_id = $1 order by number`, document)
@@ -211,7 +216,6 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		if err != nil || len(pass.Done) != 0 || len(pass.Left) != 0 || len(pass.Failed) != 1 || pass.Failed[0].Issue != "DOC-1" {
 			t.Fatalf("the pass beside a silent process answered %+v (%v), want DOC-1 alone failed and no conversion committed", pass, err)
 		}
-		// Report rollback and debt independently, even if the refusal names the wrong cause.
 		if isRetired := readRetired(t, issue.database, decisions); isRetired {
 			t.Error("the refused pass retired the decisions document, want it still live")
 		}
@@ -244,8 +248,8 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	}
 	issue.requireRetiredAndOwedNothing(decisions)
 	markdown := issue.latest(issue.spec)
-	if count := strings.Count(markdown, paragraph); count != 8192 || !strings.Contains(markdown, other) {
-		t.Fatalf("the spec's newest version holds %d of 8192 reading paragraphs and the other decision %v, want every section's words", count, strings.Contains(markdown, other))
+	if count := strings.Count(markdown, paragraph); count != conversionParagraphs || !strings.Contains(markdown, other) {
+		t.Fatalf("the spec's newest version holds %d of %d reading paragraphs and the other decision %v, want every section's words", count, conversionParagraphs, strings.Contains(markdown, other))
 	}
 	if after := versionsOf(issue.spec); len(after) != len(saved)+1 {
 		t.Fatalf("the spec now has %d saved versions, want its %d earlier versions and the conversion's", len(after), len(saved))
@@ -303,4 +307,15 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	if _, listed := retired[7]; !listed {
 		t.Errorf("the spec's retired clients are %v, want the replaced history's client 7 among them", retired)
 	}
+}
+
+func heldBlockIDs(tree *pmdoc.Node) map[string]struct{} {
+	ids := map[string]struct{}{}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" {
+			ids[id] = struct{}{}
+		}
+		return true
+	})
+	return ids
 }

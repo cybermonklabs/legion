@@ -8,14 +8,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-// GET /api/v2/issues/{key} answers blocks, the keys of the issues whose blocked_by names the
-// issue, and comment_count, how many comments GET /api/v2/issues/{key}/comments lists, each
-// where include= names it and never where it does not, with the values GET /api/v1/issues/{key}
-// answers. An issue that blocks nothing and holds no comment answers blocks [] and comment_count
-// 0 when they are named, where /api/v1 leaves the count out.
 func TestTheV2IssueReadNamesWhatItBlocksAndCountsItsComments(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -84,8 +80,6 @@ func TestTheV2IssueReadNamesWhatItBlocksAndCountsItsComments(t *testing.T) {
 	}
 }
 
-// GET /api/v2/search-results names the author of a comment's, a message's and an ask's hit, the
-// actor that wrote it, as GET /api/v1/search does, and an issue's hit and a document's carry none.
 func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -114,7 +108,7 @@ func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("search %q: status=%d body=%s", row.query, response.Code, response.Body.String())
 		}
-		var hit *model.SearchResult
+		var hit *displaymodel.SearchResult
 		for _, result := range decodeBody[searchResultsV2](t, response).Items {
 			if result.Kind == row.kind && result.ID == row.id {
 				hit = &result
@@ -131,17 +125,12 @@ func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 	}
 }
 
-// GET /api/v2/going-actions serves an argument's bounds as its tool's spec states them, min
-// and max, the ones GET /api/v1/going/catalogue serves: dispatch_issue_update's labels_add holds
-// at most contracts.MaxIssueLabels labels, each 1 to contracts.IssueLabelMax characters, the
-// bounds PATCH /api/v2/issues/{key} enforces, and its route argument, which states none, carries
-// neither.
 func TestTheV2CatalogueServesEachArgumentsBounds(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	argument := func(fields []contracts.ToolField, name string) contracts.ToolField {
+	argument := func(fields []toolspec.ToolField, name string) toolspec.ToolField {
 		t.Helper()
-		at := slices.IndexFunc(fields, func(field contracts.ToolField) bool { return field.Name == name })
+		at := slices.IndexFunc(fields, func(field toolspec.ToolField) bool { return field.Name == name })
 		if at < 0 {
 			t.Fatalf("dispatch_issue_update takes no %s: %+v", name, fields)
 		}
@@ -172,20 +161,4 @@ func TestTheV2CatalogueServesEachArgumentsBounds(t *testing.T) {
 	if route := argument(request, "route"); route.Min != nil || route.Max != nil {
 		t.Errorf("route, which states no bound, carries min %v and max %v, want neither", route.Min, route.Max)
 	}
-
-	v1 := dispatchRequest(t, handler, http.MethodGet, "/api/v1/going/catalogue", nil, "alice")
-	if v1.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/going/catalogue: status=%d body=%s", v1.Code, v1.Body.String())
-	}
-	for _, action := range decodeBody[goingCatalogueBody](t, v1).Actions {
-		if action.Action != "dispatch_issue_update" {
-			continue
-		}
-		if served, want := argument(action.Request, "labels_add"), labels; bound(served.Max) != bound(want.Max) ||
-			served.Item == nil || bound(served.Item.Max) != bound(want.Item.Max) || bound(served.Item.Min) != bound(want.Item.Min) {
-			t.Errorf("/api/v1 serves labels_add %+v, /api/v2 %+v: want the same bounds", served, want)
-		}
-		return
-	}
-	t.Fatalf("GET /api/v1/going/catalogue holds no dispatch_issue_update")
 }

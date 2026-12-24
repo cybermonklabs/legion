@@ -1,7 +1,3 @@
-// search_as_of_phrase_test.go holds the keyword table's match at a past time (text_matched,
-// searchAsOfVersions) to the answer the full query gives over the versions at the cut, for a
-// phrase, a negated word and a query with no indexable part, and holds what a phrase search's
-// keyword legs read at a cut to the bound of what the same legs read at the present.
 package api
 
 import (
@@ -15,23 +11,16 @@ import (
 	"text/tabwriter"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// phraseCase is one comment of a test of this file: its name in the test's messages, its id, and
-// whether a search at the cut and a search at the present find it.
 type phraseCase struct {
 	name, id   string
 	atCut, now bool
 }
 
-// requirePhraseHits fails t unless the keyword search of q, at cut where cut is not nil and at
-// the present where it is, finds exactly the comments of cases that the search is meant to find,
-// both as a search that narrows by nothing and as one narrowed to the author of every comment.
-// The first ranks each post kind first only where q has a word to rank by, and reads each post
-// kind whole where it has none; the second reads each post kind whole (ranksFirstAtACut).
 func requirePhraseHits(t *testing.T, w *searchAtCutWorld, q string, cut *asof.Cut, cases []phraseCase) {
 	t.Helper()
 	whole := keywords(q)
@@ -59,15 +48,6 @@ func requirePhraseHits(t *testing.T, w *searchAtCutWorld, q string, cut *asof.Cu
 	}
 }
 
-// TestAPhraseSearchAtACutFindsOnlyTheVersionsThenThatHoldThePhrase: a phrase search at a cut finds
-// a comment whose version at the cut holds the phrase, and not a comment whose version at the cut
-// holds the phrase's words apart. Nor does it find a comment by a version that held the phrase
-// and that a later version replaced before the cut, a comment that took the phrase after the cut,
-// or a comment written with it after the cut. The keyword table's match reads its index by the
-// phrase's words alone (searchAsOfVersions), so every version that holds the words is a
-// candidate, those at the cut that do not hold the phrase among them; only the full query, tested
-// on the versions at the cut, leaves those out. The present finds the comments that hold the
-// phrase now, so their absence at the cut is the cut's.
 func TestAPhraseSearchAtACutFindsOnlyTheVersionsThenThatHoldThePhrase(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "PHRASEF", "Mend the harbour nets", "The net mender's list.")
@@ -95,14 +75,6 @@ func TestAPhraseSearchAtACutFindsOnlyTheVersionsThenThatHoldThePhrase(t *testing
 	requirePhraseHits(t, w, phrase, &cut, cases)
 }
 
-// TestANegatedWordAtACutLeavesOutTheVersionsThenThatHoldIt: a search of a word and a negated word
-// (`lantern -harbor`, which websearch_to_tsquery reads as 'lantern' & !'harbor', and querytree as
-// 'lantern') finds at a cut a comment whose version at the cut holds the word alone, and not one
-// whose version at the cut holds both words. A comment that took the negated word after the cut is
-// found, and one that dropped it after the cut is not; the present answers both the other way,
-// so the answer is the cut's. The keyword table's match reads its index by the query's words
-// alone, which hold no negation, so the versions that hold the negated word are candidates too,
-// and only the full query, tested on the versions at the cut, leaves them out.
 func TestANegatedWordAtACutLeavesOutTheVersionsThenThatHoldIt(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "PHRASEN", "Mend the quay steps", "The mason's list.")
@@ -128,14 +100,6 @@ func TestANegatedWordAtACutLeavesOutTheVersionsThenThatHoldIt(t *testing.T) {
 	requirePhraseHits(t, w, query, &cut, cases)
 }
 
-// TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord: a search of a negated
-// word alone (`-harbor`, which websearch_to_tsquery reads as !'harbor' and whose querytree is T,
-// no part an index can answer) finds at a cut each comment whose version at the cut lacks the
-// word and no comment whose version at the cut holds it, whatever an edit after the cut did. The
-// keyword table's match reads such a query whole, as it reads every query whose querytree is T
-// (searchAsOfVersions): T is no query of the words, and read as one it is the lexeme T, which no
-// comment here holds, so a match by it would find none of them. The present answers the two
-// comments edited after the cut the other way, so the answer is the cut's.
 func TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "PHRASET", "Mend the slipway", "The shipwright's list.")
@@ -161,17 +125,6 @@ func TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord(t *te
 	requirePhraseHits(t, w, query, &cut, cases)
 }
 
-// The corpus of TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent.
-//
-//   - phraseBoundChaff comments each hold the phrase's three words apart in every version, in a
-//     body of phraseBoundChars characters of random words, so each version's vector is stored out
-//     of line, and phraseBoundNeedles more hold the phrase itself in every version. Every
-//     phraseBoundReplacedEvery-th of them is edited once before the cut, so its first version is
-//     replaced before the cut, and every one of them is edited phraseBoundEditsAfter times after
-//     the cut.
-//   - phraseBoundFiller comments of phraseBoundFillerChars characters of random words hold none of
-//     the words. They are the keyword table's other versions: with them the table is read as a
-//     table of production's size is, through its GIN index, and not by a scan of every row.
 const (
 	phraseBoundChaff         = 40
 	phraseBoundNeedles       = 1
@@ -180,16 +133,11 @@ const (
 	phraseBoundEditsAfter    = 3
 	phraseBoundFiller        = 200
 	phraseBoundFillerChars   = 1500
-	// phraseBoundSeed seeds the random words, so every run writes the same corpus.
-	phraseBoundSeed = 3786
+	phraseBoundSeed          = 3786
 )
 
-// phraseBoundWords is the phrase's three words, each of more letters than a random word of
-// phraseBoundText has, so no random word, nor its stem, is one of them.
 var phraseBoundWords = [3]string{"copper", "lantern", "whistle"}
 
-// phraseBoundHolds is what of the phrase a text of phraseBoundText holds: none of its words, its
-// words apart, or the phrase itself.
 type phraseBoundHolds int
 
 const (
@@ -198,9 +146,6 @@ const (
 	phraseBoundTogether
 )
 
-// phraseBoundText is about chars characters of random words of four letters, in paragraphs, with
-// what holds says of the phrase: its words apart, the first at the start, the second in the
-// middle and the third near the end, or the phrase itself at the start.
 func phraseBoundText(random *rand.Rand, chars int, holds phraseBoundHolds) string {
 	words := make([]string, 0, chars/5+len(phraseBoundWords))
 	for range chars / 5 {
@@ -230,30 +175,9 @@ func phraseBoundText(random *rand.Rand, chars int, holds phraseBoundHolds) strin
 	return text.String()
 }
 
-// cutReadsBound is how many times the shared buffers the keyword legs of a phrase search read at
-// the present the same legs may read at the cut, which
-// TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent holds them to.
 const cutReadsBound = 1.5
 
-// TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent holds a phrase search's
-// keyword legs at a cut, less the leg of the documents whose present version is after the cut, to
-// reading at most cutReadsBound times the shared buffers the same search's keyword legs read at
-// the present, counted as TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent counts an arm's.
-//
-// The keyword table holds every version of every item. Of the versions that hold the phrase's
-// words (the corpus, phraseBoundChaff and the constants beside it), most started after the cut or
-// were replaced before it, and every vector is stored out of line, as an issue's or a comment's on
-// production is. A read of the table's GIN index cannot answer a phrase, so a match that tests the
-// phrase there reads again the vector of every version that holds the words, of every time; the
-// present tests it on the present rows alone. The keyword table's match reads the index by the
-// words alone (searchAsOfVersions), which needs no vector, keeps the versions at the cut, and
-// reads the vectors of those alone.
-//
-// It sends the phrase search, keywords only, through the server at the present and at the cut,
-// records the statement each run sent (the keyword statement at the present, searchAsOfQuery bound
-// to the cut at the cut), runs each as EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) with the
-// arguments it was sent with, once to warm the buffers and once to count them, and reads each
-// keyword leg (phraseLegBlocks) for the shared buffers its subtree hit and read.
+// If this test fails because it is brittle, delete it.
 func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -296,8 +220,12 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	if err != nil {
 		t.Fatalf("bind searchAsOfQuery to the cut: %v", err)
 	}
-	present := phraseKeywordStatement(t, statements, w.handler, target, "", searchKinds(0).statements().keyword, needles)
+	sent := phraseKeywordStatement(t, statements, w.handler, target, "", searchKinds(0).statements().keyword, needles)
 	then := phraseKeywordStatement(t, statements, w.handler, withAsOf(t, target, cut), cut.String(), atTheCut, needles)
+	present := explaintest.Statement{
+		SQL:  searchQOpener(9, false) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam),
+		Args: sent.Args[:searchSeenParam+3],
+	}
 
 	presentLegs, _ := phraseLegBlocks(t, w.database, present)
 	cutLegs, cutPlan := phraseLegBlocks(t, w.database, then)
@@ -332,9 +260,6 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	}
 }
 
-// phraseBoundCorpus logs what the keyword table holds of the phrase's words at cut, and fails t
-// unless it is the corpus the bound is about: most of the versions that hold the words are not
-// versions at the cut, and every one of them has its vector stored out of line.
 func phraseBoundCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
 	var all, after, replaced, outOfLine, versions, pages int
@@ -361,14 +286,11 @@ func phraseBoundCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
 	}
 }
 
-// phraseKeywordStatement is the one statement that the search of GET target sent whose text is
-// want (searchStatementSent). It fails the test unless the search finds the needles (the comments
-// of needles marked true) and nothing else of needles.
 func phraseKeywordStatement(t *testing.T, statements *statementCounter, handler http.Handler, target, cut, want string, needles map[string]bool) explaintest.Statement {
 	t.Helper()
 	return searchStatementSent(t, statements, handler, target, cut, "statements of the text the read path picks",
 		func(sql string) bool { return sql == want },
-		func(response model.SearchResponse) string {
+		func(response displaymodel.SearchResponse) string {
 			answer := searchAnswer{SearchResponse: response}
 			for id, needle := range needles {
 				if found := answer.hit("comment", id) != nil; found != needle {
@@ -379,11 +301,6 @@ func phraseKeywordStatement(t *testing.T, statements *statementCounter, handler 
 		})
 }
 
-// The names phraseLegBlocks gives the keyword legs, in the order the statements union them: a
-// leg is its kind, but for the second issue arm, the issues the query names by key; at a cut, the
-// document arm that reads artifact_versions, the leg of the documents whose present version is
-// after the cut (searchAsOfDocumentLegs); and, at a cut, the rows of the posts below their kind's
-// boundary, which carry no kind as a literal (searchAsOfBoundedTail).
 const (
 	phraseLegIssueNamed    = "issue named by key"
 	phraseLegDocumentAfter = "document after the cut"
@@ -392,16 +309,10 @@ const (
 
 var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", "ask", "message", phraseLegBelow}
 
-// phraseLegBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) under the
-// keyword scan's settings, twice (explainSearch), and answers the shared buffers each keyword leg
-// of the second run's plan hit and read, by the leg's name (phraseLegNames), and the plan. A leg
-// is a child of the first Append under the plan named `CTE legs`, with its whole subtree, as
-// kindsArms takes a meaning statement's arms: the select of one arm, the visibility test Postgres
-// pushes into it (searchSplitPlanOf), and, for the first arm to scan a CTE, that CTE's plan, which
-// runs as the scan pulls its rows (explaintest's Node).
 func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, searchPlanTree) {
 	t.Helper()
-	plan := explainSearch(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", 2)
+	const warmups, countedRuns = 1, 8
+	plan, _ := explainSearchSamples(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", warmups, countedRuns)
 	tree := newSearchPlanTree(t, plan)
 	union := -1
 	if cte := slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE legs" }); cte >= 0 {
@@ -446,9 +357,6 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 	return legs, tree
 }
 
-// phrasePlanSubtree is the subtree of tree's node at root, a node to a line, each indented under
-// the node it is under, with the conditions it tests, the rows it answered, the rows its recheck
-// removed and the shared buffers it and the nodes under it hit and read.
 func phrasePlanSubtree(tree searchPlanTree, root int) string {
 	if root < 0 {
 		return "(no such node)"

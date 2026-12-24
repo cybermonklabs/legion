@@ -50,6 +50,7 @@ func (g *goneOnFirstAsk) States(ctx context.Context, _ []string) (map[string]pro
 // (fallbackUnreadMessage). Each row of the table is a different read of the list: the reader's
 // own pending rows, rows whose responsible person is someone else (the fallback), and the grant
 // list.
+// If this test fails because it is brittle, delete it.
 func TestAListWhoseCallerWentAwayLogsNothingOfTheRowsItLeftOff(t *testing.T) {
 	t.Parallel()
 	const rows = 5
@@ -62,7 +63,7 @@ func TestAListWhoseCallerWentAwayLogsNothingOfTheRowsItLeftOff(t *testing.T) {
 			name: "the reader's own pending rows",
 			make: func(t *testing.T, m *Machine, i int) {
 				pod, key := everyonesPod(t, m, fmt.Sprintf("gone-own-%02d", i), "")
-				if req, err := m.Create(t.Context(), pod, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), ""); err != nil || req.State != "pending" {
+				if req, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), ""); err != nil || req.State != "pending" {
 					t.Fatalf("Create = %+v, %v; want it pending", req, err)
 				}
 			},
@@ -76,7 +77,7 @@ func TestAListWhoseCallerWentAwayLogsNothingOfTheRowsItLeftOff(t *testing.T) {
 			make: func(t *testing.T, m *Machine, i int) {
 				operator := fmt.Sprintf("gone%02d@example.com", i)
 				enr, key := newEnrollment(t, m.Store, "session", fmt.Sprintf("box-gone-%02d", i), new(operator), nil)
-				if req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), ""); err != nil || req.State != "pending" {
+				if req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "TEAM-7: rotate the deploy key", "SHARED_KEY"), ""); err != nil || req.State != "pending" {
 					t.Fatalf("Create = %+v, %v; want it pending", req, err)
 				}
 			},
@@ -88,8 +89,7 @@ func TestAListWhoseCallerWentAwayLogsNothingOfTheRowsItLeftOff(t *testing.T) {
 		{
 			name: "the grant list",
 			make: func(t *testing.T, m *Machine, i int) {
-				pod, key := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, fmt.Sprintf("pod-gone-own-%02d-%s", i, t.Name()))
-				grantOf(t, m, pod, key, "TEAM-7: deploy the broker", "SERVICE_KEY")
+				grantList.row(t, m, fmt.Sprintf("pod-gone-own-%02d-%s", i, t.Name()), "TEAM-7: deploy the broker")
 			},
 			read: func(ctx context.Context, m *Machine) error { _, err := m.GrantsForApprover(ctx, insider); return err },
 		},

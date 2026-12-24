@@ -9,18 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimPodEndVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const claimPodEndVersion = 20261111091500
 
-// 20261111091500 adds claims.pod_end, the pod end a claim's process was last observed to have
-// died of: the kubelet's reason and message, and nothing of the role's own log. The negative
-// control is the write of that end itself, which has no column to land in before the migration.
-//
-// What it must give after it is the one thing the column exists for: the end survives a restart
-// of the daemon, because it is read back off the claim. The claim written below is read again
-// through a fresh read, which is exactly what a boot's replay does with a failed claim before it
-// tells the workflow (workflowRuntime.replayTerminal).
 func TestTheClaimsPodEndArrivesWith20261111091500(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -39,7 +29,6 @@ func TestTheClaimsPodEndArrivesWith20261111091500(t *testing.T) {
 		t.Fatalf("seed the failed claim: %v", err)
 	}
 
-	// The negative control: before the migration the end has nowhere to go.
 	const write = `update claims set pod_end = 'Evicted: The node was low on resource: ephemeral-storage.' where token = $1`
 	if _, err := store.Pool().Exec(ctx, write, string(token)); err == nil || !strings.Contains(err.Error(), "pod_end") {
 		t.Fatalf("before the migration, writing the pod end = %v, want the column to be missing", err)
@@ -49,9 +38,7 @@ func TestTheClaimsPodEndArrivesWith20261111091500(t *testing.T) {
 		t.Fatalf("migrate through the claim's pod end: %v", err)
 	}
 
-	// A claim of a daemon that ran before the migration holds the empty string, not null, so
-	// every read of it is one branch.
-	claims, err := store.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatalf("read the claims after the migration: %v", err)
 	}
@@ -68,14 +55,12 @@ func TestTheClaimsPodEndArrivesWith20261111091500(t *testing.T) {
 		t.Fatalf("the claim written before the migration reads pod end %q, want the empty string", migrated.PodEnd)
 	}
 
-	// The end written on the claim is the end read back: that is what makes it survive a restart
-	// between the pod's death and the moment the relaunch budget runs out.
 	const evicted = "Evicted: The node was low on resource: ephemeral-storage. Container roles was using 48Gi, which exceeds its request of 0."
 	migrated.PodEnd = evicted
 	if err := store.PutClaim(ctx, *migrated); err != nil {
 		t.Fatalf("write the claim with its pod end: %v", err)
 	}
-	again, err := store.Claims(ctx)
+	again, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatalf("read the claims back: %v", err)
 	}
