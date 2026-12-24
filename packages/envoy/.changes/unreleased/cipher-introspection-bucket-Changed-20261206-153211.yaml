@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Cipher gives introspection a separate bucket for each source address and process:
+  2,800 requests a second, with a burst of 22,400. A request spends once before
+  caller verification. Exhausted requests return 429 RATE_LIMITED with Retry-After
+  and perform no caller verification or issuer-key fetch.
+
+  Approval, sign-in, decision, service, operator and edge-listener traffic keep the
+  existing account bucket of 50 requests a second and burst 200, with their existing
+  response shapes. An introspection flood cannot drain that bucket, and account
+  traffic cannot drain introspection's. Both use the same trusted-proxy source rule.
+time: 2026-12-06T15:32:11Z
+custom:
+    Issue: cipher-introspection-bucket

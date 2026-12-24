@@ -78,16 +78,13 @@ type githubAccount struct {
 	Source       string
 }
 
-// callFields records the account binding on forwarded calls that used it.
+// callFields records the account binding on forwarded calls that used it. The call line writes
+// the installation itself (serveBound's logCarried).
 func (a githubAccount) callFields() []any {
 	if a.Account == "" {
 		return nil
 	}
-	fields := []any{"account", a.Account, "account_source", a.Source}
-	if a.Installation != 0 {
-		fields = append(fields, "installation", a.Installation)
-	}
-	return fields
+	return []any{"account", a.Account, "account_source", a.Source}
 }
 
 // boundGitHubApp holds only the selected name's granted slots and their current values.
