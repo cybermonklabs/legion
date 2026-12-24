@@ -60,6 +60,28 @@ func (w retryWorker) step() record.TaskPlace {
 
 func runningRetryTasks(t *testing.T, sameRole bool) (*harness, *factRecorder, retryWorker, retryWorker) {
 	t.Helper()
+	h, facts, a, b := liveRetryTasks(t, sameRole)
+	at := readIssue(t, h, retryIssue).Phase
+	for _, w := range []retryWorker{a, b} {
+		if got := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(w.token)+"/stop", nil); got.Code != http.StatusOK {
+			t.Fatalf("retire %s = %d: %s", w.token, got.Code, got.Body)
+		}
+		if got := h.stored(w.token); got.State != supervise.StateQueued {
+			t.Fatalf("%s is %s, want queued", w.token, got.State)
+		}
+		retryRun(t, h, w)
+	}
+	if issue := readIssue(t, h, retryIssue); issue == nil || issue.Phase != at || issue.Hold != nil {
+		t.Fatalf("issue = %+v, want the running display phase %s without a hold", issue, at)
+	}
+	if starts := retryStarts(t, h); len(starts) != 0 {
+		t.Fatalf("fixture already queued starts: %+v", starts)
+	}
+	return h, facts, a, b
+}
+
+func liveRetryTasks(t *testing.T, sameRole bool) (*harness, *factRecorder, retryWorker, retryWorker) {
+	t.Helper()
 	h, facts := retryHarness(t)
 	const root = "LEGION-208"
 	a := retryWorker{task: "a", role: claim.RoleImplementer, agent: "implementer", place: 1, entry: 7}
@@ -123,22 +145,27 @@ func runningRetryTasks(t *testing.T, sameRole bool) (*harness, *factRecorder, re
 	h.recordIssue(record.Issue{Key: retryIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 		Parent: &parent, Project: testProject, Title: retryIssue, Phase: at, Generation: 1, Status: "in_progress", Rank: "V"})
 	slotOf(t, h, retryIssue)
-	for _, w := range []retryWorker{a, b} {
-		if got := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(w.token)+"/stop", nil); got.Code != http.StatusOK {
-			t.Fatalf("retire %s = %d: %s", w.token, got.Code, got.Body)
-		}
-		if got := h.stored(w.token); got.State != supervise.StateQueued {
-			t.Fatalf("%s is %s, want queued", w.token, got.State)
-		}
-		retryRun(t, h, w)
-	}
-	if issue := readIssue(t, h, retryIssue); issue == nil || issue.Phase != at || issue.Hold != nil {
-		t.Fatalf("issue = %+v, want the running display phase %s without a hold", issue, at)
-	}
-	if starts := retryStarts(t, h); len(starts) != 0 {
-		t.Fatalf("fixture already queued starts: %+v", starts)
-	}
 	return h, facts, a, b
+}
+
+func TestAFreshSessionOfARunningAgentLaunchesOneAgentAndRestartsItsPhaseInIt(t *testing.T) {
+	t.Parallel()
+	h, facts, _, worker := liveRetryTasks(t, false)
+	if got := h.stored(worker.token); got.State == supervise.StateQueued || got.Locator == nil {
+		t.Fatalf("%s is %s with process %+v before the fresh session, want it running", worker.token, got.State, got.Locator)
+	}
+	spawns := len(h.runtime.CallsOf("Spawn"))
+	got := h.request(http.MethodPost, "/legion/v1/claims/fresh-session", ClaimRequest{
+		GrantID: controllerGrant(t, h).GrantID, Issue: retryIssue, Role: string(worker.role), Claim: string(worker.token),
+	}, nil)
+	if got.Code != http.StatusOK && got.Code != http.StatusAccepted {
+		t.Fatalf("fresh session = %d: %s; want it started", got.Code, got.Body)
+	}
+	wantOnlyRestartFact(t, facts, intake.RestartPhase{Issue: retryIssue, Role: worker.role, Claim: worker.token, FreshSession: false})
+	wantRetryStart(t, h, worker, false)
+	if launched := len(h.runtime.CallsOf("Spawn")) - spawns; launched != 1 {
+		t.Fatalf("the fresh session launched %d agents, want the one new agent it starts", launched)
+	}
 }
 
 func retryRun(t *testing.T, h *harness, w retryWorker) record.Run {

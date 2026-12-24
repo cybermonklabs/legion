@@ -110,8 +110,6 @@
 ["TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce"]	300
 ["TestALaunchIntoAKeptVolumeKeepsWaitingWhileItsCacheFails"]	300
 ["TestALaunchItCannotHonourIsRefused"]	300
-["TestALaunchKeepsAPodTheDaemonKeepsNowWithNoReadOfItsOwn"]	300
-["TestALaunchKeepsAPodWhoseReplacementsRecordAPauseStopRefuses"]	300
 ["TestALaunchKeepsAnAccountDriftedPodARoundCoversAndReplacesOneNoRoundCovers"]	300
 ["TestALaunchKeepsAnIssuePodWhateverOfItsShapeMoved"]	300
 ["TestALaunchKeepsWaitingOnAFillWhoseCacheWasReadyDuringItsAttempt"]	300
@@ -127,8 +125,6 @@
 ["TestALaunchOfASecondImplementerIntoAPodWithoutItsSlotWaits"]	300
 ["TestALaunchOfThisDaemonCompletesAnUnreadClaim"]	300
 ["TestALaunchOfThisDaemonLeavesACompleteCountComplete"]	300
-["TestALaunchReplacesAPodAPauseStoppedARoleInForItsOwnReasonOnlyOverACleanReadOfEveryHead"]	300
-["TestALaunchReplacesAPodAPauseStoppedARoleInOnTheSquashMergedHeadForItsOwnReason"]	300
 ["TestALaunchReplacesAPodItsNodeNeverStartedOncePastTheBootTimeout"]	300
 ["TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted"]	300
 ["TestALaunchReplacesAPodStillInWorkspaceInitForAnotherRepository"]	300
@@ -143,7 +139,6 @@
 ["TestALaunchThatDeletesAKeptVolumeWithNoPodSaysWhatItTook"]	300
 ["TestALaunchThatFailsAfterRunningLeavesItsSandboxSuspended"]	300
 ["TestALaunchThatGivesUpOnWorkspaceInitNamesTheRepositorysCache"]	300
-["TestALaunchThatKeepsACoveredPodReadsItsDiskAgainOnlyOnceTheDaemonSaysItMayHaveChanged"]	300
 ["TestALaunchThatReplacesAPodWhoseStreamMovedSaysWhatItTook"]	300
 ["TestALaunchThatReplacesASandboxOfTheSupersededDiskShapeSaysWhatItTook"]	300
 ["TestALaunchThatReplacesTheDriftedPodStartsItsRoleOnTheConfigurationNow"]	300
@@ -173,8 +168,6 @@
 ["TestALaunchersReportOfAnExitIsObservedWhenItArrives"]	300
 ["TestALaunchsRequestStopsWaitingAtItsDeadline"]	300
 ["TestALeakCheckHopThatRunsPastItsBoundRefusesTheStart"]	300
-["TestALegacyShimFallsBackToItsPodsAllHeadRead"]	300
-["TestALegacyShimWithoutAnAllHeadReaderIsNotANoReaderDecline"]	300
 ["TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved"]	300
 ["TestALogTailWithNoNewlineKeepsNoPartOfAURLItsCutFallsInside"]	300
 ["TestAManagedUsersGhKeysReadBackAsItsDirectoryAndItsPodHasNotDrifted"]	300
@@ -206,7 +199,6 @@
 ["TestANumberBelowOneIsNoContract"]	300
 ["TestANumberedOnlyPlanSlotKeepsItsBrokerEnrollmentAndExchangeIdentity"]	300
 ["TestAPatchIsFencedToTheSandboxItRead"]	300
-["TestAPausedDisksReadAfterAFetchWithADepthCountsNoneOfMainsHistory"]	300
 ["TestAPendingPodsEventsNameTheSettingOfAMissingProvidersKey"]	300
 ["TestAPlainLaunchCarriesNoInstallWrapperAndTheImagesRoots"]	300
 ["TestAPlanReviewRoleWaitsForTheReviewCommitsCapability"]	300
@@ -272,8 +264,6 @@
 ["TestARefusedLeakCheckStartsNothing"]	300
 ["TestARefusedReplacementNamesNoPod"]	300
 ["TestARelabelReadsAgainAfterAConcurrentStatusUpdate"]	300
-["TestARelabelSuspendsAPodAPauseStoppedARoleInOnTheSquashMergedHead"]	300
-["TestARelabelSuspendsAPodAPauseStoppedARoleInOnlyOverACleanReadOfEveryHead"]	300
 ["TestARelabelTheServerAppliedButAnsweredTimedOutGoesOn"]	300
 ["TestARelaunchAfterAStaleAdoptionLeavesNoUnreadClaim"]	300
 ["TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise"]	300
@@ -676,7 +666,6 @@
 ["TestSettingTheProjectToMicroVMDriftsEveryGVisorIssuePod"]	300
 ["TestSpawnCreatesTheIssueSandboxAndRoleLocator"]	300
 ["TestSpawnOverAnExistingSandbox"]	300
-["TestStaleTreeResumeDoesNotWaitToRelabelTheCurrentSandbox"]	300
 ["TestStartArgvIsAgentUnchangedWithoutPluginsOrSetup"]	300
 ["TestStartPreparedForAReplacedLauncherSessionRefuses"]	300
 ["TestSuspendIssueRunsItsSettleUnderThePodsLaunchTurnBeforeItsFirstWrite"]	300
@@ -744,7 +733,6 @@
 ["TestTheImageProbeOfAVirtualDeploymentChecksItsJJ"]	300
 ["TestTheImageProbeProvesTheTestPostgres"]	300
 ["TestTheImageProbeReadsEveryWorkflowRolesMemoryOverlays"]	300
-["TestTheImageReadAnswersThreeWays"]	300
 ["TestTheInformersWatchOnTheirClientsAndALaunchsRequestsGoThroughTheRequests"]	300
 ["TestTheInitContainerProvisionsAtTheSpecsDefaultBranch"]	300
 ["TestTheInitContainersPathNamesNoIssueVolumeDirectory"]	300

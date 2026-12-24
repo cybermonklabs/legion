@@ -16,13 +16,11 @@ import (
 func TestAStartForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		task      bool
-		cameFirst bool
+		name string
+		task bool
 	}{
 		{name: "a message's start"},
 		{name: "a task's start", task: true},
-		{name: "a message's start after a task's start brought it back", cameFirst: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -52,19 +50,6 @@ func TestAStartForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.T
 			}
 
 			called := len(rt.Calls())
-			if tc.cameFirst {
-				run(taskStart)
-				called = len(rt.Calls())
-				row := run(wakeStart)
-				if launches := launchesSince(rt, token, called); len(launches) != 0 {
-					t.Fatalf("the message's start after the task's start launched %+v, want nothing", launches)
-				}
-				if held := machine.Claim(); held.LastStartRow == row.ID || held.Pending == nil || held.Pending.Task != taskStart.Task {
-					t.Fatalf("the running architect after the message's start records start row %d (the message's is %d) and task %+v; want no start of the message's and the task's start's task alone",
-						held.LastStartRow, row.ID, held.Pending)
-				}
-				return
-			}
 			start := wakeStart
 			if tc.task {
 				start = taskStart

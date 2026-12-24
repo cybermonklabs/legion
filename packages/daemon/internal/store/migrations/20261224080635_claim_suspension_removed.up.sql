@@ -43,6 +43,7 @@
 --   where state in ('queued', 'retired') and token in (select token from claims_release_stopped_from_suspension);
 -- drop table if exists claims_release_stopped_from_suspension;
 -- update outbox set payload = jsonb_set(payload, '{op}', '"suspend"') where kind = 'supervise' and payload->>'op' = 'end_session';
+-- update outbox set payload = payload - 'cutsTurn' where kind = 'supervise' and payload ? 'cutsTurn';
 -- delete from schema_version where version = 20261224080635;
 -- commit;
 create table claims_release_stopped_from_suspension (token text primary key);
