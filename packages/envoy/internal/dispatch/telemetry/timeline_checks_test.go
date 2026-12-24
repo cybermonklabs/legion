@@ -625,14 +625,6 @@ func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store) 
 	restore()
 }
 
-// A result that names the request its attempt answered, the attempt and whether it ran carries the
-// three into its stage record (INFRA-979 plan row 73): TL-61's tester step holds a not-ran fail
-// under step/step-61t and, as the control, a pass that names none of them, which reads them empty
-// and NULL as every result recorded before Dispatch took them; the merger's later result under
-// delivery/outbox:7 is a check run of its own, and the tester's visit links it as its next
-// comparable check by its attempt id. The stored public visits read the same. The controls: the
-// view that reads none of the three gives them empty, and the one that links by result id alone
-// links the merger's result id.
 func checkAttemptCarriesItsRequestAttemptAndRan(t *testing.T, store *telemetrytest.Store) {
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "TL", EventID: 1, Visibility: model.ProjectPublic}}); err != nil {

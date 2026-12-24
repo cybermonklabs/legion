@@ -532,11 +532,6 @@ func migrationStatement(t *testing.T, file, start string) string {
 	return statements[index]
 }
 
-// changedFeed makes the timeline migration's materialized view feed (one of events.timeline_changes'
-// feeds) again with each old text replaced by its new one, or drops it where no replacement is
-// given, as the schema login; each replacement must change the text. restore makes the view as the
-// migrations leave it: as the migration that creates it writes it, then with the query of the
-// newest migration that modifies it, where one does.
 func changedFeed(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) (restore func()) {
 	t.Helper()
 	original := timelineStatement(t, "CREATE MATERIALIZED VIEW IF NOT EXISTS events."+view+" ")
