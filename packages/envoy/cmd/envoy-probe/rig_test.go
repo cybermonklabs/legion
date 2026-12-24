@@ -316,20 +316,19 @@ func (p *probeProcess) step(t *testing.T, at time.Time) {
 	}
 }
 
-// armedBetween waits until the probe's clock holds at least n timers armed after from and before
-// to, and returns their times in order.
 func (p *probeProcess) armedBetween(t *testing.T, what string, from, to time.Time, n int) []time.Time {
 	t.Helper()
 	return testwait.Until(t, "the probe's clock to hold "+what, func() ([]time.Time, bool) {
 		p.requireRunning(t)
 		var armed []time.Time
 		for _, at := range p.clock(t).Armed {
-			if at.After(from) && at.Before(to) && !slices.ContainsFunc(armed, at.Equal) {
+			if at.After(from) && at.Before(to) {
 				armed = append(armed, at)
 			}
 		}
+		count := len(armed)
 		slices.SortFunc(armed, time.Time.Compare)
-		return armed, len(armed) >= n
+		return slices.CompactFunc(armed, time.Time.Equal), count >= n
 	})
 }
 

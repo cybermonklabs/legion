@@ -151,10 +151,8 @@ func TestAProbeWhoseRoleClaimTheListenerLostClaimsItAgain(t *testing.T) {
 // heartbeat holds no role claim until then, so the listener keeps its first role messages and
 // delivers them only at that claim, more than 60 s after their sends: the probe counts them
 // overdue, and envoy_probe_delivery_overdue fires though the listener delivered at once. The probe
-// runs with its production interval (15 s), receipt bound (60 s) and retry delays on its test
-// clock: the test moves it to the first send and then to each retry the probe armed after it. A
-// gate in front of the listener refuses the first registration of each session and forwards
-// everything else.
+// runs with its production interval (15 s) and receipt bound (60 s); a gate in front of the
+// listener refuses the first registration of each session and forwards everything else.
 func TestAProbeWhoseFirstRegistrationIsRefusedCountsNoMessageOverdue(t *testing.T) {
 	t.Parallel()
 	s := startStack(t, "probe-refused-first")
@@ -227,10 +225,8 @@ func TestAProbeWhoseFirstRegistrationIsRefusedCountsNoMessageOverdue(t *testing.
 // next 90-second heartbeat holds no role claim until then, so the listener keeps its first role
 // messages and delivers them only at that claim, more than 60 s after their sends: the probe
 // counts them overdue, and envoy_probe_delivery_overdue fires though the listener delivered at
-// once. The probe runs with its production interval (15 s), receipt bound (60 s) and retry delays
-// on its test clock: the test moves it to the first send and then to the retry the probe armed
-// after it. A gate in front of the listener refuses the probe's first role claim and forwards
-// everything else.
+// once. The probe runs with its production interval (15 s) and receipt bound (60 s); a gate in
+// front of the listener refuses the probe's first role claim and forwards everything else.
 func TestAProbeWhoseFirstRoleClaimIsRefusedCountsNoMessageOverdue(t *testing.T) {
 	t.Parallel()
 	s := startStack(t, "probe-refused-claim")

@@ -78,10 +78,6 @@ go_test(
     ] + [":probe_test_" + name for name in _OBSERVATION_DEFS] + glob(["testdata/**"]),
     embed = [":envoy-probe_lib"],
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/cmd/envoy-probe/probe",
         "//packages/envoy/internal/bus",
