@@ -1754,9 +1754,13 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	lazyTemplates, set := os.LookupEnv(lazyTemplatesEnv)
-	if set && lazyTemplates != "1" {
-		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
+	if set && lazyTemplates != "1" && lazyTemplates != "filled" {
+		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or filled, or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
 		os.Exit(1)
+	}
+	eager, filled := !set, []storetest.Filled{issueSessionsBootTemplate, restoreTemplate}
+	if lazyTemplates == "filled" {
+		eager, filled = true, nil
 	}
 	if dispatchTestParallelism > 0 {
 		if err := flag.Set("test.parallel", strconv.Itoa(dispatchTestParallelism)); err != nil {
@@ -1770,7 +1774,7 @@ func TestMain(m *testing.M) {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
 				return testwait.Run(m)
-			}, !set, issueSessionsBootTemplate, restoreTemplate)
+			}, eager, filled...)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
