@@ -155,7 +155,8 @@ func WaitForStatementBehind(t testing.TB, database *store.Store, holder pgx.Tx, 
 
 // WaitForStatementBehindBeforeAnswer is WaitForStatementBehind for a statement that call runs and
 // whose answer answered carries: a call that answers before a session running statement queues
-// behind holder fails t at once, naming its answer (testwait.UntilBeforeAnswer).
+// behind holder fails t at once, naming its answer (testwait.UntilBeforeAnswer). answered must be
+// buffered, since the wait sees an answer only once it stands in the channel.
 func WaitForStatementBehindBeforeAnswer[T any](t testing.TB, database *store.Store, holder pgx.Tx, statement, call string, answered <-chan T) uint32 {
 	t.Helper()
 	return testwait.UntilBeforeAnswer(t, statementBehindFact(statement), call, answered, readStatementBehind(t, database, holder, statement)).Queued

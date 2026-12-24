@@ -335,10 +335,8 @@ func (s *server) renewMessageIntentClaim(
 	return next, true, nil
 }
 
-const lockMessageAttemptSQL = `select 1 from message_deliveries where message_id = $1 and attempt = $2 for update`
-
 func lockMessageAttemptTx(ctx context.Context, tx pgx.Tx, messageID string, attempt int) error {
-	return store.ExecLockWait(ctx, tx, lockMessageAttemptSQL, messageID, attempt)
+	return store.ExecLockWait(ctx, tx, `select 1 from message_deliveries where message_id = $1 and attempt = $2 for update`, messageID, attempt)
 }
 
 func (s *server) unpinStoppedMessageIntent(

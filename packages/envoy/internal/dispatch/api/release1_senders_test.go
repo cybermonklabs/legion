@@ -147,7 +147,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		slices.Sort(intents)
 		wantIntents := []string{
 			"comment attempt 1 " + model.MessageIdempotencyKey(reply, "steer") + " sent",
-			"message attempt 2 " + reply + ":" + mirrorMode + " sent",
+			"message attempt 2 " + model.MessageIdempotencyKey(reply, mirrorMode) + " sent",
 		}
 		if want := "1 sent, 2 pending"; attempts != want {
 			t.Errorf("after the sweep and the relay the reply %s has comment attempts %s, want %s: its own attempt "+
@@ -160,7 +160,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	}
 	var relayedKeys []string
 	for _, reply := range replies {
-		relayedKeys = append(relayedKeys, model.MessageIdempotencyKey(reply, "steer"), reply+":"+mirrorMode)
+		relayedKeys = append(relayedKeys, model.MessageIdempotencyKey(reply, "steer"), model.MessageIdempotencyKey(reply, mirrorMode))
 	}
 	slices.Sort(relayedKeys)
 	if keys := keysOf(sends); !slices.Equal(keys, relayedKeys) {

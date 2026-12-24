@@ -387,6 +387,21 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		t.Fatalf("take %s's owner lock: %v", laterOwnedIssue, err)
 	}
 	t.Cleanup(runOn(t, outbox))
+	expiry := testwait.Until(t, "the expiry pass to read past the notices of the later release's carried role posts, "+
+		"to queue behind "+laterOwnedIssue+"'s owner lock, or to end short of them", func() (laterExpiryPass, bool) {
+		queued, err := storetest.QueuedAmong(ctx, ownerLock, ownerLockAsks.backends())
+		if err != nil {
+			t.Fatalf("read the backends queued behind %s's owner lock: %v", laterOwnedIssue, err)
+		}
+		pass := laterExpiryPass{waits: holderWaits.Load(), queued: queued, cursor: expiryCursor(t, db)}
+		return pass, pass.cursor == int64(roleExpiries.last) || len(pass.queued) > 0 || pass.waits > 0
+	})
+	if expiry.cursor != int64(roleExpiries.last) {
+		t.Errorf("the expiry pass stands at notice %d with the backends %v that asked for %s's owner lock queued behind "+
+			"it, which another transaction holds, and the holder waiting %d times since it took the hold, want it past "+
+			"every notice of %s (%d) without that lock before the holder first waits", expiry.cursor, expiry.queued,
+			laterOwnedIssue, expiry.waits, laterRole, roleExpiries.last)
+	}
 
 	driven.awaitPassEnd(t, 0, "the outbox's first intent pass")
 	for _, name := range slices.Sorted(maps.Keys(behind)) {
@@ -443,21 +458,6 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 			t.Errorf("%s reads %+v (last error %v) after the first pass, the stand-in taking %v under its key, "+
 				"want it failed by that pass with no send", name, now, now.LastError, sends)
 		}
-	}
-	expiry := testwait.Until(t, "the expiry pass to read past the notices of the later release's carried role posts, "+
-		"to queue behind "+laterOwnedIssue+"'s owner lock, or to end short of them", func() (laterExpiryPass, bool) {
-		queued, err := storetest.QueuedAmong(ctx, ownerLock, ownerLockAsks.backends())
-		if err != nil {
-			t.Fatalf("read the backends queued behind %s's owner lock: %v", laterOwnedIssue, err)
-		}
-		pass := laterExpiryPass{waits: holderWaits.Load(), queued: queued, cursor: expiryCursor(t, db)}
-		return pass, pass.cursor == int64(roleExpiries.last) || len(pass.queued) > 0 || pass.waits > 0
-	})
-	if expiry.cursor != int64(roleExpiries.last) {
-		t.Errorf("the expiry pass stands at notice %d with the backends %v that asked for %s's owner lock queued behind "+
-			"it, which another transaction holds, and the holder waiting %d times since it took the hold, want it past "+
-			"every notice of %s (%d) without that lock before the holder first waits", expiry.cursor, expiry.queued,
-			laterOwnedIssue, expiry.waits, laterRole, roleExpiries.last)
 	}
 	requireLaterRoleExpiriesPassed(t, db, roleExpiries)
 	if err := ownerLock.Rollback(ctx); err != nil {

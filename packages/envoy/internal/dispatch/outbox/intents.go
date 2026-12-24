@@ -180,8 +180,7 @@ func earlierUnreadIntentSQL(relayOnly bool) string {
 // model.IntentMaxRetryAge of its commit, the end of that span where it comes before the window's
 // end. The second arm needs no test of that order: where the span ends after the window, the
 // window has ended first and the first arm holds. An intent no relay tried inside that span stays
-// inside its bound until its window ends. Both arms are written from those constants, which the
-// relay's check of the clock before a send reads too, so the two cannot differ.
+// inside its bound until its window ends.
 func intentPastBoundOf(row string) string {
 	retried := intervalOf(model.IntentMaxRetryAge)
 	return `(` + intentPastWindowOf(row) + `

@@ -761,16 +761,17 @@ func TestAQueueFallbackWhoseRenewalWaitsPastTheBoundPublishesNothing(t *testing.
 	testwait.UntilBeforeAnswer(t, "the relay's send at the listener", "the relay", relayed, func() (bool, bool) {
 		return sent.Load(), sent.Load()
 	})
+	const attemptLock = `select 1 from message_deliveries where message_id = $1 and attempt = $2 for update`
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the attempt: %v", err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, lockMessageAttemptSQL, message.ID, 1); err != nil {
+	if _, err := holder.Exec(ctx, attemptLock, message.ID, 1); err != nil {
 		t.Fatalf("hold the attempt's row: %v", err)
 	}
 	answerSend()
-	storetest.WaitForStatementBehindBeforeAnswer(t, database, holder, lockMessageAttemptSQL, "the relay", relayed)
+	storetest.WaitForStatementBehindBeforeAnswer(t, database, holder, attemptLock, "the relay", relayed)
 	fake.Set(bound.Add(time.Minute))
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the attempt's row: %v", err)
