@@ -51,7 +51,9 @@ theorem reverseDrainHasNoTypedReceipt (r : Runner Original) (input : InputTrace)
     congrArg Attempt.key (Option.some.inj (actualReader.2.symm.trans reader.2))
   subst actual
   have allowed : (r.state cut).permitsDutyIntake duty.native id (r.state (cut + 1)).native.duties := by
-    exact actualIntakeGuard (r.nativeStepAt cut _ label (by intro _ bad; cases bad))
+    have step := r.nativeStepAt cut _ label (by intro _ bad; cases bad)
+    have uniform : r.policy cut = Original := by simp [Runner.policy]
+    exact actualIntakeGuard (uniform ▸ step)
   rcases allowed with missing | allowed
   · rw [configured] at missing
     cases missing

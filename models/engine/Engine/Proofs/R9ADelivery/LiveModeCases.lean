@@ -5,6 +5,32 @@ namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
 open Engine.V6 TimedFleet
 
+/-- Every observed phase has one of the two owners, or follows a real
+fence toward the other owner. There are no same-owner drain cases. -/
+theorem liveDeliveryObservationMode (r : Runner Original) (boot : Boots r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits) (n issue : Nat) :
+    ((r.state n).native.drain.ledger (timed (r.state n)) issue).phase = .active .a2 ∨
+    ((r.state n).native.drain.ledger (timed (r.state n)) issue).phase = .active .a1 ∨
+    IssueDrainPhase (r.state n) issue .a2 .a1 ∨ IssueDrainPhase (r.state n) issue .a1 .a2 := by
+  cases phase : ((r.state n).native.drain.ledger (timed (r.state n)) issue).phase with
+  | active owner =>
+    cases owner
+    · exact Or.inr (Or.inl rfl)
+    · exact Or.inl rfl
+  | draining owner target =>
+    obtain ⟨fence, epoch, _, actual, _⟩ := initialDrainingCutHasExactFence r boot configured n issue owner target phase
+    obtain ⟨before, active, different⟩ := R9ARecovery.selectedFenceRequiresDifferentActive r fence issue target
+      ((r.configurationIsImmutable fence).trans configured) actual.2.2
+    have same := OpaqueModeDrain.Phase.active.inj (active.symm.trans actual.1)
+    subst before
+    cases owner <;> cases target
+    · exact (different rfl).elim
+    · exact Or.inr (Or.inr (Or.inr phase))
+    · exact Or.inr (Or.inr (Or.inl phase))
+    · exact (different rfl).elim
+
+#print axioms liveDeliveryObservationMode
+
 /-- The active A2 tag comes from the exact installed generation on the
 running architect's reservation, so its native delivery service applies. -/
 theorem liveDeliveryWhileNative (r : Runner Original) (input : InputTrace)
