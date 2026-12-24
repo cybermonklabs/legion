@@ -20,7 +20,10 @@ go_library(
 
 go_test(
     name = "nativeaccounts_test",
-    srcs = ["nativeaccounts_live_test.go"],
+    srcs = [
+        "marks_live_test.go",
+        "nativeaccounts_live_test.go",
+    ],
     deadline = 600,  # keep
     tagged = "natslive",  # keep
     tags = [
@@ -31,11 +34,13 @@ go_test(
         ":nativeaccounts",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/fanout/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
