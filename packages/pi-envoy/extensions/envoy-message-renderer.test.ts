@@ -6,18 +6,19 @@ import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 const SESSION = "01a01111-2222-7333-4444-555555555555";
 const PEER = "01a0cccc-dddd-7eee-ffff-0123456789ab";
 
-/** A theme that adds no colour, so a row reads the card's characters alone. */
+const GLYPHS = {
+  topLeft: "+",
+  topRight: "+",
+  bottomLeft: "+",
+  bottomRight: "+",
+  horizontal: "-",
+  vertical: "|",
+};
+
 const theme: MessageRendererTheme = {
   fg: (_color, text) => text,
   bold: (text) => text,
-  boxRound: {
-    topLeft: "+",
-    topRight: "+",
-    bottomLeft: "+",
-    bottomRight: "+",
-    horizontal: "-",
-    vertical: "|",
-  },
+  boxRound: GLYPHS,
 };
 
 function renderer(): MessageRenderer {
@@ -31,11 +32,6 @@ function renderer(): MessageRenderer {
   return registered;
 }
 
-/**
- * The rows of the card's text as a terminal 200 columns wide draws it, collapsed or expanded,
- * each without the box's border and indent: from the card's first line, `envoy:`, to its last
- * row before the box's bottom padding.
- */
 function textRows(content: string, expanded: boolean): string[] {
   const component = renderer()({ customType: "envoy-message", content }, { expanded }, theme);
   if (component === undefined) throw new Error("renderer returned no component");
@@ -48,7 +44,6 @@ function textRows(content: string, expanded: boolean): string[] {
   return rows.slice(from, to);
 }
 
-/** `content`'s lines as `textRows` reads them. */
 function trimmed(lines: readonly string[]): string[] {
   return lines.map((line) => line.trim());
 }
@@ -70,9 +65,6 @@ function card(fields: Record<string, unknown>): string {
   ).content;
 }
 
-/** A person's message to the session through Dispatch's message route, as its card shows it:
- *  measured on 2026-11-22 in production, the card ended in `…` and its body showed only after
- *  Ctrl+O (dispatch://INFRA-5271, R2). */
 function dispatchMessage(body: string): string {
   const actor = { id: "alice", kind: "user" };
   return card({
@@ -100,7 +92,6 @@ function dispatchMessage(body: string): string {
   });
 }
 
-/** An agent's message whose sender holds a role, so the card carries both reply hints. */
 function roleHolderMessage(payload: string): string {
   return card({
     source_session: PEER,
@@ -114,7 +105,6 @@ describe("a collapsed envoy-message card", () => {
     const body = "Reply with the single word fromweb and nothing else.";
     const lines = dispatchMessage(body).split("\n");
     const at = lines.indexOf(`      body: ${body}`);
-    // The header of such a card is longer than the fold, which is how the body was folded away.
     expect(at).toBeGreaterThan(12);
 
     expect(textRows(lines.join("\n"), false)).toEqual([
@@ -138,13 +128,12 @@ describe("a collapsed envoy-message card", () => {
     ]);
   });
 
-  // An agent's message whose summary is not its head writes the message on line 12, right after
-  // the twelve lines above the fold: no line is left out before it, so no `…` stands there.
-  test("shows the words with no fold before them when they are the line right after the fold", () => {
-    const lines = card({ source_session: PEER, payload: "Both findings are fixed." }).split("\n");
-    expect(lines.indexOf("  message: Both findings are fixed.")).toBe(12);
-    expect(lines).toHaveLength(13);
-
+  test("shows a body on the first row below the fold without an ellipsis", () => {
+    const lines = [
+      "envoy:",
+      ...Array.from({ length: 11 }, (_, index) => `  field${index}: value${index}`),
+      "  message: Both findings are fixed.",
+    ];
     expect(textRows(lines.join("\n"), false)).toEqual(trimmed(lines));
   });
 
@@ -155,12 +144,89 @@ describe("a collapsed envoy-message card", () => {
     expect(textRows(lines.join("\n"), false)).toEqual([...trimmed(lines.slice(0, 12)), "…"]);
   });
 
-  test("shows a short card whole, and an expanded card whole", () => {
+  test("shows a short collapsed card whole", () => {
     const short = card({ source_session: PEER, payload_summary: "Status only." });
     expect(short.split("\n").length).toBeLessThanOrEqual(12);
     expect(textRows(short, false)).toEqual(trimmed(short.split("\n")));
+  });
 
+  test("shows a long expanded card whole", () => {
     const long = dispatchMessage("Ship it?");
+    expect(long.split("\n").length).toBeGreaterThan(12);
     expect(textRows(long, true)).toEqual(trimmed(long.split("\n")));
+  });
+});
+
+describe("an envoy-message card's rows", () => {
+  function rows(content: string, width: number, host = theme): readonly string[] {
+    const card = renderer()({ customType: "envoy-message", content }, { expanded: true }, host);
+    if (card === undefined) throw new Error("renderer returned no card");
+    return card.render(width);
+  }
+
+  function boxed(text: string, inner: number): string {
+    return `|${` ${text}`.padEnd(inner)}|`;
+  }
+
+  test.each([
+    ["the fork", theme],
+    ["upstream", { fg: theme.fg, bold: theme.bold, symbols: { box: GLYPHS } }],
+  ] as const)("draws a bordered card with the theme from %s", (_, host) => {
+    const expected = [
+      `+${"-".repeat(28)}+`,
+      boxed("", 28),
+      boxed("envoy-message", 28),
+      boxed("", 28),
+      boxed("envoy:", 28),
+      boxed("  summary: hi", 28),
+      boxed("", 28),
+      `+${"-".repeat(28)}+`,
+    ];
+    expect(rows("envoy:\n  summary: hi", 30, host)).toEqual(expected);
+  });
+
+  test.each([5, 7, 12, 40])("wraps wide text within a %i-column card", (width) => {
+    const content = `${"a".repeat(50)} 漢字漢字漢字漢字漢字漢字 short words`;
+    const drawn = rows(content, width);
+    expect(drawn.map((row) => Bun.stringWidth(row))).toEqual(drawn.map(() => width));
+    const text = drawn
+      .slice(1, -1)
+      .map((row) => row.slice(1, -1))
+      .join("");
+    expect(text.replaceAll(" ", "")).toBe(`envoy-message${content.replaceAll(" ", "")}`);
+  });
+
+  test("keeps spaces inside an unwrapped line", () => {
+    expect(rows("two short words", 200)).toContain(boxed("two short words", 198));
+  });
+
+  test.each([1, 2, 3, 4])("fits content without a border at %i columns", (width) => {
+    const drawn = rows("one two three", width);
+    expect(drawn.map((row) => Bun.stringWidth(row))).toEqual(drawn.map(() => width));
+    expect(drawn.join("").replaceAll(" ", "")).toBe("envoy-messageonetwothree");
+  });
+
+  test("start an indented word that fits no row after its indent on the first row, with no blank row before it", () => {
+    expect(rows("    abcdefgh", 14).slice(5, 7)).toEqual([boxed("abcdefgh", 12), boxed("", 12)]);
+  });
+
+  test("are no card at all on a theme with neither host's box glyphs, so the host draws its own", () => {
+    const bare = { fg: theme.fg, bold: theme.bold } as unknown as MessageRendererTheme;
+    expect(
+      renderer()({ customType: "envoy-message", content: "hi" }, { expanded: true }, bare)
+    ).toBe(undefined);
+  });
+
+  test("break a line at its spaces", () => {
+    expect(rows("one two three", 12).slice(5, 7)).toEqual([
+      boxed("one two", 10),
+      boxed("three", 10),
+    ]);
+  });
+
+  test("show terminal escapes and control characters as nothing, and a tab as three spaces", () => {
+    expect(rows("envoy:\n  message: \x1b[31mred\x1b[0m\tdone\x07", 30)[5]).toBe(
+      boxed("  message: red   done", 28)
+    );
   });
 });

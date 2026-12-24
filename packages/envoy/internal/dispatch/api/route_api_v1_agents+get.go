@@ -10,8 +10,10 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/agents",
 	Auth:    authAny,
+	Sight:   sightUntilPrivate,
 	Description: fmt.Sprintf("Live sessions with roles, capabilities, open asks, and last activity, from "+
 		"Dispatch's shared copy of the Envoy listener's session list, at most %d s old. "+
+		"Includes only sessions the caller may read. "+agentRosterScope+" "+
 		"The response includes live and unresponsive Envoy sessions. Each row has session_id, title, dir, "+
 		"machine_id, roles, capabilities, and last_seen. Rows sort by latest heartbeat first, then by "+
 		"session_id. If the listener's session list is still refilling, the route returns 503 ENVOY_REFILLING. "+

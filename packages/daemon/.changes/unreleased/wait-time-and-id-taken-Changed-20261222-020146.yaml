@@ -1,0 +1,13 @@
+kind: Changed
+body: >-
+  `POST /legion/v1/claims/wait` takes a `wakeAt` less than one minute after the declaration, and
+  one that has already passed, where it refused both `WAIT_TOO_SOON`. A wait whose time has passed
+  keeps the time the worker named, and its deadline is due at once: the wait ends because its time
+  came, and the worker is given the task of its next check. A `wakeAt` more than 24 hours ahead is
+  still refused `WAIT_TOO_FAR`. A retro of no phase of the issue's current run (beside the merge, or
+  after the close of that run) declares a wait on its own retro run; its wait holds neither the
+  merge nor the close, and its time reaches the retro's agent while that run is open (daemon API
+  contract entry `20261222015927`).
+time: 2026-12-22T02:01:46Z
+custom:
+    Issue: wait-time-and-id-taken
