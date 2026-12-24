@@ -43,13 +43,13 @@ func image(t *testing.T, variable string) string {
 
 func start(t *testing.T) (testcontainers.Container, string) {
 	t.Helper()
-	return serve(t, testbridge.DefaultBridge)
+	return serve(t, image(t, declaredEnv), testbridge.DefaultBridge)
 }
 
-func serve(t *testing.T, on string, options ...testcontainers.ContainerCustomizer) (testcontainers.Container, string) {
+func serve(t *testing.T, reference, on string, options ...testcontainers.ContainerCustomizer) (testcontainers.Container, string) {
 	t.Helper()
 	ctx := t.Context()
-	started, err := testcontainers.Run(ctx, image(t, declaredEnv), append(options,
+	started, err := testcontainers.Run(ctx, reference, append(options,
 		testcontainers.WithCmd("sh", "-c", `trap 'exit 0' TERM; httpd -f -p 80 -h /etc & wait`),
 		testcontainers.WithExposedPorts("80/tcp"),
 		testbridge.NoPublish(),
@@ -108,12 +108,13 @@ func TestTheDeclaredImageStartsAndAnswersAtItsBridgeAddress(t *testing.T) {
 }
 
 func TestTheDeclaredImageAnswersAtItsAddressOnANetworkOfTheTestsOwn(t *testing.T) {
+	reference := image(t, declaredEnv)
 	bridge, err := network.New(t.Context())
 	if err != nil {
 		t.Fatalf("make a Docker network of the test's own: %v", err)
 	}
 	t.Cleanup(func() { _ = bridge.Remove(context.Background()) })
-	started, endpoint := serve(t, bridge.Name, network.WithNetwork([]string{"server"}, bridge))
+	started, endpoint := serve(t, reference, bridge.Name, network.WithNetwork([]string{"server"}, bridge))
 	requireNoPublish(t, started)
 	requireAnswers(t, endpoint)
 }
