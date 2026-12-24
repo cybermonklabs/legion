@@ -243,6 +243,9 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
+		counted, stopCounting := s.receiving.start(login, key, r.Body, r.ContentLength)
+		defer stopCounting()
+		r.Body = counted
 		if inFlight {
 			if s.repeatFoundInFlight != nil {
 				s.repeatFoundInFlight()
@@ -257,6 +260,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		var spill *keyedSpillError
 		switch {
 		case errors.As(err, &spill):
+			stopCounting()
 			w.Header().Set(contracts.IdempotencyKeyHeader, key)
 			s.refuseKeyed(w, r, route, err, nil)
 			return

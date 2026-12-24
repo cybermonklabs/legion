@@ -75,8 +75,9 @@
 // (20261206010100_priority_members_fields.up.sql), a lock-only body with control flow (`if …
 // else`), which only trigger functions call, directly or through priority_members_trigger_lock, so
 // no statement the server's Go code sends takes its lock past the helpers. The server's code holds
-// one of these forms, a lock clause passed as a parameter (api/going_grant.go's goingTokenCaller;
-// cmd/dispatch/doc.go says more); review, not this rule, holds it and any new one to it.
+// one of these forms, a lock clause passed as a parameter (api/going_grant.go's goingGrantCaller
+// and goingTokenCaller; cmd/dispatch/doc.go says more); review, not this rule, holds it and any new
+// one to it.
 //
 // An exemption's reason is checked as far as its statement shows it (reason.problem): a row lock
 // whose answer its caller reads selects data, neither a constant, a bare advisory lock nor a call
@@ -228,6 +229,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/mergewindow/evaluator_state.go":               {"lockPostBudget"},
 	"internal/dispatch/prioritystore/rank.go":                        {"lockRankAllocation"},
 	"internal/dispatch/processes/processes.go":                       {"LockRegistry"},
+	"internal/dispatch/push/pushstore/subscriptions.go":              {"LockWaits", "lockPerson"},
 	"internal/dispatch/refs/excerpts.go":                             {"ClearExcerpts"},
 	"internal/dispatch/refs/item_blocks.go":                          {"queueStateLock"},
 	"internal/dispatch/refs/pull_request_lock.go":                    {"PullRequestHeadLock", "PullRequestHeadsLock"},
@@ -265,8 +267,6 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/api/going.go": {
 		"appendGoingEvent": {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}},
 		"goingNextFrame":   {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}}},
-	"internal/dispatch/api/going_grant.go": {
-		"goingGrantCallerOn": {{"from going_run_grants where run_id = $1::uuid for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/inbox_read.go": {
 		"markInboxReadAgentReplies": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
 	"internal/dispatch/api/message_delivery.go": {
@@ -412,6 +412,13 @@ var Exemptions = map[string]map[string][]exemption{
 		"refreshMetric":         {{"order by cache.session_id for update of cache ) update podview_metric_cache", lockInsideALargerStatement}}},
 	"internal/dispatch/prioritystore/read.go": {
 		"ReadForWrite": {{"from priority_nodes where kind = 'priority' and id = $1 and state = 'live' for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/push/deliveries.go": {
+		"sendOne": {
+			{"and d.sent_at is null for no key update of s", rowLockReadsItsAnswer},
+			{"select generation from user_sessions where login = $1 for share", rowLockReadsItsAnswer}}},
+	"internal/dispatch/refs/one_source_seed.go": {
+		"oneSourceSeedCursorQuery": {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}},
+		"SeedOneSourceBatch":       {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/cursor_fill.go": {
 		"cursorQuery": {{"select cursor, done from for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/document_search_fill.go": {
