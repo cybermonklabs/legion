@@ -39,8 +39,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Remove or lower exceptions when tests get smaller.
   To move or split an exception, name the removed base row in the fifth column, `from`.
   Each replacement must stay within the removed row and within the budget its target had at the change base, and a row whose target was no runnable test at the change base holds no budget for a new test.
-  The graph check also refuses increases in the four CI timeout values in `.bazelrc`, and a larger, new or removed `--test_timeout` value in `.github/scripts/ci-leg.sh`.
-  The `ci-leg.sh` check reads the written words without executing Bash; it does not resolve parameter or brace expansion, ANSI-C quoting, or command substitution.
+  The graph check refuses increases in `.bazelrc`'s four CI timeout values and any new, raised or removed per-target override while `.github/scripts/ci-leg.sh` exists.
+  When the script is absent, each new or changed `--test_timeout` list in a workflow or a script it references must stay within the base's category limits: the `.bazelrc` values lowered by any pins already in use. A single value applies to all four categories.
+  The check follows literal local paths from workflows through scripts and local actions. It ignores unreferenced files, files under `testdata/`, and test scripts named `*_test.py` or `*.test.sh`.
+  It reads literal flags without running shell commands or expanding variables. Without `ci-leg.sh`, the deadline check reads the pin in `.github/workflows/ci.yaml` and still refuses deadlines longer than their category timeout.
   It also runs the change base's checker (`bazel/test-inventory.sh`, `bazel/change-base.sh`, the Python modules under `bazel/` that it can import, and the code under `bazel/casecap/`) on a copy of the tree and on the change base's own tree, each in a worktree of its own that queries its own rule graph, and fails on a finding that checker makes only in the tree when the tree's own inventory does not fail on it.
   That run judges those checker files alone: `.github/scripts/graph-checks.sh`, `.github/scripts/edited-migrations-base.sh` (which writes the change base), `.github/workflows/ci.yaml` and a checker change already on the change base are not judged by it, and on a pull request into another branch the change base is that branch.
   To check locally, run `LEGION_BASE_SHA=<commit> bazel/test-inventory.sh`.

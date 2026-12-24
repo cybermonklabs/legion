@@ -192,6 +192,23 @@ class DeadlineTimeoutsTest(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("'t=--test_timeout=3600' is a --test_timeout form this check does not read", err)
 
+    def test_without_ci_leg_the_workflow_pin_bounds_deadlines(self):
+        workflow = self.root / ".github/workflows/ci.yaml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text(
+            "steps:\n  - run: |\n    bazel test //a:all \\\n"
+            "      --test_timeout=60,300,600,4200\n"
+        )
+        answer = self.root / "rules.jsonl"
+        with mock.patch.multiple(deadline_timeouts, REPO=self.root, CI_LEG=self.root / "missing.sh"):
+            for seconds, expected in ((601, 1), (600, 0)):
+                with self.subTest(seconds=seconds):
+                    answer.write_text(json.dumps(rule("//a:long_test", deadline=seconds, timeout="long")) + "\n")
+                    status, out, err = self.run_check(argv=["--rules", str(answer)])
+                    self.assertEqual(status, expected, out + err)
+                    if expected:
+                        self.assertIn("//a:long_test: its deadline of 601 s is longer than its timeout long (600 s)", out)
+
     def test_an_unreadable_deadline_fails_as_unreadable(self):
         for tags in (["deadline:900", "deadline:60"], ["deadline:soon"], ["deadline:0"]):
             with self.subTest(tags=tags):

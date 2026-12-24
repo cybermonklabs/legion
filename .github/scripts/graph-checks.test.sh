@@ -125,6 +125,42 @@ run deadlines --execution "$work/execution.json"
 check "it exits 1" "$(is "$(cat "$work/deadlines.status")" 1)"
 check "it names the deadline timeouts" "$(contains "$(cat "$work/deadlines.out")" '^::error::the deadline timeouts failed (exit 1)')"
 
+echo "deadlines after ci-leg.sh retires"
+mkdir -p "$tree/.github/workflows"
+cat > "$tree/.github/workflows/ci.yaml" <<'YAML'
+jobs:
+  ci:
+    steps:
+      - run: bazel test --test_timeout=60,300,900,4200 //p:all
+YAML
+cp "$script_dir/deadline_timeouts.py" "$tree/.github/scripts/"
+cat > "$tree/.github/scripts/graph_inputs.py" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+seconds = os.environ["PLANTED_DEADLINE"]
+rule = {"type": "RULE", "rule": {
+    "name": "//p:planted_test", "ruleClass": "sh_test", "attribute": [
+        {"name": "timeout", "explicitlySpecified": True, "stringValue": "long"},
+        {"name": "tags", "stringListValue": [f"deadline:{seconds}"]},
+    ],
+}}
+Path(sys.argv[sys.argv.index("--rules") + 1]).write_text(json.dumps(rule) + "\n")
+PY
+run_env=(PYTHONPATH="$script_dir/../../bazel" PLANTED_DEADLINE=901)
+run retired_over --execution "$work/execution.json"
+check "the graph check rejects a deadline above the pinned timeout with no ci-leg.sh" \
+  "$(is "$(cat "$work/retired_over.status") $(grep -c '//p:planted_test: its deadline of 901 s is longer than its timeout long (900 s)' "$work/retired_over.out")" "1 1")"
+run_env=(PYTHONPATH="$script_dir/../../bazel" PLANTED_DEADLINE=900)
+run retired_fits --execution "$work/execution.json"
+check "the graph check accepts a deadline equal to the pinned timeout with no ci-leg.sh" \
+  "$(is "$(cat "$work/retired_fits.status")" 0)"
+run_env=()
+git_tree checkout -q -- .github/scripts/graph_inputs.py .github/scripts/deadline_timeouts.py
+rm "$tree/.github/workflows/ci.yaml"
+
 echo "planted modes fail"
 echo 1 > "$(case_dir modes)/check-planted-modes.sh"
 run modes --execution "$work/execution.json"
