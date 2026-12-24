@@ -26,7 +26,6 @@ import {
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
   roleToken,
-  slackMentionTopic,
 } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
@@ -220,7 +219,6 @@ const environmentKeys = [
   "LEGION_WORKSPACE",
   "LEGION_STATE_DIR",
   "LEGION_SYSTEM_PROMPT_ARMS_FILE",
-  "LEGION_SLACK_CHANNELS",
   "LEGION_STALL_REMINDER_MS",
   "LEGION_STALL_RESUME_MS",
   "LEGION_STALL_ARCHITECT_AFTER",
@@ -1647,7 +1645,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         instances: [],
         managedSessions: new Set(),
         regained: undefined,
-        slackRoleOwned: false,
         controllerProcess: false,
       },
       injectedUserTurns: new Map(),
@@ -5547,7 +5544,6 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
 
 async function daemonController(
   sessionId: string,
-  channels: string | undefined,
   options: Omit<LaunchedControllerOptions, "sessionId" | "stateFixture"> = {}
 ): Promise<LaunchedController> {
   const secrets = await mkdtemp(path.join(os.tmpdir(), "legion-controller-boot-"));
@@ -5555,8 +5551,6 @@ async function daemonController(
   const bootFile = path.join(secrets, "LEGION_BOOT_TOKEN");
   await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
   process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-  if (channels === undefined) delete process.env.LEGION_SLACK_CHANNELS;
-  else process.env.LEGION_SLACK_CHANNELS = channels;
   const controller = await launchedController({
     ...options,
     sessionId,
@@ -6732,7 +6726,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
         delete process.env.LEGION_CONTROLLER_SECRET_FILE;
         process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-        process.env.LEGION_SLACK_CHANNELS = "";
       },
       [
         {
@@ -6835,7 +6828,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
     delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    process.env.LEGION_SLACK_CHANNELS = "";
     const readyAt = Date.UTC(2026, 10, 14, 9, 30);
     setSystemTime(new Date(readyAt));
     let commandNotices: CommandNotice[];
@@ -6889,7 +6881,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await writeFile(bootFile, `${staleBootToken}\n`, { mode: 0o600 });
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    process.env.LEGION_SLACK_CHANNELS = "";
     try {
       await controller.handlers.get("session_start")?.(
         {},
@@ -6931,7 +6922,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
     delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    process.env.LEGION_SLACK_CHANNELS = "";
     let warnings: LoggedWarning[];
     let elapsedMs: number;
     try {
@@ -7003,7 +6993,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       delete process.env.LEGION_CONTROLLER_SECRET_FILE;
       delete process.env.LEGION_CONTROLLER_START_MESSAGE;
       process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-      process.env.LEGION_SLACK_CHANNELS = "";
       let elapsedMs: number;
       let warnings: LoggedWarning[];
       try {
@@ -7057,7 +7046,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
     delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    process.env.LEGION_SLACK_CHANNELS = "";
     try {
       await controller.handlers.get("session_start")?.(
         {},
@@ -7107,7 +7095,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
     delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    process.env.LEGION_SLACK_CHANNELS = "";
     const notices: CommandNotice[] = [];
     let failure: unknown;
     try {
@@ -7191,7 +7178,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
     delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    process.env.LEGION_SLACK_CHANNELS = "";
     let failure: unknown;
     let elapsedMs = 0;
     let warnings: LoggedWarning[] = [];
@@ -7301,7 +7287,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
     delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    process.env.LEGION_SLACK_CHANNELS = "";
     try {
       await controller.handlers.get("session_start")?.(
         {},
@@ -7719,263 +7704,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(resumedRegistration).not.toContain(topic);
   });
 
-  describe("the project's Slack channels", () => {
-    const mention = (channel: string) => `notifications.slack.*.${channel}.mention`;
-    const slackAmong = (topics: readonly string[]) =>
-      topics.filter((topic) => topic.startsWith("notifications.slack."));
-    const registeredSlack = (requests: DaemonRequest[]) =>
-      requests.filter(
-        (request) =>
-          request.path === "/v1/interests/subscribe" &&
-          JSON.stringify(request.body).includes("notifications.slack.")
-      );
-    const resume = async (first: LaunchedController, sessionId: string, channels: string) => {
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      process.env.LEGION_SLACK_CHANNELS = channels;
-      const resumed = await createPi();
-      legionExtension(resumed.pi);
-      const context = first.context(sessionId);
-      await resumed.handlers.get("session_start")?.(
-        {},
-        {
-          ...context,
-          sessionManager: {
-            ...context.sessionManager,
-            getBranch: () => [
-              { type: "custom", customType: "envoy-role-claim", data: { role: first.token } },
-            ],
-          },
-        }
-      );
-      return resumed;
-    };
-
-    test("the daemon's controller registers each channel's mentions while it holds its role, and once the role ends unregisters them with its lane and registers neither again", async () => {
-      const lane = "notifications.legion.omp.controller";
-      const controller = await daemonController("ses_controller_slack", "C00000000,G00000001");
-      const ticks: (() => void)[] = [];
-      const refused = Promise.withResolvers<void>();
-      const context = controller.context("ses_controller_slack");
-      await controller.handlers.get("session_start")?.(
-        {},
-        {
-          ...context,
-          setInterval: (callback) => ticks.push(callback),
-          ui: {
-            notify: (message) => {
-              if (message.includes("this session no longer holds it")) refused.resolve();
-            },
-          },
-        }
-      );
-
-      expect(controller.exits).toEqual([]);
-      const held = registeredTopics(controller.requests, "ses_controller_slack");
-      expect(slackAmong(held)).toEqual([mention("C00000000"), mention("G00000001")]);
-      expect(held).toContain(lane);
-      expect(slackAmong(await followedTopics(controller, context))).toEqual([
-        mention("C00000000"),
-        mention("G00000001"),
-      ]);
-
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      const second = await createPi();
-      legionExtension(second.pi);
-      await second.handlers.get("session_start")?.({}, controller.context("ses_controller_other"));
-      for (const tick of ticks) tick();
-      await settled("the notice that this session no longer holds the role", refused.promise);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      const requestsBeforeEnd = controller.requests.length;
-      for (const tick of ticks) tick();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-
-      expect(unregisteredTopics(controller.requests, "ses_controller_slack")).toEqual([
-        [lane, mention("C00000000"), mention("G00000001")],
-      ]);
-      const afterEnd = registeredTopics(
-        controller.requests.slice(requestsBeforeEnd),
-        "ses_controller_slack"
-      );
-      expect(afterEnd).toContain("notifications.agent.ses_controller_slack");
-      expect(afterEnd).not.toContain(lane);
-      expect(slackAmong(afterEnd)).toEqual([]);
-    });
-
-    test("a resumed controller takes the list it is launched with: a removed channel, and every channel of an emptied list, are no longer heard", async () => {
-      const first = await daemonController("ses_controller_slack_resume", "C00000000,G00000001");
-      await first.handlers.get("session_start")?.({}, first.context("ses_controller_slack_resume"));
-
-      for (const [channels, want] of [
-        ["G00000001", [mention("G00000001")]],
-        ["", []],
-      ] as const) {
-        const before = first.requests.length;
-        await resume(first, "ses_controller_slack_resume", channels);
-        const registered = registeredTopics(
-          first.requests.slice(before),
-          "ses_controller_slack_resume"
-        );
-        expect(registered).toContain("notifications.agent.ses_controller_slack_resume");
-        expect(slackAmong(registered)).toEqual([...want]);
-      }
-    });
-
-    test("a resume unregisters a stored Slack topic its ledger does not remember, for a channel its list does not name, and never hears it", async () => {
-      const old = mention("COLD00001");
-      const kept = "notifications.dispatch.issue.LEGION-1.>";
-      const first = await daemonController("ses_controller_slack_old", "");
-      await first.handlers.get("session_start")?.({}, first.context("ses_controller_slack_old"));
-      const subscribe = first.tools.find((tool) => tool.name === "envoy_subscribe");
-      if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
-      await subscribe.execute(
-        "subscribe-by-hand",
-        { topics: [old, kept] },
-        undefined,
-        undefined,
-        first.context("ses_controller_slack_old")
-      );
-      expect(registeredSlack(first.requests)).toHaveLength(1);
-
-      const requestsBefore = first.requests.length;
-      await resume(first, "ses_controller_slack_old", "");
-
-      const resumed = registeredTopics(
-        first.requests.slice(requestsBefore),
-        "ses_controller_slack_old"
-      );
-      expect(resumed).not.toContain(old);
-      expect(resumed).toContain(kept);
-      const unsubscribed = first.requests
-        .slice(requestsBefore)
-        .filter((request) => request.path === "/v1/interests/unsubscribe");
-      expect(unsubscribed).toEqual([
-        {
-          path: "/v1/interests/unsubscribe",
-          body: { session_id: "ses_controller_slack_old", topics: [old] },
-        },
-      ]);
-    });
-
-    test("a resume retires a listed channel's stored Slack interest its ledger does not remember too, so losing the role leaves no Slack subscription", async () => {
-      const persisted = "notifications.slack.T00000000.C00000000.mention";
-      const first = await daemonController("ses_controller_slack_owned", "");
-      await first.handlers.get("session_start")?.({}, first.context("ses_controller_slack_owned"));
-      const subscribe = first.tools.find((tool) => tool.name === "envoy_subscribe");
-      if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
-      await subscribe.execute(
-        "subscribe-by-hand",
-        { topics: [persisted] },
-        undefined,
-        undefined,
-        first.context("ses_controller_slack_owned")
-      );
-
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      process.env.LEGION_SLACK_CHANNELS = "C00000000";
-      const requestsBefore = first.requests.length;
-      const ticks: (() => void)[] = [];
-      const refused = Promise.withResolvers<void>();
-      const resumed = await createPi();
-      legionExtension(resumed.pi);
-      const context = first.context("ses_controller_slack_owned");
-      await resumed.handlers.get("session_start")?.(
-        {},
-        {
-          ...context,
-          setInterval: (callback) => ticks.push(callback),
-          ui: {
-            notify: (message) => {
-              if (message.includes("this session no longer holds it")) refused.resolve();
-            },
-          },
-          sessionManager: {
-            ...context.sessionManager,
-            getBranch: () => [
-              { type: "custom", customType: "envoy-role-claim", data: { role: first.token } },
-            ],
-          },
-        }
-      );
-      const owned = () =>
-        slackAmong(
-          registeredTopics(first.requests.slice(requestsBefore), "ses_controller_slack_owned")
-        );
-      expect(owned()).toEqual([mention("C00000000")]);
-      expect(
-        first.requests
-          .slice(requestsBefore)
-          .filter((request) => request.path === "/v1/interests/unsubscribe")
-      ).toEqual([
-        {
-          path: "/v1/interests/unsubscribe",
-          body: { session_id: "ses_controller_slack_owned", topics: [persisted] },
-        },
-      ]);
-
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      const second = await createPi();
-      legionExtension(second.pi);
-      await second.handlers.get("session_start")?.({}, first.context("ses_controller_slack_other"));
-      const requestsBeforeEnd = first.requests.length;
-      for (const tick of ticks) tick();
-      await settled("the notice that this session no longer holds the role", refused.promise);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      for (const tick of ticks) tick();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-
-      expect(unregisteredTopics(first.requests.slice(requestsBeforeEnd))).toEqual([
-        ["notifications.legion.omp.controller", mention("C00000000")],
-      ]);
-      expect(owned()).toEqual([]);
-    });
-
-    test("an operator's controller hears no Slack channel, whatever LEGION_SLACK_CHANNELS it inherited", async () => {
-      process.env.LEGION_SLACK_CHANNELS = "C00000001";
-      const controller = await launchedController({ sessionId: "ses_controller_operator_slack" });
-      const context = controller.context("ses_controller_operator_slack");
-      await startOperatorController(controller, context);
-
-      expect(controller.exits).toEqual([]);
-      const registered = registeredTopics(controller.requests, "ses_controller_operator_slack");
-      expect(registered).toContain("notifications.legion.omp.controller");
-      expect(slackAmong(registered)).toEqual([]);
-      expect(slackAmong(await followedTopics(controller, context))).toEqual([]);
-    });
-
-    for (const [name, channels, why] of [
-      [
-        "without the variable",
-        undefined,
-        "LEGION_SLACK_CHANNELS is required for the controller the daemon launches",
-      ],
-      [
-        "with an entry that is not a channel id",
-        "C00000000,general",
-        'LEGION_SLACK_CHANNELS entry "general" is not a Slack channel id (C or G, then capital letters and digits)',
-      ],
-    ] as const) {
-      test(`the daemon's controller ${name} refuses its claim and exits`, async () => {
-        const controller = await daemonController("ses_controller_slack_bad", channels);
-        const { errors } = await loggedErrors(() =>
-          Promise.resolve(
-            controller.handlers.get("session_start")?.(
-              {},
-              controller.context("ses_controller_slack_bad")
-            )
-          ).catch(() => undefined)
-        );
-        expect(errors.join("\n")).toContain(why);
-        expect(controller.exits).toEqual([1]);
-        expect(controller.requests.map((request) => request.path)).not.toContain(
-          "/legion/v1/claims/register"
-        );
-      });
-    }
-  });
-
   describe("watched workflows", () => {
     const lane = "notifications.legion.omp.controller";
-    const mention = slackMentionTopic("C00000000");
     const scheduled = githubDefaultBranchWorkflowSubject(
       "acme",
       "widgets",
@@ -7993,28 +7723,11 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const watchedAmong = (topics: readonly string[]) =>
       topics.filter((topic) => isGithubDefaultBranchWorkflowSubject(topic));
 
-    test("watched workflows: the controller registers no workflow topics when the daemon names none", async () => {
-      const sessionId = "ses_controller_watched_routed";
-      const controller = await daemonController(sessionId, "C00000000", {
-        daemonContract: PLUGIN_CONTRACT,
-      });
-      const context = controller.context(sessionId);
-      await controller.handlers.get("session_start")?.({}, context);
-      await turn();
-
-      expect(controller.exits).toEqual([]);
-      const held = registeredTopics(controller.requests, sessionId);
-      expect(held).toContain(lane);
-      expect(held).toContain(mention);
-      expect(watchedAmong(held)).toEqual([]);
-      expect(watchedAmong(await followedTopics(controller, context))).toEqual([]);
-    });
-
     test("watched workflows: a resumed controller drops legacy watched topics before it claims, even while the edge cannot read their repositories", async () => {
       const sessionId = "ses_controller_watched_resume";
       let resumed = false;
       let withheldAfterResume = 0;
-      const controller = await daemonController(sessionId, "", {
+      const controller = await daemonController(sessionId, {
         answer: (route, body) => {
           if (!resumed || route !== "/v1/interests/subscribe") return undefined;
           const topics = Array.isArray(body?.topics) ? body.topics : [];

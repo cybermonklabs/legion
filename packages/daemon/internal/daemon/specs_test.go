@@ -479,38 +479,6 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	}
 }
 
-func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
-	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the shipped prompts: %v", err)
-	}
-	launch := func(channels []string) runtime.SpawnSpec {
-		t.Helper()
-		s := specs{
-			stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateRootIssues.Steps(),
-			slackChannels: channels, appOwners: noAppOwners,
-		}
-		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController})
-		if err != nil {
-			t.Fatalf("SpawnSpec: %v", err)
-		}
-		return spec
-	}
-	spec := launch([]string{"C00000000", "G00000001"})
-	if _, set := spec.Env["LEGION_SLACK_CHANNELS"]; set {
-		t.Errorf("the spec sets LEGION_SLACK_CHANNELS (%v), the runtime's variable", spec.Env)
-	}
-	for _, channel := range []string{"C00000000", "G00000001"} {
-		if !strings.Contains(spec.Prompt.Addressing, channel) {
-			t.Errorf("addressing does not name configured channel %s", channel)
-		}
-	}
-	if none := launch(nil); strings.Contains(none.Prompt.Addressing, "C00000000") || strings.Contains(none.Prompt.Addressing, "G00000001") {
-		t.Errorf("addressing with no channels retained a channel: %q", none.Prompt.Addressing)
-	}
-}
-
 func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())

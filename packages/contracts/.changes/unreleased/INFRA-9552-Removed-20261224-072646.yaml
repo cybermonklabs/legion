@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  `LegionControllerRegisterResponse` and `LegionControllerSecretResponse` no longer declare `watchedWorkflows`: the daemon no longer sends it.
+time: 2026-12-24T07:26:46Z
+custom:
+  Issue: INFRA-9552

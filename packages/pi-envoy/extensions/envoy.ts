@@ -40,7 +40,6 @@ import {
   parseAgentStreamInterrupt,
   ROLE_TOPIC_PREFIX,
   SHELL_INPUT_CAPABILITY,
-  slackTopicChannel,
   topicForms,
   topicNamesGithubKind,
   zodSchemaApi,
@@ -5165,7 +5164,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const recoverRegisteredInterests = async (handle: TaskHandle): Promise<void> => {
     const registry = await handle.readInterest(sessionID);
-    const slackRetired = publishedInterface?.roleClaim.slackRoleOwned === true;
     const githubRetired = publishedInterface?.roleClaim.controllerProcess === true;
     const { topics: registered, shortKeys } = registrySubscriptionTopics(
       registry.known ? registry.row?.topics : undefined
@@ -5185,8 +5183,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ? "follow"
           : roleTopics.names(topic)
             ? "role"
-            : (slackRetired && slackTopicChannel(topic) !== undefined) ||
-                (githubRetired && topic.startsWith(GITHUB_TOPIC_PREFIX))
+            : githubRetired && topic.startsWith(GITHUB_TOPIC_PREFIX)
               ? "retired"
               : "follow";
     const fates = new Map(

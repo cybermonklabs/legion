@@ -213,7 +213,7 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(replacesContract) {
 			registration.Replaces = ""
 		}
-		if strip < entryNumber(watchedWorkflowsContract) {
+		if strip < entryNumber(watchedWorkflowsContract) || strip >= entryNumber(daemonSlackAndWatchedWorkflowsGoneContract) {
 			registration.WatchedWorkflows = nil
 		}
 		if strip < entryNumber(repositoryRoleContract) {

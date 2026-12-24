@@ -32,8 +32,6 @@ type Alert struct {
 	Kind    string
 	Issue   string
 	Role    string
-	Detail  string
-	URL     string
 	Key     string
 	Text    string
 }
@@ -109,18 +107,11 @@ func (r *Route) programNotification(alert Alert) map[string]string {
 	if alert.Role != "" {
 		summary += ", role " + alert.Role
 	}
-	if alert.Detail != "" {
-		summary += ": " + alert.Detail
-	}
-	link := alertsPage
-	if alert.URL != "" {
-		link = alert.URL
-	}
 	return map[string]string{
 		"origin":       "agent-infra",
 		"level":        "notification",
 		"subject":      "Legion daemon of " + r.project + ": " + summary,
-		"url":          link,
+		"url":          alertsPage,
 		"program":      "Legion daemon of " + r.project,
 		"key":          "legion/" + r.project + "/" + strings.TrimPrefix(alert.Key, "/"),
 		"state":        "firing",

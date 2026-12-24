@@ -1,11 +1,8 @@
-["TestABreakingDriftOpensARoundAtOnce"]	120
-["TestAClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound"]	120
-["TestAKnownMergeReadThatKeepsFailingEndsAtItsBound"]	120
-["TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused"]	120
+["TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterTheReset"]	120
+["TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead"]	120
 ["TestAReleasesResumeLeavesTheTaskOfAnEntryTheClaimHolds"]	120
-["TestAResumeWaitsForAStopTransactionUnderWay"]	120
-["TestARoleOfAPlanLaunchesWithThePlansPromptAndModel"]	120
-["TestProjectVisibilityCountsUnderItsOwnKind"]	120
-["TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected"]	120
+["TestARunningIssueKeepsItsPhaseWhenALinkedPullRequestJoinsTheSet"]	120
+["TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake"]	120
+["TestResolveToolsPrefersTheOverrideAndNamesEveryMissingTool"]	120
 ["TestTheCloseReadJoinsEachTaskToItsOwnPullRequestByID"]	120
-["TestTheOutboxStartsATaskWhileItsSiblingWaitsForChildren"]	120
+["TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren"]	120

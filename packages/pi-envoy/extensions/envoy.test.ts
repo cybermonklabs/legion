@@ -7107,7 +7107,7 @@ describe("envoy OMP extension", () => {
   const storedIssueTopic = "notifications.github.acme.widgets.issue.91.>";
   const resumeController = async (
     label: string,
-    owned: { readonly watched: boolean; readonly slack: boolean },
+    controller: boolean,
     extra: readonly string[] = [],
     own: readonly string[] = []
   ) => {
@@ -7138,8 +7138,7 @@ describe("envoy OMP extension", () => {
     const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${label}`);
     const fixture = createPi();
     await envoyExtension(fixture.pi);
-    envoyPluginInterface().roleClaim.controllerProcess = owned.watched;
-    envoyPluginInterface().roleClaim.slackRoleOwned = owned.slack;
+    envoyPluginInterface().roleClaim.controllerProcess = controller;
     const ledger = [{ type: "custom", customType: "envoy-replay-state", data: { topics: own } }];
     const resumed = {
       ...sessionContext(),
@@ -7167,10 +7166,7 @@ describe("envoy OMP extension", () => {
   };
 
   test("a resumed controller unregisters the stale GitHub topics it did not subscribe to before it restores the rest", async () => {
-    const resumed = await resumeController("watched-retired-operator", {
-      watched: true,
-      slack: false,
-    });
+    const resumed = await resumeController("watched-retired", true);
 
     expect(resumed.unregistered.map((topics) => [...topics].sort())).toEqual([
       [watchedTopic, "notifications.github.acme.widgets.issue.91", storedIssueTopic].sort(),
@@ -7194,7 +7190,7 @@ describe("envoy OMP extension", () => {
     const full = "notifications.github.acme.widgets.pr.7.>";
     const resumed = await resumeController(
       "short-keys-and-lanes",
-      { watched: true, slack: false },
+      true,
       [raw],
       ["agent.ses_omp", "role.release-captain", "team.deploys"]
     );
@@ -7209,17 +7205,12 @@ describe("envoy OMP extension", () => {
   test("a resumed controller keeps a canonical GitHub interest saved in short form", async () => {
     const raw = "github.acme.widgets.pr.7.>";
     const full = "notifications.github.acme.widgets.pr.7.>";
-    const resumed = await resumeController(
-      "saved-short-canonical-row",
-      { watched: true, slack: false },
-      [full],
-      [raw]
-    );
+    const resumed = await resumeController("saved-short-canonical-row", true, [full], [raw]);
     expect(resumed.unregistered.flat()).not.toContain(full);
     expect(await resumed.followed()).toContain(full);
   });
 
-  test("a resumed daemon controller keeps and follows the GitHub and Slack topics it subscribed to itself, and retires a stale one of each", async () => {
+  test("a resumed controller keeps and follows the GitHub topics it subscribed to itself, and retires a stale one", async () => {
     const ownIssue = "notifications.github.acme.widgets.issue.7.>";
     const ownWorkflow = githubDefaultBranchWorkflowSubject(
       "acme",
@@ -7229,12 +7220,11 @@ describe("envoy OMP extension", () => {
       "push"
     );
     const ownPush = "notifications.github.acme.widgets.push.branch.spec-locks";
-    const ownSlack = "notifications.slack.T00000000.C11111111.mention";
     const stalePush = "notifications.github.acme.widgets.push.branch.old-locks";
-    const kept = [ownIssue, ownWorkflow, ownPush, ownSlack];
+    const kept = [ownIssue, ownWorkflow, ownPush];
     const resumed = await resumeController(
       "own-topics-kept",
-      { watched: true, slack: true },
+      true,
       [...kept, stalePush],
       [...kept, "notifications.github.acme.widgets.issue.7"]
     );
@@ -7242,54 +7232,26 @@ describe("envoy OMP extension", () => {
     expect(resumed.unregistered.flat().sort()).toEqual(
       [
         watchedTopic,
-        storedSlackTopic,
         "notifications.github.acme.widgets.issue.91",
         storedIssueTopic,
         stalePush,
       ].sort()
     );
     for (const topics of resumed.registered) {
-      for (const stale of [watchedTopic, storedSlackTopic, storedIssueTopic, stalePush]) {
+      for (const stale of [watchedTopic, storedIssueTopic, stalePush]) {
         expect(topics).not.toContain(stale);
       }
     }
     const followed = await resumed.followed();
-    expect(followed).toEqual(expect.arrayContaining(kept));
-    for (const stale of [watchedTopic, storedSlackTopic, storedIssueTopic, stalePush]) {
+    expect(followed).toEqual(expect.arrayContaining([...kept, storedSlackTopic]));
+    for (const stale of [watchedTopic, storedIssueTopic, stalePush]) {
       expect(followed).not.toContain(stale);
     }
     expect(resumed.registered.at(-1)).toEqual(expect.arrayContaining(kept));
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("a resumed daemon controller unregisters the stale GitHub and Slack topics it did not subscribe to together, and restores the rest", async () => {
-    const resumed = await resumeController("watched-retired-daemon", {
-      watched: true,
-      slack: true,
-    });
-
-    expect(resumed.unregistered.map((topics) => [...topics].sort())).toEqual([
-      [
-        watchedTopic,
-        storedSlackTopic,
-        "notifications.github.acme.widgets.issue.91",
-        storedIssueTopic,
-      ].sort(),
-    ]);
-    for (const topics of resumed.registered) {
-      expect(topics).not.toContain(watchedTopic);
-      expect(topics).not.toContain(storedSlackTopic);
-      expect(topics).not.toContain(storedIssueTopic);
-    }
-    const followed = await resumed.followed();
-    expect(followed).not.toContain(watchedTopic);
-    expect(followed).not.toContain(storedSlackTopic);
-    expect(followed).not.toContain(storedIssueTopic);
-    expect(followed).toContain("notifications.agent.ses_omp");
-  });
-
   test("control: a resumed session that is no controller restores its stored watched default-branch topics with the rest", async () => {
-    const resumed = await resumeController("watched-kept", { watched: false, slack: false });
+    const resumed = await resumeController("watched-kept", false);
 
     expect(resumed.unregistered).toEqual([]);
     const followed = await resumed.followed();

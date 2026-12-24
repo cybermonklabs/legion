@@ -19,7 +19,6 @@
 ["TestACanaryIssueOfAMicroVMProjectDriftsToGVisor"]	300
 ["TestAChangedManifestDigestIsDrift"]	300
 ["TestAChangedRoleProfileMakesOnlyTheControllerStaleAfterItsTurn"]	300
-["TestAChangedSlackChannelListMakesOnlyTheControllerStale"]	300
 ["TestAClaimMidLaunchWithAStaleStreamIsReported"]	300
 ["TestAClaimWhoseRepositoryCacheFailsFailsItsLaunchAndTakesTheEndOfItsRound"]	300
 ["TestAClaudeAgentOnItsSecondRoleResumesItsTranscript"]	300
@@ -288,8 +287,8 @@
 ["TestAReadWhoseCloneLacksTheHistoryUnderItsShallowTipFails"]	300
 ["TestAReconciliationThatRefusesAKnownClaimLeavesTheCountIncomplete"]	300
 ["TestARecordedSessionIsHeldToItsHarnesssRule"]	300
+["TestARecordedSlackChannelsEntryMovesNoController"]	300
 ["TestARecordedVolumeDeleteIsMadeOnlyOnceItsSandboxIsGone"]	300
-["TestARecordedWatchedWorkflowsEntryMovesNoController"]	300
 ["TestARecreatedControllerPodWhoseDefaultOwnerLeftIsReplacedAtLaunch"]	300
 ["TestARefreshALaunchOvertakesLeavesTheSlotOnTheLaunchesApp"]	300
 ["TestARefreshALaunchOvertakesLeavesTheSlotOnTheLaunchesToken"]	300

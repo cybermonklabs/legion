@@ -1,10 +1,11 @@
-["TestACheckLookRowOfNoCheckOrAReplacedOneAppliesNothing"]	120
-["TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot"]	120
+["TestABootSuspendsAClaimRecordingANameNoRowCanHold"]	120
 ["TestAFirstChildRecordingAdoptsAQueuedRootWhoseAncestryHasNotChanged"]	120
-["TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet"]	120
 ["TestALeftoverGateSeedEndsAtAFailureADayAfterItsQueueing"]	120
-["TestNoReaderConfirmationCannotReplaceAPauseStoppedPod"]	120
-["TestProjectReleaseNamesARoundItCouldNotEnd"]	120
-["TestRoundWaitsForASlowWorkspaceReadAndKeepsUncommittedWork"]	120
+["TestAPodWorkspaceReadIsBoundedByItsRoundBudget"]	120
+["TestAnOutboxFenceOrdersAnInFlightRouteAgainstScratchDispatch"]	120
+["TestNoReaderConfirmationDoesNotRetryAPauseStoppedRound"]	120
+["TestPodUpdateBoundEveryAnswerEndsTheRoundBeforeTheBound"]	120
+["TestPodUpdateEndsOnlyTheDeadRoundOfATwoRoundGroup"]	120
+["TestProjectReleaseTakesTheSandboxesItsFirstListDidNotHold"]	120
 ["TestTheLoadProbeRefusesAPluginAtAnotherEnvoyInterface"]	120
 ["TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch"]	120
