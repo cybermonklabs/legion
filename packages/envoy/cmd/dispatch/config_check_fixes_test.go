@@ -61,6 +61,11 @@ func TestConfigCheckNamesOnlyWhatEveryFixOfARefusedSettingStillRefuses(t *testin
 			if tc.want != nil {
 				r1CheckExpected(t, r1ConfigCheck(env), tc.want)
 			}
+			if tc.reader != "" && !slices.ContainsFunc(r1ConfigJudged(env).judgments.checks, func(check settingJudgment) bool {
+				return check.name == tc.reader && slices.ContainsFunc(check.reads, func(name string) bool { return slices.Contains(tc.members, name) })
+			}) {
+				t.Errorf("the judgment of %s does not read the group %s in the environment generated for it\nenvironment:\n%s", tc.reader, strings.Join(tc.members, ", "), r1EnvList(env))
+			}
 			r1Check(t, env, fixes)
 		})
 	}
@@ -522,12 +527,24 @@ func r1OriginalObligations(problems *settingProblems) r1Obligations {
 			raw.valueStates[check.name] = judgmentAccepted
 		}
 	}
-	accepted := func(name string) bool {
-		state, exists := raw.valueStates[name]
-		return !exists || state == judgmentAccepted
-	}
+	groupStates := make([]map[string]judgmentState, len(problems.groups))
 	candidates := make([]bool, len(problems.groups))
 	for index, group := range problems.groups {
+		var set []string
+		for _, member := range group.members {
+			set = append(set, member.set...)
+		}
+		states := maps.Clone(raw.valueStates)
+		for _, name := range set {
+			if r1RefusedOnlyThroughGroup(problems, raw.valueStates, name, set) {
+				states[name] = judgmentAccepted
+			}
+		}
+		accepted := func(name string) bool {
+			state, exists := states[name]
+			return !exists || state == judgmentAccepted
+		}
+		groupStates[index] = states
 		candidates[index] = group.enabled != nil && group.enabled(accepted) ||
 			slices.ContainsFunc(group.members, func(member togetherMember) bool {
 				return slices.ContainsFunc(member.set, accepted)
@@ -543,13 +560,44 @@ func r1OriginalObligations(problems *settingProblems) r1Obligations {
 		}) {
 			continue
 		}
-		view := &judgmentView{set: raw, requirement: true}
+		view := &judgmentView{set: &settingJudgments{lookup: raw.lookup, valueStates: groupStates[requirement.group-1]}, requirement: true}
 		if requirement.check(view) != nil {
 			diagnostic := r1Diagnostic{registration: requirement.registration, name: requirement.name, class: "required"}
 			obligations.requirements[diagnostic] = true
 		}
 	}
 	return obligations
+}
+
+// r1RefusedOnlyThroughGroup reports whether each raw refusal of a set member
+// waits on the same group (rulings af4ce778 and 2d5ddb27): its judgment reads
+// another set member refused on its own, or reads nothing but this member and
+// other raw-refused set members, as two members that refuse each other do.
+// Every qualifying repair then leaves a set member of the group accepted, so
+// the group is in use in the original configuration.
+func r1RefusedOnlyThroughGroup(problems *settingProblems, raw map[string]judgmentState, name string, set []string) bool {
+	refusedMember := func(other string) bool {
+		return other != name && slices.Contains(set, other) && raw[other] == judgmentRefused
+	}
+	refusedOnItsOwn := func(other string) bool {
+		return refusedMember(other) && slices.ContainsFunc(problems.judgments.checks, func(check settingJudgment) bool {
+			return check.name == other && check.class != "required" && check.err != nil &&
+				!slices.ContainsFunc(check.reads, func(read string) bool { return read != other && slices.Contains(set, read) })
+		})
+	}
+	refused := false
+	for _, check := range problems.judgments.checks {
+		if check.name != name || check.class == "required" || check.err == nil {
+			continue
+		}
+		refused = true
+		mutual := slices.ContainsFunc(check.reads, refusedMember) &&
+			!slices.ContainsFunc(check.reads, func(read string) bool { return read != name && !refusedMember(read) })
+		if !mutual && !slices.ContainsFunc(check.reads, refusedOnItsOwn) {
+			return false
+		}
+	}
+	return refused
 }
 
 func r1Demanded(obligations r1Obligations, diagnostic r1Diagnostic) bool {
@@ -606,11 +654,6 @@ func TestConfigCompletenessDoesNotDemandRepairCreatedObligations(t *testing.T) {
 				gitHubReadServiceSetting: comparisonTestService,
 			},
 			fix: r1Fix{"DISPATCH_AGENT_SECRETS_URL", "https://secrets.example"},
-		},
-		{
-			name: "sign-in companions after removing the domain", problem: "DISPATCH_SIGNIN_CLIENT_SECRET", class: "required",
-			env: map[string]string{"DISPATCH_SIGNIN_DOMAIN": "example.com", "DISPATCH_SIGNIN_GROUP": "admins"},
-			fix: r1Fix{"DISPATCH_SIGNIN_DOMAIN", r1Unset},
 		},
 		{
 			name: "unlisted model conflict after removing the list", problem: "DISPATCH_TEST_MODELS_AZURE_ENDPOINT", class: "conflict",
@@ -1570,6 +1613,10 @@ type r1Case struct {
 	env    map[string]string
 	want   []string
 	binary bool
+	// reader and members name the judgment a generated case is meant to reach,
+	// and the group whose members it reads there.
+	reader  string
+	members []string
 }
 
 func r1CheckExpected(t *testing.T, found []settingProblem, want []string) {
@@ -1637,17 +1684,27 @@ type r1Way struct {
 }
 
 // r1GroupReads gives, for each set-together group that a judgment reads, every
-// combination of its members' states (unset, valid, and invalid where the member
-// has an own-value refusal): on its own beside the group's surrounding settings,
-// and beside each value of an outside reading judgment's own setting under which
-// that judgment reads the group, with and without those surrounding settings.
+// combination of its members' states: unset, valid, and invalid where the member
+// has an own-value refusal, from the authored table, else valid from the fix
+// table. The members are the production group's, with the authored group's.
+// Each combination stands beside the group's surrounding settings, and beside
+// each value of an outside reader's own setting under which that reader reads
+// the group: with the settings that enable the read (the surroundings, and the
+// test hooks where the read needs them), and with the hooks alone.
 func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string][]string) []r1Case {
 	var ways []r1Way
+	valid, invalid := map[string]map[string]string{}, map[string]map[string]string{}
 	for _, group := range groups {
 		for _, setting := range append(slices.Clone(group.members), group.governing...) {
 			ways = append(ways, r1Way{setting.name, r1Refusal{"set", setting.set}})
 			for _, refusal := range setting.refused {
 				ways = append(ways, r1Way{setting.name, refusal})
+			}
+			if _, own := setting.set[setting.name]; own && valid[setting.name] == nil {
+				valid[setting.name] = setting.set
+			}
+			if index := slices.IndexFunc(setting.refused, func(refusal r1Refusal) bool { return refusal.by == "its own value" }); index >= 0 && invalid[setting.name] == nil {
+				invalid[setting.name] = setting.refused[index].env
 			}
 		}
 	}
@@ -1655,26 +1712,19 @@ func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string]
 		for _, value := range accepted[name] {
 			ways = append(ways, r1Way{name, r1Refusal{value, r1Set(name, value)}})
 		}
-	}
-	seen := map[string]bool{}
-	var cases []r1Case
-	add := func(name string, env map[string]string) {
-		key := r1EnvList(env)
-		if !seen[key] {
-			seen[key] = true
-			cases = append(cases, r1Case{name: name, env: env})
+		if valid[name] == nil && len(accepted[name]) > 0 {
+			valid[name] = r1Set(name, accepted[name][0])
 		}
 	}
-	for _, group := range groups {
-		members := map[string]bool{}
-		for _, member := range group.members {
-			members[member.name] = true
-		}
+	combine := func(members []string) []r1Refusal {
 		combinations := []r1Refusal{{"", map[string]string{}}}
-		for _, member := range group.members {
-			states := []r1Refusal{{member.name + " unset", r1Set(member.name, r1Unset)}, {member.name + " valid", member.set}}
-			if index := slices.IndexFunc(member.refused, func(refusal r1Refusal) bool { return refusal.by == "its own value" }); index >= 0 {
-				states = append(states, r1Refusal{member.name + " invalid", member.refused[index].env})
+		for _, member := range members {
+			states := []r1Refusal{{member + " unset", r1Set(member, r1Unset)}}
+			if valid[member] != nil {
+				states = append(states, r1Refusal{member + " valid", valid[member]})
+			}
+			if invalid[member] != nil {
+				states = append(states, r1Refusal{member + " invalid", invalid[member]})
 			}
 			var next []r1Refusal
 			for _, combination := range combinations {
@@ -1684,24 +1734,66 @@ func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string]
 			}
 			combinations = next
 		}
-		for _, combination := range combinations {
-			add(group.name+" members: "+combination.by, r1Env(group.beside, combination.env))
+		return combinations
+	}
+	seen := map[string]bool{}
+	var cases []r1Case
+	add := func(tc r1Case) {
+		key := r1EnvList(tc.env)
+		if !seen[key] {
+			seen[key] = true
+			cases = append(cases, tc)
 		}
-		whole := r1Env(base, group.beside, group.whole)
-		for _, way := range ways {
-			if members[way.name] || slices.ContainsFunc(slices.Collect(maps.Keys(way.env)), func(name string) bool { return members[name] }) {
-				continue
+	}
+	for _, group := range groups {
+		for _, gate := range []map[string]string{{}, r1Hooks} {
+			context := r1Env(group.beside, gate)
+			whole := r1Env(base, context, group.whole)
+			memberSets := [][]string{}
+			for _, production := range r1ConfigJudged(whole).groups {
+				var names []string
+				for _, member := range production.members {
+					names = append(names, member.names...)
+				}
+				if !slices.ContainsFunc(group.members, func(member r1Setting) bool { return slices.Contains(names, member.name) }) {
+					continue
+				}
+				for _, member := range group.members {
+					if !slices.Contains(names, member.name) {
+						names = append(names, member.name)
+					}
+				}
+				slices.Sort(names)
+				memberSets = append(memberSets, slices.Compact(names))
 			}
-			reads := slices.ContainsFunc(r1ConfigJudged(r1Env(whole, way.env)).judgments.checks, func(check settingJudgment) bool {
-				return check.name == way.name && slices.ContainsFunc(check.reads, func(name string) bool { return members[name] })
-			})
-			if !reads {
-				continue
+			if len(memberSets) == 0 {
+				var names []string
+				for _, member := range group.members {
+					names = append(names, member.name)
+				}
+				memberSets = append(memberSets, names)
 			}
-			for _, combination := range combinations {
-				what := group.name + " members read by " + way.name + " (" + way.by + "): " + combination.by
-				add(what, r1Env(group.beside, way.env, combination.env))
-				add(what+", nothing beside", r1Env(way.env, combination.env))
+			for _, members := range memberSets {
+				combinations := combine(members)
+				for _, combination := range combinations {
+					add(r1Case{name: group.name + " members: " + combination.by, env: r1Env(context, combination.env)})
+				}
+				for _, way := range ways {
+					if slices.Contains(members, way.name) || slices.ContainsFunc(slices.Collect(maps.Keys(way.env)), func(name string) bool { return slices.Contains(members, name) }) {
+						continue
+					}
+					reads := slices.ContainsFunc(r1ConfigJudged(r1Env(whole, way.env)).judgments.checks, func(check settingJudgment) bool {
+						return check.name == way.name && slices.ContainsFunc(check.reads, func(name string) bool { return slices.Contains(members, name) })
+					})
+					if !reads {
+						continue
+					}
+					for _, combination := range combinations {
+						what := group.name + " members read by " + way.name + " (" + way.by + "): " + combination.by
+						add(r1Case{name: what, env: r1Env(context, way.env, combination.env), reader: way.name, members: members})
+						add(r1Case{name: what + ", nothing beside", env: r1Env(gate, way.env, combination.env), reader: way.name, members: members})
+					}
+				}
 			}
 		}
 	}
@@ -2277,6 +2369,7 @@ func r1AcceptedValues(t *testing.T, groups []r1Group) map[string][]string {
 		fd, _ := listeningFD(t, "tcp4", address)
 		add("DISPATCH_LISTEN_FD", fd)
 	}
+	add("HOME", t.TempDir())
 	add("XDG_CONFIG_HOME", t.TempDir())
 	for _, urls := range []string{`["nats://%zz"]`, `["nats://nats.example:4222"]`} {
 		envoyJSON := writeFile(t, filepath.Join("legion", "envoy.json"), `{"envoy": {"natsUrls": `+urls+`}}`)
@@ -2625,6 +2718,11 @@ func r1Named(t *testing.T) []r1Case {
 			want: []string{"NATS_URLS: invalid"}, binary: true,
 		},
 		{
+			name: "an empty home is refused, and no app.json is read in its place",
+			env:  map[string]string{"HOME": ""},
+			want: []string{"HOME: invalid"},
+		},
+		{
 			name: "pre-read finding 1: a key in app.json beside dev sign-in and a refused API base",
 			env: r1Env(r1DevSignIn, map[string]string{
 				"HOME":                     filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(writeFile(t, filepath.Join(".local", "share", "dispatch", "app.json"), `{"clientId":"Iv1.file","pem":"app private key"}`))))),
@@ -2706,6 +2804,13 @@ func r1Named(t *testing.T) []r1Case {
 			want: []string{"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE: invalid"}, binary: true,
 		},
 		{
+			name: "the broker's IAM URL beside a refused proxy and no broker URL stays open",
+			env: map[string]string{
+				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BROKER_IAM_URL": "http://127.0.0.1:8777", "DISPATCH_BROKER_PROXY_URL": "secrets.internal.example:3128",
+			},
+			want: []string{"DISPATCH_BROKER_PROXY_URL: invalid"}, binary: true,
+		},
+		{
 			name: "a key file held open by a refused kind still requires the rest of the group",
 			env:  map[string]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "anthropics", "DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE": r1KeyFile},
 			want: []string{
@@ -2719,6 +2824,22 @@ func r1Named(t *testing.T) []r1Case {
 			name: "a sign-in group held open by a refused issuer still requires the client",
 			env:  map[string]string{"DISPATCH_SIGNIN_ISSUER": r1SignInIssuer + "?tenant=1", "DISPATCH_SIGNIN_GROUP": "dispatch-members"},
 			want: []string{"DISPATCH_SIGNIN_ISSUER: invalid", "DISPATCH_SIGNIN_CLIENT_ID: required", "DISPATCH_SIGNIN_CLIENT_SECRET: required"}, binary: true,
+		},
+		{
+			name: "a domain whose issuer conflict waits on a malformed issuer still requires the client",
+			env:  map[string]string{"DISPATCH_SIGNIN_ISSUER": r1SignInIssuer + "?tenant=1", "DISPATCH_SIGNIN_DOMAIN": "example.com"},
+			want: []string{"DISPATCH_SIGNIN_ISSUER: invalid", "DISPATCH_SIGNIN_CLIENT_ID: required", "DISPATCH_SIGNIN_CLIENT_SECRET: required"}, binary: true,
+		},
+		{
+			name: "a group and a domain that refuse each other still require the issuer and the client",
+			env:  map[string]string{"DISPATCH_SIGNIN_DOMAIN": "example.com", "DISPATCH_SIGNIN_GROUP": "dispatch-members"},
+			want: []string{
+				"DISPATCH_SIGNIN_DOMAIN: conflict",
+				"DISPATCH_SIGNIN_GROUP: conflict",
+				"DISPATCH_SIGNIN_CLIENT_ID: required",
+				"DISPATCH_SIGNIN_CLIENT_SECRET: required",
+				"DISPATCH_SIGNIN_ISSUER: required",
+			}, binary: true,
 		},
 		{
 			name: "a sign-in group held open by a refused domain still requires the rest of the sign-in",
@@ -2943,6 +3064,22 @@ func TestTheFixTableRepairsEachServiceAccountListAndARemoteNATSList(t *testing.T
 				t.Errorf("%s does not qualify as a repair of %s (%s):\n%s", r1FixText(fix.name, fix.value), found[index].Name, found[index].Class, r1List(after.found))
 			}
 		})
+	}
+}
+
+func TestConfigCheckReadsNoAppFileWithoutAHome(t *testing.T) {
+	t.Parallel()
+	cmd := releaseCommand(t, nil, "config", "check")
+	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, "HOME=") })
+	if err := os.WriteFile(filepath.Join(cmd.Dir, "app.json"), []byte("not an app\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	_ = cmd.Run()
+	const want = "HOME: invalid\n"
+	if code := cmd.ProcessState.ExitCode(); code != 1 || stdout.String() != "" || stderr.String() != want {
+		t.Errorf("binary exit=%d stdout=%q stderr=%q; want exit=1 stdout=\"\" stderr=%q", code, stdout.String(), stderr.String(), want)
 	}
 }
 

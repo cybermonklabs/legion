@@ -47,7 +47,8 @@ The three share one module, which pins their dependency versions, and one image;
   Each judgment records the settings it reads, including selectors and defaults; comparisons may depend on validated value facts without accepting unrelated semantic checks.
   Ordinary judgments determine candidate triggers; recorded requirements then propagate through the same graph.
   A circular requirement component keeps all its requirements and exports its ordinary readers as open; each trigger supports only its own group's requirements.
-  A refused or open setting outside that component enables no requirement, and boot reuses the configuration and credential files read by this judgment.
+  A refused or open setting outside that component enables no requirement, except a set member that is open or refused only through refused set members of its own group, which still enables that group's requirements because every repair of those members keeps them.
+  Boot reuses the configuration and credential files read by this judgment.
   Boot and configuration-check commands share this judgment and problem order, but only the commands refuse unknown variables, so serving releases can run with older deployment settings.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.

@@ -1702,9 +1702,15 @@ func pumpUntilBlackholed(dst, src net.Conn, blackholed *atomic.Bool, done chan<-
 	}
 }
 
+// envGetter reads values as a process environment. A map that names no HOME
+// stands for a process whose home holds no Dispatch or Envoy files; a test of an
+// unset home names HOME with an empty value.
 func envGetter(values map[string]string) settingValues {
 	return readSettings(func(key string) (string, bool) {
 		value, set := values[key]
+		if !set && key == "HOME" {
+			return "/nonexistent", true
+		}
 		return value, set
 	})
 }

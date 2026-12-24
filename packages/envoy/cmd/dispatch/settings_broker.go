@@ -69,6 +69,11 @@ func mergeBotBroker(env settingValues, writes func(accepted func(string) bool) b
 			return nil
 		}
 		if strings.TrimSpace(view.get("DISPATCH_BROKER_URL")) == "" {
+			// An unset broker URL is required once another broker setting is set and
+			// accepted, so the three decide it together and are read jointly.
+			for _, name := range brokerSettings {
+				view.get(name)
+			}
 			return errors.New("DISPATCH_TEST_BROKER_IAM_URL is read only beside DISPATCH_BROKER_URL")
 		}
 		return nil

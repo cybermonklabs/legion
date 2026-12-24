@@ -79,7 +79,7 @@ func defaultDataDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".local", "share", "dispatch"), nil
+	return dataDirIn(home), nil
 }
 
 type appCredentialSource struct {

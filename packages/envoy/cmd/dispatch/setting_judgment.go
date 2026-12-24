@@ -102,26 +102,37 @@ func (v *judgmentView) accepted(name string) bool {
 
 // triggers reports whether a set member switches its group's requirements on.
 // An accepted member does. So does one that is open only through refused set
-// members of the same group: each qualifying repair of those leaves a set,
-// accepted member, which triggers the requirement itself, or unsets it and lets
-// the open member's own judgments settle. Such a member is not recorded, so the
-// requirement does not open with it.
+// members of the same group, or refused only by them, as two members that
+// refuse each other are: each qualifying repair of those leaves a set, accepted
+// member, which triggers the requirement itself, or unsets it and lets this
+// member's own judgments settle. A refusal counts only where its judgment reads
+// nothing but this member and refused set members of the group, since a setting
+// outside the group could repair it and drop the requirement. Such a member is
+// not recorded, so the requirement does not open with it.
 func (v *judgmentView) triggers(name string, set []string) bool {
-	if state, exists := v.set.valueStates[name]; !exists || state != judgmentOpen {
+	if state, exists := v.set.valueStates[name]; !exists || state != judgmentOpen && state != judgmentRefused {
 		return v.accepted(name)
 	}
-	throughGroup := func(other string) bool {
-		return other == name || slices.Contains(set, other) && v.set.valueStates[other] == judgmentRefused
+	refusedMember := func(other string) bool {
+		return other != name && slices.Contains(set, other) && v.set.valueStates[other] == judgmentRefused
 	}
 	for _, index := range v.set.byName[name] {
 		check := v.set.checks[index]
+		if check.state == judgmentRefused {
+			if !slices.ContainsFunc(check.reads, refusedMember) || slices.ContainsFunc(check.reads, func(read string) bool {
+				return read != name && !refusedMember(read)
+			}) {
+				return v.accepted(name)
+			}
+			continue
+		}
 		for _, dependency := range check.dependencies {
-			if state, exists := v.set.valueStates[dependency]; exists && state != judgmentAccepted && !throughGroup(dependency) {
+			if state, exists := v.set.valueStates[dependency]; exists && state != judgmentAccepted && dependency != name && !refusedMember(dependency) {
 				return v.accepted(name)
 			}
 		}
 		for _, fact := range check.facts {
-			if !fact.valid && !throughGroup(fact.name) {
+			if !fact.valid && !refusedMember(fact.name) {
 				return v.accepted(name)
 			}
 		}

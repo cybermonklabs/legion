@@ -372,6 +372,10 @@ func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.En
 	cfg := &config.EnvoyConfig{}
 	problems.judge(env, "XDG_CONFIG_HOME", "invalid", func(env settingValues) error {
 		home := env.get("HOME")
+		if home == "" {
+			// Without a home the Envoy config's paths cannot be built; HOME's own judgment refuses it.
+			return nil
+		}
 		lookup := func(name string) (string, bool) {
 			if name == "XDG_CONFIG_HOME" {
 				return env.lookup(name)
@@ -436,6 +440,12 @@ func (p *settingProblems) natsURLs(env settingValues) []string {
 
 func collectAppCredentials(env settingValues, problems *settingProblems) {
 	problems.dataDir = dispatchDataDir(env)
+	problems.judge(env, "HOME", "invalid", func(env settingValues) error {
+		if env.get("HOME") == "" {
+			return errors.New("$HOME is not defined")
+		}
+		return nil
+	})
 	clientID := env.get("DISPATCH_APP_CLIENT_ID")
 	app := &auth.AppConfig{ClientID: clientID}
 	problems.judge(env, "DISPATCH_APP_PEM_B64", "invalid", func(env settingValues) error {
@@ -472,7 +482,11 @@ func collectAppCredentials(env settingValues, problems *settingProblems) {
 			if env.get("DISPATCH_APP_CLIENT_ID") != "" {
 				return nil
 			}
-			path := filepath.Join(dispatchDataDir(env), "app.json")
+			dir := dispatchDataDir(env)
+			if dir == "" {
+				return nil
+			}
+			path := filepath.Join(dir, "app.json")
 			var err error
 			problems.app, err = auth.ReadApp(path)
 			if problems.app != nil {
@@ -508,10 +522,13 @@ func collectAppCredentials(env settingValues, problems *settingProblems) {
 
 func dispatchDataDir(env settingValues) string {
 	if home := env.get("HOME"); home != "" {
-		return filepath.Join(home, ".local", "share", "dispatch")
+		return dataDirIn(home)
 	}
-	dir, _ := defaultDataDir()
-	return dir
+	return ""
+}
+
+func dataDirIn(home string) string {
+	return filepath.Join(home, ".local", "share", "dispatch")
 }
 
 func collectNATSSettings(env settingValues, problems *settingProblems) {
