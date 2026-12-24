@@ -280,9 +280,9 @@ cat > "$W/shape.json" << 'SHAPE'
   "asks": {"items": 52, "links": 69}
 }
 SHAPE
-# SEED_TREE holds the head's seeder over main's 5b70d2ad, so the corpus is the one the earlier
-# records read and its refs code writes only tables main's schema holds; the head's seeder calls
-# main's newer refs code, which writes tables main's schema lacks. SHAPE_ARMS and SHAPE_QNULL are
+# SEED_TREE (the preamble's) is the tree whose seeder writes the corpus, a full commit id the params
+# pin (their comment says why that tree); its seeder and the refs code it calls must write the corpus
+# at main's schema. SHAPE_ARMS and SHAPE_QNULL are
 # each of SHAPEA-1..SHAPEJ-1's arms and the base statement's Q(NULL) in that corpus
 # (infra-7290-m9-cwrite-246tz, infra-7290-m9-clag-zxvgb; the before_q of infra-7290-m9-cpage-m9c2's
 # first act), which baseline holds the settled corpus to.
@@ -337,7 +337,9 @@ EOF
 git init -q "$W/seed" && git -C "$W/seed" fetch -q --depth 1 https://github.com/cybermonklabs/legion "$SEED_TREE" &&
   git -C "$W/seed" checkout -q FETCH_HEAD || fail "check out the seed tree $SEED_TREE"
 [ "$(git -C "$W/seed" rev-parse HEAD)" = "$SEED_TREE" ] || fail "the seed tree holds $(git -C "$W/seed" rev-parse HEAD), not SEED_TREE $SEED_TREE"
-say "SEED-TREE $SEED_TREE: the base's schema with the corpus's seeder, without main's newer refs code"
+seed_is="the head"
+[ "$SEED_TREE" = "$FROZEN_HEAD" ] || seed_is="not the head $FROZEN_HEAD: the params' SEED_TREE comment says why"
+say "SEED-TREE $SEED_TREE ($seed_is)"
 (cd "$W/seed/packages/envoy" && ISSUE_SHAPE_DATABASE_URL="$(PGURL corpus)" ISSUE_SHAPE_FILE="$W/shape.json" \
   ISSUE_SHAPE_PROJECTS=$PROJECTS ISSUE_SHAPE_MIGRATE_THROUGH=$BASE_NEWEST \
   go test ./internal/dispatch/cmd/seed-issue-shape -run '^TestSeedIssueShape$' -count=1 -v -timeout 0) \

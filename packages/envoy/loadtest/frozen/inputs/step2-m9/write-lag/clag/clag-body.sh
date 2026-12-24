@@ -69,10 +69,9 @@ say "BUILT seconds=$((SECONDS - started)) base=$W/dispatch-base sha256=$(sha256s
 PROJECTS=SHAPEA,SHAPEB,SHAPEC,SHAPED,SHAPEE,SHAPEF,SHAPEG,SHAPEH,SHAPEI,SHAPEJ
 BASE_NEWEST=$(ls "$base/packages/envoy/internal/dispatch/store/migrations" | sed -n 's/^\([0-9]\{14\}\)_.*\.up\.sql$/\1/p' | sort | tail -n 1)
 # SEED_TREE (make-clag.sh's preamble): the tree whose seed-issue-shape writes the corpus, a full
-# commit id the params pin. It holds the head's seeder over the base's main (5b70d2ad), so the corpus
-# is the one the earlier records read and its refs code writes only tables the base's schema holds;
-# the head's seeder calls main's newer refs code, which writes tables the base lacks. The seeder
-# migrates through SEED_THROUGH and applies only the seed tree's own migrations at or below it.
+# commit id the params pin (their comment says why that tree). Its seeder and the refs code it calls
+# must write the corpus at the base's schema. The seeder migrates through SEED_THROUGH and applies
+# only the seed tree's own migrations at or below it.
 : "${SEED_TREE:?SEED_TREE names the tree whose seeder writes the corpus}"
 SEED_THROUGH=$BASE_NEWEST
 say "BASE_NEWEST $BASE_NEWEST"
@@ -304,7 +303,9 @@ migrated=$(q corpus 'select max(version) from schema_migrations')
 git init -q "$W/seed" && git -C "$W/seed" fetch -q --depth 1 https://github.com/cybermonklabs/legion "$SEED_TREE" &&
   git -C "$W/seed" checkout -q FETCH_HEAD || fail "check out the seed tree $SEED_TREE"
 [ "$(git -C "$W/seed" rev-parse HEAD)" = "$SEED_TREE" ] || fail "the seed tree holds $(git -C "$W/seed" rev-parse HEAD), not SEED_TREE $SEED_TREE"
-say "SEED-TREE $SEED_TREE: the base's schema with the corpus's seeder, without main's newer refs code"
+seed_is="the head"
+[ "$SEED_TREE" = "$EXPECT_HEAD" ] || seed_is="not the head $EXPECT_HEAD: the params' SEED_TREE comment says why"
+say "SEED-TREE $SEED_TREE ($seed_is)"
 (cd "$W/seed/packages/envoy" && ISSUE_SHAPE_DATABASE_URL="$(PGURL corpus)" ISSUE_SHAPE_FILE="$W/shape.json" \
   ISSUE_SHAPE_PROJECTS=$PROJECTS ISSUE_SHAPE_MIGRATE_THROUGH=$SEED_THROUGH \
   go test ./internal/dispatch/cmd/seed-issue-shape -run '^TestSeedIssueShape$' -count=1 -v -timeout 0) \

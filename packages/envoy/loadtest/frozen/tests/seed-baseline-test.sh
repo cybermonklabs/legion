@@ -5,6 +5,9 @@
 #   wired   each script holds SHAPE_ARMS=124|1358|65|1|1|4680|3021|2454|1699|106|69 and
 #           SHAPE_QNULL=5085, calls baseline corpus "$SHAPE_QNULL" after the base's server settles the
 #           corpus, and seeds from SEED_TREE's checkout with a SEED-TREE line;
+#   line    the SEED-TREE line, run with the script's head variable (SOURCE, EXPECT_HEAD or
+#           FROZEN_HEAD): "SEED-TREE <sha> (the head)" where SEED_TREE is the head, and
+#           "SEED-TREE <sha> (not the head <head>: ...)" where it is not;
 #   ten     SHAPEA-1..SHAPEJ-1 each at those arms and Q(NULL): exit 0, ten BASELINE lines;
 #   nine    the same without SHAPEJ-1: exit 1, a line saying corpus holds 9 of the ten;
 #   qnull   ten, SHAPEC-1 at Q(NULL) 5084: exit 1;
@@ -57,8 +60,20 @@ for s in "${scripts[@]}"; do
   # ---- wired
   grep -qxF "SHAPE_ARMS=\"$arms\"" "$s" && grep -qx 'SHAPE_QNULL=5085' "$s" || f "wired $n: SHAPE_ARMS or SHAPE_QNULL is not the earlier records'"
   grep -qE '^ *baseline corpus "\$SHAPE_QNULL"$' "$s" || f "wired $n: no baseline corpus \"\$SHAPE_QNULL\""
-  grep -qE 'say "SEED-TREE \$SEED_TREE: ' "$s" && grep -qE '^\s*\(cd "?(/work/seed|\$W/seed)/packages/envoy"? && ISSUE_SHAPE_DATABASE_URL' "$s" ||
+  grep -qE 'say "SEED-TREE \$SEED_TREE \(\$seed_is\)"' "$s" && grep -qE '^\s*\(cd "?(/work/seed|\$W/seed)/packages/envoy"? && ISSUE_SHAPE_DATABASE_URL' "$s" ||
     f "wired $n: the seed does not run from SEED_TREE's checkout with a SEED-TREE line"
+  # ---- line
+  lines=$(grep -E '^\s*(local )?seed_is=|\|\| seed_is=|say "SEED-TREE' "$s" | sed 's/^\s*local //')
+  for c in same other; do
+    out=$(
+      say() { echo "T-$*"; }
+      SOURCE=1111111111111111111111111111111111111111 EXPECT_HEAD=$SOURCE FROZEN_HEAD=$SOURCE
+      if [ "$c" = same ]; then SEED_TREE=$SOURCE; else SEED_TREE=2222222222222222222222222222222222222222; fi
+      eval "$lines"
+    )
+    if [ "$c" = same ]; then want="T-SEED-TREE 1111111111111111111111111111111111111111 (the head)"; else want="T-SEED-TREE 2222222222222222222222222222222222222222 (not the head 1111111111111111111111111111111111111111: the params' SEED_TREE comment says why)"; fi
+    [ "$out" = "$want" ] || f "line $n $c: '$out'"
+  done
   grep -q 'base-a190916b-backlink-count' "$s" && f "wired $n: names the gone oracle base-a190916b-backlink-count"
   [ -n "$(sed -n '/^baseline() {/,/^}/p' "$s")" ] || { f "wired $n: no baseline function"; continue; }
   # ---- ten
@@ -81,7 +96,7 @@ for s in "${scripts[@]}"; do
 done
 
 if [ "${#fails[@]}" = 0 ]; then
-  echo "PASS seed-baseline-test: wired, ten, nine (refused), qnull (refused), arms (refused) in ${#scripts[@]} scripts"
+  echo "PASS seed-baseline-test: wired, line (the head, not the head), ten, nine (refused), qnull (refused), arms (refused) in ${#scripts[@]} scripts"
   rm -rf "$T"
   exit 0
 fi

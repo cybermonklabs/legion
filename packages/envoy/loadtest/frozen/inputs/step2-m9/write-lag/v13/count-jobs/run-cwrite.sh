@@ -91,10 +91,9 @@ run_go() {
 # and /work/base checked out, and, for the corpus, $SHAPE_JSON (c-cause-infra-481.json).
 PROJECTS=SHAPEA,SHAPEB,SHAPEC,SHAPED,SHAPEE,SHAPEF,SHAPEG,SHAPEH,SHAPEI,SHAPEJ
 BASE_NEWEST=${BASE_NEWEST:-20261219115016}
-# SEED_TREE: the tree whose seed-issue-shape writes the corpus, a full commit id the params pin. It
-# holds the head's seeder over the base's main (5b70d2ad), so the corpus is the one the earlier
-# records read and its refs code writes only tables the base's schema holds; the head's seeder calls
-# main's newer refs code, which writes tables the base lacks.
+# SEED_TREE: the tree whose seed-issue-shape writes the corpus, a full commit id the params pin
+# (their comment says why that tree). Its seeder and the refs code it calls must write the corpus at
+# the base's schema; baseline then holds the seeded corpus to the earlier records' census.
 : "${SEED_TREE:?SEED_TREE names the tree whose seeder writes the corpus}"
 # SEED_THROUGH: the base's newest migration. The base's server migrates the corpus, so it holds the
 # base's schema whole; the seeder then migrates through SEED_THROUGH and applies only the seed
@@ -133,7 +132,9 @@ seed_corpus() {
   local migrated
   migrated=$(q "$1" 'select max(version) from schema_migrations')
   [ "$migrated" = "$BASE_NEWEST" ] || fail "the base's server migrated $1 through $migrated, not BASE_NEWEST $BASE_NEWEST"
-  say "SEED-TREE $SEED_TREE: the base's schema with the corpus's seeder, without main's newer refs code"
+  local seed_is="the head"
+  [ "$SEED_TREE" = "${SOURCE:-}" ] || seed_is="not the head ${SOURCE:-}: the params' SEED_TREE comment says why"
+  say "SEED-TREE $SEED_TREE ($seed_is)"
   (cd /work/seed/packages/envoy && ISSUE_SHAPE_DATABASE_URL="$(PGURL "$1")" ISSUE_SHAPE_FILE=/work/shape.json \
     ISSUE_SHAPE_PROJECTS=$PROJECTS ISSUE_SHAPE_MIGRATE_THROUGH=$SEED_THROUGH \
     go test ./internal/dispatch/cmd/seed-issue-shape -run '^TestSeedIssueShape$' -count=1 -v -timeout 0) \
