@@ -3,6 +3,7 @@
 //
 //	verdict outcomes --mode <baseline|acceptance> --out <dir> --base-dir <dir> --head-dir <dir>
 //	verdict bench --mode <baseline|acceptance> --out <dir>
+//	verdict bench-rows
 //	verdict replay-compare <base.jsonl> <head.jsonl>
 //	verdict linear --head <head.txt> [--base <base.txt>]
 //
@@ -10,10 +11,12 @@
 // names to the outcome the table expects in that tree and that mode. bench reads the benchmark
 // lines out of the same files, takes each row's median over its runs (six at the head, one in
 // another tree), prints them, and at the head of an acceptance run holds the bounded rows to their
-// allocation bounds. replay-compare checks each replay file's digests, renames the ids the edits'
-// generator minted, and compares the two files column by column. linear reads the
-// scattered-replacement benchmarks' text output and holds each series to the linear-walk bound by
-// its medians' confidence intervals (linear.go).
+// allocation bounds; a run job.sh marks as a diagnostic, the whole benchmark in one process, is
+// printed apart and held to no bound. bench-rows prints the rows the bounds read, one
+// "<benchmark> <row>" line each, which job.sh runs each in a process of its own. replay-compare
+// checks each replay file's digests, renames the ids the edits' generator minted, and compares
+// the two files column by column. linear reads the scattered-replacement benchmarks' text output
+// and holds each series to the linear-walk bound by its medians' confidence intervals (linear.go).
 //
 // --out names the directory the Job wrote, which holds runs.jsonl, one JSON object per command the
 // Job ran (runRecord), and the `go test -json` file each of them names. --base-dir and --head-dir
@@ -38,6 +41,7 @@ import (
 const usage = `usage:
   verdict outcomes --mode <baseline|acceptance> --out <dir> --base-dir <dir> --head-dir <dir>
   verdict bench --mode <baseline|acceptance> --out <dir>
+  verdict bench-rows
   verdict replay-compare <base.jsonl> <head.jsonl>
   verdict linear --head <head.txt> [--base <base.txt>]
 `
@@ -54,6 +58,8 @@ func main() {
 		err = outcomesMain(os.Args[2:])
 	case "bench":
 		err = benchMain(os.Args[2:])
+	case "bench-rows":
+		err = benchRowsMain(os.Args[2:])
 	case "replay-compare":
 		err = replayCompareMain(os.Args[2:])
 	case "linear":

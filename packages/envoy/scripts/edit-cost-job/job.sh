@@ -7,8 +7,8 @@
 #
 # The two modes:
 #
-#   baseline    the run of the tests-only commit before any production change. It runs the two
-#               benchmark commands and the two-tree test commands, no command marked head only
+#   baseline    the run of the tests-only commit before any production change. It runs the
+#               benchmark rows and the two-tree test commands, no command marked head only
 #               and none of the child publish-rule rows, and it holds no bound: nothing of
 #               production has changed, so each parity test passes in both trees and each
 #               new-behaviour test fails in both on the row the verdict's table names.
@@ -59,9 +59,10 @@ readonly short=${head:0:12}
 # than measure it.
 readonly testTimeout=60m
 
-# The head's benchmark commands run six samples of six iterations and another tree's run one, each
-# followed by document compaction outside the timer. They have their own longer timeout; other
-# commands keep testTimeout.
+# Each benchmark row the bounds read runs in a process of its own, six samples of six iterations in
+# the head and one in another tree, and the whole benchmark then runs once in one process as a
+# diagnostic; each sample is followed by document compaction outside the timer. Benchmark runs
+# have their own longer timeout; other commands keep testTimeout.
 readonly benchTimeout=480m
 
 # The benchstat that posts the linear-walk series. Its median intervals are the ones
@@ -447,13 +448,13 @@ writeCorpus() {
 # runEnv holds the environment one command takes beyond the tree's own, and is emptied after it.
 declare -a runEnv=()
 
-# runOne runs one command of the Job in one tree and records it: the tree, the name its output
-# file takes, the package, the -run pattern, the -bench pattern (empty for a test command), the
-# trees the command runs in and the modes it runs in. Every further argument goes to `go test`.
-# The run's output, its standard error and the record go to the bucket as the run ends.
+# runOne runs one test command of the Job in one tree and records it: the tree, the name its output
+# file takes, the package, the -run pattern, the trees the command runs in and the modes it runs
+# in. Every further argument goes to `go test`. The run's output, its standard error and the record
+# go to the bucket as the run ends.
 runOne() {
-  local tree=$1 name=$2 pkg=$3 runPattern=$4 benchPattern=$5 trees=$6 modes=$7
-  shift 7
+  local tree=$1 name=$2 pkg=$3 runPattern=$4 trees=$5 modes=$6
+  shift 6
   case ",$trees," in *",$tree,"*) ;; *)
     runEnv=()
     return 0
@@ -468,30 +469,52 @@ runOne() {
       ;;
   esac
   local file="$tree-$name.json" stderr="$tree-$name.stderr" status=0 started=$SECONDS
-  local -a arguments=(-json -count=1 -run "$runPattern")
-  if [ -n "$benchPattern" ]; then
-    # Only the head's rows hold bounds, read from the median of six runs; another tree's rows are
-    # posted as they are, so one run gives their figure (verdict/bench.go, benchRuns).
-    local runs=1
-    [ "$tree" = head ] && runs=6
-    arguments+=(-bench "$benchPattern" -benchmem -benchtime=6x -count="$runs")
-  fi
-  arguments+=("$@")
   (
     cd "$SRC/$tree/packages/envoy"
-    env "${runEnv[@]}" go test "${tags[@]}" "${arguments[@]}" "$pkg"
+    env "${runEnv[@]}" go test "${tags[@]}" -json -count=1 -run "$runPattern" "$@" "$pkg"
   ) > "$OUT/$file" 2> "$OUT/$stderr" || status=$?
   runEnv=()
-  printf '{"mode":"%s","tree":"%s","name":"%s","pkg":"%s","run":"%s","bench":"%s","trees":"%s","json":"%s","exit":%d}\n' \
-    "$mode" "$tree" "$name" "$pkg" "$runPattern" "$benchPattern" "$trees" "$file" "$status" >> "$OUT/runs.jsonl"
+  record "$tree" "$name" "$pkg" "$runPattern" '' "$trees" "$file" "$status" false
   say "$tree $name exit=$status wall=$((SECONDS - started))s"
-  put "$OUT/$file"
-  put "$OUT/$stderr"
+  putRun "$file" "$stderr"
+}
+
+# runBench runs one selection of a benchmark in one tree, in a process of its own, from the tree's
+# compiled test binary of the package (runTree builds it), and records it as runOne records a
+# command: the tree, the name its output file takes, the package, the -bench pattern, how many runs
+# of each row and whether the run is a diagnostic, which the verdict prints apart and reads for no
+# bound. test2json writes the run as `go test -json` writes it.
+runBench() {
+  local tree=$1 name=$2 pkg=$3 benchPattern=$4 runs=$5 diagnostic=$6
+  local file="$tree-$name.json" stderr="$tree-$name.stderr" status=0 started=$SECONDS
+  local binary
+  binary="$WORK/$tree-$(basename "$pkg").test"
+  (
+    cd "$SRC/$tree/packages/envoy/$pkg"
+    go tool test2json -t -p "$pkg" "$binary" -test.v=test2json -test.paniconexit0 -test.run '^$' \
+      -test.bench "$benchPattern" -test.benchmem -test.benchtime=6x -test.count="$runs" -test.timeout "$benchTimeout"
+  ) > "$OUT/$file" 2> "$OUT/$stderr" || status=$?
+  record "$tree" "$name" "$pkg" '^$' "$benchPattern" base,head "$file" "$status" "$diagnostic"
+  say "$tree $name exit=$status wall=$((SECONDS - started))s"
+  putRun "$file" "$stderr"
+}
+
+# record appends one command's record to runs.jsonl.
+record() {
+  printf '{"mode":"%s","tree":"%s","name":"%s","pkg":"%s","run":"%s","bench":"%s","trees":"%s","json":"%s","exit":%d,"diagnostic":%s}\n' \
+    "$mode" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" >> "$OUT/runs.jsonl"
+}
+
+# putRun sends one command's output, its standard error and the records so far to the bucket.
+putRun() {
+  put "$OUT/$1"
+  put "$OUT/$2"
   put "$OUT/runs.jsonl"
   put "$OUT/rc.txt"
 }
 
-# runTree runs every command of one tree: the benchmarks first, then each test command.
+# runTree runs every command of one tree: the measured benchmark rows first, each in a process of
+# its own, then the in-order diagnostic, then each test command.
 runTree() {
   local tree=$1
   local dir="$SRC/$tree/packages/envoy" corpus
@@ -510,9 +533,13 @@ runTree() {
   say "$tree: \$EXISTING_PMDOC=$existingPmdoc"
 
   # Each tree compiles before any run, so a base that does not compile is named as such and not
-  # read as a failed test.
+  # read as a failed test. The docs and api packages compile to the test binaries every benchmark
+  # run of the tree takes (runBench).
   local compiled=0 pkg
-  for pkg in ./internal/dispatch/docs/ ./internal/dispatch/pmdoc/ ./internal/dispatch/api/ ./cmd/dispatch/; do
+  for pkg in ./internal/dispatch/docs/ ./internal/dispatch/api/; do
+    (cd "$dir" && go test "${tags[@]}" -c -o "$WORK/$tree-$(basename "$pkg").test" "$pkg") >> "$OUT/$tree-compile.txt" 2>&1 || compiled=$?
+  done
+  for pkg in ./internal/dispatch/pmdoc/ ./cmd/dispatch/; do
     (cd "$dir" && go test "${tags[@]}" -count=1 -run '^$' "$pkg") >> "$OUT/$tree-compile.txt" 2>&1 || compiled=$?
   done
   say "$tree compile exit=$compiled"
@@ -522,41 +549,60 @@ runTree() {
     exit 1
   }
 
-  runOne "$tree" bench-docs ./internal/dispatch/docs/ '^$' '^BenchmarkAgentEdit$' base,head both -timeout "$benchTimeout"
-  runOne "$tree" bench-route ./internal/dispatch/api/ '^$' '^BenchmarkAgentEditRoute$' base,head both -timeout "$benchTimeout"
-  runOne "$tree" docs-new ./internal/dispatch/docs/ "^($docs_new)\$" '' base,head both -timeout "$testTimeout"
+  # A row's allocation moves with what its process ran before it, so each row the bounds read
+  # (verdict bench-rows) runs alone at each size; only the head's rows hold the bounds, read from
+  # the median of six runs, and another tree's rows run once. The whole benchmark then runs once
+  # in one process, in its own order, as a diagnostic.
+  local runs=1 bench row size
+  [ "$tree" = head ] && runs=6
+  for size in 100KiB 1MiB; do
+    while read -r bench row; do
+      case "$bench" in
+        BenchmarkAgentEdit) pkg=./internal/dispatch/docs/ ;;
+        BenchmarkAgentEditRoute) pkg=./internal/dispatch/api/ ;;
+        *)
+          printf 'verdict bench-rows named %s, which no package of this Job holds\n' "$bench" >&2
+          exit 1
+          ;;
+      esac
+      runBench "$tree" "bench-$bench-$size-$row" "$pkg" "^$bench\$/^size=$size\$/^$row\$" "$runs" false
+    done < "$OUT/bench-rows.txt"
+  done
+  runBench "$tree" bench-docs-in-order ./internal/dispatch/docs/ '^BenchmarkAgentEdit$' 1 true
+  runBench "$tree" bench-route-in-order ./internal/dispatch/api/ '^BenchmarkAgentEditRoute$' 1 true
+  runOne "$tree" docs-new ./internal/dispatch/docs/ "^($docs_new)\$" base,head both -timeout "$testTimeout"
   runEnv=("AGENT_EDIT_REPLAY_OUT=$OUT/replay-$tree.jsonl")
-  runOne "$tree" docs-replay ./internal/dispatch/docs/ '^TestAgentEditsStoreTheBasesVersions$' '' base,head both -timeout "$testTimeout"
+  runOne "$tree" docs-replay ./internal/dispatch/docs/ '^TestAgentEditsStoreTheBasesVersions$' base,head both -timeout "$testTimeout"
   # An existing command whose files the tree holds none of runs nothing, so it is not made.
   if [ -n "$existingDocs" ]; then
-    runOne "$tree" docs-existing ./internal/dispatch/docs/ "^($existingDocs)\$" '' base,head both -timeout "$testTimeout"
+    runOne "$tree" docs-existing ./internal/dispatch/docs/ "^($existingDocs)\$" base,head both -timeout "$testTimeout"
   fi
   # Child publish-rule rows, which the baseline's base need not hold yet.
-  runOne "$tree" docs-publish ./internal/dispatch/docs/ "^($docs_publish)\$" '' base,head acceptance -timeout "$testTimeout"
-  runOne "$tree" api-new ./internal/dispatch/api/ "^($api_new)\$" '' base,head both -timeout "$testTimeout"
+  runOne "$tree" docs-publish ./internal/dispatch/docs/ "^($docs_publish)\$" base,head acceptance -timeout "$testTimeout"
+  runOne "$tree" api-new ./internal/dispatch/api/ "^($api_new)\$" base,head both -timeout "$testTimeout"
   if [ -n "$existingAPI" ]; then
-    runOne "$tree" api-existing ./internal/dispatch/api/ "^($existingAPI)\$" '' base,head both -timeout "$testTimeout"
+    runOne "$tree" api-existing ./internal/dispatch/api/ "^($existingAPI)\$" base,head both -timeout "$testTimeout"
   fi
-  runOne "$tree" pmdoc-new ./internal/dispatch/pmdoc/ "^($pmdoc_new)\$" '' base,head both -timeout "$testTimeout"
+  runOne "$tree" pmdoc-new ./internal/dispatch/pmdoc/ "^($pmdoc_new)\$" base,head both -timeout "$testTimeout"
   if [ -n "$existingPmdoc" ]; then
-    runOne "$tree" pmdoc-existing ./internal/dispatch/pmdoc/ "^($existingPmdoc)\$" '' base,head both -timeout "$testTimeout"
+    runOne "$tree" pmdoc-existing ./internal/dispatch/pmdoc/ "^($existingPmdoc)\$" base,head both -timeout "$testTimeout"
   fi
-  runOne "$tree" docs-head-only ./internal/dispatch/docs/ "^($docs_head_only)\$" '' head acceptance -timeout "$testTimeout"
+  runOne "$tree" docs-head-only ./internal/dispatch/docs/ "^($docs_head_only)\$" head acceptance -timeout "$testTimeout"
   # The commit-stamp row, in both trees: the base's named failure and the head's pass.
-  runOne "$tree" docs-commit-stamp ./internal/dispatch/docs/ '^TestALiveWritesRowsAreStampedAtTheCommit$' '' base,head both -timeout "$testTimeout"
+  runOne "$tree" docs-commit-stamp ./internal/dispatch/docs/ '^TestALiveWritesRowsAreStampedAtTheCommit$' base,head both -timeout "$testTimeout"
   # The folded-prefix row, in both trees, the same way.
-  runOne "$tree" docs-folded-prefix ./internal/dispatch/docs/ '^TestAWindowClassWhosePrefixWasFoldedStandsAsObserved$' '' base,head both -timeout "$testTimeout"
-  runOne "$tree" docs-trees-at-versions ./internal/dispatch/docs/ '^TestTreesAtVersionsRenderEachVersionsMarkdown$' '' head acceptance -timeout "$testTimeout"
-  runOne "$tree" pmdoc-head-only ./internal/dispatch/pmdoc/ "^($pmdoc_head_only)\$" '' head acceptance -timeout "$testTimeout"
-  runOne "$tree" api-commit-error ./internal/dispatch/api/ '^TestACommitErrorAnswersAServerError$' '' base,head both -timeout "$testTimeout"
-  runOne "$tree" cmd-agent-edit-share ./cmd/dispatch/ "^($cmd_new)\$" '' base,head both -timeout "$testTimeout"
-  runOne "$tree" accesslog-agent-edits ./internal/dispatch/accesslog/agentedits/ '^TestAgentEditShareReadsTheAccessLogLines$' '' head acceptance -timeout "$testTimeout"
-  runOne "$tree" verdict ./scripts/edit-cost-job/verdict/ "^($verdict_tests)\$" '' head acceptance -timeout "$testTimeout"
+  runOne "$tree" docs-folded-prefix ./internal/dispatch/docs/ '^TestAWindowClassWhosePrefixWasFoldedStandsAsObserved$' base,head both -timeout "$testTimeout"
+  runOne "$tree" docs-trees-at-versions ./internal/dispatch/docs/ '^TestTreesAtVersionsRenderEachVersionsMarkdown$' head acceptance -timeout "$testTimeout"
+  runOne "$tree" pmdoc-head-only ./internal/dispatch/pmdoc/ "^($pmdoc_head_only)\$" head acceptance -timeout "$testTimeout"
+  runOne "$tree" api-commit-error ./internal/dispatch/api/ '^TestACommitErrorAnswersAServerError$' base,head both -timeout "$testTimeout"
+  runOne "$tree" cmd-agent-edit-share ./cmd/dispatch/ "^($cmd_new)\$" base,head both -timeout "$testTimeout"
+  runOne "$tree" accesslog-agent-edits ./internal/dispatch/accesslog/agentedits/ '^TestAgentEditShareReadsTheAccessLogLines$' head acceptance -timeout "$testTimeout"
+  runOne "$tree" verdict ./scripts/edit-cost-job/verdict/ "^($verdict_tests)\$" head acceptance -timeout "$testTimeout"
   if [ "$mode" = acceptance ] && [ "$tree" = head ]; then
     runEnv=("ROOM_HEAP_TREE=$head" "GODEBUG=${GODEBUG:+$GODEBUG,}checkfinalizers=1")
-    runOne head c-one-copy ./internal/dispatch/docs/ '^TestAnEditedRoomHoldsOneCopyOfItsDocument$' '' head acceptance -timeout "$testTimeout"
-    runOne head c-cached-render ./internal/dispatch/docs/ '^(TestAResidentRoomRendersOncePerVersion|TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry|TestAResidentReadAfterACommitTakesNoRenderingOfTheVersionBefore|TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond|TestConcurrentFirstReadsOfOneVersionShareOneBuild|TestBlockPathAnswersAResidentRoomFromItsReadWithoutWalkingItsTree)$' '' head acceptance -timeout "$testTimeout"
-    runOne head c-linear-walk-items ./internal/dispatch/pmdoc/ '^TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems$' '' head acceptance -timeout "$testTimeout"
+    runOne head c-one-copy ./internal/dispatch/docs/ '^TestAnEditedRoomHoldsOneCopyOfItsDocument$' head acceptance -timeout "$testTimeout"
+    runOne head c-cached-render ./internal/dispatch/docs/ '^(TestAResidentRoomRendersOncePerVersion|TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry|TestAResidentReadAfterACommitTakesNoRenderingOfTheVersionBefore|TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond|TestConcurrentFirstReadsOfOneVersionShareOneBuild|TestBlockPathAnswersAResidentRoomFromItsReadWithoutWalkingItsTree)$' head acceptance -timeout "$testTimeout"
+    runOne head c-linear-walk-items ./internal/dispatch/pmdoc/ '^TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems$' head acceptance -timeout "$testTimeout"
     local status=0
     (cd "$dir" && go test "${tags[@]}" -run '^$' -fuzz '^FuzzParseBlocksDetectsEveryRefusal$' -fuzztime "${FUZZTIME:-10m}" ./internal/dispatch/pmdoc/) > "$OUT/head-pmdoc-fuzz.txt" 2>&1 || status=$?
     say "head pmdoc-fuzz exit=$status"
@@ -675,6 +721,13 @@ done
 say "postgres answered after ${answered}s"
 sleep 2
 
+# The head's verdict program names the rows each tree measures in processes of their own, and
+# judges every run afterwards.
+verdict="$WORK/verdict"
+(cd "$SRC/head/packages/envoy" && go build -o "$verdict" ./scripts/edit-cost-job/verdict)
+"$verdict" bench-rows > "$OUT/bench-rows.txt"
+put "$OUT/bench-rows.txt"
+
 extraFailed=0
 runTree base
 runTree head
@@ -685,8 +738,6 @@ fi
 
 # The verdicts. Each runs whatever the one before it found, so one Job posts every answer, and the
 # Job fails where any of them did.
-verdict="$WORK/verdict"
-(cd "$SRC/head/packages/envoy" && go build -o "$verdict" ./scripts/edit-cost-job/verdict)
 failed=$extraFailed
 judge() {
   local name=$1

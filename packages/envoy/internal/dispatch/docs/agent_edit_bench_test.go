@@ -137,10 +137,13 @@ func BenchmarkAgentEdit(b *testing.B) {
 			b.Run("cold-anchored", func(b *testing.B) {
 				fixture.runEdit(b, agentEditRow{room: coldRoom, anchors: agentEditAnchors})
 			})
-			// The anchored load and render rows are named with a slash of their own: a row that
-			// calls b.Run is not measured itself, and cold-anchored is measured.
-			b.Run("cold-anchored/load", func(b *testing.B) { fixture.runRead(b, agentEditAnchors, false) })
-			b.Run("cold-anchored/render", func(b *testing.B) { fixture.runRead(b, agentEditAnchors, true) })
+			// The anchored load and render rows are rows of their own rather than rows under
+			// cold-anchored, since a row that calls b.Run is not measured itself. No row's name holds
+			// a slash, which -bench reads as a level: selecting a row named cold-anchored/load would
+			// first run cold-anchored once in the same process, and job.sh measures each bounded row
+			// and each row its bound subtracts in a process of its own.
+			b.Run("cold-anchored-load", func(b *testing.B) { fixture.runRead(b, agentEditAnchors, false) })
+			b.Run("cold-anchored-render", func(b *testing.B) { fixture.runRead(b, agentEditAnchors, true) })
 			b.Run("behind", func(b *testing.B) { fixture.runEdit(b, agentEditRow{room: behindRoom}) })
 			b.Run("settle/warm", func(b *testing.B) { fixture.runEdit(b, agentEditRow{room: warmRoom, settle: true}) })
 			b.Run("settle/cold", func(b *testing.B) { fixture.runEdit(b, agentEditRow{room: coldRoom, settle: true}) })

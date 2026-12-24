@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -176,21 +177,7 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read bench.json: %v", err)
 		}
-		var once []string
-		seen := map[string]bool{}
-		for _, line := range strings.Split(strings.TrimSuffix(string(captured), "\n"), "\n") {
-			var event struct{ Output string }
-			if err := json.Unmarshal([]byte(line), &event); err != nil {
-				t.Fatalf("read a line of bench.json: %v", err)
-			}
-			if sample, ok := parseBenchLine(event.Output); ok {
-				if seen[sample.Name] {
-					continue
-				}
-				seen[sample.Name] = true
-			}
-			once = append(once, line)
-		}
+		once := firstRunOfEachRow(t, string(captured))
 		run := func(base string) error {
 			out := t.TempDir()
 			files := map[string]string{"base-bench-docs.json": base, "head-bench-docs.json": string(captured)}
@@ -207,7 +194,7 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 			}
 			return bench(io.Discard, "baseline", out)
 		}
-		if err := run(strings.Join(once, "\n") + "\n"); err != nil {
+		if err := run(once); err != nil {
 			t.Fatalf("a base tree's one run of each row beside the head's six runs was refused: %v", err)
 		}
 		err = run(string(captured))
@@ -216,6 +203,136 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "the base tree") || !strings.Contains(err.Error(), "ran 6 times, not 1") {
 			t.Fatalf("the refusal reads %v, and it does not name the base tree's six runs", err)
+		}
+	})
+
+	t.Run("an in-order run beside the rows measured each in a process of its own", func(t *testing.T) {
+		t.Parallel()
+		captured, err := os.ReadFile(filepath.Join("testdata", "bench.json"))
+		if err != nil {
+			t.Fatalf("read bench.json: %v", err)
+		}
+		run := func(diagnostic string) (string, error) {
+			out := t.TempDir()
+			files := map[string]string{"head-bench-rows.json": string(captured), "head-bench-in-order.json": firstRunOfEachRow(t, string(captured))}
+			var records strings.Builder
+			for _, name := range []string{"bench-rows", "bench-in-order"} {
+				if err := os.WriteFile(filepath.Join(out, "head-"+name+".json"), []byte(files["head-"+name+".json"]), 0o600); err != nil {
+					t.Fatalf("write the head's %s capture: %v", name, err)
+				}
+				marked := "false"
+				if name == "bench-in-order" {
+					marked = diagnostic
+				}
+				records.WriteString(`{"mode":"baseline","tree":"head","name":"` + name + `","pkg":"./internal/dispatch/docs/",` +
+					`"run":"^$","bench":"^BenchmarkSample$","trees":"base,head","json":"head-` + name + `.json","exit":0,"diagnostic":` + marked + `}` + "\n")
+			}
+			if err := os.WriteFile(filepath.Join(out, "runs.jsonl"), []byte(records.String()), 0o600); err != nil {
+				t.Fatalf("write runs.jsonl: %v", err)
+			}
+			var printed strings.Builder
+			err := bench(&printed, "baseline", out)
+			return printed.String(), err
+		}
+		printed, err := run("true")
+		if err != nil {
+			t.Fatalf("the head's six runs of each row beside its in-order diagnostic were refused: %v", err)
+		}
+		if !strings.Contains(printed, "the head tree's in-order run, a diagnostic held to no bound") {
+			t.Fatalf("the reading printed no in-order table:\n%s", printed)
+		}
+		_, err = run("false")
+		if err == nil || !strings.Contains(err.Error(), "ran 7 times, not 6") {
+			t.Fatalf("an in-order run not marked as a diagnostic was read as the measured rows' own: %v", err)
+		}
+	})
+
+	t.Run("a benchmark command that selects one row of a benchmark", func(t *testing.T) {
+		t.Parallel()
+		names, err := patternNames("^BenchmarkAgentEdit$/^size=1MiB$/^cold-anchored-load$")
+		if err != nil || len(names) != 1 || names[0] != "BenchmarkAgentEdit" {
+			t.Fatalf("the row's pattern names %v (%v), want the benchmark it selects a row of", names, err)
+		}
+		if names, err := patternNames("^size=1MiB$/^BenchmarkAgentEdit$"); err == nil {
+			t.Fatalf("a pattern whose first level names no benchmark was read as naming %v", names)
+		}
+	})
+
+	t.Run("every row the bounds read is a row job.sh measures", func(t *testing.T) {
+		t.Parallel()
+		taken := map[string]map[string]float64{}
+		for at, size := range benchSizes {
+			for _, row := range measuredRows(boundTargets) {
+				taken[row.key(size)] = map[string]float64{bytesPerOp: float64(1000 * (at + 1)), markdownBytes: float64(101112 + at*947248)}
+			}
+		}
+		if _, err := boundsOf(taken, boundTargets); err != nil {
+			t.Fatalf("the measured rows leave the bounds short of a row: %v", err)
+		}
+	})
+
+	t.Run("the bounds read each row from its own process alone", func(t *testing.T) {
+		t.Parallel()
+		named := benchRef{routeBench, "warm-named"}
+		// Every measured row allocates 1,000 bytes on the 100 KiB fixture and 2,000 on the 1 MiB one,
+		// within both bounds; past names one row's 1 MiB figure instead, and a zero leaves it out.
+		reading := func(runs int, past map[benchRef]float64) string {
+			var lines strings.Builder
+			for at, size := range benchSizes {
+				for _, row := range measuredRows(boundTargets) {
+					allocated, raised := past[row]
+					if !raised || at == 0 {
+						allocated = float64(1000 * (at + 1))
+					}
+					if raised && allocated == 0 {
+						continue
+					}
+					line := fmt.Sprintf("%s\t%d\t100 ns/op\t%.0f B/op\t10 allocs/op\t%d markdown-bytes\n", row.key(size), 6, allocated, 101112+at*947248)
+					encoded, err := json.Marshal(map[string]string{"Action": "output", "Output": line})
+					if err != nil {
+						t.Fatal(err)
+					}
+					for range runs {
+						lines.Write(encoded)
+						lines.WriteByte('\n')
+					}
+				}
+			}
+			return lines.String()
+		}
+		run := func(measured, inOrder string) error {
+			out := t.TempDir()
+			var records strings.Builder
+			for _, run := range []struct {
+				name, body string
+				diagnostic bool
+			}{{"bench-rows", measured, false}, {"bench-in-order", inOrder, true}} {
+				if err := os.WriteFile(filepath.Join(out, "head-"+run.name+".json"), []byte(run.body), 0o600); err != nil {
+					t.Fatalf("write the head's %s reading: %v", run.name, err)
+				}
+				fmt.Fprintf(&records, `{"mode":"acceptance","tree":"head","name":%q,"pkg":"./internal/dispatch/docs/","run":"^$","bench":"^BenchmarkAgentEdit$","trees":"base,head","json":"head-%s.json","exit":0,"diagnostic":%t}`+"\n",
+					run.name, run.name, run.diagnostic)
+			}
+			if err := os.WriteFile(filepath.Join(out, "runs.jsonl"), []byte(records.String()), 0o600); err != nil {
+				t.Fatalf("write runs.jsonl: %v", err)
+			}
+			return bench(io.Discard, "acceptance", out)
+		}
+		bound := 1000 + perMarkdownByte*947248.0
+		everyRowPast := map[benchRef]float64{}
+		for _, row := range measuredRows(boundTargets) {
+			everyRowPast[row] = bound + 1
+		}
+		if err := run(reading(6, nil), reading(1, everyRowPast)); err != nil {
+			t.Fatalf("rows within their bounds in their own processes failed on the in-order run's figures: %v", err)
+		}
+		err := run(reading(6, map[benchRef]float64{named: bound + 1}), reading(1, nil))
+		if err == nil || !strings.Contains(err.Error(), named.key("1MiB")) {
+			t.Fatalf("a row past its bound in its own process passed on the in-order run's figure: %v", err)
+		}
+		err = run(reading(6, map[benchRef]float64{named: 0}), reading(1, nil))
+		if err == nil || !strings.Contains(err.Error(), "missing") || !strings.Contains(err.Error(), named.key("1MiB")) {
+			t.Fatalf("a row its own process did not measure was read from the in-order run: %v", err)
 		}
 	})
 
@@ -475,4 +592,26 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 			}
 		}
 	})
+}
+
+// firstRunOfEachRow is captured, a `go test -json` file, with each benchmark row's lines after its
+// first cut: one run of each row, as a tree that measures once writes it.
+func firstRunOfEachRow(t *testing.T, captured string) string {
+	t.Helper()
+	var once []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSuffix(captured, "\n"), "\n") {
+		var event struct{ Output string }
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatalf("read a line of the capture: %v", err)
+		}
+		if sample, ok := parseBenchLine(event.Output); ok {
+			if seen[sample.Name] {
+				continue
+			}
+			seen[sample.Name] = true
+		}
+		once = append(once, line)
+	}
+	return strings.Join(once, "\n") + "\n"
 }

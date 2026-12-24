@@ -24,15 +24,19 @@ type benchSample struct {
 	Metrics map[string]float64
 }
 
-// benchRuns is the number of samples each row of a tree carries. The head's rows hold the bounds,
-// so job.sh runs them six times (-benchtime=6x -count=6) and the verdict takes the median of the
-// six; another tree's rows hold no bound and are posted as they are, so they run once.
+// benchRuns is the number of samples each measured row of a tree carries. The head's rows hold the
+// bounds, so job.sh runs each of them six times (-benchtime=6x -count=6) and the verdict takes the
+// median of the six; another tree's rows hold no bound and are posted as they are, so they run once.
 func benchRuns(tree string) int {
 	if tree == "head" {
 		return 6
 	}
 	return 1
 }
+
+// inOrderRuns is the number of samples each row of the in-order run carries in every tree: that
+// run is a diagnostic, posted beside the measured rows and held to no bound.
+const inOrderRuns = 1
 
 // bytesPerOp and markdownBytes are the metrics the bounds read.
 const (
@@ -204,13 +208,44 @@ var boundTargets = []boundTarget{
 	{benchRef{docsBench, "warm"}, nil},
 	{benchRef{docsBench, "warm-anchored"}, nil},
 	{benchRef{docsBench, "cold"}, []benchRef{{docsBench, "load"}, {docsBench, "render"}}},
-	{benchRef{docsBench, "cold-anchored"}, []benchRef{{docsBench, "cold-anchored/load"}, {docsBench, "cold-anchored/render"}}},
+	{benchRef{docsBench, "cold-anchored"}, []benchRef{{docsBench, "cold-anchored-load"}, {docsBench, "cold-anchored-render"}}},
 	{benchRef{routeBench, "warm"}, nil},
 	{benchRef{routeBench, "warm-anchored"}, nil},
 	{benchRef{routeBench, "warm-named"}, nil},
 	{benchRef{routeBench, "cold"}, []benchRef{{docsBench, "load"}, {docsBench, "render"}}},
-	{benchRef{routeBench, "cold-anchored"}, []benchRef{{docsBench, "cold-anchored/load"}, {docsBench, "cold-anchored/render"}}},
+	{benchRef{routeBench, "cold-anchored"}, []benchRef{{docsBench, "cold-anchored-load"}, {docsBench, "cold-anchored-render"}}},
 	{benchRef{routeBench, "cold-named"}, []benchRef{{docsBench, "load"}, {docsBench, "render"}}},
+}
+
+// measuredRows is every row the bounds read, each bounded row and each row its bound subtracts,
+// once, in the order the targets name them. A row's figure moves with what its process ran
+// before it, so job.sh runs each of these rows in a process of its own (bench-rows prints them).
+func measuredRows(targets []boundTarget) []benchRef {
+	var rows []benchRef
+	for _, target := range targets {
+		for _, ref := range append([]benchRef{target.benchRef}, target.Subtract...) {
+			if !slices.Contains(rows, ref) {
+				rows = append(rows, ref)
+			}
+		}
+	}
+	return rows
+}
+
+func benchRowsMain(args []string) error {
+	set, err := flagsOf("bench-rows", args, func(*flag.FlagSet) {})
+	if err != nil {
+		return err
+	}
+	if set.NArg() != 0 {
+		return fmt.Errorf("%w: this mode takes no argument, and got %q", errUsage, set.Arg(0))
+	}
+	for _, row := range measuredRows(boundTargets) {
+		if _, err := fmt.Printf("%s %s\n", row.Bench, row.Row); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // boundReading is one target at one size: the row's own allocation, what came off it, the figure
@@ -319,13 +354,15 @@ func benchMain(args []string) error {
 }
 
 // bench prints every benchmark row of every tree and, at the head of an acceptance run, holds the
-// bounded rows to their allocation bounds.
+// bounded rows to their allocation bounds. A run job.sh marks as a diagnostic, the whole benchmark
+// in one process in its own order, is printed in a table of its own and read for no bound.
 func bench(w io.Writer, mode, out string) error {
 	runs, err := readRuns(out)
 	if err != nil {
 		return err
 	}
 	byTree := map[string]map[string][]benchSample{}
+	inOrder := map[string]map[string][]benchSample{}
 	for _, run := range runs {
 		if run.Mode != mode || run.Bench == "" {
 			continue
@@ -334,11 +371,15 @@ func bench(w io.Writer, mode, out string) error {
 		if err != nil {
 			return err
 		}
-		if byTree[run.Tree] == nil {
-			byTree[run.Tree] = map[string][]benchSample{}
+		into := byTree
+		if run.Diagnostic {
+			into = inOrder
+		}
+		if into[run.Tree] == nil {
+			into[run.Tree] = map[string][]benchSample{}
 		}
 		for row, samples := range rows {
-			byTree[run.Tree][row] = append(byTree[run.Tree][row], samples...)
+			into[run.Tree][row] = append(into[run.Tree][row], samples...)
 		}
 	}
 	if len(byTree) == 0 {
@@ -349,12 +390,23 @@ func bench(w io.Writer, mode, out string) error {
 	if mode == "acceptance" && byTree["head"] == nil {
 		return fmt.Errorf("the acceptance run holds no benchmark row of the head tree, where the two allocation bounds are measured")
 	}
+	for _, tree := range slices.Sorted(maps.Keys(inOrder)) {
+		taken, err := medians(inOrder[tree], inOrderRuns)
+		if err != nil {
+			return fmt.Errorf("the %s tree's in-order run: %w", tree, err)
+		}
+		title := fmt.Sprintf("the %s tree's in-order run, a diagnostic held to no bound: every row in one process, in the benchmark's order, %d run of each", tree, inOrderRuns)
+		if err := printRows(w, title, taken); err != nil {
+			return err
+		}
+	}
 	for _, tree := range slices.Sorted(maps.Keys(byTree)) {
 		taken, err := medians(byTree[tree], benchRuns(tree))
 		if err != nil {
 			return fmt.Errorf("the %s tree: %w", tree, err)
 		}
-		if err := printRows(w, tree, taken); err != nil {
+		title := fmt.Sprintf("the %s tree, each row in a process of its own, the median of %d runs of each row", tree, benchRuns(tree))
+		if err := printRows(w, title, taken); err != nil {
 			return err
 		}
 		if tree != "head" || mode != "acceptance" {
@@ -383,9 +435,9 @@ func bench(w io.Writer, mode, out string) error {
 	return nil
 }
 
-// printRows prints every row of one tree, its median over the tree's runs.
-func printRows(w io.Writer, tree string, taken map[string]map[string]float64) error {
-	if _, err := fmt.Fprintf(w, "\nthe %s tree, the median of %d runs of each row\n", tree, benchRuns(tree)); err != nil {
+// printRows prints the rows of one reading under its title, each row's median over its runs.
+func printRows(w io.Writer, title string, taken map[string]map[string]float64) error {
+	if _, err := fmt.Fprintf(w, "\n%s\n", title); err != nil {
 		return err
 	}
 	table := tabwriter.NewWriter(w, 2, 8, 2, ' ', tabwriter.AlignRight)

@@ -19,17 +19,19 @@ import (
 
 // runRecord is one command the Job ran, as job.sh appends it to runs.jsonl when the command ends.
 // Trees names every tree the command runs in, so a head-only command and a two-tree one tell
-// apart; JSON names the command's `go test -json` file under the same directory.
+// apart; JSON names the command's `go test -json` file under the same directory. Diagnostic marks
+// a benchmark run the bench mode prints apart and reads for no bound.
 type runRecord struct {
-	Mode  string `json:"mode"`
-	Tree  string `json:"tree"`
-	Name  string `json:"name"`
-	Pkg   string `json:"pkg"`
-	Run   string `json:"run"`
-	Bench string `json:"bench"`
-	Trees string `json:"trees"`
-	JSON  string `json:"json"`
-	Exit  int    `json:"exit"`
+	Mode       string `json:"mode"`
+	Tree       string `json:"tree"`
+	Name       string `json:"name"`
+	Pkg        string `json:"pkg"`
+	Run        string `json:"run"`
+	Bench      string `json:"bench"`
+	Trees      string `json:"trees"`
+	JSON       string `json:"json"`
+	Exit       int    `json:"exit"`
+	Diagnostic bool   `json:"diagnostic"`
 }
 
 func (r runRecord) trees() []string { return strings.Split(r.Trees, ",") }
@@ -353,9 +355,12 @@ func absentAtBase(out string, trees map[string]string) (map[string]string, error
 var name = regexp.MustCompile(`^(?:Test|Benchmark)[A-Za-z0-9_]*$`)
 
 // patternNames lists the names an anchored -run or -bench alternation holds: ^Name$, ^(A|B)$ and
-// ^(A|B) alike. ^$, which matches no test, holds none. A pattern that is not such an alternation
-// is refused, since the verdict could not then tell which names the command meant to run.
+// ^(A|B) alike. A -bench pattern that selects rows of a benchmark (^Name$/^size=1MiB$/^warm$)
+// holds the names of its first level, which are the package's own; the levels after it name rows.
+// ^$, which matches no test, holds none. A pattern that is not such an alternation is refused,
+// since the verdict could not then tell which names the command meant to run.
 func patternNames(pattern string) ([]string, error) {
+	pattern, _, _ = strings.Cut(pattern, "/")
 	if pattern == "" || pattern == "^$" {
 		return nil, nil
 	}
