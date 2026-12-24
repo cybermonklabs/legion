@@ -250,11 +250,22 @@ func routeProbeBody(route apiRoute) string {
 		return `{"state":"approved"}`
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
 		return `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"probe"}`
+	case "POST /api/v1/asks/{id}/rewrites":
+		return ""
+	case "POST /api/v1/asks/{id}/instructed-rewrites":
+		return `{"instructions":"probe"}`
 	}
 	if probe, _, _, union := unionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}); union {
 		return probe
 	}
 	return `{"actor":{"kind":"session","id":"s1"}}`
+}
+
+func routeProbePayload(route apiRoute) any {
+	if body := routeProbeBody(route); body != "" {
+		return json.RawMessage(body)
+	}
+	return nil
 }
 
 func authRefusal(response *httptest.ResponseRecorder) (bool, string) {

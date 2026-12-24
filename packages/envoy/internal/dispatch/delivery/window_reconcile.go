@@ -858,7 +858,7 @@ const windowReviewArgs = `first:20,writersOnly:true`
 
 const windowReviewNodes = `pageInfo{hasNextPage endCursor} nodes{databaseId state submittedAt author{login} commit{oid}}`
 
-const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable reviewDecision stack{number baseRefName} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
+const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
 
 const windowApprovalCheckPage = 2
 
@@ -1005,6 +1005,7 @@ type windowGitHubPull struct {
 	ApprovalCheckUnread bool                       `json:"-"`
 	Causes              map[string]string          `json:"-"`
 	Refused             string                     `json:"-"`
+	Labels              *windowLabels              `json:"labels"`
 }
 
 func (p windowGitHubPull) approved() bool {
@@ -1494,10 +1495,11 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			approval_check_asked_at = case when $21 and approval_check_asked_at < $22 then null else approval_check_asked_at end,
 			review_decision = case when $14 then $24 else review_decision end,
 			review_decision_head = case when $14 then $3 else review_decision_head end,
+			labels = coalesce($25::text[], labels),
 			`+unreadSet("$11", "$12", "$23")+`
 		from stamp where repo = $1 and number = $2`,
 		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open,
-		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started, causes, decision); err != nil {
+		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started, causes, decision, p.Labels.names()); err != nil {
 		return false, err
 	}
 	if err := writeWindowMergeableRead(ctx, tx, repo.full, p.Number, p.Head, p.BaseRef, p.Mergeable, started); err != nil {

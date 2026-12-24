@@ -147,11 +147,13 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	if len(named) > 0 {
 		scans = append(scans, searchBM25FewTitlesScan(named, anyWord, unkinded, nameQuery, few))
 	}
-	var lists []string
+	var lists, ctes []string
 	if len(scans) > 0 {
-		score := "coalesce(c.score, " + searchBM25TextScore(searchBM25Index) + ")"
+		score := "coalesce(c.score, " + searchBM25TermsScore("c.kind", "c.id") + ", " + searchBM25TextScore(searchBM25Index) + ")"
 		if allKindMissing {
 			score = "coalesce(c.score, " + searchBM25KindScore(scored) + ")"
+		} else {
+			ctes = append(ctes, searchBM25Probe())
 		}
 		title := ""
 		if titles {
@@ -177,15 +179,19 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	if len(lists) == 0 {
 		return "", false
 	}
-	with := ""
 	if len(conditions) > 0 {
-		conditions = append([]string{searchBM25ConditionCandidates(searchParam(p.must), depths.candidates)}, conditions...)
-		with = "with " + strings.Join(conditions, ",\n     ") + "\n"
+		ctes = append(append(ctes, searchBM25ConditionCandidates(searchParam(p.must), depths.candidates)), conditions...)
+	}
+	with := ""
+	if len(ctes) > 0 {
+		with = "with " + strings.Join(ctes, ",\n     ") + "\n"
 	}
 	return with + `select list, kind, id, written_at
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
- order by list, first, second, written_at desc, kind, id`, titles && len(scans) > 0
+ ` + searchBM25ReadOrder, titles && len(scans) > 0
 }
+
+const searchBM25ReadOrder = "order by list, first, second, written_at desc, kind, id"
 
 func searchBM25Label(projects searchProjectScope) string {
 	return "(" + projects.of("s.project_key") + ") is true"
@@ -325,10 +331,10 @@ func searchBM25RescoredScan(scan string, depth int) string {
 	return fmt.Sprintf(`(select c.kind, c.id, c.written_at, c.item, c.name, c.body, c.score
    from (select b.kind, b.id, b.written_at, b.item, b.name, b.body,
                 case when row_number() over (order by b.score, b.written_at desc, b.id) <= %[2]d
-                     then %[3]s else b.score end as score
+                     then coalesce(%[3]s, %[4]s) else b.score end as score
            from (%[1]s) b) c
   order by c.score, c.written_at desc, c.id
-  limit %[4]d)`, scan, depth, searchBM25TextScoreOf("b.text", searchBM25Index), contracts.SearchKindDepth)
+  limit %[5]d)`, scan, depth, searchBM25TermsScore("b.kind", "b.id"), searchBM25TextScoreOf("b.text", searchBM25Index), contracts.SearchKindDepth)
 }
 
 func searchBM25KindScore(scored []string) string {
@@ -352,6 +358,79 @@ func searchBM25TextScore(index string) string {
 
 func searchBM25TextScoreOf(text, index string) string {
 	return `bm25_text_bm25query_score(` + text + `, to_bm25query($1, ` + store.QuoteLiteral(index) + `))`
+}
+
+const searchBM25ProbeName = "bm25_probe"
+
+func searchBM25Probe() string {
+	index := store.QuoteLiteral(searchBM25Index)
+	score := func(text, query string) string {
+		return `abs(bm25_text_bm25query_score(` + text + `, to_bm25query(` + query + `, ` + index + `)))`
+	}
+	factor := func(tf, length string) string { return searchBM25TermWeight(tf, length, "probe_avgdl.avgdl") }
+	return fmt.Sprintf(`%[1]s as materialized (
+  with probe_config as (select search_items_bm25_config() as config),
+       probe_indexed as (select probe_option.option_value::regconfig as config
+                           from pg_catalog.pg_class probe_class
+                          cross join lateral pg_catalog.pg_options_to_table(probe_class.reloptions) probe_option
+                          where probe_class.oid = pg_catalog.to_regclass(%[7]s) and probe_option.option_name = 'text_config'),
+       probe_words as (select probe_word.lexeme, coalesce(array_length(probe_word.positions, 1), 1) as qf
+                         from probe_config cross join lateral unnest(to_tsvector(probe_config.config, $1)) probe_word),
+       probe_tokens as (select distinct on (probe_debug.lexemes[1]) probe_debug.lexemes[1] as lexeme, probe_debug.token,
+                               probe_parts.parts, probe_parts.length, %[2]s as s
+                          from probe_config cross join lateral ts_debug(probe_config.config, $1) probe_debug
+                         cross join lateral (select array_agg(probe_part.lexeme) as parts,
+                                                    sum(coalesce(array_length(probe_part.positions, 1), 1)) as length
+                                               from unnest(to_tsvector(probe_config.config, probe_debug.token)) probe_part) probe_parts
+                         where array_length(probe_debug.lexemes, 1) = 1 and probe_debug.lexemes[1] in (select lexeme from probe_words)
+                         order by probe_debug.lexemes[1], length(probe_debug.token)),
+       probe_average as (select 0.9 * (40 / nullif(probe_pair.s1, 0) - 1 / nullif(probe_pair.s2, 0))
+                                / nullif(1.3 * (1 / nullif(probe_pair.s2, 0) - 1 / nullif(probe_pair.s1, 0)), 0) as avgdl
+                           from (select probe_token.s as s1, %[3]s as s2
+                                   from probe_tokens probe_token
+                                  where probe_token.parts = array[probe_token.lexeme] and probe_token.s > 0
+                                  order by probe_token.s desc limit 1) probe_pair),
+       probe_avgdl as (select (select avgdl from probe_average) as avgdl),
+       probe_single as (select probe_token.lexeme, probe_token.s / %[4]s as idf
+                          from probe_tokens probe_token cross join probe_avgdl
+                         where probe_token.parts = array[probe_token.lexeme]),
+       probe_solved as (select probe_token.lexeme,
+                               coalesce(probe_known.idf,
+                                        (probe_token.s - (select coalesce(sum(probe_other.idf * %[5]s * probe_piece.n), 0)
+                                                            from (select probe_vector.lexeme, coalesce(array_length(probe_vector.positions, 1), 1) as n
+                                                                    from probe_config cross join lateral unnest(to_tsvector(probe_config.config, probe_token.token)) probe_vector) probe_piece
+                                                            join probe_single probe_other on probe_other.lexeme = probe_piece.lexeme
+                                                           where probe_piece.lexeme <> probe_token.lexeme))
+                                        / nullif(%[6]s * probe_own.n, 0)) as idf
+                          from probe_tokens probe_token cross join probe_avgdl
+                          left join probe_single probe_known on probe_known.lexeme = probe_token.lexeme
+                         cross join lateral (select coalesce(array_length(probe_vector.positions, 1), 1) as n
+                                               from probe_config cross join lateral unnest(to_tsvector(probe_config.config, probe_token.token)) probe_vector
+                                              where probe_vector.lexeme = probe_token.lexeme) probe_own)
+  select probe_query.lexeme, probe_query.qf, probe_solved.idf, probe_avgdl.avgdl,
+         (select case when (select probe_index.config from probe_indexed probe_index) = probe_config.config then search_items_bm25_fingerprint(probe_config.config) end
+            from probe_config) as stamp
+    from probe_words probe_query cross join probe_avgdl left join probe_solved on probe_solved.lexeme = probe_query.lexeme)`,
+		searchBM25ProbeName, score("probe_debug.token", "probe_debug.token"),
+		score("probe_token.token || repeat(' zzqxzz', 39)", "probe_token.token"),
+		factor("1", "1"), factor("probe_piece.n", "probe_token.length"), factor("probe_own.n", "probe_token.length"),
+		store.QuoteLiteral("public."+searchBM25Index))
+}
+
+func searchBM25TermsScore(kind, id string) string {
+	return fmt.Sprintf(`(select -coalesce((select sum(probe_stat.idf * %[4]s * probe_stat.qf)
+                             from %[3]s probe_stat
+                            cross join lateral (select stored_terms.counts[array_position(stored_terms.lexemes, probe_stat.lexeme)] as n) stored_count
+                            where stored_count.n is not null), 0)
+   from search_items_bm25_terms stored_terms
+  where stored_terms.kind = %[1]s and stored_terms.id = %[2]s
+    and stored_terms.stamp = (select probe_stamp.stamp from %[3]s probe_stamp limit 1)
+    and (select bool_and(probe_solved_all.idf is not null and probe_solved_all.avgdl is not null) from %[3]s probe_solved_all))`,
+		kind, id, searchBM25ProbeName, searchBM25TermWeight("stored_count.n", "stored_terms.length", "probe_stat.avgdl"))
+}
+
+func searchBM25TermWeight(tf, dl, avgdl string) string {
+	return `(` + tf + ` * 2.2 / (` + tf + ` + 1.2 * (0.25 + 0.75 * (` + dl + `) / ` + avgdl + `)))`
 }
 
 func searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked string) string {
