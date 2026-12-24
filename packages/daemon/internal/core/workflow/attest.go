@@ -174,7 +174,7 @@ func defectHead(reported string, failed Task) string {
 }
 
 func revocable(t Task) bool {
-	return stepsPassed(t) && !onMain(t)
+	return (stepsPassed(t) || WaitsAtMergeGate(t)) && !onMain(t)
 }
 
 func standsOnMain(t Task) bool {
