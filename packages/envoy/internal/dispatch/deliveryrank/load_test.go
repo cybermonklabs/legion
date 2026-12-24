@@ -419,21 +419,22 @@ func TestLoadLongDependencyPathsAndCycles(t *testing.T) {
 	}
 }
 
-func TestLoadDependencyChainBeyondClosureLimit(t *testing.T) {
+func TestLoadDependencyClosureBeyondLimit(t *testing.T) {
+	const dependents = 5001
 	db := storetest.Open(t)
 	seed(t, db, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`)
 	seed(t, db, `
 		insert into issues (key, project_key, number, title, created_by, rank)
-		select 'CORE-' || n, 'CORE', n, 'Chain ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
-		from generate_series(1, $1::int) n
-	`, MaxClosure+2)
+		select 'CORE-' || n, 'CORE', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
+		from generate_series(1, $1::int + 1) n
+	`, dependents)
 	seed(t, db, `
 		insert into issue_links (issue_key, kind, target_key)
-		select 'CORE-' || (n + 1), 'blocked_by', 'CORE-' || n
-		from generate_series(1, $1::int) n
-	`, MaxClosure+1)
+		select 'CORE-' || n, 'blocked_by', 'CORE-' || (n / 2)
+		from generate_series(2, $1::int + 1) n
+	`, dependents)
 	if err := testdb.ExecSetupMaintenance(t.Context(), db.Pool, `analyze issues, issue_links`); err != nil {
-		t.Fatalf("analyze the chain: %v", err)
+		t.Fatalf("analyze the dependency fixture: %v", err)
 	}
 
 	starting := []string{"CORE-1"}

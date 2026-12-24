@@ -4,14 +4,15 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 go_test(
     name = "deliverypromise_test",
     srcs = ["trace_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/modelreplay/deliverypromise/deliverypromise_test.tsv",
     data = [
         "//:bazel_pins",  # keep
         "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
     ],
+    shared_inner = True,  # keep
     tags = ["block-network"],  # keep
     tools = ["quint"],  # keep
     deps = ["//packages/envoy/modelreplay"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/modelreplay/deliverypromise/deliverypromise_test.tsv",
 )
 
 # Catalog validation checks that this directory exists without reading the replay source.
@@ -46,7 +47,10 @@ _REPLAY = model_go_case_cap(
             "//tools/models/cmd/models",
         ] + ([
             ":deliverypromise_test_inner",
+            ":test_files",
+            "//:bazel_pins",
             "//bazel/go:test2json",
+            "//tests/models:delivery-promise/delivery_promise.qnt",
         ] + _REPLAY.data if model == "delivery-promise" else []),
         deadline = 300,
         env = {

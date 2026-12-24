@@ -22,18 +22,10 @@ var clickHouseFilters = []string{
 	contracts.GithubRateTopicPrefix + ">",
 }
 
-// ClickHouseFilters reports every filter subject ClickHouse's durable is declared with
-// (clickHouseFilters), whether or not the stream carries it yet. Each call returns a fresh slice.
 func ClickHouseFilters() []string {
 	return slices.Clone(clickHouseFilters)
 }
 
-// ClickHouseDurableConfig is ClickHouse's durable as this build declares it: a pull consumer over
-// every filter of clickHouseFilters, with explicit acknowledgements, from the stream's first
-// message, replayed at once, with no delivery limit, at most 10,000 messages unacknowledged and
-// 60 s for each acknowledgement. Its copies are the stream's. nats-server takes a filter whose
-// lane the stream does not carry yet, and delivers that lane once the stream carries it (v2.15.1,
-// v2.15.4), so the durable names every filter from its first create.
 func ClickHouseDurableConfig() nats.ConsumerConfig {
 	return nats.ConsumerConfig{
 		Durable:        ClickHouseDurable,
@@ -47,18 +39,6 @@ func ClickHouseDurableConfig() nats.ConsumerConfig {
 	}
 }
 
-// EnsureClickHouseDurable creates ClickHouse's durable (ClickHouseDurableConfig) when the stream
-// has no consumer of its name, and never updates one that exists: one that differs from the
-// declaration is logged at WARN, naming each setting that differs, and left as it is, since
-// changing what a reader's durable reads is an operator's step. The create carries action create
-// (createClickHouseDurable), so one that meets a durable another listener or an operator made
-// after this start's read changes nothing: two listeners that create together each get the
-// durable, as both carry this build's declaration, and a durable of another configuration is
-// read again and logged as one that differs. A failure is logged at WARN and returned, and the
-// caller goes on: ClickHouse's reader is no part of delivery, and the next start tries again. The
-// listener whose NATS user holds the session consumers' calls (natsgrant.Listener) calls it once
-// at its start; that grant holds the durable's info and create. Each request is bounded by ctx
-// and RequestTimeout.
 func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
