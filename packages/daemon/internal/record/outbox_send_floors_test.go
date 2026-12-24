@@ -184,8 +184,6 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 					t.Fatalf("continuation escaped floor: %v, want %s", copiedFloor, floor)
 				}
 			})
-			// A successful finish is not a terminal telling drop: a legitimate delayed exception
-			// can still insert its existing, capped rehold after the floor elapsed.
 			inTx(t, st, func(tx pgx.Tx) {
 				leased, ok, err := records.ClaimRow(ctx, tx, row.ID, floor, time.Minute)
 				must(t, err)
@@ -206,7 +204,6 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 				if !state.Ended {
 					t.Fatal("telling drop lost logical terminal end")
 				}
-				// The dropped source's delayed response changes no attempts, due time or floor.
 				must(t, records.RetryOutbox(ctx, tx, copied, "deleted", OutboxRetry{NextAt: at, RetryAfterAt: new(floor.Add(time.Hour))}))
 			})
 		})
@@ -245,7 +242,6 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 				t.Fatalf("terminal retry = %v, want Notice terminal outcome", err)
 			}
 		})
-		// Another run's lease is never deleted by the source's end.
 		var count int
 		must(t, st.Pool().QueryRow(ctx, "select count(*) from outbox where id=$1 and lease_token=$2", sibling.ID, sibling.LeaseToken).Scan(&count))
 		if count != 1 {
@@ -383,8 +379,6 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 				must(t, err)
 				must(t, records.ClaimKeptDecisions(ctx, tx, "LEGION-1", kept, source))
 			})
-			// Hand-over locks decision rows first; rehold locks decisions BEFORE LockNoticeSend,
-			// so both serialize cleanly on decisions with no lock inversion.
 			handover, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 			must(t, err)
 			defer handover.Rollback(ctx)
@@ -434,7 +428,6 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 	})
 }
 
-// floorOperationConnection reserves one backend for the operation whose lock wait the test reads.
 func floorOperationConnection(t *testing.T, st *store.Store) *pgx.Conn {
 	t.Helper()
 	conn, err := pgx.ConnectConfig(t.Context(), st.Pool().Config().ConnConfig.Copy())
@@ -443,7 +436,6 @@ func floorOperationConnection(t *testing.T, st *store.Store) *pgx.Conn {
 	return conn
 }
 
-// awaitFloorOperationLock watches the operation's own backend, not another database waiter.
 func awaitFloorOperationLock(t *testing.T, holder pgx.Tx, pid uint32, locktype, what string, answered <-chan error) {
 	t.Helper()
 	testwait.Eventually(t, what, func() bool {

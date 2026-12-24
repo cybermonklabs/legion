@@ -86,7 +86,6 @@ test("the real listener decides each role publisher live row", () =>
             timers.push({ callback, delayMs, armedAtMs: Date.now() }),
           saveEntry: (entry) => entries.push(entry),
           wakeChanged: () => {},
-          // reminderMs, not the watchdog's stepMs, sets the reminder's timer.
           limits: { ...DEFAULT_STALL_LIMITS, architectAfter: 1, reminderMs: 1_000 },
           log: {
             debug: (message, details) => logs.push({ level: "debug", message, context: details }),
@@ -105,8 +104,6 @@ test("the real listener decides each role publisher live row", () =>
           expect(timer.firedAtMs).toBeUndefined();
           expect(timer.delayMs).toBe(1_000);
           timer.startedWaitingAtMs = Date.now();
-          // The delay is part of the rule being proved, especially in row d. Use the product's
-          // requested milliseconds on the real clock rather than invoking its callback early.
           await until(
             "the reminder's full timer delay has elapsed",
             () => Date.now() >= (timer.startedWaitingAtMs ?? 0) + timer.delayMs
@@ -122,8 +119,6 @@ test("the real listener decides each role publisher live row", () =>
           expect(await reminder.settle(turn)).toBeUndefined();
           await fireReminder();
         };
-        // A host that cannot deliver the immediate continuation reports it dropped. The product
-        // then arms a real timer; its first delivered reminder tells the owner at architectAfter 1.
         expect(typeof (await reminder.settle(turn))).toBe("string");
         expect(reminder.continuationDropped()).toBe(true);
         await fireReminder();
@@ -148,8 +143,6 @@ test("the real listener decides each role publisher live row", () =>
           );
           await nextReminder();
         } else if (row === "d") {
-          // The listener, not this driver, precharges its source bucket and writes each of these
-          // five rate refusals. The sixth reminder's publish is allowed through to the stream.
           for (let attempt = 1; attempt < 6; attempt += 1) {
             const before = await observed();
             expect(before.sends).toHaveLength(attempt);
@@ -171,8 +164,6 @@ test("the real listener decides each role publisher live row", () =>
             await nextReminder();
             expect(notices).toHaveLength(published);
           }
-          // In e do not fire another reminder: a kept copy that was taken may legitimately be told
-          // again later. All kept/delivered assertions must precede any such reminder.
         }
 
         const final = await observed();

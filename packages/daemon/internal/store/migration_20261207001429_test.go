@@ -25,7 +25,6 @@ func TestTheCheckOfTheReleaseBeforeReadsWithGenerationZeroAndNoTask(t *testing.T
 	st := emptyStore(t)
 	migrateThrough(t, st, checkOfEachMergeVersion-1)
 	execAll(t, st, checkEachMergeIssue, checkEachMergeRow)
-	// Seed the release-before schema without naming columns that later migrations add.
 	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ('check_bound', 'LEGION-208', '{}', 0, now(), '')`)
 	if got := rowsAsText(t, st, `select generation::text from production_checks`); !slices.Equal(got, []string{"0"}) {

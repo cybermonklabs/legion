@@ -51,9 +51,6 @@ func TestTheOutboxRetryFloorMigrationAppliesAloneOverMainsReleaseSet(t *testing.
 	outboxRetryFloorUpgrade(t, st, 1)
 }
 
-// outboxRetryFloorUpgrade seeds st, migrated through every version but the floor, with the
-// pending rows of both legacy populations, upgrades it and holds the result: wantApplied is the
-// count the upgrade must apply, 0 for any.
 func outboxRetryFloorUpgrade(t *testing.T, st *Store, wantApplied int) {
 	t.Helper()
 	ctx := context.Background()
@@ -83,8 +80,6 @@ func outboxRetryFloorUpgrade(t *testing.T, st *Store, wantApplied int) {
 		}
 		return id
 	}
-	// Both legacy populations: attempted pending rows may carry a real server wait in next_at;
-	// unattempted, ordinary due and unrelated publication rows carry no such compatibility wait.
 	source := insert("notice", `{"kind":"task-stopped","role":"architect"}`, 1, early, "")
 	copyID := insert("notice", fmt.Sprintf(`{"kind":"task-stopped","role":"architect","resend_of":%d,"resends":1}`, source), 2, late, "in-flight")
 	unattemptedCopy := insert("notice", fmt.Sprintf(`{"kind":"task-stopped","role":"architect","resend_of":%d,"resends":2}`, source), 0, early, "")
@@ -99,7 +94,6 @@ func outboxRetryFloorUpgrade(t *testing.T, st *Store, wantApplied int) {
 	exec(`insert into processed_events (source, event_id) values ('outbox-notice-ended', 'legion-outbox:999')`)
 	const identity = `select concat_ws('|', id, kind, issue, payload, attempts, last_error, created_at, lease_token, lease_until) from outbox order by id`
 	before := rowsAsText(t, st, identity)
-	// This is the previous consumer's actual named-column SQL shape, not a column-list assertion.
 	var readKind, readIssue string
 	if err := st.Pool().QueryRow(ctx, `select kind, issue from outbox where id = $1`, source).Scan(&readKind, &readIssue); err != nil {
 		t.Fatal(err)
@@ -114,7 +108,6 @@ func outboxRetryFloorUpgrade(t *testing.T, st *Store, wantApplied int) {
 	if after := rowsAsText(t, st, identity); !reflect.DeepEqual(after, before) {
 		t.Fatalf("upgrade changed pending identities, payloads, attempts, leases or pacing:\n%v\nwant\n%v", after, before)
 	}
-	// The previous release can still read and update named columns. It cannot enforce the new gate.
 	exec(`update outbox set last_error = last_error where id = $1`, source)
 	if err := st.Pool().QueryRow(ctx, `select kind, issue from outbox where id = $1`, source).Scan(&readKind, &readIssue); err != nil || readKind != "notice" || readIssue != "LEGION-208" {
 		t.Fatalf("previous named-column read after upgrade = %s %s, %v", readKind, readIssue, err)
@@ -146,8 +139,6 @@ func outboxRetryFloorUpgrade(t *testing.T, st *Store, wantApplied int) {
 	if err := st.Pool().QueryRow(ctx, `select next_at from outbox where id = $1`, copyID).Scan(&leasedDue); err != nil || !leasedDue.Equal(late) {
 		t.Fatalf("leased continuation's due time = %s, %v, want unchanged %s", leasedDue, err, late)
 	}
-	// The floor-aware consumer reads real populated rows, including a continuation copied before
-	// the migration, without losing the effective logical floor.
 	var due []record.OutboxRow
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -160,7 +151,6 @@ func outboxRetryFloorUpgrade(t *testing.T, st *Store, wantApplied int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Simple protocol executes the documented block as one transaction, as the operator does.
 	if _, err := st.Pool().Exec(ctx, block, pgx.QueryExecModeSimpleProtocol); err == nil || !strings.Contains(err.Error(), "outstanding send floors prohibit a floor-unaware downgrade") {
 		t.Fatalf("unsafe way-back = %v, want the outstanding-floor refusal", err)
 	}

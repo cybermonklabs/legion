@@ -381,8 +381,6 @@ func TestExpediteOutboxReportsWhetherItMovedARow(t *testing.T) {
 			t.Fatalf("second expedite of the row at %s = moved, want not moved", now)
 		}
 	})
-	// A caller's stale row cannot erase a current server floor or postpone an expiry evaluation
-	// that already stands before that floor.
 	floor := now.Add(2 * time.Minute)
 	for _, test := range []struct {
 		name      string

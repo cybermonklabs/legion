@@ -96,7 +96,6 @@ func TestAHookPromptTheStreamRefusesEndsTheRow(t *testing.T) {
 	pool0 := isolatedOutboxPool(t)
 	records0 := record.NewStore()
 	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
-	// The row was made now, inside the hour the kept role message waits (keptRoleMessageEnded).
 	row.CreatedAt = time.Now()
 	row = leasedOutboxRow(t, pool0, records0, row)
 	streamErr := fmt.Errorf("publish notice to the implementer's topic: listener returned 409 Conflict: %w",
@@ -112,7 +111,6 @@ func TestAHookPromptTheStreamRefusesEndsTheRow(t *testing.T) {
 		t.Fatalf("ERROR lines %v before the row's settle, want none: the row's finish logs the line once it commits", lines)
 	}
 
-	// End-to-end through the outbox: one ERROR line and the issue message naming status and code.
 	dbLogs := &syncBuffer{}
 	dbRunner, _, pool := hookRunner(t, &outboxPublisher{err: streamErr})
 	dbRunner.log = jsonLogger(dbLogs)
@@ -517,7 +515,6 @@ func drainAt(t *testing.T, runner *outbox, ahead time.Duration, what string) tim
 	return at
 }
 
-// drainAtTime is the exact-clock drain shared by the clock-bound publisher tests.
 func drainAtTime(t *testing.T, runner *outbox, at time.Time, what string) {
 	t.Helper()
 	runner.now = func() time.Time { return at }

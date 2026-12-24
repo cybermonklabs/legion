@@ -16,7 +16,6 @@ func cutAnswer(t *testing.T, status int, body string) string {
 	return cutAnswerWithHeaders(t, status, nil, body)
 }
 
-// cutAnswerWithHeaders is cutAnswer with additional response headers written before the cut body.
 func cutAnswerWithHeaders(t *testing.T, status int, headers http.Header, body string) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

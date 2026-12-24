@@ -92,11 +92,6 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// refusedAsNotActive reports whether resp's body is a refusal whose code is
-// oauthwire.TokenNotActiveCode, the code Dispatch and the Envoy listener answer a token the broker
-// does not know, revoked, or let expire, or one that additionalRefusal, when set, accepts. It
-// reads at most refusalReadLimit+1 bytes, requiring the entire body to fit, and puts what it read
-// back in front of the rest, so whoever reads the answer reads all of it.
 func refusedAsNotActive(resp *http.Response, additionalRefusal func([]byte) bool) bool {
 	body := resp.Body
 	read, err := io.ReadAll(io.LimitReader(body, refusalReadLimit+1))

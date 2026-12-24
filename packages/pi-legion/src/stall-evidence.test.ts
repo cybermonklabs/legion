@@ -9,7 +9,6 @@ import type { StallWatchdogTeller } from "@legion/pi-shared/stall-watchdog";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import { callOf, claimOf, evidenceOf, MINUTE, SECOND, START } from "../test/stall-fixtures";
-// The import below is this file's merge-base check: on the merge base there is no
 import {
   boundedText,
   readStallProcesses,
@@ -200,7 +199,6 @@ test("an argument far longer than the bound is cut to it rather than written who
   expect(stallArgumentsDigest({ command: "one\n  two\n" })).toBe('command="one\\n two\\n"');
 });
 
-// A root architect's stopped ladder, reported on the daemon's typed route.
 
 interface StopReportRig {
   readonly teller: StallWatchdogTeller;
@@ -213,7 +211,6 @@ interface StopReportRig {
   nextReportAnswers: (Error | undefined)[];
 }
 
-/** A root architect's own session, on its root, with the real teller (`./stall-teller.ts`). */
 function rootArchitectRig(): StopReportRig {
   const state: Omit<StopReportRig, "teller"> = {
     published: [],

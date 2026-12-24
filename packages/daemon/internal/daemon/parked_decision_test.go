@@ -65,9 +65,6 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 				}
 				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 				row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", decision, time.Now()))
-				// The first attempt commits the relay with the notice's logical end
-				// (endUndeliveredNotice), so the second, a run whose finish was lost, observes that
-				// end (bare record.ErrNoticeEnded) rather than making it.
 				for attempt := range 2 {
 					err := runner.notice(ctx, row, decision)
 					if attempt == 0 && !endsLocally(err) {
@@ -585,8 +582,7 @@ func TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed(t *testing.T) {
 		state     supervise.ClaimState
 		absent    bool
 		stillKept int
-		// ends is whether the run ends the notice locally (noticeEndedLocally) for settle to finish.
-		ends bool
+		ends      bool
 	}{
 		{"published to its architect", supervise.StateWorking, false, 0, false},
 		{"finished undelivered: its architect will not hold its role again", supervise.StateFailed, true, 1, true},

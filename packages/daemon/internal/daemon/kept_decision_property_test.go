@@ -1819,16 +1819,6 @@ func (r *keptRun) retryRow(row record.OutboxRow, runErr error) error {
 	})
 }
 
-// settleRow settles a row whose run returned runErr as its lane settles it (outbox.go's settle).
-// A final answer of the listener the run carries (roleRefusalEnd) is settled by settle itself,
-// which finishes the row refused and logs the answer's line once that finish commits
-// (finishRefused). An end of the row's logical notice, the run's own or one it observed, and an
-// end RetryOutbox finds already committed, go to the runner's finalizer (finishEndedNotice), which
-// owes the kept-claim hand-over only for an end the run did not make itself; any other error is
-// retried (retryRow). settle is not called for those: it retries on the row's backoff by the
-// runner's clock, where the run's compressed time retries every failure at once. A finish that
-// fails leaves the row leased, as settle leaves it, so the run lets that lease lapse as it lets a
-// crash's (noteCrash).
 func (r *keptRun) settleRow(row record.OutboxRow, runErr error) error {
 	var end *roleRefusalEnd
 	if errors.As(runErr, &end) {
@@ -1857,9 +1847,6 @@ func (r *keptRun) settleRow(row record.OutboxRow, runErr error) error {
 	return nil
 }
 
-// keptCrashLease is the lease a crash the run simulated (runRow), or a failed finalizer
-// (settleRow), left on a row: its token, the moment it lapses, and the drive step the crash came
-// at. A new claim of the row writes a token of its own, so it no longer matches.
 type keptCrashLease struct {
 	token string
 	until time.Time

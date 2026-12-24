@@ -334,7 +334,6 @@ func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 	return claim.Token(role), true
 }
 
-// roleRefusal is one classified final answer, shared by diagnostics and durable outcomes.
 type roleRefusal struct {
 	status int
 	code   string
@@ -343,10 +342,6 @@ type roleRefusal struct {
 	cause  error
 }
 
-// classifyRoleRefusal is the final answer err carries, nil for none. The listener's refusal of the
-// message itself (notify.ErrMessageRefused) is none here: it ends the row by its own rule, with one
-// ERROR line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused), so each
-// flow returns it as the run's failure.
 func classifyRoleRefusal(err error) *roleRefusal {
 	var refused notify.ErrMessageRefused
 	if err == nil || errors.As(err, &refused) {
@@ -365,9 +360,6 @@ func classifyRoleRefusal(err error) *roleRefusal {
 	return &refusal
 }
 
-// noticeOutcome is what a notice of a pod no path can read writes on the store's record of that
-// read for f (noReaderEnd). The stream's refusal is a far side's text, and the record
-// outlives the row, so it keeps that text as the row keeps its error (storetext.FarSideError).
 func (f *roleRefusal) noticeOutcome() string {
 	if f == nil {
 		return "not delivered: the listener refuses the notice however often it is sent"
@@ -387,13 +379,6 @@ func (f *roleRefusal) hookWhy() string {
 	return why
 }
 
-// roleRefusalEnd is one run's final answer to a publish to one role, carried from its executor to
-// settle, which finishes the row on it (permanentRefusal, finishRefused): cause is the answer,
-// outcome what a notice of a pod no path can read writes as its end on the store's record of that
-// read (noReaderEnd), and told the answer's one ERROR line. Only the finish that ends the
-// row under its lease logs told, once it commits (endRefused, endNotice): after a finish that did
-// not land, or under a lease another run took, the row's next run meets the same answer, so a line
-// logged with the answer would say the row ended where it had not, and say it twice.
 type roleRefusalEnd struct {
 	cause   error
 	outcome string
@@ -408,8 +393,6 @@ func (e *roleRefusalEnd) Error() string { return e.cause.Error() }
 
 func (e *roleRefusalEnd) Unwrap() error { return e.cause }
 
-// roleRefusalEndOf is refusal, a classified final answer, as the run's end: its line names noun,
-// fields, and the answer's status and code, with the stream's refusal or the answer's error.
 func (r *outbox) roleRefusalEndOf(refusal *roleRefusal, noun string, fields ...any) *roleRefusalEnd {
 	line := "outbox " + noun + " finished undelivered: "
 	fields = append(slices.Clip(fields), "status", refusal.status, "code", refusal.code)
@@ -621,9 +604,6 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
 		}
 		if row.Kind == record.OutboxKindNotice {
-			// A notice is one telling of its logical notice, which a later report of the same
-			// publish could otherwise hold again: its end, the record and the finish commit together
-			// as the local end of that telling (endNotice), with no hand-over of what it claims.
 			if err := r.endNotice(ctx, row, false, noReader, told); err != nil {
 				return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 			}
@@ -812,13 +792,6 @@ func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow fu
 	return nil
 }
 
-// endRoleRefusal is finishRefused's finish of a row that publishes to one role, but a hook
-// prompt, on the final answer its run carried (end): end's line is logged once the finish
-// commits. A notice ends as the local end of its telling, its record of a read of a pod no path
-// can read written in the same transaction (endNotice, which runs failFinish itself); a controller
-// notice of such a pod writes its end on that record through endRefusedNoReader, since that write
-// takes the project barrier; every other kind ends through endRefused, a role message making the
-// next one to its role due.
 func (r *outbox) endRoleRefusal(ctx context.Context, row record.OutboxRow, end *roleRefusalEnd) error {
 	if row.Kind == record.OutboxKindNotice {
 		noReader, err := r.noReaderEnd(row, end.outcome)
@@ -851,7 +824,6 @@ func (r *outbox) endRoleRefusal(ctx context.Context, row record.OutboxRow, end *
 	return r.endRefused(ctx, row, follow, end.told, false)
 }
 
-// it ended on the store's record of that read (noReaderEnd), which takes the project barrier
 func (r *outbox) endRefusedNoReader(ctx context.Context, row record.OutboxRow, end func(context.Context, pgx.Tx) error, told func()) error {
 	if err := store.TransactScoped(ctx, r.pool, "finish a refused no-reader notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := end(ctx, tx); err != nil {
@@ -962,7 +934,6 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 	return follow, told, false
 }
 
-// outboxRetryScheduler adds an error's timing constraints after the common retry policy.
 type outboxRetryScheduler interface {
 	scheduleRetry(time.Time, *record.OutboxRetry)
 }
@@ -1067,17 +1038,9 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		}
 		return refusal.Status == http.StatusBadRequest || (refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound)
 	case record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot:
-		// The stream's refusal of the message itself (notify.ErrStreamRefused: a sealed stream, a
-		// message past its maxima) is answered the same way however often it is sent, as the
-		// failure policy's permanent refusals are, and the state lane publishes in sequence order
-		// (record.LaneState), so such a row would hold every later state event of the project
-		// behind it for ever.
 		var stream notify.ErrStreamRefused
 		return fault.EnvoyStatePublishFailure(err).Class == fault.Permanent || errors.As(err, &stream)
 	case record.OutboxKindWorkerEvent:
-		// The stream's refusal, as for a state row: the worker lane publishes a project's rows in
-		// their order (record's outboxInOrder), so such a row would hold every later worker event of
-		// the project behind it for ever.
 		var stream notify.ErrStreamRefused
 		return fault.EnvoyWorkerPublishFailure(err).Class == fault.Permanent || errors.As(err, &stream)
 	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
@@ -2691,19 +2654,6 @@ func roleWorkerTx(ctx context.Context, tx pgx.Tx, records record.Store, project,
 	return workflow.RoleWorker(project, issue, role, runs)
 }
 
-// (notify.RoleTopicPrefix and the claim's token), under key, the one the caller names for row
-// (record.UpdateAskKey), so a retried row is one delivery. It is the publish of updateAsk and
-// publishReleaseAsk, with keep: false; each kept role message publishes with keep through
-// publishKeptToRole, which also says how each executor that publishes to a role's topic answers
-// the publisher.
-// project release's ask waits for a holder until the release's bound (publishReleaseAsk). A final
-// refusal is false with the answer as the run's end (roleRefusalEndOf), whose one ERROR line names
-// noun and the answer's status and code once the row's finish commits (finishRefused). Every other
-// failure is returned as the publisher gave it: a message the listener refuses for itself ends the
-// row at that run with one ERROR line and no follow-up (messageRefused, permanentRefusal,
-// finishRefused), and every other failure keeps its retry. The answer is true only when the
-// publisher took the message, which with keep: false is a live holder's taking it and never a copy
-// kept for a later holder: the release counts a role as asked on that answer alone
 func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, topic string, role claim.Role, message, noun, noHolder string, fields ...any) (bool, error) {
 	err := r.publish(ctx, row, topic, message, message, key, role)
 	if errors.Is(err, notify.ErrNoHolder) {

@@ -60,8 +60,6 @@ func TestAParkedDecisionSettlementAndGenerationClearUseOneLockOrder(t *testing.T
 	if err := clear.Commit(ctx); err != nil {
 		t.Fatalf("commit the clear: %v", err)
 	}
-	// The clear deleted this leased row. The settlement must therefore do nothing under its
-	// old lease, rather than recreate the decision the clear forgot or a controller copy.
 	if err := testwait.Receive(t, "the settlement after the generation clear", settled); !errors.Is(err, record.ErrOutboxLeaseLost) {
 		t.Fatalf("settlement after the clear = %v, want its deleted lease refused without a deadlock", err)
 	}
@@ -70,8 +68,6 @@ func TestAParkedDecisionSettlementAndGenerationClearUseOneLockOrder(t *testing.T
 	}
 }
 
-// noticeSettlementLockState reads the complete settlement records through either the clear's
-// transaction or the pool, including every ownership field, queued copy and processed/end mark.
 func noticeSettlementLockState(t *testing.T, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }) string {
@@ -88,9 +84,6 @@ func noticeSettlementLockState(t *testing.T, db interface {
 	return state
 }
 
-// heldRowWrites is the record store with the first retry or finish of an outbox row (RetryOutbox,
-// FinishOutbox) held at its start, once it has closed reached, until let is called: what the
-// write's transaction took before it stands, and nothing after it has run.
 type heldRowWrites struct {
 	record.Store
 	reach, release sync.Once

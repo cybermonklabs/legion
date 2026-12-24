@@ -57,7 +57,6 @@ test("the real listener decides the Claude channel reminder auth row", () =>
         )
         if (!settings.enabled) throw new Error("the channel server's Envoy settings are disabled")
         await prepareBroker401(live, settings)
-        // This is the factory runEnvoyChannelServer uses for the client passed into its endpoint.
         const client = createChannelEnvoyClient({
           url: settings.url,
           credential: settings.credential,
@@ -78,8 +77,6 @@ test("the real listener decides the Claude channel reminder auth row", () =>
           claim: () => claim,
           booted: boot.promise,
           firstTurnStarted: () => {},
-          // The channel server's callback, for this case's source session, with the Dispatch state
-          // in the case's own directory.
           sessionStateDirectory: () =>
             sessionDirectory(
               { DISPATCH_STATE_DIR: join(directory, "dispatch-state") },
@@ -161,8 +158,6 @@ test("the real listener decides the Claude channel reminder auth row", () =>
         await nextReminder()
         expect(notices).toHaveLength(sent)
         expect(workerReminders.length).toBeGreaterThan(1)
-        // Every variant has handled a `UserPromptSubmit` and its `Stop` by now, and the hook's
-        // clear of the session's `ready_for_update` mark at each prompt logged no failure.
         expect(
           logs.filter((line) => line.level === "warn" && line.message.includes(unclearedLine)),
         ).toEqual([])

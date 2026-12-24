@@ -70,8 +70,6 @@ func (d *catchUpDelivery) deliver(t *testing.T) (record.Notice, []record.Notice)
 	return queued, published
 }
 
-// attempt is deliver handing back what the run answered, for a case whose run ends the row rather
-// than publishing it.
 func (d *catchUpDelivery) attempt(t *testing.T) (record.Notice, []record.Notice, error) {
 	t.Helper()
 	leased, queued := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)

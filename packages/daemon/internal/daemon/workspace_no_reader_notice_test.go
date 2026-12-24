@@ -75,8 +75,6 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			if endsLocally(err) != !tc.delivered || tc.delivered && err != nil {
 				t.Fatalf("run the architect's row = %v, want it ended locally %t", err, !tc.delivered)
 			}
-			// The lane settles the row on its run's end, and a local end writes its record in the
-			// finish settle makes (finishEndedNotice).
 			runner.settle(ctx, architectRow, err)
 			got := observed()
 			if !strings.HasPrefix(got.Architect.Outcome, tc.architect) || got.Architect.DeliveredAt.IsZero() == tc.delivered ||

@@ -2170,9 +2170,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       readonly asyncJobs?: () => AsyncJobSnapshot | null;
       readonly order?: "envoy.ts" | "legion.ts";
       readonly ensureOnDisk?: () => Promise<void>;
-      /** Threshold for architect notification; 99 by default to keep mocked panes quiet. */
       readonly architectAfter?: number;
-      /** Additional HTTP route handler for listener/daemon routes. */
       readonly extraRoutes?: (
         url: URL,
         body: unknown,
@@ -2181,7 +2179,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     }) => {
       let owed = options.owed ?? owesWork;
       process.env.LEGION_STALL_ARCHITECT_AFTER = String(options.architectAfter ?? 99);
-      // The pane's workspace is a jj repository: handoff_complete
       const workspace = await createJjWorkspace();
       const state = {
         daemon: {
@@ -4031,8 +4028,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await fires(resumedCounting);
       expect(steered(resumedCounting)).toEqual([steeredReminder(STALL_REMINDER)]);
 
-      // Restore the entry written by two overlapping replies: the newer 429's 60-second floor
-      // survives the older request's no-wait error. The transcript is the real host reader.
       const produced = await competingReminderEntry(1_793_000_000_000);
       const floor = produced.reportNotBefore;
       if (floor === undefined) throw new Error("the competing replies lost their floor");
@@ -4081,10 +4076,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     test("a relaunch from the transcript keeps a 429 wait of 400 digits: the worker is still reminded, and its architect is not told before it ends", async () => {
-      // The run's own publication of its notice met a 429 whose Retry-After has 400 decimal
-      // digits, a wait the shared parser reads as Infinity, and the entry it wrote is the one the
-      // relaunched session's transcript holds. Oh My Pi keeps a session's entries as JSON lines,
-      // so the branch a resumed session reads is that entry's JSON.
       const produced = await rateLimitedReminderEntry(1_793_000_000_000, "9".repeat(400));
       const floor = produced.reportNotBefore;
       if (floor === undefined) throw new Error("the rate-limited reply set no floor");
@@ -4113,7 +4104,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await fires(resumed);
       expect(publishes).toEqual([]);
       expect(steered(resumed)).toEqual([steeredReminder(STALL_REMINDER)]);
-      // The entry this session writes next keeps the key and the floor through its own JSON line.
       expect(restorePhaseStallEntry(JSON.parse(JSON.stringify(resumed.entries)))).toMatchObject({
         count: 3,
         reported: false,
@@ -9181,8 +9171,6 @@ describe("the stall watch the plugin's entry arms", () => {
       { message: { role: "assistant", stopReason: "aborted" } },
       pane.context
     );
-    // After an aborted turn's end, the sweep judges only the new call, whose records give this
-    // case a positive event to wait on.
     await openCallWaitingToBeSwept(pane);
 
     const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));

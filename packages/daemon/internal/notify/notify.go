@@ -95,10 +95,8 @@ func (e ErrStreamRefused) Error() string {
 // "" for a body that names neither or is not JSON. A publish the listener never answered, and an
 // answer whose body could not be read to its end, carry none. FinalRefusal reads it.
 type ErrPublishRefused struct {
-	Status int
-	Code   string
-	// TokenInvalidated reports that the broker token presentation was
-	// invalidated or already superseded; the next request uses the current token and trades only when it must.
+	Status           int
+	Code             string
 	TokenInvalidated bool
 }
 
@@ -175,11 +173,6 @@ func FinalRefusal(err error) (ErrPublishRefused, bool) {
 	return refused, true
 }
 
-// answerCode is the code a refusal's body names (ErrPublishRefused.Code): its `code`, else its `reason`,
-// and "" for a body that names neither or is not a JSON object. The body is read through the wire
-// package's own types, as every answer of the listener is: the code through listenerwire.APIError,
-// and the reason through listenerwire.CapabilityRefusal, whose other members are strings, so it
-// reads the `reason` member that each refusal naming a reason carries under the same name.
 func answerCode(body []byte) string {
 	var coded listenerwire.APIError
 	var reasoned listenerwire.CapabilityRefusal
@@ -278,8 +271,6 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	rawRetryAfter := strings.TrimSpace(response.Header.Get("Retry-After"))
 	answered, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
 	if readErr != nil {
-		// is unknown, so it is the failure a request that never got its answer is. Preserve any
-		// 429 Retry-After header floor even when the body could not be read.
 		unread := unreadAnswer("publish notice to "+topic, response.Status, readErr)
 		if answer == fault.EnvoyRetryAfter && rawRetryAfter != "" {
 			return published{}, fmt.Errorf("%w (%w)", unread, ErrRetryAfter{Header: rawRetryAfter})

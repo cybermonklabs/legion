@@ -10,8 +10,6 @@ import { DEFAULT_STALL_LIMITS } from "../src/stall-limits";
 
 type Answer = Pick<PublishResult, "kept" | "keptUntil"> | KeyTakenResult;
 
-/** The listener's 429 with `retryAfter` as its `Retry-After` header: a count of seconds, or the
- * header's text where a number cannot spell it, such as a value of hundreds of digits. */
 export function reminderRateLimit(retryAfter: number | string): EnvoyApiError {
   return new EnvoyApiError(
     {
@@ -24,8 +22,6 @@ export function reminderRateLimit(retryAfter: number | string): EnvoyApiError {
   );
 }
 
-/** Holds actual scheduler publications so replies can finish in either order. Every wait is on
- * a request entering the publisher or on that reminder's completed handling, never a quiet span. */
 export async function reminderReplies(at: number) {
   let clock = at;
   const entries: PhaseStallEntry[] = [];
@@ -108,8 +104,6 @@ export async function reminderReplies(at: number) {
   };
 }
 
-/** An entry the competing-response scenario actually wrote. Both hosts restore these bytes
- * through their normal transcript/file readers rather than constructing an equivalent record. */
 export async function competingReminderEntry(at: number): Promise<PhaseStallEntry> {
   const run = await reminderReplies(at);
   const older = run.fire();
@@ -125,9 +119,6 @@ export async function competingReminderEntry(at: number): Promise<PhaseStallEntr
   return entry;
 }
 
-/** An entry a 429 whose `Retry-After` is `retryAfter` wrote at the run's own publication of its
- * notice. Both hosts restore these bytes through their normal transcript/file readers, as they
- * restore `competingReminderEntry`'s. */
 export async function rateLimitedReminderEntry(
   at: number,
   retryAfter: string

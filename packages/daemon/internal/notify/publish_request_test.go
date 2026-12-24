@@ -116,14 +116,8 @@ const (
 	readPublishDenied
 	readNotDelivered
 	readMessageRefused
-	// readStreamRefused is ErrStreamRefused, the 409 stream_refused, which FinalRefusal reads as
-	// final: finished undelivered.
 	readStreamRefused
-	// readFinal is a plain refusal, which FinalRefusal reads as final by its status: finished
-	// undelivered.
 	readFinal
-	// readRetried is a plain error that no rule ends: retried on the row's backoff under the same
-	// dedupe key.
 	readRetried
 )
 
