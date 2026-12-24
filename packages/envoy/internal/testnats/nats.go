@@ -345,8 +345,7 @@ func (s *Server) cleanup(t testing.TB) {
 
 func stopInCleanup(t testing.TB, servers []*Server) {
 	t.Helper()
-	end, description, bounded := testwait.BeforeDeadline(t)
-	stopTogether(t, servers, end, bounded, "at "+description)
+	stopTogether(t, servers, time.Now().Add(testwait.CleanupShare()), true, "when its share of the cleanup, CleanupShare, ended")
 }
 
 type serverStop struct {
