@@ -105,6 +105,7 @@ web_test_shards(
         _WEB_TEST_PATTERNS,
         exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
     ),
+    small = ["web/src/features/push"],
 )
 
 test_suite(
