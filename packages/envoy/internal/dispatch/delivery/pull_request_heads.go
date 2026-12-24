@@ -503,16 +503,15 @@ func pullRequestReadVia(ctx context.Context, db store.Queryer, repoFull string, 
 }
 
 // pullRequestOwnRepository is the repository the row's url names where that is another one than
-// the row's key, with the row's own number: a parent's pull request a fork's commit read keyed
-// under the fork, where the App is installed on the parent (readThroughRowKey). "" for every other
-// row.
+// the row's key, with the row's own number, and the row has no read_via: a parent's pull request
+// a fork's commit read keyed under the fork, where the App is installed on the parent
+// (readThroughRowKey), by the rule the parent pull requests move reads such a row by
+// (pull_request_heads_moves_to). "" for every other row.
 func pullRequestOwnRepository(ctx context.Context, db store.Queryer, repoFull string, number int) (string, error) {
 	var own string
 	err := db.QueryRow(ctx, `
-		select coalesce(case when m.part is not null and m.part[3]::int = h.number and m.part[2] not in ('.', '..')
-			and lower(m.part[1] || '/' || m.part[2]) <> lower(h.repo) then m.part[1] || '/' || m.part[2] end, '')
-		from pull_request_heads h cross join lateral (select regexp_match(h.url, '`+refs.PullRequestURLPattern+`') as part) m
-		where lower(h.repo) = lower($1) and h.number = $2 order by h.repo limit 1
+		select coalesce(pull_request_heads_moves_to(repo, number, url, read_via), '')
+		from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1
 	`, repoFull, number).Scan(&own)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
@@ -2267,7 +2266,7 @@ func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time, owedRead bool,
 ) (attributed bool, err error) {
-	read, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, headReadMode{owedRead: owedRead})
+	read, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, headReadMode{owedRead: owedRead, ownPullRequest: owedRead})
 	return read.answered && read.head.AttributionComplete, err
 }
 
@@ -2277,16 +2276,22 @@ type headRefresh struct {
 	refusal  error
 }
 
+// headReadMode is how a caller reads a row. ownPullRequest marks a caller that names the
+// repository's own pull request of the number (the merge window's list of the repository, a link
+// to it, the close step): its read never follows the row's url to a parent's pull request keyed
+// under the fork (readOwnRepository), which would answer another pull request than the one the
+// caller acts on. forClose implies it, since the close step closes repoFull's own pull request.
 type headReadMode struct {
-	owedRead bool
-	forClose bool
+	owedRead       bool
+	forClose       bool
+	ownPullRequest bool
 }
 
 func (a *Attributor) freshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	messages *CommitMessageReads, repoFull string, number int, now time.Time, mode headReadMode,
 ) (headRefresh, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now, mode.forClose)
+	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now, mode.forClose, mode.forClose || mode.ownPullRequest)
 	if stamp {
 		if !mode.owedRead && a.servesWindow(repoFull) {
 			return headRefresh{refusal: read.refusal}, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, now))
@@ -2334,7 +2339,7 @@ type headRead struct {
 
 func (a *Attributor) readPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client,
-	messages *CommitMessageReads, repoFull string, number int, now time.Time, forClose bool,
+	messages *CommitMessageReads, repoFull string, number int, now time.Time, forClose, ownPullRequest bool,
 ) (headRead, bool, error) {
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
@@ -2360,7 +2365,10 @@ func (a *Attributor) readPullRequestHead(
 	}
 	commitsRepo, commitsToken := repoFull, token
 	var payload pullRequestPayload
-	if readVia == "" && !forClose {
+	// A caller that acts on repoFull's own pull request of the number (the close step closes it,
+	// the merge window repairs it: headReadMode.ownPullRequest) must read that pull request, never
+	// the parent's the row's url may name.
+	if readVia == "" && !ownPullRequest {
 		own, ownPayload, ownToken, err := a.readOwnRepository(ctx, waits, pool, client, repoFull, number)
 		if err != nil {
 			return headRead{}, false, err
@@ -2460,7 +2468,7 @@ func (a *Attributor) ReadPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time, answers HeadAnswers,
 ) (CommitPulls, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, a.waits, pool, client, messages, repoFull, number, now, false)
+	read, stamp, err := a.readPullRequestHead(ctx, a.waits, pool, client, messages, repoFull, number, now, false, false)
 	if !stamp {
 		if err != nil {
 			return CommitPulls{}, err

@@ -64,9 +64,8 @@ func TestAnInstalledParentsPullRequestIsCreditedByTheParentsCommits(t *testing.T
 // TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken shows that the read-through of
 // a fork's commit pages an installed parent's pull request's commits from the parent with the
 // parent's installation token, and that the refresh of the row it keys under the fork reads the
-// pull request and its commits from the parent with that token too, never the fork's pull request
-// of the same number. The parent is installation 2 and the fork installation 1. Control: the fork's
-// own pull request #22416 is another one, which neither read asks for.
+// pull request and its commits from the parent with that token too. The parent is installation 2
+// and the fork installation 1. Neither read asks the fork's routes of #22416, which answer 404.
 func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -129,5 +128,73 @@ func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing
 	if !stored || creditedTo(row.issueKey) != issue || row.source != string(sourceCommitMessage) || row.checkedAt == nil {
 		t.Fatalf("after the refresh (%s, 22416) = %q by %q, read at %v (stored %v); want %s by its commit trailer, read",
 			forkRepo, creditedTo(row.issueKey), row.source, row.checkedAt, stored, issue)
+	}
+}
+
+// TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL shows which reads of
+// a row keyed under the fork whose url names the parent's pull request of the same number follow
+// that url. The refresh does. The close step (forClose) and the merge window's reads
+// (ownPullRequest) name the fork's own pull request of the number, which they act on, and read the
+// fork. A row whose url names a repository whose pull request of the number has its head there and
+// not in the fork (a rename or a transfer) is read from the fork as before.
+func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		mode     headReadMode
+		renamed  bool
+		wantRepo string
+	}{
+		{name: "the refresh", wantRepo: parentRepo},
+		{name: "the close step", mode: headReadMode{forClose: true}, wantRepo: forkRepo},
+		{name: "the merge window", mode: headReadMode{ownPullRequest: true}, wantRepo: forkRepo},
+		{name: "a url naming a repository the head is not in", renamed: true, wantRepo: forkRepo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 11)
+			const sha = "2241722417224172241722417224172241722417"
+			at := time.Now().Add(-time.Hour)
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+				Repo: forkRepo, Number: 22417, HeadSHA: sha, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+				IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+				URL: parentURL(22417), EventAt: &at,
+			}); err != nil {
+				t.Fatalf("store (%s, 22417): %v", forkRepo, err)
+			}
+			fake := newFakeGitHub(t)
+			var mu sync.Mutex
+			var read []string
+			parentPull := parentPullJSON(22417, "the work", "legion/"+issue, sha, "open")
+			if tc.renamed {
+				parentPull["head"].(map[string]any)["repo"] = map[string]any{"full_name": parentRepo}
+			}
+			forkPull := parentPullJSON(22417, "the work", "legion/"+issue, sha, "open")
+			forkPull["html_url"] = "https://github.com/" + forkRepo + "/pull/22417"
+			forkPull["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
+			for repo, pull := range map[string]map[string]any{parentRepo: parentPull, forkRepo: forkPull} {
+				fake.handle("GET /repos/"+repo+"/pulls/22417", func(w http.ResponseWriter, _ *http.Request) {
+					mu.Lock()
+					read = append(read, repo)
+					mu.Unlock()
+					mustEncode(t, w, pull)
+				})
+				fake.handle("GET /repos/"+repo+"/pulls/22417/commits", func(w http.ResponseWriter, _ *http.Request) {
+					mustEncode(t, w, []any{})
+				})
+			}
+			if _, err := NewAttributor().freshPullRequestHead(ctx, nil, pool, fake.newTestClient(), nil, nil, forkRepo, 22417, time.Now(), tc.mode); err != nil {
+				t.Fatalf("read (%s, 22417): %v", forkRepo, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(read) == 0 || read[len(read)-1] != tc.wantRepo {
+				t.Fatalf("the read asked %v for #22417, want its answer from %s", read, tc.wantRepo)
+			}
+			if tc.wantRepo == forkRepo && !tc.renamed && len(read) != 1 {
+				t.Fatalf("the read asked %v for #22417, want only %s: it names the fork's own pull request", read, forkRepo)
+			}
+		})
 	}
 }
