@@ -187,11 +187,6 @@
 // RateLimitError itself omits the response body for every 2xx status. This also keeps the data out
 // if a loop records that error before a client note.
 //
-// A merged pull request search names the page cursor and the first GitHub error if a 200 carries
-// errors.
-// The note includes page after "<cursor>": <message>.
-// It does not include the answer data.
-//
 // The loop can report a failure when it abandons part of the configured read, including a database
 // error that makes it abandon that work. It uses the loop’s own error and includes the repository
 // if known.
@@ -445,7 +440,7 @@
 // # Default statement timeout
 //
 // Every session of the server's database role starts with a 30-second statement_timeout
-// (store.RoleStatementTimeout). Migration 20261224020000_role_statement_timeout sets this default
+// (store.RoleStatementTimeout). Migration 20261224031500_role_statement_timeout sets this default
 // for the role the server runs as, in the database it runs in (alter role … in database … set). It
 // reaches every session of that role in that database, in every process, that starts after the
 // migration. A statement that runs or waits past it ends with SQLSTATE 57014 and fails its caller.
@@ -689,8 +684,9 @@
 // skip locked) waits for nothing. The shutdown settlement's room lock keeps its own 100 ms
 // lock_timeout, the meaning vectors partition attach its own 500 ms lock_timeout
 // (attachMeaningVectorPartitionInTx), the text trees' partition key its own 500 ms lock_timeout
-// (withTextTreePartitionKey) and their guarded drop its own 1 s lock_timeout
-// (guardedDropTextTreePartition), and a migration's lock waits run under
+// (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
+// (guardedDropTextTreePartition) and the write counts' triggers install its own 500 ms
+// lock_timeout (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
 // pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.
 //

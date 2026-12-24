@@ -383,6 +383,12 @@ deb_package(
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
+    name = "daemon_migrations_base",
+    archive = True,
+    paths = ["packages/daemon/internal/store/migrations/"],
+)
+
+change_base(
     name = "dispatch_migrations_base",
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )

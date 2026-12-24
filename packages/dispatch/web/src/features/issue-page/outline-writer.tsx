@@ -269,12 +269,9 @@ export function OutlineWriterProvider({
   }, []);
   const answerNode = useCallback(
     (node: TreeNode) => {
-      // As a Reply is, every press that sets the line to something else is refused while a send
-      // of the line's own is out: the reply it was sent with stays the one the line shows.
       if (store.sendingNow(sendKey)) return;
       const target = takesAnswer(node) ? answering(node) : undefined;
       if (target === undefined) return;
-      // A send Dispatch refused keeps the line on its target, and the caret stays where it is.
       const line = { setAnswer, setEditing, setReply, setStatement };
       if (keptOnTarget(store.get(sendKey)?.request, line)) return;
       setReply(null);
