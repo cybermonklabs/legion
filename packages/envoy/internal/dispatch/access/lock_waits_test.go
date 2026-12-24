@@ -16,9 +16,8 @@ import (
 )
 
 // Each lock an access write takes waits for its holder past the role's default statement_timeout
-// and gives its transaction back the bound in force before, as every take of the advisory lock
-// registry that waits does (advisorystore's lockwait.go): another write of the same group,
-// channel list or owner holds it through its whole transaction
+// and gives its transaction back the bound in force before (advisorystore/lockwait.go): another
+// write of the same group, channel list or owner holds it through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault). The session owners' lock that
 // accessrule.RecordReachedProjects takes is held to the same in its own package.
 //
@@ -67,8 +66,6 @@ func TestATieOfASessionWaitsUnderItsStatementsBound(t *testing.T) {
 	if err, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
 		t.Fatalf("the tie answered %v before it queued behind the held session-owner lock", err)
 	}
-	// A wait the statement's bound did not end waits for the holder, which lets the lock go only at
-	// the end of the test.
 	select {
 	case err = <-answered:
 	case <-time.After(3 * roleDefault):

@@ -364,9 +364,10 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 	return tag.RowsAffected(), nil
 }
 
-// lockSearchItems takes the lock every writer of search_items holds to its
-// transaction's commit: the worker's batch (DrainSearchItemsQueue) and the fill's batch
-// (fillSearchItemsBatch) alike.
+// lockSearchItems takes the one lock every writer of search_items takes first
+// (advisorystore.SearchItems), held to its transaction's commit: the worker's batch
+// (DrainSearchItemsQueue) and the fill's batch (fillSearchItemsBatch) alike, blocking, as a two-int
+// key the way api/issue_parent.go and access/store.go key theirs.
 //
 // Why. Both writers write a row from a read of the live tables, and a row written from an older
 // read must never land over one written from a newer read. Without the lock it could: a fill
@@ -576,7 +577,7 @@ type searchItemsFillBatchResult struct {
 // the moment it had it to its commit: the time a worker batch that came meanwhile waited behind
 // it. The last two size the next batch (nextSearchItemsFillBatch).
 //
-// It takes the search items lock before it reads anything, then the cursor,
+// It takes the shared lock (lockSearchItems) before it reads anything, then the cursor,
 // then up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
 // source: the very read the worker makes, by keyset rather than by id. It writes them and moves
 // the cursor to the last id it read. A batch that read fewer than limit has read the kind to its

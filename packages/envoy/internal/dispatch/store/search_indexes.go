@@ -245,15 +245,13 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
 	return s.buildSearchIndexes(ctx, searchIndexes)
 }
 
-// indexBuildKey is the session key an index build holds on its connection: the registry's take of
-// it, and the key and the name its errors give.
 type indexBuildKey struct {
 	lock advisorystore.Take
 	key  int64
 	name string
 }
 
-// acquireIndexBuildSession takes a shared-pool connection and tries the build's session key.
+// acquireIndexBuildSession takes a shared-pool connection and tries the session advisory key.
 // If the key is held it returns held; otherwise it pins the session and disables client connection
 // checks so a sent build can outlive its caller. The caller releases the key and closes the
 // connection with finishIndexBuildSession, unless a build outlives it.
@@ -265,8 +263,6 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, build indexBuildKe
 	conn := pooled.Conn()
 	granted, err := build.lock.TryInExecMode(ctx, conn)
 	if err != nil {
-		// As the migration runner's failed lock (inMigrationLockTx): the key may have been
-		// granted, and no unlock can tell, so the close alone ends it.
 		closeAndDrop(ctx, pooled, s.lockTimeout())
 		return nil, fmt.Errorf("try %s: %w", build.name, err)
 	}

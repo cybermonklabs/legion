@@ -135,7 +135,8 @@ func Publish(ctx context.Context, pool *store.Pool, distDir string) (Published, 
 		return Published{}, fmt.Errorf("read build %s's assets: %w", build, err)
 	}
 	// The protocol is the only server fact written here: a publish must name a supported owner lock
-	// protocol, and the column's default 0 is refused.
+	// protocol, and the column's default 0 is refused. A publish of a build already stored moves
+	// only its last_started_at, so the row keeps the protocol of the publish that first stored it.
 	if _, err := tx.Exec(ctx, `
 		insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, $2, $3)
 		on conflict (build) do update set last_started_at = now()`, build, entry, store.OwnerLockProtocol); err != nil {
@@ -314,7 +315,7 @@ type Pruned struct {
 }
 
 // Prune deletes builds neither live nor among the KeepNewest published or started most recently,
-// then deletes assets no build links. It takes the dashboard assets lock exclusive to wait for
+// then deletes assets no build links. It takes the dashboard assets lock exclusively to wait for
 // publishes, then the registry lock to keep the live build read and any registration in separate
 // transactions.
 func Prune(ctx context.Context, pool *store.Pool) (Pruned, error) {

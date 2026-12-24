@@ -51,18 +51,14 @@ var SQLFunctions = []string{
 	"priority_members_lock_shared",
 }
 
-// spelling matches an advisory lock function of Postgres, or a call of a function of SQLFunctions.
 var spelling = regexp.MustCompile(`(?i)pg_(?:try_)?advisory|\b(?:` + strings.Join(SQLFunctions, "|") + `)\s*\(`)
 
 // Spells reports whether text names an advisory lock function of Postgres or calls a function of
 // SQLFunctions.
 func Spells(text string) bool { return spelling.MatchString(text) }
 
-// registry is the advisory lock registry, the one package whose files may spell a lock.
 const registry = "internal/dispatch/store/advisorystore"
 
-// inScope reports whether rel, a module-relative path of a non-test Go file, is one the rule reads:
-// a file of the Dispatch server outside the registry.
 func inScope(rel string) bool {
 	return (strings.HasPrefix(rel, "internal/dispatch/") || strings.HasPrefix(rel, "cmd/dispatch/")) && path.Dir(rel) != registry
 }
@@ -94,8 +90,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// scanValue scans a package-level value: each value under its own name where each name has one,
-// and a type, or a single value given to several names, under every name it applies to.
 func scanValue(pass *analysis.Pass, spec *ast.ValueSpec) {
 	names := make([]string, len(spec.Names))
 	for index, name := range spec.Names {
@@ -114,9 +108,6 @@ func scanValue(pass *analysis.Pass, spec *ast.ValueSpec) {
 	}
 }
 
-// scan reports each string literal under node that spells an advisory lock, naming enclosing, the
-// declaration that holds it: at the match itself in a raw literal, whose text is its source, and
-// at the literal in any other.
 func scan(pass *analysis.Pass, node ast.Node, enclosing string) {
 	ast.Inspect(node, func(visited ast.Node) bool {
 		literal, ok := visited.(*ast.BasicLit)

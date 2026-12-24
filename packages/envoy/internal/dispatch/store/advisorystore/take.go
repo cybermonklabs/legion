@@ -47,20 +47,15 @@ type Querier interface {
 // batch or a test's wait in pg_stat_activity, reads the statement the take sends from the take
 // (SQL), and an embed reads the row's statement (Fragment).
 type Take struct {
-	row       *Row
-	statement Statement
-	args      []any
-	key       string
-	keys      []string
-	owners    bool
-	// firstRefused marks a try of several keys that answers the first key it was not granted, and
-	// no row where it was granted every key (TryIssueRanks).
-	firstRefused bool
-	// answersGrants marks a try of a key for each row of a select of the caller's, whose every row
-	// names in its first column the input of a key it was granted (TryBacklinkCountsMarkedAsks):
-	// keys gathers those inputs as the rows are read.
+	row           *Row
+	statement     Statement
+	args          []any
+	key           string
+	keys          []string
+	owners        bool
+	firstRefused  bool
 	answersGrants bool
-	embedded      bool // Embed gave it a statement of the caller's
+	embedded      bool
 }
 
 func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
@@ -101,12 +96,8 @@ func (t Take) SQL() (string, []any) {
 // caller's that embeds it (Embed).
 func (t Take) Fragment() (string, []any) { return t.statement.sql, t.args }
 
-// clockSQL reads the server's clock alone. A take's batch sends it first, for the part's T0, and
-// just before each take that does not wait, for the take's start (Batch.Send).
 const clockSQL = `select clock_timestamp()`
 
-// timed is the statement of each row's take as a batch sends it (timedStatement), by the
-// statement. Read it through Take.timedSQL.
 var timed = func() map[string]string {
 	timed := map[string]string{}
 	for _, row := range Rows {
@@ -119,9 +110,6 @@ var timed = func() map[string]string {
 	return timed
 }()
 
-// timedSQL is the take's statement as a batch sends it (timed). A statement with no timed form is
-// not one of Rows' Statements, a fault of the registry's: it panics naming the row, rather than
-// queue an empty statement that Postgres would answer as no lock taken.
 func (t Take) timedSQL() string {
 	sql, ok := timed[t.statement.sql]
 	if !ok {
@@ -130,12 +118,6 @@ func (t Take) timedSQL() string {
 	return sql
 }
 
-// timedStatement is sql under a select that answers the server's clock before sql's own columns,
-// once for each row sql makes. offset 0 keeps sql a subquery of its own, which the planner never
-// pulls up into the select around it, so the clock of a row is read only once sql has made that
-// row, and taken the lock the row takes. A statement that takes a key for each row it answers
-// reads the clock after each take, so its last row's clock is its grant; a statement that answers
-// no row answers no clock.
 func timedStatement(sql string) string {
 	return `select clock_timestamp(), * from (` + sql + ` offset 0) as taken`
 }
@@ -493,16 +475,14 @@ func TryBacklinkCountsMarkedAsks() Take { return answeringGrants(BacklinkCountsA
 
 func TryBacklinkCountsAsksToFill() Take { return answeringGrants(BacklinkCountsAsk.Statements[1]) }
 
-// answeringGrants is a take of statement, a try of an ask's key for each row of a select
-// (answersGrants), which has gathered no key yet.
 func answeringGrants(statement Statement) Take {
 	return Take{row: &BacklinkCountsAsk, statement: statement, keys: []string{}, answersGrants: true}
 }
 
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements
-// around its wait (lockwait.go), all in one round trip, and is timed on the server's clock as a
-// batch's take is (Batch.Send); a try, or a statement of the caller's that embeds the take (Embed),
-// goes out alone and is timed by the client.
+// around its wait (lockwait.go), and is timed on the server's clock as a batch's take is
+// (Batch.Send); a try, or a statement of the caller's that embeds the take (Embed), goes out alone
+// and is timed by the client.
 func (t Take) Exec(ctx context.Context, q Execer) (pgconn.CommandTag, error) {
 	if t.waits() {
 		item, results := t.sendWaiting(ctx, q)
@@ -532,8 +512,6 @@ func (t Take) Scan(ctx context.Context, q RowSender, dest ...any) error {
 	return err
 }
 
-// sendWaiting sends t, a take that waits, in a batch of its own on q, and answers its item and the
-// batch's results, which the caller reads through the item and closes.
 func (t Take) sendWaiting(ctx context.Context, q BatchSender) (QueuedTake, pgx.BatchResults) {
 	var locks Batch
 	batch := &pgx.Batch{}
@@ -541,7 +519,6 @@ func (t Take) sendWaiting(ctx context.Context, q BatchSender) (QueuedTake, pgx.B
 	return item, locks.Send(ctx, q, batch)
 }
 
-// closeResults closes results and answers err, or else Close's failure.
 func closeResults(results pgx.BatchResults, err error) error {
 	if closeErr := results.Close(); err == nil {
 		err = closeErr
@@ -574,8 +551,6 @@ func (t Take) try(ctx context.Context, q RowQuerier, started time.Time, options 
 	return a.granted, err
 }
 
-// withOptions is args after pgx's query options, such as a query exec mode, which pgx reads off
-// the front of a statement's arguments: args itself where there are none.
 func withOptions(options, args []any) []any {
 	if len(options) == 0 {
 		return args
@@ -638,7 +613,6 @@ func (u Unlock) TryInExecMode(ctx context.Context, conn *pgx.Conn) (bool, error)
 func (u Unlock) try(ctx context.Context, q RowQuerier, options ...any) (bool, error) {
 	var freed bool
 	sql, args := u.SQL()
-	// Pass the result to the tracer by reference: pgx sets it before the end callback.
 	ctx = context.WithValue(ctx, unlockKey{}, unlockResult{unlock: u, freed: &freed})
 	err := q.QueryRow(ctx, sql, withOptions(options, args)...).Scan(&freed)
 	return freed, err
@@ -650,27 +624,12 @@ type unlockResult struct {
 	freed  *bool
 }
 
-// takeRows are the rows of a take's own statement, which the registry reads before Next, Close or
-// a Scan or Values failure lets pgx end the statement and the tracer end the take (attempt.finish):
-// a batched take's clock, which its timed statement answers first in each row (timedStatement), the
-// last row's being its grant, and a traced try's answer, which tells the tracker whether it took its
-// key: an owner try's granted keys, a scalar try's boolean, the row of the key a try of several
-// keys was refused (TryIssueRanks), and the key each row of a select that answers its grants names
-// (answersGrants). The blocking owner statement answers one row with no key, so it needs no key
-// read. A batched take's rows hide the clock: their columns, field descriptions, raw and decoded
-// values and Scan are the statement's own. Scan runs a single
-// pgx.RowScanner through the statement's own Scan on these rows, keeping the clock hidden while
-// letting pgx retain its failure and close the rows. Next decodes the clock and a scalar try's
-// answer through that Scan too, so a decode failure ends the rows before the tracer ends the take.
-// Close reads the rows left before it closes them, as pgx's Close reads and drops them, so a Close
-// before the last row still keeps the last row's clock, every granted key and the try's answer.
 type takeRows struct {
 	pgx.Rows
 	a    *attempt
-	dest []any // scratch for the registry's reads and Scan's destinations behind the skipped clock
+	dest []any
 }
 
-// timed reports whether the rows answer the clock first: a batched take's.
 func (r *takeRows) timed() bool { return r.a.sent != nil }
 
 func (r *takeRows) Next() bool {
@@ -678,8 +637,6 @@ func (r *takeRows) Next() bool {
 		r.a.untraced(r.Err())
 		return false
 	}
-	// column is the first of the statement's own columns: the try's answer, behind a batched take's
-	// clock.
 	a, values, column := r.a, r.Rows.RawValues(), 0
 	timed := r.timed()
 	if timed {
@@ -748,7 +705,6 @@ func (r *takeRows) scan(dest []any) error {
 	return r.Rows.Scan(r.dest...)
 }
 
-// takeRowScanner gives the callback the outer visible rows, rather than the raw rows pgx passes.
 type takeRowScanner struct {
 	rows    pgx.Rows
 	scanner pgx.RowScanner
@@ -770,8 +726,6 @@ func (r *takeRows) FieldDescriptions() []pgconn.FieldDescription {
 	return ownColumns(r, r.Rows.FieldDescriptions())
 }
 
-// ownColumns is s, one entry for each column of r, less the clock that a batched take's rows
-// answer first.
 func ownColumns[T any](r *takeRows, s []T) []T {
 	if r.timed() && len(s) != 0 {
 		return s[1:]

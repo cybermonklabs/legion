@@ -84,11 +84,10 @@ type NewArtifact struct {
 // otherwise locks no row before it looks its artifact up by name or slug and takes a new slug, so
 // two uploads at once - `plan.md` and `plan-md` - could each miss the other and leave two
 // documents that one reference names. The API also takes this lock before rereading the row for
-// a title correction or removal of a project document (beginArtifactWrite). These writes take
-// the project lock before any row lock, room lock or document owner lock. The wait lifts the
-// session's default statement_timeout while keeping any bound the transaction set of its own, as
-// every registry take that waits does (advisorystore's lockwait.go), since another upload holds the
-// lock through its write.
+// a title correction (beginArtifactWrite) or removal (beginRemovalWrite) of a project document.
+// These writes take the project lock before any row lock, room lock or document owner lock. The
+// wait lifts the session's default statement_timeout while keeping any bound the transaction set
+// of its own (advisorystore.Take.Exec), since another upload holds the lock through its write.
 func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error {
 	if _, err := advisorystore.LockProjectArtifacts(project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the project's documents: %w", err)
@@ -308,9 +307,6 @@ func CreateDocument(ctx context.Context, documents API, row NewArtifact, markdow
 	if err != nil {
 		return model.Artifact{}, WrittenText{}, err
 	}
-	// No other transaction can hold the room of the document this transaction creates, nor the
-	// owner lock of one that no issue owns: the lock-order recorder takes their takes as classes of
-	// their own.
 	ctx = advisorystore.CreatedRoom(ctx, artifact.ID)
 	if row.IssueKey == nil {
 		ctx = advisorystore.CreatedOwner(ctx, store.ArtifactOwner(artifact.ID).LockKey())

@@ -245,8 +245,10 @@ var errFillMadeToFail = errors.New("the search coverage counts fill was made to 
 // mid-statement still hands its connection back to the pool.
 //
 // The bound is one Exec, which carries no argument, so pgx sends it over the simple protocol
-// whatever its value. The lock comes after it, in a round trip of its own (lockCounts), so the
-// bound set before it bounds its wait too.
+// whatever its value. Where locked, the counts lock goes after it in that same Exec
+// (advisorystore.Take.Embed), so the bound set before it bounds its wait too, in one round trip.
+// lockwaits.Exemptions lists that Exec as a lock behind the statement_timeout its own statement
+// list sets.
 func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -503,7 +505,7 @@ func orFloat64(random func() float64) func() float64 {
 // or recounts at once otherwise, folds deltas after coverageFoldInterval plus up to
 // coverageFoldJitter, and schedules each recount from the preceding start (recountGap and
 // coverageRecountTimeout). A successful recount includes writes the triggers missed. Fill,
-// fold and recount take turns across processes on countsLock, not a duty lease. Waits use
+// fold and recount take turns across processes on the counts lock, not a duty lease. Waits use
 // deps' clock (CountsDeps.Clock); ctx ending stops the loop.
 //
 // A fill that fails, or that reaches its timeout, is logged at ERROR and run again after a capped

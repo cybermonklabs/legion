@@ -121,6 +121,11 @@ func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+// lockIssueDependencyWrite takes the dependency lock of project and of each project that parent
+// or a blocked_by target of waits belongs to (lockProjectIssueDependencies, in
+// docs.ProjectsInLockOrder's order), then the deployment's (lockDeploymentIssueDependencies). It
+// reads those projects with a plain read and every lock it takes is advisory, so it assigns no
+// transaction id. The issue create and the issue patch take it before their owner locks.
 func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, waits issueWaitsInput, parent string) error {
 	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, waits, parent)
 	if err != nil {

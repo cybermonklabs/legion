@@ -12,13 +12,6 @@ import (
 	"strings"
 )
 
-// The lock order, by the method of the Linux kernel's lock validator, lockdep: the order between lock classes is learned from what runs, and a cycle is
-// refused. The recorder (recorder.go) writes what each statement took while its connection held
-// what; Graph turns those records into the graph of "taken after" between classes; the server's
-// concurrent write tests, run with the recorder on (CI's //packages/envoy:dispatch_lock_order), must leave a
-// graph whose only cycles are KnownCycles, each of which must still occur; and every edge but a
-// known cycle's exempt ones follows Order, which this package's README.md states.
-
 // Edge is a take of To while From is held.
 type Edge struct{ From, To string }
 
@@ -31,7 +24,6 @@ type EdgeSite struct{ Held, Took string }
 // Graph is every edge of a set of records, with the writes that made it.
 type Graph map[Edge][]EdgeSite
 
-// maxSites bounds the writes a graph keeps for one edge.
 const maxSites = 8
 
 // NewGraph is the graph of records. An edge from a class to itself is not judged: one statement
@@ -109,7 +101,6 @@ func (g Graph) Cycles(skip map[Edge]bool) []Cycle {
 	for _, from := range nodes {
 		slices.Sort(next[from])
 	}
-	// Tarjan's strongly connected components.
 	index, low, onStack := map[string]int{}, map[string]int{}, map[string]bool{}
 	var stack []string
 	var sets [][]string
@@ -157,13 +148,8 @@ func (g Graph) Cycles(skip map[Edge]bool) []Cycle {
 	return cycles
 }
 
-// maxCyclesThroughAnEdge bounds the elementary cycles unlistedThrough walks through one edge, so
-// a dense graph cannot make the check run for long; each one it reports names its writes, and
-// one is enough to fail the check.
 const maxCyclesThroughAnEdge = 256
 
-// unlistedThrough is each elementary cycle of g through an edge of skip that no listed cycle,
-// all of whose exempt edges skip holds, is a rotation of.
 func (g Graph) unlistedThrough(skip map[Edge]bool) []Cycle {
 	all := map[string][]string{}
 	into := map[string][]string{}
@@ -182,8 +168,6 @@ func (g Graph) unlistedThrough(skip map[Edge]bool) []Cycle {
 		if _, recorded := g[e]; !recorded || !skip[e] {
 			continue
 		}
-		// reach is every class from which e.From can be reached, so the walk never enters a
-		// class that leads back to no cycle through e.
 		reach := map[string]bool{e.From: true}
 		for queue := []string{e.From}; len(queue) > 0; queue = queue[1:] {
 			for _, w := range into[queue[0]] {
@@ -227,8 +211,6 @@ func (g Graph) unlistedThrough(skip map[Edge]bool) []Cycle {
 	return cycles
 }
 
-// listed is whether classes, a cycle in the order it runs, is a rotation of a listed cycle whose
-// exempt edges skip holds.
 func listed(classes []string, skip map[Edge]bool) bool {
 	for _, c := range KnownCycles {
 		exempt := true
@@ -242,7 +224,6 @@ func listed(classes []string, skip map[Edge]bool) bool {
 	return false
 }
 
-// rotationKey is the same text for every rotation of one cycle: its classes from the least one.
 func rotationKey(classes []string) string {
 	if len(classes) == 0 {
 		return ""
@@ -251,7 +232,6 @@ func rotationKey(classes []string) string {
 	return strings.Join(append(slices.Clone(classes[least:]), classes[:least]...), "\x00")
 }
 
-// cycleIn is the shortest cycle through the first class of a strongly connected set.
 func (g Graph) cycleIn(set []string, next map[string][]string) Cycle {
 	in := map[string]bool{}
 	for _, v := range set {
@@ -286,7 +266,6 @@ func (g Graph) cycleIn(set []string, next map[string][]string) Cycle {
 	return g.cycle(classes)
 }
 
-// cycle is the cycle of g through classes, in the order it runs, with the writes of each edge.
 func (g Graph) cycle(classes []string) Cycle {
 	c := Cycle{Classes: classes}
 	for i, from := range classes {
@@ -300,15 +279,10 @@ func (g Graph) cycle(classes []string) Cycle {
 // KnownCycle is a cycle of the order that the graph finds and that a later change, which it
 // names, removes.
 type KnownCycle struct {
-	// Classes are the cycle's rows, in the order it runs.
-	Classes []string
-	// Writes are the writes that close it, each with the order it takes its two rows in.
-	Writes []string
-	// KeysMeet says whether real keys meet, so that the cycle can deadlock.
-	KeysMeet string
-	// Exempt are the edges that close it: Order and the checks take them out.
-	Exempt []Edge
-	// RemovedBy names the issue whose change removes it.
+	Classes   []string
+	Writes    []string
+	KeysMeet  string
+	Exempt    []Edge
 	RemovedBy string
 }
 
@@ -325,7 +299,6 @@ var KnownCycles = []KnownCycle{{
 	RemovedBy: "dispatch://INFRA-7306, at the board PATCH",
 }}
 
-// exemptEdges is the edges of KnownCycles that Order and the checks take out.
 func exemptEdges() map[Edge]bool {
 	exempt := map[Edge]bool{}
 	for _, c := range KnownCycles {

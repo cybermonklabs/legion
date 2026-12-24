@@ -20,19 +20,11 @@ import (
 )
 
 const (
-	// waitRoleDefault is the statement_timeout every session of slowPool starts with, standing in
-	// for the role's default: short enough that a wait it cut fails at once, and long against the
-	// few-millisecond statements around a wait.
-	waitRoleDefault = 200 * time.Millisecond
-	// waitPastTheDefault is how long a holder keeps its lock once the waiter queued behind it.
+	waitRoleDefault    = 200 * time.Millisecond
 	waitPastTheDefault = 500 * time.Millisecond
-	// waitSpanWhy is why a holder keeps its lock past a session's default with a span (testwait.Span).
-	waitSpanWhy = "no state shows whether the session's default statement_timeout will cut a take that queued behind the lock, since the waiter stays queued either way; synctest.Wait does not reach a Postgres backend; and the one later action, the holder's release, ends the wait, so the holder keeps the lock past that default before it lets go"
+	waitSpanWhy        = "no state shows whether the session's default statement_timeout will cut a take that queued behind the lock, since the waiter stays queued either way; synctest.Wait does not reach a Postgres backend; and the one later action, the holder's release, ends the wait, so the holder keeps the lock past that default before it lets go"
 )
 
-// slowPool is a pool on pool's database whose every session starts at a statement_timeout of
-// waitRoleDefault, the session's default: its reset value, which LiftDefaultStatementTimeout reads
-// where the connection recorded no default of its own, as here.
 func slowPool(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 	t.Helper()
 	config := pool.Config()
@@ -43,7 +35,6 @@ func slowPool(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 	return slow
 }
 
-// statementTimeoutIn is the statement_timeout in force in tx.
 func statementTimeoutIn(t *testing.T, tx pgx.Tx) time.Duration {
 	t.Helper()
 	var ms int64
@@ -51,8 +42,6 @@ func statementTimeoutIn(t *testing.T, tx pgx.Tx) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
-// awaitQueuedBehind waits until the backend pid queues behind a lock holder holds, and fails the
-// test where the wait answers first.
 func awaitQueuedBehind(t *testing.T, holder pgx.Tx, pid uint32, answered <-chan error) {
 	t.Helper()
 	testwait.Until(t, "the waiter to queue behind the held lock", func() (bool, bool) {
@@ -69,7 +58,6 @@ func awaitQueuedBehind(t *testing.T, holder pgx.Tx, pid uint32, answered <-chan 
 	})
 }
 
-// takeOf runs lock through Exec, as most callers do.
 func takeOf(lock Take) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		_, err := lock.Exec(ctx, tx)
@@ -87,8 +75,7 @@ func takeOf(lock Take) func(context.Context, pgx.Tx) error {
 // reads waitRoleDefault again. The batch row reads the bound inside its own batch, behind the
 // takes, where the restore has already run.
 func TestEveryTakeThatWaitsWaitsPastTheRolesDefault(t *testing.T) {
-	// Not parallel: every statement of each row runs under a 200 ms default, a wall-clock bound
-	// the parallel tests' load could push a statement around the wait past.
+	// Not parallel: every statement of each row runs under a 200 ms default that the load of parallel tests could push a statement past.
 	slow := slowPool(t, testPool(t, true))
 	for _, row := range []struct {
 		name       string
@@ -196,7 +183,6 @@ func TestATakeThatWaitsKeepsATransactionsOwnBound(t *testing.T) {
 	t.Cleanup(func() { activeMetrics.Store(nil) })
 	pool := testPool(t, true)
 	slow := slowPool(t, pool)
-	// Each path takes the issue rank lock of key.
 	paths := []struct {
 		name string
 		wait func(key string) func(context.Context, pgx.Tx) error
@@ -327,20 +313,13 @@ func TestATakeThatWaitsKeepsATransactionsOwnBound(t *testing.T) {
 // registry's. It is the registry's side of store's
 // TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault.
 func TestATakeOnEitherSideOfARoleDefaultChangeLiftsItsConnectionsOwnDefault(t *testing.T) {
-	// Not parallel: each case measures waits against 150 ms, 200 ms, 300 ms and 500 ms bounds,
-	// wall-clock bounds the parallel tests' load could push a statement around the wait past.
+	// Not parallel: each case measures waits against bounds from 150 ms to 500 ms that the load of parallel tests could push a statement past.
 	const (
-		// beforeDefault is the role's first default, afterDefault the one it changes to.
 		beforeDefault = 200 * time.Millisecond
 		afterDefault  = 300 * time.Millisecond
-		// waitPastBoth is how long a holder keeps its lock once the waiter queued behind it.
-		waitPastBoth = 500 * time.Millisecond
-		// ownBound is the bound a waiter's transaction sets of its own, and pastOwnBound the time
-		// by which a wait under it has ended.
-		ownBound     = 150 * time.Millisecond
-		pastOwnBound = 500 * time.Millisecond
-		// recordDefault is the statement of store's connect hook (recordDefaultStatementTimeout),
-		// which this package cannot import: store imports it.
+		waitPastBoth  = 500 * time.Millisecond
+		ownBound      = 150 * time.Millisecond
+		pastOwnBound  = 500 * time.Millisecond
 		recordDefault = `select set_config('` + DefaultStatementTimeout + `', current_setting('statement_timeout'), false)`
 	)
 	ctx := t.Context()
@@ -348,10 +327,6 @@ func TestATakeOnEitherSideOfARoleDefaultChangeLiftsItsConnectionsOwnDefault(t *t
 	var name string
 	must(t, pool.QueryRow(ctx, `select current_database()`).Scan(&name))
 
-	// pinned opens a connection of a pool of its own on the test's database and keeps it open, so
-	// it keeps the session it opened with: one that starts at the role's default then in force and
-	// records it as store's connect hook does, a pgconn AfterConnect. It fails the test unless the
-	// connection recorded recorded.
 	pinned := func(recorded string) *pgxpool.Conn {
 		t.Helper()
 		config := pool.Config()
@@ -380,9 +355,6 @@ func TestATakeOnEitherSideOfARoleDefaultChangeLiftsItsConnectionsOwnDefault(t *t
 	must(t, err)
 	afterTheChange := pinned("300ms")
 
-	// begun holds key's lock in a transaction on pool, through the registry's take, and begins a
-	// transaction on waiter, which fails the test unless it starts at opened, the role's default
-	// its connection opened with.
 	begun := func(t *testing.T, waiter *pgxpool.Conn, opened time.Duration, key string) (holder, tx pgx.Tx) {
 		t.Helper()
 		ctx := t.Context()
@@ -399,8 +371,6 @@ func TestATakeOnEitherSideOfARoleDefaultChangeLiftsItsConnectionsOwnDefault(t *t
 		}
 		return holder, tx
 	}
-	// liftsItsDefault: the take behind the held lock waits waitPastBoth, past opened, answers nil
-	// once the holder lets go, and its transaction reads opened again.
 	liftsItsDefault := func(t *testing.T, waiter *pgxpool.Conn, opened time.Duration, key string, wait func(context.Context, pgx.Tx) error) {
 		t.Helper()
 		ctx := t.Context()
@@ -419,8 +389,6 @@ func TestATakeOnEitherSideOfARoleDefaultChangeLiftsItsConnectionsOwnDefault(t *t
 			t.Fatalf("statement_timeout = %s in the waiter's transaction after the wait, want the %s in force before it back", after, opened)
 		}
 	}
-	// keepsItsOwnBound: the take behind the held lock, in a transaction that set ownBound of its
-	// own, ends with SQLSTATE 57014 no sooner than ownBound and within pastOwnBound.
 	keepsItsOwnBound := func(t *testing.T, waiter *pgxpool.Conn, opened time.Duration, key string, wait func(context.Context, pgx.Tx) error) {
 		t.Helper()
 		ctx := t.Context()
@@ -446,7 +414,6 @@ func TestATakeOnEitherSideOfARoleDefaultChangeLiftsItsConnectionsOwnDefault(t *t
 		}
 	}
 
-	// Each path takes the issue rank lock of key.
 	paths := []struct {
 		name string
 		wait func(key string) func(context.Context, pgx.Tx) error
@@ -464,7 +431,7 @@ func TestATakeOnEitherSideOfARoleDefaultChangeLiftsItsConnectionsOwnDefault(t *t
 	for _, c := range []struct {
 		name   string
 		waiter *pgxpool.Conn
-		opened time.Duration // the role's default the waiter's connection opened with
+		opened time.Duration
 		holds  func(t *testing.T, waiter *pgxpool.Conn, opened time.Duration, key string, wait func(context.Context, pgx.Tx) error)
 	}{
 		{name: "the connection opened before the change lifts its own default", waiter: beforeTheChange, opened: beforeDefault, holds: liftsItsDefault},
@@ -475,7 +442,6 @@ func TestATakeOnEitherSideOfARoleDefaultChangeLiftsItsConnectionsOwnDefault(t *t
 		t.Run(c.name, func(t *testing.T) {
 			for _, path := range paths {
 				t.Run(path.name, func(t *testing.T) {
-					// A key of the case's and the path's own, so no take waits on another's lock.
 					key := c.name + "/" + path.name
 					c.holds(t, c.waiter, c.opened, key, path.wait(key))
 				})
@@ -484,16 +450,10 @@ func TestATakeOnEitherSideOfARoleDefaultChangeLiftsItsConnectionsOwnDefault(t *t
 	}
 }
 
-// prepareBlockedSQL takes a lock in a statement that reads prepare_blocker, a table of the test's
-// own with one row: parse analysis takes the table's access share lock, so the statement's prepare
-// queues behind a holder of the table's access exclusive lock as its run would.
 const prepareBlockedSQL = `select pg_advisory_xact_lock($1) from prepare_blocker`
 
-// prepareBlocked is a row of the test's own, outside Rows, whose one take is prepareBlockedSQL.
 var prepareBlocked = Row{Name: "test-prepare-blocked", Statements: []Statement{{Mode: Exclusive, Scope: Transaction, sql: prepareBlockedSQL}}}
 
-// init gives prepareBlocked's statement its timed form before any test runs, as Rows' statements
-// have theirs (timed).
 func init() { timed[prepareBlockedSQL] = timedStatement(prepareBlockedSQL) }
 
 // A take that waits, on a connection that has prepared none of its wait's statements, in the pool's
@@ -533,12 +493,9 @@ func TestATakeWhosePrepareQueuesBehindATableLockWaitsPastTheRolesDefault(t *test
 		return nil
 	}
 	for _, row := range []struct {
-		name string
-		// pooled runs the wait on a pooled connection that holds no transaction.
-		pooled bool
-		// ownBound is the bound the waiter's transaction sets for itself, none where zero.
-		ownBound time.Duration
-		// endsAtOwnBound is whether ownBound ends the wait before the holder lets go.
+		name           string
+		pooled         bool
+		ownBound       time.Duration
 		endsAtOwnBound bool
 		wait           func(context.Context, Execer) error
 	}{
@@ -628,8 +585,6 @@ func TestATakeWhosePrepareQueuesBehindATableLockWaitsPastTheRolesDefault(t *test
 	}
 }
 
-// writeCounter is a connection to the server that counts the writes made on it. pgconn writes each
-// round trip's messages in one write, so its count is the connection's round trips.
 type writeCounter struct {
 	net.Conn
 	writes *atomic.Int64

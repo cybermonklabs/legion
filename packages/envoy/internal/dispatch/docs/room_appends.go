@@ -93,6 +93,9 @@ func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string,
 	return nil
 }
 
+// AppendRoomFlush, a room's batch of browser updates, is one of the document service's durable
+// writers, which write a document's rows under no owner lock: it holds the room's lock alone, taken
+// for its session before its transaction begins (appendRoomTx).
 func (p *PgVersioned) AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error) {
 	_, err := p.appendRoomTx(ctx, room, flush, through, credit, nil, true)
 	if err != nil || len(flush.versions) == 0 {
@@ -150,8 +153,6 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	defer release()
 
 	trips := 0
-	// locks tracks the opening pipeline's take of the room's lock; every other batch send queues
-	// none, and Batch.Send passes a batch with no tracked take through as it is.
 	var locks advisorystore.Batch
 	send := func(ctx context.Context, batch *pgx.Batch) error {
 		trips++
