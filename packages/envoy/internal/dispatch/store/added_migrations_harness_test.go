@@ -195,8 +195,9 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS, dump string) seededT
 	adminExec(t, admin, testdb.WithoutJIT(template.name))
 	if dump != "" {
 		start := time.Now()
-		template.made = restoreSeededTemplate(t, admin, template.name, key, dump)
-		t.Logf("added migrations: the seeded template of %s (%s): its restore took %v", what, key, time.Since(start))
+		var migrated, seeded time.Duration
+		template.made, migrated, seeded = restoreSeededTemplate(t, admin, template.name, key, dump)
+		t.Logf("added migrations: the seeded template of %s (%s): its restore took %v; its Bazel action's migration took %v, its seed %v", what, key, time.Since(start), migrated, seeded)
 	} else {
 		ctx := context.Background()
 		store, err := Open(ctx, databaseOn(admin, template.name))

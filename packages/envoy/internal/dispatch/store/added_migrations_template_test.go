@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -48,10 +49,13 @@ type madeKey struct {
 
 // seededTemplateMade is the file a seeded template's writer writes beside the dump: the digest of
 // the set it migrated (migrationSetDigest), so that a test restores only the template of its own
-// set, and the made keys.
+// set, the made keys, and the writer's migration and seed times, which a restoring test logs, since
+// the action's log is not kept.
 type seededTemplateMade struct {
-	Set  string    `json:"set"`
-	Keys []madeKey `json:"keys"`
+	Set      string        `json:"set"`
+	Keys     []madeKey     `json:"keys"`
+	Migrated time.Duration `json:"migrated"`
+	Seeded   time.Duration `json:"seeded"`
 }
 
 // writeSeededTemplate is the store test binary as the writer of a seeded template's Bazel action:
@@ -99,7 +103,7 @@ func seedTemplateDatabase(ctx context.Context, keys string) error {
 	if err != nil {
 		return err
 	}
-	text, err := json.Marshal(seededTemplateMade{Set: digest, Keys: named})
+	text, err := json.Marshal(seededTemplateMade{Set: digest, Keys: named, Migrated: migrated, Seeded: seeded})
 	if err != nil {
 		return err
 	}
@@ -111,11 +115,11 @@ func seedTemplateDatabase(ctx context.Context, keys string) error {
 }
 
 // restoreSeededTemplate restores the dump of a seeded template's Bazel action at rel, a runfiles
-// path, into the empty database name, and returns the made keys by their oids there. The writer
-// wrote them by name, and the rules judge a statement's key by oid, so that a key dropped and added
-// again under its name still holds it for nobody. A dump of another set than the one whose digest
-// is set fails the test.
-func restoreSeededTemplate(t *testing.T, admin url.URL, name, set, rel string) map[uint32]string {
+// path, into the empty database name, and returns the made keys by their oids there, with the
+// writer's migration and seed times. The writer wrote the keys by name, and the rules judge a
+// statement's key by oid, so that a key dropped and added again under its name still holds it for
+// nobody. A dump of another set than the one whose digest is set fails the test.
+func restoreSeededTemplate(t *testing.T, admin url.URL, name, set, rel string) (made map[uint32]string, migrated, seeded time.Duration) {
 	t.Helper()
 	dump := runfilesPath(t, rel)
 	text, err := os.ReadFile(strings.TrimSuffix(dump, ".dump") + ".keys")
@@ -135,11 +139,11 @@ func restoreSeededTemplate(t *testing.T, admin url.URL, name, set, rel string) m
 		t.Fatalf("connect to the template restored from %s: %v", rel, err)
 	}
 	defer conn.Close(context.Background())
-	made, err := madeKeyOIDs(t.Context(), conn, written.Keys)
+	made, err = madeKeyOIDs(t.Context(), conn, written.Keys)
 	if err != nil {
 		t.Fatalf("the template restored from %s: %v", rel, err)
 	}
-	return made
+	return made, written.Migrated, written.Seeded
 }
 
 // restoreDump restores the custom-format dump at path into the empty database databaseURL names,
