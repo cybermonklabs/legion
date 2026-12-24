@@ -103,24 +103,32 @@ The daemon is one pipeline, and each stage has one home:
   A built-in tester, reviewer or acceptance step follows the implementer that opens its pull request.
   A custom check can omit implementation when it reads one input and does not merge the issue's work.
   A plan may omit testing and review steps.
-  When a plan has them, the engine uses the stored step type to decide which steps attest. The owner's sign-off does not attest.
+  When a plan has them, the engine uses the stored step type to decide which steps attest.
+  The owner's sign-off does not attest.
 
-- The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
-  For a task with implementation, the daemon records the input revisions and names them in the implementation brief. The implementer prepares the branch on origin and merges those revisions.
+- The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own;
+  the issue's phase sums up where its tasks stand rather than naming one task its only work.
+  For a task with implementation, the daemon records the input revisions and names them in the implementation brief.
+  The implementer prepares the branch on origin and merges those revisions.
   A custom check without implementation reads its pinned input in the issue's working copy without preparing a task branch.
   An input's own last pass lets a dependent task start but does not make the input done.
-  In a task without implementation, each testing or review step records the input commits it reads. In a task with implementation, those steps attest only that task's own work.
+  In a task without implementation, each testing or review step records the input commits it reads.
+  In a task with implementation, those steps attest only that task's own work.
   A failed attestation sends back only the work it names that has not reached its protected base.
   For delivered work, the daemon keeps the failed verdict and report and records an issue defect instead.
   If a step has already ended, its late failure of delivered work does not send the reporting task back either.
-  The separate `task_attestation_read` outbox row checks which input revisions the head of the task's last pass contains. It makes no GitHub writes.
+  The separate `task_attestation_read` outbox row checks which input revisions the head of the task's last pass contains.
+  It makes no GitHub writes.
   A failure of an input already reworking the head the attester read does not restart the input.
   The worker of its last implementation step gets the report in an Envoy message, and the report stays with that step's task text for the same head even if the input moves back again.
 
-- A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
+- A task's branch is given under a lock on its generation's task rows:
+  the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits whatever becomes of its task, so a generation never gives one name twice.
-  The one exception keeps a plan of one task on the issue's branch: while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch.
-  Assigning a branch name does not create the branch. The default pull request base is the issue's default branch, but the implementation handoff does not refuse another base.
+  The one exception keeps a plan of one task on the issue's branch:
+  while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch.
+  Assigning a branch name does not create the branch.
+  The default pull request base is the issue's default branch, but the implementation handoff does not refuse another base.
 
 - A later version that removes a task with implementation work is refused whatever the task's state, but done or left.
   The same check applies before a run's first step, including plans waiting for a parked child to restart or for another tree to release it.
@@ -184,7 +192,8 @@ The daemon is one pipeline, and each stage has one home:
   The lifecycle outbox delivers the time wake under tmux and Kubernetes alike.
   State, issue records and the CLI show each standing wait.
 
-- The roles of a prepared task share its branch's working copy. The reviewer reads the head and base recorded at launch, not the working copy's moving head.
+- The roles of a prepared task share its branch's working copy.
+  The reviewer reads the head and base recorded at launch, not the working copy's moving head.
   The built-in reviewer uses an active assignment from its tree's architect (`assign_review`) in preference to its task's pull request, even if the latter is open.
   The assignment is active only while the issue's generation, its tree's run, and its own pull request still match the assignment's basis.
   When the reviewer names a pull request, a matching active assignment supplies the head.
@@ -195,19 +204,27 @@ The daemon is one pipeline, and each stage has one home:
   When `submit_review` completes that replacement, subsequent launches read the task's pull request at its current head.
   An issue can record or link an assigned pull request without changing the assignment.
   The launch reads that choice in one snapshot, so the head that fences delivery is the head it reviews.
-  An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder; then the launch fails, charged, under the cause `assigned_head_moved`.
+  An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder;
+  then the launch fails, charged, under the cause `assigned_head_moved`.
   Recording an assignment retries a reviewer failed under that cause and no other failed reviewer, so repeated assignments cannot restart a crash-looping one.
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
-  Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch: the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
+  Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch:
+  the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
   The daemon's delivery of a task changes no working copy.
   The daemon queues no standalone issue-branch creation or reset.
-  The implementer runs `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory. The command creates a missing branch on origin at that revision, or at the head of origin's default branch if `--from` is omitted.
-  A next change's implementer on the issue's branch instead gets `legion working-copy --branch <branch> --base <base> --merged-head <commit>`. The commit is the merged pull request's final head, not the merge or squash commit. The command creates a missing branch at the base or resets an existing branch there only if its tip is the merged head or one of its ancestors. It refuses to move the working copy if the move would leave unpushed work behind.
-  The command reports branch creation and reset failures to the agent. The issue record and `legion state` show no branch refusal.
+  The implementer runs `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory.
+  The command creates a missing branch on origin at that revision, or at the head of origin's default branch if `--from` is omitted.
+  A next change's implementer on the issue's branch instead gets `legion working-copy --branch <branch> --base <base> --merged-head <commit>`.
+  The commit is the merged pull request's final head, not the merge or squash commit.
+  The command creates a missing branch at the base or resets an existing branch there only if its tip is the merged head or one of its ancestors.
+  It refuses to move the working copy if the move would leave unpushed work behind.
+  The command reports branch creation and reset failures to the agent.
+  The issue record and `legion state` show no branch refusal.
   The tester and reviewer reuse the working copy the implementer prepared.
   A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
-  Removing a task from a plan does not remove its working copy. On tmux, issue-wide removal still removes the task working copies before the issue's own, in the daemon's process without a pane user or in the pane user's bounded helper.
+  Removing a task from a plan does not remove its working copy.
+  On tmux, issue-wide removal still removes the task working copies before the issue's own, in the daemon's process without a pane user or in the pane user's bounded helper.
 
 - A role's start warms the workspace's codegraph index under one lease, and roles query the index rather than index it themselves.
 
