@@ -39,18 +39,13 @@ func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 		name   string
 		remote string
 		claims []supervise.Claim
-		stated int
 	}{
 		{name: "a pod at this contract", remote: statePodAddr + ":41000", claims: podClaims(DaemonAPIVersion())},
 		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0)},
 		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor)},
-		{name: "a caller that states the floor", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor), stated: ServingFloor},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := stateFrom(t, populatedState(t), tc.remote, tc.claims)
-			if tc.stated > 0 {
-				body = stateStating(t, stateServer(t, populatedState(t), tc.claims), tc.remote, tc.stated)
-			}
 			carried, views := roundReportServed(t, body)
 			if views != wantViews {
 				t.Fatalf("the state %s carries %d claim views, want %d", body, views, wantViews)
@@ -64,5 +59,16 @@ func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	floor := stateStating(t, stateServer(t, populatedState(t), podClaims(ServingFloor)), "192.0.2.1:41000", ServingFloor)
+	if _, reports := lowestServed(t, floor); !reports {
+		t.Errorf("the state served at the floor %s reports no lowest plugin contract, want it: every contract from the floor reads it", floor)
+	}
+	carried, _ := roundReportServed(t, floor)
+	for _, key := range roundReportKeys {
+		if carried[key] == 0 {
+			t.Errorf("no claim view of the state served at the floor carries %q, want the round report every contract from the floor reads: %s", key, floor)
+		}
 	}
 }
