@@ -160,9 +160,9 @@ Project and Assignee. Each opens a list you can search, and every value in it ca
 rows it holds, counted inside what the other four fields have already narrowed — so a value that
 reads 3 has three rows behind it, and picking it never empties the list.
 
-Type is the field that tells the kinds apart: Question, Decision, Approval, Comment, Message and
-Agent message. A thread row takes the type of the item its thread starts from, so the thread of an
-answered question is a Question, and an approval request's thread is an Approval.
+Type offers four choices: Question, Decision, Approval and Threads. An ask's thread keeps its
+ask type after the answer. **Threads** includes comment threads, messages on issues and direct
+conversations with agents.
 
 When the bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
 Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all five field filters and any agent narrowing at once.
@@ -299,11 +299,10 @@ shift-click selects no text on the page.
 
 Some rows in the Inbox are threads rather than open questions:
 
-- A thread you wrote in — an ask, a comment thread, a message thread on an issue — that somebody
-  else has written in too, whether you have read it or not. Its row has the type of the item the
-  thread starts from: an ask's thread is a **Question**, a **Decision** or an **Approval**, as its
-  ask is, a comment thread is a **Comment**, and a message thread on an issue is a **Message**.
-- An **Agent message** row is a direct message you sent an agent session that the session has
+- A thread you wrote in — an ask, a comment thread or a message thread on an issue — that
+  somebody else has written in too, whether you have read it or not. An ask's thread keeps its
+  type: **Question**, **Decision** or **Approval**. A comment or message thread is under **Threads**.
+- A direct message you sent an agent session is also under **Threads** when the session has
   answered, including a message it took as a turn of its live conversation.
   A message starting with `/` or `!` that the session took as a turn is not an Agent row:
   its command output is in the live conversation.
@@ -315,8 +314,7 @@ A reply you write here goes exactly where one written on the thread's own page g
 
 Reading a thread marks it read and leaves its row in place.
 **Mark all read**, in the bar's **More** (⋯) or in **Inbox options** on a phone, marks every thread the filtered list shows.
-Under the **Type** filter it marks only the threads of the types you picked, so **Comment** and
-**Message** leave every ask's thread unread.
+With **Threads** selected under **Type**, it leaves every ask's thread unread.
 The marks change at once.
 If the server refuses the request, the marks come back and the line under the bar says `Nothing was marked read.`
 A reply that arrived after the list loaded stays unread.
@@ -345,8 +343,7 @@ If no row follows, focus moves to the nearest row before it that you did not act
 If no row remains, focus moves to the empty message.
 **Clear selection** returns focus to the last checkbox you marked if its row is still listed.
 
-The **Type** filter has a value for each type, so **Comment** and **Message** narrow the list to
-the comment threads and the issue message threads, which is also what the address `/replies` opens.
+The address `/replies` opens the Inbox with **Threads** selected.
 
 In the drawer each thread row is a card, with **Open**, which goes to the thread's own page,
 **Mark read** and **Dismiss**.
@@ -439,7 +436,7 @@ anything.
 
 With no issue picked, a message to one recipient goes to the session directly. A message to two
 or more is a broadcast to at most 100 sessions. Each session gets a copy and replies in its own
-thread, which appears as an **Agent message** row. References in a broadcast's text do not add
+thread, which appears under **Threads**. References in a broadcast's text do not add
 recipients. Your message stays as you add or remove recipients, or pick or clear the issue.
 If you close the dialog with **Cancel**, `Escape` or a click outside it while it holds a message,
 it asks **Discard draft?** first, and **Keep** leaves the message as it was.

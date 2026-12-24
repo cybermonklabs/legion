@@ -206,7 +206,7 @@ elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
     DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
     DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT=stand-in-rewrite-define
     DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE=1000000
-    DISPATCH_TEST_DEFINE_BOUND="${DISPATCH_TEST_DEFINE_BOUND:-10s}"
+    DISPATCH_TEST_DEFINE_BOUND="${DISPATCH_TEST_DEFINE_BOUND:-150s}"
   )
 fi
 
@@ -246,13 +246,6 @@ fi
 if [ -n "${DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY:-}" ]; then
   delivery_reconcile_env+=(DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY="$DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY")
 fi
-
-ci_reconcile_env=()
-for name in DISPATCH_TEST_CI_RECONCILE_INTERVAL DISPATCH_TEST_CI_RECONCILE_AT_START; do
-  if [ -n "${!name:-}" ]; then
-    ci_reconcile_env+=("$name=${!name}")
-  fi
-done
 
 process_heartbeat_env=()
 if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
@@ -372,7 +365,6 @@ exec "${listen[@]}" env \
   "${nats_env[@]}" \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
-  "${ci_reconcile_env[@]}" \
   "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \

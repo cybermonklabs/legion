@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -87,6 +88,7 @@ func (state *startupState) configureWakes() {
 	announcerAnnouncedWake := listenerHub.Wake(startup.AnnouncedChannel)
 	keptCountsWake := listenerHub.Wake(refs.KeptCountsChannel)
 	state.wakes = startupWakes{
+		ciServing:              listenerHub.Wake(cievents.ServingChannel),
 		embeddings:             embeddingsWake,
 		settings:               settingsWake,
 		legionSettings:         legionSettingsWake,
