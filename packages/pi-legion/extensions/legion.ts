@@ -106,6 +106,12 @@ import { createStallProcesses, type StallProcessesDeps } from "../src/stall-reco
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
+  createVendorBaseTrial,
+  rootSessionOf,
+  type TrialExposure,
+  vendorBaseTrialVariable,
+} from "../src/vendor-base-trial";
+import {
   branchHoldsWorkspaceRecreatedNotice,
   type WorkspaceRecreatedNotice,
   withoutRepeatedWorkspaceRecreatedNotice,
@@ -659,6 +665,56 @@ export default function legionExtension(pi: PiApi): void {
     return { systemPrompt, replaceSystemPromptPrefix: true };
   });
 
+  const vendorBaseTrial = createVendorBaseTrial({
+    configPath: process.env[vendorBaseTrialVariable],
+    now: Date.now,
+    assigneeOf: async (issueKey) => {
+      const details = await (await sessionDispatchClient())?.getIssue(issueKey);
+      const assignee = details ? Reflect.get(details, "assignee") : undefined;
+      return typeof assignee === "string" ? assignee : undefined;
+    },
+    importModule: async (modulePath) => await import(modulePath),
+  });
+  const vendorBaseExposures = new Map<string, string>();
+  const vendorBaseInput = (context: SessionContext) => {
+    const sessionID = context.sessionManager.getSessionId();
+    const subagent = context.agent?.kind === "sub";
+    const root = subagent
+      ? rootSessionOf(sessionID, host.AgentRegistry?.global()?.list() ?? [])
+      : sessionID;
+    const current = context.models?.current();
+    return {
+      sessionID,
+      subagent,
+      issueKey: root === undefined ? undefined : claimSession.capability(root)?.issue,
+      model: current && {
+        provider: current.provider,
+        id: current.id,
+        ...(current.api ? { api: current.api } : {}),
+      },
+    };
+  };
+  const journalVendorBase = (sessionID: string, exposure: TrialExposure) => {
+    const record = {
+      v: 1,
+      live: { ...exposure, surface: "system_prompt", transform: "vendor-base" },
+    };
+    const key = JSON.stringify(record);
+    if (vendorBaseExposures.get(sessionID) === key) return;
+    vendorBaseExposures.set(sessionID, key);
+    pi.appendEntry("experiments", record);
+  };
+  pi.on("before_agent_start", async (event, context) => {
+    if (!vendorBaseTrial.enabled || !event.systemPrompt) return undefined;
+    const { sessionID, ...input } = vendorBaseInput(context);
+    const { blocks, exposure } = await vendorBaseTrial.blocks({
+      ...input,
+      blocks: event.systemPrompt,
+    });
+    journalVendorBase(sessionID, exposure);
+    return blocks ? { systemPrompt: blocks, replaceSystemPromptPrefix: true } : undefined;
+  });
+
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
     if (recreatedNotice === undefined) return undefined;
@@ -788,6 +844,11 @@ export default function legionExtension(pi: PiApi): void {
       }
     }
     return undefined;
+  });
+  pi.on("before_provider_request", async (event, context) => {
+    if (!vendorBaseTrial.enabled || event.payload === undefined) return undefined;
+    const { sessionID: _sessionID, ...input } = vendorBaseInput(context);
+    return vendorBaseTrial.payload({ ...input, payload: event.payload });
   });
   pi.on("agent_end", async (event, context) => {
     const pendingMessages = pendingAtEnd.has(event);
