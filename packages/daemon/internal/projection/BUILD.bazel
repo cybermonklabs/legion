@@ -60,6 +60,7 @@ go_test(
         "why_next_change_start_test.go",
         "why_state_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/projection/projection_test.tsv",
     embed = [":projection"],
     services = ["postgres"],
     tags = [
@@ -88,7 +89,6 @@ go_test(
         "//packages/daemon/internal/wakepace",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/projection/projection_test.tsv",
 )
 
 # keep
