@@ -427,12 +427,30 @@ const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = f
 // drains the queue first (api's drainThenAnalyze).
 const searchItemsStatistics = `alter table search_items set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
+// readRoleGrants takes dispatch_reader's grants out of each template migrateWith builds. Each
+// column grant is a row of the shared catalog pg_shdepend, and a clone copies every such row of its
+// template through the write-ahead log (TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate). No test
+// of a clone reads as the role; package store tests the grants on templates of its own.
+const readRoleGrants = `do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    revoke all on all tables in schema public from dispatch_reader;
+    revoke usage on schema public from dispatch_reader;
+  end if;
+end
+$$`
+
+// readRoleColumnsVersion is the migration that grants dispatch_reader each column by name. A
+// history that leaves out a migration that makes one of those columns leaves it out too: no
+// release held it before them.
+const readRoleColumnsVersion = "20261224052013"
+
 // templateSteps are the statements migrateWith runs, each in turn and in this order, on each
 // template it builds, after the migrations. It builds Open's template, OpenAtSendRequestKeyColumn's
 // (send_request_key_column.go) and the two question revision templates (question_map_revisions.go).
 // The list also names Open's template alone (templateForm, server_template.go), so a step added
 // here changes that template's name.
-var templateSteps = []string{embeddingsStatistics, searchItemsStatistics}
+var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, readRoleGrants}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, with that test's
