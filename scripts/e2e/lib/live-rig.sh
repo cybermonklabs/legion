@@ -104,8 +104,7 @@ live_rig_cleanup() {
 live_rig_prepare_driver() {
   local driver=$1 evidence=$2 build_info
   if [ -n "${e7_test_overlay:-}" ]; then
-    GOFLAGS="${GOFLAGS:-} -overlay=$e7_test_overlay -p=2" build_daemon_driver "$driver" ||
-      fail "the E7 Dispatch driver did not build"
+    e7_build_driver "$driver" || fail "the E7 Dispatch driver could not be prepared"
   elif [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
     cp "$LIVE_RIG_PREBUILT/driver" "$driver" || fail "could not take the prebuilt driver"
     chmod 0755 "$driver" || fail "could not make the prebuilt driver executable"
@@ -117,7 +116,8 @@ live_rig_prepare_driver() {
     build_info=$(<"$evidence/driver-buildinfo.txt")
     [[ $build_info == *'-race=true'* ]] || fail "the requested race detector is absent from the driver's build information"
   fi
-  if [ -n "${LIVE_RIG_PREBUILT:-}" ] && [ -z "${e7_test_overlay:-}" ]; then
+  [ -z "${e7_test_overlay:-}" ] || return 0
+  if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
     note "took the driver a build Job built with -tags e2e from $LIVE_RIG_PREBUILT"
   elif [ "${LEGION_E2E_RACE:-}" = 1 ]; then
     note "built $(basename "$driver") from $root/packages/daemon with -tags e2e -race"

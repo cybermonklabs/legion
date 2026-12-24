@@ -49,3 +49,12 @@ if e7_cutover_case unknown; then
   exit 1
 fi
 printf '%s\n' 'Cutover routing: success and both fault inputs select different fixtures'
+
+key=$(e7_driver_key source-a head-a fixture-a go-a)
+[[ $key =~ ^[0-9a-f]{64}$ ]]
+[[ $(e7_driver_key source-a head-a fixture-a go-a) = "$key" ]]
+[[ $(e7_driver_key source-b head-a fixture-a go-a) != "$key" ]]
+[[ $(e7_driver_key source-a head-b fixture-a go-a) != "$key" ]]
+[[ $(e7_driver_key source-a head-a fixture-b go-a) != "$key" ]]
+[[ $(e7_driver_key source-a head-a fixture-a go-b) != "$key" ]]
+printf '%s\n' 'Driver reuse: source, revision, fixture contents and build configuration each change the cache key'

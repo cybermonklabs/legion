@@ -8,6 +8,27 @@ e7_cutover_case() {
   esac
 }
 
+e7_driver_key() {
+  local sum
+  sum=$(printf '%s\0' "$@" | sha256sum) || return
+  printf '%s\n' "${sum%% *}"
+}
+
+e7_build_driver() {
+  local driver=$1 cached
+  if [ -n "$e7_cached_driver" ] && [ -x "$e7_cached_driver" ]; then
+    cp -- "$e7_cached_driver" "$driver" || return
+    note "reused E7 test driver $e7_cached_driver"
+    return
+  fi
+  GOFLAGS="${GOFLAGS:-} -overlay=$e7_test_overlay -p=2" build_daemon_driver "$driver" || return
+  note "built E7 test driver from $root/packages/daemon with its fixture overlay"
+  if [ -n "$e7_cached_driver" ]; then
+    cached=$(mktemp "${TMPDIR%/}/e7-driver.XXXXXXXX") || return
+    cp -- "$driver" "$cached" && chmod 0700 "$cached" && mv -fT -- "$cached" "$e7_cached_driver"
+  fi
+}
+
 e7_dispatch_prepare() {
   local harness=$1 name=$2 source_root head actual changes tmp fixture_dir fixture_hash
   source_root=${ENGINE_CASE_SOURCE:-$harness}
@@ -23,10 +44,21 @@ e7_dispatch_prepare() {
   [[ -n ${TMPDIR:-} && $TMPDIR = /* && -d $TMPDIR ]] || unknown 'set TMPDIR to the private test directory'
   tmp=$(mktemp -d "${TMPDIR%/}/e7-overlay.XXXXXXXX") || unknown 'could not create test overlay'
   fixture_dir=$harness/scripts/e2e/engine-cases/e7
-  jq -n --arg dir "$source_root/packages/daemon/internal/daemon" --arg fixture "$fixture_dir" \
+  cp -- "$fixture_dir/dispatch_test.go.txt" "$fixture_dir/cutover_test.go.txt" "$tmp/" ||
+    unknown 'could not snapshot the test fixtures'
+  jq -n --arg dir "$source_root/packages/daemon/internal/daemon" --arg fixture "$tmp" \
     '{Replace:{($dir+"/e7_acceptance_driver_test.go"):($fixture+"/dispatch_test.go.txt"),
                ($dir+"/e7_cutover_driver_test.go"):($fixture+"/cutover_test.go.txt")}}' >"$tmp/overlay.json"
-  fixture_hash=$(sha256sum "$fixture_dir/dispatch_test.go.txt" "$fixture_dir/cutover_test.go.txt")
+  fixture_hash=$(cd "$tmp" && sha256sum dispatch_test.go.txt cutover_test.go.txt) ||
+    unknown 'could not read the fixture snapshot digest'
+  e7_cached_driver=''
+  if [ "${ENGINE_CASE_CACHE_DRIVER:-}" = 1 ]; then
+    local toolchain key
+    toolchain=$(go -C "$source_root" env GOVERSION GOOS GOARCH CGO_ENABLED GOFLAGS) || unknown 'could not read the Go build settings'
+    key=$(e7_driver_key "$source_root" "$head" "$fixture_hash" "$toolchain" "${LEGION_E2E_RACE:-}") ||
+      unknown 'could not identify the private E7 driver'
+    e7_cached_driver=${TMPDIR%/}/e7-driver-$key.test
+  fi
   printf 'E7 Dispatch driver: %s; test source: %s\n' "$head" "$fixture_hash"
   export ENGINE_CASE_HEAD="$head" GOMAXPROCS=2
   e7_test_overlay=$tmp/overlay.json

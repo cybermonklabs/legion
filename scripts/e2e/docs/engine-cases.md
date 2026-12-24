@@ -75,6 +75,8 @@ Use private temporary directories and loopback PostgreSQL on private memory-back
 Supply `ENGINE_CASE_HEAD="$commit"` and, if invoking from outside the checkout being tested, `ENGINE_CASE_SOURCE="$checkout"`.
 Select `dispatch/eligibility`, `dispatch/rank`, `dispatch/admission-grant`, or `dispatch/issue-machine`.
 These cases compile the test fixture over the named source and verify the build stamp of the scratch Dispatch.
+For multiple rows in one private `TMPDIR`, `ENGINE_CASE_CACHE_DRIVER=1` reuses the compiled driver only for the same checkout, source revision, fixture contents and Go build settings.
+Each row still starts and checks its own Dispatch and JetStream.
 Keep `proof.log`, `tap.jsonl`, and the build and listener records together.
 
 Run the Dispatch-only cutover controls first with `v-blocker-cutover --source "$checkout" --head "$commit" --control premature` and with `--control intermediate`.
