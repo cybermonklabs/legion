@@ -279,7 +279,7 @@ class DispatchFixture:
     def get_bytes(self, path):
         return self.get(path)
 
-    def dispatch(self, command, *, env, check):
+    def dispatch(self, command, *, check):
         executable, action, *flags = command
         if (executable, action) != ("fixture-dispatch", "artifact") or "--force" not in flags:
             raise AssertionError(command)
@@ -567,9 +567,11 @@ class GateCommandTest(GateCase):
         }
         args = ["gate", "--issue", CHANGE, "--commit", "deadbeef", "--set-issue", ISSUE, "--aim", "short",
                 "--cache", str(self.root / "cache"), "--model-under-test", "none", "--judge-model", OTHER_MODEL]
+        token = self.root / "gateway-token"
+        token.write_text("stand-in-key\n", encoding="utf-8")
         with (patch("quality_judge._gateway_grade", return_value=({"grade": 2}, 1)),
-              patch.dict(os.environ, ANTHROPIC_BASE_URL="https://example.invalid",
-                         LEGION_GATEWAY_KEY_INFRA="stand-in-key")):
+              patch("quality_judge.DEFAULT_TOKEN_FILE", str(token)),
+              patch.dict(os.environ, ANTHROPIC_BASE_URL="https://example.invalid")):
             out, _ = self.invoke([*args, *(word for pair in options.items() for word in pair)])
         self.assertIn("Gate verdict: pass", out)
         self.assertIn(f"second judge {header()['judge_model']}: linear weighted kappa 0.000 over 200 pairs", out)
@@ -749,6 +751,8 @@ class EarlyRefusalTest(unittest.TestCase):
         empty.write_text(" \n", encoding="utf-8")
         multiline = root / "multiline-bearer"
         multiline.write_text("fixture-token\nsecond-line\n", encoding="utf-8")
+        gateway_token = root / "gateway-token"
+        gateway_token.write_text("fixture-key\n", encoding="utf-8")
         out = root / "run-output.gz"
         blocked_out = missing / "run-output.gz"
         cache = root / "cache"
@@ -771,11 +775,10 @@ class EarlyRefusalTest(unittest.TestCase):
         prompt_path = "/api/v1/artifacts/parcel-rubric/text"
         item_path = "/api/v1/artifacts/parcel-extra"
         absent_issue = "ACME-404"
-        env = {"DISPATCH_URL": url, "DISPATCH_TOKEN_FILE": str(bearer),
-               "ANTHROPIC_BASE_URL": url, "PARCEL_TEST_KEY": "fixture-key",
+        env = {"DISPATCH_URL": url, "DISPATCH_TOKEN_FILE": str(bearer), "ANTHROPIC_BASE_URL": url,
                "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
         scoring = {"--model-under-test": "none", "--set-issue": ISSUE, "--cache": cache,
-                   "--gateway-key-env": "PARCEL_TEST_KEY"}
+                   "--gateway-token-file": gateway_token}
         gate = scoring | {"--issue": CHANGE, "--commit": "deadbeef", "--aim": "short",
                           "--main-full": full, "--main-keywords": keywords,
                           "--change-full": full, "--change-keywords": keywords}
@@ -813,8 +816,8 @@ class EarlyRefusalTest(unittest.TestCase):
             case(command, "non-ASCII gateway URL", "gateway URL", {"--gateway-url": url + "/p\u00e4rcel"})
             case(command, "gateway URL ending in ?", "gateway URL", {"--gateway-url": url + "?"})
             case(command, "gateway URL ending in #", "gateway URL", {"--gateway-url": url + "/#"})
-            case(command, "missing gateway key", "PARCEL_TEST_KEY", variables={"PARCEL_TEST_KEY": ""})
-            case(command, "invalid gateway key", "PARCEL_TEST_KEY", variables={"PARCEL_TEST_KEY": "a\nb"})
+            for name, path in (("unreadable", missing), ("empty", empty), ("invalid", multiline)):
+                case(command, f"{name} gateway token file", "--gateway-token-file", {"--gateway-token-file": path})
             case(command, "missing set issue", absent_issue, {"--set-issue": absent_issue})
             case(command, "no frozen set", "frozen set", fixture="no set")
             case(command, "invalid seeded items", "items", {"--items": invalid})

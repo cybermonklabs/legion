@@ -64,13 +64,11 @@ TWO_LINE_SYSTEM_PROMPT = PROMPT.replace("Give each parcel result a grade.",
 MOVED_LINE_PROMPT = PROMPT.replace("Query: ", f"{MOVED_LINE}\nQuery: ")
 EXTRA_A = "issue:ACME-2"
 EXTRA_B = "issue:ACME-3"
-KEY_ENV = "PARCEL_TEST_GATEWAY_KEY"
 
 STAND_IN = '''import json, os, pathlib, sys
 root = pathlib.Path(os.environ["ARTIFACTS"])
 args = sys.argv[1:]
 assert args[0] == "artifact" and "--force" in args
-assert "PARCEL_TEST_GATEWAY_KEY" not in os.environ
 with (root / "writes.jsonl").open("a") as log:
     log.write(json.dumps({"argv": args, "stdin": sys.stdin.read()}) + "\\n")
 name = args[args.index("--name") + 1]
@@ -207,12 +205,14 @@ class SetJudgePathsTest(unittest.TestCase):
             args += ["--judge-model", model]
         if alternate is not None:
             args += ["--judge-prompt", "alternate.md"]
+        token = directory / "gateway-token"
+        token.write_text("fixture-key\n", encoding="utf-8")
         args += ["--set-issue", issue, "--model-under-test", "none", "--cache", str(directory / "cache"),
-                 "--gateway-url", "http://127.0.0.1:1", "--gateway-key-env", KEY_ENV]
+                 "--gateway-url", "http://127.0.0.1:1", "--gateway-token-file", str(token)]
 
         stdout, stderr = io.StringIO(), io.StringIO()
         with (unittest.mock.patch.object(quality_judge, "_REFERENCE_PROMPT_HASH", JudgePrompt.parse(pinned).hash),
-              unittest.mock.patch.dict(os.environ, {"DISPATCH_BIN": "fixture-dispatch", KEY_ENV: "fixture-key"}),
+              unittest.mock.patch.dict(os.environ, {"DISPATCH_BIN": "fixture-dispatch"}),
               unittest.mock.patch("score_set.ReadOnlyDispatch", return_value=client),
               unittest.mock.patch("quality_dispatch.subprocess.run", side_effect=client.dispatch),
               unittest.mock.patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as grade,
@@ -277,6 +277,8 @@ class JudgeTest(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.issue = ISSUE
         self.key = "sentinel-" + uuid4().hex
+        self.token_file = Path(self.enterContext(tempfile.TemporaryDirectory())) / "token"
+        self.token_file.write_text(self.key, encoding="utf-8")
         self.calls = []
         self.reads = []
         self.held_id = next(qid for n in range(4, 20) if held_out(qid := f"A{n:03d}"))
@@ -362,7 +364,7 @@ class JudgeTest(unittest.TestCase):
         self.env = {**os.environ, "DISPATCH_URL": self.url, "DISPATCH_TOKEN_FILE": "",
                     "DISPATCH_TOKEN": "stand-in-dispatch", "DISPATCH_BIN": str(executable),
                     "ARTIFACTS": str(self.directory), "TMPDIR": str(self.directory), "NO_PROXY": "127.0.0.1",
-                    "no_proxy": "127.0.0.1", "ANTHROPIC_BASE_URL": self.url, KEY_ENV: self.key}
+                    "no_proxy": "127.0.0.1", "ANTHROPIC_BASE_URL": self.url}
 
     def set_bytes(self):
         rows = [agent(qid, pool={ITEM: 1 if qid == "A002" else 3}, opened=[ITEM])
@@ -407,8 +409,8 @@ class JudgeTest(unittest.TestCase):
         tested = [word for model in models for word in ("--model-under-test", model)]
         saving = [] if save else ["--no-save"]
         return self.command("score", "--set-issue", ISSUE, "--run", f"trial={path}", "--cache",
-                            str(self.directory / "cache"), "--gateway-key-env", KEY_ENV, *saving, *tested, *args,
-                            expected=expected)
+                            str(self.directory / "cache"), "--gateway-token-file", str(self.token_file), *saving,
+                            *tested, *args, expected=expected)
 
     def written(self):
         path = self.directory / "writes.jsonl"
@@ -838,7 +840,7 @@ class JudgeTest(unittest.TestCase):
         options = ("score", "--set-issue", ISSUE, "--run", f"main={main}", "--run", f"change={change}",
                    "--compare", "main", "change", "--model-under-test", "gemini-2", "--judge-model", OTHER_MODEL,
                    "--second-judge", SET_MODEL,
-                   "--gateway-key-env", KEY_ENV, "--cache", str(self.directory / "cache"), "--no-save")
+                   "--gateway-token-file", str(self.token_file), "--cache", str(self.directory / "cache"), "--no-save")
         out, _ = self.command(*options)
         _, change_report = out.split("change: degraded")
         tuning = next(line for line in change_report.splitlines() if line.startswith("Part (a) tuning:"))
@@ -1193,7 +1195,9 @@ class GatewayDownTest(unittest.TestCase):
         self.stored = b""
         self.enterContext(unittest.mock.patch.object(quality_judge, "_GATEWAY_WAITS", (0, 0)))
         self.enterContext(unittest.mock.patch.object(quality_judge, "write_artifact", self.write))
-        self.enterContext(unittest.mock.patch.dict(os.environ, {KEY_ENV: "sentinel-key", "no_proxy": "127.0.0.1"}))
+        self.token_file = Path(self.enterContext(tempfile.TemporaryDirectory())) / "token"
+        self.token_file.write_text("sentinel-key", encoding="utf-8")
+        self.enterContext(unittest.mock.patch.dict(os.environ, {"no_proxy": "127.0.0.1"}))
 
     def write(self, issue, name, path, **_):
         self.stored = Path(path).read_bytes()
@@ -1214,9 +1218,9 @@ class GatewayDownTest(unittest.TestCase):
 
         query_set = read_set(data(agent()), ISSUE)
         candidates = {("A001", item): None for item in items}
-        gateway = quality_judge._gateway_settings(self.url, KEY_ENV)
+        gateway = quality_judge._gateway_settings(self.url, str(self.token_file))
         judge = Judge(SET_MODEL, JudgePrompt.parse(PROMPT))
-        store = quality_judge.IssueJudgments(Artifacts(), KEY_ENV)
+        store = quality_judge.IssueJudgments(Artifacts())
         if keep_dir is not None:
             store = quality_judge.KeptJudgments(store, keep_dir)
         inputs = quality_judge._judgment_input(judge, store, b"")
@@ -1306,7 +1310,7 @@ class KeptJudgmentsTest(unittest.TestCase):
             def read_judgments(self, name):
                 return published, "sha256:published"
 
-        store = quality_judge.KeptJudgments(quality_judge.IssueJudgments(Artifacts(), KEY_ENV), self.directory)
+        store = quality_judge.KeptJudgments(quality_judge.IssueJudgments(Artifacts()), self.directory)
         saved, token = store.read(self.judge)
         self.assertEqual({item: saved["A001", item] for item in (EXTRA_A, EXTRA_B, ITEM)},
                          {EXTRA_A: self.row(EXTRA_A, 3), EXTRA_B: self.row(EXTRA_B, 2), ITEM: self.row(ITEM, 0)})

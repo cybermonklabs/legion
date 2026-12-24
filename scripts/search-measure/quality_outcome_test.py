@@ -352,9 +352,11 @@ class OutcomeTest(unittest.TestCase):
             score = 1 if irrelevant else 2
             return {"grade": score}, 1
 
+        token = self.directory / "gateway-token"
+        token.write_text("stand-in-key\n", encoding="utf-8")
         with (patch("quality_judge._gateway_grade", side_effect=grade), patch("quality_judge.write_artifact"),
-              patch.dict(os.environ, ANTHROPIC_BASE_URL="https://example.invalid",
-                         LEGION_GATEWAY_KEY_INFRA="stand-in-key")):
+              patch("quality_judge.DEFAULT_TOKEN_FILE", str(token)),
+              patch.dict(os.environ, ANTHROPIC_BASE_URL="https://example.invalid")):
             out = self.outcome(self.clean, "--judge-model", OTHER_MODEL, "--second-judge", SET_MODEL,
                                "--judge-workers", "1", judge=True)
         prompts = [prompt for model, prompt in called if model == OTHER_MODEL]
@@ -400,10 +402,11 @@ class OutcomeTest(unittest.TestCase):
         })
         bearer = self.directory / "bearer"
         bearer.write_text("stand-in-token\n", encoding="utf-8")
+        missing = self.directory / "missing-gateway-token"
         for gateway_env, message in (
             ({"ANTHROPIC_BASE_URL": "https://example.invalid"},
-             "set the gateway key environment variable PARCEL_KEY"),
-            ({"PARCEL_KEY": "stand-in-key"},
+             f"--gateway-token-file: cannot read bearer file {missing}"),
+            ({},
              "give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL"),
         ):
             env = dict(gateway_env, DISPATCH_URL="https://example.invalid",
@@ -413,7 +416,7 @@ class OutcomeTest(unittest.TestCase):
                   patch("score_set.run_set", side_effect=RunRefused("unexpected search")) as search,
                   patch("score_set.write_artifact") as write):
                 out, err = self.invoke(["production", "--set-issue", ISSUE, "--model-under-test", "none",
-                                        "--gateway-key-env", "PARCEL_KEY"], expected=1)
+                                        "--gateway-token-file", str(missing)], expected=1)
                 search.assert_not_called()
                 write.assert_not_called()
                 self.assertEqual(out, "")
@@ -452,7 +455,7 @@ class OutcomeTest(unittest.TestCase):
         self.client.token = "stand-in-token"
         written = {}
 
-        def upload(issue, name, path, *, omit_env, token=None):
+        def upload(issue, name, path, *, token=None):
             self.assertEqual(issue, ISSUE)
             saved = read_saved_run(path)
             self.assertEqual(name, names[saved.mode])

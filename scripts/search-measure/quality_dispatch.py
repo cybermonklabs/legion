@@ -372,13 +372,12 @@ def _block_excerpt(text, blocks, block_id):
     return text[start:start + 1500]
 
 
-def write_artifact(issue, name, path, *, token=None, omit_env=None):
+def write_artifact(issue, name, path, *, token=None):
     """Upload a new file version using the Dispatch CLI."""
     command = [os.environ.get("DISPATCH_BIN") or "dispatch", "artifact",
                "--issue", issue, "--name", name, "--path", str(path), "--force"]
     if token is not None:
         command.extend(("--precondition-json", json.dumps({"document": token})))
-    env = None if omit_env is None else {key: value for key, value in os.environ.items() if key != omit_env}
-    result = subprocess.run(command, env=env, check=False)
+    result = subprocess.run(command, check=False)
     if result.returncode:
         raise RuntimeError(f"{name}: dispatch artifact exited {result.returncode}")

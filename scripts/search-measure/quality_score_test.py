@@ -324,6 +324,8 @@ class ScoreCommandTest(unittest.TestCase):
         set_path, run_path = directory / "set.gz", directory / "run.gz"
         set_path.write_bytes(data(agent()))
         write_saved_run(run_path, {"mode": "full", "set_version": 1}, [answer("A001", f"doc:{DOC}")])
+        token = directory / "gateway-token"
+        token.write_text("stand-in-key\n", encoding="utf-8")
         listing = "/api/v1/issues/ACME-10/artifacts"
         client = FixtureReads({
             "/api/v1/issues/ACME-10": {"key": "ACME-10"},
@@ -337,13 +339,12 @@ class ScoreCommandTest(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with (patch("score_set.ReadOnlyDispatch", return_value=client),
               patch("score_set.reference_tree", return_value={"ACME-10"}),
-              patch.dict(os.environ, PARCEL_KEY="stand-in-key"),
               redirect_stdout(out), redirect_stderr(err)):
             status = main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
                            "--sample", self.sample_file(directory),
                            "--run", f"trial={run_path}", "--cache", str(directory / "cache"),
                            "--model-under-test", "claude-sonnet", "--gateway-url", "https://example.invalid",
-                           "--gateway-key-env", "PARCEL_KEY"])
+                           "--gateway-token-file", str(token)])
         self.assertEqual(status, 1)
         self.assertEqual(out.getvalue(), "")
         self.assertEqual(err.getvalue(),

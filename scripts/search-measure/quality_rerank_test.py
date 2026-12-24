@@ -811,6 +811,8 @@ class CandidateMeasurementTest(unittest.TestCase):
 
         options = ["score", "--set-issue", ISSUE, "--set-file", str(set_path), "--sample", str(sample_path),
                    "--half", "tuning", "--no-save", "--cache", str(directory / "cache")]
+        token = directory / "gateway-token"
+        token.write_text("synthetic-key\n", encoding="utf-8")
         with ExitStack() as stack:
             stack.enter_context(patch("score_set.ReadOnlyDispatch", return_value=client))
             stack.enter_context(patch("score_set.reference_tree", return_value={"ACME-40"}))
@@ -823,13 +825,13 @@ class CandidateMeasurementTest(unittest.TestCase):
             stack.enter_context(patch("quality_score._ndcg", side_effect=checked_metric))
             stack.enter_context(patch("quality_score._summarize", side_effect=checked_summary))
             stack.enter_context(patch("quality_judge.write_artifact", side_effect=save_judgments))
-            stack.enter_context(patch.dict(os.environ, SYNTHETIC_JUDGE_KEY="synthetic-key", no_proxy="127.0.0.1"))
+            stack.enter_context(patch.dict(os.environ, no_proxy="127.0.0.1"))
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
                 status = score_set.main([
                     *options, "--run", f"candidate={full_path}", "--baseline", str(baseline_path),
                     "--compare", "baseline-full", "candidate", "--judge-model", primary, "--second-judge", second,
-                    "--model-under-test", "claude-opus-5-5", "--gateway-key-env", "SYNTHETIC_JUDGE_KEY",
+                    "--model-under-test", "claude-opus-5-5", "--gateway-token-file", str(token),
                     "--gateway-url", f"http://127.0.0.1:{gateway.server_port}", "--judge-workers", "1",
                 ])
             self.assertEqual(status, 0, err.getvalue())
