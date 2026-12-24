@@ -290,8 +290,11 @@ module task_take {
     // R-seen: after its agent ended, the daemon uses the next launch number, only once it has seen
     // the earlier launch end. Without R-seen it moves to the next number without having seen that.
     else if (mv.kind == "seeEnd")
-      st.up.get(d) and st.launched.get(d) and not(st.done) and
-      (agentsOf(st, d) == Set() or not(on("R-seen")))
+      st.up.get(d) and not(st.done) and
+      (if (on("R-seen")) st.launched.get(d) and agentsOf(st, d) == Set()
+       // Without R-seen the daemon decides the earlier launch ended without having seen it, also
+       // after its own crash (it lost sight of the launch).
+       else st.record.get(d) >= 0)
     // A person releases X when its daemon seems gone (a person cannot tell a pause from a crash).
     // PERSON-check: only after the old agents have ended. Unspent confirmations do not block it.
     else if (mv.kind == "personRelease")
@@ -634,6 +637,8 @@ module task_take {
   /// P8 (rule 10): X merges only when every check the plan names passed on the current attempt and
   /// at least one named check is independent.
   val p8 = not(s.badMerge)
+  /// P9: an agent works on X only while its team holds X.
+  val p9 = workers(s).forall(x => s.holder == x.d)
   /// Witnesses.
   val liveWitness = s.live == Set()
   val mergeWitness = not(s.merged)

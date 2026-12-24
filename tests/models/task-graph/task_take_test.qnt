@@ -194,6 +194,82 @@ module task_take_test_no_seen {
     .then(M::mv("ask", "D1"))
     .then(M::mv("ask", "D1"))
     .expect(M::p1w and not(M::p1))
+
+  run ownerTraceCheckSeesLaunch0Test =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("seeEnd", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .expect(M::p1w and not(M::canMove(M::s, { kind: "launch", d: "D1", k: "" })))
+
+  run ownerTraceAfterCrashCheckSeesLaunch0Test =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::crashAs("D1"))
+    .then(M::mv("restart", "D1"))
+    .then(M::mv("seeEnd", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .expect(M::p1w and not(M::canMove(M::s, { kind: "launch", d: "D1", k: "" })))
+}
+
+module task_take_test_no_seen_check {
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-key", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT"), MAX_FAULTS = 3) as M from "./task_take"
+
+  run ownerTraceBothWorkTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("seeEnd", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .expect(not(M::p1w) and not(M::p1a))
+
+  run ownerTraceAfterCrashBothWorkTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::crashAs("D1"))
+    .then(M::mv("restart", "D1"))
+    .then(M::mv("seeEnd", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .expect(not(M::p1w) and not(M::p1a))
 }
 
 module task_take_test_no_asknewest_seen {
@@ -542,6 +618,43 @@ module task_take_test_no_askteam {
     .then(M::mv("start", "D1"))
     .then(M::mv("ask", "D1"))
     .expect(M::p1w and not(M::canMove(M::s, { kind: "work", d: "D1", k: "" })))
+
+  run ownerOrderWorksUnheldTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("personRelease", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .expect(not(M::p9) and M::s.holder == "")
+
+  run ownerOrderThenD2BothWorkTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("personRelease", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("read", "D2"))
+    .then(M::mv("take", "D2"))
+    .then(M::mv("deliverTake", "D2"))
+    .then(M::mv("receive", "D2"))
+    .then(M::mv("confirm", "D2"))
+    .then(M::mv("launch", "D2"))
+    .then(M::mv("start", "D2"))
+    .then(M::mv("ask", "D2"))
+    .then(M::mv("work", "D2"))
+    .expect(not(M::p1w))
 }
 
 module task_take_test_no_askteam_attempt {
@@ -935,6 +1048,19 @@ module task_take_test_person_restart {
     .then(M::downAs)
     .then(M::mv("work", "D1"))
     .expect(M::p1w)
+
+  run ownerOrderAskSaysNoTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("personRelease", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .expect(M::p1w and M::p9 and not(M::canMove(M::s, { kind: "work", d: "D1", k: "" })))
 }
 
 module task_take_test_all {

@@ -16,6 +16,7 @@ module task_take_all {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -35,6 +36,7 @@ module task_take_person {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -54,6 +56,7 @@ module task_take_person_restart {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -73,6 +76,7 @@ module task_take_person_nocheck {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -92,6 +96,7 @@ module task_take_no_rid {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -111,6 +116,7 @@ module task_take_no_confirm {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -130,6 +136,7 @@ module task_take_no_agentask {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -149,6 +156,7 @@ module task_take_ask_noattempt {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -168,6 +176,7 @@ module task_take_no_askteam {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -187,6 +196,7 @@ module task_take_no_askteam_attempt {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -206,6 +216,7 @@ module task_take_no_asknewest {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -225,6 +236,7 @@ module task_take_no_asknewest_seen {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -244,6 +256,7 @@ module task_take_no_askwait {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -263,6 +276,7 @@ module task_take_no_retake {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -282,6 +296,7 @@ module task_take_no_restart {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -301,6 +316,27 @@ module task_take_no_exist {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
+  val liveWitness = M::liveWitness
+  val mergeWitness = M::mergeWitness
+}
+
+/// No R-seen, and an existence check that misses a live agent.
+module task_take_no_seen_check {
+  import task_take(RULES = Set("R-take", "R-attempt", "R-idem", "R-exist-key", "R-stop", "R-down", "R-old", "RESTART", "DSET", "RID", "CONFIRM", "REV", "REVPASS", "NEWEST", "CORDER", "RETAKE", "CANCELWAIT", "CANCELNOPASS", "INDEP", "AGENTASK", "ASKNEWEST", "ASKTEAM", "ASKATTEMPT", "ASKWAIT"), MAX_FAULTS = 3) as M from "./task_take"
+  action init = M::init
+  action step = M::step
+  val p1w = M::p1w
+  val p1 = M::p1
+  val p1a = M::p1a
+  val p2 = M::p2
+  val p3 = M::p3
+  val p4 = M::p4
+  val p5 = M::p5
+  val p6 = M::p6
+  val p7 = M::p7
+  val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -320,6 +356,7 @@ module task_take_no_take {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -339,6 +376,7 @@ module task_take_no_attempt {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -358,6 +396,7 @@ module task_take_no_idem {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -377,6 +416,7 @@ module task_take_no_exist_check {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -396,6 +436,7 @@ module task_take_no_exist_key {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -415,6 +456,7 @@ module task_take_no_seen {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -434,6 +476,7 @@ module task_take_no_stop {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -453,6 +496,7 @@ module task_take_no_down {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -472,6 +516,7 @@ module task_take_no_old {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -491,6 +536,7 @@ module task_take_no_dset {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -510,6 +556,7 @@ module task_take_no_rev {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -529,6 +576,7 @@ module task_take_no_revpass {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -548,6 +596,7 @@ module task_take_no_newest {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -567,6 +616,7 @@ module task_take_no_corder {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -586,6 +636,7 @@ module task_take_no_cancelwait {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -605,6 +656,7 @@ module task_take_no_cancelnopass {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
@@ -624,6 +676,7 @@ module task_take_no_indep {
   val p6 = M::p6
   val p7 = M::p7
   val p8 = M::p8
+  val p9 = M::p9
   val liveWitness = M::liveWitness
   val mergeWitness = M::mergeWitness
 }
