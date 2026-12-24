@@ -7,7 +7,6 @@ import {
   readdir,
   readFile,
   realpath,
-  rm,
   stat,
   writeFile,
 } from "node:fs/promises"
@@ -444,11 +443,6 @@ async function outRefusal(mode: Mode): Promise<string | null> {
   if (inside(target, root)) {
     return `${out} is inside the repository (${root}); a pull request never commits a build`
   }
-  if (mode.kind === "out" && mode.reads !== undefined) {
-    if (inside(await resolvedPath(mode.reads), target)) {
-      return `--reads ${mode.reads} is inside ${out}, and the record of the build's reads is no file of the plugin`
-    }
-  }
   try {
     if ((await readdir(target)).length > 0) return `${out} exists and is not empty`
   } catch (error) {
@@ -459,27 +453,14 @@ async function outRefusal(mode: Mode): Promise<string | null> {
   return null
 }
 
-export interface BuildReads {
-  readonly bundles: readonly string[]
-  readonly legion: readonly string[]
-}
-
-async function buildOut(out: string, reads: string | undefined): Promise<void> {
-  if (reads !== undefined) await rm(reads, { force: true })
+async function buildOut(out: string): Promise<void> {
   await mkdir(out, { recursive: true })
   for (const source of PLUGIN_SOURCES) {
     await cp(join(packageRoot, source), join(out, source), { recursive: true, dereference: true })
   }
   await writeFile(join(out, "package.json"), `${JSON.stringify(await pluginManifest(), null, 2)}\n`)
-  const bundles = await buildBundles(join(out, "dist"))
-  const legion = await buildLegionPlugin(join(out, "legion"))
-  if (reads === undefined) return
-  const record: BuildReads = {
-    bundles: bundles.map((path) => relative(repoRoot, path)).sort(),
-    legion: legion.map((path) => relative(repoRoot, path)).sort(),
-  }
-  await mkdir(dirname(reads), { recursive: true })
-  await writeFile(reads, `${JSON.stringify(record, null, 2)}\n`)
+  await buildBundles(join(out, "dist"))
+  await buildLegionPlugin(join(out, "legion"))
 }
 
 const CODEX_SOURCES = [".codex-plugin", "bin", "hooks", "package.json", "README.md"] as const
@@ -562,13 +543,12 @@ export async function buildCodexPlugin(out: string, dist?: string): Promise<void
 }
 
 const USAGE =
-  "usage: bun scripts/build.ts --out <dir> [--reads <file>] | --codex-out <dir> [--dist <built " +
+  "usage: bun scripts/build.ts --out <dir> | --codex-out <dir> [--dist <built " +
   "dist/>]. dist/ and legion/ are generated, never committed: release.yaml's claude_envoy_build " +
-  "builds them and packs them into the tarballs it publishes to npm. --reads records the files " +
-  "the build read."
+  "builds them and packs them into the tarballs it publishes to npm."
 
 type Mode =
-  | { readonly kind: "out"; readonly dir: string; readonly reads?: string }
+  | { readonly kind: "out"; readonly dir: string }
   | { readonly kind: "codex-out"; readonly dir: string; readonly dist?: string }
 
 export function parseMode(args: readonly string[]): Mode | null {
@@ -577,9 +557,6 @@ export function parseMode(args: readonly string[]): Mode | null {
   const [first, second, third, fourth, ...rest] = args
   if (rest.length > 0 || !isValue(second)) return null
   if (first === "--out" && third === undefined) return { kind: "out", dir: second }
-  if (first === "--out" && third === "--reads" && isValue(fourth)) {
-    return { kind: "out", dir: second, reads: fourth }
-  }
   if (first !== "--codex-out") return null
   if (third === undefined) return { kind: "codex-out", dir: second }
   if (third === "--dist" && isValue(fourth)) return { kind: "codex-out", dir: second, dist: fourth }
@@ -599,7 +576,7 @@ if (import.meta.main) {
     process.exit(1)
   }
   if (mode.kind === "out") {
-    await buildOut(mode.dir, mode.reads)
+    await buildOut(mode.dir)
     process.stdout.write(`built the Claude Envoy plugin into ${resolve(mode.dir)}\n`)
   } else {
     await buildCodexPlugin(mode.dir, mode.dist)
