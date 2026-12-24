@@ -535,9 +535,6 @@ type claimedCommentDelivery struct {
 	// are the resolution that attempt was opened with - both nil for an attempt stranded before
 	// anything was resolved - and a resumed pin is only rechecked, never re-routed.
 	pending *model.CommentDelivery
-	// standing is the later release's pending attempt in the Retry's own mode, which the Retry
-	// answers as it stands, having taken, opened and committed nothing; nil for every other Retry.
-	standing *model.CommentDelivery
 }
 
 // openCommentDeliveryAttempt records a fresh attempt as pending and claimed, before anything
@@ -570,22 +567,15 @@ func openCommentDeliveryAttempt(
 // settles which attempt the Retry owns, runs retry, and commits - all before the listener is
 // called at all, since the outbox's relay makes the send (dispatch://INFRA-7343).
 //
-// It resumes the lowest pending attempt that is not the later release's
-// (model.LaterReleaseCommentAttemptSQL) where nobody holds it. Otherwise, where the lowest pending
-// attempt of that release is in the Retry's own mode, it takes, opens and commits nothing and
-// answers that attempt as it stands: that release, or this build's message relay under the
-// message intent that names it, sends it under its own key, and the message relay settles it
-// only for a newer attempt in another mode (newerMessageAttemptInAnotherModeStands), so an
-// attempt of this Retry's in that mode would hand the recipient the post twice. Otherwise it
-// opens one of its own. A pending attempt a later attempt of the same mention delivered the
-// comment in the place of is settled superseded by its relay (commentRelay.inspectAndClaim,
-// mentionSupersededError), leaving the recipient one copy. Either attempt records actor as who
-// asked for it (comment_deliveries.requested_by), whom the relay names on its receipt and graph
-// write.
+// It resumes the lowest pending attempt nobody holds, and otherwise opens one of its own. A
+// pending attempt a later attempt of the same mention delivered the comment in the place of is
+// settled superseded by its relay (commentRelay.inspectAndClaim, mentionSupersededError),
+// leaving the recipient one copy. Either attempt records actor as who asked for it
+// (comment_deliveries.requested_by), whom the relay names on its receipt and graph write.
 //
 // retry runs in this claim transaction once the call has taken or opened its attempt, before the
 // commit, so the route commits that attempt's delivery intent beside it
-// (commitMentionRetryIntent). It does not run for an attempt answered as it stands.
+// (commitMentionRetryIntent).
 func (s *server) claimCommentDeliveryAttempt(
 	ctx context.Context, comment model.Comment, target ResolvedMention, actor model.Actor,
 	retry func(context.Context, pgx.Tx, claimedCommentDelivery) error,
@@ -618,16 +608,12 @@ func (s *server) claimCommentDeliveryAttempt(
 	`, stored.ID, target.Target).Scan(&claimed.mentionMode); err != nil {
 		return claimedCommentDelivery{}, err
 	}
-	// The lowest pending attempt that is not the later release's, and whether nobody holds it: an
-	// attempt that release's rows name (model.LaterReleaseCommentAttemptSQL) is that release's to
-	// send, or the message relay's under the message intent that names it, so a claim of it here
-	// would send it a second time under the comment's key.
+	// The lowest pending attempt, and whether nobody holds it.
 	var takeable bool
 	pending, err := scanCommentDelivery(tx.QueryRow(ctx, `
 		select `+inboxsql.CommentDeliveryColumns+`, `+model.DeliveryClaimFreeSQL+`
 		from comment_deliveries
 		where comment_id = $1 and target = $2 and state = 'pending'
-		  and not `+model.LaterReleaseCommentAttemptSQL("comment_deliveries")+`
 		order by attempt
 		limit 1
 		for update
@@ -646,24 +632,8 @@ func (s *server) claimCommentDeliveryAttempt(
 			return claimedCommentDelivery{}, err
 		}
 	default:
-		standing, err := scanCommentDelivery(tx.QueryRow(ctx, `
-			select `+inboxsql.CommentDeliveryColumns+`
-			from comment_deliveries
-			where comment_id = $1 and target = $2 and state = 'pending'
-			  and `+model.LaterReleaseCommentAttemptSQL("comment_deliveries")+`
-			order by attempt
-			limit 1
-		`, stored.ID, target.Target))
-		switch {
-		case err == nil && standing.Delivery == target.Delivery:
-			claimed.standing = &standing
-			return claimed, tx.Commit(ctx)
-		case err != nil && !errors.Is(err, pgx.ErrNoRows):
-			return claimedCommentDelivery{}, err
-		}
-		// No attempt is pending but the later release's in another mode, or a live relay holds
-		// the one that is, so this retry gets one of its own rather than two senders driving the
-		// same attempt.
+		// No attempt is pending, or a live relay holds the one that is, so this retry gets one of
+		// its own rather than two senders driving the same attempt.
 		if claimed.attemptClaim, err = openCommentDeliveryAttempt(ctx, tx, stored, target, requester); err != nil {
 			return claimedCommentDelivery{}, err
 		}
@@ -1049,19 +1019,14 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	mention := ResolvedMention{Target: target, Delivery: input.Delivery}
 	var attempt model.CommentDelivery
 	var committed retriedIntent
-	claimed, err := s.claimCommentDeliveryAttempt(r.Context(), comment, mention, actor,
+	if _, err := s.claimCommentDeliveryAttempt(r.Context(), comment, mention, actor,
 		func(ctx context.Context, tx pgx.Tx, claimed claimedCommentDelivery) error {
 			var err error
 			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, created, target, claimed)
 			return err
 		},
-	)
-	if err != nil {
+	); err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	if claimed.standing != nil {
-		WriteJSON(w, http.StatusCreated, *claimed.standing)
 		return
 	}
 	// The Retry waits for the relay's outcome of the attempt it took and answers that attempt as

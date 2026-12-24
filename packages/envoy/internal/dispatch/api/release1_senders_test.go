@@ -18,9 +18,8 @@ import (
 )
 
 // TestTheSweepLeavesARelease1PostAlone: while this build serves one database beside a later
-// release that keeps direct messages as comments, the delivery sweep and the Retries of a comment
-// and of a message leave every row only that release writes as they found it, and a batch of them
-// holds back nothing behind it.
+// release that keeps direct messages as comments, the delivery sweep leaves every row only that
+// release writes as it found it, and a batch of them holds back nothing behind it.
 //
 // The later release's rows are written by SQL, comments_one_owner dropped in the test's own
 // database: a batch's worth of direct posts (comments with no issue and no document) to s1, each
@@ -29,30 +28,17 @@ import (
 // gone; a post it carried from messages into comments (a comment and a message of one id, with no
 // comment.created) whose first attempt a later one delivered, which the superseded pass would
 // settle; the comment side it mirrored of a message of this build, under a comment.created of
-// its own and a message intent of this build, whose mention is gone; and six replies to s1 in the
+// its own and a message intent of this build, whose mention is gone; and two replies to s1 in the
 // carried thread, each a comment and a message of one id with a comment.created of its own, its
-// mention in steer and its attempt 1 sent on both sides. On five of them a message Retry of this
+// mention in steer and its attempt 1 sent on both sides. On each reply a message Retry of this
 // build in aside, through its route, opens message attempt 2 under a message intent of its own,
 // and that release mirrors the attempt on the comment side. Behind the direct posts in the
 // undeliverable pass's order stands an attempt of this build on the issue whose comment no longer
 // holds its mention.
 //
-// After three passes of the sweep, comment Retries of each reply's mention run: in aside, the
-// mirror's own mode, through each version's route; in steer, the mention's mode and another than
-// the mirror's, through each; on the fifth reply one in steer and then one in aside; and on the
-// reply with no mirror, one in aside. Then this build's relay sends what is due. The attempt of
-// this build is settled failed with its cause, and every one of the later release's rows reads as
-// it did. A Retry in the mirror's own mode opens no attempt, commits no intent and answers the
-// mirror as it stands, which this build's message relay sends under its message intent's key, also
-// behind an attempt an earlier Retry opened and still holds; a Retry in another mode, and one with
-// no attempt pending, answers the attempt it opened, as it answers where no attempt is takeable,
-// and committed an intent of that attempt alone. A message Retry, through each version's route, of
-// a post the later release carried whose one pending message attempt is that release's copy of the
-// attempt its Retry took up under a comment intent opens nothing in either mode, answers that
-// attempt as it stands and leaves it as it was with no receipt; one of a post that release carried
-// to a role with no issue and no document opens nothing in either mode and answers that release's
-// queued attempt as it stands. The listener was sent each mirrored reply once under its message
-// intent's key, and each attempt a Retry opened once under its mention's key, from the relay, and
+// After three passes of the sweep this build's relay sends what is due. The attempt of this build
+// is settled failed with its cause, and every one of the later release's rows reads as it did. The
+// listener was sent each reply's message attempt 2 once, under its message intent's key, and
 // nothing else; and the sweep's reads scan none of comments, messages or events whole.
 func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	t.Parallel()
@@ -71,32 +57,14 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	carried := rig.laterCarriedPost(issue, "12 minutes")
 	gone := rig.strandMentions(issue, 1, "9 minutes", false)[0]
 	mirrored := rig.laterMirroredMessage(issue, "8 minutes")
-	// Each reply's Retries, in the order they run, and whether the later release mirrored a Retry
-	// of this build of the reply as a message. The mirror is in aside, a mode other than the
-	// mention's own steer, so a Retry is held to the mirror's mode, not the mention's.
+	// Each reply's message side takes a Retry of this build in aside, a mode other than the
+	// mention's own steer, through the route, which opens message attempt 2 under its own message
+	// intent, as no attempt of the reply is pending, and the later release mirrors that attempt on
+	// the comment side.
 	const mirrorMode = "aside"
-	type mentionRetry struct{ version, mode string }
-	cases := []struct {
-		mirrored bool
-		retries  []mentionRetry
-	}{
-		{true, []mentionRetry{{"v1", mirrorMode}}},
-		{true, []mentionRetry{{"v2", mirrorMode}}},
-		{true, []mentionRetry{{"v1", "steer"}}},
-		{true, []mentionRetry{{"v2", "steer"}}},
-		{true, []mentionRetry{{"v2", "steer"}, {"v1", mirrorMode}}},
-		{false, []mentionRetry{{"v1", mirrorMode}}},
-	}
-	// Each mirrored reply's message side takes a Retry of this build in aside through the route, which
-	// opens message attempt 2 under its own message intent, as no attempt of the reply is pending,
-	// and the later release mirrors that attempt on the comment side.
-	replies := make([]string, len(cases))
-	var mirroredReplies []string
-	for index, retried := range cases {
+	replies := make([]string, 2)
+	for index := range replies {
 		replies[index] = rig.laterMirroredReply(issue, carried, "10 minutes")
-		if !retried.mirrored {
-			continue
-		}
 		retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+replies[index]+"/deliveries",
 			map[string]any{"delivery": mirrorMode}, "alice")
 		if answered := decodeBody[model.MessageDelivery](t, retry); retry.Code != http.StatusCreated || answered.Attempt != 2 {
@@ -104,141 +72,19 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 				mirrorMode, replies[index], retry.Code, retry.Body.String())
 		}
 		rig.mirrorMessageAttempt(replies[index], 2)
-		mirroredReplies = append(mirroredReplies, replies[index])
 	}
 	laterPosts := append(slices.Clone(directs), carried)
 	laterReleaseReads := slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)
 	before := storetest.LaterReleaseRows(t, database, laterPosts, laterReleaseReads...)
 	mirroredBefore := storetest.LaterReleaseRows(t, database, []string{mirrored}, storetest.PostCommentSideReads...)
-	mirroredRetriesBefore := storetest.LaterReleaseRows(t, database, mirroredReplies, mirroredRetryAttemptsRead)
+	mirroredRetriesBefore := storetest.LaterReleaseRows(t, database, replies, mirroredRetryAttemptsRead)
 
 	for pass := range 3 {
 		if err := served.settleOwedDeliveries(ctx); err != nil {
 			t.Fatalf("the sweep's pass %d: %v", pass+1, err)
 		}
 	}
-	for index, reply := range replies {
-		var attempts string
-		if err := database.Pool.QueryRow(ctx, `
-			select string_agg(attempt || ' ' || state, ', ' order by attempt) from comment_deliveries where comment_id = $1
-		`, reply).Scan(&attempts); err != nil {
-			t.Fatalf("read the comment attempts of the reply %s: %v", reply, err)
-		}
-		if want := map[bool]string{true: "1 sent, 2 pending", false: "1 sent"}[cases[index].mirrored]; attempts != want {
-			t.Fatalf("before its Retry the reply %s has comment attempts %s, want %s: its own attempt sent and, where "+
-				"mirrored, the mirror the one pending attempt", reply, attempts, want)
-		}
-	}
-	// opened is the attempt the Retries of each reply opened, 0 for none.
-	opened := make([]int, len(replies))
-	for index, retried := range cases {
-		for _, retry := range retried.retries {
-			answer := dispatchRequest(t, handler, http.MethodPost, "/api/"+retry.version+"/comments/"+replies[index]+"/deliveries",
-				map[string]any{"delivery": retry.mode}, "alice")
-			if answer.Code != http.StatusCreated {
-				t.Fatalf("the %s Retry in %s of the reply: status=%d body=%s, want 201",
-					retry.version, retry.mode, answer.Code, answer.Body.String())
-			}
-			want, why := 2, "the later release's mirror as it stands, which the message relay sends under its message intent's key"
-			switch {
-			case !retried.mirrored:
-				want, why = 2, "the attempt it opens where no attempt is pending"
-				opened[index] = want
-			case retry.mode != mirrorMode:
-				want, why = 3, "the attempt it opens beside the later release's mirror, attempt 2, in another mode"
-				opened[index] = want
-			}
-			if answered := decodeBody[model.CommentDelivery](t, answer); answered.Attempt != want || answered.State != model.DeliveryStatePending {
-				t.Errorf("the %s Retry in %s of the reply answered attempt %d %s, want attempt %d pending: %s",
-					retry.version, retry.mode, answered.Attempt, answered.State, want, why)
-			}
-		}
-	}
 	relaySeededIntents(t, served, database, replies...)
-	// A message Retry, through each version's route, of a post the later release carried, whose one
-	// pending attempt on the message side is that release's copy of the attempt its Retry took up
-	// under a comment intent, in that attempt's own mode and in another, the mention's own steer:
-	// each opens nothing and answers that attempt as it stands, whose mode only that release changes.
-	messageRetries := []mentionRetry{{"v1", mirrorMode}, {"v2", mirrorMode}, {"v1", "steer"}, {"v2", "steer"}}
-	retriedPosts := make([]string, len(messageRetries))
-	for index := range messageRetries {
-		retriedPosts[index] = rig.laterRetriedCarriedPost(issue, "10 minutes", mirrorMode)
-	}
-	retriedPostsBefore := storetest.LaterReleaseRows(t, database, retriedPosts, laterMessageAttemptsRead)
-	for index, retry := range messageRetries {
-		post := retriedPosts[index]
-		answer := dispatchRequest(t, handler, http.MethodPost, "/api/"+retry.version+"/messages/"+post+"/deliveries",
-			map[string]any{"delivery": retry.mode}, "alice")
-		if answer.Code != http.StatusCreated {
-			t.Fatalf("the %s message Retry in %s of the carried post: status=%d body=%s, want 201",
-				retry.version, retry.mode, answer.Code, answer.Body.String())
-		}
-		if answered := decodeBody[model.MessageDelivery](t, answer); answered.Attempt != 1 || answered.State != model.DeliveryStatePending {
-			t.Errorf("the %s message Retry in %s of the carried post answered attempt %d %s, want attempt 1 pending: "+
-				"the later release's attempt as it stands", retry.version, retry.mode, answered.Attempt, answered.State)
-		}
-		var attempts string
-		if err := database.Pool.QueryRow(ctx, `
-			select string_agg(attempt || ' ' || state, ', ' order by attempt) from message_deliveries where message_id = $1
-		`, post).Scan(&attempts); err != nil {
-			t.Fatalf("read the message attempts of the carried post %s: %v", post, err)
-		}
-		var intents []string
-		for _, intent := range intentsOf(t, database, post) {
-			if intent.PostKind != model.IntentPostComment {
-				intents = append(intents, fmt.Sprintf("%s attempt %d", intent.PostKind, intent.Attempt))
-			}
-		}
-		if attempts != "1 pending" || len(intents) != 0 {
-			t.Errorf("after the %s message Retry in %s the carried post has message attempts %s and message intents %q, "+
-				"want 1 pending and none", retry.version, retry.mode, attempts, intents)
-		}
-	}
-	if after := storetest.LaterReleaseRows(t, database, retriedPosts, laterMessageAttemptsRead); !maps.Equal(after, retriedPostsBefore) {
-		t.Errorf("a message Retry changed the later release's attempt of a post it carried:\n%s",
-			storetest.LaterReleaseDiff(retriedPostsBefore, after))
-	}
-	var receipts int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from events where type = 'message.delivery' and payload ->> 'message_id' = any($1::text[])
-	`, retriedPosts).Scan(&receipts); err != nil {
-		t.Fatalf("count the message receipts of the carried posts: %v", err)
-	}
-	if receipts != 0 {
-		t.Errorf("the message Retries appended %d message.delivery receipts for the carried posts, want none", receipts)
-	}
-	// A message Retry, through each version's route and in either mode, of a post the later release
-	// carried to a role with no issue and no document opens nothing and answers that release's
-	// attempt as it stands, so no attempt of this build of such a post is sent or kept.
-	rolePosts := map[mentionRetry]string{}
-	for _, retry := range []mentionRetry{{"v1", mirrorMode}, {"v2", mirrorMode}, {"v1", "steer"}, {"v2", "steer"}} {
-		rolePosts[retry] = rig.laterRoleCarriedPost(mirrorMode)
-	}
-	roleAttemptsBefore := storetest.LaterReleaseRows(t, database, slices.Collect(maps.Values(rolePosts)), laterRoleAttemptsRead)
-	for retry, post := range rolePosts {
-		answer := dispatchRequest(t, handler, http.MethodPost, "/api/"+retry.version+"/messages/"+post+"/deliveries",
-			map[string]any{"delivery": retry.mode}, "alice")
-		if answer.Code != http.StatusCreated {
-			t.Fatalf("the %s message Retry in %s of the carried role post: status=%d body=%s, want 201",
-				retry.version, retry.mode, answer.Code, answer.Body.String())
-		}
-		if answered := decodeBody[model.MessageDelivery](t, answer); answered.Attempt != 1 || answered.State != model.DeliveryStateQueued {
-			t.Errorf("the %s message Retry in %s of the carried role post answered attempt %d %s, want attempt 1 queued: "+
-				"the later release's attempt as it stands", retry.version, retry.mode, answered.Attempt, answered.State)
-		}
-		var intents []string
-		for _, intent := range intentsOf(t, database, post) {
-			intents = append(intents, fmt.Sprintf("%s attempt %d", intent.PostKind, intent.Attempt))
-		}
-		if len(intents) != 0 {
-			t.Errorf("the %s message Retry in %s of the carried role post committed the intents %q, want none",
-				retry.version, retry.mode, intents)
-		}
-	}
-	if after := storetest.LaterReleaseRows(t, database, slices.Collect(maps.Values(rolePosts)), laterRoleAttemptsRead); !maps.Equal(after, roleAttemptsBefore) {
-		t.Errorf("a message Retry of a carried role post opened or changed an attempt:\n%s",
-			storetest.LaterReleaseDiff(roleAttemptsBefore, after))
-	}
 
 	var state string
 	var failure *string
@@ -258,11 +104,11 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		t.Errorf("the comment side the later release mirrored of this build's message changed:\n%s",
 			storetest.LaterReleaseDiff(mirroredBefore, after))
 	}
-	if after := storetest.LaterReleaseRows(t, database, mirroredReplies, mirroredRetryAttemptsRead); !maps.Equal(after, mirroredRetriesBefore) {
-		t.Errorf("a comment Retry took the attempt the later release mirrored of a Retry of this build:\n%s",
+	if after := storetest.LaterReleaseRows(t, database, replies, mirroredRetryAttemptsRead); !maps.Equal(after, mirroredRetriesBefore) {
+		t.Errorf("the sweep or the relay took the attempt the later release mirrored of a Retry of this build:\n%s",
 			storetest.LaterReleaseDiff(mirroredRetriesBefore, after))
 	}
-	for index, reply := range replies {
+	for _, reply := range replies {
 		var attempts string
 		if err := database.Pool.QueryRow(ctx, `
 			select string_agg(attempt || ' ' || state, ', ' order by attempt) from comment_deliveries where comment_id = $1
@@ -274,38 +120,26 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 			intents = append(intents, fmt.Sprintf("%s attempt %d %s %s", intent.PostKind, intent.Attempt, intent.DedupeID, intent.State))
 		}
 		slices.Sort(intents)
-		wantAttempts := "1 sent"
-		wantIntents := []string{"comment attempt 1 " + reply + ":session:s1:steer sent"}
-		if cases[index].mirrored {
-			wantAttempts += ", 2 pending"
-			wantIntents = append(wantIntents, "message attempt 2 "+reply+":"+mirrorMode+" sent")
+		wantIntents := []string{
+			"comment attempt 1 " + reply + ":session:s1:steer sent",
+			"message attempt 2 " + reply + ":" + mirrorMode + " sent",
 		}
-		if opened[index] != 0 {
-			wantAttempts += fmt.Sprintf(", %d sent", opened[index])
-			wantIntents = append(wantIntents, fmt.Sprintf("comment attempt %d %s:session:s1:steer sent", opened[index], reply))
-		}
-		slices.Sort(wantIntents)
-		if attempts != wantAttempts {
-			t.Errorf("after the Retries %v and the relay the reply has comment attempts %s, want %s", cases[index].retries, attempts, wantAttempts)
+		if want := "1 sent, 2 pending"; attempts != want {
+			t.Errorf("after the sweep and the relay the reply %s has comment attempts %s, want %s: its own attempt "+
+				"sent and the later release's mirror pending", reply, attempts, want)
 		}
 		if !slices.Equal(intents, wantIntents) {
-			t.Errorf("after the Retries %v and the relay the reply's delivery intents are %q, want %q: the reply's own, "+
-				"the message intent that names the mirror's, and the Retry's own attempt's where it opened one",
-				cases[index].retries, intents, wantIntents)
+			t.Errorf("after the sweep and the relay the reply's delivery intents are %q, want %q: the reply's own and "+
+				"the message intent that names the mirror's", intents, wantIntents)
 		}
 	}
 	var relayedKeys []string
-	for index, reply := range replies {
-		if cases[index].mirrored {
-			relayedKeys = append(relayedKeys, reply+":"+mirrorMode)
-		}
-		if opened[index] != 0 {
-			relayedKeys = append(relayedKeys, reply+":session:s1:steer")
-		}
+	for _, reply := range replies {
+		relayedKeys = append(relayedKeys, reply+":"+mirrorMode)
 	}
 	slices.Sort(relayedKeys)
 	if keys := keysOf(sends); !slices.Equal(keys, relayedKeys) {
-		t.Errorf("the listener was sent %v, want each reply's due intents relayed once, %v", keys, relayedKeys)
+		t.Errorf("the listener was sent %v, want each reply's message intent relayed once, %v", keys, relayedKeys)
 	}
 
 	reads := statements.Matching("from comment_deliveries d", "order by d.created_at")
@@ -431,46 +265,6 @@ func (rig sweepRig) laterMirroredMessage(issue, ago string) string {
 // names: the later release's mirror of the Retry of this build that laterMirroredReply writes.
 const mirroredRetryAttemptsRead = `select 'mirrored attempts', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.comment_id), '')
 	from comment_deliveries r where r.comment_id = any($1::uuid[]) and r.attempt = 2`
-
-// laterMessageAttemptsRead reads, for LaterReleaseRows, the message attempt 1 of each post $1
-// names: the later release's copy of the attempt its Retry took up, which laterRetriedCarriedPost
-// writes.
-const laterMessageAttemptsRead = `select 'later message attempts', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.message_id), '')
-	from message_deliveries r where r.message_id = any($1::uuid[]) and r.attempt = 1`
-
-// laterRoleAttemptsRead reads, for LaterReleaseRows, every message attempt of each post $1 names:
-// the later release's attempt of a post to a role that laterRoleCarriedPost writes, and any a
-// Retry opened beside it.
-const laterRoleAttemptsRead = `select 'later role attempts', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.message_id, r.attempt), '')
-	from message_deliveries r where r.message_id = any($1::uuid[])`
-
-// laterRoleCarriedPost writes a post the later release carried from messages into comments to the
-// role later-role with no issue and no document, as that release keeps a message with no issue to a
-// role until an attempt reaches a session: the comment and the message of one id, with no
-// comment.created, its mention of the role, and attempt 1 on both sides in mode, queued with no
-// session pinned under the envelope of the copy the listener keeps for the role. It answers the
-// post's id.
-func (rig sweepRig) laterRoleCarriedPost(mode string) string {
-	rig.t.Helper()
-	var post string
-	if err := rig.database.Pool.QueryRow(context.Background(), `
-		insert into comments (author, body) values ('{"kind":"user","id":"alice"}', 'A message to the role, carried into comments.')
-		returning id::text
-	`).Scan(&post); err != nil {
-		rig.t.Fatalf("write the carried role post: %v", err)
-	}
-	rig.exec(`insert into messages (id, author, body, target) select id, author, body, 'role:later-role' from comments where id = $1`, post)
-	rig.exec(`insert into comment_mentions (comment_id, target, delivery) values ($1, 'role:later-role', $2)`, post, mode)
-	rig.exec(`
-		insert into comment_deliveries (comment_id, target, attempt, delivery, envelope_id, state)
-		values ($1, 'role:later-role', 1, $2, $3, 'queued')
-	`, post, mode, "envelope-"+post)
-	rig.exec(`
-		insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by)
-		values ($1, 1, $2, '', $3, 'queued', '{"kind":"user","id":"alice"}')
-	`, post, mode, "envelope-"+post)
-	return post
-}
 
 // laterRetriedCarriedPost writes a post the later release carried from messages into comments on
 // issue, to s1, whose Retry that release took up in mode: the comment and the message of one id,

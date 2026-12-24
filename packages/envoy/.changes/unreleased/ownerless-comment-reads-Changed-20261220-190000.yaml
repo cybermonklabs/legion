@@ -11,9 +11,9 @@ body: |-
   idempotency key is claimed or replayed. The ownership read has its own bounded lifetime, so a
   client that closes its side after a complete keyed request body does not cancel that read.
   Ignored bodies, early key refusals, limits, Expect handling and read errors keep their existing
-  behavior, and an undecoded `/api/v1` write that reads no body is checked once. A message's id that
-  no comment holds is answered as an id no row holds. The reference reads
-  skip the comment's node, its blocks and their texts: `GET /api/v1/references` and
+  behavior, and an unkeyed undecoded `/api/v1` write that reads no body is checked once. A
+  message's id that no comment holds is answered as an id no row holds. The reference reads skip
+  the comment's node, its blocks and their texts: `GET /api/v1/references` and
   `GET /api/v2/references` answer a reference to it or to one of its blocks
   404 and list no edge at it, `reference-targets` answers it gone, and an id a comment route is given
   short names no such comment. No write of this build makes such a comment, so no answer changes
@@ -39,17 +39,14 @@ body: |-
 
   Dispatch's delivery senders leave alone each row a later build writes for a post to one session,
   or for a message it carries into comments: the delivery sweep, the outbox's adoption, its intent
-  pass, its claim renewal, the message relay, a post's delete and the Retries of a comment and of a
-  message send, settle, fail, claim and renew none of them, and none holds back a delivery of this
-  build on its lane. A Retry of a comment answers that build's pending attempt in the Retry's own
-  mode as it stands rather than open a second one; a Retry of a message answers that build's
-  pending attempt as it stands in either mode, and a Retry of a message with no issue to a role
-  opens no attempt. The outbox's pass over ended role copies records the end of such a post's copy,
-  which that build reads, and keeps that record past its retention, but takes no lock and settles
-  none of the post's attempts. An intent no relay tried within a day of its commit is now tried
-  until 72 hours after the earlier of its commit and its attempt's creation, rather than failed at
-  24 hours. An intent first tried within its first day keeps its 24-hour bound, and past its bound
-  every intent is failed with no further send.
+  pass, its claim renewal, the message relay and a post's delete send, settle, fail, claim and renew
+  none of them, and none holds back a delivery of this build on its lane. The outbox's pass over
+  ended role copies records the end of such a post's copy, which that build reads, and keeps that
+  record past its retention, but takes no lock and settles none of the post's attempts. An intent
+  no relay tried within a day of its commit is now tried until 72 hours after the earlier of its
+  commit and its attempt's creation, rather than failed at 24 hours. An intent first tried within
+  its first day keeps its 24-hour bound, and past its bound every intent is failed with no further
+  send.
 time: 2026-12-20T19:00:00Z
 custom:
   Issue: INFRA-9372

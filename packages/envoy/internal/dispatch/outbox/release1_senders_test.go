@@ -30,6 +30,7 @@ const (
 	laterCarried = "s-carried"
 	laterRetried = "s-retried"
 	laterCast    = "s-cast"
+	laterTaken   = "s-taken"
 	laterMoved   = "s-moved"
 	laterEdited  = "s-edited"
 	laterReplied = "s-replied"
@@ -77,6 +78,10 @@ var laterPlanSizes = []int{1000, 16000}
 //     same attempt, with a direct message to s-retried behind it;
 //   - a carried broadcast copy to s-cast in the same state, the Retry's intent a broadcast one, with
 //     a direct message to s-cast behind it;
+//   - a carried direct message whose attempt 2 a Retry of this build opened under its message
+//     intent, due on agent:s-taken under a claim long lapsed, and which the later release's own
+//     Retry in the same mode then took over with its claim and its comment intent of that attempt,
+//     with a direct message to s-taken behind them;
 //   - a carried post whose own first attempt only the adoption's comment arm owes;
 //   - the first carried post's edit adding a mention of s-edited, T-1's session, its event still
 //     to be published;
@@ -125,18 +130,19 @@ var laterPlanSizes = []int{1000, 16000}
 // reads as it did, the comment side it mirrored of this build's Retries among them, the stand-in
 // listener took one send of each intent of this build and of the reply's and nothing else but the
 // failed tries of the messages to s-flaky and to s-adopted, this build's Retries of the carried
-// direct message and broadcast copy were neither tried nor sent, the pass names its next wake at
-// the back-off of this build's Retries of the mirrored replies and none earlier for the back-offs
-// of the later release's intents, the abandoned attempt is not settled, and, with comments,
-// messages and events at the row counts of the package's plan test, none of the outbox's reads
-// scans them whole or reads them by no index condition.
+// direct message and broadcast copy and of the message the later release's Retry took over were
+// neither tried nor sent, the pass names its next wake at the back-off of this build's Retries of
+// the mirrored replies and none earlier for the back-offs of the later release's intents, the
+// abandoned attempt is not settled, and, with comments, messages and events at the row counts of
+// the package's plan test, none of the outbox's reads scans them whole or reads them by no index
+// condition.
 func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	answers := map[string]string{laterFlaky: answersOutage, laterAdopted: answersMaybeStored}
 	for _, session := range []string{
-		laterDirect, laterPast, laterCarried, laterRetried, laterCast, laterMoved, laterEdited, laterReplied, laterLate,
-		laterEarly, laterWindow,
+		laterDirect, laterPast, laterCarried, laterRetried, laterCast, laterTaken, laterMoved, laterEdited, laterReplied,
+		laterLate, laterEarly, laterWindow,
 	} {
 		answers[session] = answersStored
 	}
@@ -159,6 +165,8 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	retriedMessage := rig.directMessage(t, laterRetried, "s-retried, a message of this build behind the Retry.")
 	cast := seedLaterMovedRetry(t, db, laterCast, model.IntentPostBroadcast)
 	castMessage := rig.directMessage(t, laterCast, "s-cast, a message of this build behind the Retry of the copy.")
+	takenOver := seedLaterRetryNamingThisBuildsAttempt(t, db, laterTaken)
+	takenOverMessage := rig.directMessage(t, laterTaken, "s-taken, a message of this build behind the later release's Retry.")
 	moved := seedLaterCarriedMessageOwed(t, db)
 	owedCopy := seedLaterCopyTheCommentArmOwes(t, db)
 	edit := seedLaterEdit(t, db, rig, carried)
@@ -180,6 +188,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		"the issue comment behind the carried posts":                        requireCommittedIntents(t, db, comment, 1)[0],
 		"the direct message behind the Retry of the carried direct message": requireCommittedIntents(t, db, retriedMessage, 1)[0],
 		"the direct message behind the Retry of the carried broadcast copy": requireCommittedIntents(t, db, castMessage, 1)[0],
+		"the direct message behind the attempt the later release took over": requireCommittedIntents(t, db, takenOverMessage, 1)[0],
 	}
 	intents := maps.Clone(behind)
 	intents["the Retry of this build of the reply as a message"] = intentByID(t, db, replyRetry)
@@ -209,7 +218,8 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	`, []int64{
 		eventOfPost(t, db, "message.created", message), eventOfPost(t, db, "message.created", pastMessage),
 		eventOfPost(t, db, "comment.created", comment), eventOfPost(t, db, "message.created", retriedMessage),
-		eventOfPost(t, db, "message.created", castMessage), eventOfPost(t, db, "message.created", early),
+		eventOfPost(t, db, "message.created", castMessage), eventOfPost(t, db, "message.created", takenOverMessage),
+		eventOfPost(t, db, "message.created", early),
 		eventOfPost(t, db, "message.created", old), eventOfPost(t, db, "message.created", flaky),
 		eventOfPost(t, db, "message.created", window),
 	})
@@ -217,7 +227,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	laterExec(t, db, "the earlier message's event, held unpublished",
 		`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlierEvent)
 
-	laterPosts := append([]string{direct.post, direct.abandonedPost, past, carried, claimFree, retried, cast, owedCopy}, named...)
+	laterPosts := append([]string{direct.post, direct.abandonedPost, past, carried, claimFree, retried, cast, takenOver, owedCopy}, named...)
 	laterPosts = append(laterPosts, roleExpiries.carried...)
 	before := storetest.LaterReleaseRows(t, db, laterPosts, laterRowReads...)
 	mirrored := append([]string{reply}, mirrors...)
@@ -423,7 +433,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 			t.Errorf("the stand-in took %s, which is no send of an intent of this build's or of the reply's", send)
 		}
 	}
-	for _, post := range []string{retried, cast} {
+	for _, post := range []string{retried, cast, takenOver} {
 		key := model.MessageIdempotencyKey(post, "steer")
 		if taken := listener.sendsUnder(key); len(taken) > 0 {
 			t.Errorf("the stand-in took %v under %s, the key of this build's Retry of an attempt the later release sends", taken, key)

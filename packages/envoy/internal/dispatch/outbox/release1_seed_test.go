@@ -203,6 +203,54 @@ func seedLaterMovedRetry(t *testing.T, db *store.Store, session, kind string) st
 	return post
 }
 
+// seedLaterRetryNamingThisBuildsAttempt writes a direct message to session that the later release
+// carried into comments - the comment with no issue and no document and the message of one id,
+// with no comment.created - whose attempt 1 failed; the Retry of this build in steer that opened
+// attempt 2 on the message side twenty minutes ago, with its message intent, due on
+// agent:<session>, under a claim long lapsed; the later release's copy of that attempt on the
+// comment side; and that release's own Retry in steer, which took the attempt over on both sides
+// as it writes a Retry: its claim, written now on both sides, and its comment intent of the same
+// attempt. This build's Retry rules cannot keep that pair from forming, since it is the later
+// release's Retry that names this build's attempt. It answers the post.
+func seedLaterRetryNamingThisBuildsAttempt(t *testing.T, db *store.Store, session string) string {
+	t.Helper()
+	target := "session:" + session
+	author := laterJSON(t, laterAuthor)
+	post := laterString(t, db, "the carried direct message", `
+		insert into comments (issue_key, artifact_id, author, body) values (null, null, $1, $2) returning id::text
+	`, author, session+", a direct message this build retried and the later release retried again.")
+	laterExec(t, db, "the carried direct message's message and mention", `
+		with mentioned as (insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer'))
+		insert into messages (id, author, body, target) select id, author, body, $2 from comments where id = $1
+	`, post, target)
+	laterExec(t, db, "the carried direct message's attempts, this build's Retry's pending", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, error, claimed_at, created_at, requested_by)
+		values ($1, 1, 'steer', $2, 'failed', 'not sent: the listener refused it', now() - interval '30 minutes',
+		        now() - interval '30 minutes', $3),
+		       ($1, 2, 'steer', $2, 'pending', null, now() - interval '20 minutes', now() - interval '20 minutes', $3)
+	`, post, session, author)
+	laterExec(t, db, "this build's Retry's message intent", `
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
+		                              dedupe_id, claimed_at, created_at)
+		select 'message', d.message_id, $2, d.attempt, 'agent:' || $3, $3, 'direct', d.delivery, $4, d.claimed_at, d.created_at
+		from message_deliveries d where d.message_id = $1 and d.attempt = 2
+	`, post, target, session, model.MessageIdempotencyKey(post, "steer"))
+	laterCopyAttempts(t, db, post, target)
+	laterExec(t, db, "the later release's Retry of the attempt: its claim on both sides and its comment intent", `
+		with claim as (select now() as at),
+		message_side as (
+			update message_deliveries set claimed_at = (select at from claim) where message_id = $1 and attempt = 2
+		),
+		comment_side as (
+			update comment_deliveries set claimed_at = (select at from claim) where comment_id = $1 and target = $2 and attempt = 2
+		)
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
+		                              dedupe_id, claimed_at)
+		select 'comment', $1, $2, 2, 'agent:' || $3, $3, 'mention', 'steer', $4, at from claim
+	`, post, target, session, model.CommentMentionIdempotencyKey(post, target, "steer"))
+	return post
+}
+
 // seedLaterCarriedMessageOwed writes a post the later release carried into comments on T-1, to
 // s-moved, whose message attempt 1 is pending under a claim that lapsed, with no intent and no copy
 // on the comment side: no comment intent names it, so the adoption's message arm owes it.
