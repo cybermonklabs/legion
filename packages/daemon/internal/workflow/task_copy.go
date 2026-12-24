@@ -50,13 +50,13 @@ func (e *Engine) snapshotTaskInputs(ctx context.Context, tx pgx.Tx, s *TaskScope
 
 // StartCarriedTask starts a step on the input revisions the core saved. A restart uses its
 // new instructions; a carried step starts with the exact instructions its row kept.
-func (e *Engine) StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, restart *record.WaitedStart) error {
+func (e *Engine) StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, restart *record.WaitedStart, joinWaited bool) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
 		return err
 	}
 	task, _ := s.plan.TaskOf(id)
-	if restart == nil && unprepared(s.plan, task) {
+	if joinWaited && unprepared(s.plan, task) {
 		if stopped, err := e.stopUnjoined(ctx, tx, s); err != nil || stopped {
 			return err
 		}
