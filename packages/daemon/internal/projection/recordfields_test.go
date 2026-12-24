@@ -214,7 +214,12 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		Handshake:        supervise.EntryHandshake{Entry: 7, Generation: 3, QueuedAt: queuedAt, ConfirmedAt: openedAt},
 		ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: openedAt},
 		LastStartRow:     811, DeliveredRows: []int64{809, 811},
-		LaunchFrom:         supervise.LaunchFrom{Origin: "started", StartRow: 807},
+		LaunchFrom: supervise.LaunchFrom{Origin: "started", StartRow: 807},
+		Start: supervise.StartWork{Generation: 3, Fence: supervise.StartFence{
+			Role: claim.RoleImplementer, Special: supervise.StartCheckLook,
+			CheckLook: supervise.CheckLook{Look: 2, OpenedAt: openedAt}, LookID: "unfinished-look",
+		}},
+		RelaunchOwedAt:     queuedAt,
 		Locator:            locator,
 		WorkingRepository:  &working,
 		Enrollment:         &supervise.Enrollment{ID: "enr_42", Incarnation: podUID + "/5"},
@@ -266,10 +271,14 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			StartedAt: projectedAt.Add(-time.Minute), EndedAt: projectedAt.Add(-30 * time.Second),
 		},
 	}
-	if _, exposed := at(wire(t, current), "LaunchFrom"); exposed {
+	raw := wire(t, current)
+	if _, present := at(raw, "Start.Generation"); !present {
+		t.Fatal("the raw claim carries no start work to check")
+	}
+	if _, exposed := at(raw, "LaunchFrom"); exposed {
 		t.Fatal("the raw claim exposes its unfinished launch provenance")
 	}
-	if _, exposed := at(wire(t, current), "Start.Fence"); exposed {
+	if _, exposed := at(raw, "Start.Fence"); exposed {
 		t.Fatal("the raw claim exposes the exact work of its unfinished launch")
 	}
 
