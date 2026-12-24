@@ -1,3 +1,4 @@
+load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
@@ -1253,30 +1254,59 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
+_CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability:"
+
+_CROSS_BUILD_EARLIER_INPUT = "safe delete: (earlier page keeps its rows:|three texts)"
+
+_CROSS_BUILD_TRANSPORT = "works against the server|while a writer holds the document|safe delete: store across processes:"
+
+_CROSS_BUILD_PHASES = [
+    # Keep rollback, saved edits, and the unknown event row under the original label.
+    (
+        "",
+        "--grep-invert",
+        "|".join([
+            _CROSS_BUILD_SAFE_DELETE,
+            _CROSS_BUILD_EARLIER_INPUT,
+            _CROSS_BUILD_TRANSPORT,
+        ]),
+    ),
+    ("_safe_delete", "--grep", _CROSS_BUILD_SAFE_DELETE),
+    ("_earlier_input", "--grep", _CROSS_BUILD_EARLIER_INPUT),
+    ("_transport", "--grep", _CROSS_BUILD_TRANSPORT),
+]
+
 # If this test fails because it is brittle, delete it.
-bun_script_test(
-    name = "e2e_cross_build_previous",
-    size = "small",
-    command = _BUILT + ["e2e/cross-build-run.sh"],
-    data = _MULTIPROCESS_DATA + [
-        "e2e/cross-build.multiprocess.e2e.ts",
-        "e2e/cross-build-run.sh",
-        _MULTIPROCESS_RELEASE,
-    ],
-    directory = "packages/dispatch",
-    env = _BUILT_RUNFILES | {
-        "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
-        "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
-    },
-    env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
-    tags = [
-        "cpu:2",
-        "release-comparison",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS + ["cc"],
-)
+[
+    bun_script_test(
+        name = "e2e_cross_build_previous" + suffix,
+        size = "small",
+        command = _BUILT + [
+            "e2e/cross-build-run.sh",
+            filter_flag,
+            shell.quote(pattern),
+        ],
+        data = _MULTIPROCESS_DATA + [
+            "e2e/cross-build.multiprocess.e2e.ts",
+            "e2e/cross-build-run.sh",
+            _MULTIPROCESS_RELEASE,
+        ],
+        directory = "packages/dispatch",
+        env = _BUILT_RUNFILES | {
+            "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
+        },
+        env_inherit = _SEALED_BROWSER_ENV,
+        overlay = API_GENERATED,
+        tags = [
+            "cpu:2",
+            "release-comparison",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["cc"],
+    )
+    for suffix, filter_flag, pattern in _CROSS_BUILD_PHASES
+]
 
 bun_script_test(
     name = "e2e_github_bodies",

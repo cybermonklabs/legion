@@ -18,6 +18,7 @@ import {
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import { writeVarUint, writeVarUint8Array } from "lib0/encoding";
 
+import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
@@ -128,6 +129,7 @@ import {
 import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import {
+  type APIResponse,
   type Browser,
   type BrowserContext,
   expect,
@@ -3129,6 +3131,12 @@ function answered(answers: readonly { status: number; code?: string }[]): string
   return answers.map(({ code, status }) => `${status} ${code ?? "(no code)"}`);
 }
 
+async function ageEarlierPageReads(page: Page): Promise<void> {
+  // Build B's queries stay fresh for 30 s. Age the cache without firing timers:
+  // the actual online and focus events must cause the reads.
+  await page.clock.setSystemTime((await page.evaluate(() => Date.now())) + 31_000);
+}
+
 // SLOW(>=2s): a page of B loads, types and queues an edit while offline, B stops, the document is
 async function returningTab(browser: Browser, restored: boolean): Promise<void> {
   skipFor(noEarlierPageOfB);
@@ -3142,11 +3150,14 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
   const queued = { a: `Queued by A ${randomUUID()}`, b: `Queued by B ${randomUUID()}` };
   const typed = { a: "Typed on A offline.", b: "Typed on B offline." };
   const contexts: Record<"a" | "b", BrowserContext | undefined> = { a: undefined, b: undefined };
+  const needsBAlone = !(await pageWritable("b", "b"));
   try {
-    await stopProcess("a");
+    // Both page and API are pinned to B; stop A only if its presence makes B's page read-only.
+    if (needsBAlone) await stopProcess("a");
     contexts.b = await splitContext(browser, "b", "b");
     const named = watchCapability(contexts.b);
     const older = await contexts.b.newPage();
+    await older.clock.install();
     const olderEdits = await watchRoutedAnswers(older, "POST", editsPath);
     const olderReads = await watchRoutedAnswers(older, "GET", textPath);
     const olderDown = await outage(older, `**${editsPath}`, "POST");
@@ -3157,14 +3168,13 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     await expectEarlierPage(older, named);
     await expect(connectedDot(older)).toHaveText("connected");
     await expect(documentEditor(older)).toHaveAttribute("contenteditable", "true");
-    const loadedAt = Date.now();
     olderTransport.hold();
     await olderTransport.sever();
     const olderRows = await typedRows(older, document.id, typed.b);
     await contexts.b.setOffline(true);
     expect(named, "what B's tab sent that named the capability").toEqual([]);
     await stopProcess("b");
-    await startProcess("a");
+    if (needsBAlone) await startProcess("a");
 
     let newer: { page: Page; key: string; release: () => Promise<number> } | undefined;
     let newerRows: StoredEditRow[] = [];
@@ -3190,7 +3200,7 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     await deleteDocument({ process: "a" }, document.id);
     if (restored) await restoreDocument({ process: "a" }, document.id);
     await setHandshake("passthrough");
-    await older.waitForTimeout(Math.max(0, loadedAt + 31_000 - Date.now()));
+    await ageEarlierPageReads(older);
     const returnedAt = Date.now();
     olderDown.end();
     await contexts.b.setOffline(false);
@@ -3543,7 +3553,7 @@ function typedRun(text: string, typed: string): number {
 
 async function onlineAndFocused(page: Page): Promise<void> {
   await page.context().setOffline(true);
-  await page.waitForTimeout(500);
+  await page.waitForFunction(() => !navigator.onLine);
   await page.context().setOffline(false);
   await page.evaluate(() => {
     document.dispatchEvent(new Event("visibilitychange"));
@@ -3551,7 +3561,7 @@ async function onlineAndFocused(page: Page): Promise<void> {
   });
 }
 
-// SLOW(>=2s): a page of B types for over a minute: each of the delete and the restore waits until
+// SLOW(>=2s): keep typing while Dispatch acts on the delete and on the restore.
 test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing through a delete and a restore gets no 4409 or 4410, keeps each character its document took in a saved row or doc_updates, and doc_updates holds nothing it typed after the delete`, async ({
   browser,
 }) => {
@@ -3570,30 +3580,50 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
   const listRead = new RegExp(`^/api/v[12]/issues/${issueKey}(/artifacts)?(\\?|$)`, "u");
   const context = await splitContext(browser, "b", "a");
   const named = watchCapability(context);
+  const page = await context.newPage();
   let typist: { stop(): Promise<Typed> } | undefined;
   try {
-    const page = await openWritable(context, document);
+    await page.clock.install();
+    const transport = await documentTransport(page);
+    // Model a tab whose text read still returns its pre-delete copy. Use the
+    // actual count-0 response, and let the issue and artifact lists read normally.
+    const textRead = new RegExp(`/api/v[12]/artifacts/${document.id}/text(?:\\?|$)`, "u");
+    let beforeDeleteText: APIResponse | undefined;
+    await page.route(textRead, async (route) => {
+      if (beforeDeleteText === undefined) {
+        beforeDeleteText = await route.fetch();
+        expect(beforeDeleteText.status(), "the original document text read").toBe(200);
+      }
+      await route.fulfill({ response: beforeDeleteText });
+    });
+    await page.goto(document.path);
+    await expect(documentEditor(page)).toContainText(document.shows);
+    await expect(connectedDot(page)).toHaveText("connected");
+    await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
     await expectEarlierPage(page, named);
-    const listReadsAt: number[] = [Date.now()];
+    const listReadsAt: number[] = [];
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (request.method() === "GET" && listRead.test(`${url.pathname}${url.search}`)) {
         listReadsAt.push(Date.now());
       }
     });
-    const listsStale = async () => {
-      for (let wait = 1; wait > 0; wait = (listReadsAt.at(-1) ?? 0) + 31_000 - Date.now()) {
-        await page.waitForTimeout(Math.max(1, wait));
-      }
-    };
+    const documentSockets = async () =>
+      (await socketsProxied()).filter((socket) =>
+        socket.path.startsWith(`/ws/doc/${document.id}?`)
+      );
     const documentCloses = async () =>
-      (await socketsProxied())
-        .filter((socket) => socket.path.startsWith(`/ws/doc/${document.id}?`))
-        .flatMap((socket) => (socket.closed === undefined ? [] : [socket.closed.code]));
+      (await documentSockets()).flatMap((socket) =>
+        socket.closed === undefined ? [] : [socket.closed.code]
+      );
     typist = typeSteadily(page, 10);
+    await expect
+      .poll(() => storedText(document.id), {
+        message: "Dispatch has stored typing before the delete",
+      })
+      .toMatch(/\nabc/u);
     const readsAfter: string[][] = [];
     const meet = async (change: () => Promise<void>, what: string): Promise<number> => {
-      await listsStale();
       await change();
       const changedAt = Date.now();
       await page.waitForTimeout(2_000);
@@ -3601,7 +3631,7 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
         (await documentCloses()).filter((code) => code === 4409 || code === 4410),
         "no 4409 and no 4410 close"
       ).toEqual([]);
-      await listsStale();
+      await ageEarlierPageReads(page);
       const mark = (await proxiedRequests()).length;
       const eventsAt = Date.now();
       await onlineAndFocused(page);
@@ -3621,8 +3651,31 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
       );
       return changedAt;
     };
+    // Let the original socket see the delete; release its reconnect only after restore.
+    transport.hold();
     const deletedAt = await meet(() => deleteDocument({ process: "a" }, document.id), "delete");
-    await meet(() => restoreDocument({ process: "a" }, document.id), "restore");
+    const restoredAt = await meet(() => restoreDocument({ process: "a" }, document.id), "restore");
+    await transport.release();
+    const staleSockets = async () =>
+      (await documentSockets()).filter(
+        ({ openedAt, path, upstream }) =>
+          upstream === "a" &&
+          openedAt >= restoredAt &&
+          (new URL(path, baseUrl).searchParams.get("delete_count") ?? "0") === "0"
+      );
+    await expect
+      .poll(
+        async () => {
+          if ((await staleSockets()).length > 0) return true;
+          await page.clock.fastForward(RECONNECT_SPREAD_MS);
+          return false;
+        },
+        {
+          message: "the earlier page tries count 0 on Dispatch A after the restore",
+          timeout: 12_000,
+        }
+      )
+      .toBe(true);
     await page.waitForTimeout(3_000);
     const typed = await typist.stop();
     typist = undefined;
@@ -3652,6 +3705,10 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
       readsAfter,
       rows: rows.length,
       shown: typed.shown,
+      staleSocketsAfterRestore: (await staleSockets()).map(({ path, closed }) => ({
+        closed,
+        path,
+      })),
       storedRun,
       typedAfterTheDeleteAndSaved: Math.max(0, keptRun - beforeDelete),
     };
@@ -3675,6 +3732,7 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
       "doc_updates holds nothing that the page typed after the delete"
     ).toBeLessThanOrEqual(beforeDelete);
 
+    await page.unroute(textRead);
     await pinContext(context, "a", "a");
     await page.reload();
     const line = page.getByRole("link", { name: "Unsent edits that could not be sent" });

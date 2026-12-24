@@ -556,8 +556,12 @@ By default the test unpacks `packages/dispatch/legacy-web-dist.tgz` into a tempo
 To use an existing build instead, set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web`. Its sibling `COMMIT` must hold the pinned commit above.
 `packages/dispatch/scripts/build-legacy-web-dist.sh` rebuilds the checked-in archive and checks its digest. It uses Bun 1.4.4.
 
-`//packages/dispatch:e2e_cross_build_previous` takes the earlier server and web app from
-`//packages/envoy/scripts:dispatch_previous_release` and checks its `COMMIT` before starting Playwright.
+The cross-build comparison has four Bazel targets: `//packages/dispatch:e2e_cross_build_previous`
+for rollback, saved edits and the other compatibility rows, `:e2e_cross_build_previous_safe_delete`
+for the delete-count rows, `:e2e_cross_build_previous_earlier_input` for the earlier page typing
+through a delete and restore, and `:e2e_cross_build_previous_transport` for the cross-build walks and
+store-ordering rows. All four take the earlier server and web app from
+`//packages/envoy/scripts:dispatch_previous_release` and check its `COMMIT` before starting Playwright.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
 you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
 To supply B yourself outside Bazel:
