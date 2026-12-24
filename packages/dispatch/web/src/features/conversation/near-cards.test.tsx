@@ -29,10 +29,12 @@ function List({
   ids,
   scrollRootSelector,
   deferBodies = false,
+  soon = [],
 }: {
   ids: readonly string[];
   scrollRootSelector?: string;
   deferBodies?: boolean;
+  soon?: readonly string[];
 }): ReactNode {
   const [list, setList] = useState<HTMLElement | null>(null);
   const cards = useNearCards(list, "data-turn", scrollRootSelector);
@@ -51,6 +53,7 @@ function List({
               </li>
             ) : undefined
           }
+          soon={soon.includes(id)}
         >
           <Card id={id} />
         </HeldUntilNear>
@@ -195,6 +198,51 @@ test("a jump mounts newly near deferred bodies one frame budget at a time, at le
       expect(runFrame()).toBeGreaterThan(0);
     }
     expect(mountedCount()).toBe(jumpedTo.length);
+    expect(frames.size).toBe(0);
+  } finally {
+    drawCost = 0;
+    view.unmount();
+    clock.mockRestore();
+    request.mockRestore();
+    cancel.mockRestore();
+    control.restore();
+  }
+});
+
+test("turns queued to mount soon fill in over later frames within the budget, after a turn in the viewport", async () => {
+  const control = installIntersectionObserver();
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextFrame = 0;
+  const request = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    frames.set(++nextFrame, callback);
+    return nextFrame;
+  });
+  const cancel = spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames.delete(id);
+  });
+  const clock = spyOn(performance, "now").mockImplementation(() => drawClock);
+  const queued = ["soon-0", "soon-1", "soon-2"];
+  const view = render(<List ids={[...DRAWN, ...queued, "seen"]} deferBodies soon={queued} />);
+  const mounted = () => [...queued, "seen"].filter((id) => screen.queryByTestId(id) !== null);
+  const runFrame = () => {
+    const next = frames.entries().next().value;
+    if (next === undefined) throw new Error("queued turns did not schedule a frame");
+    frames.delete(next[0]);
+    act(() => next[1](drawClock));
+  };
+  try {
+    await act(async () => {});
+    expect(mounted()).toEqual([]);
+    expect(frames.size).toBe(1);
+    act(() => control.show(card("seen")));
+    drawCost = 20;
+    runFrame();
+    expect(mounted()).toEqual(["seen"]);
+    runFrame();
+    expect(mounted()).toEqual(["soon-0", "seen"]);
+    drawCost = 3;
+    runFrame();
+    expect(mounted()).toEqual([...queued, "seen"]);
     expect(frames.size).toBe(0);
   } finally {
     drawCost = 0;

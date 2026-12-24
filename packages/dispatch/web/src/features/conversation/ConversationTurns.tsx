@@ -21,6 +21,8 @@ import { FIRST_CARDS, HeldUntilNear, type NearCards } from "./near-cards";
 import { StaticConversationTurn } from "./StaticConversationTurn";
 import { useDrawnCount } from "./use-drawn-count";
 
+const EAGER_TURNS = 50;
+
 export interface ConversationActions {
   readonly commentAction: (id: string, kind: CommentAction) => void;
   readonly openPhoneThread: (rootId: string) => void;
@@ -61,6 +63,7 @@ export interface ConversationTurnProps {
 
 interface DrawnTurnProps extends ConversationTurnProps {
   readonly cards: NearCards;
+  readonly eager: boolean;
   readonly first: boolean;
   readonly firstScreen: boolean;
 }
@@ -81,6 +84,7 @@ const ConversationTurn = memo(function ConversationTurn(props: DrawnTurnProps): 
       first={props.first && offscreen === undefined}
       id={props.item.id}
       offscreen={offscreen}
+      soon={props.eager}
     >
       {}
       <TurnFirstScreen.Provider value={props.firstScreen ? "issue-panel-content" : undefined}>
@@ -239,6 +243,7 @@ export function DrawnTurns({
     if (
       kept !== undefined &&
       kept.index < FIRST_CARDS === index < FIRST_CARDS &&
+      kept.index < EAGER_TURNS === index < EAGER_TURNS &&
       (kept.index === 0) === (index === 0) &&
       sameConversation(kept.item, item)
     ) {
@@ -249,6 +254,7 @@ export function DrawnTurns({
       <ConversationTurn
         {...turnProps(item)}
         cards={cards}
+        eager={index < EAGER_TURNS}
         first={index < FIRST_CARDS}
         firstScreen={index === 0}
         key={item.id}

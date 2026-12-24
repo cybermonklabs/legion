@@ -28,7 +28,13 @@ const shared: TurnShared = {
   readAskThreadSeedTime: () => undefined,
   viewerLogin: "alice",
 };
-const cards: NearCards = { watches: false, near: () => true, keep() {}, subscribe: () => () => {} };
+const cards: NearCards = {
+  watches: false,
+  near: () => true,
+  keep() {},
+  soon() {},
+  subscribe: () => () => {},
+};
 const at = "2026-09-20T00:00:00Z";
 
 function handoff(id: string): Conversation {

@@ -22,6 +22,7 @@ export interface NearCards {
   readonly watches: boolean;
   near(id: string): boolean;
   keep(id: string): void;
+  soon(id: string): void;
   subscribe(id: string, listener: () => void): () => void;
 }
 
@@ -37,11 +38,18 @@ function nearCardsStore(): NearCardsStore {
     near.add(id);
     listeners.tell(id);
   };
+  const soonIds: string[] = [];
+  let wake: (() => void) | undefined;
   const watches = typeof IntersectionObserver === "function";
   return {
     watches,
     near: (id) => near.has(id),
     keep: comeNear,
+    soon: (id) => {
+      if (near.has(id) || soonIds.includes(id)) return;
+      soonIds.push(id);
+      wake?.();
+    },
     subscribe: listeners.subscribe,
     watch: (list, idAttribute, root) => {
       if (!watches) return () => {};
@@ -77,7 +85,7 @@ function nearCardsStore(): NearCardsStore {
         frame = undefined;
       };
       const schedule = () => {
-        if (frame !== undefined || pending.size === 0) return;
+        if (frame !== undefined || (pending.size === 0 && soonIds.length === 0)) return;
         frame = requestAnimationFrame(() => {
           frame = undefined;
           const anchor = findAnchor();
@@ -97,6 +105,11 @@ function nearCardsStore(): NearCardsStore {
             pending.delete(element);
             if (element.parentElement !== list || near.has(id)) continue;
             mount(element, id);
+          }
+          while (soonIds.length > 0 && (mounted === 0 || performance.now() < stopAt)) {
+            const id = soonIds.shift();
+            const element = id === undefined || near.has(id) ? null : turn(id);
+            if (id !== undefined && element !== null) mount(element, id);
           }
           if (anchor !== undefined) {
             const after = turn(anchor.id)?.getBoundingClientRect();
@@ -169,7 +182,10 @@ function nearCardsStore(): NearCardsStore {
         }
       });
       drawn.observe(list, { childList: true });
+      wake = schedule;
+      schedule();
       return () => {
+        if (wake === schedule) wake = undefined;
         clearPending();
         drawn.disconnect();
         resize?.disconnect();
@@ -203,12 +219,14 @@ export function HeldUntilNear({
   first = false,
   id,
   offscreen,
+  soon = false,
 }: {
   cards: NearCards;
   children: ReactNode;
   first?: boolean;
   id: string;
   offscreen?: ReactNode;
+  soon?: boolean;
 }): ReactNode {
   const subscribe = useCallback(
     (listener: () => void) => cards.subscribe(id, listener),
@@ -223,6 +241,9 @@ export function HeldUntilNear({
   useLayoutEffect(() => {
     if (first) cards.keep(id);
   }, [cards, first, id]);
+  useLayoutEffect(() => {
+    if (soon && !draw) cards.soon(id);
+  }, [cards, draw, id, soon]);
   if (!draw) return offscreen;
   return (
     <ReferenceReadsHeld.Provider value={cards.watches && !near}>
