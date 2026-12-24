@@ -76,7 +76,7 @@ func ownServer(t *testing.T) (string, *nats.Conn, nats.JetStreamContext) {
 func createThisGenerationsStream(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
 	own := parseConnectOptions([]ConnectOption(nil)).streamConfig()
-	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, &own, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, heldNoConsumer, &own, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("create the stream at this generation: %v", err)
 	}
 }
@@ -351,7 +351,7 @@ func TestAnUpdateCarryingAllowBatchedTheServerLeavesUnansweredIsSentAgainUntilTh
 	ctx, cancel := context.WithTimeoutCause(t.Context(), 5*wait, ended)
 	defer cancel()
 
-	_, err = ensureStreamWithConfig(ctx, slog.Default(), client.JS(), &own, capsAnUnsetStream, atStart)
+	_, err = ensureStreamWithConfig(ctx, slog.Default(), client.JS(), consumerNamesOn(client, client.Connection()), &own, capsAnUnsetStream, atStart)
 
 	if err == nil || !strings.Contains(err.Error(), "update "+Stream) || !errors.Is(err, ended) {
 		t.Fatalf("a start whose update the server never answers = %v, want an error naming the update of %s and the wait's end", err, Stream)
