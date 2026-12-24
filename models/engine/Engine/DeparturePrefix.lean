@@ -120,23 +120,46 @@ private theorem debtStep (merge : OpaqueMerge.State) :
   .duties _ trivial (.check _ _ _ rootKey subject (some .holds) 4 { root with closeBasis := revised }
     rfl rfl rfl (by intro h; cases h) ⟨rfl, rfl⟩) (attachedNone rfl _)
 
-private def departed (merge : OpaqueMerge.State) : RuleRunner.State :=
+private abbrev exitEvent : TimedFleet.Event := .processExit 3 .ended
+
+/-- The runtime reports that attempt 3's process ended (R50's real exit). -/
+private def exited (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := withDebt merge
+  let f := { s.fleet with exits := put s.fleet.exits 3 (some .ended) }
+  { s with fleet := f, native := s.native.captureFleet s.fleet exitEvent f }
+
+private theorem exitStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (withDebt merge) .daemon (.fleet exitEvent) (exited merge) := by
+  let s := withDebt merge
+  let f := (exited merge).fleet
+  have move : TimedFleet.Step s.fleet .daemon exitEvent f :=
+    .processExit _ 3 .ended ⟨rootKey, .architect, .running⟩ rfl rfl rfl
+  have gate : Original.permitsDrainFleet s exitEvent f := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ row impossible
+      cases kind <;> cases impossible
+    · rintro i ⟨kind, id⟩ impossible
+      cases kind <;> cases impossible
+  exact .fleet s (.native move) (RuleRunner.State.keepsModeAtOfKeepsMode (attachedNone rfl f))
+    rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ gate
+
+private def departed (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := exited merge
   let f := { s.fleet with fleet := s.fleet.afterFailure 3 ⟨rootKey, .architect, s.fleet.now⟩ .endedWithoutAct }
   { s with fleet := f, native := s.native.captureFleet s.fleet endEvent f }
 
 /-- Attempt 3 recorded no act: no decision, report, wait, parent choice,
 final request or refusal decision names it, and the run has no person wait. -/
-private theorem idle (merge : OpaqueMerge.State) : ¬ (withDebt merge).fleet.actedBy 3 rootKey := by
+private theorem idle (merge : OpaqueMerge.State) : ¬ (exited merge).fleet.actedBy 3 rootKey := by
   rintro (⟨_, _, found, _⟩ | ⟨_, _, found, _⟩ | ⟨_, _, found, _⟩ | ⟨_, _, found, _⟩ |
     ⟨_, _, found, _⟩ | ⟨_, _, found, _⟩ | ⟨_, _, found, _⟩) <;> cases found
 
 private theorem departStep (merge : OpaqueMerge.State) :
-    RuleRunner.Step Original (withDebt merge) .daemon (.fleet endEvent) (departed merge) := by
-  let s := withDebt merge
+    RuleRunner.Step Original (exited merge) .daemon (.fleet endEvent) (departed merge) := by
+  let s := exited merge
   let f := (departed merge).fleet
   have move : TimedFleet.Step s.fleet .daemon endEvent f :=
-    .exitedWithoutAct _ 3 rootKey rfl ⟨_, rfl, rfl, Or.inl rfl⟩ (idle merge)
+    .exitedWithoutAct _ 3 rootKey rfl ⟨_, rfl, rfl, Or.inl rfl⟩ (idle merge) rfl
   have gate : Original.permitsDrainFleet s endEvent f := by
     refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, id⟩ row impossible
@@ -146,10 +169,11 @@ private theorem departStep (merge : OpaqueMerge.State) :
   exact .fleet s (.native move) (RuleRunner.State.keepsModeAtOfKeepsMode (attachedNone rfl f))
     rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ gate
 
-/-- The ordinary check duty is created for the live architect of a root. Its
-process then exits with no act, which records an unproductive failure (R50)
-and leaves that exact open duty and its original clock in place, without a
-delivery receipt. This is the prefix for the all-fail control. -/
+/-- The ordinary check duty is created for the live architect of a root. The
+runtime then reports that its process ended with no act, which records an
+unproductive failure (R50) and leaves that exact open duty and its original
+clock in place, without a delivery receipt. This is the prefix for the
+all-fail control. -/
 theorem bootToUndeliveredDutyDeparture (merge : OpaqueMerge.State) :
     ∃ live gone : RuleRunner.State, ∃ key : EscalationKey,
       RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) live ∧
@@ -165,8 +189,9 @@ theorem bootToUndeliveredDutyDeparture (merge : OpaqueMerge.State) :
       (RuleRunner.grantLaunchStep merge 3 (by decide))) (RuleRunner.grantLaunchStep merge 4 (by decide)))
       (RuleRunner.grantLaunchStep merge 5 (by decide))
   have ready : RuleRunner.Step Original s .daemon (.ingress (.ready 3)) (buffered merge) := .ingress s _ rfl
-  exact ⟨withDebt merge, departed merge, rootKey,
-    .next (.next (.next (.next launched ready) (firstTurn merge)) (basisStep merge)) (debtStep merge),
+  exact ⟨exited merge, departed merge, rootKey,
+    .next (.next (.next (.next (.next launched ready) (firstTurn merge)) (basisStep merge)) (debtStep merge))
+      (exitStep merge),
     ⟨rfl, rfl⟩, ⟨_, rfl, rfl, rfl⟩, departStep merge, rfl, ⟨_, rfl, rfl, rfl⟩, rfl, rfl⟩
 
 def dutyDepartureState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
@@ -175,6 +200,7 @@ def dutyDepartureState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State 
   | 8 => connected merge
   | 9 => correctedBasis merge
   | 10 => withDebt merge
+  | 11 => exited merge
   | _ => if n < 7 then RuleRunner.grantLaunchState merge n else departed merge
 
 def dutyDepartureEvent (n : Nat) : RuleRunner.Event :=
@@ -183,18 +209,20 @@ def dutyDepartureEvent (n : Nat) : RuleRunner.Event :=
   | 7 => .acceptReady 3
   | 8 => .fleet basisEvent
   | 9 => .duties (.check rootKey subject (some .holds) 4)
-  | 10 => .fleet endEvent
+  | 10 => .fleet exitEvent
+  | 11 => .fleet endEvent
   | _ => RuleRunner.grantLaunchEvent n
 
 def dutyDepartureOwner (n : Nat) : Part :=
   match n with
   | 8 | 9 => .dispatch
+  | 10 | 11 => .daemon
   | _ => RuleRunner.grantLaunchOwner n
 
-theorem dutyDeparturePrefixEdge (merge : OpaqueMerge.State) (n : Nat) (within : n < 11) :
+theorem dutyDeparturePrefixEdge (merge : OpaqueMerge.State) (n : Nat) (within : n < 12) :
     ComposedStep Original (dutyDepartureState merge n) {} (dutyDepartureOwner n)
       (dutyDepartureEvent n) none (dutyDepartureState merge (n + 1)) {} := by
-  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
   · exact ⟨RuleRunner.grantLaunchStep merge 0 (by decide), rfl, Or.inr (Or.inl trivial)⟩
   · exact ⟨RuleRunner.grantLaunchStep merge 1 (by decide), rfl, Or.inr (Or.inl trivial)⟩
   · exact ⟨RuleRunner.grantLaunchStep merge 2 (by decide), rfl, Or.inr (Or.inl trivial)⟩
@@ -205,6 +233,7 @@ theorem dutyDeparturePrefixEdge (merge : OpaqueMerge.State) (n : Nat) (within : 
   · exact ⟨firstTurn merge, rfl, Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩)⟩
   · exact ⟨basisStep merge, rfl, Or.inr (Or.inl trivial)⟩
   · exact ⟨debtStep merge, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨exitStep merge, rfl, Or.inr (Or.inl trivial)⟩
   · exact ⟨departStep merge, rfl, Or.inr (Or.inl trivial)⟩
   · omega
 

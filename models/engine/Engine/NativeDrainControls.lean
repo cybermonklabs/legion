@@ -342,7 +342,7 @@ theorem grantLaunchStep (merge : OpaqueMerge.State) (n : Nat) (within : n < 6) :
   have p4 := liftCapture (s := reserved) grant rfl rfl trivial ⟨trivial, trivial⟩ replyCapture
   have p5 := liftCapture (s := granted) sameIdStart rfl rfl trivial
     ⟨trivial, trivial, Rules.permitsEpochZero {} _ _ rfl,
-      Or.inl ⟨grantIssue, rfl, rfl, rfl, rfl, rfl⟩, fun _ _ _ known => by cases known⟩ intentCapture
+      Or.inl ⟨grantIssue, rfl, rfl, rfl, rfl, rfl⟩, fun _ _ _ known => by cases known, Or.inl rfl⟩ intentCapture
   have sending : Rules.permitsNativeFleet {} pending (.send 3) grantSent := by
     refine ⟨trivial, trivial, ?_⟩
     intro a known
@@ -620,7 +620,7 @@ private theorem pendingReaderStep (merge : OpaqueMerge.State) :
       trivial ⟨⟨0, rfl⟩, admitted⟩) (Nat.le_refl 0) noLive rfl rfl
   refine liftCapture raw rfl rfl trivial
     ⟨trivial, trivial, Rules.permitsEpochZero {} _ _ rfl, Or.inl ⟨returnedRow, rfl, rfl, rfl, rfl, rfl⟩,
-      fun _ _ _ known => by cases known⟩ ?_
+      fun _ _ _ known => by cases known, Or.inl rfl⟩ ?_
   refine ⟨fun _ row read => ⟨row, read, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, id⟩ effect queued
     cases kind <;> try cases queued
@@ -1144,7 +1144,7 @@ theorem oldAuthoringWritesA1Ticket (merge : OpaqueMerge.State) :
   exact ⟨_, handoverFences merge, handoverSwitches merge, handoverReplies merge,
     .fleet (handoverReplied merge) (.native (a1TimedAuthoring merge)) (by intro i impossible; cases impossible)
       rfl trivial (Or.inl rfl) ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl, Or.inr rfl,
-        fun _ _ _ known => by cases known⟩
+        fun _ _ _ known => by cases known, Or.inl rfl⟩
       (a1AuthoringCapture merge),
     ⟨handoverReservation, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩, rfl, rfl, rfl, rfl⟩
 
