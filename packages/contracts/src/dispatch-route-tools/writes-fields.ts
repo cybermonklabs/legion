@@ -407,11 +407,12 @@ export const issueFieldWrites = ({
       name: "dispatch_claim",
       example: { issue: "DSP-1" },
       description:
-        "Claim a Dispatch issue before you start implementing it, so no other session takes the same work, " +
-        "and release it when you stop. Pass the issue alone to claim it, or --release to give it up. " +
+        "Claim the issue before you start implementing it. Release the claim when you stop. " +
+        "Pass the issue to claim it. To release the claim, pass the issue with release: true (--release on the command line). " +
         "Your claim records your own session and shows on every read of the issue: the dashboard header, the " +
-        "issue list and board, dispatch read, and dispatch issues. While you hold it, a person's answers, " +
-        "comments and messages on the issue reach your session directly (a new comment that mentions you " +
+        "issue list and board, dispatch read, and dispatch issues. While you hold the claim, Dispatch can notify your " +
+        "session directly of a person's answers, comments and messages with no named recipient on the issue " +
+        "(a new comment that mentions you " +
         "arrives once, as the mention, when the mention reached you; when the mention's send fails, the " +
         "comment still reaches you directly; a mention whose receipt timed out can arrive twice, and the " +
         "second copy is the same comment); an agent's events and every other change on the issue still " +
@@ -422,16 +423,14 @@ export const issueFieldWrites = ({
         "when another session holds the issue and is still running; the refusal names that session, so talk to " +
         "it instead of working the same issue in parallel. When a human holds the claim the refusal names the " +
         "person, not a session: there is nothing running to message, so ask them on the issue rather than " +
-        "taking it. 409 CLAIM_CONTENDED means the issue changed " +
-        "hands twice while your call ran, so nothing was applied and nobody's liveness was checked: read " +
-        "the issue and decide again. A claim whose session is no longer running may be " +
-        "taken: the takeover is recorded on the issue and the session that lost it is told. A claim is not the " +
-        "issue's status — claiming does not change the status, and Dispatch decides who may change it " +
-        "with dispatch issue-update. Moving the issue to backlog or icebox stops Legion's work on it, " +
-        "and while Legion runs the issue, Legion's daemon replaces a todo, in_progress, testing, " +
-        "needs_review or retro status with the status of the issue's phase. " +
-        "A claim is released by its holder or any human, and by " +
-        "any agent once the holder's session is no longer running. " +
+        "taking it. 409 CLAIM_CONTENDED: The claim holder changed during both attempts. Dispatch did not change " +
+        "the claim. Read the issue and retry. You can take another session's claim if Envoy reports the session " +
+        "gone or not found. You can also take it if Envoy reports the session unresponsive and last saw it more " +
+        "than 20 minutes ago. Dispatch records the takeover and routes a notification to the previous session. " +
+        "Claiming or releasing does not change the issue's status. Use dispatch issue-update for a separate status " +
+        "change. Dispatch decides whether to allow it. While Legion runs an issue, the daemon can update its " +
+        "status to match the current phase. The claim holder or a caller with the person permission can release " +
+        "it. An agent can also release it under the same session conditions that allow a takeover. " +
         ISSUE_REFERENCE,
       arguments: (z) => ({
         issue: z.string().describe(ISSUE_REFERENCE),

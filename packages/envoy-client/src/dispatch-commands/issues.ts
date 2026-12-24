@@ -106,7 +106,7 @@ const architectureComponentsAction =
   "Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.";
 
 const LEGION_MANAGED_STATUS =
-  "a claim or a release does not change the status, and Dispatch decides who may change it. Moving the issue to backlog or icebox stops Legion's work on it. While Legion runs the issue, Legion's daemon replaces a todo, in_progress, testing, needs_review or retro status with the status of the issue's phase.";
+  "a claim or a release does not change the status, and Dispatch decides who may change it. While Legion runs an issue, the daemon can update its status to match the current phase.";
 
 async function architectureGuidance(
   client: DispatchClient,
@@ -501,7 +501,7 @@ export async function claimCommand(context: CommandContext): Promise<DispatchToo
   const legionManaged = after.legion_managed_status === true;
   let text: string;
   if (release) {
-    const released = `${issueKey}: claim released; nobody is working it now. Its status is still ${after.status}`;
+    const released = `${issueKey}: no claim is recorded. Its status is still ${after.status}`;
     text = legionManaged
       ? `${released}; ${LEGION_MANAGED_STATUS}`
       : `${released} — move it yourself if that is no longer where the work is.`;
@@ -510,7 +510,7 @@ export async function claimCommand(context: CommandContext): Promise<DispatchToo
       throw new Error(`Dispatch claimed ${issueKey} but answered with no claim`);
     }
     const claimed = `${issueKey}: claimed by you since ${held.at}. Its status is ${after.status}`;
-    const reaches = `A person's answers, comments and messages on ${issueKey} now reach you directly.`;
+    const reaches = `On ${issueKey}, Dispatch can notify you directly of a person's answers, comments and messages with no named recipient. You do not need a subscription.`;
     text = legionManaged
       ? `${claimed}; ${LEGION_MANAGED_STATUS} Release the claim when you stop. ${reaches}`
       : `${claimed}; a claim moves nothing, so move it to in_progress with dispatch issue-update when you start, and release the claim when you stop. ${reaches}`;

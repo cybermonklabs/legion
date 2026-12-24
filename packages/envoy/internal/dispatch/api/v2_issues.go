@@ -175,16 +175,10 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"offset; total counting every issue the filters match.",
 	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
 
-const claimStatusText = "The issue's status does not change, and Dispatch decides who may change it."
-
-const legionManagedStatusText = "which means Legion may run the issue. Moving the issue to backlog or icebox stops " +
-	"Legion's work on it, and while Legion runs the issue, Legion's daemon replaces a todo, in_progress, testing, " +
-	"needs_review or retro status with the status of the issue's phase."
-
-const issueClaimText = claimStatusText + " Answers the issue with legion_managed_status beside it: true when the " +
-	"issue carries the legion label in any case, or sits under one that does, " + legionManagedStatusText +
-	" 409 CLAIM_CONTENDED means the holder changed twice while the request ran, so nothing was applied and nobody's " +
-	"liveness was checked: read the issue and retry."
+const issueClaimText = "Claiming or releasing does not change the issue's status. Dispatch decides whether to allow a separate status change. " +
+	"The answer may include legion_managed_status. If present, it is true when Dispatch finds the legion label on the issue or by following " +
+	"its parents without leaving the project. Case does not matter. While Legion runs an issue, the daemon can update its status to match " +
+	"the current phase. 409 CLAIM_CONTENDED: The claim holder changed during both attempts. Dispatch did not change the claim. Read the issue and retry."
 
 var parentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
 

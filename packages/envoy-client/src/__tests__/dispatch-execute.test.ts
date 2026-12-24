@@ -2907,18 +2907,18 @@ describe("executeDispatchTool", () => {
     expect(claimed.text).toContain("DSP-1: claimed by you since 2026-09-24T06:00:00Z");
     expect(claimed.text).toContain("move it to in_progress");
     expect(claimed.text).toContain(
-      "A person's answers, comments and messages on DSP-1 now reach you directly."
+      "Dispatch can notify you directly of a person's answers, comments and messages with no named recipient."
     );
     expect(claimed.details).toMatchObject({ issue: "DSP-1", status: "todo", claim });
 
     const released = await run({ issue: "DSP-1", release: true });
     expect(calls[1]?.method).toBe("DELETE");
     expect(calls[1]?.pathname).toBe("/api/v1/issues/DSP-1/claim");
-    expect(released.text).toContain("DSP-1: claim released");
+    expect(released.text).toContain("DSP-1: no claim is recorded");
     expect(released.details).toMatchObject({ issue: "DSP-1", claim: null });
   });
 
-  test("dispatch_claim on an issue Legion runs says Dispatch decides who changes its status and what Legion replaces", async () => {
+  test("dispatch_claim on an issue Legion runs separates the claim from status changes", async () => {
     const claim = {
       actor: { kind: "session", id: "session-one" },
       at: "2026-09-24T06:00:00Z",
@@ -2951,18 +2951,16 @@ describe("executeDispatchTool", () => {
       expect(reply).toContain(
         "a claim or a release does not change the status, and Dispatch decides who may change it."
       );
-      expect(reply).toContain("Moving the issue to backlog or icebox stops Legion's work on it.");
       expect(reply).toContain(
-        "While Legion runs the issue, Legion's daemon replaces a todo, in_progress, testing, needs_review or retro status with the status of the issue's phase."
+        "While Legion runs an issue, the daemon can update its status to match the current phase."
       );
       expect(reply).not.toContain("undoes");
       expect(reply).not.toContain("leave it alone");
       expect(reply).not.toContain("issue-update");
     }
-    expect(claimed.text).toContain(
-      "Release the claim when you stop. A person's answers, comments and messages on DSP-1 now reach you directly."
-    );
-    expect(released.text).not.toContain("now reach you directly");
+    expect(claimed.text).toContain("Release the claim when you stop.");
+    expect(claimed.text).toContain("You do not need a subscription.");
+    expect(released.text).not.toContain("can notify you directly");
   });
 
   test("dispatch_claim reads an omitted legion_managed_status as not Legion-managed", async () => {
@@ -2993,13 +2991,13 @@ describe("executeDispatchTool", () => {
 
     const claimed = await run({ issue: "DSP-1" });
     expect(claimed.text).toContain("move it to in_progress with dispatch issue-update");
-    expect(claimed.text).not.toContain("Legion's daemon");
+    expect(claimed.text).not.toContain("While Legion runs an issue");
 
     const released = await run({ issue: "DSP-1", release: true });
     expect(released.text).toContain(
-      "DSP-1: claim released; nobody is working it now. Its status is still todo — move it yourself"
+      "DSP-1: no claim is recorded. Its status is still todo — move it yourself"
     );
-    expect(released.text).not.toContain("Legion's daemon");
+    expect(released.text).not.toContain("While Legion runs an issue");
   });
 
   // If this test fails because it is brittle, delete it.
