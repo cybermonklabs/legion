@@ -138,4 +138,25 @@ func TestTheRunnerRecordsEachHTTP429GitHubAnsweredItsGit(t *testing.T) {
 	}
 }
 
+func TestOnlyAPodsRunnerRecordsGitRefusals(t *testing.T) {
+	t.Parallel()
+	tools := map[string]string{"git": "/bin/false"}
+	for name, run := range map[string]Runner{
+		"NewRunner":   NewRunner(procgroup.NoReaper, testTimeout, tools),
+		"NewRunnerIn": NewRunnerIn(procgroup.NoReaper, nil, testTimeout, tools),
+	} {
+		if run.(execRunner).refusals != nil {
+			t.Errorf("%s records git refusals to a host process's standard error", name)
+		}
+	}
+	for name, run := range map[string]Runner{
+		"NewPodRunner":         NewPodRunner(procgroup.NoReaper, nil, testTimeout, tools),
+		"NewPodRunnerEntering": NewPodRunnerEntering(procgroup.NoReaper, testTimeout, tools, nil),
+	} {
+		if run.(execRunner).refusals != os.Stderr {
+			t.Errorf("%s does not record git refusals to its pod's container log", name)
+		}
+	}
+}
+
 var observedAtZero = regexp.MustCompile(`"observed_timestamp_seconds":\d+`)

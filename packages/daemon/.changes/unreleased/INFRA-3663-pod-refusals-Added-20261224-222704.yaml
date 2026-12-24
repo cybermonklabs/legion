@@ -13,7 +13,7 @@ body: |-
   `source` and `resource` `git`, `status` 429, the owner and repository of the remote helper's
   URL, and the installation of the owner's gh directory. A caller that sets `GIT_TRACE2_EVENT`
   itself, and a git outside a worker shim, are left as before. The workspace runner
-  writes the same line to its process's standard error for each such 429 of a git or jj it runs,
+  of a pod process writes the same line to its standard error, the container's log, for each such 429 of a git or jj it runs,
   except a command that names a remote URL other than github.com, such as the git cache's.
 time: 2026-12-24T22:27:04Z
 custom:

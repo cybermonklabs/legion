@@ -160,7 +160,10 @@ type execRunner struct {
 	podGitConfig bool
 	enter        func(*syscall.SysProcAttr)
 	graceNow     func() time.Time
-	refusals     io.Writer
+	// refusals takes a receipt for each 429 GitHub answers a command's git: a pod's process
+	// standard error, which is its container's log. A host runner's may be a helper's own
+	// standard error, which a person reads, so it records none.
+	refusals io.Writer
 }
 
 func NewRunner(start procgroup.Starter, timeout time.Duration, tools map[string]string) Runner {
@@ -172,11 +175,11 @@ func NewRunnerIn(start procgroup.Starter, environ []string, timeout time.Duratio
 }
 
 func NewPodRunner(start procgroup.Starter, environ []string, timeout time.Duration, tools map[string]string) Runner {
-	return execRunner{start: start, timeout: timeout, tools: tools, environ: slices.Clone(environ), podGitConfig: true}
+	return execRunner{start: start, timeout: timeout, tools: tools, environ: slices.Clone(environ), podGitConfig: true, refusals: os.Stderr}
 }
 
 func NewPodRunnerEntering(start procgroup.Starter, timeout time.Duration, tools map[string]string, enter func(*syscall.SysProcAttr)) Runner {
-	return execRunner{start: start, timeout: timeout, tools: tools, enter: enter, podGitConfig: true}
+	return execRunner{start: start, timeout: timeout, tools: tools, enter: enter, podGitConfig: true, refusals: os.Stderr}
 }
 
 func (r execRunner) Timeout() time.Duration {
@@ -261,11 +264,9 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	if hook := exitedHook.Load(); hook != nil && child.ProcessState != nil {
 		(*hook)(command, child.ProcessState)
 	}
-	refusals := r.refusals
-	if refusals == nil {
-		refusals = os.Stderr
+	if r.refusals != nil {
+		recordGitRefusals(r.refusals, command.Argv, stderr.Bytes())
 	}
-	recordGitRefusals(refusals, command.Argv, stderr.Bytes())
 	result := Result{Stderr: stderr.String()}
 	if limited != nil {
 		if limited.tooLarge {

@@ -591,7 +591,7 @@ returned error: 429`, `RPC failed; HTTP 429`, `rate limited, waiting <n> seconds
 `source` and `resource` `"git"`, `status: 429`, `observed_timestamp_seconds`, and the `owner`,
 `repository` and `installation` of the URL of the remote helper that met it. A URL on a host other
 than `github.com` is no receipt. The
-workspace runner writes the same line to its process's standard error for each such 429 of a git
+workspace runner of a pod process (`workspace-init`, `role-init`) writes the same line to its standard error, the container's log, for each such 429 of a git
 or jj it runs, except for a command that names a remote URL other than GitHub's, such as the git
 cache's; it names no installation.
 
