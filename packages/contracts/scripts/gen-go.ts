@@ -2207,6 +2207,9 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/roles_generated.go"),
     rendered: renderEnvoyNativeRolesGo(),
+    language: "go",
+  },
+  {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_chain_generated.go"),
     rendered: renderEnvoyNativeRoleChainGo(),
     language: "go",
