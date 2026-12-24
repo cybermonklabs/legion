@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -92,7 +93,7 @@ func (s *seededTemplate) build(t testing.TB, databaseURL string) error {
 	}
 	testwait.Until(t, "every page of the template's tables all-visible", func() (string, bool) {
 		s.vacuums++
-		if _, err := database.Pool.Exec(ctx, `vacuum (analyze, index_cleanup on)`); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (analyze, index_cleanup on)`); err != nil {
 			t.Fatalf("vacuum the template: %v", err)
 		}
 		var unmarked string
@@ -800,7 +801,7 @@ func vacuumRoster(t *testing.T, database *store.Store) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the log flush before the vacuum: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `vacuum (analyze, index_cleanup on) agent_roster`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (analyze, index_cleanup on) agent_roster`); err != nil {
 		t.Fatalf("vacuum agent_roster: %v", err)
 	}
 }

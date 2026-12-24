@@ -96,24 +96,11 @@ export function BlockedByControl({
         <form
           className="flex min-w-0 flex-wrap items-center gap-2"
           onKeyDown={(event) => {
-            // A press that ends an IME composition gives up what the reader was composing, not
-            // the editor: the form leaves it alone, unmarked, as the key registry does.
-            // Safari's press that ends it, after its compositionend, is the exception: the guard
-            // below marks it, so no enclosing Escape takes it either.
             if (event.key !== "Escape") return;
             if (inputMethodKey(event)) {
-              // The input method's Escape that arrives after its compositionend (Safari's keyCode
-              // 229, `isComposing` false) is marked with preventDefault, so an enclosing Escape that
-              // passes over a press already taken leaves it alone too, as the key registry does
-              // with every input method's key (`shell/keymap.ts`), and the form is not cancelled.
-              // A press still composing is the input method's alone.
               if (!event.nativeEvent.isComposing) event.preventDefault();
               return;
             }
-            // Escape anywhere in the editor, its box, its Save or its Cancel, is Cancel's, and is
-            // held as Cancel is while the save is out. It is marked taken: the page's own Escape,
-            // which closes Details and the phone's Details sheet with it, passes over a press a
-            // control has taken (`shell/keymap.ts`, `useDialog.ts`).
             event.preventDefault();
             close();
           }}

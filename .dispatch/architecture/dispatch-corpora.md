@@ -1,6 +1,6 @@
 ---
 title: Seeded corpora of the issue list and the lists
 parent: dispatch-store
-depends_on: [dispatch-events, dispatch-model, dispatch-refs]
+depends_on: {dispatch-events: build, dispatch-model: runtime, dispatch-refs: runtime}
 paths: [packages/envoy/internal/dispatch/store/storetest/listseed]
 ---

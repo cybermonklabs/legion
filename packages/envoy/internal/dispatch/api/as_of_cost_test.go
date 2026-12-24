@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 var asOfCorpusDerived = []string{
@@ -53,7 +54,7 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 	t.Logf("derived the present tables from corpus.events in %v", time.Since(started).Round(time.Millisecond))
 	started = time.Now()
 	for _, table := range asOfCorpusDerived {
-		if _, err := database.Pool.Exec(ctx, "vacuum analyze public."+table); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze public."+table); err != nil {
 			t.Fatalf("vacuum public.%s: %v", table, err)
 		}
 	}
@@ -76,7 +77,7 @@ func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
 		if err != nil {
 			t.Fatalf("fill %s on the copy an earlier run derived: %v", fill.table, err)
 		}
-		if _, err := database.Pool.Exec(t.Context(), "vacuum analyze public."+fill.table); err != nil {
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public."+fill.table); err != nil {
 			t.Fatalf("vacuum public.%s: %v", fill.table, err)
 		}
 		t.Logf("filled %s on the copy an earlier run derived: %d rows in %v", fill.table, written, time.Since(started).Round(time.Millisecond))

@@ -35,7 +35,7 @@ func (c *ciRepairCensus) drive(t *testing.T, natsClient *bus.Client, database *s
 		t.Fatalf("create %s: %v", bus.DispatchCIDurable, err)
 	}
 	seedCIRepairReceipts(t, natsClient, database.Pool, sha)
-	step, err := ciRepairStep(natsClient, database, app, apiBase, counted)
+	step, err := ciRepairStep(natsClient, database, app, apiBase, counted, bus.Stream)
 	if err != nil || step == nil {
 		t.Fatalf("build the CI repair step: %v, %v", step, err)
 	}
@@ -63,6 +63,11 @@ func seedCIRepairReceipts(t *testing.T, client *bus.Client, pool *store.Pool, sh
 	stream, err := client.NotificationStreamInfo(t.Context())
 	if err != nil || stream.LastSeq < 5 {
 		t.Fatalf("read repair census stream: %+v, %v", stream, err)
+	}
+	if _, err := pool.Exec(t.Context(), `insert into ci_event_positions
+		(durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
+		values ($1, 0, $2, 0, $3, $3)`, bus.DispatchCIDurable, stream.Epoch, stream.Now); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), `insert into ci_loss_recovery
 		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)

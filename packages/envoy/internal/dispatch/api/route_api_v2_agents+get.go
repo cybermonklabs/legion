@@ -10,8 +10,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightUntilPrivate,
 		Read:  declaredRead("GET /api/v1/agents"),
 		Description: "The sessions of Dispatch's copy of the Envoy listener's session list, at most 5 s old: each " +
-			"session as the listener describes it (its state, live or unresponsive" +
-			"), with open_asks, the open asks it asked on open issues and on documents, and " +
+			"session the caller may read. " + agentRosterScope + " Each session as the listener describes it " +
+			"(live or unresponsive), with open_asks, the open asks it asked on open issues and on documents, and " +
 			"last_activity, the time of its newest event, null for none. The newest heartbeat first, then by session " +
 			"id byte for byte. Position: last_seen,session_id, each bound <RFC3339 time>,<session_id>, a session's " +
 			"last_seen (epoch milliseconds in its row) written as an RFC3339 time, read to the millisecond, and its " +

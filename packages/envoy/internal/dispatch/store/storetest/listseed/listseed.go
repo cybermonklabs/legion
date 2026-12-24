@@ -34,10 +34,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// DB is what Seed writes through: a store's pool (store.Pool) and a plain pgx pool are both one.
+// DB is what Seed writes through: a store's pool (store.Pool), a plain pgx pool and a connection are
+// each one.
 type DB interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row
+	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
 const (
@@ -187,11 +189,16 @@ func (s Sizes) check() error {
 
 // Seed writes the corpus sizes describes on a migrated Dispatch database that holds no row of the
 // projects LS and LT (ListsProject and SecondProject), whatever else it holds, and answers what
-// it wrote. It writes each part in a statement of its own, so a failure names the part.
+// it wrote. It writes each part in a statement of its own, so a failure names the part, and each
+// in a transaction of its own whose statement_timeout is off, transaction-local, as
+// storetest.WithoutStatementTimeout sets it: a part is a write of a size no production write is,
+// which the role's default statement_timeout (store.RoleStatementTimeout) would cut on a busy
+// machine.
 func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 	if err := sizes.check(); err != nil {
 		return Corpus{}, err
 	}
+	db = unboundedWrites{db}
 	var now time.Time
 	if err := db.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 		return Corpus{}, fmt.Errorf("listseed: read the database's clock: %w", err)
@@ -271,11 +278,34 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		return Corpus{}, fmt.Errorf("listseed: encode the roster: %w", err)
 	}
 	var stored bool
-	if err := db.QueryRow(ctx, StoreRosterStatement,
-		true, roster, now, rosterTTL.Seconds(), rosterTTL.Seconds(), "", "").Scan(&stored); err != nil {
+	if err := unbounded(ctx, db, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, StoreRosterStatement,
+			true, roster, now, rosterTTL.Seconds(), rosterTTL.Seconds(), "", "").Scan(&stored)
+	}); err != nil {
 		return Corpus{}, fmt.Errorf("listseed: store the roster: %w", err)
 	}
 	return corpus, nil
+}
+
+type unboundedWrites struct{ DB }
+
+func (w unboundedWrites) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	var tag pgconn.CommandTag
+	err := unbounded(ctx, w.DB, func(tx pgx.Tx) error {
+		var err error
+		tag, err = tx.Exec(ctx, sql, arguments...)
+		return err
+	})
+	return tag, err
+}
+
+func unbounded(ctx context.Context, db DB, write func(pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+			return fmt.Errorf("turn the statement_timeout off: %w", err)
+		}
+		return write(tx)
+	})
 }
 
 func rosterSession(i, n int, newest int64) envoy.Session {

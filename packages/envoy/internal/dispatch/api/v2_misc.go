@@ -87,9 +87,16 @@ var agentRosterNotStoredRefusal = apicode.Refusal{Condition: apicode.AgentRoster
 
 const agentRosterNotStoredRetryAfter = int(routeRosterTTL / time.Second)
 
-func agentsPageStatement(order string, ranges ...string) string {
-	reads := make([]string, len(ranges))
+func agentsPageStatement(order, seen string, ranges ...string) string {
+	reads := make([]string, 0, len(ranges)+1)
 	page := make([]string, len(ranges))
+	source, total := "agent_roster", "coalesce(kept.sessions, 0)"
+	if seen != "" {
+		reads = append(reads, `seen as materialized (
+		select r.session_id, r.last_seen from agent_roster r where `+seen+`
+	)`)
+		source, total = "seen", "(select count(*) from seen)"
+	}
 	left := "$1::bigint"
 	for index, condition := range ranges {
 		name := fmt.Sprintf("range%d", index+1)
@@ -97,18 +104,18 @@ func agentsPageStatement(order string, ranges ...string) string {
 		if condition != "" {
 			where = "where " + condition
 		}
-		reads[index] = name + ` as materialized (
-		select r.session_id, r.last_seen from agent_roster r ` + where + `
-		order by ` + order + `
-		limit ` + left + `
-	)`
+		reads = append(reads, name+` as materialized (
+		select r.session_id, r.last_seen from `+source+` r `+where+`
+		order by `+order+`
+		limit `+left+`
+	)`)
 		page[index] = `select session_id, last_seen from ` + name
 		left += ` - (select count(*) from ` + name + `)`
 	}
 	return `
 	with ` + strings.Join(reads, `,
 	`) + `
-	select kept.sent_at, coalesce(kept.sessions, 0), listed.session, coalesce(listed.state, ''),
+	select kept.sent_at, ` + total + `, listed.session, coalesce(listed.state, ''),
 	       coalesce(listed.open_asks, 0), listed.last_activity
 	from (values (true)) as one (present)
 	left join agent_roster_state kept on true
@@ -131,31 +138,49 @@ const (
 	agentsReverseOrder = `r.last_seen, r.session_id collate "C" desc`
 )
 
+type agentsPageStatements struct {
+	every, seen string
+}
+
+func agentsPages(order string, params int, ranges ...string) agentsPageStatements {
+	return agentsPageStatements{
+		every: agentsPageStatement(order, "", ranges...),
+		seen:  agentsPageStatement(order, agentsSeenClause(params+1), ranges...),
+	}
+}
+
 var (
-	agentsFirstPage = agentsPageStatement(agentsListOrder, "")
-	agentsPageAfter = agentsPageStatement(agentsListOrder,
+	agentsFirstPage = agentsPages(agentsListOrder, 1, "")
+	agentsPageAfter = agentsPages(agentsListOrder, 3,
 		`r.last_seen = $2::bigint and r.session_id collate "C" > $3::text`,
 		`r.last_seen < $2::bigint`)
-	agentsPageBefore = agentsPageStatement(agentsReverseOrder,
+	agentsPageBefore = agentsPages(agentsReverseOrder, 3,
 		`r.last_seen = $2::bigint and r.session_id collate "C" < $3::text`,
 		`r.last_seen > $2::bigint`)
-	agentsPageBetween = agentsPageStatement(agentsListOrder,
+	agentsPageBetween = agentsPages(agentsListOrder, 5,
 		`r.last_seen = $2::bigint and r.session_id collate "C" > $3::text and r.session_id collate "C" < $5::text and $2::bigint = $4::bigint`,
 		`r.last_seen = $2::bigint and r.session_id collate "C" > $3::text and $2::bigint > $4::bigint`,
 		`r.last_seen < $2::bigint and r.last_seen > $4::bigint`,
 		`r.last_seen = $4::bigint and r.session_id collate "C" < $5::text and $2::bigint > $4::bigint`)
 )
 
-func pageOfAgents(limit int, after, before *agentPosition) (string, []any) {
+func pageOfAgents(limit int, after, before *agentPosition, seen *agentsSeen) (string, []any) {
+	var statements agentsPageStatements
+	var binds []any
 	switch {
 	case after != nil && before != nil:
-		return agentsPageBetween, []any{limit, after.lastSeen, after.sessionID, before.lastSeen, before.sessionID}
+		statements, binds = agentsPageBetween, []any{limit, after.lastSeen, after.sessionID, before.lastSeen, before.sessionID}
 	case after != nil:
-		return agentsPageAfter, []any{limit, after.lastSeen, after.sessionID}
+		statements, binds = agentsPageAfter, []any{limit, after.lastSeen, after.sessionID}
 	case before != nil:
-		return agentsPageBefore, []any{limit, before.lastSeen, before.sessionID}
+		statements, binds = agentsPageBefore, []any{limit, before.lastSeen, before.sessionID}
+	default:
+		statements, binds = agentsFirstPage, []any{limit}
 	}
-	return agentsFirstPage, []any{limit}
+	if seen == nil {
+		return statements.every, binds
+	}
+	return statements.seen, append(binds, seen.viewer, seen.podIDs, seen.podOwners, seen.person)
 }
 
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +199,12 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	statement, binds := pageOfAgents(query.Limit, after, before)
+	seen, err := s.agentsPageSeen(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	statement, binds := pageOfAgents(query.Limit, after, before, seen)
 	rows, err := s.deps.Store.Pool.Query(r.Context(), statement, binds...)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read a page of agent_roster: %w", err))

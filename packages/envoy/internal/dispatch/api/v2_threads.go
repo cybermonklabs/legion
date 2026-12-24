@@ -150,8 +150,9 @@ type postCorrectionsV2 struct {
 }
 
 type acceptDeliveryStateInput struct {
-	State string       `json:"state"`
-	Actor *model.Actor `json:"actor"`
+	State         string       `json:"state"`
+	Actor         *model.Actor `json:"actor"`
+	FirstHandling string       `json:"first_handling,omitempty"`
 }
 
 type messageRepliesV2Query struct {
@@ -479,6 +480,9 @@ func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentLi
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
+	if basis.sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.sight)
+	}
 	return s.listETag(hash, trees)
 }
 
@@ -714,7 +718,7 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0)
+	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0, body.FirstHandling)
 }
 
 func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messageID, number string) (model.MessageDelivery, bool) {

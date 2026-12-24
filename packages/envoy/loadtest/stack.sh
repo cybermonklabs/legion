@@ -217,6 +217,12 @@ psql_db() {
 
 sql() { psql_db "$1" -At -c "$2"; }
 
+install_commit_trigger() {
+  local text
+  text=$(loadgen trigger-sql) || die "loadgen trigger-sql failed, so commit-trigger.sql cannot go on $1"
+  [ -n "$text" ] || die "loadgen trigger-sql printed nothing, so commit-trigger.sql cannot go on $1"
+  sql "$1" "$text" >/dev/null || die "could not install commit-trigger.sql on $1"
+}
 
 need_stack() { [ -f "$STACK" ] || die "$STACK does not exist; run stack.sh setup first"; }
 
@@ -1059,6 +1065,7 @@ cmd_seed() {
         die "existing seed at $SEED_META was created without --polls; reseed with stack.sh seed --force --polls"
       fi
     fi
+    install_commit_trigger dispatch_seed
     local have
     have=$(sql dispatch_seed 'select count(*) from events')
     if [ -z "$min_events" ] || ((have >= min_events)); then
@@ -1141,6 +1148,7 @@ cmd_reset() {
   stop_one listener
   sql postgres 'drop database if exists dispatch' >/dev/null
   sql postgres 'create database dispatch template dispatch_seed' >/dev/null
+  install_commit_trigger dispatch
   stop_one nats
   start_nats
   start_listener
