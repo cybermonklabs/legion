@@ -120,7 +120,6 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		case raiseErr != nil:
 			err = raiseErr
 		case before > 0:
-			err = awaitReplicasCurrent(ctx, logger, js, stream, config.Replicas)
 		case leaderless(info):
 			err = awaitStreamLeader(ctx, logger, js, afterOpen, stream)
 		}
