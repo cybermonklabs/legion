@@ -913,6 +913,11 @@ test("the drawer opens the same dialog with n", async ({ browser }) => {
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
+    const composeAssets: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (/\/assets\/ComposeDialogBody-[\w-]+\.js$/.test(path)) composeAssets.push(path);
+    });
     await openAgents(page);
     await blurFocus(page);
     await page.keyboard.press("i");
@@ -921,10 +926,12 @@ test("the drawer opens the same dialog with n", async ({ browser }) => {
     const close = drawer.getByRole("button", { name: "Close" });
     await expect(close).toBeFocused();
     await expect(newMessage(drawer)).toBeVisible();
+    expect(composeAssets).toHaveLength(0);
 
     await page.keyboard.press("n");
     const dialog = composeDialog(page);
     await expect(dialog).toBeVisible();
+    expect(composeAssets).toHaveLength(1);
     await pickRecipients(page, [builder.title]);
     await dialog.getByRole("textbox", { name: "Comment" }).fill("Status of the mirror?");
     const answer = answerTo(page, "POST", `/api/v1/agents/${builder.session_id}/messages`);
