@@ -8,7 +8,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 
 import { createPriority, listPriorities, markdownRoundTrip } from "./api";
-import { placeCaretIn } from "./editor";
+import { focusEditable, placeCaretIn } from "./editor";
 import { engineDocument } from "./read-back";
 import { expect, type Locator, type Page, test } from "./test";
 import { withAlice } from "./users";
@@ -195,8 +195,7 @@ async function openDescription(
   await page.setViewportSize(WIDE);
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
-  await editor.focus();
-  await expect(editor).toBeEditable();
+  await focusEditable(editor);
   await expect(editor.locator("li")).toHaveCount(ITEMS.length);
   return { editor, stored };
 }
@@ -255,8 +254,7 @@ test("priority save keeps heading inside its item", async ({ browser }) => {
 
     await page.reload();
     await expect(editor.locator("p").last()).toHaveText(EDITED_TEXT);
-    await editor.focus();
-    await expect(editor).toBeEditable();
+    await focusEditable(editor);
     await soft(page.getByText(UNREADABLE), "the stored text drawn from its markdown").toHaveCount(
       0
     );

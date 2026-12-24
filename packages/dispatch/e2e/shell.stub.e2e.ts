@@ -321,20 +321,27 @@ function requestsOf(page: Page): Request[] {
 async function expectEngineBefore(
   page: Page,
   readPath: string,
-  open: () => Promise<unknown>
+  open: () => Promise<unknown>,
+  readSearch?: string
 ): Promise<Request[]> {
   const sent = requestsOf(page);
+  const isRead = (request: Request) => {
+    const { pathname, search } = new URL(request.url());
+    return (
+      request.method() === "GET" &&
+      pathname === readPath &&
+      (readSearch === undefined || search === readSearch)
+    );
+  };
   const both = Promise.all([
     page.waitForRequest((request) => ENGINE.test(new URL(request.url()).pathname)),
-    page.waitForRequest(
-      (request) => request.method() === "GET" && new URL(request.url()).pathname === readPath
-    ),
+    page.waitForRequest(isRead),
   ]);
   await open();
   await both;
   const started = sent.map((request) => `${request.method()} ${new URL(request.url()).pathname}`);
   const engine = started.findIndex((line) => ENGINE.test(line));
-  const read = started.indexOf(`GET ${readPath}`);
+  const read = sent.findIndex(isRead);
   expect.soft(engine, `${started[engine]} before ${started[read]}`).toBeLessThan(read);
   return sent;
 }
@@ -421,13 +428,19 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
 priorityTest(
   "the priority page fetches the editor's chunk only after the reader focuses its text",
   async ({ page, scene }) => {
-    const sent = requestsOf(page);
     const traffic = await watchLoad(page);
     const editorChunk = /\/assets\/lib-(?!headless-)[^/]+\.js$/;
     const description = page.getByRole("region", { exact: true, name: "Description" });
     const box = description.getByRole("textbox", { exact: true, name: "Description" });
+    const preview = box.getByText(PRIORITY_DESCRIPTION, { exact: true });
+    const editor = box.and(page.locator('[contenteditable="true"]'));
 
-    await page.goto(`/priorities/${scene.priority}`);
+    const sent = await expectEngineBefore(
+      page,
+      "/api/v1/priorities",
+      () => page.goto(`/priorities/${scene.priority}`),
+      ""
+    );
     await expectNothingLater(page, traffic, async () => {
       await expect(
         page.getByRole("heading", { exact: true, level: 1, name: PRIORITY_TITLE })
@@ -441,12 +454,65 @@ priorityTest(
       "no full editor chunk should be requested before Description gets focus"
     ).toEqual([]);
 
+    await preview.scrollIntoViewIfNeeded();
+    const { start, end } = await preview.evaluate((node) => {
+      const text = document.createRange();
+      text.selectNodeContents(node);
+      const lines = Array.from(text.getClientRects());
+      const first = lines[0];
+      const last = lines.at(-1);
+      if (!first || !last || first.width === 0 || last.width === 0) {
+        throw new Error("Description preview has no laid-out text");
+      }
+      return {
+        start: { x: first.left + 1, y: first.top + first.height / 2 },
+        end: { x: last.right + 2, y: last.top + last.height / 2 },
+      };
+    });
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(end.x, end.y, { steps: 5 });
+    await page.mouse.up();
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(PRIORITY_DESCRIPTION);
+    await expect(editor).toHaveCount(0);
+    expect(
+      sent.some((request) => editorChunk.test(new URL(request.url()).pathname)),
+      "selecting preview text should not request the editor"
+    ).toBe(false);
+
+    const at = PRIORITY_DESCRIPTION.indexOf(" before");
+    const inside = await preview.evaluate((node, offset) => {
+      const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      let rest = offset;
+      for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+        const length = text.textContent?.length ?? 0;
+        if (rest < length) {
+          const character = document.createRange();
+          character.setStart(text, rest);
+          character.setEnd(text, rest + 1);
+          const { height, left, top } = character.getBoundingClientRect();
+          return { x: left + 1, y: top + height / 2 };
+        }
+        rest -= length;
+      }
+      throw new Error(`Description preview holds no character at ${offset}`);
+    }, at);
     await Promise.all([
       page.waitForRequest((request) => editorChunk.test(new URL(request.url()).pathname)),
-      box.focus(),
+      page.mouse.click(inside.x, inside.y),
     ]);
-    const editor = box.and(page.locator('[contenteditable="true"]'));
     await expect(editor).toBeFocused();
     await expect(editor).toContainText(PRIORITY_DESCRIPTION);
+
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
+    await page.keyboard.insertText("X");
+    try {
+      expect(await editor.innerText(), "the press's caret").toBe(
+        `${PRIORITY_DESCRIPTION.slice(0, at)}X${PRIORITY_DESCRIPTION.slice(at)}`
+      );
+    } finally {
+      await page.keyboard.press("Backspace");
+    }
+    expect(await editor.innerText()).toBe(PRIORITY_DESCRIPTION);
   }
 );

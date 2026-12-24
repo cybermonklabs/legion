@@ -5,7 +5,14 @@ import { writeFile } from "node:fs/promises";
 
 import { createIssue, createPriority, createProject, getArtifact, getArtifactText } from "./api";
 import { hostedCard } from "./ask-blocks-rows";
-import { documentEditor, openSpec, placeCaret, placeCaretAtEnd, selectEditorQuote } from "./editor";
+import {
+  documentEditor,
+  focusEditable,
+  openSpec,
+  placeCaret,
+  placeCaretAtEnd,
+  selectEditorQuote,
+} from "./editor";
 import { gotoIssue } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -402,8 +409,7 @@ for (const surface of ["document", "priority description"] as const) {
       await page.goto(`/priorities/${priority.id}`);
       editor = page.getByRole("textbox", { exact: true, name: "Description" });
       await expect(editor).toContainText("Charlie");
-      await editor.focus();
-      await expect(editor).toBeEditable();
+      await focusEditable(editor);
       await placeCaretAtEnd(editor);
     }
     await page.keyboard.press("ControlOrMeta+a");
@@ -817,8 +823,7 @@ test("priority description keeps its top-level list item", async ({ page }) => {
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
   await expect(editor).toContainText("Second item");
-  await editor.focus();
-  await expect(editor).toBeEditable();
+  await focusEditable(editor);
   await placeCaretAtEnd(editor);
   await page.keyboard.press("Tab");
   expect.soft(await listItems(editor)).toEqual([
@@ -846,8 +851,7 @@ test("a priority description saves and reopens a renumbered sublist", async ({ p
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
   await expect(editor).toContainText("Third item");
-  await editor.focus();
-  await expect(editor).toBeEditable();
+  await focusEditable(editor);
   await placeCaretAtEnd(editor);
   await page.keyboard.press("Shift+Home");
   await page.keyboard.press("Shift+ArrowUp");
@@ -870,6 +874,7 @@ test("a priority description saves and reopens a renumbered sublist", async ({ p
     description: expect.stringMatching(/\n +1[.)] \*\*Second item\*\*/),
   });
   await page.reload();
+  await focusEditable(editor);
   await expect(editor).toContainText("Second item");
   expect(await listItems(editor)).toEqual(nested);
   await expect(editor.locator("li > ol")).toHaveCount(1);

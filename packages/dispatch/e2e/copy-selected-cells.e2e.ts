@@ -2,6 +2,7 @@
  *  server stores what a paste writes back and keeps each version in the priority's history */
 import { SAVE_AFTER_MS } from "../web/src/features/priorities/InPlaceField";
 import { createPriority, getPriorityHistory, listPriorities } from "./api";
+import { focusEditable } from "./editor";
 import { engineTables } from "./read-back";
 import { spendPageClock } from "./round-trips";
 import { expect, type Locator, type Page, test } from "./test";
@@ -61,8 +62,7 @@ test("a copy of b to d across the short row of a table in a priority's descripti
     const traffic = watchApiRequests(page);
     await page.goto(`/priorities/${priority.id}`);
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
-    await editor.focus();
-    await expect(editor).toBeEditable();
+    await focusEditable(editor);
     await expect
       .poll(
         () => cellsPerRow(editor),

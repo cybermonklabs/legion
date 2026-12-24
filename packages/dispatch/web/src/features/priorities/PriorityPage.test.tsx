@@ -365,6 +365,74 @@ test("the description is the documents' editor, with no action on a selection, a
   expect(patch).toHaveBeenCalledTimes(1);
 });
 
+const PARTIES =
+  "Ask [@dana](dispatch://person/dana@example.test), then " +
+  "dispatch://person/dana@example.test first.";
+
+function referenceTitles(element: Element): string[] {
+  return Array.from(element.querySelectorAll(".dispatch-reference"), (title) =>
+    [
+      title.tagName,
+      title.getAttribute("role"),
+      title.getAttribute("data-dispatch-href"),
+      title.textContent,
+    ].join(" | ")
+  );
+}
+
+test("before the editor arrives the description draws the parties and references the priorities read leaves unnamed as the editor draws them", async () => {
+  const { description, writtenElsewhere } = page("rocq-lean", [], true, "", undefined, () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["users"], [{ login: "dana@example.test" }]);
+    return client;
+  });
+  const box = await descriptionBox();
+  expect(await within(box).findByText("Speedruns run again.")).toBeDefined();
+  writtenElsewhere({ description: PARTIES });
+  const drawn = await waitFor(() => {
+    const titles = referenceTitles(box);
+    expect(titles, "the two references written in the text, drawn").toHaveLength(2);
+    return titles;
+  });
+  const { box: editor } = await description();
+  await waitFor(() => expect(referenceTitles(editor)).toEqual(drawn));
+});
+
+test("a press on a task's box before the editor arrives ticks that task once it has", async () => {
+  const user = userEvent.setup();
+  const { description, writtenElsewhere } = page();
+  const box = await descriptionBox();
+  expect(await within(box).findByText("Speedruns run again.")).toBeDefined();
+  writtenElsewhere({ description: "- [ ] Ship it\n- [ ] Check it" });
+  const boxes = await waitFor(() => {
+    const found = within(box).getAllByRole("checkbox");
+    expect(found).toHaveLength(2);
+    return found;
+  });
+  const pressed = boxes[1];
+  if (pressed === undefined) throw new Error("no second task box");
+  await user.click(pressed);
+  const { box: editor, handle } = await description();
+  await waitFor(() =>
+    expect(
+      within(editor)
+        .getAllByRole("checkbox")
+        .map((task) => (task as HTMLInputElement).checked)
+    ).toEqual([false, true])
+  );
+  expect(handle.getMarkdown()).toMatch(/\[ \] Ship it\n[^\n]*\[x\] Check it/);
+});
+
+test("keys typed before the editor arrives are written into it once it has", async () => {
+  const { description } = page();
+  const box = await descriptionBox();
+  const { handle } = await description(() => {
+    fireEvent.keyDown(box, { key: "H" });
+    fireEvent.keyDown(box, { key: "i" });
+  });
+  expect(handle.getMarkdown()).toContain("Speedruns run again.Hi");
+});
+
 test("the reader's description kept beside the editor outlives the disclosure closing, and is written when they use it", async () => {
   const user = userEvent.setup();
   const { description, editors, patch, writtenElsewhere } = page();

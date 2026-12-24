@@ -13,6 +13,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { itemWords, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createPriority, listPriorities } from "./api";
+import { focusEditable } from "./editor";
 import { type Item, listItems } from "./list-items";
 import { expect, type Locator, test } from "./test";
 
@@ -67,8 +68,7 @@ async function openPriorityDescription(
   });
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
-  await editor.focus();
-  await expect(editor).toBeEditable();
+  await focusEditable(editor);
   const stored = async () =>
     (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description ?? "";
   return {
@@ -109,6 +109,7 @@ for (const [label, name, selector, block] of [
     await editor.blur();
     expect((await saved).ok()).toBe(true);
     await page.reload();
+    await focusEditable(editor);
     await expect(editor).toContainText("Parent");
     expect(await listItems(editor)).toEqual(nested);
     await expect(editor.locator(`li li ${selector}`)).toHaveCount(1);

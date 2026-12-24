@@ -4,7 +4,7 @@
  *  comment, on today's page and as a row of the new page, is drawn from the display tree the
  *  server sends for it; and each hover card reads the reference's target from the server. */
 import { createComment, createIssue, createPriority, createProject, editArtifact } from "./api";
-import { documentEditor, openSpec } from "./editor";
+import { documentEditor, focusEditable, openSpec } from "./editor";
 import { DESKTOP, focusRow, nodeRow, openIssue, rowWords } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { expandedComment } from "./reference-surfaces";
@@ -132,10 +132,17 @@ test("a link whose words hold a mark is one link on today's page, in the documen
     await expectSpecCard(page, specLink, issue.key, "the spec's editor");
 
     await page.goto(`/priorities/${priority.id}`);
+    const description = page.getByRole("textbox", { exact: true, name: "Description" });
     await expectOneLink(
-      page.getByRole("textbox", { exact: true, name: "Description" }),
+      description,
       issue.key,
       "the priority's Description preview drew the marked link"
+    );
+    await focusEditable(description);
+    await expectOneLink(
+      description,
+      issue.key,
+      "the priority's Description editor drew the marked link"
     );
   } finally {
     await today.close();
