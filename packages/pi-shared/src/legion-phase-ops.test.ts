@@ -308,7 +308,7 @@ test("a tester's step completion beside an open check of its role sends its repo
 });
 
 // If this test fails because it is brittle, delete it.
-test("the phase ops' fields, as a host declares them, are every field of every op, each optional, from the host's Zod", () => {
+test("the host exposes every phase field, with typed wait fields only on A2", () => {
   const declared = z.toJSONSchema(z.object({ op: z.enum(PHASE_OPS), ...phaseOpParameters(z) }));
   expect(declared).toMatchObject({
     properties: {
@@ -339,7 +339,11 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       .flatMap((option) => Object.keys(option.shape))
       .filter((f) => f !== "op")
   );
-  expect(Object.keys(phaseOpParameters(z)).sort()).toEqual([...fields].sort());
+  const common = Object.keys(phaseOpParameters(z));
+  const typed = Object.keys(typedWaitParameters(z));
+  expect(typed.sort()).toEqual(["endsOn", "waitId"]);
+  expect(common.filter((field) => typed.includes(field))).toEqual([]);
+  expect([...common, ...typed].sort()).toEqual([...fields].sort());
 });
 
 test("each op refuses its arguments whole before any daemon request, naming every problem", async () => {

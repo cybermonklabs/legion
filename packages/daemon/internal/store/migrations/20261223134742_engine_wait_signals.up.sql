@@ -1,5 +1,11 @@
--- This migration carries no way back: an earlier daemon ignores the table
--- and index. Keep projected wait events so an upgrade can read them again.
+-- Way back, with every daemon sharing this database stopped: settle outstanding
+-- engine waits and back up the database first. The way back discards the stored
+-- signals, including session receipts that could satisfy a later wait.
+--
+-- begin;
+-- drop table if exists engine_wait_signals;
+-- delete from schema_version where version = 20261223134742;
+-- commit;
 
 create table if not exists engine_wait_signals (
     project text not null,
