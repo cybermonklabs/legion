@@ -2181,31 +2181,30 @@ func (a *Attributor) RefreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time,
 ) error {
-	_, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, messages, repoFull, number, now, false)
+	_, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, messages, repoFull, number, now, headReadMode{})
 	return err
 }
 
 // FreshHead is one pull request as a read of GitHub answered it a moment ago, after its row was stored.
 type FreshHead struct {
 	PullRequestHead
-	HeadRepository       string
-	Locked               bool
-	BaseArchived         bool
-	CommitReadUnanswered bool
+	HeadRepository        string
+	Locked                bool
+	BaseArchived          bool
+	CloseCommitReadFailed bool
+	CommitReadUnanswered  bool
 }
 
 // FromFork reports whether the head is outside the pull request's own repository, including a deleted fork.
 func (h FreshHead) FromFork() bool { return !headInOwnRepository(h.Repo, h.HeadRepository) }
 
-// FreshPullRequestHead reads and stores a pull request with the App's read token.
-// If it only stamps an existing row, it returns no head and false.
 // Callers can recognize rate limits with githubapp.AsRateLimit. Its reads wait between their
 // tries on the Attributor's page clock, as RefreshPullRequestHead's do.
 func (a *Attributor) FreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
 ) (FreshHead, bool, error) {
-	read, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, nil, repoFull, number, now, false)
+	read, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, nil, repoFull, number, now, headReadMode{forClose: true})
 	return read.head, read.answered, err
 }
 
@@ -2217,7 +2216,7 @@ func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time, owedRead bool,
 ) (attributed bool, err error) {
-	read, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, owedRead)
+	read, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, headReadMode{owedRead: owedRead})
 	return read.answered && read.head.AttributionComplete, err
 }
 
@@ -2227,13 +2226,18 @@ type headRefresh struct {
 	refusal  error
 }
 
+type headReadMode struct {
+	owedRead bool
+	forClose bool
+}
+
 func (a *Attributor) freshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
-	messages *CommitMessageReads, repoFull string, number int, now time.Time, owedRead bool,
+	messages *CommitMessageReads, repoFull string, number int, now time.Time, mode headReadMode,
 ) (headRefresh, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now)
+	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now, mode.forClose)
 	if stamp {
-		if !owedRead && a.servesWindow(repoFull) {
+		if !mode.owedRead && a.servesWindow(repoFull) {
 			return headRefresh{refusal: read.refusal}, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, now))
 		}
 		return headRefresh{refusal: read.refusal}, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, now))
@@ -2242,7 +2246,7 @@ func (a *Attributor) freshPullRequestHead(
 		return headRefresh{}, err
 	}
 	head := &read.head
-	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
+	head.windowAttributionPending = !mode.owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
 	if err := UpsertPullRequestHead(ctx, pool, broker, *head); err != nil {
 		return headRefresh{}, err
@@ -2252,11 +2256,13 @@ func (a *Attributor) freshPullRequestHead(
 	}
 	return headRefresh{
 		head: FreshHead{
-			PullRequestHead:      *head,
-			HeadRepository:       read.headRepo,
-			Locked:               read.locked,
-			BaseArchived:         read.baseArchived,
-			CommitReadUnanswered: read.commitReadUnanswered,
+			PullRequestHead:       *head,
+			HeadRepository:        read.headRepo,
+			Locked:                read.locked,
+			BaseArchived:          read.baseArchived,
+			CloseCommitReadFailed: read.closeCommitReadErr != nil,
+			CommitReadUnanswered: read.commitReadUnanswered ||
+				(read.closeCommitReadErr != nil && !commitReadRefusedForGood(read.closeCommitReadErr)),
 		},
 		answered: true,
 	}, nil
@@ -2270,13 +2276,14 @@ type headRead struct {
 	readVia              string
 	commitReadRefused    bool
 	commitReadUnanswered bool
+	closeCommitReadErr   error
 	locked               bool
 	baseArchived         bool
 }
 
 func (a *Attributor) readPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client,
-	messages *CommitMessageReads, repoFull string, number int, now time.Time,
+	messages *CommitMessageReads, repoFull string, number int, now time.Time, forClose bool,
 ) (headRead, bool, error) {
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
@@ -2311,6 +2318,16 @@ func (a *Attributor) readPullRequestHead(
 	if err != nil {
 		return headRead{}, false, err
 	}
+	var closeCommitReadErr error
+	if forClose && attributed.ownHead && attributed.named && attributed.rank == rankSingleTitle {
+		_, closeCommitReadErr = messages.read(ctx, waits, client, func() (string, error) { return token, nil }, owner, repo, number)
+		if limited, ok := githubapp.AsRateLimit(closeCommitReadErr); ok {
+			return headRead{}, false, limited
+		}
+		if closeCommitReadErr != nil {
+			githubreads.NoteFailuref(ctx, "read commits before closing %s PR #%d: %w", repoFull, number, closeCommitReadErr)
+		}
+	}
 	checkedAt := &now
 	if attributed.commitReadUnanswered && readVia == "" {
 		checkedAt = nil
@@ -2331,6 +2348,7 @@ func (a *Attributor) readPullRequestHead(
 		baseArchived:         payload.Base.Repo.Archived,
 		commitReadRefused:    attributed.commitReadRefused,
 		commitReadUnanswered: attributed.commitReadUnanswered,
+		closeCommitReadErr:   closeCommitReadErr,
 	}, false, nil
 }
 
@@ -2342,7 +2360,7 @@ func (a *Attributor) ReadPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time, answers HeadAnswers,
 ) (CommitPulls, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, a.waits, pool, client, messages, repoFull, number, now)
+	read, stamp, err := a.readPullRequestHead(ctx, a.waits, pool, client, messages, repoFull, number, now, false)
 	if !stamp {
 		if err != nil {
 			return CommitPulls{}, err

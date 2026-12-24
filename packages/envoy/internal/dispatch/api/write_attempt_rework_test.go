@@ -90,8 +90,9 @@ var attemptReworkReasons = map[guardSite]string{
 }
 
 var attemptReadBoundaries = map[guardSite]string{
-	{"api", "server.optionalActor"}:       "The route middleware resolves and caches the writer's identity before attempts, including the broker's proof check and upstream discovery.",
-	{"routes", "router.browserPrincipal"}: "The GitHub link writes resolve and cache the browser principal before attempts (resolveWriteMountPrincipal), including the issuer refresh and discovery that Login can make.",
+	{"api", "server.optionalActor"}:                               "The route middleware resolves and caches the writer's identity before attempts, including the broker's proof check and upstream discovery.",
+	{"routes", "router.browserPrincipal"}:                         "The GitHub link writes resolve and cache the browser principal before attempts (resolveWriteMountPrincipal), including the issuer refresh and discovery that Login can make.",
+	{guardModule + "internal/bus", "Client.DirectSendReceivedAt"}: "A stale accept reads the direct Send's origin and handled records and the stream's id over NATS after rolling back its transaction, under its own bound; the read writes nothing, so an attempt that reads them again changes nothing, and a connection it opens is the client's, not the attempt's.",
 }
 
 const goHandoff = "go statement"

@@ -6,13 +6,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
+var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGiven, Code: apicode.InvalidJSON}
+
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Auth: authAny,
 		Sight: sightPath,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
-			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?} as every ask read carries " +
-			"it: rewriting while the rewrite runs. One rewrite of an ask runs at a time: a request while one runs starts none " +
+			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +
+			"ask read carries it: rewriting while the rewrite runs. A Rewrite with the person's own instructions is POST " +
+			"/asks/{id}/instructed-rewrites. One rewrite of an ask runs at a time: a request while one runs starts none " +
 			"(started false) and gets that run's result. The rewrite reads Dispatch's record and is applied as soon as the " +
 			"model answers. Where the session that asked it is live and its host advertises btw, Dispatch also sends it one " +
 			"side question, as a message on its own conversation, unless a run before still waits for the answer to one, " +
@@ -24,12 +27,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"each option's id, and is a quiet ask.edited from Dispatch holding the old wording, who asked, and whether the " +
 			"agent's answer was read; a refine's ask.edited also holds the agent's own wording as rewrite.original. A " +
 			"refine is an edit: an answer to the wording before it is 409 ASK_EDITED. ask.rewriting, " +
-			"ask.edited and ask.rewrite_failed reach no session as a card. An attempt that has read the ask and its " +
+			"ask.edited and ask.rewrite_failed reach no session as a card. It takes no body: an empty one, or one of " +
+			"white space alone, is the Rewrite, and one that holds anything else is 400 INVALID_JSON, naming what it " +
+			"holds and, where that is instructions, POST /asks/{id}/instructed-rewrites, before the ask is read: it " +
+			"starts no run. An attempt that has read the ask and its " +
 			"project records the request as rewrite_requested after its transaction ends, even on error, unless it ends " +
 			"in its own transaction conflict. A request whose attempts all conflict answers 503 WRITE_CONFLICT, " +
 			"starts no rewrite and records no row. A " +
 			"question that is not open is 409 ASK_NOT_OPEN, an approval request 409 ASK_KIND_FIXED, and an id no ask has " +
-			"404 NOT_FOUND. An ask held in, anchored to or owned by a deleted document is 410 ARTIFACT_DELETED, naming " +
+			"404 NOT_FOUND, as is an ask of a project the caller does not read. An ask held in, anchored to or " +
+			"owned by a deleted document is 410 ARTIFACT_DELETED, naming " +
 			"who deleted it and when, before any model call. It needs the person scope, and with no model group for Rewrite and Define " +
 			"(DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 " +
 			"TEST_MODEL_REFUSED but on a server with its test hooks that lists the model it names (DISPATCH_TEST_MODELS).",
@@ -41,7 +48,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,
-			rewriteNotOpenRefusal, rewriteApprovalRefusal, documentDeletedRefusal,
+			rewriteNotOpenRefusal, rewriteApprovalRefusal, documentDeletedRefusal, plainRewriteBodyRefusal,
 		},
 	}
 })

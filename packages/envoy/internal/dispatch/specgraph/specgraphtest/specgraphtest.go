@@ -5,39 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"strings"
-	"testing"
 	"testing/fstest"
-
-	"github.com/sjawhar/envoy/testexec"
 )
-
-func PutTree(t *testing.T, dir string, files map[string]string) {
-	t.Helper()
-	for path, entry := range files {
-		kind, value, _ := strings.Cut(entry, " ")
-		full := filepath.Join(dir, path)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		var err error
-		switch kind {
-		case "file":
-			err = os.WriteFile(full, []byte(value), 0o644)
-		case "exec":
-			err = testexec.WriteFile(full, []byte(value), 0o755)
-		case "link":
-			err = os.Symlink(value, full)
-		default:
-			t.Fatalf("an entry of kind %q", kind)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-}
 
 var subjectRead = map[string]struct{ member, value, other string }{
 	"production": {"deploy", "d1", "graph_tx"},
