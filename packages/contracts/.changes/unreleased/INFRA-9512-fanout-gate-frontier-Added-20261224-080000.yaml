@@ -7,7 +7,7 @@ body: |-
   optional `ends_frontier_at`, the time at or before every source whose end checks the partition's
   holds defer; `FANOUT_CHECKPOINT_MAX_BYTES` rises from 1780 to 1832 and
   `FANOUT_CHECKPOINT_CODEC_VERSION` from 2 to 3. A decoder of the earlier release keeps either
-  field as an unknown field only while the whole value fits its own bound.
+  field as an unknown field and writes it back unchanged.
 time: 2026-12-24T08:00:00Z
 custom:
     Issue: INFRA-9512

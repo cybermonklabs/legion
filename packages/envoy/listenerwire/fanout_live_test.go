@@ -160,11 +160,11 @@ func TestTheLargestFanoutOwnerEncodesWithinItsStatedBytes(t *testing.T) {
 	requireFanoutRefused(t, "an owner whose damaged stream identity is one byte past its bound", longer)
 }
 
-// The largest owner with no gate encodes to exactly 587 bytes, the bound a release that does not
-// know the gate holds the whole value to, and FanoutOwnerMaxBytes is those bytes and the gate field
-// at its longest, written out here: the bound rises by the gate alone, and the owner with its gate
-// encodes to the owner without it and that field. A gate whose envoy_session_marks or envoy_fanout
-// identity is one byte past StreamIDMaxBytes, or whose term is 0, is refused.
+// The largest owner with no gate encodes to exactly 587 bytes, and FanoutOwnerMaxBytes is those
+// bytes and the gate field at its longest, written out here: the bound rises by the gate alone, and
+// the owner with its gate encodes to the owner without it and that field. A gate whose
+// envoy_session_marks or envoy_fanout identity is one byte past StreamIDMaxBytes, or whose term is
+// 0, is refused.
 func TestTheLargestFanoutOwnerWithAGateEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	const withoutGateMaxBytes = 587
