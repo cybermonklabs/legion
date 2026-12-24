@@ -19,7 +19,7 @@ import (
 func TestCodeSurvivalLive(t *testing.T) {
 	ctx := t.Context()
 	live := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	live.Migrate(t)
+	live.MigrateSchema(t)
 	const user = "events_code_survival"
 	const password = "code-survival-test"
 	login := telemetry.Login{User: user, Password: password}
