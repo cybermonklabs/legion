@@ -67,10 +67,7 @@ func answersCarryTheRevisionAndTheStoredClosingMark(t *testing.T) {
 	}{{"PUB", false}, {"PRIV", false}, {"CLOSE", true}} {
 		reads := f.answersOf(t, f.handler, project.key)
 		for _, path := range visibilityAnswerPaths {
-			request := path.request(t, f, project.key)
-			response := httptest.NewRecorder()
-			f.handler.ServeHTTP(response, request)
-			if answer, ok := visibilityAnswerOf(t, path.name+": "+request.Method+" "+request.URL.String(), response); ok {
+			if answer, ok := f.answerAlone(t, path.name, f.handler, path, project.key); ok {
 				reads = append(reads, answer)
 			}
 		}

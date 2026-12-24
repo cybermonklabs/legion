@@ -142,8 +142,7 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 	if got := changedAtOf(t, database.Pool, "PUB"); got != nil {
 		t.Fatalf("PUB's channels time before any write = %v, want null", got)
 	}
-	server := viewerArg(t, *model.ServerViewer)
-	if read, err := ReadProject(ctx, database.Pool, "PUB", server); err != nil || read.SlackChannelsChangedAt != nil {
+	if read, err := ReadProject(ctx, database.Pool, "PUB"); err != nil || read.SlackChannelsChangedAt != nil {
 		t.Fatalf("ReadProject of PUB before any write = %+v, %v; want its channels time null", read, err)
 	}
 
@@ -160,7 +159,7 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 	if payload, ok := event.Payload.(model.ProjectAccessEventPayload); !ok || payload.Change != model.AccessSlackChannelsChanged {
 		t.Errorf("the write's project.access_changed = %#v, want the slack_channels change", event.Payload)
 	}
-	read, readErr := ReadProject(ctx, database.Pool, "PUB", server)
+	read, readErr := ReadProject(ctx, database.Pool, "PUB")
 	membership, answerErr := Answer(ctx, database.Pool, "PUB", "")
 	for _, carried := range []struct {
 		name string

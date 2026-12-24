@@ -60,7 +60,7 @@ func RaiseWrittenAnswer(ctx context.Context, tx pgx.Tx, key string, above int64)
 	if _, err := raiseVisibilityRevision(ctx, tx, key, above); err != nil {
 		return model.ProjectAccess{}, err
 	}
-	return readProjectWritten(ctx, tx, key)
+	return ReadProject(ctx, tx, key)
 }
 
 // RaiseEveryVisibilityRevision raises every project's revision above its last value and the

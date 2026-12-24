@@ -148,9 +148,9 @@ func (f visibilityFieldsFixture) listWithNoAnswer(t *testing.T, key, login strin
 	}
 }
 
-func (f visibilityFieldsFixture) answerAlone(t *testing.T, step string, handler http.Handler, path visibilityAnswerPath) (visibilityFieldsAnswer, bool) {
+func (f visibilityFieldsFixture) answerAlone(t *testing.T, step string, handler http.Handler, path visibilityAnswerPath, key string) (visibilityFieldsAnswer, bool) {
 	t.Helper()
-	request := path.request(t, f, "PRIV")
+	request := path.request(t, f, key)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return visibilityAnswerOf(t, step+": "+request.Method+" "+request.URL.String(), response)
@@ -199,7 +199,7 @@ func anAnswerBelowTheFloorRaisesTheRow(t *testing.T, path visibilityAnswerPath) 
 	wantFloorUnset(t, f)
 	floor := f.floorAboveTheClock(t, "PRIV")
 
-	answer, ok := f.answerAlone(t, "step 3: A's answer, with A's floor for PRIV a minute past the database clock", f.handler, path)
+	answer, ok := f.answerAlone(t, "step 3: A's answer, with A's floor for PRIV a minute past the database clock", f.handler, path, "PRIV")
 	if !ok {
 		return
 	}
@@ -214,7 +214,7 @@ func anAnswerIsRecordedAsServed(t *testing.T, path visibilityAnswerPath) {
 	f := newPathFixture(t)
 	wantFloorUnset(t, f)
 
-	answer, ok := f.answerAlone(t, "step 2: A's answer", f.handler, path)
+	answer, ok := f.answerAlone(t, "step 2: A's answer", f.handler, path, "PRIV")
 	if !ok {
 		return
 	}

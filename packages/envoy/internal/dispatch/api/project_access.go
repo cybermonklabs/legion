@@ -36,7 +36,7 @@ func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	read := func(ctx context.Context) (projectAccessRead, error) {
-		record, err := access.ReadProject(ctx, pool, key, access.VisibilityArgument(*model.ServerViewer))
+		record, err := access.ReadProject(ctx, pool, key)
 		return projectAccessRead{record: record}, err
 	}
 	if !s.adminReaches(r, viewer, key) {

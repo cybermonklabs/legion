@@ -62,7 +62,7 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			if event.Type != "project.access_changed" || event.ProjectKey == nil || *event.ProjectKey != project || !ok || withoutRankRevision(t, database, payload) != want {
 				t.Fatalf("appended %s on %v payload %+v, want project.access_changed on %s carrying %+v and its rank revision alone", event.Type, event.ProjectKey, event.Payload, project, want)
 			}
-			access, err := ReadProject(ctx, database.Pool, project, viewerArg(t, *model.ServerViewer))
+			access, err := ReadProject(ctx, database.Pool, project)
 			if err != nil || !holds(access) || access.Visibility != visibility {
 				t.Fatalf("%s's access after the write = %+v, %v", project, access, err)
 			}

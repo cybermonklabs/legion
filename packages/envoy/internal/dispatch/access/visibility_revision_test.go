@@ -24,7 +24,6 @@ const aheadOfTheClock = int64(1_000_000_000_000)
 
 func TestVisibilityRevisionRule(t *testing.T) {
 	ctx := context.Background()
-	viewer := viewerArg(t, *model.ServerViewer)
 
 	t.Run("an insert's revision is above the clock read before it", func(t *testing.T) {
 		database := seedAccess(t)
@@ -104,7 +103,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		}
 		dropStateRow(t, database, "PRIV")
 		before := revisionsOf(t, database)
-		if _, err := ReadProject(ctx, database.Pool, "PRIV", viewer); !errors.Is(err, ErrProjectVisibilityStateMissing) || !strings.Contains(err.Error(), "PRIV") {
+		if _, err := ReadProject(ctx, database.Pool, "PRIV"); !errors.Is(err, ErrProjectVisibilityStateMissing) || !strings.Contains(err.Error(), "PRIV") {
 			t.Errorf("ReadProject(PRIV) = %v, want ErrProjectVisibilityStateMissing naming PRIV", err)
 		}
 		if _, err := Answer(ctx, database.Pool, "PRIV", carol); !errors.Is(err, ErrProjectVisibilityStateMissing) || !strings.Contains(err.Error(), "PRIV") {
@@ -315,7 +314,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		reads := 0
 		read := func(ctx context.Context) (model.ProjectAccess, error) {
 			reads++
-			return ReadProject(ctx, database.Pool, "PUB", viewer)
+			return ReadProject(ctx, database.Pool, "PUB")
 		}
 		ending, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer cancel()
@@ -338,7 +337,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		served := NewServedRevisions()
 		served.MarkReady()
 		readBelowTheFloor(t, database, served, "PUB", func(ctx context.Context) (model.ProjectAccess, error) {
-			return ReadProject(ctx, database.Pool, "PUB", viewer)
+			return ReadProject(ctx, database.Pool, "PUB")
 		}, accessRevision, func(answer model.ProjectAccess) bool { return answer.Closing }, true)
 		readBelowTheFloor(t, database, served, "PRIV", func(ctx context.Context) (model.AccessAnswer, error) {
 			return Answer(ctx, database.Pool, "PRIV", carol)
@@ -348,7 +347,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		reads := 0
 		answer, err := ReadAtServedRevision(ctx, served, database.Pool, "OTHER", accessRevision, func(ctx context.Context) (model.ProjectAccess, error) {
 			reads++
-			return ReadProject(ctx, database.Pool, "OTHER", viewer)
+			return ReadProject(ctx, database.Pool, "OTHER")
 		})
 		if err != nil || reads != 1 || answer.VisibilityRevision != held {
 			t.Errorf("ReadAtServedRevision(OTHER), never served = revision %d, %v after %d reads, want its row's %d after one read and no raise", answer.VisibilityRevision, err, reads, held)

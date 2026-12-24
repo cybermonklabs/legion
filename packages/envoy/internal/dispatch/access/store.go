@@ -190,11 +190,11 @@ func lockProject(ctx context.Context, tx pgx.Tx, key string) error {
 	return store.LockOwner(ctx, tx, store.ProjectOwner(key))
 }
 
-// ReadProject answers who may see project key and who changes that, as viewer reads it: viewer is
-// the visibility argument every read binds (refs.VisibilityArg), and a project it does not see
-// answers ErrProjectNotFound, exactly as a key no project holds.
-func ReadProject(ctx context.Context, q store.Queryer, key string, viewer any) (model.ProjectAccess, error) {
-	access, _, err := readProject(ctx, q, key, "$2::jsonb", key, viewer)
+// ReadProject answers who may see project key and who changes that, whoever may see it. An access
+// write answers with it inside the write, after the owner's check under the project's lock, so a
+// writer who gave the project away is still told what they wrote.
+func ReadProject(ctx context.Context, q store.Queryer, key string) (model.ProjectAccess, error) {
+	access, _, err := readProject(ctx, q, key, "", key)
 	return access, err
 }
 
@@ -205,14 +205,6 @@ func ReadProject(ctx context.Context, q store.Queryer, key string, viewer any) (
 // narrowed to restricted is answered as restricted.
 func ReadProjectForCredential(ctx context.Context, q store.Queryer, key string, credential []byte) (model.ProjectAccess, bool, error) {
 	return readProject(ctx, q, key, ResolveArgumentSQL("$2"), key, credential)
-}
-
-// readProjectWritten is ReadProject for an access write's own answer: it runs inside the write,
-// after the owner's check under the project's lock, and answers what the write left whoever may
-// see the project now, so a writer who gave the project away is still told what they wrote.
-func readProjectWritten(ctx context.Context, q store.Queryer, key string) (model.ProjectAccess, error) {
-	access, _, err := readProject(ctx, q, key, "", key)
-	return access, err
 }
 
 // readProject reads the access of project key as the visibility argument viewer computes sees it,
@@ -302,7 +294,7 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("read the owner of project %s: %w", key, err)
 	}
 	if previous == login {
-		access, err := readProjectWritten(ctx, tx, key)
+		access, err := ReadProject(ctx, tx, key)
 		return access, model.Event{}, err
 	}
 	if err := updateProject(ctx, tx, key, `update projects set owner = $2 where key = $1`, login); err != nil {
@@ -786,7 +778,7 @@ func NamesPerson(ctx context.Context, tx pgx.Tx, key, email string) (bool, error
 // write answers. principal is the person or group a list change added or removed, the person an
 // owner change took the project from (empty when it had none), and empty for any other change.
 func appendProjectChange(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, change, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
-	access, err := readProjectWritten(ctx, tx, key)
+	access, err := ReadProject(ctx, tx, key)
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
