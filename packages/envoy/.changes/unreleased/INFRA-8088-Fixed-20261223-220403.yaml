@@ -10,7 +10,9 @@ body: |-
   the new `hold.Config.AskTimeout` to 100 ms and its route bound to 2.6 s, and checks that the
   hold's ask and the member-kind read each end at their deadline. Each bound still ends unarmed on
   the wall clock. A zero field keeps the 3 s bound, and no config file, flag or environment
-  variable sets these fields.
+  variable sets these fields. The package's test fixtures also generate each issuer's RSA signing
+  key once per test binary instead of once per fixture: `oauth_test_shard_2` generated 194 such
+  keys a run, and now generates 8.
 time: 2026-12-23T22:04:03Z
 custom:
   Issue: INFRA-8088
