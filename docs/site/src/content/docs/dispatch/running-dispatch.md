@@ -189,8 +189,15 @@ While Dispatch can still answer the broker, a broker or listener can serve a cac
 If Dispatch itself is unreachable, the broker can continue to serve its last saved not-held answer beyond that window, subject to any deadline in that answer.
 See [`Standing`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/identity/standing.go) and [`Gate.unasked`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/cipher/hold/hold.go).
 
+If a stored refresh token cannot be opened under domain sign-in, Dispatch also holds the person's credentials once the last confirmation is 24 hours old.
+This can happen if `DISPATCH_SIGNING_KEY` no longer includes the key used to seal the token.
+Keep the previous key during rotation.
+If it was removed by mistake and is safe to use, restore it on every replica and let Dispatch confirm the person again.
+If the key cannot be restored, ask the person to sign in again.
+
 Signing out ends browser sessions but does not revoke personal tokens or broker credentials.
-Dispatch keeps the refresh token only for membership checks while the person still has access that outlasts the browser, or when Dispatch cannot determine whether they have that access.
+Dispatch keeps the refresh token only for membership checks while the person has an unrevoked personal token, a live broker credential, an exchange entry or a pod-account mapping, or when it cannot check whether the access is gone.
+An unrevoked personal token counts even after it expires.
 It does not use the kept token to start another browser session.
 See [`authLogout`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/routes/router.go).
 
@@ -242,14 +249,17 @@ See [`testHookBool`](https://github.com/cybermonklabs/legion/blob/main/packages/
 
 ### When another Google account takes an address
 
-If the address still has access that can outlast the browser session, the new Google account can sign in, but Dispatch holds the address's personal tokens and broker credentials.
+The new Google account can sign in, but Dispatch holds the address's personal tokens and broker credentials if the earlier account still has access or Dispatch cannot check it.
+A broker outage or a broker version without `GET /v1/person-access` can cause this hold even when no earlier credentials remain.
 The new browser session can still remove access, but creating a personal token, changing its scopes, or approving or denying a machine login or machine sign-in code returns `401 MEMBERSHIP_HELD`.
 See [`TestAnotherAccountAtAnAddressHoldsItWhileTheEarlierAccessLasts`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/another_account_test.go).
 
 Ask the person who now owns the address to use their new browser session for the first three steps.
 The old account's browser session no longer works, and the self-service controls use the signed-in address, not an unrelated operator's address.
 
-1. In **Settings → Agent tokens**, revoke the earlier person's personal tokens, including read-only tokens.
+1. In **Settings → Agent tokens**, revoke the earlier person's live personal tokens, including read-only tokens.
+   Expiry does not count as revocation, and Settings offers no **Revoke** button for expired tokens.
+   In the same signed-in browser session, use `GET /api/v1/me/agent-tokens` to find any expired token with `revoked_at` still unset, then send a same-origin `DELETE /api/v1/me/agent-tokens/{id}` for each one.
    See [`AgentTokensSection`](https://github.com/cybermonklabs/legion/blob/main/packages/dispatch/web/src/features/settings/AgentTokensSection.tsx) and [`cipher.Outliving`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cipher/outliving.go).
 
 2. On **Machine login → Machine logins**, revoke the earlier person's machine logins for the address.

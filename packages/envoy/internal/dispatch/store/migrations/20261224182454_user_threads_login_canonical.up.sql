@@ -1,4 +1,4 @@
--- 20261217170928_user_threads_login_canonical.up.sql — user_threads_login gives a login the form
+-- 20261224182454_user_threads_login_canonical.up.sql — user_threads_login gives a login the form
 -- model.CanonicalLogin gives it in Go.
 --
 -- The reads that bind the caller bind model.CanonicalLogin's form (api's answers, replies, reviews
@@ -19,3 +19,5 @@ create or replace function user_threads_login(p_author_id text) returns text
       btrim(p_author_id, E'\t\n\x0b\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000'),
       'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
   $$;
+
+select public.backlink_mark_pending('everything', array['']);

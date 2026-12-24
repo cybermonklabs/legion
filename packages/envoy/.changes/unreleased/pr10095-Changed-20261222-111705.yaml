@@ -6,6 +6,8 @@ body: |-
   Signing in again restores access for credentials that are still live. Dispatch refuses to start in Identity-Aware
   Proxy mode and accepts verified Kubernetes service-account tokens only on routes that list
   their subjects.
+  Dispatch rebuilds stored backlink counts when the Inbox login migration changes how it
+  compares logins. Older Dispatch builds count backlinks live after the migration.
 time: 2026-12-22T11:17:05Z
 custom:
   Issue: pr10095

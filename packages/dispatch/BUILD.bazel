@@ -1139,7 +1139,10 @@ _MULTIPROCESS_PHASES = [
     (
         "sign_in",
         ["sign-in"],
-        ["e2e/signin.multiprocess.e2e.ts", "e2e/refused-sign-in.multiprocess.e2e.ts"],
+        [
+            "e2e/signin.multiprocess.e2e.ts",
+            "e2e/refused-sign-in.multiprocess.e2e.ts",
+        ],
     ),
 ] + [
     (

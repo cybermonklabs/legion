@@ -976,17 +976,37 @@ func TestTheFillRecountsAnAskAfterCanonicalLoginChanges(t *testing.T) {
 	if got := read(keptChecks{}); got != 0 {
 		t.Fatalf("the old stored count for Alice was %d, want 0", got)
 	}
-	migration, err := store.MigrationText(20261217170928)
+	worker := w.workers[0]
+	worker.fillAfter = worker.clock().Now().Add(keptCountRoll)
+	if worked, err := worker.Pass(w.ctx); err != nil || worked {
+		t.Fatalf("before the login migration, the worker did work = %t, err = %v; want no work", worked, err)
+	}
+	t.Log("before the login migration, the ask was stored with no marks or pending work, and the worker had nothing to do")
+	migration, err := store.MigrationText(20261224182454)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.exec(migration)
+	w.write(migration)
 	if got := read(keptChecks{}); got != 1 {
 		t.Fatalf("after the login migration and before the fill, Alice's live count = %d, want 1", got)
 	}
-	if got := read(keptChecks{noStorageCheck: true}); got != 0 {
-		t.Fatalf("without the storage identity check, Alice's stale count = %d, want 0", got)
+	withoutPending := keptChecks{noPendingCheck: true}
+	if got := read(withoutPending); got != 1 {
+		t.Fatalf("ignoring pending work, the storage identity check gave Alice a count of %d, want 1", got)
 	}
+	withoutPending.noStorageCheck = true
+	if got := read(withoutPending); got != 0 {
+		t.Fatalf("without the storage identity and pending checks, Alice's stale count = %d, want 0", got)
+	}
+	var rebuildQueued bool
+	if err := database.Pool.QueryRow(w.ctx, `
+		select exists (select 1 from backlink_pending where kind = 'everything' and key = '')`).Scan(&rebuildQueued); err != nil {
+		t.Fatalf("read the login migration's queued backlink rebuild: %v", err)
+	}
+	if !rebuildQueued {
+		t.Fatal("the login migration did not queue a backlink rebuild for every ask")
+	}
+	t.Log("the login migration queued a backlink rebuild for every ask before the fill ran")
 	for _, worker := range w.workers {
 		worker.manifest = ""
 	}
