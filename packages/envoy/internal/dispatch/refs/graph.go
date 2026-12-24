@@ -175,14 +175,14 @@ func heldByAReadableBlock(alias, seen string, reader func() string) string {
 		return table + `.to_kind = ` + alias + `.to_kind and ` + table + `.to_id = ` + alias + `.to_id`
 	}
 	readableHolder := `exists (select 1 from block_refs readable_holder where ` + onTarget("readable_holder") +
-		` and readable_holder.artifact_id::text = ` + alias + `.from_id` + readableBlock("readable_holder.from_node", seen, reader) + `)`
+		` and readable_holder.artifact_id::text = ` + alias + `.from_id and ` +
+		writtenBlockReadable("readable_holder.artifact_id", "readable_holder.block_id", seen, reader) + `)`
 	shownByItsExcerpt := `exists (select 1 from refs excerpt_ref where excerpt_ref.from_kind = 'artifact'
 		and excerpt_ref.from_id = ` + alias + `.from_id and ` + onTarget("excerpt_ref") + ` and case
 		when excerpt_ref.excerpt_block_id is null then false
 		when exists (select 1 from block_refs excerpt_holder where excerpt_holder.artifact_id = excerpt_ref.from_id::uuid
 			and excerpt_holder.block_id = excerpt_ref.excerpt_block_id and ` + onTarget("excerpt_holder") + `) then false
-		when not exists (select 1 from document_blocks excerpt_block where excerpt_block.artifact_id = excerpt_ref.from_id::uuid
-			and excerpt_block.block_id = excerpt_ref.excerpt_block_id` + readableBlock("excerpt_block.node_id", seen, reader) + `) then false
+		when not ` + documentBlockRowReadable("excerpt_ref.from_id::uuid", "excerpt_ref.excerpt_block_id", seen, reader) + ` then false
 		else not ` + readableHolder + ` end)`
 	holds := blockHolds(alias, "artifact", "block_refs", "artifact_id")
 	return mentionHeld(alias, `(`+holds+` and not `+shownByItsExcerpt+`)`)
@@ -507,17 +507,7 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			lookups = append(lookups, edgeRow{otherKind: atKind, otherID: *row.atBlock})
 		}
 	}
-	registry := nodeRegistry
-	if query.blocks != nil {
-		scope := *query.blocks
-		registry = withLoaders(map[string]nodeLoader{BlockNodeKind: func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-			readable, err := readableBlocks(ctx, q, who, scope.reader, ids)
-			if err != nil || len(readable) == 0 {
-				return err
-			}
-			return loadBlockNodesIn(ctx, q, who, readable, scope, nodes)
-		}})
-	}
+	registry := query.blocks.registry()
 	nodes, err := resolveNodesWith(ctx, q, who, query.Direction == "out", lookups, registry)
 	if err != nil {
 		return nil, err
@@ -650,7 +640,7 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		// is what keeps a kind out of the statement rather than a case a caller meets.
 		return []edgeRow{}, nil
 	}
-	statement, args, _, err := edgeRowsStatement(who, query)
+	statement, args, _, _, err := edgeRowsStatement(who, query)
 	if err != nil {
 		return nil, err
 	}
@@ -693,13 +683,13 @@ func scanEdgeRows(rows pgx.Rows) ([]edgeRow, error) {
 
 const edgeRowsOrder = " order by created_at desc, kind, other_kind, other_id, at_block"
 
-func edgeRowsStatement(who model.Actor, query Query) (statement string, args []any, seen string, err error) {
+func edgeRowsStatement(who model.Actor, query Query) (statement string, args []any, seen string, reader func() string, err error) {
 	heldFor := query.viewer
 	if heldFor == nil {
 		heldFor = query.heldFor
 	}
 	if heldFor != nil && query.Direction != "in" {
-		return "", nil, "", errors.New("read graph edges: the reader's access rule holds the sources of an in read alone")
+		return "", nil, "", nil, errors.New("read graph edges: the reader's access rule holds the sources of an in read alone")
 	}
 	kind := `'` + query.Kind + `'`
 	args = []any{query.ID}
@@ -715,7 +705,6 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	seen = "$" + strconv.Itoa(len(args)+1)
 	args = append(args, VisibilityArg(who))
 	var arms string
-	var reader func() string
 	switch {
 	case query.Direction == "in":
 		held := heldByABlock("g")
@@ -795,7 +784,7 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id +
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
 	default:
-		return "", nil, "", fmt.Errorf("reference direction %q must be in or out", query.Direction)
+		return "", nil, "", nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}
 	var sql strings.Builder
 	sql.WriteString(`select ` + EdgesTag + ` kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind from (` + arms + `)
@@ -836,7 +825,7 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	}
 	bind := binder(&args)
 	if query.viewer != nil {
-		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", seen, reader))
+		sql.WriteString(" and " + edgeSourceReadable("e", kind, id, seen, reader))
 	}
 	if len(query.onlyEdges) > 0 {
 		kinds, fromKinds, fromIDs, named := make([]string, len(query.onlyEdges)), make([]string, len(query.onlyEdges)),
@@ -848,7 +837,11 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 		sql.WriteString(" and kind = any(" + bind(kinds) + ") and other_kind = any(" + bind(fromKinds) + ") and other_id = any(" + bind(fromIDs) + ")" +
 			" and kind || ' ' || other_kind || ' ' || other_id = any(" + bind(named) + ")")
 	}
-	return sql.String(), args, seen, nil
+	if reader != nil {
+		bound := reader()
+		reader = func() string { return bound }
+	}
+	return sql.String(), args, seen, reader, nil
 }
 
 func plannedWithValues(args []any) []any {
@@ -1595,6 +1588,43 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 	return rows.Err()
 }
 
+// blockNodesAddressed is how loadBlockNodes names the blocks it reads, and the arguments that
+// go with it: the node ids bound as $1, the acting credential as $2, and for two or more ids the
+// documents they name as $3.
+//
+// One block is bound as itself. That is what every read of one node asks for - the node a
+// `dispatch://...#b-...` address names, and the far end of a chain step's one edge - and a
+// single equality on the hash index over document_blocks.node_id is a plan the planner builds
+// the same way whether or not it knows the value, so Postgres keeps one plan for the statement
+// and the read stops paying to plan it again: measured on this pod over the read-cost corpus,
+// 2.5 ms a call against 0.2 ms once the plan is the connection's.
+//
+// More than blockNodesKeptPlan arrive as an array, under QueryExecModeDescribeExec so that the
+// statement is planned with its values. An array tells a generic plan nothing about its length,
+// so that plan reads it as an unknown-length scalar-array operation rather than a constant it can
+// hash: measured on this pod over a document of 8,001 blocks, 460 ms against 90 ms with the
+// values in hand. They are also held to the documents they name (blockDocuments): it lets
+// Postgres read a
+// document's own rows by the primary key, which it does where the ids are thousands of blocks of
+// a few documents, and keep the node_id index where they are few. Held to node_id alone, the
+// 5,001 blocks of a list of links were read by scanning the whole table rather than its index,
+// once the block predicate no longer sat on that scan to deter it (loadBlockNodes): 98 ms
+// against 75 ms over the read-cost corpus (check c-read-cost). The documents are an array the
+// read computes once (`artifact_id = any(array(...))`), and not a semi-join, whose selectivity the
+// planner multiplies into the ids' own as if the two were unrelated: it then reckoned 36 of 640
+// blocks of two documents, and scanned the whole table for them where the node_id index reads
+// them. Measured on a copy of a dispatch:local database grown to the read-cost corpus (63,560
+// blocks), 640 blocks of two documents read in 32 to 39 ms under the semi-join and 14 to 15 ms
+// under the array, as the base build's read of node_id alone reads them (14 to 17 ms), and 5,000
+// blocks of one document still read by the primary key under either.
+//
+// Two to blockNodesKeptPlan arrive as the same two arrays, each compared as a value Postgres reads
+// once, before the read - `(select $1::text[])::text[]`, the cast making it the array itself
+// rather than a subquery whose rows `any` would read - so the plan made for the ids in hand is the
+// plan made for any of them, Postgres keeps it from the sixth execution on, and the read stops
+// paying to plan it again. That plan reads the ids through the node_id index, as the plan made with
+// the values does for so few: the far ends of the edges into one node, the 7 blocks citing a node
+// of the read-cost corpus, are read in 0.4 ms against 2.3 ms planned each time.
 func blockNodesAddressed(ids []string, scope blockScope, who model.Actor) (held, owned string, args []any) {
 	if scope.alone {
 		return `d.node_id = $1`, "", []any{ids[0], VisibilityArg(who)}

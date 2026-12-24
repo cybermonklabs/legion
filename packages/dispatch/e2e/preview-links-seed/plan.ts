@@ -48,6 +48,35 @@ export function countsUnder(counts: LinkCounts, map: Readonly<Record<string, str
   return named;
 }
 
+export interface PrivateSources {
+  readonly sources: readonly LinkSource[];
+  readonly counts: LinkCounts;
+}
+
+export function withPrivateDocument(
+  sources: readonly LinkSource[],
+  counts: LinkCounts
+): PrivateSources {
+  const blocks = counts["document block"] ?? {};
+  return {
+    counts: {
+      ...counts,
+      "document block": { ...blocks, [PRIVATE_STAND_IN]: (blocks[PRIVATE_STAND_IN] ?? 0) + 1 },
+    },
+    sources: [
+      ...sources,
+      {
+        document: undefined,
+        key: `made:${PRIVATE_STAND_IN}`,
+        links: { "document block": 1 },
+        newest: new Date(0).toISOString(),
+        own: false,
+        project: PRIVATE_STAND_IN,
+      },
+    ],
+  };
+}
+
 export interface SeedEntry extends LinkSource {
   readonly production: Record<string, number>;
   readonly blocks: number;

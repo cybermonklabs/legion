@@ -1,7 +1,12 @@
 import type { GraphEdge } from "../../web/src/api/types";
 import { issueProject } from "../../web/src/lib/issue-key";
-import { devSignInCookie, parseReferencesAnswer, refusalCode } from "../referenced-by-reading";
-import { FIRST_STAND_IN, type SeedEntry, seedPlan } from "./plan";
+import {
+  devSignInCookie,
+  parseReferencesAnswer,
+  refusalCode,
+  sourceProject,
+} from "../referenced-by-reading";
+import { FIRST_STAND_IN, PRIVATE_STAND_IN, type SeedEntry, seedPlan } from "./plan";
 import { type LinkCounts, type LinkSource, linkCounts, linkSources } from "./production";
 import { churnUntil, type TuplesLog, type TuplesReport, type TuplesRound } from "./tuples";
 
@@ -357,6 +362,30 @@ export async function documentCounts(
     });
   }
   return counts;
+}
+
+/**
+ * The documents of the private stand-in project that a whole read of the stand-in lists citing it
+ * from a block whose excerpt names that block. No read serves the stored excerpt of a document's
+ * mention that the document's blocks hold, so these stand for it: the version write that indexes a
+ * document's blocks stores, in the same transaction, the excerpt of each of its mentions, cut from
+ * the block that holds the target's first link.
+ */
+export function privateExcerptMentions(edges: readonly GraphEdge[]): number {
+  const documents = new Set<string>();
+  for (const edge of edges) {
+    const { excerpt, kind, node } = edge;
+    if (
+      kind === "mentions" &&
+      node.kind === "block" &&
+      node.document !== undefined &&
+      sourceProject(edge) === PRIVATE_STAND_IN &&
+      (excerpt?.block_id ?? "") !== ""
+    ) {
+      documents.add(node.document);
+    }
+  }
+  return documents.size;
 }
 
 async function appendBlocks(preview: Preview, id: string, count: number): Promise<void> {

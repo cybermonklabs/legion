@@ -119,20 +119,25 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, quer
 }
 
 func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, page *ReferencedByPage) error {
-	type name struct{ kind, id string }
+	type name struct {
+		kind, id string
+		pinned   bool
+	}
 	nodes := []*model.GraphNode{&page.Node}
 	for index := range page.Edges {
 		nodes = append(nodes, &page.Edges[index].Node)
 	}
 	parentOf := func(node *model.GraphNode) name {
-		return name{standingAddressKind(node.Parent.Kind, node.Parent.ID), node.Parent.ID}
+		kind := standingAddressKind(node.Parent.Kind, node.Parent.ID)
+		return name{kind, node.Parent.ID, kind == BlockNodeKind && node.ParentVersion != nil}
 	}
 	held := map[name]bool{}
 	var kinds, ids []string
+	var pinned []bool
 	named := func(n name) {
 		if !held[n] {
 			held[n] = true
-			kinds, ids = append(kinds, n.kind), append(ids, n.id)
+			kinds, ids, pinned = append(kinds, n.kind), append(ids, n.id), append(pinned, n.pinned)
 		}
 	}
 	for _, node := range nodes {
@@ -140,23 +145,25 @@ func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, 
 			named(parentOf(node))
 		}
 		if node.IssueKey != nil {
-			named(name{graphstore.KindIssue, *node.IssueKey})
+			named(name{kind: graphstore.KindIssue, id: *node.IssueKey})
 		}
 	}
 	if len(ids) == 0 {
 		return nil
 	}
-	args := []any{kinds, ids, VisibilityArg(who)}
-	readable := sourceReadable("n.kind", "n.id", "$3", readerArgument(binder(&args), viewer)) +
-		` and ` + VisibleEnd(AnyKind, "n.kind", "n.id", false, "$3")
-	rows, err := q.Query(ctx, `select n.kind, n.id from unnest($1::text[], $2::text[]) as n (kind, id) where not coalesce(`+readable+`, false)`, args...)
+	args := []any{kinds, ids, VisibilityArg(who), pinned}
+	reader := readerArgument(binder(&args), viewer)
+	readable := `case when n.pinned then ` + pinnedBlockReadable("n.id", "$3", reader) + ` else ` + sourceReadable("n.kind", "n.id", "$3", reader) + ` end
+		and ` + VisibleEnd(AnyKind, "n.kind", "n.id", false, "$3")
+	rows, err := q.Query(ctx, `select n.kind, n.id, n.pinned from unnest($1::text[], $2::text[], $4::boolean[]) as n (kind, id, pinned)
+		where not coalesce(`+readable+`, false)`, args...)
 	if err != nil {
 		return fmt.Errorf("read which nodes a page of %s names %s may not read: %w", page.Node.ID, who.ID, err)
 	}
 	unread := map[name]bool{}
-	var kind, id string
-	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, func() error {
-		unread[name{kind, id}] = true
+	var unreadName name
+	if _, err := pgx.ForEachRow(rows, []any{&unreadName.kind, &unreadName.id, &unreadName.pinned}, func() error {
+		unread[unreadName] = true
 		return nil
 	}); err != nil {
 		return fmt.Errorf("read which nodes a page of %s names %s may not read: %w", page.Node.ID, who.ID, err)
@@ -165,7 +172,7 @@ func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, 
 		if node.Parent != nil && unread[parentOf(node)] {
 			node.Parent, node.ParentVersion = nil, nil
 		}
-		if node.IssueKey != nil && unread[name{graphstore.KindIssue, *node.IssueKey}] {
+		if node.IssueKey != nil && unread[name{kind: graphstore.KindIssue, id: *node.IssueKey}] {
 			node.IssueKey = nil
 		}
 	}
@@ -228,17 +235,18 @@ func ReferencedByCount(ctx context.Context, q BatchQueryer, who model.Actor, que
 	return count, nil
 }
 
+const countedIssue = "$1"
+
 func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (string, []any, error) {
-	rows, args, seen, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, heldFor: &query.Viewer})
+	rows, args, seen, viewer, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, heldFor: &query.Viewer})
 	if err != nil {
 		return "", nil, err
 	}
 	bind := binder(&args)
-	viewer := readerArgument(bind, query.Viewer)
 	counted := query.counted()
 	statement := `select count(*) from (` + rows + `) as e where ` + counted.condition(bind, seen, viewer)
 	if slices.Contains(counted.sourceKinds, BlockNodeKind) {
-		statement = `with block_scope (blocks, documents) as (` + blockScopeSelect(rows, seen, viewer) + `)
+		statement = `with block_scope (blocks, documents) as (` + blockScopeSelect(rows, `'issue'`, countedIssue, seen, viewer) + `)
 		` + statement
 	}
 	return statement, args, nil
@@ -595,6 +603,18 @@ func newReferencedByWalk(ctx context.Context, q BatchQueryer, who model.Actor, q
 			return nil, err
 		}
 	}
+	if placed := placedCandidateKeys(candidates); len(placed) > 0 {
+		scopes, err := readPlacedScopes(ctx, q, who, query.Viewer, query.Issue, placed)
+		if err != nil {
+			return nil, err
+		}
+		if len(scopes) > 0 {
+			if walk.blocks == nil {
+				walk.blocks = &blockScope{}
+			}
+			walk.blocks.placed = scopes
+		}
+	}
 	aliases := referencedByKeyAliases(moved)
 	for at := range candidates {
 		if walk.checked[at] {
@@ -606,6 +626,25 @@ func newReferencedByWalk(ctx context.Context, q BatchQueryer, who model.Actor, q
 		walk.ofCandidateKey[candidates[at].source] = append(walk.ofCandidateKey[candidates[at].source], at)
 	}
 	return walk, nil
+}
+
+func placedCandidateKeys(candidates []referencedByCandidate) []inEdgeKey {
+	nodes := map[string]map[string]bool{}
+	for _, candidate := range candidates {
+		if kind := candidate.key.fromKind; slices.Contains(placedReasoningKinds, kind) {
+			if nodes[kind] == nil {
+				nodes[kind] = map[string]bool{}
+			}
+			nodes[kind][candidate.key.fromID] = true
+		}
+	}
+	var keys []inEdgeKey
+	for _, candidate := range candidates {
+		if len(nodes[candidate.key.fromKind]) > 1 {
+			keys = append(keys, candidate.key)
+		}
+	}
+	return keys
 }
 
 func (w *referencedByWalk) place(need int) ([]placedSource, error) {

@@ -4,7 +4,14 @@ import type { Server } from "bun";
 import type { GraphEdge } from "../../web/src/api/types";
 import { seededLine, standInSummary } from "../preview-links-seed";
 import { parseReferencesAnswer } from "../referenced-by-reading";
-import { compareCounts, countsUnder, PRIVATE_STAND_IN, seedPlan, standInProjects } from "./plan";
+import {
+  compareCounts,
+  countsUnder,
+  PRIVATE_STAND_IN,
+  seedPlan,
+  standInProjects,
+  withPrivateDocument,
+} from "./plan";
 import { type LinkCounts, type LinkSource, linkCounts, linkSources } from "./production";
 import { ISSUE, PRODUCTION } from "./production-shapes";
 import { waitUntilPrivate } from "./tuples";
@@ -14,6 +21,7 @@ import {
   documentCounts,
   ensureProjects,
   Preview,
+  privateExcerptMentions,
   seedStandIn,
   specCount,
   topUpDocuments,
@@ -173,6 +181,21 @@ describe("the seeder's writes to a stand-in preview", () => {
     expect(JSON.stringify(seen)).not.toMatch(/PRODA|PRODB/u);
   });
 
+  test("writes the private stand-in project's own document on that project's issue, its one block a link to the stand-in", async () => {
+    const { counts, sources } = withPrivateDocument([], {});
+    const seeding = await writePlan(
+      stand(),
+      "ACME-12",
+      seedPlan(sources, counts, {}),
+      async (project) => (project === PRIVATE_STAND_IN ? "ACMEPRIV-1" : "missing"),
+      "20261218T120000Z"
+    );
+    expect(seen.map(({ body, method, path }) => [method, path, body?.content])).toEqual([
+      ["POST", "/api/v1/issues/ACMEPRIV-1/artifacts", "Link 1: dispatch://ACME-12"],
+    ]);
+    expect(seeding.written).toEqual([{ links: { "document block": 1 }, on: "ACMEPRIV-1" }]);
+  });
+
   test("makes a new stand-in whose spec holds as many blocks as production's spec, none of them a link", async () => {
     const standIn = await createStandIn(stand(), 1, 3);
     expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual(["POST /api/v1/issues"]);
@@ -316,6 +339,7 @@ const ROUND_DOCUMENT = "dispatch://ACME-90/artifact/tuples-acme-12-20261218t1200
 function blockEdge(document: string, id: string, block: string, issue: string) {
   return {
     created_at: "2026-12-18T12:00:01Z",
+    excerpt: { block_id: block, text: "Link 1: dispatch://ACME-12" },
     kind: "mentions",
     node: {
       block_id: block,
@@ -454,16 +478,34 @@ describe("the seeder's record of each stand-in against production", () => {
     const issue = {
       documents,
       kinds: compareCounts(RERUN_COUNTS, seeded.before, linkCounts(edges())),
+      private_excerpt_mentions: privateExcerptMentions(edges()),
       spec: null,
       topped_up: [],
       stand_in: "ACME-12",
       tuples: seeded.tuples,
     };
     const line = seededLine({ issues: [issue], reader: "reader", seconds: 40, writer: "seeder" });
-    expect(JSON.parse(line.slice("PREVIEW-LINKS-SEEDED ".length)).met).toBe(true);
+    const report = JSON.parse(line.slice("PREVIEW-LINKS-SEEDED ".length));
+    expect(report.met).toBe(true);
+    expect(report.issues[0].private_excerpt_mentions).toBe(1);
     expect(standInSummary(issue)).toBe(
-      "stand-in ACME-12: links 4 of 4 met; documents 2 of 2 met; tuples 5050 of target 4890 met, 0 rounds this run (0 block links written, 0 removed, 0 retargeted)"
+      "stand-in ACME-12: links 4 of 4 met; documents 2 of 2 met; private excerpt mentions 1 of at least 1 met; tuples 5050 of target 4890 met, 0 rounds this run (0 block links written, 0 removed, 0 retargeted)"
     );
+  });
+
+  test("counts each private document the preview lists citing the stand-in from a block whose excerpt names that block, once", () => {
+    const bare = blockEdge("dispatch://ACMEPRIV-1/artifact/bare-md", "pv-bare", "b1", "ACMEPRIV-1");
+    expect(
+      privateExcerptMentions(
+        parseReferencesAnswer({
+          edges: [
+            ...SEEDED_EDGES,
+            blockEdge(PRIVATE_DOCUMENT, "pv-notes", "b2", "ACMEPRIV-1"),
+            { ...bare, excerpt: { text: bare.excerpt.text } },
+          ],
+        })
+      )
+    ).toBe(1);
   });
 
   test("a stand-in this run made, whose plain links already pass its tuple target, still gets rounds until one removes and retargets links", async () => {
@@ -552,6 +594,7 @@ describe("the seeder's record of each stand-in against production", () => {
     const issue = {
       documents: await documentCounts(stand(), "ACME-12", seeded.documents, edges()),
       kinds: compareCounts(RERUN_COUNTS, seeded.before, linkCounts(edges())),
+      private_excerpt_mentions: privateExcerptMentions(edges()),
       spec: null,
       topped_up: [],
       stand_in: "ACME-12",
@@ -577,7 +620,7 @@ describe("the seeder's record of each stand-in against production", () => {
       written: 8,
     });
     expect(standInSummary(issue)).toBe(
-      `stand-in ACME-12: links 4 of 4 met; documents 1 of 2 met (short: ${PRIVATE_DOCUMENT} with 3 of 4 blocks); tuples 5050 of target 4890 met, 2 rounds this run (16 block links written, 2 removed, 2 retargeted)`
+      `stand-in ACME-12: links 4 of 4 met; documents 1 of 2 met (short: ${PRIVATE_DOCUMENT} with 3 of 4 blocks); private excerpt mentions 1 of at least 1 met; tuples 5050 of target 4890 met, 2 rounds this run (16 block links written, 2 removed, 2 retargeted)`
     );
   });
 
@@ -718,6 +761,7 @@ describe("the seeder's record of each stand-in against production", () => {
     const issue = {
       documents: [],
       kinds: compareCounts(RERUN_COUNTS, RERUN_COUNTS, RERUN_COUNTS),
+      private_excerpt_mentions: 1,
       spec,
       topped_up: [],
       stand_in: "ACME-12",
@@ -729,7 +773,7 @@ describe("the seeder's record of each stand-in against production", () => {
       met: false,
     });
     expect(standInSummary(issue)).toBe(
-      "stand-in ACME-12: links 4 of 4 met; documents 0 of 0 met; spec 30 of 49 blocks short; no tuple target"
+      "stand-in ACME-12: links 4 of 4 met; documents 0 of 0 met; private excerpt mentions 1 of at least 1 met; spec 30 of 49 blocks short; no tuple target"
     );
   });
 
@@ -770,6 +814,7 @@ describe("the seeder's record of each stand-in against production", () => {
     const issue = {
       documents: counts,
       kinds: compareCounts(RERUN_COUNTS, RERUN_COUNTS, RERUN_COUNTS),
+      private_excerpt_mentions: 1,
       spec: null,
       stand_in: "ACME-12",
       topped_up: toppedUp,

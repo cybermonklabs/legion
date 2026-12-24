@@ -87,7 +87,7 @@ func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 			keys = append(keys, candidate.key)
 		}
 	}
-	sql, args, _, err := edgeRowsStatement(model.Actor{Kind: "user", ID: "alice"}, Query{Direction: "in", Kind: "issue", ID: "PROBE-1", onlyEdges: keys, viewer: &viewer})
+	sql, args, _, _, err := edgeRowsStatement(model.Actor{Kind: "user", ID: "alice"}, Query{Direction: "in", Kind: "issue", ID: "PROBE-1", onlyEdges: keys, viewer: &viewer})
 	if err != nil {
 		t.Fatalf("write the check's statement: %v", err)
 	}

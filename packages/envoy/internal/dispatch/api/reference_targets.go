@@ -155,7 +155,7 @@ func (s *server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 	if err != nil {
 		return err
 	}
-	footnotes := s.readGraphFootnotes(ctx, node, nil, true, &prefixes, nil)
+	footnotes := s.readGraphFootnotes(ctx, node, nil, true, &prefixes)
 	registerGraphText(trees, node, "", &answer.Pin.TextTree, withoutPrefix(node.Pin.Text, prefixes.pin), footnotes.pin)
 	return nil
 }

@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
-import { compareCounts, countsUnder, PRIVATE_STAND_IN, seedPlan, standInProjects } from "./plan";
+import {
+  compareCounts,
+  countsUnder,
+  PRIVATE_STAND_IN,
+  seedPlan,
+  standInProjects,
+  withPrivateDocument,
+} from "./plan";
 import { linkCounts, linkSources } from "./production";
 import { ISSUE, PRODUCTION } from "./production-shapes";
 
@@ -77,6 +84,37 @@ describe("the seeder's plan for a stand-in", () => {
     const plan = seedPlan(sources, production, short);
     expect(plan.map((entry) => entry.links)).toEqual([{ "comment block": 1 }]);
     expect(seedPlan(sources, production, production)).toEqual([]);
+  });
+
+  test("adds to every stand-in's sources and counts a document of the private project that links the stand-in from one block, beside production's private sources", () => {
+    const mapped = withPrivateDocument(sources, production);
+    const alone = withPrivateDocument(
+      sources.filter(({ project }) => project !== PRIVATE_STAND_IN),
+      countsUnder(linkCounts(PRODUCTION.filter(({ node }) => node.project !== "PRODB")), map)
+    );
+    for (const held of [mapped, alone]) {
+      expect(
+        held.sources
+          .filter(({ document, project }) => document === undefined && project === PRIVATE_STAND_IN)
+          .map(({ links, own }) => [links, own])
+      ).toEqual([[{ "document block": 1 }, false]]);
+    }
+    expect(mapped.counts["document block"]).toEqual({ ACME: 2, [PRIVATE_STAND_IN]: 2 });
+    expect(alone.counts["document block"]).toEqual({ ACME: 2, [PRIVATE_STAND_IN]: 1 });
+    expect(
+      seedPlan(mapped.sources, mapped.counts, {})
+        .filter(({ project }) => project === PRIVATE_STAND_IN)
+        .map(({ document, links }) => [document === undefined, links])
+    ).toEqual([
+      [true, { "document block": 1 }],
+      [false, { "document block": 1 }],
+    ]);
+    expect(
+      seedPlan(mapped.sources, mapped.counts, production).map(({ links, project }) => [
+        project,
+        links,
+      ])
+    ).toEqual([[PRIVATE_STAND_IN, { "document block": 1 }]]);
   });
 });
 

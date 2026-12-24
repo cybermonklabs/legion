@@ -167,6 +167,7 @@ go_test(
         "referenced_by_access_test.go",
         "referenced_by_check_test.go",
         "referenced_by_count_probe_test.go",
+        "referenced_by_count_test.go",
         "referenced_by_fixture_test.go",
         "referenced_by_held_test.go",
         "referenced_by_moved_test.go",

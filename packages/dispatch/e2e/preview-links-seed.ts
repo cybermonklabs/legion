@@ -10,6 +10,7 @@ import {
   type KindCount,
   PRIVATE_STAND_IN,
   standInProjects,
+  withPrivateDocument,
 } from "./preview-links-seed/plan";
 import {
   type LinkCounts,
@@ -33,6 +34,7 @@ import {
   documentCounts,
   ensureProjects,
   Preview,
+  privateExcerptMentions,
   Refused,
   type SpecCount,
   type StandInSeeding,
@@ -53,6 +55,7 @@ export interface StandInReport {
   readonly documents: readonly DocumentCount[];
   readonly spec: SpecCount | null;
   readonly topped_up: readonly TopUp[];
+  readonly private_excerpt_mentions: number;
 }
 
 export function countsMet(issues: readonly Pick<StandInReport, "kinds">[]): boolean {
@@ -67,8 +70,9 @@ export function allMet(issues: readonly StandInReport[]): boolean {
   return (
     countsMet(issues) &&
     issues.every(
-      ({ documents, spec, tuples }) =>
+      ({ documents, private_excerpt_mentions, spec, tuples }) =>
         documents.every((document) => document.verdict === "met") &&
+        private_excerpt_mentions > 0 &&
         spec?.verdict !== "short" &&
         (tuples.target === 0 || (tuples.last ?? 0) >= tuples.target)
     )
@@ -131,7 +135,8 @@ export function standInSummary(issue: StandInReport): string {
     target === 0
       ? "no tuple target"
       : `tuples ${last ?? "unread"} of target ${target} ${(last ?? 0) >= target ? "met" : "short"}, ${rounds.length} rounds this run (${total("written")} block links written, ${total("removed")} removed, ${total("retargeted")} retargeted)`;
-  return `stand-in ${issue.stand_in}: ${links}; ${documents}; ${toppedUp}${spec}${tuples}`;
+  const mentions = issue.private_excerpt_mentions;
+  return `stand-in ${issue.stand_in}: ${links}; ${documents}; private excerpt mentions ${mentions} of at least 1 ${mentions > 0 ? "met" : "short"}; ${toppedUp}${spec}${tuples}`;
 }
 
 export function seededStandIns(text: string): string[] {
@@ -348,22 +353,10 @@ async function main(argv: readonly string[]): Promise<number> {
         spec?.document === undefined ? undefined : await production.blocks(spec.document);
       const standIn =
         options.seeded?.[position] ?? (await createStandIn(preview, position, specBlocks ?? 0));
-      const productionCounts = countsUnder(linkCounts(edges), map);
-      const mapped = sources.map((source) => ({
-        ...source,
-        project: map[source.project] ?? source.project,
-      }));
-      if (!mapped.some((source) => source.project === PRIVATE_STAND_IN)) {
-        productionCounts.blocker = { ...productionCounts.blocker, [PRIVATE_STAND_IN]: 1 };
-        mapped.push({
-          document: undefined,
-          key: `made:${PRIVATE_STAND_IN}`,
-          links: { blocker: 1 },
-          newest: new Date(0).toISOString(),
-          own: false,
-          project: PRIVATE_STAND_IN,
-        });
-      }
+      const { counts: productionCounts, sources: mapped } = withPrivateDocument(
+        sources.map((source) => ({ ...source, project: map[source.project] ?? source.project })),
+        countsUnder(linkCounts(edges), map)
+      );
       const done = await seedStandIn({
         churn: options.churn,
         counts: productionCounts,
@@ -451,6 +444,7 @@ async function main(argv: readonly string[]): Promise<number> {
       issues.push({
         documents,
         kinds,
+        private_excerpt_mentions: privateExcerptMentions(edges),
         spec,
         stand_in: stand.standIn,
         topped_up: toppedUp,

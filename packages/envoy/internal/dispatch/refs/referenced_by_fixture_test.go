@@ -487,6 +487,26 @@ func (s *referencedBySeed) oldBlockLink(document, refKey, blockID, excerpt, issu
 		values ($1::uuid, $2, $3, 'issue', $4, 'mentions', 1, $5)`, document, blockID, refKey+"#"+blockID, issue, at)
 }
 
+func (s *referencedBySeed) blockRow(document, blockID, node, excerpt string, at time.Time) {
+	s.t.Helper()
+	execFixture(s.t, s.tx, "index block "+blockID+" of "+document+" as "+node, `
+		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, created_at)
+		values ($1::uuid, $2, $3, 'paragraph', 'sha', $4, 1, $5, $5)`, document, blockID, node, excerpt, at)
+}
+
+func (s *referencedBySeed) blockLink(document, blockID, fromNode, issue string, at time.Time) {
+	s.t.Helper()
+	execFixture(s.t, s.tx, "cite "+issue+" from block "+blockID+" of "+document+" as "+fromNode, `
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at)
+		values ($1::uuid, $2, $3, 'issue', $4, 'mentions', 1, $5)`, document, blockID, fromNode, issue, at)
+}
+
+func (s *referencedBySeed) moveDocument(document, issue string) string {
+	s.t.Helper()
+	return scanFixture(s.t, s.tx, "move "+document+" to "+issue, `
+		update artifacts set issue_key = $2 where id = $1::uuid returning ref_key`, document, issue)
+}
+
 func (s *referencedBySeed) mention(fromKind, fromID, issue string, at time.Time) {
 	s.t.Helper()
 	execFixture(s.t, s.tx, "cite "+issue+" from "+fromKind+" "+fromID, `
@@ -666,10 +686,16 @@ func (s *referencedBySeed) reservedForAlice(fixture *referencedByFixture) {
 		s.storeNode(placed.kind, placed.id, "ACME", s.at(152))
 		s.storeTuple(placed.kind, placed.id, graphstore.TuplePartOf, placed.toKind, placed.toID, s.at(152))
 	}
-	sessionPage := graphstore.SessionPageID(session)
-	s.storeNode(graphstore.KindPage, sessionPage, "", s.at(153))
-	s.mention(graphstore.KindPage, sessionPage, "ACME-1", s.at(153))
-	fixture.reservedRows = append(fixture.reservedRows, referencedByReply{what: "the page of a session reserved for alice", kind: graphstore.KindPage, id: sessionPage})
+	const role = "legion-acme-reviewer"
+	reserveForAuthor(s.t, s.tx, graphstore.KindRole, role)
+	sessionPage, rolePage := graphstore.SessionPageID(session), graphstore.RolePageID(role)
+	for _, page := range []string{sessionPage, rolePage} {
+		s.storeNode(graphstore.KindPage, page, "", s.at(153))
+		s.mention(graphstore.KindPage, page, "ACME-1", s.at(153))
+	}
+	fixture.reservedRows = append(fixture.reservedRows,
+		referencedByReply{what: "the page of a session reserved for alice", kind: graphstore.KindPage, id: sessionPage},
+		referencedByReply{what: "the page of a role reserved for alice", kind: graphstore.KindPage, id: rolePage})
 
 	commentReply := scanFixture(s.t, s.tx, "reply to the reserved comment", `
 		insert into comments (issue_key, author, body, reply_to, created_at)

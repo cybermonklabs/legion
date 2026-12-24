@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -52,6 +51,12 @@ var (
 	referencedByReaders = []referencedByReader{
 		referencedByAlice, referencedByBob, referencedByListingSession, referencedByUnlistedSession, referencedByAllAlice, referencedByAllBob,
 	}
+	referencedBySurfaces = []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails}
+	// A list's pages are read for each of these halves of referencedByReaders in a test of its
+	// own, so that each test stays under the time one test may take; each half holds a reader who
+	// reads PRIV, one who does not and one whose viewer reads every row.
+	referencedByFirstReaders = []referencedByReader{referencedByAlice, referencedByUnlistedSession, referencedByAllBob}
+	referencedByOtherReaders = []referencedByReader{referencedByBob, referencedByListingSession, referencedByAllAlice}
 )
 
 var (
@@ -72,24 +77,28 @@ func referencedByQueryFor(issue string, surface ReferencedBySurface, reader refe
 // The pages of the header surface, read one after the other until one says no row follows, join
 // to the rows of the surface's list of the whole read, in its order, and each page names the
 // sources its rows are of, in page order, with each source's key and the count of distinct citing
-// nodes among all of its listed rows. Each reader and a page of 20 rows and of 3 are read over one
-// seed (newReferencedByFixture): links with one created_at from different sources and from one
-// ask's two parts, two sources whose links interleave in time, a document whose links stand on both
-// sides of the first page's end, the issue's own comment, ask and message, a document attached to
-// the issue that also cites it from a block, a comment reserved for alice, blocks of a document and
-// of a comment, an ask and a message reserved for her, a lens, a lens finding, a constraint and a
-// risk reserved for her, the page of a session reserved for her in a project every reader here
-// reads, and readable rows whose parent or issue is reserved for her - among them a lens finding
-// whose lens is, and a risk pinned to a block since removed from a document reserved for her -
-// which every other reader's pages hold with no parent and no such issue, and hers with that
-// parent (requireNamesAReaderMayNotRead). A read that draws fewer edge kinds lists only the edges
-// of those kinds. Each page holds the issue's node as the seed wrote it.
-// TestReferencedByDetailsPagesJoinToTheRowsOfTheWholeRead holds the details surface alike.
+// nodes among all of its listed rows. Each reader of referencedByFirstReaders (alice, a proven
+// session whose list does not name PRIV, and bob whose viewer reads every row) and a page of 20
+// rows and of 3 are read over one seed (newReferencedByFixture): links with one created_at from
+// different sources and from one ask's two parts, two sources whose links interleave in time, a
+// document whose links stand on both sides of the first page's end, the issue's own comment, ask
+// and message, a document attached to the issue that also cites it from a block, a comment
+// reserved for alice, blocks of a document and of a comment, an ask and a message reserved for her,
+// a lens, a lens finding, a constraint and a risk reserved for her, the pages of a session and of a
+// role reserved for her in a project every reader here reads, and readable rows whose parent or
+// issue is reserved for her - among them a lens finding whose lens is, and a risk pinned to a block
+// since removed from a document reserved for her - which every other reader's pages hold with no
+// parent and no such issue, and hers with that parent (requireNamesAReaderMayNotRead). A read by
+// bob that draws fewer edge kinds lists only the edges of those kinds. Each page holds the issue's
+// node as the seed wrote it. TestReferencedByHeaderPagesOfTheOtherReadersJoinToTheWholeRead holds
+// the header surface alike for referencedByOtherReaders, and
+// TestReferencedByDetailsPagesJoinToTheRowsOfTheWholeRead and
+// TestReferencedByDetailsPagesOfTheOtherReadersJoinToTheWholeRead the details surface.
 func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, false)
 	ctx := context.Background()
-	requireSurfacePagesJoin(t, fixture, ReferencedByHeader)
+	requireSurfacePagesJoin(t, fixture, ReferencedByHeader, referencedByFirstReaders)
 	t.Run("fewer edge kinds", func(t *testing.T) {
 		query := referencedByQueryFor(fixture.issue, ReferencedByHeader, referencedByBob)
 		query.EdgeKinds = slices.DeleteFunc(slices.Clone(query.EdgeKinds), func(kind string) bool { return kind == "child_of" || kind == "attached_to" })
@@ -137,23 +146,48 @@ func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
 			t.Errorf("an issue that does not exist answers the page %+v; want no node and no row", missing)
 		}
 	})
-	requireNamesAReaderMayNotRead(t, fixture, ReferencedByHeader)
+	requireNamesAReaderMayNotRead(t, fixture, ReferencedByHeader, referencedByFirstReaders)
+}
+
+// The pages of the header surface join to the rows of its list of the whole read, as
+// TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead holds them for its readers, for each
+// reader of referencedByOtherReaders (bob, a proven session whose list names PRIV, and alice whose
+// viewer reads every row), at 20 rows and at 3, over the same seed (newReferencedByFixture), and
+// answer no name the reader may not read (requireNamesAReaderMayNotRead).
+func TestReferencedByHeaderPagesOfTheOtherReadersJoinToTheWholeRead(t *testing.T) {
+	t.Parallel()
+	fixture := newReferencedByFixture(t, false)
+	requireSurfacePagesJoin(t, fixture, ReferencedByHeader, referencedByOtherReaders)
+	requireNamesAReaderMayNotRead(t, fixture, ReferencedByHeader, referencedByOtherReaders)
 }
 
 // The pages of the details surface join to the rows of its list of the whole read, as
-// TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead holds the header's, for each reader, at
-// 20 rows and at 3, over the same seed (newReferencedByFixture), and answer no name the reader may
-// not read (requireNamesAReaderMayNotRead).
+// TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead holds the header's, for each reader of
+// referencedByFirstReaders (alice, a proven session whose list does not name PRIV, and bob whose
+// viewer reads every row), at 20 rows and at 3, over the same seed (newReferencedByFixture), and
+// answer no name the reader may not read (requireNamesAReaderMayNotRead).
 func TestReferencedByDetailsPagesJoinToTheRowsOfTheWholeRead(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, false)
-	requireSurfacePagesJoin(t, fixture, ReferencedByDetails)
-	requireNamesAReaderMayNotRead(t, fixture, ReferencedByDetails)
+	requireSurfacePagesJoin(t, fixture, ReferencedByDetails, referencedByFirstReaders)
+	requireNamesAReaderMayNotRead(t, fixture, ReferencedByDetails, referencedByFirstReaders)
 }
 
-func requireSurfacePagesJoin(t *testing.T, fixture referencedByFixture, surface ReferencedBySurface) {
+// The pages of the details surface join to the rows of its list of the whole read, as
+// TestReferencedByDetailsPagesJoinToTheRowsOfTheWholeRead holds them for its readers, for each
+// reader of referencedByOtherReaders (bob, a proven session whose list names PRIV, and alice whose
+// viewer reads every row), at 20 rows and at 3, over the same seed (newReferencedByFixture), and
+// answer no name the reader may not read (requireNamesAReaderMayNotRead).
+func TestReferencedByDetailsPagesOfTheOtherReadersJoinToTheWholeRead(t *testing.T) {
+	t.Parallel()
+	fixture := newReferencedByFixture(t, false)
+	requireSurfacePagesJoin(t, fixture, ReferencedByDetails, referencedByOtherReaders)
+	requireNamesAReaderMayNotRead(t, fixture, ReferencedByDetails, referencedByOtherReaders)
+}
+
+func requireSurfacePagesJoin(t *testing.T, fixture referencedByFixture, surface ReferencedBySurface, readers []referencedByReader) {
 	t.Helper()
-	for _, reader := range referencedByReaders {
+	for _, reader := range readers {
 		for _, size := range []int{20, 3} {
 			t.Run(fmt.Sprintf("%s/%s/%d", surface, reader.name, size), func(t *testing.T) {
 				query := referencedByQueryFor(fixture.issue, surface, reader)
@@ -164,10 +198,10 @@ func requireSurfacePagesJoin(t *testing.T, fixture referencedByFixture, surface 
 	}
 }
 
-func requireNamesAReaderMayNotRead(t *testing.T, fixture referencedByFixture, surface ReferencedBySurface) {
+func requireNamesAReaderMayNotRead(t *testing.T, fixture referencedByFixture, surface ReferencedBySurface, readers []referencedByReader) {
 	t.Helper()
 	ctx := context.Background()
-	for _, reader := range referencedByReaders {
+	for _, reader := range readers {
 		t.Run("the names a reader may not read/"+string(surface)+"/"+reader.name, func(t *testing.T) {
 			author := reader.who == privateAuthor
 			query := referencedByQueryFor(fixture.issue, surface, reader)
@@ -256,150 +290,6 @@ func TestReferencedByPageBreaksTiesInTodaysOrder(t *testing.T) {
 		if wantMore := offset < len(whole)-1; page.More != wantMore {
 			t.Errorf("the page at %d says more %v, want %v", offset, page.More, wantMore)
 		}
-	}
-}
-
-// The count of each surface's list, for each reader, is the number of rows its pages hold
-// joined, which is the number of rows of the surface's list of the whole read, and it is one
-// statement, which reads no node. Each surface, each reader and a read of every kind the page
-// draws, of fewer edge kinds, of no depends_on, of fewer node kinds and of no node kind an ask, a
-// comment, a message or a block of one resolves to (referencedByCountDrawn) are counted over the
-// main seed (newReferencedByFixture), less the rows of the blocks reserved for alice for every
-// other reader. TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold
-// counts the arms' seed and the rows a node read decides alike, and
-// TestReferencedByCountOfAListWithAMovedDocumentIsTheRowsItsPagesHold the lists with a document
-// that moved.
-func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	fixture := newReferencedByFixture(t, false)
-	requireCountsAreTheRowsTheirPagesHold(t, referencedByCountSeed{"main", fixture.database, fixture.issue, fixture.withheld})
-	t.Run("one statement, which reads no node", func(t *testing.T) {
-		for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
-			recorder := &recordingQueryer{inner: fixture.database.Pool}
-			if _, err := ReferencedByCount(ctx, recorder, referencedByBob.who, referencedByQueryFor(fixture.issue, surface, referencedByBob)); err != nil {
-				t.Fatalf("count the list on the %s: %v", surface, err)
-			}
-			if len(recorder.statements) != 1 || !strings.Contains(recorder.statements[0], "count(*)") ||
-				!strings.Contains(recorder.statements[0], "from graph_edges g where g.to_kind = 'issue'") {
-				t.Errorf("the count of the list on the %s sent %d statements; want the one statement that counts the whole read's edges:\n%s",
-					surface, len(recorder.statements), strings.Join(recorder.statements, "\n----\n"))
-			}
-		}
-	})
-	t.Run("a test for each kind the registry resolves", func(t *testing.T) {
-		if tested := registryKinds(func(entry nodeKind) bool { return entry.countTest != nil }); !slices.Equal(tested, nodeKinds) {
-			t.Errorf("the count tests that a source resolves to a node for the kinds %v, and nodeRegistry resolves %v: "+
-				"give each resolved kind's entry the test of its loader (asSource)", tested, nodeKinds)
-		}
-	})
-}
-
-// The count of each surface's list is the rows its pages hold, as
-// TestReferencedByCountIsTheRowsItsPagesHold holds it, for each reader and each read of
-// referencedByCountDrawn, over one edge of each arm of graph_edges that can point at an issue
-// (newReferencedByArmsFixture), and over the links whose rows a count decided from a row's ids
-// rather than from its resolved node could count otherwise than the pages
-// (newReferencedByCountFixture): a source of each kind the registry resolves that names no node,
-// sources a loader finds and still leaves out, deleted posts, and the issue's own comment, ask and
-// message in their own text. Each source of that seed meant to name no node is a row of the
-// statement and no edge of the whole read.
-func TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	armsFixture, countFixture := newReferencedByArmsFixture(t), newReferencedByCountFixture(t)
-	requireCountsAreTheRowsTheirPagesHold(t,
-		referencedByCountSeed{"every arm", armsFixture.database, armsFixture.issue, nil},
-		referencedByCountSeed{"rows a node read decides", countFixture.database, countFixture.issue, nil})
-	t.Run("the count seed's sources that resolve to no node", func(t *testing.T) {
-		rows, err := readEdgeRows(ctx, countFixture.database.Pool, privateReader, Query{Direction: "in", Kind: "issue", ID: countFixture.issue})
-		if err != nil {
-			t.Fatalf("read the statement's rows: %v", err)
-		}
-		edges, err := Edges(ctx, countFixture.database.Pool, privateReader, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: countFixture.issue})
-		if err != nil {
-			t.Fatalf("read the whole list: %v", err)
-		}
-		for _, source := range countFixture.dropped {
-			stated := slices.ContainsFunc(rows, func(row edgeRow) bool {
-				return row.kind == source.kind && row.otherKind == source.fromKind && row.otherID == source.fromID
-			})
-			resolved := slices.ContainsFunc(edges, func(edge Edge) bool {
-				return edge.Kind == source.kind && edge.Node.Kind == resolvedNodeKind(source.fromKind) && edge.Node.ID == source.fromID
-			})
-			if !stated || resolved {
-				t.Errorf("%s from %s %s: a row of the statement %v, an edge of the whole read %v; the seed means a row that resolves to no node",
-					source.kind, source.fromKind, source.fromID, stated, resolved)
-			}
-		}
-	})
-}
-
-type referencedByCountSeed struct {
-	name     string
-	database *store.Store
-	issue    string
-	withheld func(model.Actor, model.Viewer) referencedByWithheld
-}
-
-func requireCountsAreTheRowsTheirPagesHold(t *testing.T, seeds ...referencedByCountSeed) {
-	t.Helper()
-	for _, seed := range seeds {
-		for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
-			for _, reader := range referencedByReaders {
-				for _, kinds := range referencedByCountDrawn {
-					t.Run(seed.name+"/"+string(surface)+"/"+reader.name+"/"+kinds.name, func(t *testing.T) {
-						query := kinds.query(referencedByQueryFor(seed.issue, surface, reader))
-						var withheld referencedByWithheld
-						if seed.withheld != nil {
-							withheld = seed.withheld(reader.who, reader.viewer)
-						}
-						requireCountIsTheRowsItsPagesHold(t, seed.database, reader.who, query, referencedByOracleWithout(t, seed.database.Pool, reader.who, query, withheld))
-					})
-				}
-			}
-		}
-	}
-}
-
-type referencedByDrawn struct {
-	name  string
-	query func(ReferencedByQuery) ReferencedByQuery
-}
-
-var (
-	everyKindDrawn         = referencedByDrawn{"every kind", func(query ReferencedByQuery) ReferencedByQuery { return query }}
-	noDependsOnDrawn       = referencedByDrawn{"no depends_on", withoutDependsOn}
-	referencedByCountDrawn = []referencedByDrawn{
-		everyKindDrawn,
-		{"fewer edge kinds", func(query ReferencedByQuery) ReferencedByQuery {
-			query.EdgeKinds = slices.DeleteFunc(slices.Clone(query.EdgeKinds), func(kind string) bool { return kind == "child_of" || kind == "attached_to" })
-			return query
-		}},
-		noDependsOnDrawn,
-		{"fewer node kinds", func(query ReferencedByQuery) ReferencedByQuery {
-			query.NodeKinds = slices.DeleteFunc(slices.Clone(query.NodeKinds), func(kind string) bool { return kind == "block" || kind == "comment" })
-			return query
-		}},
-		{"no node kind of an item", func(query ReferencedByQuery) ReferencedByQuery {
-			query.NodeKinds = slices.DeleteFunc(slices.Clone(query.NodeKinds), func(kind string) bool {
-				return kind == "ask" || kind == "comment" || kind == "message" || kind == "block"
-			})
-			return query
-		}},
-	}
-)
-
-func requireCountIsTheRowsItsPagesHold(t *testing.T, database *store.Store, who model.Actor, query ReferencedByQuery, want referencedByList) {
-	t.Helper()
-	ctx := context.Background()
-	count, err := ReferencedByCount(ctx, database.Pool, who, query)
-	if err != nil {
-		t.Fatalf("count the list: %v", err)
-	}
-	joined, _ := joinPages(t, ctx, database.Pool, who, query, 20)
-	if count != len(joined) || count != len(want.edges) {
-		t.Errorf("the count is %d; the pages hold %d rows and the whole read's list %d: %s", count, len(joined), len(want.edges), edgeNames(want.edges))
 	}
 }
 
@@ -637,9 +527,10 @@ const (
 // surface, counted from the candidates each check names to the whole read's statement
 // (Query.onlyEdges) as the statement recorder sees them; and ReferencedByCount's plan, run, reads
 // each link table and graph_tuples through an index keyed by the link's target, but for the tuple
-// arm's probe of block_refs, which is keyed by the block's node, and the view's arm of the
-// block_refs rows that name no node, which reads no more rows than the seed holds of those. It
-// logs each read's time and asserts none.
+// arm's probe of block_refs, which is keyed by the block's node, the probe of each block link's
+// writer (blockLinkWriters), keyed by the link's own source, and the view's arm of the block_refs
+// rows that name no node, which reads no more rows than the seed holds of those. It logs each
+// read's time and asserts none.
 func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -713,7 +604,11 @@ func firstPageCandidateKey(node model.GraphNode) string {
 
 var firstPageLinkTables = []string{"refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs", "graph_tuples"}
 
-var projectedAlias = regexp.MustCompile(`^projected(_[0-9]+)?$`)
+var (
+	projectedAlias     = regexp.MustCompile(`^projected(_[0-9]+)?$`)
+	linkWriterAlias    = regexp.MustCompile(`^link_writer(_[0-9]+)?$`)
+	condKeysLinkSource = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?(?:node_address|from_node) = `)
+)
 
 const nullNodeKey = "(node_kind IS NULL)"
 
@@ -730,6 +625,13 @@ func requireLinksReadByTarget(t *testing.T, plan json.RawMessage, unnoded float6
 			node.Type == "Bitmap Heap Scan" {
 			continue
 		}
+		if node.Relation == "block_refs" && linkWriterAlias.MatchString(node.Alias) {
+			if (node.Type != "Index Scan" && node.Type != "Index Only Scan") || !condKeysLinkSource.MatchString(node.IndexCond) {
+				t.Errorf("the count reads a block link's writer through %s (alias %s, loops %g) with Index Cond %q, not by the link's own source:\n%s",
+					node, node.Alias, node.Loops, node.IndexCond, explaintest.Outline(t, plan))
+			}
+			continue
+		}
 		if node.Relation == "block_refs" && (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.IndexCond == nullNodeKey {
 			holdNullNodeRead(node, fmt.Sprintf("with Index Cond %q", node.IndexCond))
 			continue
@@ -742,6 +644,12 @@ func requireLinksReadByTarget(t *testing.T, plan json.RawMessage, unnoded float6
 	for _, relation := range firstPageLinkTables {
 		for _, scan := range explaintest.BitmapHeapScans(t, plan, relation) {
 			if scan.Scan.Loops == 0 || projectedAlias.MatchString(scan.Scan.Alias) {
+				continue
+			}
+			if relation == "block_refs" && linkWriterAlias.MatchString(scan.Scan.Alias) {
+				if !slices.ContainsFunc(scan.BitmapIndexScans, func(index explaintest.Node) bool { return condKeysLinkSource.MatchString(index.IndexCond) }) {
+					t.Errorf("the count reads a block link's writer through a bitmap keyed by none of its sources:\n%s", explaintest.Outline(t, plan))
+				}
 				continue
 			}
 			if relation == "block_refs" && len(scan.BitmapIndexScans) > 0 &&
