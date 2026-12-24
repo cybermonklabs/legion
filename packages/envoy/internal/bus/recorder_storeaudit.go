@@ -4,6 +4,7 @@ package bus
 
 import (
 	"errors"
+	"weak"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -22,10 +23,12 @@ func recorderTransport(conn *nats.Conn) siterecord.Transport {
 	}
 	return siterecord.Transport{Timeout: connectTimeout, Snapshot: func() siterecord.Source {
 		dialer.mu.Lock()
-		newest, severed := dialer.newest, dialer.severed
+		dialed, severed := dialer.newest, dialer.severed
 		dialer.mu.Unlock()
+		newest := dialed.Value()
 		if newest == nil {
-			return siterecord.Source{Closed: severed}
+			// A socket the garbage collector took was dropped by its connection and closed by its finalizer.
+			return siterecord.Source{Closed: severed || dialed != weak.Pointer[severableConn]{}}
 		}
 		newest.mu.Lock()
 		failed, closed := newest.writeFailed, newest.closed
