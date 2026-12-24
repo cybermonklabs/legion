@@ -510,6 +510,11 @@ func recordWindowGap(ctx context.Context, db windowDB, repo, reason string) erro
 const windowParkWait = 5 * time.Second
 
 func (in *Intake) windowNotRecorded(ctx context.Context, msg *natsgo.Msg, err error) bool {
+	if errors.Is(err, errWindowServingMoved) {
+		in.tuning.log.Warn("dispatch delivery: event CI's serving mode moved under the merge window's write of an event; handing the envelope back",
+			"subject", msg.Subject, "error", err)
+		return true
+	}
 	delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	if !spent {
 		in.tuning.log.Warn("dispatch delivery: the merge window's write of an event did not commit; handing the envelope back",
