@@ -27,3 +27,4 @@ import Engine.Proofs.R9A.WorkSubmission
 import Engine.Proofs.R9A.WorkerFairness
 import Engine.Proofs.R9AReady.Witness
 import Engine.Proofs.R9ARecovery.Certified
+import Engine.Proofs.R9A.Certificate
