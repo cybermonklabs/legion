@@ -155,11 +155,11 @@ func inheritedInject(t *testing.T, r *liveRig, seq uint64, request string) {
 		frame = message{header: h.Map(), data: stored.Data}
 	}
 	live, _, _ := r.subjects()
-	storage := r.cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser)
-	if err := storage.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(frame.header), Data: frame.data}); err != nil {
+	sender := r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
+	if err := sender.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(frame.header), Data: frame.data}); err != nil {
 		t.Fatal(err)
 	}
-	if err := storage.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := sender.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 }

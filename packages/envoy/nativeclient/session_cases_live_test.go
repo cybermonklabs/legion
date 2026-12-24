@@ -514,10 +514,10 @@ func TestLibsVFrameIdentityCase4ACatchupFrameMissingARequiredHeaderIsDroppedAndC
 	forged := serviceFrame(t, r.storedHeader(identity, 1), r.mailbox, seqs[0], identity, request.RequestID, *request.MailboxSeq, r.envelope(100))
 	live, _, _ := r.subjects()
 	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, live)
-	storage := r.cluster.ConnectCatchup(t, 1, natscred.CatchupStoreUser)
+	sender := r.cluster.ConnectCatchup(t, 1, natscred.CatchupAnswerUser)
 	send := func(header map[string][]string) {
 		t.Helper()
-		if err := storage.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(header), Data: forged.data}); err != nil {
+		if err := sender.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(header), Data: forged.data}); err != nil {
 			t.Fatalf("publish a frame: %v", err)
 		}
 	}
@@ -1631,25 +1631,32 @@ type queuedStore struct {
 // libs-v-ids-go, request ids under each session's own endpoint: while session A's catch-up request
 // is in flight (the proxy holds it back), the test session, the cluster's other session, sends
 // first through its own catch-up endpoint, under its own session id and context, a catch-up
-// request with the request id A's request carries, read off A's wire. The real service stores it,
-// one more request in its queue, under the test session's own session and context, and serves it:
-// its answer reads the test session's copy. Once A's request goes on, the service stores it too,
-// one more again, under A's session and context, and serves it: its answer reads A's copy, which
-// reaches A's host. The stored keys are read too: a subscriber of the queue's subjects sees each
-// store of that request id, one on each session's own subject naming that session and context,
-// under a Nats-Msg-Id of its own, and the queue answers a store again under each of the two ids
-// as a duplicate at a sequence of its own, so it holds each. Catches: request ids the service
-// would key without the session and context, which answers A's request as a duplicate of the test
-// session's and stores nothing of it, so A's request is lost.
+// request with the request id A's request carries, read off A's wire. The test session's context
+// holds a registration the test commits as the service does, since the service decides a copy's
+// scope from the registration in force and refuses unknown a read of a context with none. The real
+// service stores the request, one more in its queue, under the test session's own session and
+// context, and serves it: its answer reads the test session's copy. Once A's request goes on, the
+// service stores it too, one more again, under A's session and context, and serves it: its answer
+// reads A's copy, which reaches A's host. The stored keys are read too: a subscriber of the
+// queue's subjects sees each store of that request id, one on each session's own subject naming
+// that session and context, under a Nats-Msg-Id of its own, and the queue answers a store again
+// under each of the two ids as a duplicate at a sequence of its own, so it holds each. Catches:
+// request ids the service would key without the session and context, which answers A's request
+// as a duplicate of the test session's and stores nothing of it, so A's request is lost.
 func TestLibsVIdsTwoSessionsRequestsOfOneRequestIDAreBothServed(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
 	r.position()
-	own := r.store(1)
 	peerCtx, err := liveToken.ContextID(peerSession)
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.writer.Register(catchuptest.Registration{
+		SessionID: peerSession, ContextID: peerCtx, Scope: liveToken.Scope, ReadOnly: liveToken.ReadOnly, Projects: liveToken.Projects,
+		Topics:    []string{contracts.AgentSubject("INFRA", peerSession)},
+		Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: r.writer.MailboxIdentity(), ContextWatermark: native.ContextWatermark{Seq: r.writer.MailboxTail(), At: time.Now()}},
+	})
+	own := r.store(1)
 	theirs := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: peerSession, ContextID: peerCtx, Data: r.envelope(2)})
 	queue, err := r.operator.Stream(testwait.Context(t), topology.CatchupRequestsStream)
 	if err != nil {

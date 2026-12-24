@@ -166,7 +166,7 @@ func startRegistrationStandIn(t *testing.T, r *liveRig, accepted, reanswer nativ
 	s := &registrationStandIn{requests: &recorded[listenerwire.CatchupRegisterRequest]{}, failures: &recorded[error]{}}
 	ctx := testwait.Context(t)
 	conn := r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
-	storage := r.cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser)
+	sender := r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
 	leader := &bus.Client{Conn: r.operator.Conn()}
 	mailboxes, err := r.operator.Stream(ctx, native.MailboxStream)
 	if err != nil {
@@ -280,13 +280,13 @@ func startRegistrationStandIn(t *testing.T, r *liveRig, accepted, reanswer nativ
 			if err != nil {
 				return nil, err
 			}
-			if err := storage.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(header.Map()), Data: item.Data}); err != nil {
+			if err := sender.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(header.Map()), Data: item.Data}); err != nil {
 				return nil, err
 			}
 			last = item.Sequence
 		}
 		// The answer goes on another connection, so the frames must reach the server first.
-		if err := storage.FlushWithContext(ctx); err != nil {
+		if err := sender.FlushWithContext(ctx); err != nil {
 			return nil, err
 		}
 		return listenerwire.EncodeCatchup(listenerwire.CatchupCatchupAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupFramesResult{

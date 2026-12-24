@@ -66,7 +66,7 @@ func startScriptedCatchup(t *testing.T, r *liveRig, events *recorded[string], ot
 		identity: r.writer.MailboxIdentity(), taken: map[*scriptedCall]bool{}}
 	ctx := testwait.Context(t)
 	conn := r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
-	storage := r.cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser)
+	sender := r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
 	leader := &bus.Client{Conn: r.operator.Conn()}
 	for _, cid := range append([]string{r.ctx}, others...) {
 		subscribe := func(verb listenerwire.CatchupVerb, handle func(*nats.Msg)) {
@@ -105,7 +105,7 @@ func startScriptedCatchup(t *testing.T, r *liveRig, events *recorded[string], ot
 		}
 		mailbox := mailboxOfLive(t, cid)
 		subscribe(listenerwire.CatchupVerbCatchup, func(msg *nats.Msg) {
-			if err := s.serveRead(ctx, msg, leader, storage, cid, mailbox, live); err != nil {
+			if err := s.serveRead(ctx, msg, leader, sender, cid, mailbox, live); err != nil {
 				s.failures.add(fmt.Errorf("catchup: %w", err))
 			}
 		})
@@ -129,7 +129,7 @@ func mailboxOfLive(t *testing.T, cid string) string {
 // the stream no longer holds a sequence above its accounted_seq that the read passes, a copy gone
 // by retention, the read reports a retention gap, on the frame of the first copy it returns above
 // accounted_seq, or in its answer at its tail plus one where it returns none.
-func (s *scriptedCatchup) serveRead(ctx context.Context, msg *nats.Msg, leader *bus.Client, storage *nats.Conn, cid, mailbox, live string) error {
+func (s *scriptedCatchup) serveRead(ctx context.Context, msg *nats.Msg, leader *bus.Client, sender *nats.Conn, cid, mailbox, live string) error {
 	req, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupRequest](msg.Data)
 	if err != nil {
 		return err
@@ -182,13 +182,13 @@ func (s *scriptedCatchup) serveRead(ctx context.Context, msg *nats.Msg, leader *
 		if err != nil {
 			return err
 		}
-		if err := storage.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(header.Map()), Data: item.Data}); err != nil {
+		if err := sender.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(header.Map()), Data: item.Data}); err != nil {
 			return err
 		}
 		gapDue = gapDue && !carries
 		last = item.Sequence
 	}
-	if err := storage.FlushWithContext(ctx); err != nil {
+	if err := sender.FlushWithContext(ctx); err != nil {
 		return err
 	}
 	result := &listenerwire.CatchupFramesResult{MailboxStreamID: s.identity, TailSeq: tailSeq, TailAt: at, LastFrameSeq: last}

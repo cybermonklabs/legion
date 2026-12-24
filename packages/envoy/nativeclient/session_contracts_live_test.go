@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -332,6 +333,9 @@ func TestLibsVMergedViewRegistrationMarkerIdentityInBothOrders(t *testing.T) {
 
 // The head, not the retained notifications record or the current source identity, owns the
 // admitted registration pair. Losing the position must not invent a new pair for the same set.
+// The restore attaches the head source's next epoch, which lands every current head again, as
+// storage attaches it: the service reads a head subject that holds no record at all as a read
+// that failed, and answers unavailable.
 func TestLibsVMergedViewARegistrationPairSurvivesRecordExpiryAndNotificationsRestore(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
@@ -365,6 +369,16 @@ func TestLibsVMergedViewARegistrationPairSurvivesRecordExpiryAndNotificationsRes
 	if r.writer.RegistrationStream() == before.RegistrationStream {
 		t.Fatal("the restored source identity did not change its shared registration digest")
 	}
+	head := r.writer.Head(liveSession, r.ctx)
+	catchuptest.AttachHeadSource(t, r.cluster, 2, head.Revision)
+	testwait.Until(t, "the new epoch's source to land the head again", func() (uint64, bool) {
+		for _, record := range r.writer.Records(liveSession, r.ctx) {
+			if record.Revision == head.Revision && record.Seq > restored.State.LastSeq {
+				return record.Seq, true
+			}
+		}
+		return 0, false
+	})
 	stream, err := r.operator.Stream(testwait.Context(t), positionsStream)
 	if err != nil {
 		t.Fatal(err)

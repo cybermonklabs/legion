@@ -427,8 +427,8 @@ func TestLibsVProtocolAgentInputComesOnlyFromTheStoredOrigin(t *testing.T) {
 	stored := r.storedHeader(r.writer.MailboxIdentity(), 3)
 	stored[native.HeaderOriginSubject] = append([]string{family}, stored[native.HeaderOriginSubject]...)
 	frame := republished(t, stored, r.mailbox, peer+1, peer, r.instructionBody(3))
-	storage := r.cluster.ConnectCatchup(t, 1, natscred.CatchupStoreUser)
-	if err := storage.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(frame.header), Data: frame.data}); err != nil {
+	sender := r.cluster.ConnectCatchup(t, 1, natscred.CatchupAnswerUser)
+	if err := sender.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(frame.header), Data: frame.data}); err != nil {
 		t.Fatalf("publish the frame with the publisher's origin: %v", err)
 	}
 	var refused []string
@@ -456,21 +456,22 @@ func TestLibsVProtocolAgentInputComesOnlyFromTheStoredOrigin(t *testing.T) {
 // mismatched origin project, of version v2, of an unknown kind and with a wrong token count under
 // the family prefix each reach no host callback and are permanent refusals with the reason
 // agent_input_refused and their case names, dead-lettered before the position advances". The five
-// are planted in the context's own mailbox, which the real service reads the session whatever
-// they hold, then a valid copy. The proxy holds back the dead letter of each, one at a time: while
-// one is held, the position stays at the copy before it, written refused, the service holds the
-// dead letters of the copies before it alone, and the host has been shown nothing. Once each goes
-// on, the service stores its dead letter, and the valid copy reaches the host last. Catches: a
-// session that accepts another session's family copy, one that skips the project check, one that
-// gives a malformed or unsupported family copy to the host as ordinary input, and one that passes
-// a refused copy before its dead letter is durable.
+// are planted in the context's own mailbox, then a valid copy. Each is stored under INFRA, the one
+// origin project the session's scope permits, since the real service withholds a copy of any
+// other project: the mismatched copy's family subject names DOCS instead. The proxy holds back the
+// dead letter of each, one at a time: while one is held, the position stays at the copy before it,
+// written refused, the service holds the dead letters of the copies before it alone, and the host
+// has been shown nothing. Once each goes on, the service stores its dead letter, and the valid
+// copy reaches the host last. Catches: a session that accepts another session's family copy, one
+// that skips the project check, one that gives a malformed or unsupported family copy to the host
+// as ordinary input, and one that passes a refused copy before its dead letter is durable.
 func TestLibsVProtocolAFamilyCopyTheHostMustNotSeeIsDeadLetteredBeforeThePositionMoves(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
 	r.position()
 	cases := []struct{ name, origin, project, refusal string }{
 		{"another session's", familySubject(t, peerSession, native.AgentInputInstruction), "INFRA", native.AgentInputRefusalOtherSession},
-		{"a mismatched origin project's", familySubject(t, liveSession, native.AgentInputInstruction), "LEGION", native.AgentInputRefusalProjectMismatch},
+		{"a mismatched origin project's", "notifications.legion.docs.input." + native.AgentInputVersion + "." + liveSession + "." + native.AgentInputInstruction, "INFRA", native.AgentInputRefusalProjectMismatch},
 		{"version v2's", familyPrefix + "v2." + liveSession + "." + native.AgentInputInstruction, "INFRA", native.AgentInputRefusalUnsupportedVersionOrKind},
 		{"an unknown kind's", familyPrefix + native.AgentInputVersion + "." + liveSession + ".wake", "INFRA", native.AgentInputRefusalUnsupportedVersionOrKind},
 		{"a wrong token count's", familyPrefix + native.AgentInputVersion + "." + liveSession + "." + native.AgentInputInstruction + ".extra", "INFRA", native.AgentInputRefusalMalformed},

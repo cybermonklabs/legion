@@ -523,9 +523,9 @@ func TestLibsVProtocolAFrameOfAnotherSessionsMailboxIsDroppedAndCountedAndMovesN
 	frames[0].header[native.HeaderGapFirstSeq] = []string{native.FormatSequence(seq)}
 	live, _, _ := r.subjects()
 	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, live)
-	storage := r.cluster.ConnectCatchup(t, 1, natscred.CatchupStoreUser)
+	sender := r.cluster.ConnectCatchup(t, 1, natscred.CatchupAnswerUser)
 	for _, f := range frames {
-		if err := storage.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(f.header), Data: f.data}); err != nil {
+		if err := sender.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(f.header), Data: f.data}); err != nil {
 			t.Fatalf("publish a frame of another session's mailbox: %v", err)
 		}
 	}

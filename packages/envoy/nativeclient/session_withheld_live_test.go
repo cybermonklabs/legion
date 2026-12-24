@@ -42,7 +42,7 @@ type mailboxCatchup struct {
 	r        *liveRig
 	identity string
 	leader   *bus.Client
-	// frames is the store user's connection, on which the stand-in sends its frames.
+	// frames is an answering user's connection, on which the stand-in sends its frames.
 	frames   *nats.Conn
 	failures *recorded[error]
 	reads    *recorded[servedRead]
@@ -78,7 +78,7 @@ func newMailboxCatchup(t *testing.T, r *liveRig) *mailboxCatchup {
 		r:        r,
 		identity: r.writer.MailboxIdentity(),
 		leader:   &bus.Client{Conn: r.operator.Conn()},
-		frames:   r.cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser),
+		frames:   r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser),
 		failures: &recorded[error]{},
 		reads:    &recorded[servedRead]{},
 		tails:    &recorded[string]{},
