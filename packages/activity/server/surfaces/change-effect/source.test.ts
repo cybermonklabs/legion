@@ -591,7 +591,7 @@ test("only the change's own record earns the change-record label", () => {
     {
       number: 24,
       title: "Speed up the checks",
-      body: "Follows #19 and theorem/x#5.",
+      body: "Follows #19 and acme/x#5.",
       branch: "demo-7/faster-checks",
     },
     { number: 30, title: "Tidy DEMO-70", body: "", branch: "" },
