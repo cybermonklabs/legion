@@ -2212,8 +2212,19 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		if deadline, sent, waiting := m.receiptDeadline(run); waiting {
 			c := m.clk()
 			if !c.Now().Before(deadline) {
-				if m.rememberProbe(run, sent) {
-					return relayPaused
+				_ = sent
+				m.framesMu.Lock()
+				var dropped []*relayFrame
+				for _, frame := range run.unanswered {
+					if !frame.answered {
+						frame.answered = true
+						dropped = append(dropped, frame)
+					}
+				}
+				run.unanswered = nil
+				m.framesMu.Unlock()
+				for _, frame := range dropped {
+					_ = frame.acker.Ack()
 				}
 				continue
 			}
