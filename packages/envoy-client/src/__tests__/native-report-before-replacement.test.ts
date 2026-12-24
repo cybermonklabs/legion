@@ -1725,7 +1725,20 @@ interface BeginOptions {
 
     test("(10, failed history read and case-8 unavailable inputs) a lost head whose history read fails and each store-state unavailable input of case 8 answers unavailable and advances no position", async () => {
       await registerFirst(UNAVAIL_LOST);
-      const lostPosition = await readPosition(harness, UNAVAIL_LOST);
+      // The first run writes its read's watermark after the read's answer, so that write can land
+      // after the run closed: the baseline is the position once it has.
+      const firstTail = service
+        .requestsOf("catchup", UNAVAIL_LOST)
+        .map((request) => answerAs(request, (raw) => decodeCatchup("CatchupCatchupAnswer", raw)))
+        .flatMap((answer) =>
+          answer !== undefined && "result" in answer ? [answer.result.tail_seq] : []
+        )
+        .at(0);
+      if (firstTail === undefined) throw new Error("the first run's read answered no tail");
+      const lostPosition = await until("the first run's read's watermark", async () => {
+        const read = await readPosition(harness, UNAVAIL_LOST);
+        return read?.position.accounted_seq === firstTail ? read : undefined;
+      });
       await loseHead(harness, UNAVAIL_LOST, "kept");
       const beforeLost = registrations(UNAVAIL_LOST).length;
       const restore = await failHistoryRead(harness);
@@ -1743,7 +1756,7 @@ interface BeginOptions {
         expect(lostRefusal).toMatchObject({ refused: "unavailable" });
         expect(lostRun.host.reports()).toEqual([]);
         expect((await readPosition(harness, UNAVAIL_LOST))?.position).toEqual(
-          lostPosition?.position
+          lostPosition.position
         );
       } finally {
         await restore();

@@ -305,15 +305,6 @@ all_files()
 
 # keep
 exports_files(
-    ["testdata/approval-readers.json"],
-    visibility = [
-        "//packages/envoy-client:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
     [
         "fixtures/approval-readers/v1-artifact.json",
         "fixtures/approval-readers/v1-reviews.json",
@@ -494,6 +485,7 @@ exports_files(
         "fixtures/envoy-native/publisher-source.json",
         "fixtures/envoy-native/receipts.json",
         "fixtures/envoy-native/role-catchup.json",
+        "fixtures/envoy-native/role-chain.json",
         "fixtures/envoy-native/role-lease-read.json",
         "fixtures/envoy-native/role-receipt-request.json",
         "fixtures/envoy-native/scope-permits.json",

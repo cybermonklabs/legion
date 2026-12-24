@@ -357,6 +357,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"clientNamespaces", "clientNamespaces[1]", "clientNamespaces", func(a *A, s string) { a.ClientNamespaces[1] = strings.ToLower(s) }},
 		{"monitorNamespaces", "monitorNamespaces[0]", "monitorNamespaces", func(a *A, s string) { a.MonitorNamespaces = []string{splitSeed(s, "-")} }},
 		{"metricsNamespaces", "metricsNamespaces[0]", "metricsNamespaces", func(a *A, s string) { a.MetricsNamespaces = []string{s} }},
+		{"staticPublishDeny", "staticPublishDeny[0]", "staticPublishDeny", func(a *A, s string) { a.StaticPublishDeny = []string{s} }},
 		{"websocket.hostname", "websocket.hostname", "websocket.hostname", func(a *A, s string) {
 			a.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: s, TLSSecretName: "nats-websocket-tls"}
 		}},

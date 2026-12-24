@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
@@ -96,6 +97,8 @@ type ClusteredNatsHubArgs struct {
 	Tailnet                *ClusteredHubTailnetArgs            `pulumi:"tailnet,optional"`
 	TailnetAuthKey         pulumi.StringInput                  `pulumi:"tailnetAuthKey,optional" provider:"secret"`
 	TailnetIdentity        *TailnetIdentityArgs                `pulumi:"tailnetIdentity,optional"`
+
+	StaticPublishDeny []string `pulumi:"staticPublishDeny,optional"`
 }
 
 type ClusteredHubWebsocketArgs struct {
@@ -230,6 +233,7 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	list("clientNamespaces", args.ClientNamespaces)
 	list("monitorNamespaces", args.MonitorNamespaces)
 	list("metricsNamespaces", args.MetricsNamespaces)
+	list("staticPublishDeny", args.StaticPublishDeny)
 	for i, u := range args.Users {
 		for _, kind := range userKinds(u) {
 			if kind.id != nil {
@@ -410,6 +414,18 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 		return clusteredHubSettings{}, err
 	}
 	auth.StaticUsersTCPOnly = s.websocket != nil
+	if len(args.StaticPublishDeny) != 0 {
+		for i := range auth.Users {
+			publish := auth.Users[i].Publish
+			deny := slices.Clip(publish.Deny)
+			for _, subject := range args.StaticPublishDeny {
+				if !slices.Contains(deny, subject) {
+					deny = append(deny, subject)
+				}
+			}
+			publish.Deny = deny
+		}
+	}
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}

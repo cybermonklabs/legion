@@ -279,7 +279,7 @@ import { encode } from "@toon-format/toon";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
-import { CARD_DELIVERED_ENTRY, CardAges } from "../src/card-age";
+import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
 import {
   CardWake,
   cardWakeRecord,
@@ -359,18 +359,17 @@ import {
   isControllerStartTurn,
   journalMessageFingerprint,
   journalUserTurn,
+  keptBranchProjection,
   type LegionTurnOrigin,
   type NativeUserTurn,
   nativeMessageFingerprint,
   nativeRuntimeContext,
   nativeUserTurn,
   ordinaryStreamMessage,
-  placedByWholeBranch,
   RUNTIME_CONTEXT_ENTRY,
   runtimeTranscriptOrder,
   transcriptEntryId,
   transcriptMessage,
-  transcriptMessageStream,
   transcriptMessages,
   USER_TURN_ORIGIN_ENTRY,
   type UserTurnOrigin,
@@ -3650,10 +3649,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       ring.setConversation(subject, conversationId, replace);
       const hasEarlier = transcriptMayHaveHistory(branch, historyStart, liveStart);
-      let projected:
-        | { length: number; tip: unknown; readonly start: number; readonly messages: unknown[] }
-        | undefined;
-      const readActive = (): Iterable<unknown> | undefined => {
+      const projection = keptBranchProjection((hasDispatchFirst) => {
+        if (hasDispatchFirst) agentStreamDispatchFirst.add(ring);
+        else agentStreamDispatchFirst.delete(ring);
+      });
+      const readActive = <T>(
+        project: (
+          active: readonly unknown[],
+          start: number,
+          origins: (entry: unknown) => LegionTurnOrigin | undefined
+        ) => T
+      ): T | undefined => {
         const current = activeSessionContext?.sessionManager;
         if (!sessionOpen(session) || current?.getBranch === undefined) return undefined;
         const active = current.getBranch();
@@ -3663,55 +3669,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           activeHandled ??= handledMessages(current.getEntries());
           return recordedDispatchTurn(activeHandled, message);
         };
-        const origins = streamTurnOrigins(ring, active, context, session, dispatchIdOf);
-        const kept = projected;
-        if (
-          kept !== undefined &&
-          kept.start === start &&
-          active.length >= kept.length &&
-          active[kept.length - 1] === kept.tip
-        ) {
-          const added = active.slice(kept.length);
-          if (!added.some(placedByWholeBranch)) {
-            const grown = transcriptMessages(added, added, origins);
-            if (grown.hasDispatchFirst) agentStreamDispatchFirst.add(ring);
-            for (const message of grown.messages) kept.messages.push(message);
-            kept.length = active.length;
-            kept.tip = active.at(-1);
-            return kept.messages;
-          }
-        }
-        projected = undefined;
-        return (function* () {
-          const messages: unknown[] = [];
-          const stream = transcriptMessageStream(active, active.slice(start), origins);
-          for (;;) {
-            const step = stream.next();
-            if (step.done === true) {
-              if (step.value.hasDispatchFirst) agentStreamDispatchFirst.add(ring);
-              else agentStreamDispatchFirst.delete(ring);
-              if (!step.value.placedByWholeBranch) {
-                projected = { length: active.length, messages, start, tip: active.at(-1) };
-              }
-              return;
-            }
-            messages.push(step.value);
-            yield step.value;
-          }
-        })();
+        return project(
+          active,
+          start,
+          streamTurnOrigins(ring, active, context, session, dispatchIdOf)
+        );
       };
-      const activeMessages = (): unknown[] | undefined => {
-        const read = readActive();
-        if (read === undefined || Array.isArray(read)) return read;
-        const messages = [...read];
-        return projected?.messages ?? messages;
-      };
-      if (hasEarlier) whole = readActive;
+      if (hasEarlier) whole = () => readActive(projection.read);
       ring.attachHistory(
         session,
         {
           read: () => {
-            const messages = activeMessages();
+            const messages = readActive(projection.messages);
             if (messages === undefined) return undefined;
             let handledOnBranch: ReadonlySet<string> | undefined;
             return {
@@ -6409,6 +6378,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     registerEnvoyWhoamiCommand(pi, replyAddress);
   }
 
+  let readingAhead: Promise<void> = Promise.resolve();
+  const readRequestAhead = (readBranch: () => readonly unknown[] | undefined): Promise<void> => {
+    readingAhead = readingAhead
+      .then(async () => {
+        const branch = readBranch();
+        if (branch !== undefined) await readCardTimesAhead(branch);
+      })
+      .catch(() => undefined);
+    return readingAhead;
+  };
+
   if (atStart.dispatch.enabled || inbound) {
     pi.on("context", async (event, context) => {
       const id = context.sessionManager.getSessionId();
@@ -6418,8 +6398,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         !isSideTurn(event.messages) &&
         !isHandoffPrompt(event.messages);
       let branch: readonly unknown[] | undefined;
-      const readBranch = () => (branch ??= context.sessionManager.getBranch?.() ?? []);
-      if (mainContext) recordStreamBranchEvents(id, context, readBranch);
+      let branchLeaf: string | null | undefined;
+      const readBranch = () => {
+        if (branch === undefined) {
+          branchLeaf = context.sessionManager.getLeafId?.();
+          branch = context.sessionManager.getBranch?.() ?? [];
+        }
+        return branch;
+      };
+      if (mainContext) {
+        recordStreamBranchEvents(id, context, readBranch);
+        await readRequestAhead(() => {
+          if (context.sessionManager.getSessionId() !== id) return undefined;
+          if (branchLeaf === undefined || branchLeaf !== context.sessionManager.getLeafId?.()) {
+            branch = undefined;
+          }
+          return readBranch();
+        });
+        if (context.sessionManager.getSessionId() !== id) return undefined;
+      }
       const aged = cardAges.annotate(event.messages, readBranch, id, context.models?.current());
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
       const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
