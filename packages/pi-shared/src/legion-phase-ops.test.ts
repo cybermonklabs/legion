@@ -674,9 +674,17 @@ test("submit_review posts the 64-digit launch head of a SHA-256 repository", asy
   const head = "c".repeat(64);
   const { ops, posted } = runtime();
   await expect(
-    executePhaseOp({ ...ops, env: { LEGION_REVIEW_HEAD: head } }, { op: "submit_review", event: "approve" })
+    executePhaseOp(
+      { ...ops, env: { LEGION_REVIEW_HEAD: head } },
+      { op: "submit_review", event: "approve" }
+    )
   ).resolves.toEqual(REVIEW_ANSWER);
-  expect(posted.at(-1)).toEqual({ grantId: "grant-for-one-command", event: "approve", body: "", head });
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    event: "approve",
+    body: "",
+    head,
+  });
 });
 
 test("submit_review never substitutes the pane head for a named pull request", async () => {
