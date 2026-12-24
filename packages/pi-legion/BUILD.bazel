@@ -327,6 +327,7 @@ bun_test(
     data = _RIG_DATA + _RIG_BINARIES.values() + _CONTROLLER_PACKS.values() + [
         "//packages/daemon/internal/api:rig_entrypoints",
         "//packages/daemon/internal/daemon:rig_entrypoints",
+        "//packages/daemon/internal/prompts:markdown",
         "//packages/daemon/internal/workflow:rig_entrypoints",
     ],
     deadline = 60,
