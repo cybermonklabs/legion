@@ -5,7 +5,8 @@ const ts = require(process.argv[2]);
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const hooks = new Set(["beforeAll", "beforeEach", "afterEach", "afterAll"]);
 const roots = new Set([...hooks, "test", "it", "describe", "setDefaultTimeout", "jest"]);
-const globals = new Set([...roots, "mock"]);
+const globals = new Set([...roots, "mock", "vi"]);
+const mockApis = new Set(["mock.module", "jest.mock", "vi.mock"]);
 const retry = new Set(["retry", "repeat", "repeats"]);
 
 function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrappers = []) {
@@ -41,6 +42,8 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
   const invoked = new Map();
   const references = new Map();
   const written = new Set();
+  let directEval = false;
+  const unmodeledImports = new Set();
   const mocks = [];
   const sites = [];
   const index = (map, key, node) => key && map.set(key, [...(map.get(key) ?? []), node]);
@@ -81,6 +84,10 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
   function collect(node) {
     if (ts.isImportDeclaration(node)) {
       const name = simple(node.moduleSpecifier);
+      const clause = node.importClause;
+      const bindings = clause?.namedBindings;
+      if (!clause?.isTypeOnly && (clause?.name || (bindings && ts.isNamespaceImport(bindings))))
+        unmodeledImports.add(name);
       if (
         name &&
         /(?:^|\/)bazel\/bun\/case-hook(?:\.ts)?$/.test(name) &&
@@ -129,6 +136,14 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
             aliases.set(symbol(item.name), wrappers[name][key]);
         }
       }
+    }
+    if (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier)
+      unmodeledImports.add(simple(node.moduleSpecifier));
+    if (ts.isCallExpression(node)) {
+      const target = node.expression;
+      if (ts.isIdentifier(target) && target.text === "eval") directEval = true;
+      if (target.kind === ts.SyntaxKind.ImportKeyword || simple(target) === "require")
+        unmodeledImports.add(directModule(node) ?? "*");
     }
     if (ts.isVariableDeclaration(node) && node.initializer) binds.push(node);
     if (
@@ -235,7 +250,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     }
     function helperCall(node, scope) {
       const fn = ts.isIdentifier(node.expression) && symbol(node.expression);
-      if (fn?.declarations?.length !== 1 || written.has(fn)) return undefined;
+      if (directEval || fn?.declarations?.length !== 1 || written.has(fn)) return undefined;
       const declaration = fn.valueDeclaration;
       const helper =
         declaration && ts.isFunctionDeclaration(declaration)
@@ -261,7 +276,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       }
       const inner = new Map(scope);
       for (const [position, parameter] of helper.parameters.entries()) {
-        if (!ts.isIdentifier(parameter.name)) return undefined;
+        if (!ts.isIdentifier(parameter.name) || written.has(symbol(parameter.name))) return undefined;
         let bound = parameter.dotDotDotToken ? args.slice(position) : args[position];
         if (bound === undefined && parameter.initializer)
           bound = value(parameter.initializer, inner);
@@ -383,7 +398,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
   function inspect(node, scopes = []) {
     if (!ts.isCallExpression(node)) return ts.forEachChild(node, (child) => inspect(child, scopes));
     const api = callee(node.expression);
-    if (api === "mock.module" || api === "jest.mock" || api === "vi.mock") {
+    if (mockApis.has(api)) {
       const [target] = node.arguments;
       mocks.push(
         target && (ts.isStringLiteral(target) || ts.isNoSubstitutionTemplateLiteral(target))
@@ -549,7 +564,8 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     if (!operand || node.arguments[slot] !== operand || !ts.isIdentifier(operand)) return undefined;
     const name = symbol(operand);
     const parameter = name?.valueDeclaration;
-    if (!parameter || !ts.isParameter(parameter) || written.has(name)) return undefined;
+    if (!parameter || !ts.isParameter(parameter) || parameter.initializer || written.has(name))
+      return undefined;
     const owner = parameter.parent;
     if (
       ts.findAncestor(node.parent, ts.isFunctionLike) !== owner ||
@@ -650,7 +666,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       if (name && root) named.set(name, [root, fn]);
       else if (factory) {
         const [maker, property] = factory;
-        const valid = (factories.get(maker) ?? true) && (!roots.has(property) || root === property);
+        const valid = (factories.get(maker) ?? true) && roots.has(property) && root === property;
         factories.set(maker, valid && Boolean(root));
       } else if (each && root) eaches.push([each, root, fn]);
     }
@@ -676,18 +692,20 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     if (site.through && exempt.has(site.through)) site.record.passthrough = true;
   const valueOrdinals = new Map();
   function valueUses(node) {
+    const used = (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+      ["module", "mock"].includes(simple(node.name ?? node.argumentExpression)) ? callee(node) : undefined;
+    if (mockApis.has(used) && !(ts.isCallExpression(node.parent) && node.parent.expression === node))
+      mocks.push(null);
     const reference =
       ts.isIdentifier(node) &&
       !ts.findAncestor(node, ts.isTypeNode) &&
       (ts.isShorthandPropertyAssignment(node.parent) ||
         (ts.isExpressionNode(node) &&
           !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)));
-    const api = reference ? callee(node) : undefined;
-    const root = api?.split(".")[0];
-    if (
-      api === "*" ||
-      (roots.has(root) && (root !== "jest" || api === "jest" || api === "jest.setTimeout"))
-    ) {
+    const binding = reference ? callee(node) : undefined;
+    if (mockApis.has(binding) && !(ts.isCallExpression(node.parent) && node.parent.expression === node))
+      mocks.push(null);
+    if (binding) {
       let chain = node;
       const members = [];
       while (
@@ -698,15 +716,19 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
         members.push(simple(chain.parent.name ?? chain.parent.argumentExpression));
         chain = chain.parent;
       }
+      const api = callee(chain);
+      const root = api?.split(".")[0];
+      const registration = api === "*" || (binding === "*" && members[0] === null) ||
+        (roots.has(root) && (root !== "jest" || api === "jest" || api.startsWith("jest.setTimeout")));
       const parent = chain.parent;
       const called = ts.isCallExpression(parent) && parent.expression === chain;
       const allowed =
         (called &&
-          !members.some((part) => part === "apply" || part === "call" || part === "bind")) ||
+          !members.some((part) => part === null || part === "apply" || part === "call" || part === "bind")) ||
         (ts.isVariableDeclaration(parent) && parent.initializer === chain) ||
         ts.isTypeOfExpression(parent) ||
         (chain !== node && ts.isAssignmentTarget(chain));
-      if (!allowed) {
+      if (registration && !allowed) {
         const ordinal = (valueOrdinals.get(node.text) ?? 0) + 1;
         valueOrdinals.set(node.text, ordinal);
         problems.push(
@@ -788,6 +810,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     mocks,
     wrappers: wrappersOut,
     importedCallees,
+    unmodeledImports: [...unmodeledImports],
     staticRows: computedNames
       ? null
       : calls.filter((call) => call.kind === "row").map((call) => call.id),

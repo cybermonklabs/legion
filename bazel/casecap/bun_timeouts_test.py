@@ -6,11 +6,15 @@ reader run, plus one run per round of an imported constant's chain."""
 import io
 import json
 import os
-from contextlib import redirect_stderr
+import subprocess
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase, main
+from unittest.mock import patch
 
+from casecap import bun_timeouts
 from bazel_patterns import RuleGraph
 
 from casecap.bun_timeouts import (
@@ -24,6 +28,7 @@ from casecap.bun_timeouts import (
     config_values,
     inherited_default,
     mocked_modules,
+    modeled_wrappers,
     opaque_reason,
     parse_sources,
     preload_paths,
@@ -97,10 +102,8 @@ def compare_all(pairs, sources):
         apply_bootstrap_bounds(FILE, prior["calls"], measured or {})
         changed = {path for path in base.keys() | head.keys() if base.get(path) != head.get(path)}
         heads = (trees[f"head{index}"], trees[f"base{index}"])
-        modeled = {
-            path: {heads[0].resolve(path, specifier) for specifier in wrappers}
-            for (rev, path), wrappers in given.items() if rev == f"head{index}"
-        }
+        rev = f"head{index}"
+        modeled = modeled_wrappers(heads[0], scanned, ids[rev], given, rev)
         problems = current["problems"]
         compare_sources(
             FILE, prior["calls"], current["calls"], [("//test:control", 120_000, 60_000)], {}, problems,
@@ -480,7 +483,8 @@ class BunTimeoutTest(TestCase):
 
     def test_cli_literal_and_toml_types(self):
         self.assertEqual(command_timeout(["--timeout", "20000"]), 20_000)
-        for args in (["--timeout=61000"], ["--timeout=$WAIT"], ["--rerun-each", "2"], ["--retry=1"]):
+        for args in (["--timeout=61000"], ["--timeout=$WAIT"], ["--rerun-each", "2"], ["--retry=1"],
+                     ["--conditions=custom"], ["--conditions", "custom"]):
             with self.assertRaises(ValueError):
                 command_timeout(args)
         with self.assertRaisesRegex(ValueError, "integer literal"):
@@ -740,6 +744,159 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(tree.reaching(sources, {"test/other.ts"}), {"test/b.test.ts"})
         self.assertEqual(tree.reaching(sources, {"docs/notes.md"}), set())
         self.assertEqual(tree.reaching(sources, {"test/limits/index.ts"}), {"test/c.test.ts"})
+
+    def check_change(self, base, edits, commands):
+        base = {
+            "bazel/casecap/bun_timeouts.py": "",
+            "bazel/test-case-exceptions.tsv": "public_target\trunner\tcase_id\tcap_seconds\tfrom\n",
+            **base,
+        }
+        head = {**base, **edits}
+        graph = RuleGraph(json.dumps({"type": "RULE", "rule": {
+            "name": f"//test:rows{index}", "ruleClass": "sh_test",
+            "attribute": [{"name": "args", "stringListValue": [
+                "$(rlocationpath @bun//:bun)", "members", "test", "--junit", "--", "bun", "test",
+            ]}],
+            "ruleInput": ["//test:" + path.removeprefix("test/") for path in members],
+        }}) for index, members in enumerate(commands))
+        output = subprocess.check_output
+
+        def command(args, **kwargs):
+            if args[:2] == ["git", "diff"]:
+                return "\0".join(edits)
+            return output(args, **kwargs)
+
+        err, out = io.StringIO(), io.StringIO()
+        with TemporaryDirectory() as scratch, chdir(scratch):
+            for path, text in head.items():
+                target = Path(path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+            with (
+                patch.object(bun_timeouts, "tracked_files", lambda rev=None: set(base if rev else head)),
+                patch.object(bun_timeouts, "git_files", lambda rev, paths: {path: base[path] for path in paths}),
+                patch.object(bun_timeouts, "source_candidates", return_value={
+                    path for path, text in head.items()
+                    if bun_timeouts.SOURCE.search(path) and (DISCOVERY.search(path) or bun_timeouts.REGISTRATION.search(text))
+                }) as walk,
+                patch.object(bun_timeouts, "timeout_compiler", compiler),
+                patch.object(subprocess, "check_output", command),
+                redirect_stderr(err), redirect_stdout(out),
+            ):
+                try:
+                    bun_timeouts.check(graph, scratch, "base")
+                except SystemExit as exit:
+                    self.assertEqual(exit.code, 1)
+        return err.getvalue(), out.getvalue(), walk.called
+
+    def test_helper_can_be_changed_at_runtime(self):
+        for helper in (
+            "function limit(ms: number) { const unused = (ms = 600_000); return ms; }\n",
+            'function limit(ms: number) { return ms; }\neval("limit = () => 600_000");\n',
+        ):
+            with self.subTest(helper=helper):
+                source = IMP + helper + 'test("slow", () => {}, limit(1000));'
+                err, _, _ = self.check_change({}, {FILE: source}, [(FILE,)])
+                self.assertIn("timeout is UNKNOWN: limit(1000)", err)
+
+    def test_tsconfig_paths_can_shadow_a_workspace_export(self):
+        base = {
+            FILE: LIMITED.replace("./limits", "@fx/limits"),
+            "package.json": '{"workspaces": ["limits"]}',
+            "limits/package.json": '{"name":"@fx/limits","exports":"./index.ts"}',
+            "limits/index.ts": "export const LIMIT = 30_000;",
+            "test/shadow.ts": "export const LIMIT = 600_000;",
+            "test/base-options.json": '{"compilerOptions":{"paths":{"@fx/*":["./*"]}}}',
+        }
+        for edits in (
+            {"test/tsconfig.json": '{"compilerOptions":{"paths":{"@fx/limits":["./shadow.ts"]}}}'},
+            {"test/tsconfig.json": '{"extends":"./base-options.json"}',
+             "test/base-options.json": '{// remap\n"compilerOptions":{"paths":{"@fx/*":["./shadow.ts",],},},}'},
+        ):
+            with self.subTest(edits=edits):
+                err, _, _ = self.check_change(base, edits, [(FILE,)])
+                self.assertIn(f"{FILE}:3: Bun row", err)
+                self.assertTrue("timeout is UNKNOWN" in err or "rose from 30000 to 600000" in err, err)
+        extended = {**base, "test/tsconfig.json": '{"extends":"./base-options.json"}'}
+        err, _, _ = self.check_change(
+            extended, {"test/base-options.json": '{"compilerOptions":{"paths":{"@fx/*":["./shadow.ts"]}}}'}, [(FILE,)],
+        )
+        self.assertIn(f"{FILE}:3: Bun row", err)
+        self.assertTrue("timeout is UNKNOWN" in err or "rose from 30000 to 600000" in err, err)
+
+    def test_indirect_mock_makes_the_imported_value_unknown(self):
+        base = {FILE: LIMITED, "test/limits.ts": "export const LIMIT = 30_000;"}
+        for call in (
+            'mock.module.call(mock, "./limits", () => ({ LIMIT: 600_000 }));\n',
+            'Reflect.apply(mock.module, mock, ["./limits", () => ({ LIMIT: 600_000 })]);\n',
+        ):
+            with self.subTest(call=call):
+                source = LIMITED.replace("{ test }", "{ test, mock }").replace('test("b"', call + 'test("b"')
+                err, _, _ = self.check_change(base, {FILE: source}, [(FILE,)])
+                self.assertIn("timeout is UNKNOWN: LIMIT", err)
+
+    def test_wrapper_can_only_pass_through_arguments_the_reader_models(self):
+        waits = "test/row-waits.ts"
+        gate = "test/host-tools.ts"
+        direct = 'import { rowWaits } from "./row-waits";\nrowWaits(30_000);\n'
+        for name, base, edits in (
+            ("default", {FILE: IMP + direct, waits: ROW_WAITS},
+             {FILE: IMP + direct.replace("30_000", ""), waits: ROW_WAITS.replace("rowBoundMs: number", "rowBoundMs: number = 600_000")}),
+            ("factory", {FILE: IMP}, {
+                gate: GATE.replace("    test:", "    slow:"),
+                FILE: 'import { hostGate } from "./host-tools";\nconst { slow } = hostGate();\nslow("slow", () => {}, 600_000);\n',
+             }),
+            ("namespace", {FILE: IMP + direct, waits: ROW_WAITS},
+             {FILE: IMP + 'import * as rw from "./row-waits";\n' + direct + 'rw.rowWaits(600_000);\n'}),
+        ):
+            with self.subTest(name=name):
+                err, _, _ = self.check_change(base, edits, [(FILE,)])
+                self.assertIn("timeout is UNKNOWN", err)
+
+    def test_preexisting_opaque_registration_does_not_hide_new_rows(self):
+        source = IMP + 'const execTest = group === "exec" ? test : undefined;\nexecTest?.("a", () => {});\n'
+        err, _, _ = self.check_change(
+            {FILE: source}, {FILE: source + 'execTest?.("slow", () => {}, 600_000);'}, [(FILE,)],
+        )
+        self.assertIn("a Bun registration is used as a value, so its timeout is UNKNOWN", err)
+
+        setup = 'import { hostGate } from "./host-tools";\nconst gate = hostGate();\ngate.test("a", () => {});\n'
+        err, _, _ = self.check_change(
+            {FILE: setup, "test/host-tools.ts": GATE}, {FILE: setup + "console.log(gate.missing);"}, [(FILE,)],
+        )
+        self.assertEqual(err, "")
+
+    def test_changed_mock_reaches_other_test_files_of_its_command(self):
+        sibling, helper, limits = "test/sibling.test.ts", "test/setup.ts", "test/limits.ts"
+        source = 'import { mock } from "bun:test";\n'
+        mock = source + 'mock.module("./limits", () => ({ LIMIT: 600_000 }));\n'
+        base = {FILE: LIMITED, sibling: 'test("sibling", () => {});', limits: "export const LIMIT = 30000;"}
+        cases = (
+            ("sibling", base, {sibling: mock + base[sibling]}, [(FILE, sibling)], True),
+            ("imported", {**base, sibling: 'import "./setup";\n' + base[sibling], helper: ""},
+             {helper: mock}, [(FILE, sibling)], True),
+            ("separate", base, {sibling: mock + base[sibling]}, [(FILE,), (sibling,)], False),
+            ("unrelated", base, {sibling: mock.replace("./limits", "node:fs") + base[sibling]}, [(FILE, sibling)], False),
+        )
+        for name, before, edits, commands, refused in cases:
+            with self.subTest(name=name):
+                err, _, _ = self.check_change(before, edits, commands)
+                if refused:
+                    self.assertIn(f"{FILE}:3: Bun row", err)
+                    self.assertIn("timeout is UNKNOWN", err)
+                else:
+                    self.assertEqual(err, "")
+
+    def test_non_bun_change_skips_the_source_walk(self):
+        base = {FILE: LIMITED, "test/limits.ts": "export const LIMIT = 30000;"}
+        err, out, walked = self.check_change(base, {"test/store.go": "package store"}, [(FILE,)])
+        self.assertEqual(err, "")
+        self.assertIn("no launch inputs or registration sources changed", out)
+        self.assertFalse(walked)
+
+        err, _, walked = self.check_change(base, {"test/limits.ts": "export const LIMIT = 600000;"}, [(FILE,)])
+        self.assertTrue(walked)
+        self.assertIn("timeout rose from 30000 to 600000 ms", err)
 
     def test_registration_scan_scope(self):
         changed = {"web/list.test.ts", "docs/notes.md"}
