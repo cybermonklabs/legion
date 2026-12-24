@@ -370,7 +370,7 @@ type preexistingBuild struct {
 	BaseErrors []typeError `json:"base_type_errors"`
 }
 
-func (r *runner) incompleteAtBase(l *listing, roots map[string]bool, declared map[string][]string, problems []listProblem) bool {
+func (r *runner) incompleteAtBase(l *listing, roots map[string]bool, declared map[string][]string, origins map[goBuild]bool, bringers []string, problems []listProblem) bool {
 	head := l.typeErrors(roots)
 	if len(head) == 0 {
 		return false
@@ -396,6 +396,11 @@ func (r *runner) incompleteAtBase(l *listing, roots map[string]bool, declared ma
 			return not("the range changes %s, which declares the build", file)
 		}
 	}
+	for _, file := range bringers {
+		if r.diffPaths[file] {
+			return not("the range changes %s, whose build brings a tag into the build", file)
+		}
+	}
 	files := map[string]bool{}
 	for _, e := range head {
 		files[e.File] = true
@@ -414,7 +419,7 @@ func (r *runner) incompleteAtBase(l *listing, roots map[string]bool, declared ma
 		return not("the base holds no module %s in %s", l.mod.path, l.mod.dir)
 	}
 	for _, file := range slices.Sorted(maps.Keys(r.diffPaths)) {
-		if mod, build, ok := b.declaredBuild(file); ok && mod == l.mod && build == l.build {
+		if mod, build, ok := b.declaredBuild(file); ok && mod == l.mod && origins[build] {
 			return not("the range changes %s, which declares the build at the base", file)
 		}
 	}
