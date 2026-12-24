@@ -340,9 +340,15 @@ test("a Threads reply keeps the active picker option visible as its field grows"
   browser,
 }) => {
   const { issueKey } = await seedCollaboratorsFixture();
-  await createComment(issueKey, { body: "Earlier conversation line.\n\n".repeat(30) });
-  const root = await createComment(issueKey, { body: "The inline picker's thread" });
-  await createComment(issueKey, { body: "Later conversation line.\n\n".repeat(30) });
+  const root = await createComment(issueKey, { body: "Earlier thread line.\n\n".repeat(30) });
+  const middle = await createComment(issueKey, {
+    body: "The inline picker's reply",
+    reply_to: root.id,
+  });
+  await createComment(issueKey, {
+    body: "Later thread line.\n\n".repeat(30),
+    reply_to: root.id,
+  });
   const session = {
     ...listedSession("019b6400-0000-7000-8000-000000000004", "Picker inline"),
     dir: "/workspaces/picker",
@@ -354,8 +360,8 @@ test("a Threads reply keeps the active picker option visible as its field grows"
     const page = await alice.newPage();
     await page.setViewportSize(DESKTOP);
     await page.goto(threadsPath(issueKey, root.id));
-    await recordEntry(page, root.id).getByRole("button", { exact: true, name: "Reply" }).click();
-    const form = recordBox(page, root.id).getByRole("form", { name: "Comment composer" });
+    await recordEntry(page, middle.id).getByRole("button", { exact: true, name: "Reply" }).click();
+    const form = recordBox(page, middle.id).getByRole("form", { name: "Comment composer" });
     const field = form.getByRole("textbox", { name: "Reply" });
     await expect(form).toHaveCount(1);
     await expect(field).toHaveClass(/\bresize-none\b/u);
