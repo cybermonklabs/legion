@@ -53,7 +53,7 @@ go_test(
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/daemon/internal/admit:admit.go",  # keep
         "//packages/daemon/internal/corerun/workflowcore:sources_for_close_census",  # keep
-        "//packages/daemon/internal/intake:all_files",  # keep
+        "//packages/daemon/internal/intake:workflow_event_fixtures",  # keep
     ],
     deadline = 300,  # keep
     embed = [":workflow"],

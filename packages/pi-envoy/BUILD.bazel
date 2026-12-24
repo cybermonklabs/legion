@@ -32,6 +32,13 @@ _PACK_DATA = _SRCS + [
 
 _PACKS = ["//:bun_install_inputs"]
 
+# keep
+filegroup(
+    name = "pack_inputs",
+    srcs = _PACK_DATA + _PACKS,
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
 _TEST_DATA = _PACK_DATA + [
     "//packages/contracts:reads_pi_envoy",
     "//packages/daemon/internal/prompts:markdown",

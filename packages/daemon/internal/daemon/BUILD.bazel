@@ -158,7 +158,6 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
-    "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
 ] + _DAEMON_TEST_BINARIES
 
@@ -174,6 +173,7 @@ go_test(
     deadline = 120,  # keep
     embed = [":daemon"],
     env = _DAEMON_TEST_ENV,  # keep
+    package_test_files = False,  # keep
     race = "on",  # keep
     services = [
         "nats_jetstream_pool",
