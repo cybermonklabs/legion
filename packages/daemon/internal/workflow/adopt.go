@@ -140,7 +140,7 @@ func (e *Engine) Ancestry(ctx context.Context, tx pgx.Tx, issue record.Issue, ch
 }
 
 func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {
-	if fact.Parent == "" || fact.Parent == issue.ToldParent || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if fact.Parent == "" || fact.Parent == issue.ToldParent || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.A2() {
 		return nil
 	}
 	ran, err := e.RanAsRoot(ctx, tx, *issue)
@@ -152,7 +152,7 @@ func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Is
 		return err
 	}
 	root, err := e.store.Issue(ctx, tx, parent.Tree)
-	if err != nil || root == nil {
+	if err != nil || root == nil || root.A2() {
 		return err
 	}
 	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
