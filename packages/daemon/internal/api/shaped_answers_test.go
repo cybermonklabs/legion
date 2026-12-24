@@ -625,36 +625,17 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 		}
 	})
 
-	t.Run("a caller that states no contract", func(t *testing.T) {
-		for _, tc := range []struct {
-			name   string
-			remote string
-			claims []supervise.Claim
-		}{
-			{name: "a caller from a pod's address", remote: statePodAddr + ":41000", claims: podClaims(ServingFloor)},
-			{name: "an address of no pod", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor)},
-			{name: "a pod whose claims hold no process", remote: statePodAddr + ":41000", claims: processlessClaims(ServingFloor)},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				logs := &bytes.Buffer{}
-				handler := shapedServer(t, populatedState(t), tc.claims, logs)
+	t.Run("a caller that states no contract from a pod whose claims store one below the floor", func(t *testing.T) {
+		logs := &bytes.Buffer{}
+		handler := shapedServer(t, populatedState(t), podClaims(ServingFloor-1), logs)
 
-				if body := stateStating(t, handler, tc.remote, 0); withoutLowestContract(t, body) != withoutLowestContract(t, whole) {
-					t.Errorf("state = %s, want the body this contract writes %s", body, whole)
-				}
-				if logs.Len() != 0 {
-					t.Errorf("logs = %s, want no line: a caller that states no contract is served this daemon's own body", logs)
-				}
-			})
+		if body := stateStating(t, handler, statePodAddr+":41000", 0); withoutLowestContract(t, body) != withoutLowestContract(t, whole) {
+			t.Errorf("state = %s, want the body this contract writes %s", body, whole)
+		}
+		if logs.Len() != 0 {
+			t.Errorf("logs = %s, want no line: a caller that states no contract is served this daemon's own body", logs)
 		}
 	})
-}
-
-func processlessClaims(contract int) []supervise.Claim {
-	return []supervise.Claim{
-		{Token: "legion-legion-legion-208-planner", State: supervise.StateQueued, PluginContract: contract},
-		{Token: "legion-legion-legion-208-implementer", State: supervise.StateQueued, PluginContract: contract},
-	}
 }
 
 func TestShapeAnswerShapesEveryAnswer(t *testing.T) {

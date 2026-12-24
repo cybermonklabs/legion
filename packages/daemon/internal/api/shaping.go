@@ -339,8 +339,6 @@ type standIn struct {
 
 func standIns() []standIn { return registry().standIns }
 
-var frozenStandIns []standIn
-
 func (s *server) recordShaping(r *http.Request, id AnswerID, at placement, took tookOff) {
 	if id != AnswerState {
 		return

@@ -283,9 +283,9 @@ func TestEveryTableHoldsTheRowsOfARegisteredEntry(t *testing.T) {
 			len(strips), strips[len(strips)-1].dropped, frozen)
 	}
 	standing := standIns()
-	if len(standing) != len(frozenStandIns)+1 || standing[len(standing)-1].contract != number {
-		t.Errorf("standIns() holds %d rows, the last at %d, want the %d frozen and then the entry's at %d",
-			len(standing), standing[len(standing)-1].contract, len(frozenStandIns), number)
+	if len(standing) != 1 || standing[0].contract != number {
+		t.Errorf("standIns() holds %d rows, the last at %d, want the entry's alone at %d",
+			len(standing), standing[len(standing)-1].contract, number)
 	}
 
 	answers := Answers()
@@ -369,8 +369,8 @@ func TestEveryTableHoldsTheRowsOfARegisteredEntry(t *testing.T) {
 		t.Errorf("RemovedRoutes() = %v, want the frozen route at %d and the entry's at %d", removed, childRouteRemovedContract, number)
 	}
 	accepted := AcceptedByName()
-	if len(accepted) != len(frozenAcceptedByName)+1 || accepted[len(accepted)-1].Field != "everyTable" || accepted[len(accepted)-1].LeftAt != number {
-		t.Errorf("AcceptedByName() = %+v, want the frozen rows and then the entry's, left at %d", accepted, number)
+	if len(accepted) != 1 || accepted[0].Field != "everyTable" || accepted[0].LeftAt != number {
+		t.Errorf("AcceptedByName() = %+v, want the entry's row alone, left at %d", accepted, number)
 	}
 
 	if empty, _ := answerAt(frozenAnswers, AnswerEmptyObject); len(empty.Routes) != frozenEmptyRoutes {

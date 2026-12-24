@@ -7,8 +7,10 @@ body: >-
   below 193 is served contract 193's answers, and the daemon logs a warning. A caller that states no
   `Legion-Plugin-Contract` is served the daemon's own answers: the daemon no longer places it by the
   plugin contracts its pod's claims record, which counted only claims below 193. `handoff_complete`
-  no longer reads `ready` or refuses it with READY_RETIRED; only plugins below contract 86 sent it.
-  Every plugin in a deployed worker image is of legion-v30.25.4 or later, far above that floor.
+  no longer reads `ready` or refuses it with READY_RETIRED, so a completion that still sends the
+  field is refused 400 as a body with an unknown field; only plugins below contract 86 sent it.
+  The oldest pinned project image is of legion-v28.13.1 and the oldest running role images are of
+  legion-v30.25.4, both far above that floor.
 time: 2026-12-24T14:23:39Z
 custom:
     Issue: INFRA-3570

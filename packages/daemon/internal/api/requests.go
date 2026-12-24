@@ -11,8 +11,6 @@ type AcceptedField struct {
 
 func AcceptedByName() []AcceptedField { return registry().acceptedByName }
 
-var frozenAcceptedByName []AcceptedField
-
 const childRouteRemovedContract = 205
 
 func RemovedRoutes() map[string]int { return registry().removedRoutes }
