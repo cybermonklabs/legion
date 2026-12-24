@@ -158,6 +158,8 @@ func TestEngineFeedRetriesBootWithoutUsingStaleA2(t *testing.T) {
 	}))
 	defer server.Close()
 	w.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
+	firstLive := []byte(`{"event_id":"dispatch-11","event_seq":11,"type":"issue.eligibility_changed","issue_key":"TEST-215","project":"TEST","revision":12,"run_epoch":3,"mode":"a2","mode_epoch":1,"committed_at":"2026-01-01T00:00:00Z","payload":{"eligible":true,"eligibility_revision":5}}`)
+	w.engineEvents = &engineTestJournal{firstLive}
 	running, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	done := make(chan struct{})
 	var feedErr error
@@ -212,7 +214,7 @@ func TestEngineFeedRetriesBootWithoutUsingStaleA2(t *testing.T) {
 		}
 	}
 	const subject = "notifications.dispatch.engine.TEST.TEST-215.issue.eligibility_changed"
-	if _, err := js.Publish(ctx, subject, []byte(`{"event_id":"dispatch-11","event_seq":11,"type":"issue.eligibility_changed","issue_key":"TEST-215","project":"TEST","revision":12,"run_epoch":3,"mode":"a2","mode_epoch":1,"committed_at":"2026-01-01T00:00:00Z","payload":{"eligible":true,"eligibility_revision":5}}`)); err != nil {
+	if _, err := js.Publish(ctx, subject, firstLive); err != nil {
 		t.Fatal(err)
 	}
 	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the restored feed applying its first live event", func() bool {

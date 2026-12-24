@@ -84,6 +84,7 @@ type SessionStart struct {
 	RunEpoch                                     int64
 	Mode                                         string
 	ModeEpoch                                    int64
+	AuthorityEpoch                               int64
 	RuntimeHandle                                string
 	Architect                                    bool
 	AgentKey                                     string
