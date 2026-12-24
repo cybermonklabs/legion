@@ -95,6 +95,11 @@ func newDispatchConnectionBudget(b *DispatchConnectionBudgetArgs, s dispatchSett
 		if term.MigrateJobConnections > 0 {
 			processes++
 		}
+		for _, entry := range s.roles {
+			if entry.name == term.Name && entry.strategyReplicas > minDispatchReplicas && !s.replaceUnderHold {
+				processes -= entry.maxSurge - 1
+			}
+		}
 		budgets[term.Name] = dispatchConnectionBudget{budget: budget, processes: processes}
 	}
 	if instanceHeld.Cmp(instanceBudget) > 0 {
