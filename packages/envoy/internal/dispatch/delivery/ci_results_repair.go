@@ -135,6 +135,7 @@ type CIResultsRepair struct {
 	Pace      time.Duration
 
 	now                      func() time.Time
+	runsPerWindow            int
 	passClock                clock.Clock
 	appCheckedAt             time.Time
 	ciRuns                   map[ciRunsKey]ciRunsListing
@@ -342,7 +343,11 @@ func (r *CIResultsRepair) readRunsOf(ctx context.Context, c *ciResultsCounts, pr
 func (r *CIResultsRepair) listRuns(ctx context.Context, c *ciResultsCounts, project, owner, name string, key ciRunsKey, since, until time.Time, listing, warning string, afterWindow func(windowUntil, open time.Time)) (finished bool, at *ciResultsStop, where string, ended bool) {
 	var open time.Time
 	capped := c.runsCapped
-	err := ListWorkflowRuns(ctx, r.deadlineClock(), r.GitHub, owner, name, key.path, since, until, ciResultsRunsPerWindow, ciResultsRunsPerWindow, func() error {
+	window := ciResultsRunsPerWindow
+	if r.runsPerWindow > 0 {
+		window = r.runsPerWindow
+	}
+	err := ListWorkflowRuns(ctx, r.deadlineClock(), r.GitHub, owner, name, key.path, since, until, window, window, func() error {
 		if r.cutShort(ctx, c) {
 			ended = true
 			return errRunsEnded

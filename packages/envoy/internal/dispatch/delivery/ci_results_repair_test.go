@@ -168,6 +168,7 @@ func (h *harness) clearLimits() {
 func TestASecondPassListsCIResultsRunsFromTheWatermark(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
+	h.reconciler.runsPerWindow = 10
 	start := time.Now().UTC().Truncate(time.Second)
 	advance := h.clockAt(start)
 	runs := newCIResultsRuns(t, h)
@@ -449,6 +450,7 @@ func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
+			h.reconciler.runsPerWindow = 10
 			start := time.Now().UTC().Truncate(time.Second)
 			advance := h.clockAt(start)
 			runs := newCIResultsRuns(t, h)
