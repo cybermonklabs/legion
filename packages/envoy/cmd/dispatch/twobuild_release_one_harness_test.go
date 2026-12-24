@@ -295,13 +295,15 @@ func (l *releaseOneListener) awaitSends(t *testing.T, post string, count int, wi
 	return sends
 }
 
-// requireNoSend fails the test when the stand-in answered a send of post by the end of the next
-// span.
-func (l *releaseOneListener) requireNoSend(t *testing.T, post string, span time.Duration, what string) {
+// requireNoSend fails the test when the stand-in answered a send of any of posts by the end of the
+// next span.
+func (l *releaseOneListener) requireNoSend(t *testing.T, span time.Duration, what string, posts ...string) {
 	t.Helper()
-	testwait.Span(t, span, "a send that is never made leaves no state to wait on, and the builds' relays and sweeps run on their own timers in other processes, which synctest does not reach; so only a span of their passes shows that none of them sent "+post)
-	if sends := l.sendsOf(post, ""); len(sends) > 0 {
-		t.Fatalf("%s: the listener answered a send of %s: %+v", what, post, sends)
+	testwait.Span(t, span, "a send that is never made leaves no state to wait on, and the builds' relays and sweeps run on their own timers in other processes, which synctest does not reach; so only a span of their passes shows that none of them sent "+strings.Join(posts, " or "))
+	for _, post := range posts {
+		if sends := l.sendsOf(post, ""); len(sends) > 0 {
+			t.Fatalf("%s: the listener answered a send of %s: %+v", what, post, sends)
+		}
 	}
 }
 
@@ -328,8 +330,11 @@ func (l *releaseOneListener) serve(sender string, w http.ResponseWriter, r *http
 		role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
 		holder := l.holder(role)
 		if holder == "" {
+			// Answering is the listener's word that the role's project answers
+			// (listenerwire.RoleRefusal.Answering): both builds then publish a send for the role,
+			// which the stand-in keeps for the role's next holder, where with no word they fail it.
 			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(listenerwire.RoleRefusal{Error: "no session holds role " + role, Reason: roleholder.Unclaimed})
+			_ = json.NewEncoder(w).Encode(listenerwire.RoleRefusal{Error: "no session holds role " + role, Reason: roleholder.Unclaimed, Answering: true})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{

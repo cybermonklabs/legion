@@ -88,7 +88,13 @@ func releaseOneLane(t *testing.T, build previousBuild, current twoBuildExecutabl
 			return err
 		}
 		defer func() { _ = conn.Close(ctx) }()
-		_, err = conn.Exec(ctx, "delete from owner_lock_legacy_mark")
+		if _, err = conn.Exec(ctx, "delete from owner_lock_legacy_mark"); err != nil {
+			return err
+		}
+		// A leased loop skips its pass at a process's start where duty_passes holds its period as
+		// served, and waits a full interval (30 s for the block index): a period the template's
+		// processes served would hold back a row's first process of either build that way.
+		_, err = conn.Exec(ctx, "delete from duty_passes")
 		return err
 	})
 }
@@ -353,6 +359,27 @@ func awaitReleaseOneCopyDone(t *testing.T, database *store.Store) {
 	testwait.Until(t, "the head's vector copy to record done", func() (string, bool) {
 		done, err := docs.CopyMovedEmbeddings(testwait.Context(t), database.Pool)
 		return fmt.Sprintf("done=%v err=%v", done, err), err == nil && done
+	})
+}
+
+// forgetReleaseOnePasses deletes every period a leased loop recorded as served (duty_passes): a
+// process of either build started next makes each loop's first pass at its start, where a period a
+// pass already served would have it skip that pass and wait a full interval (30 s for the block
+// index, whose lease both builds share). A running process's loop goes on by its own timer, and a
+// second pass in one period does only the work still owed.
+func forgetReleaseOnePasses(t *testing.T, database *store.Store) {
+	t.Helper()
+	releaseOneExec(t, database, "forget the periods the leased loops served", `delete from duty_passes`)
+}
+
+// awaitReleaseOnePassRecorded waits until lease's leased loop records a served period, which after a
+// forgetReleaseOnePasses only a whole pass of a process started since records.
+func awaitReleaseOnePassRecorded(t *testing.T, database *store.Store, lease, what string) {
+	t.Helper()
+	testwait.Until(t, what+": a pass of "+lease+" to be recorded", func() (int, bool) {
+		passes := releaseOneCount(t, database, "count "+lease+"'s recorded passes",
+			`select count(*) from duty_passes where lease = $1 or lease like $1 || '/%'`, lease)
+		return passes, passes > 0
 	})
 }
 

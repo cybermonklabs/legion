@@ -56,6 +56,21 @@ func (r *releaseOneIndexRoll) holdIndex(t *testing.T, label string, processes ..
 	return holdWorkerLeases(t, label, r.database, append([]string{docs.BlockIndexLease}, formsLeases...), processes...)
 }
 
+// writeThenStartIndexedBase starts a base process while the test holds the index leases (holdIndex),
+// so that it skips its block index's first pass and makes its next a full interval (30 s) later,
+// has write write through it, then frees the leases and starts a second base process, whose first
+// pass, made at its start, indexes and windows what write wrote. It answers both processes. A pass
+// of either build that already served the period would have the second skip its first pass too:
+// the caller starts it on a database no process has served in that period (forgetReleaseOnePasses).
+func (r *releaseOneIndexRoll) writeThenStartIndexedBase(t *testing.T, write func(base *dispatchProcess)) (writer, indexer *dispatchProcess) {
+	t.Helper()
+	release := r.holdIndex(t, "the writing base process's start")
+	writer = r.startIndexedBase(t)
+	write(writer)
+	release()
+	return writer, r.startIndexedBase(t)
+}
+
 // installReleaseOneIndexCounter installs the trigger that counts each write of body_sha256 on a
 // comment's or a message's block state made with the mirroring guard off.
 func installReleaseOneIndexCounter(t *testing.T, database *store.Store) {

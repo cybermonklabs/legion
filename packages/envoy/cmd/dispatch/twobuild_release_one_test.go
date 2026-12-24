@@ -676,15 +676,16 @@ func TestReleaseOneHoldsABaseMessageUntilTheBaseEnds(t *testing.T) {
 	roll := newReleaseOneRoll(t, false)
 	defer roll.logActions(t)
 	dispatchSlots.reserve(t, 2)
-	carried := strandReleaseOneCarried(t, roll, "RHB")
+	// No base process is killed here: a killed one stays live in the registry until its window
+	// lapses, so the last base process would end only then.
+	carried := seedReleaseOneCarried(t, roll, "RHB")
+	releaseOneLapseClaims(t, roll.database, carried.pending)
 	head := roll.startHead(t)
 	awaitReleaseOnePublisher(t, head, "release 1")
 	base := roll.startBase(t)
 	s := releaseOneSessionID()
 	message := releaseOneDirectMessage(t, base, s, "A base direct message release 1 holds while the base serves.", "steer", nil)
-	for post := range map[string]bool{message: true, carried.pending: true} {
-		roll.listener.requireNoSend(t, post, 20*time.Second, "while a base process serves")
-	}
+	roll.listener.requireNoSend(t, 20*time.Second, "while a base process serves", message, carried.pending)
 	stop(t, base)
 	requireReleaseOneDeliveredOnce(t, roll, message, s, releaseOneRelayWait, "the base's direct message once the base ended")
 	requireReleaseOneDeliveredOnce(t, roll, carried.pending, carried.sessions[0], releaseOneRelayWait, "the carried attempt once the base ended")
@@ -858,7 +859,7 @@ func TestReleaseOneRelaysABaseMessageIntentAt48HoursWhileTheBaseServes(t *testin
 	base := roll.startBase(t)
 	s := releaseOneSessionID()
 	message := releaseOneDirectMessage(t, base, s, "A base message intent release 1 relays at 48 hours.", "steer", nil)
-	roll.listener.requireNoSend(t, message, 10*time.Second, "before the intent is 48 hours old")
+	roll.listener.requireNoSend(t, 10*time.Second, "before the intent is 48 hours old", message)
 	releaseOneExec(t, roll.database, "move the intent 48 hours back", `
 		update delivery_intents set created_at = now() - interval '48 hours 1 minute', claimed_at = null
 		where post_id = $1::uuid and state = 'pending'`, message)
@@ -1899,7 +1900,9 @@ func TestABasePluginHoldersAnswerToAnOwnerlessRolePostIsStored(t *testing.T) {
 	roll := newReleaseOneRoll(t, false)
 	defer roll.logActions(t)
 	dispatchSlots.reserve(t, 2)
-	carried := strandReleaseOneCarried(t, roll, "ROR")
+	// No base process is killed here: release 1 relays a base message intent only once no base
+	// process is live, and a killed one stays live in the registry until its window lapses.
+	carried := seedReleaseOneCarried(t, roll, "ROR")
 	post := carried.shapes[storetest.ShapeRoleNoSession][0]
 	head := roll.startHead(t)
 	awaitReleaseOnePublisher(t, head, "release 1")
@@ -2173,14 +2176,22 @@ func TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus(t *testing
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
 	defer roll.logActions(t)
-	dispatchSlots.reserve(t, 2)
+	dispatchSlots.reserve(t, 3)
 	s, other := releaseOneSessionID(), releaseOneSessionID()
+	// The base's census is a pass of its block index, which runs at a process's start and a full
+	// interval (30 s) after its last pass, and which skips a period a pass of either build already
+	// served under the one lease: the test holds the lease while release 1 and the first base
+	// process start, so each skips its first pass, and a second base process's first pass gives
+	// both posts nodes.
+	releaseFirst := holdWorkerLeases(t, "the first processes' starts", roll.database, []string{docs.BlockIndexLease})
 	head := roll.startHead(t)
 	issue := roll.makeIssue(t, head, "RNC")
 	post := releaseOneDirectPost(t, head, s, "A direct post the base's census notes first.", "steer", nil)
 	stop(t, head)
 	base := roll.startBase(t)
 	written := releaseOneDirectMessage(t, base, s, "A post the base writes after the migrations.", "steer", nil)
+	releaseFirst()
+	roll.startBase(t)
 	for _, id := range []string{post, written} {
 		testwait.Until(t, "the base's census to give "+id+" a node", func() ([]string, bool) {
 			parties, ok := releaseOneParties(t, roll.database, id)
@@ -2225,7 +2236,17 @@ type releaseOneSearchHit struct {
 // releaseOneSearch is every hit p answers reader's search for q.
 func releaseOneSearch(t *testing.T, p *dispatchProcess, q string, reader releaseOneReader) []releaseOneSearchHit {
 	t.Helper()
-	path := "/api/v1/search?" + url.Values{"q": {q}, "limit": {"50"}}.Encode()
+	return releaseOneSearchAt(t, p, q, reader, "")
+}
+
+// releaseOneSearchAt is releaseOneSearch at the cut at, the present where at is "".
+func releaseOneSearchAt(t *testing.T, p *dispatchProcess, q string, reader releaseOneReader, at string) []releaseOneSearchHit {
+	t.Helper()
+	query := url.Values{"q": {q}, "limit": {"50"}}
+	if at != "" {
+		query.Set("as_of", at)
+	}
+	path := "/api/v1/search?" + query.Encode()
 	if reader.session != "" {
 		path = releaseOneAs(path, reader.session)
 	}
@@ -2296,6 +2317,9 @@ func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 	}
 	stop(t, head)
 	releaseOneExec(t, roll.database, "reset the keyword fill of search_items", `update search_items_fill set done = false, kind = '', id = '', completed_at = null`)
+	// A process runs the fill at its start and, once it reads done, never again (api's
+	// RunSearchItemsFill at the base pin): a base process started after the reset runs it.
+	base = roll.startBase(t, releaseOneEmbedderEnv(fake, releaseOneBaseSender))
 	testwait.Until(t, "the base's fill of search_items to finish again", func() (bool, bool) {
 		var done bool
 		releaseOneScan(t, roll.database, "read the fill", `select done from search_items_fill`, nil, &done)
@@ -2363,16 +2387,18 @@ type releaseOneRecordedMessage struct {
 // refused by id, by prefix and by reference to a session and read by the person scope, and a
 // census tick while it has no owner gives its node the author and role:R; after release 1's relay
 // names session S, S reads it by id and by reference, and after one census tick the node's parties
-// are the author and session:S. Each reference resolves now and at a cut before the migrations,
-// each search answers its four readers by the session rule, a moved post's meaning hit carries a
-// block_id once embeddings_copy.done is set, the keyed write repeated answers its first post, the
-// carried records read through their readers, and of the shapes' attempts only the pending ones
-// are published, each once under its message's send key.
+// are the author and session:S. Each reference resolves now and at a cut before the migrations, a
+// moved issue post is found and its meaning hit carries a block_id once embeddings_copy.done is
+// set, no reader's search finds the moved direct message by words or by meaning, at the present
+// or at a cut, the keyed write repeated answers its first post, the carried records read through
+// their readers, and of the shapes' attempts only the pending ones are published, each once under
+// its message's send key.
 func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, false)
 	defer roll.logActions(t)
 	fake := startAzureEmbeddingsFake(t)
+	dispatchSlots.reserve(t, 2)
 	base := roll.startBase(t)
 	issue := roll.makeIssue(t, base, "RCH")
 	keyed := uuid.NewString()
@@ -2449,6 +2475,10 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 	runReleaseOneCensusTick(t, roll.database)
 	requireReleaseOneParties(t, roll.database, rolePost, []string{alice, "session:" + sessions[0]}, "after release 1's relay named S and a census tick")
 	releaseCensus()
+	// Release 1 copies the moved posts' windows in its block index's pass, which its process skipped
+	// at its start while the test held the census lease: a second process makes it at its start.
+	forgetReleaseOnePasses(t, roll.database)
+	roll.startHead(t, releaseOneEmbedderEnv(fake, releaseOneHeadSender), releaseOneBrokerEnv(t, broker))
 
 	cited := shapes[storetest.ShapeCitesMessage][1]
 	citing := shapes[storetest.ShapeCitesMessage][0]
@@ -2467,23 +2497,8 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 		}
 	}
 
-	direct := shapes[storetest.ShapePendingDirect][0]
-	readers := []struct {
-		reader releaseOneReader
-		finds  bool
-	}{
-		{releaseOnePersonReader(), true},
-		{releaseOneOpenViewer(), false},
-		{releaseOneSessionReader(sessions[0]), true},
-		{releaseOneSessionReader(sessions[2]), false},
-	}
-	for _, one := range readers {
-		if _, found := releaseOneFound(releaseOneSearch(t, head, "direct message still on its way", one.reader), direct); found != one.finds {
-			t.Errorf("%s's search finds the moved direct message %v, want %v", one.reader.name, found, one.finds)
-		}
-		if _, found := releaseOneFound(releaseOneSearch(t, head, "An issue message", one.reader), shapes[storetest.ShapeIssueMessage][0]); !found && one.reader.session == "" && one.finds {
-			t.Errorf("%s's search does not find the moved issue message", one.reader.name)
-		}
+	if _, found := releaseOneFound(releaseOneSearch(t, head, "An issue message", releaseOnePersonReader()), shapes[storetest.ShapeIssueMessage][0]); !found {
+		t.Errorf("the person scope's search does not find the moved issue message")
 	}
 	testwait.Until(t, "the vector copy to record done", func() (bool, bool) {
 		var done bool
@@ -2492,6 +2507,16 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 	})
 	if hit, found := releaseOneFound(releaseOneSearch(t, head, "An issue message", releaseOnePersonReader()), shapes[storetest.ShapeIssueMessage][0]); !found || hit.BlockID == nil {
 		t.Errorf("the moved issue message's hit after the vector copy is %+v (found %v), want a meaning hit carrying a block_id", hit, found)
+	}
+	// Search finds no direct post, as it finds no direct message at the base: under no reader, by
+	// its words or, once the vector copy is done, by meaning, at the present or at a cut.
+	direct := shapes[storetest.ShapePendingDirect][0]
+	for _, reader := range []releaseOneReader{releaseOnePersonReader(), releaseOneOpenViewer(), releaseOneSessionReader(sessions[0]), releaseOneSessionReader(sessions[2])} {
+		for _, at := range []string{"", cut} {
+			if hit, found := releaseOneFound(releaseOneSearchAt(t, head, "direct message still on its way", reader, at), direct); found {
+				t.Errorf("%s's search at %s finds the moved direct message: %+v, want no direct post found", reader.name, cmpOr(at, "the present"), hit)
+			}
+		}
 	}
 
 	again := releaseOneCall(t, head, http.MethodPost, "/api/v1/issues/"+issue+"/messages", keyedBody, asReleaseOneKeyed(keyed))
@@ -2613,15 +2638,17 @@ func TestTheVectorPassHoldsEachOwnerKeyUntilItCommits(t *testing.T) {
 	roll := newReleaseOneIndexRoll(t, false)
 	defer roll.logActions(t)
 	dispatchSlots.reserve(t, 2)
-	base := roll.startIndexedBase(t)
-	issue := roll.makeIssue(t, base, "RVK")
-	a := releaseOneIssueMessage(t, base, issue, "Batch owner A holds alpharelease words.", "", nil)
-	b := releaseOneIssueMessage(t, base, issue, "Batch post B holds bravorelease words.", "", nil)
-	c := releaseOneIssueMessage(t, base, issue, "Batch post C holds charlierelease words.", "", nil)
+	var a, b, c string
+	base, indexer := roll.writeThenStartIndexedBase(t, func(base *dispatchProcess) {
+		issue := roll.makeIssue(t, base, "RVK")
+		a = releaseOneIssueMessage(t, base, issue, "Batch owner A holds alpharelease words.", "", nil)
+		b = releaseOneIssueMessage(t, base, issue, "Batch post B holds bravorelease words.", "", nil)
+		c = releaseOneIssueMessage(t, base, issue, "Batch post C holds charlierelease words.", "", nil)
+	})
 	for _, post := range []string{a, b, c} {
 		releaseOneEmbeddedBefore(t, roll.database, "message", post)
 	}
-	stop(t, base)
+	stop(t, base, indexer)
 	pending := releaseOnePendingWindow(t, roll.database, a, "A pending window of A holding deltarelease words.")
 	releaseIndex := roll.holdIndex(t, "the vector pass's row")
 	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
@@ -2706,21 +2733,27 @@ func TestTheVectorPassKeepsTheWindowsTheHeadWrote(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneIndexRoll(t, false)
 	defer roll.logActions(t)
-	dispatchSlots.reserve(t, 2)
-	base := roll.startIndexedBase(t)
-	issue := roll.makeIssue(t, base, "RVW")
-	x := releaseOneIssueMessage(t, base, issue, releaseOneParagraphs("oldwindow", 6), "", nil)
+	dispatchSlots.reserve(t, 3)
+	var x string
+	base, windower := roll.writeThenStartIndexedBase(t, func(base *dispatchProcess) {
+		x = releaseOneIssueMessage(t, base, roll.makeIssue(t, base, "RVW"), releaseOneParagraphs("oldwindow", 6), "", nil)
+	})
 	releaseOneEmbeddedBefore(t, roll.database, "message", x)
 	w1 := releaseOneWindowTexts(releaseOneWindows(t, roll.database, "message", x))
-	stop(t, base)
+	stop(t, base, windower)
 	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
 		t.Fatalf("run release 1's migrations: %v", err)
 	}
+	// Release 1 windows X at its block index's first pass after its edit: its first process skips
+	// that pass while the test holds the leases, and a second makes it at its start, in a period the
+	// base's served passes no longer hold.
+	forgetReleaseOnePasses(t, roll.database)
 	releaseIndex := roll.holdIndex(t, "the head's tick")
 	head := roll.startIndexedHead(t)
 	requireReleaseOneStatus(t, "release 1's edit of X", releaseOneCall(t, head, http.MethodPatch, "/api/v1/comments/"+x,
 		map[string]any{"body": releaseOneParagraphs("newwindow", 2)}, asReleaseOnePerson()), http.StatusOK)
 	releaseIndex()
+	roll.startIndexedHead(t)
 	awaitReleaseOneCopyDone(t, roll.database)
 	awaitReleaseOneDrained(t, roll.database, "release 1 to window and embed X", x)
 	commentTexts := releaseOneWindowTexts(releaseOneWindows(t, roll.database, "comment", x))
@@ -2767,21 +2800,27 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneIndexRoll(t, false)
 	defer roll.logActions(t)
-	dispatchSlots.reserve(t, 2)
-	base := roll.startIndexedBase(t)
-	issue := roll.makeIssue(t, base, "RDB")
+	dispatchSlots.reserve(t, 3)
 	z2Text := "Z2's pending window holds echorelease words."
 	z2Held, releaseZ2 := roll.fake.hold(func(text string) bool { return strings.Contains(text, "echorelease") })
 	defer releaseZ2()
-	z2 := releaseOneIssueMessage(t, base, issue, z2Text, "", nil)
+	var issue, z2 string
+	base, indexer := roll.writeThenStartIndexedBase(t, func(base *dispatchProcess) {
+		issue = roll.makeIssue(t, base, "RDB")
+		z2 = releaseOneIssueMessage(t, base, issue, z2Text, "", nil)
+	})
 	testwait.Receive(t, "the base's scan to claim Z2's window and call the embedder", z2Held)
 	q := releaseOneIssueMessage(t, base, issue, "Q cites "+issue+" and holds foxrelease words.", "", nil)
-	releaseOneEmbeddedBefore(t, roll.database, "message", q)
 	p := releaseOneIssueMessage(t, base, issue, releaseOneParagraphs("papa", 3), "", nil)
+	// Q and P are windowed at the first pass of a third base process, the two before it having
+	// made theirs, in a period no pass has served.
+	forgetReleaseOnePasses(t, roll.database)
+	third := roll.startIndexedBase(t)
+	releaseOneEmbeddedBefore(t, roll.database, "message", q)
 	releaseOneEmbeddedBefore(t, roll.database, "message", p)
 	var cut string
 	releaseOneScan(t, roll.database, "read the cut after P's windows were embedded", `select to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`, nil, &cut)
-	releaseIndex := roll.holdIndex(t, "the index debt", base)
+	releaseIndex := roll.holdIndex(t, "the index debt", base, indexer, third)
 	x := releaseOneIssueMessage(t, base, issue, "X cites "+issue+" and owes golfrelease blocks.", "", nil)
 	y := releaseOneIssueMessage(t, base, issue, "Y owes windows of hotelrelease alone.", "", nil)
 	releaseOneExec(t, roll.database, "leave Y owing windows alone", `
@@ -2790,7 +2829,7 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 		on conflict (message_id) do update set owed_at = null, windows_owed_at = now()`, y)
 	z := releaseOneIssueMessage(t, base, issue, "Z holds indiarelease words.", "", nil)
 	pendingZ := releaseOnePendingWindow(t, roll.database, z, "Z's pending window holds indiarelease words.")
-	stop(t, base)
+	stop(t, base, indexer, third)
 	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
 		t.Fatalf("run release 1's migrations: %v", err)
 	}
@@ -2848,6 +2887,9 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 	})
 	releaseZ2()
 	releaseIndex()
+	// Release 1's first process skipped its first pass while the test held the leases; a second
+	// one makes it at its start.
+	roll.startIndexedHead(t)
 	awaitReleaseOneDrained(t, roll.database, "release 1 to index and embed X, Y, Z and Z2", x, y, z, z2)
 	requireReleaseOneEmbeddedOnce(t, roll, "release 1's ticks", x, y, z, z2)
 	requireReleaseOneIndexedOnce(t, roll.database, "release 1's ticks", x)
@@ -2917,13 +2959,15 @@ func TestEachWindowOfAMovedPostIsEmbeddedOnce(t *testing.T) {
 	roll := newReleaseOneIndexRoll(t, false)
 	defer roll.logActions(t)
 	dispatchSlots.reserve(t, 2)
-	base := roll.startIndexedBase(t)
-	issue := roll.makeIssue(t, base, "RWO")
-	d := releaseOneIssueMessage(t, base, issue, releaseOneParagraphs("delta", 3), "", nil)
-	c := releaseOneIssueMessage(t, base, issue, releaseOneParagraphs("carriedc", 2), "", nil)
+	var issue, d, c string
+	base, indexer := roll.writeThenStartIndexedBase(t, func(base *dispatchProcess) {
+		issue = roll.makeIssue(t, base, "RWO")
+		d = releaseOneIssueMessage(t, base, issue, releaseOneParagraphs("delta", 3), "", nil)
+		c = releaseOneIssueMessage(t, base, issue, releaseOneParagraphs("carriedc", 2), "", nil)
+	})
 	releaseOneEmbeddedBefore(t, roll.database, "message", d)
 	releaseOneEmbeddedBefore(t, roll.database, "message", c)
-	stop(t, base)
+	stop(t, base, indexer)
 	releaseOneParkedWholeText(t, roll.database, c)
 	releaseOnePendingWindow(t, roll.database, c, "A carried pending window of C holding limarelease words.")
 	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
@@ -2932,9 +2976,13 @@ func TestEachWindowOfAMovedPostIsEmbeddedOnce(t *testing.T) {
 	parkedCalls := func() int { return roll.fake.textCalls("")["A carried pending window of C holding limarelease words."] }
 
 	for phase, drainer := range []string{releaseOneBaseSender, releaseOneHeadSender} {
+		// Each phase's processes start while the test holds the leases, so neither makes its first
+		// pass; the drainer's build then drains at the first pass of a process of it started once
+		// the leases are free, rather than a full interval (30 s) after its last pass.
+		forgetReleaseOnePasses(t, roll.database)
+		releaseIndex := roll.holdIndex(t, fmt.Sprintf("phase %d", phase+1))
 		base = roll.startIndexedBase(t)
 		head := roll.startIndexedHead(t)
-		releaseIndex := roll.holdIndex(t, fmt.Sprintf("phase %d", phase+1), base, head)
 		a := releaseOneIssueMessage(t, base, issue, releaseOneParagraphs(fmt.Sprintf("phase%dalpha", phase), 2), "", nil)
 		for _, diff := range releaseOneMovedDiffs(t, roll.database) {
 			t.Errorf("phase %d, after the base's write: %s", phase+1, diff)
@@ -2952,12 +3000,16 @@ func TestEachWindowOfAMovedPostIsEmbeddedOnce(t *testing.T) {
 		for _, diff := range releaseOneMovedDiffs(t, roll.database) {
 			t.Errorf("phase %d, after the writes: %s", phase+1, diff)
 		}
+		var drainers []*dispatchProcess
 		if drainer == releaseOneBaseSender {
 			stop(t, head)
+			releaseIndex()
+			drainers = []*dispatchProcess{base, roll.startIndexedBase(t)}
 		} else {
 			stop(t, base)
+			releaseIndex()
+			drainers = []*dispatchProcess{head, roll.startIndexedHead(t)}
 		}
-		releaseIndex()
 		awaitReleaseOneDrained(t, roll.database, fmt.Sprintf("the %s build to drain phase %d", drainer, phase+1), a, h)
 		requireReleaseOneIndexedOnce(t, roll.database, fmt.Sprintf("phase %d", phase+1), h)
 		requireReleaseOneEmbeddedOnce(t, roll, fmt.Sprintf("phase %d", phase+1), a, h)
@@ -2966,16 +3018,12 @@ func TestEachWindowOfAMovedPostIsEmbeddedOnce(t *testing.T) {
 			  and id not like 'message/' || $1 || '#%'`, d); claimed != 0 {
 			t.Errorf("phase %d: a scan embedded %d message-kind rows, want none", phase+1, claimed)
 		}
-		for _, p := range []*dispatchProcess{base, head} {
+		for _, p := range []*dispatchProcess{base, head, drainers[1]} {
 			if lines := releaseOneErrorLines(p); len(lines) > 0 {
 				t.Errorf("phase %d: a scan logged errors while only parked rows were pending:\n%s", phase+1, strings.Join(lines, "\n"))
 			}
 		}
-		if drainer == releaseOneBaseSender {
-			stop(t, base)
-		} else {
-			stop(t, head)
-		}
+		stop(t, drainers...)
 	}
 	if calls := parkedCalls(); calls != 0 {
 		t.Errorf("C's carried pending window was embedded %d times; it stays parked", calls)
@@ -2995,22 +3043,31 @@ func TestABaseSettleSettlesTheComment(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneIndexRoll(t, true)
 	defer roll.logActions(t)
-	base := roll.startIndexedBase(t)
-	issue := roll.makeIssue(t, base, "RBS")
-	b := releaseOneIssueMessage(t, base, issue, "Post B holds a block another post cites: mikerelease.", "", nil)
-	a := releaseOneIssueMessage(t, base, issue, "Post A cites "+issue+" and the decisions page dispatch://"+issue+"/decisions.", "", nil)
-	requireReleaseOneStatus(t, "the base's edit of A", releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+a,
-		map[string]any{"body": "Post A cites " + issue + " alone now."}, asReleaseOnePerson()), http.StatusOK)
+	dispatchSlots.reserve(t, 2)
+	var issue, a, b string
+	base, indexer := roll.writeThenStartIndexedBase(t, func(base *dispatchProcess) {
+		issue = roll.makeIssue(t, base, "RBS")
+		b = releaseOneIssueMessage(t, base, issue, "Post B holds a block another post cites: mikerelease.", "", nil)
+		a = releaseOneIssueMessage(t, base, issue, "Post A cites "+issue+" and the decisions page dispatch://"+issue+"/decisions.", "", nil)
+		requireReleaseOneStatus(t, "the base's edit of A", releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+a,
+			map[string]any{"body": "Post A cites " + issue + " alone now."}, asReleaseOnePerson()), http.StatusOK)
+	})
 	awaitReleaseOneDrained(t, roll.database, "the base to index B", b)
 	var block string
 	releaseOneScan(t, roll.database, "read a block of B", `select block_id from comment_blocks where comment_id = $1::uuid order by block_id limit 1`, []any{b}, &block)
 	releaseOneIssueMessage(t, base, issue, "A reply naming dispatch://"+issue+"/message/"+b+"#b-"+block+".", "", &b)
+	// The reply is drained at a base process's first pass, as are the first writes: the processes
+	// that served end, and the next base process starts on no served period.
+	stop(t, base, indexer)
+	forgetReleaseOnePasses(t, roll.database)
+	base = roll.startIndexedBase(t)
 	awaitReleaseOneDrained(t, roll.database, "the base to drain A and B whole", a, b)
 	writes := map[string]int{a: releaseOneIndexWrites(t, roll.database, a), b: releaseOneIndexWrites(t, roll.database, b)}
 	headCalls := len(roll.fake.callsOf("release-one-" + releaseOneHeadSender))
 	stop(t, base)
+	forgetReleaseOnePasses(t, roll.database)
 	head := roll.startIndexedHead(t)
-	releaseOneAwaitPasses(t, roll.database, docs.BlockIndexLease, 1, "release 1's index tick once it took the leases")
+	awaitReleaseOnePassRecorded(t, roll.database, docs.BlockIndexLease, "release 1's index tick once it took the leases")
 	testwait.Span(t, 3*releaseOneSweep, "an embed scan that finds nothing owed claims no row and calls no embedder, so it leaves no state to wait on, and it runs in release 1's process on its own timer, which synctest does not reach; so only a span of its scans shows it made no call for A and B")
 	stop(t, head)
 	for _, diff := range releaseOneMovedDiffs(t, roll.database) {
@@ -3046,21 +3103,26 @@ func TestTheBaseAloneEmbedsAParkedWindowThroughItsTwin(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneIndexRoll(t, false)
 	defer roll.logActions(t)
-	base := roll.startIndexedBase(t)
-	issue := roll.makeIssue(t, base, "RPW")
-	first := releaseOneIssueMessage(t, base, issue, releaseOneParagraphs("novemberbefore", 2), "", nil)
-	second := releaseOneIssueMessage(t, base, issue, releaseOneParagraphs("oscarbefore", 2), "", nil)
+	dispatchSlots.reserve(t, 2)
+	var first, second string
+	base, indexer := roll.writeThenStartIndexedBase(t, func(base *dispatchProcess) {
+		issue := roll.makeIssue(t, base, "RPW")
+		first = releaseOneIssueMessage(t, base, issue, releaseOneParagraphs("novemberbefore", 2), "", nil)
+		second = releaseOneIssueMessage(t, base, issue, releaseOneParagraphs("oscarbefore", 2), "", nil)
+	})
 	releaseOneEmbeddedBefore(t, roll.database, "message", first)
 	releaseOneEmbeddedBefore(t, roll.database, "message", second)
-	stop(t, base)
+	stop(t, base, indexer)
 	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
 		t.Fatalf("run release 1's migrations: %v", err)
 	}
-	base = roll.startIndexedBase(t)
-	for post, stem := range map[string]string{first: "novemberafter", second: "oscarafter"} {
-		requireReleaseOneStatus(t, "the base's edit of "+post, releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+post,
-			map[string]any{"body": releaseOneParagraphs(stem, 2)}, asReleaseOnePerson()), http.StatusOK)
-	}
+	forgetReleaseOnePasses(t, roll.database)
+	roll.writeThenStartIndexedBase(t, func(base *dispatchProcess) {
+		for post, stem := range map[string]string{first: "novemberafter", second: "oscarafter"} {
+			requireReleaseOneStatus(t, "the base's edit of "+post, releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+post,
+				map[string]any{"body": releaseOneParagraphs(stem, 2)}, asReleaseOnePerson()), http.StatusOK)
+		}
+	})
 	for _, post := range []string{first, second} {
 		awaitReleaseOneDrained(t, roll.database, "the base to embed "+post+"'s twins", post)
 		for _, window := range releaseOneWindows(t, roll.database, "comment", post) {
@@ -3109,19 +3171,24 @@ func TestADirectPostDrainedByBothBuildsKeepsItsReferences(t *testing.T) {
 	roll := newReleaseOneIndexRoll(t, true)
 	defer roll.logActions(t)
 	dispatchSlots.reserve(t, 2)
-	base := roll.startIndexedBase(t)
-	issue := roll.makeIssue(t, base, "RDR")
-	cited := releaseOneIssueMessage(t, base, issue, "A post whose block the direct posts cite: papa.", "", nil)
+	var issue, cited string
+	base, indexer := roll.writeThenStartIndexedBase(t, func(base *dispatchProcess) {
+		issue = roll.makeIssue(t, base, "RDR")
+		cited = releaseOneIssueMessage(t, base, issue, "A post whose block the direct posts cite: papa.", "", nil)
+	})
 	awaitReleaseOneDrained(t, roll.database, "the base to index the cited post", cited)
 	var block string
 	releaseOneScan(t, roll.database, "read a block of the cited post", `select block_id from comment_blocks where comment_id = $1::uuid order by block_id limit 1`, []any{cited}, &block)
+	stop(t, base, indexer)
 	s := releaseOneSessionID()
 	for phase, drainer := range []string{releaseOneBaseSender, releaseOneHeadSender} {
+		// Each phase's processes start while the test holds the leases, so neither makes its first
+		// pass; the drainer's build then drains at the first pass of a process of it started once
+		// the leases are free, rather than a full interval (30 s) after its last pass.
+		forgetReleaseOnePasses(t, roll.database)
+		releaseIndex := roll.holdIndex(t, fmt.Sprintf("phase %d", phase+1))
 		head := roll.startIndexedHead(t)
-		if base == nil {
-			base = roll.startIndexedBase(t)
-		}
-		releaseIndex := roll.holdIndex(t, fmt.Sprintf("phase %d", phase+1), base, head)
+		base := roll.startIndexedBase(t)
 		text := fmt.Sprintf("Phase %d cites %s and dispatch://%s/message/%s#b-%s with quebec%d words.", phase+1, issue, issue, cited, block, phase)
 		moved := releaseOneDirectMessage(t, base, s, text, "steer", nil)
 		reply := releaseOneDirectPost(t, head, s, fmt.Sprintf("Release 1's reply in phase %d cites %s with romeo%d words.", phase+1, issue, phase), "steer", &moved)
@@ -3132,13 +3199,16 @@ func TestADirectPostDrainedByBothBuildsKeepsItsReferences(t *testing.T) {
 				}
 			}
 		}
+		var drainers []*dispatchProcess
 		if drainer == releaseOneBaseSender {
 			stop(t, head)
+			releaseIndex()
+			drainers = []*dispatchProcess{base, roll.startIndexedBase(t)}
 		} else {
 			stop(t, base)
-			base = nil
+			releaseIndex()
+			drainers = []*dispatchProcess{head, roll.startIndexedHead(t)}
 		}
-		releaseIndex()
 		awaitReleaseOneDrained(t, roll.database, fmt.Sprintf("the %s build to drain phase %d", drainer, phase+1), moved, reply)
 		requireReleaseOneIndexedOnce(t, roll.database, fmt.Sprintf("phase %d", phase+1), moved, reply)
 		requireReleaseOneEmbeddedOnce(t, roll, fmt.Sprintf("phase %d", phase+1), moved, reply)
@@ -3153,9 +3223,7 @@ func TestADirectPostDrainedByBothBuildsKeepsItsReferences(t *testing.T) {
 				t.Errorf("phase %d: %s holds no reference after the %s build drained it", phase+1, post, drainer)
 			}
 		}
-		if drainer == releaseOneHeadSender {
-			stop(t, head)
-		}
+		stop(t, drainers...)
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
