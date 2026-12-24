@@ -71,14 +71,7 @@ const (
 type Deps struct {
 	Store    *store.Store
 	Embedder embed.Embedder
-	// Wake is signalled when a write may have left a row pending: in the server, the shared
-	// pglisten.Hub's wake on dispatch_embeddings, which embeddings_enqueue and
-	// embeddings_enqueue_window notify each time they write a row (WakeChannel) and which the hub
-	// also signals after every successful LISTEN, so a row written while the listener had no
-	// connection is scanned once it has one again. Run's scan loop does not wait for it to start:
-	// it scans at start whatever the listener's state. Nil leaves the loop with its start, its own
-	// due times and the coverage pass's rows.
-	Wake <-chan struct{}
+	Wake     <-chan struct{}
 	// Clock is the time the queue's own timers, waits and stamps run on: the scan loop's one
 	// timer and its gap (duty.WokenLoop.Clock), the floor a scan pass holds its due time to
 	// (scanPass), the pauses between batches and after a throttle (scan), the pace's limiter and its
