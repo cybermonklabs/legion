@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"cloud.google.com/go/storage"
 	"google.golang.org/api/option"
@@ -27,6 +28,7 @@ import (
 
 const (
 	KindRead       = "read"
+	KindMetadata   = "metadata"
 	KindUpload     = "upload"
 	KindUnexpected = "unexpected"
 )
@@ -44,6 +46,7 @@ type Request struct {
 	Kind              string
 	Bucket            string
 	Name              string
+	Generation        string
 	IfGenerationMatch string
 	Status            int
 }
@@ -63,6 +66,7 @@ type Server struct {
 	versions     map[objectKey][]Version
 	requests     []Request
 	beforeUpload func(bucket, name string)
+	limited      int
 }
 
 type objectKey struct{ bucket, name string }
@@ -71,6 +75,7 @@ type object struct {
 	raw         []byte
 	generation  int64
 	contentType string
+	created     time.Time
 }
 
 func NewServer(t testing.TB) *Server {
@@ -113,6 +118,14 @@ func (s *Server) BeforeUpload(hook func(bucket, name string)) {
 	s.beforeUpload = hook
 }
 
+// RateLimitUploads answers the next n uploads 429, as Cloud Storage answers writes to one object faster than it takes
+// them, and stores none of them.
+func (s *Server) RateLimitUploads(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.limited = n
+}
+
 func (s *Server) Put(bucket, name string, raw []byte) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -127,6 +140,13 @@ func (s *Server) Get(bucket, name string) (raw []byte, generation int64, ok bool
 		return nil, 0, false
 	}
 	return slices.Clone(o.raw), o.generation, true
+}
+
+// Delete removes the object, as a delete through Cloud Storage does; a later write makes it again at a new generation.
+func (s *Server) Delete(bucket, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.objects, objectKey{bucket, name})
 }
 
 func (s *Server) Versions(bucket, name string) []Version {
@@ -146,7 +166,7 @@ func (s *Server) Requests() []Request {
 }
 
 func (s *Server) storeLocked(key objectKey, raw []byte, contentType string) *object {
-	o := &object{raw: slices.Clone(raw), generation: s.next, contentType: contentType}
+	o := &object{raw: slices.Clone(raw), generation: s.next, contentType: contentType, created: time.Now().UTC()}
 	s.next++
 	s.objects[key] = o
 	s.versions[key] = append(s.versions[key], Version{Generation: o.generation, Raw: slices.Clone(raw)})
@@ -154,7 +174,7 @@ func (s *Server) storeLocked(key objectKey, raw []byte, contentType string) *obj
 }
 
 var (
-	readParameters   = []string{"alt", "prettyPrint", "projection"}
+	readParameters   = []string{"alt", "generation", "prettyPrint", "projection"}
 	uploadParameters = []string{"alt", "ifGenerationMatch", "name", "prettyPrint", "projection", "uploadType"}
 )
 
@@ -168,10 +188,19 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		bucket, name, ok := unescapeObject(parts[0], parts[2])
-		if !ok || query.Get("alt") != "media" || !onlyParameters(query, readParameters) {
+		alt := query.Get("alt")
+		if !ok || (alt != "media" && alt != "json" && alt != "") || !onlyParameters(query, readParameters) {
 			break
 		}
-		s.read(w, bucket, name)
+		generation := int64(-1)
+		if _, pinned := query["generation"]; pinned {
+			n, err := strconv.ParseInt(query.Get("generation"), 10, 64)
+			if err != nil || n <= 0 {
+				break
+			}
+			generation = n
+		}
+		s.read(w, bucket, name, alt == "media", generation)
 		return
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/upload/storage/v1/b/"):
 		parts := strings.Split(strings.TrimPrefix(path, "/upload/storage/v1/b/"), "/")
@@ -185,21 +214,35 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.upload(w, r, bucket, query)
 		return
 	}
-	s.unexpected(w, r, "", "", fmt.Sprintf("the fake serves a media read and a multipart upload, not %s %s", r.Method, r.URL.RequestURI()))
+	s.unexpected(w, r, "", "", fmt.Sprintf("the fake serves a media read, a metadata read and a multipart upload, not %s %s", r.Method, r.URL.RequestURI()))
 }
 
-func (s *Server) read(w http.ResponseWriter, bucket, name string) {
+func (s *Server) read(w http.ResponseWriter, bucket, name string, media bool, generation int64) {
 	s.mu.Lock()
 	o := s.objects[objectKey{bucket, name}]
+	if o != nil && generation > 0 && o.generation != generation {
+		o = nil
+	}
 	status := http.StatusOK
 	if o == nil {
 		status = http.StatusNotFound
 	}
-	s.requests = append(s.requests, Request{Method: http.MethodGet, Kind: KindRead, Bucket: bucket, Name: name, Status: status})
+	kind, pinned := KindMetadata, ""
+	if media {
+		kind = KindRead
+	}
+	if generation > 0 {
+		pinned = strconv.FormatInt(generation, 10)
+	}
+	s.requests = append(s.requests, Request{Method: http.MethodGet, Kind: kind, Bucket: bucket, Name: name, Generation: pinned, Status: status})
 	s.mu.Unlock()
 	if o == nil {
 		message := "No such object: " + bucket + "/" + name
 		writeError(w, http.StatusNotFound, errorItem{Message: message, Domain: "global", Reason: "notFound"})
+		return
+	}
+	if !media {
+		writeJSON(w, http.StatusOK, o.resource(bucket, name))
 		return
 	}
 	h := w.Header()
@@ -258,6 +301,17 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, bucket string, q
 
 	key := objectKey{bucket, name}
 	s.mu.Lock()
+	if s.limited > 0 {
+		s.limited--
+		s.requests = append(s.requests, Request{Method: r.Method, Kind: KindUpload, Bucket: bucket, Name: name, IfGenerationMatch: condition, Status: http.StatusTooManyRequests})
+		s.mu.Unlock()
+		writeError(w, http.StatusTooManyRequests, errorItem{
+			Message: "The object exceeded the rate limit for object mutation operations (create, update, and delete).",
+			Domain:  "usageLimits",
+			Reason:  "rateLimitExceeded",
+		})
+		return
+	}
 	live := s.objects[key]
 	holds := match < 0 || (match == 0 && live == nil) || (match > 0 && live != nil && live.generation == match)
 	if !holds {
@@ -275,7 +329,12 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, bucket string, q
 	o := s.storeLocked(key, raw, contentType)
 	s.requests = append(s.requests, Request{Method: r.Method, Kind: KindUpload, Bucket: bucket, Name: name, IfGenerationMatch: condition, Status: http.StatusOK})
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, objectResource{
+	writeJSON(w, http.StatusOK, o.resource(bucket, name))
+}
+
+func (o *object) resource(bucket, name string) objectResource {
+	created := o.created.Format(time.RFC3339Nano)
+	return objectResource{
 		Kind:           "storage#object",
 		Bucket:         bucket,
 		Name:           name,
@@ -285,7 +344,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, bucket string, q
 		Size:           strconv.Itoa(len(o.raw)),
 		CRC32C:         encodeCRC32C(o.raw),
 		MD5Hash:        encodeMD5(o.raw),
-	})
+		TimeCreated:    created,
+		Updated:        created,
+	}
 }
 
 func readMultipart(r *http.Request) (resource, []byte, string, error) {
@@ -358,6 +419,8 @@ type objectResource struct {
 	Size           string `json:"size"`
 	CRC32C         string `json:"crc32c"`
 	MD5Hash        string `json:"md5Hash"`
+	TimeCreated    string `json:"timeCreated"`
+	Updated        string `json:"updated"`
 }
 
 type errorItem struct {

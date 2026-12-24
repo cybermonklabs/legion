@@ -48,8 +48,25 @@ authorization {
     {"nkey": "UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO", "permissions": {"publish": {"allow": [">"]}, "subscribe": {"allow": [">"]}}}
   ]
 }
+# one server holds the only copy of each store: a write is on disk before the server acknowledges it
+jetstream {
+  sync_interval: always
+  max_file_store: 2199023255552
+}
 ' > /tmp/nats-server.conf; exec nats-server --config /tmp/nats-server.conf --jetstream --store_dir /data
 ```
+
+The configuration it writes sets JetStream's `sync_interval` to `always`: the component runs one server, which holds the only copy of each store, so a write it acknowledged must be on its disk and survive a power loss.
+It also sets the file store limit, `core.HubFileStoreLimit` (2 TiB), which nats-server takes as given, above the reservation of every store the topology declares, so that no store is refused for the limit nats-server would otherwise derive from the free disk; the disk must still hold what the stores write.
+
+### nats-config
+
+```text
+envoy-infra render nats-config --authorization-file <json> [--config-header <line>]...
+```
+
+Prints the configuration that `nats-start-script` writes, from the same file and header lines, byte for byte, with no script around it.
+The one-machine setup's hub runs `nats-server --config` on it.
 
 ### webhook-listener-env
 

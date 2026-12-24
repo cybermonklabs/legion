@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,7 +22,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/cipher/api"
@@ -48,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 type Config struct {
@@ -2681,71 +2680,6 @@ func parseTestDuration(name, raw string, most time.Duration) (time.Duration, err
 
 const databasePasswordPlaceholder = "${BROKER_DATABASE_PASSWORD}"
 
-const rdsHostSuffix = ".rds.amazonaws.com"
-
-func databaseIAM(databaseURL string) (bool, error) {
-	parsed, err := url.Parse(databaseURL)
-	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
-		return false, nil
-	}
-	query := parsed.Query()
-	if parsed.User.Username() == "" && query.Get("user") == "" {
-		return false, nil
-	}
-	if _, hasPassword := parsed.User.Password(); hasPassword || query.Has("password") {
-		return false, nil
-	}
-	var host string
-	for _, named := range append(strings.Split(parsed.Host, ","), strings.Split(query.Get("host"), ",")...) {
-		hostname := named
-		if h, _, err := net.SplitHostPort(named); err == nil {
-			hostname = h
-		}
-		if strings.HasSuffix(strings.ToLower(hostname), rdsHostSuffix) {
-			host = hostname
-			break
-		}
-	}
-	if host == "" {
-		return false, nil
-	}
-	refuse := func(why string) (bool, error) {
-		return false, fmt.Errorf("BROKER_DATABASE_URL signs in to %s by RDS IAM token, a password to the database for 15 minutes, so it must verify that host: name it alone, with sslmode=verify-full and an sslrootcert file (the broker image ships the RDS CA bundle at /etc/ssl/rds/global-bundle.pem); %s", host, why)
-	}
-	conn, err := pgconn.ParseConfig(databaseURL)
-	if err != nil {
-		var parseErr *pgconn.ParseConfigError
-		if errors.As(err, &parseErr) && errors.Unwrap(parseErr) != nil {
-			err = errors.Unwrap(parseErr)
-		} else {
-			err = errors.New("its connection settings do not parse")
-		}
-		return refuse("pgx cannot read it: " + err.Error())
-	}
-	if conn.Password != "" {
-		return false, nil
-	}
-	attempts := []*pgconn.FallbackConfig{{Host: conn.Host, Port: conn.Port, TLSConfig: conn.TLSConfig}}
-	attempts = append(attempts, conn.Fallbacks...)
-	for _, attempt := range attempts {
-		if !strings.EqualFold(attempt.Host, host) {
-			return refuse("it names another host too")
-		}
-	}
-	for _, attempt := range attempts {
-		if attempt.TLSConfig == nil || attempt.TLSConfig.InsecureSkipVerify || attempt.TLSConfig.ServerName != attempt.Host {
-			return refuse("its sslmode is not verify-full")
-		}
-		if attempt.TLSConfig.RootCAs == nil {
-			return refuse("it names no sslrootcert")
-		}
-	}
-	if system, err := x509.SystemCertPool(); err == nil && conn.TLSConfig.RootCAs.Equal(system) {
-		return refuse("its sslrootcert is the system trust store (sslrootcert=system), which holds no RDS CA, so every sign-in would fail")
-	}
-	return true, nil
-}
-
 func secondPrefixRefusal(prefix, second string) error {
 	if second == "" {
 		return nil
@@ -2789,7 +2723,7 @@ func LoadDatabase(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	var err error
-	if cfg.DatabaseIAM, err = databaseIAM(cfg.DatabaseURL); err != nil {
+	if cfg.DatabaseIAM, err = pgdsn.RDSIAM("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -2910,7 +2844,7 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.DatabaseIAM, err = databaseIAM(cfg.DatabaseURL); err != nil {
+	if cfg.DatabaseIAM, err = pgdsn.RDSIAM("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	publicURL, parseErr := url.Parse(cfg.PublicURL)

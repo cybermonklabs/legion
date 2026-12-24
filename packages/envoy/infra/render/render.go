@@ -18,11 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-const usageText = `usage: envoy-infra render {nats-start-script|webhook-listener-env|metric-filters} [flags]
+const usageText = `usage: envoy-infra render {nats-start-script|nats-config|webhook-listener-env|metric-filters} [flags]
 
   nats-start-script     the script aws:NatsService's NATS container runs under /bin/sh -c when it
                         has an authorization, exactly as the component registers it, with no
                         newline after it
+  nats-config           the configuration that script writes, which the one-machine setup's hub
+                        runs with: the authorization, then JetStream's sync_interval set to always
   webhook-listener-env  aws:WebhookListener's non-secret container environment, one KEY=value line
                         per variable in the container's order; the secrets ECS injects are not printed
   metric-filters        a component's log metric filters (aws:NatsService's, aws:WebhookListener's or
@@ -158,12 +160,14 @@ func Command(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "nats-start-script":
 		return natsStartScript(args[1:], stdout, stderr)
+	case "nats-config":
+		return natsConfig(args[1:], stdout, stderr)
 	case "webhook-listener-env":
 		return webhookListenerEnv(args[1:], stdout, stderr)
 	case "metric-filters":
 		return metricFilters(args[1:], stdout, stderr)
 	default:
-		return usage("the subcommand is nats-start-script, webhook-listener-env or metric-filters")
+		return usage("the subcommand is nats-start-script, nats-config, webhook-listener-env or metric-filters")
 	}
 }
 
@@ -186,32 +190,60 @@ func natsStartScript(args []string, stdout, stderr io.Writer) int {
 	if _, code, stop := s.parse(args, "authorization-file", "config-path"); stop {
 		return code
 	}
-
-	text, err := os.ReadFile(authorizationFile)
+	authorization, err := readAuthorization(authorizationFile)
 	if err != nil {
 		return s.refused("authorization-file", err)
 	}
-	if err := fileSeed(text); err != nil {
-		return s.refused("authorization-file", err)
-	}
-	var authorization core.Authorization
-	decoder := json.NewDecoder(bytes.NewReader(text))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&authorization); err != nil {
-		return s.refused("authorization-file", err)
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return s.refused("authorization-file", errors.New("holds something after its JSON value"))
-	}
-	if err := spelledAsSchema(text, authorization); err != nil {
-		return s.refused("authorization-file", err)
-	}
-
 	script, err := authorization.StartScript(header, serverArgs, configPath)
 	if err != nil {
 		return s.refusedInput(err)
 	}
 	return s.print(stdout, script)
+}
+
+func natsConfig(args []string, stdout, stderr io.Writer) int {
+	s := newSubcommand("nats-config", "--authorization-file <json> [--config-header <line>]...", stderr,
+		map[string]string{
+			"authorization": "authorization-file",
+			"configHeader":  "config-header",
+		})
+	var authorizationFile string
+	var header stringList
+	s.fs.StringVar(&authorizationFile, "authorization-file", "",
+		"authorization: a JSON file holding the hub's authorization, keyed as the schema's aws:Authorization type")
+	s.fs.Var(&header, "config-header", "configHeader: one header line of the rendered configuration; give it once per line, in order")
+	if _, code, stop := s.parse(args, "authorization-file"); stop {
+		return code
+	}
+	authorization, err := readAuthorization(authorizationFile)
+	if err != nil {
+		return s.refused("authorization-file", err)
+	}
+	config, err := authorization.ServerConfig(header)
+	if err != nil {
+		return s.refusedInput(err)
+	}
+	return s.print(stdout, config)
+}
+
+func readAuthorization(path string) (core.Authorization, error) {
+	var authorization core.Authorization
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return authorization, err
+	}
+	if err := fileSeed(text); err != nil {
+		return authorization, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&authorization); err != nil {
+		return authorization, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return authorization, errors.New("holds something after its JSON value")
+	}
+	return authorization, spelledAsSchema(text, authorization)
 }
 
 func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {

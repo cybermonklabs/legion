@@ -77,13 +77,15 @@ A separate `aws` provider instance for the component suits a new stack only: mov
 ## `envoy-infra roles generation`
 
 See [the role generation command reference](docs/roles-generation.md) for `advance`, `show`, and the
-Cloud Storage object format.
+stores that hold the generation authority.
 
 ### How the commands are proved
 
-`rolegeneration`'s tests run against `rolegeneration/rolegenerationtest`, a fake of the two Cloud Storage JSON API calls the package makes, a media read and a multipart upload under `ifGenerationMatch`, which applies the condition as Cloud Storage does and logs each request.
-They check the body's rules and bounds, that an advance is idempotent on its recovery id, that concurrent advances with one id make one step and with two ids two, that a stale update makes an advance read again, that `CreateAt` only creates, that an unreadable body is refused and never written over, and that a body exactly 64 KiB long is written and read back while one a byte longer is refused as a refused write and never sent.
-CI's build graph selects them as `//packages/envoy/rolegeneration:rolegeneration_test`, which runs under the race detector.
+`rolegeneration/authoritytest` is the conformance suite every backend of the authority passes, and every fake of one.
+It checks that a create lands only where no copy exists, that of many racing creates or many replaces from one read exactly one lands, round after round, that no token repeats when a write repeats earlier bytes or when the copy is deleted and created again, that the store sets a creation time and keeps it across rereads, reads by token and a restart, and, through an authority over the backend, the body's rules and bounds, that an advance is idempotent on its recovery id, that concurrent advances with one id make one step and with two ids two, that a stale replace makes an advance read again, that `CreateAt` only creates, and that a write whose answer is lost, or that fails before it writes, converges when it is run again.
+CI runs it as `//packages/envoy/rolegeneration/authoritytest:authoritytest_test`, under the race detector, against `rolegeneration/rolegenerationtest`, a fake of the Cloud Storage JSON API calls the package makes, and against CI's Postgres server, where `TestTheWriterRoleAdvancesAndChangesNoVersion` also checks that the role service's role advances the generation and cannot make a table, create the copy, or change or delete a version.
+`TestTheSuiteOnCloudStorage` runs it against real Cloud Storage where `ROLEGENERATION_TEST_OBJECTS` names a `gs://<bucket>/<prefix>` that Application Default Credentials can write; CI sets no such prefix, and a Job in namespace `builds` runs it (`scripts/authority-suite-on-cloud-storage.sh`).
+`//packages/envoy/rolegeneration:rolegeneration_test` checks the Cloud Storage backend's own requests: each write's `ifGenerationMatch`, a read's metadata and body pinned to one generation, and a token that is no generation refused before any request.
 
 The command lives in package `roles`, beside `seed`, `render`, `buckets`, `routes` and `topology`.
 Its tests, `cmd/envoy-infra/generation_test.go`, are part of `//packages/envoy/infra/cmd/envoy-infra:envoy-infra_test`, which CI's build graph selects and which runs under the race detector, against the same fake, through `STORAGE_EMULATOR_HOST`.

@@ -328,7 +328,7 @@ func TestStartScriptWritesRenderTextAndExecsTheServer(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "sh -c: %s", out)
 
-	text, err := a.Render(header)
+	text, err := a.ServerConfig(header)
 	require.NoError(t, err)
 	written, err := os.ReadFile(path)
 	require.NoError(t, err)
