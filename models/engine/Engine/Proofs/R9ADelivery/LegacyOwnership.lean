@@ -118,8 +118,68 @@ theorem legacyOwnerCutOfConclusion (r : Runner Original)
     Or.inr ⟨fence, settled, old, owner, target, abort, inside, beforeInstall, rfl,
       fenced, before, window, cutover, installsLegacy, installed⟩⟩
 
-/-- A new source in the reverse drain is assigned to A1 by its actual
-abort. The birth and original clock are certified at the installing cut. -/
+/-- The exact last opening was not in the old typed table. It takes
+the responsibility installed by the actual covered conclusion. -/
+theorem untabledOpeningTakesLegacyInstall (r : Runner Original) (b : Boundary) (boot : Boots r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    {n fence birth settled old : Nat} {key : EscalationKey} {duty : DutyId}
+    {res : Admission.Reservation} {debt : NativeDutyDrain.Debt}
+    {owner target : OpaqueModeDrain.Mode} {abort : Bool}
+    (afterFence : fence < birth) (beforeQuery : birth < n) (beforeInstall : n ≤ settled)
+    (fenced : IssueFenceAt r key.issue old fence owner target)
+    (before : CutoverRunAt (r.state fence) key old res)
+    (opening : LastDutyOpening r birth (settled + 1) key duty debt)
+    (blank : ∀ k, fence < k → k ≤ settled →
+      (r.state k).native.dutyDrain.snapshots (key.issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.legacyWorkerCuts (key.issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.proposals (key.issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.dispositions (key.issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.successors (key.issue, old, duty.native) = none)
+    (inside : ∀ k, fence < k → k ≤ settled →
+      CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue owner target ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = old + 1 ∧
+      (timed (r.state k)).current key)
+    (cutover : CutoverConclusion r settled key.issue (old + 1) owner target abort)
+    (toLegacy : (if abort then owner else target) = .a1)
+    (installed : CutoverRunAt (r.state (settled + 1)) key (if abort then old + 2 else old + 1) res)
+    (currentAfter : (timed (r.state (settled + 1))).current key) :
+    LegacyOwnsDeliveryDuty r b n key duty := by
+  have cfg := (r.configurationIsImmutable settled).trans configured
+  have phase (k : Nat) (lo : fence < k) (hi : k ≤ settled) := (inside k lo hi).2.1
+  have exactSource := sourceDebtStaysInsideDrain r boot configured (duty := duty) opening.2.2.1 opening.2.2.2.1
+    (show birth + 1 ≤ settled by omega) (fun k lo hi => phase k (by omega) (by omega))
+  obtain ⟨_, noLegacyCut, _, _, noSuccessor⟩ := blank settled (by omega) (Nat.le_refl _)
+  have ownerCut := legacyOwnerCutOfConclusion r cfg (by omega : fence < n) beforeInstall fenced before
+    (fun k lo hi => ⟨(inside k lo hi).1, phase k lo hi, (inside k lo hi).2.2.1⟩) cutover toLegacy installed
+  have legacy := ownerCut.1
+  have activeA1 := cutover.2.2.2.2.2.1.trans (congrArg OpaqueModeDrain.Phase.active toLegacy)
+  have installedSource := legacyLateOpeningOfExactHistory r cfg afterFence (by omega)
+    (Nat.lt_succ_self settled) fenced before
+    (by
+      intro k lo hi
+      obtain ⟨snapshot, _, proposal, disposition, _⟩ := blank k lo hi
+      exact ⟨(inside k lo hi).1, phase k lo hi, (inside k lo hi).2.2.1, snapshot, proposal, disposition⟩)
+    exactSource cutover toLegacy installed noSuccessor noLegacyCut
+    (by
+      intro k lo hi
+      have same : k = settled + 1 := by omega
+      subst k
+      exact ⟨installed.2.1, currentAfter, fun native => by cases activeA1.symm.trans native⟩)
+    legacy
+  refine legacyOwnsDeliveryOfExactEntry r b boot (entry := settled + 1) (owned := settled + 1)
+    (Nat.le_refl _) (by omega) legacy (by omega) opening (Or.inr (Or.inl installedSource)) ownerCut installed.2.2 ?_
+  intro k lo hi
+  have pastObservation : n ≤ k := by simpa [Nat.min_eq_right (show n ≤ settled + 1 by omega)] using lo
+  by_cases beforeConclusion : k ≤ settled
+  · obtain ⟨run, draining, _, current⟩ := inside k (by omega) beforeConclusion
+    exact ⟨run.2.1, current, fun native => by cases draining.symm.trans native⟩
+  · have same : k = settled + 1 := by omega
+    subst k
+    exact ⟨installed.2.1, currentAfter, fun native => by cases activeA1.symm.trans native⟩
+
+#print axioms untabledOpeningTakesLegacyInstall
+
+/-- A new source in the reverse drain is assigned to A1 by its actual abort. -/
 theorem reverseAbortOwnsLateSource (r : Runner Original) (b : Boundary) (boot : Boots r)
     {limits : Limits} (configured : (r.state 0).native.limits = some limits)
     {n fence birth settled old : Nat} {key : EscalationKey} {duty : DutyId}
@@ -139,41 +199,12 @@ theorem reverseAbortOwnsLateSource (r : Runner Original) (b : Boundary) (boot : 
     (currentAfter : (timed (r.state (settled + 1))).current key)
     (stillOpen : ∀ k, birth < k → k ≤ settled + 1 → DutyOpen (r.state k) key duty) :
     LegacyOwnsDeliveryDuty r b n key duty := by
-  have cfg := (r.configurationIsImmutable settled).trans configured
-  have phase (k : Nat) (lo : fence < k) (hi : k ≤ settled) := (inside k lo hi).2.1
-  have blank := lateBirthInEitherDrainHasNoOldTypedRows r boot configured (last := settled) fenced afterFence
-    duty missing phase (fun k lo hi => (inside k lo hi).2.2.1)
-  have exactSource := sourceDebtStaysInsideDrain r boot configured (duty := duty) born sameKey
-    (show birth + 1 ≤ settled by omega) (fun k lo hi => phase k (by omega) (by omega))
-  obtain ⟨_, noLegacyCut, _, _, noSuccessor⟩ := blank settled (by omega) (Nat.le_refl _)
-  have ownerCut := legacyOwnerCutOfConclusion r cfg (by omega : fence < n) beforeAbort fenced before
-    (fun k lo hi => ⟨(inside k lo hi).1, phase k lo hi, (inside k lo hi).2.2.1⟩) abort rfl installed
-  have legacy := ownerCut.1
   have opening := lastDutyOpeningOfForwardRun r boot (show birth < settled + 1 by omega)
     (missingBeforeOpeningIsClosed missing) born sameKey stillOpen
-  have installedSource := legacyLateOpeningOfExactHistory r cfg afterFence (by omega)
-    (Nat.lt_succ_self settled) fenced before
-    (by
-      intro k lo hi
-      obtain ⟨snapshot, _, proposal, disposition, _⟩ := blank k lo hi
-      exact ⟨(inside k lo hi).1, phase k lo hi, (inside k lo hi).2.2.1, snapshot, proposal, disposition⟩)
-    exactSource abort rfl installed noSuccessor noLegacyCut
-    (by
-      intro k lo hi
-      have same : k = settled + 1 := by omega
-      subst k
-      exact ⟨installed.2.1, currentAfter, fun native => by cases abort.2.2.2.2.2.1.symm.trans native⟩)
-    legacy
-  refine legacyOwnsDeliveryOfExactEntry r b boot (entry := settled + 1) (owned := settled + 1)
-    (Nat.le_refl _) (by omega) legacy (by omega) opening (Or.inr (Or.inl installedSource)) ownerCut installed.2.2 ?_
-  intro k lo hi
-  have pastObservation : n ≤ k := by simpa [Nat.min_eq_right (show n ≤ settled + 1 by omega)] using lo
-  by_cases beforeConclusion : k ≤ settled
-  · obtain ⟨run, draining, _, current⟩ := inside k (by omega) beforeConclusion
-    exact ⟨run.2.1, current, fun native => by cases draining.symm.trans native⟩
-  · have same : k = settled + 1 := by omega
-    subst k
-    exact ⟨installed.2.1, currentAfter, fun native => by cases abort.2.2.2.2.2.1.symm.trans native⟩
+  have blank := lateBirthInEitherDrainHasNoOldTypedRows r boot configured (last := settled) fenced afterFence
+    duty missing (fun k lo hi => (inside k lo hi).2.1) (fun k lo hi => (inside k lo hi).2.2.1)
+  exact untabledOpeningTakesLegacyInstall r b boot configured afterFence beforeQuery beforeAbort fenced before
+    opening blank inside abort rfl installed currentAfter
 
 #print axioms reverseAbortOwnsLateSource
 

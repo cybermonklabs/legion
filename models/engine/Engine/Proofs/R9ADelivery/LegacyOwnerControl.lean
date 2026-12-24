@@ -281,6 +281,7 @@ private theorem idleFleet (merge : OpaqueMerge.State) (n : Nat) :
     have parentMissing (i : Nat) : (world (lateReverseAborted merge)).dispatch.parents i = none := by
       change put (fun _ => none) 0 none i = none
       by_cases same : i = 0 <;> simp [put, same]
+    change (world (lateReverseAborted merge)).dispatch.parents key.child.issue = some key.parent.issue at link
     rw [parentMissing] at link
     cases link
   case pendingAlreadyWritten => intro key d found; cases found
@@ -357,9 +358,11 @@ private theorem noAdmission {f : TimedFleet.State} {part : Part} {e : Admission.
       rcases bad with different | done | backlog | icebox | triage
       · exact different key
       all_goals
-        rcases active with active | active | active | active
-        first | cases done.symm.trans active | cases backlog.symm.trans active |
-          cases icebox.symm.trans active | cases triage.symm.trans active
+        rcases active with active | active | active | active <;>
+          first | exact IssueStatus.noConfusion (done.symm.trans active)
+                | exact IssueStatus.noConfusion (backlog.symm.trans active)
+                | exact IssueStatus.noConfusion (icebox.symm.trans active)
+                | exact IssueStatus.noConfusion (triage.symm.trans active)
 
 private theorem noEngine {s : RuleRunner.State} {part : Part} {e : Engine.V7.Action} {t : Engine.V7.State}
     {after : TimedFleet.State} (cfg : s.native.limits = some {})
@@ -379,7 +382,7 @@ private theorem noEngine {s : RuleRunner.State} {part : Part} {e : Engine.V7.Act
       · cases mutant
     case nudgeArchitect =>
       simp [RuleRunner.Rules.permitsNativeFleet, cfg] at permit
-      obtain ⟨_, ⟨owed, _, _, _, current, _, native, _⟩, _⟩ := permit
+      obtain ⟨_, ⟨owed, _, _, current, _, native, _⟩, _⟩ := permit
       exact noCurrentOwner owed.key current native.1
     case commitAsk =>
       expose_names
@@ -492,13 +495,6 @@ theorem quietFleetHasNoTimedOffer {s t : RuleRunner.State} {p e label}
   · obtain ⟨_, found⟩ := stepGap step
     cases gap.symm.trans found
 
-private theorem noTimedOffer (merge : OpaqueMerge.State) (n : Nat) {p e label t}
-    (need : TimedNeed e) (selected : timedEvent label = some e)
-    (step : RuleRunner.Step Original (sample (lateReverseAborted merge) n) p label t) : False :=
-  quietFleetHasNoTimedOffer (lateReverseAbortedCanIdle merge).1
-    ((sampleGap _ n).trans (lateReverseAbortedCanIdle merge).2.2.2.1)
-    (idleFleet merge n) (fun k _ => idleNoNativeOwner merge n k) (fun k _ => idleNoNativeOwner merge n k) need selected step
-
 #print axioms IdleFleet
 #print axioms TimedNeed
 #print axioms quietFleetHasNoTimedOffer
@@ -527,7 +523,7 @@ private theorem control (merge : OpaqueMerge.State) (n issue : Nat) :
         0 (some _) issue = none
       simp [put, same]
     have missing : (world (sealedSample merge n)).dispatch.issues issue = none := by
-      rw [(idleFleet merge n).issues]
+      rw [idleIssues merge n]
       simp [put, same]
     change ((sealedSample merge n).native.drain.control issue).getD
       ((((world (sealedSample merge n)).dispatch.issues issue).map _).getD _) = _
@@ -725,13 +721,17 @@ private theorem legacyNoNativeOffer {s : RuleRunner.State} (quiet : QuietLegacyS
   | choice key => obtain ⟨owed, rfl⟩ := selected; exact quiet.noChoice key owed next step
 
 private theorem sealedQuiet (merge : OpaqueMerge.State) (n : Nat) : QuietLegacyState (sealedSample merge n) := by
-  refine ⟨(lateReverseAbortedCanIdle merge).1, (lateReverseAbortedCanIdle merge).2.2.2.1, rfl, rfl,
+  have configured : (sealedSample merge n).native.limits = some {} := (lateReverseAbortedCanIdle merge).1
+  have gap : (sealedSample merge n).gap = none :=
+    (sampleGap _ n).trans (lateReverseAbortedCanIdle merge).2.2.2.1
+  have noWorker (id : Nat) (key : EscalationKey)
+      (running : (world (sealedSample merge n)).daemon.attempts id = some ⟨key, .worker, .running⟩) : False := by
+    cases (onlyAttempt merge n id running).2
+  exact ⟨configured, gap, rfl, rfl,
     idleFleet merge n, (fun key _ => idleNoNativeOwner merge n key), (fun key _ => idleNoNativeOwner merge n key),
-    ?_, (by intro; rfl), noSilentReplace merge n, (fun i _ _ => notDraining merge n i),
+    noWorker, (by intro; rfl), noSilentReplace merge n, (fun i _ _ => notDraining merge n i),
     (fun id _ => noOlderRetirement merge n id), (by intro; rfl), (by intro; rfl),
     (by intro; rfl), (by intro; rfl), notDown merge n, (fun _ _ _ => noIdleChoice merge n)⟩
-  intro id key running
-  cases (onlyAttempt merge n id running).2
 
 private theorem noNativeOffer (merge : OpaqueMerge.State) (n : Nat) {part selects}
     (need : NativeNeed part selects) {e next} (selected : selects e)
@@ -755,8 +755,8 @@ private theorem legacyNoScopedOffer {s : RuleRunner.State} (quiet : QuietLegacyS
     exact quiet.noDrain issue old target phase
   | attachedDisposition issue epoch source => cases quiet.attachment.symm.trans selected.1
   | dutyDisposition issue epoch duty =>
-    obtain ⟨_, _, _, _, _, old, target, phase, _⟩ := selected
-    exact quiet.noDrain issue old target phase
+    obtain ⟨_, _, _, _, _, _, target, phase, _⟩ := selected
+    exact quiet.noDrain issue .a2 target phase
   | preTicketCancellation issue attempt source =>
     obtain ⟨_, _, ⟨_, old, target, phase⟩, _⟩ := selected
     exact quiet.noDrain issue old target phase
