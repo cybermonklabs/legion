@@ -211,11 +211,12 @@ var requestScoped = map[string]string{
 	"docs.blockWriteReads": "readAheadOfBlockWrite makes one for the block write it reads ahead of (ask_roll_window.go), whose caller drops it with that write",
 	"store.beforeRequestWriteCommitKey": "WithBeforeRequestWriteCommit chains its step onto the request's context under it (pool.go), and the census " +
 		"holds each call of it to a route's request path and the context it answers to its run (scopedSetterFaults): withControllerAdmission " +
-		"returns it as r.WithContext (controller_rule.go). A go statement or a context.WithoutCancel copy that keeps the context runs that " +
-		"request's own work, a side effect of it, so the step it keeps is the request's own: a side effect that writes nothing of the request's " +
-		"write takes it off itself (WithoutRequestWriteCommit, pool.go; ratelimit.Store.record), and work a runner can share with another " +
-		"request takes it off before any transaction, which the census holds (Census.RequestStrips). Request-local holders such as " +
-		"store.cutRow.ctx and cutBatchResults.ctx keep the context only for the read they serve (pool_cut.go)",
+		"returns it as r.WithContext (controller_rule.go). A context.WithoutCancel copy that the request's own code keeps and commits under on its " +
+		"own goroutine runs that request's own work, so the step it keeps is the request's own; a side effect that writes nothing of the " +
+		"request's write takes it off itself (WithoutRequestWriteCommit, pool.go; ratelimit.Store.record). Work a go statement starts, and work a " +
+		"runner can share with another request, takes the step off before it hands the context on, which the pass of every package of the " +
+		"server holds (Census.RequestStrips), unless an entry of Census.UnsharedWork pins code that shows that work's results reach no other " +
+		"request. Request-local holders such as store.cutRow.ctx and cutBatchResults.ctx keep the context only for the read they serve (pool_cut.go)",
 }
 
 var requestStrips = map[string]string{

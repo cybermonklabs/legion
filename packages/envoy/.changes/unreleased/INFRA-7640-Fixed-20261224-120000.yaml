@@ -1,13 +1,13 @@
 kind: Fixed
 body: |-
-  Work Dispatch runs once for several requests no longer takes the controller check of the request
-  that started it: an architecture source's sync, a GitHub App lookup, a document's cold read, an
-  identity read, a membership confirmation, the secrets broker's metadata read, a dashboard asset
-  read and a request's read of its caller's projects. When a request admitted under its project's
-  Legion controller started such work, for example the GitHub lookup of an architecture source's
-  save, and the controller changed before the work committed, every request that shared the work
-  failed with the admitted request's refusal and the work wrote nothing. The admitted request's own
-  write is still refused then.
+  Work Dispatch shares between requests now takes off the controller check of the request that
+  started it before the work commits: an architecture source's sync, a document's cold read, an
+  identity read, a membership confirmation and a GitHub snippet's read. Two tests show the fault
+  this fixes: each admits a request under its project's Legion controller, starts an architecture
+  source's sync or a GitHub snippet's read from it, lets a second request join that work, and then
+  replaces the controller. Before this fix, the second request failed with the first request's
+  refusal and the work wrote nothing. No route was seen to fail this way. The admitted request's
+  own write is still refused.
 time: 2026-12-24T12:00:00Z
 custom:
     Issue: INFRA-7640
