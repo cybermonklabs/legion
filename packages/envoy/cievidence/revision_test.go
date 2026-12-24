@@ -24,6 +24,41 @@ func revisionOf(runs ...cievidence.CheckRun) cievidence.Revision {
 	}
 }
 
+func everyFieldRevisionStatus(context string, id int64, state cievidence.StatusState) cievidence.Status {
+	status := everyFieldStatus(context, id, state)
+	status.CreatorLogin, status.CreatorID = "legion-tester[bot]", 271000
+	return status
+}
+
+func TestLegacyRevisionStatusesRequireAndRetainTheirCreator(t *testing.T) {
+	revision := revisionOf(everyFieldRun(9304))
+	status := everyFieldStatus("ci/preview", 7103, cievidence.StatePending)
+	revision.Record.Statuses = []cievidence.Status{status}
+	if _, err := cievidence.EncodeRevision(revision); err == nil || !strings.Contains(err.Error(), "names no creator") {
+		t.Fatalf("encode a legacy revision with an event-fed status: %v; want missing-creator refusal", err)
+	}
+	revision.Record.Statuses[0] = everyFieldRevisionStatus(status.Context, status.ID, status.State)
+	text, err := cievidence.EncodeRevision(revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Record struct {
+			Statuses []struct {
+				Login string `json:"creator_login"`
+				ID    int64  `json:"creator_id"`
+			} `json:"statuses"`
+		} `json:"record"`
+	}
+	if err := json.Unmarshal(inflate(t, text), &wire); err != nil {
+		t.Fatal(err)
+	}
+	want := revision.Record.Statuses[0]
+	if got := wire.Record.Statuses; len(got) != 1 || got[0].Login != want.CreatorLogin || got[0].ID != want.CreatorID {
+		t.Fatalf("legacy revision statuses = %+v, want one with creator %s (%d)", got, want.CreatorLogin, want.CreatorID)
+	}
+}
+
 func roundTrip(t *testing.T, revision cievidence.Revision) cievidence.Revision {
 	t.Helper()
 	text, err := cievidence.EncodeRevision(revision)
@@ -82,8 +117,8 @@ func TestARevisionDecodesToTheRecordItCarries(t *testing.T) {
 				Head:      testHead,
 				CheckRuns: []cievidence.CheckRun{queued, running, everyFieldRun(9303)},
 				Statuses: []cievidence.Status{
-					everyFieldStatus("ci/license", 7101, cievidence.StateError),
-					everyFieldStatus("ci/preview", 7102, cievidence.StatePending),
+					everyFieldRevisionStatus("ci/license", 7101, cievidence.StateError),
+					everyFieldRevisionStatus("ci/preview", 7102, cievidence.StatePending),
 				},
 			},
 		}},
@@ -102,7 +137,7 @@ func TestARevisionDecodesToTheRecordItCarries(t *testing.T) {
 
 func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	valid := revisionOf(everyFieldRun(9401))
-	valid.Record.Statuses = []cievidence.Status{everyFieldStatus("ci/preview", 7201, cievidence.StateSuccess)}
+	valid.Record.Statuses = []cievidence.Status{everyFieldRevisionStatus("ci/preview", 7201, cievidence.StateSuccess)}
 	subject := cievidence.HeadSubject(valid.Head())
 	text, err := cievidence.EncodeRevision(valid)
 	if err != nil {
@@ -251,8 +286,8 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	t.Run("a valid revision with identical member names in separate objects", func(t *testing.T) {
 		multi := revisionOf(everyFieldRun(9401), everyFieldRun(9402))
 		multi.Record.Statuses = []cievidence.Status{
-			everyFieldStatus("ci/preview", 7201, cievidence.StateSuccess),
-			everyFieldStatus("ci/license", 7202, cievidence.StateError),
+			everyFieldRevisionStatus("ci/preview", 7201, cievidence.StateSuccess),
+			everyFieldRevisionStatus("ci/license", 7202, cievidence.StateError),
 		}
 		multiText, err := cievidence.EncodeRevision(multi)
 		if err != nil {
