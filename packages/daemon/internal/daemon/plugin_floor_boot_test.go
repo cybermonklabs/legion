@@ -416,16 +416,18 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 	t.Run("a relaunch onto another catalog splits the run, and run 2's notice is the one telling", func(t *testing.T) {
 		t.Parallel()
 		r, issue, old, held := boot(t, false)
-		sh := up(t, r, issue, old.Token)
-		sent, prompt := firstTaskPrompt(t, r, sh, old.Token)
-		if prompt.DeliveryID == held.ID || sent.ID == held.ID {
-			t.Fatalf("the replacement's first prompt is %+v, the held owner step of run 1, which the split ended; want it dropped", prompt)
-		}
-		sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+		up(t, r, issue, old.Token)
 		readyApplied(t, r, old.Token)
 		heldPut := func() bool {
 			p := r.claim(old.Token).Pending
 			return p != nil && p.ID == held.ID && p.Prompted
+		}
+		r.eventually("run 1's held owner step to leave the claim, dropped or put", func() bool {
+			p := r.claim(old.Token).Pending
+			return p == nil || p.ID != held.ID || p.Prompted
+		})
+		if heldPut() {
+			t.Fatalf("the replacement was put the held owner step of run 1, %s, which the split ended; want it dropped", held.ID)
 		}
 		session := r.claim(old.Token).Session
 		r.eventually("the listener to take run 2's owner-step notice for the replacement", func() bool {
@@ -437,7 +439,7 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 		once := func() bool {
 			return !heldPut() && noticesTaken(r, issue, old.Token) == 1 && ownerStepReceipts(t, r, issue)[2] == session
 		}
-		if !once() || !testwait.Holds(3*time.Second, 100*time.Millisecond, once) {
+		if !once() || testwait.Holds(3*time.Second, 100*time.Millisecond, func() bool { return !once() }) {
 			t.Fatalf("after the replacement's ready the listener took %d owner-step notices of %s, the step reached %v, and the held task of run 1 was put: %t; want run 2's notice alone",
 				noticesTaken(r, issue, old.Token), issue, ownerStepReceipts(t, r, issue), heldPut())
 		}
