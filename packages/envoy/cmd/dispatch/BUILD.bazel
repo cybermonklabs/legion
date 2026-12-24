@@ -443,9 +443,6 @@ _DISPATCH_TEST_PARTS = [
             env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
         ),
     ),
-    # Measurements no CI configuration can give their inputs: the version size test's hundred
-    # uploads of a megabyte, and the repack check's own PostgreSQL 18 cluster with pgvector and
-    # pg_textsearch. By hand only: tagged manual, so no CI selection names it.
     dict(
         cases = [
             "TestHundredSmallEditsAddATenthOfTheVersionTextBytes",

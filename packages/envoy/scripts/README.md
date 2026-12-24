@@ -2265,13 +2265,29 @@ one while the pass writes delta rows, and the reading build alone after a rollba
 build where it is set, and with the previous build where it is not, as in
 `dispatch_twobuild_same_test`, where that is this tree's own build.
 `dispatch_twobuild_previous_test` also sets `DISPATCH_TWOBUILD_READ_BACK_RESTORE=off`, so beside the
-previous release the read-back test skips its restore subtest and that subtest's control, which
-`dispatch_twobuild_same_test` and `version-pass-beside.sh` run.
+previous release the read-back test runs no restore subtest and no control of it, and logs why;
+`dispatch_twobuild_same_test` and `version-pass-beside.sh` run both.
 
 `version-pass-beside.sh <commit> <test pattern>` runs the named tests of `twobuild_versions_test.go`
-outside Bazel beside a build of `<commit>`, which `dispatch-build-prepare.sh prepare previous`
-builds: the read-back test beside a build of the merge base, and a control beside a release before
-the reading build. Its header names the memory and disk it needs on the remote route.
+(tag `twobuild`) outside Bazel beside a build of `<commit>`, which `dispatch-build-prepare.sh prepare
+previous` builds: the read-back test beside a build of the merge base, and a control beside a release
+before the reading build. `<test pattern>` is `go test`'s `-run`: `^<Test>$` or `^(<Test>|<Test>...)$`.
+Run it with agent-infra's `legion-remote-test` (`--script packages/envoy/scripts/version-pass-beside.sh
+<commit> '<test pattern>'`) with `--mem 16Gi` and `--work-disk 64Gi`: it builds `<commit>`'s server,
+web app and CLI beside this checkout's, the read-back test runs three servers at once, and it reads
+the test server from `LEGION_TEST_PG_DSN`, which the route sets.
+
+Before any build it checks that `bun` is on `PATH`, that no Go environment file sets `GOFLAGS`, and
+that a `pg_dump` and a `pg_restore` of the test server's major version or later run: `PATH`'s, else
+those of `@postgresql//:psql`, which it builds and puts first on `PATH`. `--tools` makes those checks
+alone and stops. It runs `go test` with `DISPATCH_TEST_DATABASE_URL` and `DISPATCH_PREVIOUS_BUILD`
+set, and with every variable of the caller whose name starts `DISPATCH_`, `ENVOY_TEST_` or `TEST_`,
+`LEGION_TEST_CHECKOUT` and `GOFLAGS` unset, so the caller's environment can neither skip the
+read-back's restore or a control nor put another build, binary, CLI bundle or source in place of
+this checkout's and `<commit>`'s. It keeps `go test`'s whole output in a file it names, and fails
+unless `go test` passed, each test the pattern names printed its `--- PASS` line, the read-back
+test's restore subtest and its control printed theirs where the pattern names that test, and no
+`--- SKIP` line appears.
 
 ## capture-stored-formats.sh
 

@@ -1,38 +1,4 @@
 #!/usr/bin/env bash
-# Run version pass tests of cmd/dispatch/twobuild_versions_test.go (tag twobuild) with a build of
-# <commit> as the previous build: TestEveryVersionThePreviousReleaseWroteReadsBackTheSame beside a
-# build of the merge base, or TestARollbackBuildReadsEveryDeltaRowThisBuildWrote with a release
-# that reads no delta row as the rollback build.
-#
-#   packages/envoy/scripts/version-pass-beside.sh <commit> <test pattern>
-#   packages/envoy/scripts/version-pass-beside.sh --tools
-#
-# <test pattern> is go test's -run: ^<Test>$ or ^(<Test>|<Test>...)$. Run it with agent-infra's
-# legion-remote-test (legion/remote-test): --script packages/envoy/scripts/version-pass-beside.sh
-# <commit> '<test pattern>', with --mem 16Gi and --work-disk 64Gi: it builds <commit>'s server,
-# web app and CLI beside this checkout's, and the read-back test runs three servers at once. It
-# reads the test server from LEGION_TEST_PG_DSN, which the route sets.
-#
-# Before any build it checks that bun is on PATH, since the tests run each build's dispatch
-# command with it, and that a pg_dump and a pg_restore of the test server's major version or later
-# run, as storetest.RequireDumpTools decides (each one's --version beside the server's
-# server_version_num): PATH's, else those of the PostgreSQL tree the Bazel targets take, which it
-# builds (@postgresql//:psql) and whose bin/ it puts first on PATH. Where neither gives a pair it
-# fails there, naming what each gave. --tools makes those checks alone and stops.
-#
-# It then runs bun install --frozen-lockfile at the checkout's root, since this checkout's CLI
-# bundle imports the workspace's packages, and builds <commit> with dispatch-build-prepare.sh,
-# which fetches the history and tags the checkout lacks and takes an entry of DISPATCH_BUILD_CACHE
-# where one holds the commit. Last it runs
-#   go test -tags twobuild -v -count=1 -timeout 1800s -run '<test pattern>' ./cmd/dispatch
-# from packages/envoy, with DISPATCH_PREVIOUS_BUILD naming that build and with
-# DISPATCH_TWOBUILD_READ_BACK_RESTORE, DISPATCH_VERSION_PASS_FLOOR_BUILD, DISPATCH_CURRENT_COMMIT,
-# DISPATCH_CURRENT_CLI, ENVOY_TEST_BINARIES, ENVOY_TEST_GO_OVERLAY, TEST_SRCDIR, TEST_WORKSPACE,
-# TEST_TARGET, LEGION_TEST_CHECKOUT and GOFLAGS unset, so the caller's environment neither skips a
-# subtest nor puts another build, binary or source in place of this checkout's and <commit>'s. It
-# keeps go test's whole output in a file it names, and fails unless go test passed, each test the
-# pattern names printed its --- PASS line, the read-back test's restore subtest and its control
-# printed theirs where the pattern names that test, and no --- SKIP line appears.
 set -euo pipefail
 
 usage() {
@@ -73,6 +39,10 @@ root=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 
 command -v bun > /dev/null || fail "no bun on PATH: the tests run each build's dispatch command with it"
 
+env_goflags=$(env -u GOFLAGS go env GOFLAGS) || fail "go env GOFLAGS failed"
+[[ -z "$env_goflags" ]] ||
+  fail "the Go environment file $(go env GOENV) sets GOFLAGS=$env_goflags, which go test would take, and a -skip there leaves out a subtest with no --- SKIP line: clear it"
+
 major() {
   local printed
   printed=$("$1" --version 2> /dev/null) || return 0
@@ -104,8 +74,6 @@ if ! pair_fits PATH; then
     fail "no pg_dump and pg_restore of the test server's major version or later, and no bazel to build the PostgreSQL tree: ${tried[*]}"
   note "PATH gives no pair (${tried[*]}); building @postgresql//:psql, the PostgreSQL tree the Bazel targets take"
   (cd "$root" && bazel build @postgresql//:psql) >&2 || fail "bazel build @postgresql//:psql failed"
-  # The tree is in the external repository, not in bazel-bin, so its file is found from the
-  # execution root.
   execution_root=$(cd "$root" && bazel info execution_root)
   psql_file=$(cd "$root" && bazel cquery --output=files @postgresql//:psql)
   bin=$(dirname "$execution_root/$psql_file")
@@ -126,13 +94,15 @@ TWO_BUILDS_PREVIOUS=$commit "$root/packages/envoy/scripts/dispatch-build-prepare
 
 log=$(mktemp "${TMPDIR:-/tmp}/version-pass-beside.XXXXXX")
 note "go test's whole output goes to $log"
-export DISPATCH_TEST_DATABASE_URL=$dsn
 status=0
 (cd "$root/packages/envoy" &&
-  unset DISPATCH_TWOBUILD_READ_BACK_RESTORE DISPATCH_VERSION_PASS_FLOOR_BUILD DISPATCH_CURRENT_COMMIT \
-    DISPATCH_CURRENT_CLI ENVOY_TEST_BINARIES ENVOY_TEST_GO_OVERLAY TEST_SRCDIR TEST_WORKSPACE TEST_TARGET \
-    LEGION_TEST_CHECKOUT GOFLAGS &&
-  DISPATCH_PREVIOUS_BUILD=$build go test -tags twobuild -v -count=1 -timeout 1800s -run "$pattern" ./cmd/dispatch) 2>&1 |
+  for name in $(compgen -e); do
+    case $name in
+    DISPATCH_* | ENVOY_TEST_* | TEST_* | LEGION_TEST_CHECKOUT | GOFLAGS) unset "$name" ;;
+    esac
+  done &&
+  DISPATCH_TEST_DATABASE_URL=$dsn DISPATCH_PREVIOUS_BUILD=$build \
+    go test -tags twobuild -v -count=1 -timeout 1800s -run "$pattern" ./cmd/dispatch) 2>&1 |
   tee "$log" || status=$?
 
 failed=()
