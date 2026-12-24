@@ -549,6 +549,7 @@ func TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish(t *testing.
 	t.Parallel()
 	builds := newRankFirstBuilds(t)
 	failOnDeadlockLogged(t, builds)
+	diagLogBuildErrors(t, builds)
 	current := builds.startNamed(t, false, currentApplication)
 	database, ctx := builds.database, testwait.Context(t)
 	requireNoEarlierRankLockOrder(t, ctx, database, "beside this build alone")
@@ -602,6 +603,7 @@ func TestTheRankFirstReleaseStartedDuringAnEqualMoveFinishesItsMoveAndTheRetryIs
 	builds := newRankFirstBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	failOnDeadlockLogged(t, builds)
+	diagLogBuildErrors(t, builds)
 	current := builds.startNamed(t, false, currentApplication)
 	database, ctx := builds.database, testwait.Context(t)
 	b := seedRankAcrossBoard(t, ctx, database, current)
@@ -666,4 +668,24 @@ func TestTheRankFirstReleaseServingWithALapsedRowFinishesItsMoveAndTheEqualMoveT
 	}
 	requireRankAcrossEvents(t, ctx, database, since, b.keys(), map[string]string{b.y: "", b.moved: "", b.x: b.moved})
 	releaseRankAcrossHolder(t, ctx, registry)
+}
+
+func diagLogBuildErrors(t *testing.T, builds *twoBuilds) {
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, p := range []*dispatchProcess{builds.previous(), builds.current()} {
+			if p == nil {
+				continue
+			}
+			n := 0
+			for line := range strings.Lines(p.Output.String()) {
+				if n < 80 && (strings.Contains(line, "level=ERROR") || strings.Contains(line, "status=500") || strings.Contains(line, "panic") || strings.Contains(line, "SQLSTATE")) {
+					t.Logf("DIAG %s: %s", builds.buildName(p), strings.TrimSpace(line))
+					n++
+				}
+			}
+		}
+	})
 }
