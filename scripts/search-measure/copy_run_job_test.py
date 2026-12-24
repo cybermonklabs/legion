@@ -627,7 +627,7 @@ class SearchItemsRefreshJobTest(JobFixture):
         with patch.object(run, "command", side_effect=command):
             run.refresh_search_items(self.build("candidate"), interval=0)
         [(statement, vacuum)] = observed
-        self.assertEqual(statement, "VACUUM (ANALYZE) public.search_items")
+        self.assertEqual(statement, "VACUUM (FULL, ANALYZE) public.search_items")
         self.assertEqual(vacuum["max_parallel_maintenance_workers"], 0)
         self.assertGreater(vacuum.get("statement_timeout", 0), 0)
 

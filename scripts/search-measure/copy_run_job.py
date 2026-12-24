@@ -154,8 +154,8 @@ SEARCH_ITEMS_REFRESH_ERRORS = {
     "search-items-refresh-missing": "public.search_items_refresh does not exist",
     "search-items-refresh-timeout": "search_items_refresh did not finish within the wait limit",
     "search-items-refresh-read": "could not read search_items_refresh",
-    "search-items-vacuum-failed": "VACUUM (ANALYZE) on search_items failed",
-    "search-items-vacuum-timeout": "VACUUM (ANALYZE) on search_items did not finish within its budget",
+    "search-items-vacuum-failed": "VACUUM (FULL, ANALYZE) on search_items failed",
+    "search-items-vacuum-timeout": "VACUUM (FULL, ANALYZE) on search_items did not finish within its budget",
 }
 
 
@@ -1319,9 +1319,10 @@ class CopyJob:
                 raise SearchItemsRefreshError(name, "search-items-vacuum-timeout")
             timeout_ms = int((deadline - now) * 1000) + 1
             try:
+                # pg_textsearch 1.5.1 can misbuild partial indexes with parallel maintenance.
                 self.psql("SET max_parallel_maintenance_workers = 0;\n"
                           f"SET statement_timeout = {timeout_ms};\n"
-                          "VACUUM (ANALYZE) public.search_items;", deadline=deadline)
+                          "VACUUM (FULL, ANALYZE) public.search_items;", deadline=deadline)
             except subprocess.TimeoutExpired:
                 raise SearchItemsRefreshError(name, "search-items-vacuum-timeout") from None
             except JobError:

@@ -51,10 +51,37 @@ FROM (
 ) AS updated
 WHERE (item.kind, item.id) = (updated.kind, updated.id);
 
-CREATE TEMP TABLE bm25_readings (phase text PRIMARY KEY, documents bigint NOT NULL, ranked jsonb NOT NULL);
+CREATE TEMP TABLE bm25_partial_items (LIKE bm25_rewritten_items INCLUDING ALL EXCLUDING INDEXES);
+INSERT INTO bm25_partial_items (kind, id, written_at, node_kind, node_id, text, search)
+SELECT 'comment', i::text, now(), 'comment', i::text, body, to_tsvector('english', body)
+FROM generate_series(1, 20000) AS seed(i)
+CROSS JOIN LATERAL (SELECT CASE WHEN i % 10 = 0 THEN 'orrery tundra ' ELSE 'meadow marsh ' END ||
+                          repeat('ballast ', i % 17 + 40)) AS t(body);
+
+CREATE INDEX bm25_partial_comment ON bm25_partial_items USING bm25 (text)
+    WITH (text_config = 'english') WHERE kind = 'comment';
+
+-- The other 18,000 documents retain their original rows and index entries.
+UPDATE bm25_partial_items AS item
+SET text = updated.body, search = to_tsvector('english', updated.body)
+FROM (
+    SELECT id, CASE WHEN id::int <= 320 THEN 'orrery tundra ' || repeat('saffron ', id::int / 10)
+                    ELSE 'fern meadow brook' END AS body
+    FROM bm25_partial_items
+    WHERE id::int % 10 = 0
+) AS updated
+WHERE item.id = updated.id;
+
+CREATE TEMP TABLE bm25_readings (
+    fixture text NOT NULL,
+    phase text NOT NULL,
+    documents bigint NOT NULL,
+    ranked jsonb NOT NULL,
+    PRIMARY KEY (fixture, phase)
+);
 
 -- Refuse to compare a sort over sequential scores instead of the BM25 index's own ranked scan.
-CREATE FUNCTION pg_temp.record_bm25_reading(phase text, items regclass, bm25_index name)
+CREATE FUNCTION pg_temp.record_bm25_reading(fixture text, phase text, items regclass, bm25_index name)
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
     ranked_sql text := format($query$
@@ -84,7 +111,7 @@ BEGIN
     IF documents IS NULL OR documents <= 0 OR jsonb_array_length(ranked) <> 10 THEN
         RAISE EXCEPTION '% did not produce index statistics and ten ranked hits', phase;
     END IF;
-    INSERT INTO bm25_readings VALUES (phase, documents, ranked);
+    INSERT INTO bm25_readings VALUES (fixture, phase, documents, ranked);
 END
 $$;
 
@@ -92,50 +119,68 @@ SET enable_seqscan = off;
 SET enable_bitmapscan = off;
 SET enable_sort = off;
 
-SELECT pg_temp.record_bm25_reading('after-update', 'bm25_rewritten_items', 'bm25_rewritten_comment');
+SELECT pg_temp.record_bm25_reading('whole', 'after-update', 'bm25_rewritten_items', 'bm25_rewritten_comment');
 VACUUM (ANALYZE) bm25_rewritten_items;
-SELECT pg_temp.record_bm25_reading('after-plain', 'bm25_rewritten_items', 'bm25_rewritten_comment');
+SELECT pg_temp.record_bm25_reading('whole', 'after-plain', 'bm25_rewritten_items', 'bm25_rewritten_comment');
 VACUUM (FULL, ANALYZE) bm25_rewritten_items;
-SELECT pg_temp.record_bm25_reading('after-full', 'bm25_rewritten_items', 'bm25_rewritten_comment');
+SELECT pg_temp.record_bm25_reading('whole', 'after-full', 'bm25_rewritten_items', 'bm25_rewritten_comment');
+
+SELECT pg_temp.record_bm25_reading('partial', 'after-update', 'bm25_partial_items', 'bm25_partial_comment');
+VACUUM (ANALYZE) bm25_partial_items;
+SELECT pg_temp.record_bm25_reading('partial', 'after-plain', 'bm25_partial_items', 'bm25_partial_comment');
+VACUUM (FULL, ANALYZE) bm25_partial_items;
+SELECT pg_temp.record_bm25_reading('partial', 'after-full', 'bm25_partial_items', 'bm25_partial_comment');
 
 CREATE TEMP TABLE bm25_fresh_items (LIKE bm25_rewritten_items);
 INSERT INTO bm25_fresh_items SELECT * FROM bm25_rewritten_items;
 CREATE INDEX bm25_fresh_comment ON bm25_fresh_items USING bm25 (text)
     WITH (text_config = 'english') WHERE kind = 'comment';
 ANALYZE bm25_fresh_items;
-SELECT pg_temp.record_bm25_reading('fresh-index', 'bm25_fresh_items', 'bm25_fresh_comment');
+SELECT pg_temp.record_bm25_reading('whole', 'fresh-index', 'bm25_fresh_items', 'bm25_fresh_comment');
 
-SELECT phase, documents, ranked AS top_ten_ids_and_scores
+CREATE TEMP TABLE bm25_fresh_partial_items (LIKE bm25_partial_items);
+INSERT INTO bm25_fresh_partial_items SELECT * FROM bm25_partial_items;
+CREATE INDEX bm25_fresh_partial_comment ON bm25_fresh_partial_items USING bm25 (text)
+    WITH (text_config = 'english') WHERE kind = 'comment';
+ANALYZE bm25_fresh_partial_items;
+SELECT pg_temp.record_bm25_reading('partial', 'fresh-index', 'bm25_fresh_partial_items', 'bm25_fresh_partial_comment');
+
+SELECT fixture, phase, documents, ranked AS top_ten_ids_and_scores
 FROM bm25_readings
-ORDER BY array_position(ARRAY['after-update', 'after-plain', 'after-full', 'fresh-index'], phase);
-SELECT updated.documents <> fresh.documents AS update_document_count_differed,
+ORDER BY fixture, array_position(ARRAY['after-update', 'after-plain', 'after-full', 'fresh-index'], phase);
+SELECT updated.fixture, updated.documents <> fresh.documents AS update_document_count_differed,
        updated.ranked <> fresh.ranked AS update_scores_or_order_differed,
        plain.documents = fresh.documents AND plain.ranked = fresh.ranked AS plain_vacuum_matches_fresh
-FROM bm25_readings AS updated, bm25_readings AS plain, bm25_readings AS fresh
-WHERE updated.phase = 'after-update' AND plain.phase = 'after-plain' AND fresh.phase = 'fresh-index';
+FROM bm25_readings AS updated
+JOIN bm25_readings AS plain ON plain.fixture = updated.fixture AND plain.phase = 'after-plain'
+JOIN bm25_readings AS fresh ON fresh.fixture = updated.fixture AND fresh.phase = 'fresh-index'
+WHERE updated.phase = 'after-update'
+ORDER BY updated.fixture;
 
 DO $$
 DECLARE
-    expected bigint := (SELECT count(*) FROM bm25_fresh_items WHERE kind = 'comment');
+    probe record;
     before bm25_readings%ROWTYPE;
-    plain bm25_readings%ROWTYPE;
     repaired bm25_readings%ROWTYPE;
     fresh bm25_readings%ROWTYPE;
 BEGIN
-    SELECT * INTO STRICT before FROM bm25_readings WHERE phase = 'after-update';
-    SELECT * INTO STRICT plain FROM bm25_readings WHERE phase = 'after-plain';
-    SELECT * INTO STRICT repaired FROM bm25_readings WHERE phase = 'after-full';
-    SELECT * INTO STRICT fresh FROM bm25_readings WHERE phase = 'fresh-index';
-    IF expected <> 3000 OR fresh.documents <> expected OR repaired.documents <> fresh.documents
-       OR repaired.ranked <> fresh.ranked THEN
-        RAISE EXCEPTION 'FAIL: rebuilt counts, scores, or order differ from the fresh index';
-    END IF;
-    IF plain.documents <> fresh.documents OR plain.ranked <> fresh.ranked THEN
-        RAISE EXCEPTION 'FAIL: the runner''s plain vacuum did not match the fresh index';
-    END IF;
-    IF before.documents = fresh.documents AND before.ranked = fresh.ranked THEN
-        RAISE EXCEPTION 'INCONCLUSIVE: the reading immediately after UPDATE did not differ from the fresh index';
-    END IF;
+    FOR probe IN
+        SELECT * FROM (VALUES
+            ('whole', 3000, (SELECT count(*) FROM bm25_fresh_items WHERE kind = 'comment')),
+            ('partial', 20000, (SELECT count(*) FROM bm25_fresh_partial_items WHERE kind = 'comment'))
+        ) AS cases(fixture, expected, row_count)
+    LOOP
+        SELECT * INTO STRICT before FROM bm25_readings WHERE fixture = probe.fixture AND phase = 'after-update';
+        SELECT * INTO STRICT repaired FROM bm25_readings WHERE fixture = probe.fixture AND phase = 'after-full';
+        SELECT * INTO STRICT fresh FROM bm25_readings WHERE fixture = probe.fixture AND phase = 'fresh-index';
+        IF probe.row_count <> probe.expected OR fresh.documents <> probe.expected
+           OR repaired.documents <> fresh.documents OR repaired.ranked <> fresh.ranked THEN
+            RAISE EXCEPTION 'FAIL (%): full vacuum counts, scores, or order differ from the fresh index', probe.fixture;
+        END IF;
+        IF before.documents = fresh.documents AND before.ranked = fresh.ranked THEN
+            RAISE EXCEPTION 'INCONCLUSIVE (%): the reading after UPDATE matched the fresh index', probe.fixture;
+        END IF;
+    END LOOP;
 END
 $$;
-\echo PASS: plain vacuum (the runner step) and full vacuum both match the fresh index; the post-update reading differs.
+\echo PASS: serial full vacuum matches the fresh index after both the whole and partial rewrites; see plain_vacuum_matches_fresh for each case.
