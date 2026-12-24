@@ -373,7 +373,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		// for good, so a retry of an event that also has a failed destination sends neither.
 		delivered := publishedDestinationSet(pending[index].destinations)
 		for subject := range pending[index].refused {
-			delivered[recordedKey(subject)] = struct{}{}
+			delivered.unsent(subject)
 		}
 		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
 		if pending[index].due {
@@ -760,7 +760,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		owed = append(owed, model.OwedAnySession)
 	}
 	for _, dest := range event.destinationsOf {
-		if reachedIn(event.delivered, dest.subject) || slices.Contains(reached, dest.subject) {
+		if event.delivered.has(dest.subject) || slices.Contains(reached, dest.subject) {
 			continue
 		}
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
@@ -1277,7 +1277,7 @@ type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
 	actions        []mentionAction
-	delivered      map[string]struct{}
+	delivered      recordedSubjects
 	mentions       mentionDeliveries
 	mentionPending bool
 	directRefusals map[string]struct{}
@@ -1311,7 +1311,7 @@ func (d *destinations) addDestination(dest destination) {
 	if _, ok := d.seen[dest.subject]; ok {
 		return
 	}
-	if _, ok := d.mentions.held[recordedKey(dest.subject)]; ok {
+	if d.mentions.held.has(dest.subject) {
 		return
 	}
 	d.seen[dest.subject] = struct{}{}
@@ -1469,7 +1469,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 					failures, failed = append(failures, holdErr), append(failed, action)
 					continue
 				}
-				selected.mentions.held[recordedKey(action.destination)] = struct{}{}
+				selected.mentions.held.unsent(action.destination)
 			}
 		}
 		if !performed {
@@ -2105,17 +2105,42 @@ func commentedDocument(event model.Event) string {
 	return document
 }
 
-func publishedDestinationSet(subjects []string) map[string]struct{} {
-	delivered := make(map[string]struct{}, len(subjects))
+type recordedSubjects map[string]struct{}
+
+func publishedDestinationSet(subjects []string) recordedSubjects {
+	delivered := make(recordedSubjects, len(subjects))
 	for _, subject := range subjects {
-		delivered[subjectnames.OldForm(subject)] = struct{}{}
+		delivered.reached(subject)
 	}
 	return delivered
 }
 
-func reachedIn(delivered map[string]struct{}, subject string) bool {
-	_, ok := delivered[recordedKey(subject)]
+func (s recordedSubjects) reached(subject string) {
+	s[subjectnames.OldForm(subject)] = struct{}{}
+}
+
+func (s recordedSubjects) unsent(subject string) {
+	s[recordedKey(subject)] = struct{}{}
+}
+
+func (s recordedSubjects) has(subject string) bool {
+	_, ok := s[recordedKey(subject)]
 	return ok
+}
+
+func recordedKey(subject string) string {
+	if refusedAgentSubject(subject) {
+		return subject
+	}
+	return subjectnames.OldForm(subject)
+}
+
+func refusedAgentSubject(subject string) bool {
+	if !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
+		return false
+	}
+	session, ok := subjectnames.AgentSession(subject)
+	return !ok || subjectnames.OldForm(subject) != subject || !native.ValidSubjectToken(session)
 }
 
 // Envelope is the envelope the outbox publishes event under and each subject it publishes it on
