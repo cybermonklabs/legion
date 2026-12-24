@@ -17,7 +17,7 @@ type ResultGrants struct {
 func (s *Store) ResultGrants() ResultGrants { return ResultGrants{store: s} }
 
 func (s *Store) CreateResultGrant(ctx context.Context, grant MintedGrant) error {
-	extra, err := json.Marshal(grant.Extra)
+	extra, err := json.Marshal(grant.Claims)
 	if err != nil {
 		return fmt.Errorf("oauthstore: encode the result grant's claims: %w", err)
 	}
@@ -52,7 +52,7 @@ func (g ResultGrants) live(ctx context.Context, where string, arg string) (Minte
 	if err != nil {
 		return MintedGrant{}, fmt.Errorf("oauthstore: read the result grant: %w", err)
 	}
-	if err := json.Unmarshal(extra, &grant.Extra); err != nil {
+	if err := json.Unmarshal(extra, &grant.Claims); err != nil {
 		return MintedGrant{}, fmt.Errorf("oauthstore: decode the result grant's claims: %w", err)
 	}
 	return grant, nil

@@ -201,27 +201,32 @@ type Run struct {
 
 	ReviewType bool
 	BeforeWait bool
+	Ended      bool
 }
 
 type Row struct {
-	Task         string
-	Place        int64
-	Role         string
-	Claim        string
-	Commit       string
-	Verdict      string
-	Summary      string
-	Record       string
-	Version      int64
-	Report       string
-	Session      string
-	Completed    core.Time
-	FailedTasks  []string
-	Decision     ReviewDecision
-	Rating       int64
-	Reason       string
-	ReviewedHead string
-	Reviews      []ReviewRead
+	Task                string
+	Place               int64
+	Role                string
+	Claim               string
+	Commit              string
+	Verdict             string
+	Summary             string
+	Record              string
+	Version             int64
+	Report              string
+	Session             string
+	Completed           core.Time
+	FailedTasks         []string
+	Decision            ReviewDecision
+	Rating              int64
+	Reason              string
+	ReviewedHead        string
+	Reviews             []ReviewRead
+	MainFailureRecorded bool
+	MainFailureEntry    int64
+	MainFailureAttempt  int64
+	MainFailureNoRun    bool
 }
 
 type Applied struct {
@@ -467,6 +472,18 @@ const EffectTakeMerge EffectKind = "take_merge"
 
 const EffectCarryDefects EffectKind = "carry_defects"
 
+// EffectRecordDefect records a failed step's finding about work already on main. The issue's next
+// change carries the defect because no return can take that work back.
+const EffectRecordDefect EffectKind = "record_defect"
+
+// Defect names the failed Task on main, the reporting Role and Head, and the finding's text (Why).
+type Defect struct {
+	Task string
+	Role string
+	Head string
+	Why  string
+}
+
 type PullRequestKey struct {
 	Repo   string
 	Number int64
@@ -492,6 +509,7 @@ type Effect struct {
 
 	Message Message
 	Forward ReadForward
+	Defect  Defect
 }
 
 const (

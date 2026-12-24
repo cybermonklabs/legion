@@ -437,7 +437,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	dsn.RawQuery = strings.TrimPrefix(dsn.RawQuery+"&lock_timeout=100ms", "&")
-	st, err := store.OpenTraced(context.Background(), dsn.String(), trace)
+	st, err := store.OpenGated(context.Background(), dsn.String(), pg.Gate{}, trace)
 	if err != nil {
 		t.Fatalf("open the traced store: %v", err)
 	}

@@ -252,11 +252,11 @@ func TestATesterAVersionAddsAttestsWhatItJoined(t *testing.T) {
 			}}
 	}
 	carried := planWith(record.PlanTask{Task: "a", State: record.TaskDone, EndedUnmerged: true})
-	if got := carried.AttestedInputs("t", 1); len(got) != 0 || !attesterCovered(carried, "t", nil) {
-		t.Fatalf("the tester over a carried unmerged a attests %v and is covered %t, want nothing attested and covered", got, attesterCovered(carried, "t", nil))
+	if got := carried.AttestedInputs("t", 1); len(got) != 0 || !attesterCovered(carried, "t", "t", nil, nil) {
+		t.Fatalf("the tester over a carried unmerged a attests %v and is covered %t, want nothing attested and covered", got, attesterCovered(carried, "t", "t", nil, nil))
 	}
 	merged := planWith(record.PlanTask{Task: "a", State: record.TaskDone, PassedHead: "h1"})
-	if got := merged.AttestedInputs("t", 1); len(got) != 1 || got[0] != "a" || attesterCovered(merged, "t", nil) {
-		t.Fatalf("the tester over a merged a attests %v and is covered %t, want a attested and not covered with no evidence", got, attesterCovered(merged, "t", nil))
+	if got := merged.AttestedInputs("t", 1); len(got) != 1 || got[0] != "a" || attesterCovered(merged, "t", "t", nil, nil) {
+		t.Fatalf("the tester over a merged a attests %v and is covered %t, want a attested and not covered with no evidence", got, attesterCovered(merged, "t", "t", nil, nil))
 	}
 }

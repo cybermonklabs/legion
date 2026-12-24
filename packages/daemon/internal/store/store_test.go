@@ -770,6 +770,8 @@ const (
 	claimAnsweredModelVersion = 20261220022005
 )
 
+const deliveryPluginContractFloorVersion = 20261223101324
+
 const coreAgentWaitVersion = 20261217084907
 
 const (
