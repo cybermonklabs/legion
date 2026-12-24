@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -366,6 +367,8 @@ const signOffTimeMigration = 20261217084900
 
 const noRoundCountMigration = 20261217084908
 
+const obsoleteHoldsMigrationSuffix = "_obsolete_holds.up.sql"
+
 const ownerPlanSelectionMigration = 20261221115720
 
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
@@ -385,7 +388,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
 			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
 			migration.Version == ownerPlanSelectionMigration || migration.Version == attestationBlockIdentityStamp ||
-			withheldWithTheFence(migration.Version)
+			withheldWithTheFence(migration.Version) || strings.HasSuffix(migration.Name, obsoleteHoldsMigrationSuffix)
 	}))
 	pool := st.Pool()
 	records := record.NewStore()
