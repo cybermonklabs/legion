@@ -1378,6 +1378,54 @@ class QualityGoCache(unittest.TestCase):
 
 
 class Shape(unittest.TestCase):
+    def test_frontdoor_concurrency_cannot_cancel_the_current_head(self):
+        workflow = self.workflow_documents()["frontdoor-tailscale-image.yaml"]
+        concurrency = workflow["concurrency"]
+
+        def group(event, run_id, sha):
+            evaluator = Evaluator({"github": {"event_name": event, "run_id": run_id,
+                "event": {"pull_request": {"number": 7, "head": {"sha": sha}}}}})
+            return interpolate(concurrency["group"], evaluator)
+
+        self.assertNotEqual(group("pull_request", 10, "old"), group("pull_request", 11, "new"))
+        self.assertEqual(group("pull_request", 11, "new"), group("pull_request", 12, "new"))
+        self.assertNotEqual(group("push", 13, "new"), group("workflow_dispatch", 14, "new"))
+        self.assertIs(concurrency["cancel-in-progress"], False)
+
+    def test_frontdoor_cancels_only_an_older_run_while_its_head_is_current(self):
+        steps = self.workflow_documents()["frontdoor-tailscale-image.yaml"]["jobs"]["ref"]["steps"]
+        step = next((step for step in steps if step.get("id") == "cancel-older"), None)
+        self.assertIsNotNone(step, "the new head must still cancel superseded builds")
+        self.assertIn("github.event.action == 'synchronize'", step["if"])
+        self.assertIn("github.run_attempt == '1'", step["if"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "gh").write_text(
+                '#!/usr/bin/env bash\n'
+                'set -eu\n'
+                'case "$2" in\n'
+                '  */workflows/frontdoor-tailscale-image.yaml/runs) cat "$FIXTURE/runs";;\n'
+                '  */pulls/7) if [[ ! -s "$FIXTURE/cancelled" ]]; then echo current; else echo newer; fi;;\n'
+                '  -X) [[ "$3" == POST ]]; echo "${4%/cancel}" >> "$FIXTURE/cancelled";;\n'
+                '  *) exit 3;;\n'
+                'esac\n'
+            )
+            (root / "gh").chmod(0o755)
+            def run(rid, sha="old", pr=7, status="in_progress", event="pull_request"):
+                return {"id": rid, "head_sha": sha, "status": status, "event": event,
+                        "pull_requests": [{"number": pr}]}
+            (root / "runs").write_text(json.dumps({"workflow_runs": [
+                run(3, pr=8), run(4, sha="current"), run(5, status="completed"),
+                run(6, event="push"), run(7), run(8), run(11)]}))
+            (root / "cancelled").touch()
+            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "FIXTURE": str(root),
+                   "GITHUB_REPOSITORY": "test/repo", "GITHUB_RUN_ID": "10", "PR_NUMBER": "7",
+                   "PR_HEAD": "current", "PR_BRANCH": "branch"}
+            subprocess.run(["bash", "-euo", "pipefail", "-c", step["run"]], env=env, check=True,
+                           capture_output=True, text=True)
+            self.assertEqual((root / "cancelled").read_text().splitlines(),
+                             ["repos/test/repo/actions/runs/7"])
+
     def conditions(self):
         documents = {"ci.yaml": load(CI_TEXT)}
         for file, document in documents.items():
@@ -1659,6 +1707,26 @@ class Shape(unittest.TestCase):
     def workflow_documents():
         return {path.name: load(path.read_text()) or {} for path in sorted((REPO / ".github/workflows").iterdir())
                 if path.suffix in (".yaml", ".yml")}
+
+    def test_title_and_body_edits_replace_the_required_text_verdict(self):
+        workflow = self.workflow_documents()["pr-title.yaml"]
+        job = workflow["jobs"]["pr-title"]
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
+        for head_repo in (42, 43):
+            groups = {}
+            for field in ("title", "body", "base"):
+                with self.subTest(changed=field, fork=head_repo != 42):
+                    changes = {name: {"from": "old"} if name == field else None for name in ("title", "body", "base")}
+                    event = {"action": "edited", "changes": changes,
+                             "pull_request": {"number": 7, "head": {"repo": {"id": head_repo}},
+                                              "base": {"repo": {"id": 42}}}}
+                    evaluator = Evaluator({"github": {"event_name": "pull_request", "event": event}})
+                    groups[field] = interpolate(workflow["concurrency"]["group"], evaluator)
+                    self.assertEqual(runs(job, evaluator, "PR Title"), field != "base")
+                    if field != "base":
+                        self.assertEqual(interpolate(job["name"], evaluator), "pr-title")
+            self.assertEqual(groups["title"], groups["body"])
+            self.assertNotEqual(groups["body"], groups["base"])
 
     @staticmethod
     def verdict_name_carriers(documents):
