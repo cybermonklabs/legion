@@ -46,9 +46,7 @@ func (c servingCause) String() string {
 }
 
 // servingGate is the replica's serving gate: which causes do not hold, whether the endpoints are
-// registered, the error of the registration that failed last while every cause held, whether a
-// registration waits to be tried again (retryRegistration), and what runs when the replica stops
-// serving. Service.servingMu guards it.
+// registered, and what runs when the replica stops serving. Service.servingMu guards it.
 type servingGate struct {
 	notHolding [servingCauses]bool
 	registered bool
@@ -71,7 +69,9 @@ func (g *servingGate) allHold() bool {
 // served and cause turns false, it at once stops the NATS Services service on the answering
 // connection (stopEndpoints), so it holds no endpoint subscription and answers no $SRV.PING, runs
 // each function registered with onStopServing, and logs reason. When every cause holds again, it
-// registers the endpoints again (registerLocked).
+// adds the service and its endpoints again (serveEndpoints) and starts again the consumptions it
+// stopped (takeWork). A registration that fails stops what it added and reports the replica
+// unhealthy, and the replica serves nothing (serving) until a later registration succeeds.
 func (s *Service) setServing(cause servingCause, holds bool, reason string) {
 	s.servingMu.Lock()
 	defer s.servingMu.Unlock()
@@ -97,12 +97,6 @@ func (s *Service) setServing(cause servingCause, holds bool, reason string) {
 	}
 }
 
-// registerLocked adds the service and its endpoints (serveEndpoints) and starts again the
-// consumptions a stop of serving stopped (takeWork). A registration that fails stops what it added,
-// reports the replica unhealthy and is tried again (retryRegistration), so the replica serves
-// nothing (serving) until one succeeds, with no restart and no cause turning false. One that
-// succeeds reports the replica healthy again where its health is still the failed one's report.
-// The caller holds s.servingMu.
 func (s *Service) registerLocked() {
 	gate := &s.gate
 	ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
@@ -139,10 +133,6 @@ func (s *Service) registerLocked() {
 	})
 }
 
-// retryRegistration registers the endpoints again (registerLocked) storeRetryWait after a
-// registration failed, on a goroutine of its own (goTracked), where every cause still holds and
-// they are still not registered; at most one such wait stands at a time, and none once Stop has
-// begun. The caller holds s.servingMu.
 func (s *Service) retryRegistration() {
 	if s.gate.retrying {
 		return
@@ -165,8 +155,6 @@ func (s *Service) retryRegistration() {
 	})
 }
 
-// registrationTick is a timer of d before a registration is tried again (retryRegistration), from
-// registrationTimer when it is set, and the function that stops it.
 func (h hooks) registrationTick(ctx context.Context, d time.Duration) (<-chan time.Time, func()) {
 	if h.registrationTimer != nil {
 		ctx, cancel := context.WithCancel(ctx)

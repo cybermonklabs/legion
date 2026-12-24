@@ -281,8 +281,6 @@ func (r *rateSlots) notify(at time.Duration) {
 	}
 }
 
-// retell has the next notify tell every subscriber the count covered, changed or not, so a
-// subscriber that could not follow the count it was told is told it again at the next turn.
 func (r *rateSlots) retell() {
 	r.mu.Lock()
 	defer r.mu.Unlock()

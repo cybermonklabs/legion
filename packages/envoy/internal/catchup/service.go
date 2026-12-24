@@ -226,7 +226,8 @@ type Service struct {
 	githubWithheld *metrics.Counter
 	// transferKeyMissing counts the registrations of a moved session refused transfer_pending
 	// because its transfer key is missing or names another transfer: the transfer gate's alert.
-	transferKeyMissing *metrics.Counter
+	transferKeyMissing       *metrics.Counter
+	transferLatchWrittenBack *metrics.Counter
 	// noticeNonceTaken counts the dead letters whose notice's publish was answered as a duplicate
 	// of another message, under the nonce their record held, and which were stored again under a
 	// new nonce.
@@ -349,7 +350,7 @@ func New(cfg Config) (*Service, error) {
 		retentionTTL:      retentionTTL,
 		clockSkew:         clockSkew,
 		pinnedRenewBefore: pinnedRenewBefore,
-		passEvery:         collectionEvery,
+		passEvery:         cmp.Or(cfg.hooks.collectionAges.Every, collectionEvery),
 		readers:           make(chan struct{}, topology.CatchupReadersPerReplica),
 		recordIndex:       newRecordIndex(),
 		health:            listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
@@ -415,6 +416,8 @@ func New(cfg Config) (*Service, error) {
 	s.leaseEvents = newLeaseEvents(s.registry)
 	s.confirmation = newConfirmationWriter(s.registry)
 	s.transferKeyMissing = s.registry.NewCounter("envoy_catchup_transfer_key_missing_total", "Registrations of a moved session refused transfer_pending because its transfer key is missing or names another transfer than its newest move from legacy to native.")
+	s.transferLatchWrittenBack = s.registry.NewCounter(TransferLatchWrittenBackSeries, "Activation latches that a committing registration of a moved session wrote back from its activated transfer key, where its slot record held none or one below the key's place: each a latch that a restore took.")
+	s.transferLatchWrittenBack.Declare()
 	s.noticeNonceTaken = s.registry.NewCounter("envoy_catchup_dead_letter_notice_nonce_taken_total", "Dead letters whose notice's nonce another message held, each stored again under a new nonce that its notice was published under.")
 	s.unfinishedPasses = s.registry.NewCounter(CollectionPassesUnfinishedSeries, "Collection passes still running at their hour mark, each counted once and gone on to its end.")
 	s.refused = s.registry.NewCounter(RefusedSeries, "Permanent refusals of a message that libraries reported and catch-up accepted: each dead-letter request answered its record, a refusal sent again among them.")

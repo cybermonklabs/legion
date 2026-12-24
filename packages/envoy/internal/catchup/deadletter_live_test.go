@@ -1281,10 +1281,10 @@ func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testin
 
 	c := r.contextOf(1, rigSession, 0)
 	for _, copied := range []struct {
-		what string
-		// before is the members that open the body, eventID the body's event_id as JSON text, and
-		// after the members that end the body.
-		before, eventID, after string
+		what   string
+		before string
+		// eventID is the body's event_id as JSON text, and after is the members that end the body.
+		eventID, after string
 		// named is the notice's source_event_id, empty for the copy's publication digest.
 		named string
 	}{

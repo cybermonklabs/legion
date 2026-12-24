@@ -3672,9 +3672,8 @@ func case26e(t *testing.T, scale time.Duration) {
 // and requestTimeout, the replicas' landing_wait and Hooks.RequestTimeout, keep real time. requests
 // is the most requests one of the case's passes sends, and shortest the shortest interval between
 // two events the case names, in the run's time: one pass at its worst must take less than it
-// (requirePassFitsTheShortestInterval). A request that reaches the request timeout fails the case,
-// but for the one request a case holds (heldRequest). span is the case's length in its own hours, as
-// builds Jobs measured it, which tells how long a slower run takes (slowerRun).
+// (requirePassFitsTheShortestInterval). span is the case's length in its own hours, as builds Jobs
+// measured it, which tells how long a slower run takes (slowerRun).
 type scaledCase struct {
 	hour                        time.Duration
 	landingWait, requestTimeout time.Duration
@@ -3832,7 +3831,7 @@ func TestTheScheduleJudgeTakesAWaitASecondLateAsOffScheduleAndKeepsItsForbiddenO
 		late     bool
 	}{
 		{"a wait that timed out 0.99 s past landing_wait", landingWait + 990*time.Millisecond, true, false},
-		{"a wait that timed out 2 s past landing_wait", landingWait + 2*time.Second, true, true},
+		{"a wait that timed out 1 s past landing_wait", landingWait + time.Second, true, true},
 		{"a wait that ended on its record 0.99 s after its start", 990 * time.Millisecond, false, false},
 		{"a wait that ended on its record 1 s after its start", time.Second, false, true},
 	} {
@@ -3885,6 +3884,28 @@ func TestTheScheduleJudgeTakesAWaitASecondLateAsOffScheduleAndKeepsItsForbiddenO
 	}
 }
 
+// A scaled case takes a request that reached the request timeout as the fault it plants only when
+// that request is the one the case holds: a store or read of the held subject in flight under the
+// step that sends it. A timeout under that step with no call of the held subject in flight, or with
+// a call of another subject alone in flight, and a timeout outside the step, each fail the case.
+func TestAScaledCaseTakesOnlyItsHeldRequestsTimeoutAsPlanted(t *testing.T) {
+	const timeout = 137 * time.Millisecond
+	s := &scaledCollection{c: scaledCase{requestTimeout: timeout}}
+	held := &heldRequest{subject: "$KV." + native.ContextRecordsBucket + ".h.ses_held.ctx_held"}
+	step := held.step(context.Background())
+	s.requestEnded(step, timeout, true)
+	other := held.call("$KV." + native.ContextRecordsBucket + ".h.ses_held.ctx_other")
+	s.requestEnded(step, timeout, true)
+	other()
+	ended := held.call(held.subject)
+	s.requestEnded(context.Background(), timeout, true)
+	s.requestEnded(step, timeout, true)
+	ended()
+	if len(s.planted) != 1 || len(s.timedOut) != 3 {
+		t.Fatalf("the case took %v as planted and %v as failing, want the held request's one timeout planted and the other three failing", s.planted, s.timedOut)
+	}
+}
+
 // requireSeventyTwoHourMaxAge fails t unless ENVOY_NOTIFICATIONS's configured MaxAge, read from
 // STREAM.INFO, is 72 of the run's hours, each hour long.
 func requireSeventyTwoHourMaxAge(t *testing.T, r *rig, hour time.Duration) {
@@ -3896,8 +3917,8 @@ func requireSeventyTwoHourMaxAge(t *testing.T, r *rig, hour time.Duration) {
 
 // scaledCollection is the collection of a case of (26): the case, its replicas and their
 // collections at R7's ages in the case's hours, on one passClock that holds every replica's time at
-// each pass's start, each, where set, run before each pass, what the case's requests, passes and
-// collector's landing waits took, and the judge of the run's schedule.
+// each pass's start, each, where set, run before each pass, what the case's requests and passes
+// took, and the judge of the run's schedule.
 type scaledCollection struct {
 	t          *testing.T
 	r          *rig
@@ -3955,8 +3976,8 @@ func newScaledCollectionRig(t *testing.T, scale time.Duration) (*rig, *scaledCol
 }
 
 // start starts the replica name at member on the case's clock, S, landing_wait and request timeout,
-// with config's own hooks, logger and environment beside them, its collector's landing waits and
-// set-asides told to the run's judge, and its collection at the case's ages.
+// with config's own hooks, logger and environment beside them, and its collection at the case's
+// ages.
 func (s *scaledCollection) start(name string, member int, config replicaConfig) *replica {
 	s.t.Helper()
 	skew := s.c.of(contracts.ClockSkewBound)
@@ -4002,8 +4023,7 @@ func (s *scaledCollection) collector(a *replica) *catchup.CollectorForTest {
 }
 
 // requestEnded is each replica's Hooks.RequestEnded: it counts the request under its pass's
-// context, keeps the slowest, and keeps each that reached the case's request timeout, the request
-// the case holds apart from every other (heldRequest).
+// context, keeps the slowest, and keeps each that reached the case's request timeout.
 func (s *scaledCollection) requestEnded(ctx context.Context, took time.Duration, timedOut bool) {
 	if requests, ok := ctx.Value(scaledPassRequests{}).(*atomic.Int64); ok {
 		requests.Add(1)
@@ -4013,29 +4033,22 @@ func (s *scaledCollection) requestEnded(ctx context.Context, took time.Duration,
 	defer s.mu.Unlock()
 	s.slowest = max(s.slowest, took)
 	switch {
-	case timedOut && holding && held.inFlight.Load() > 0:
+	case timedOut && holding && held.holding(took, s.c.requestTimeout):
 		s.planted = append(s.planted, held.subject+" after "+took.String())
 	case timedOut:
 		s.timedOut = append(s.timedOut, took.String())
 	}
 }
 
-// heldStep marks the context of the step of a case of (26) that sends the request the case holds.
 type heldStep struct{}
 
-// heldRequest is the one request a case of (26) holds, at a hook or at the proxy: a store or a
-// stream read of subject on a replica's pinned client, by the step whose context step marks. The
-// client's answers count each such call in flight, and requestEnded, which the call's end reaches
-// before the call returns, takes a timeout of the step's request while one is in flight as the
-// fault the case plants. The step sends one request at a time, so no other of its requests is in
-// flight then; a timeout of any other request still fails the case.
 type heldRequest struct {
 	subject  string
 	inFlight atomic.Int64
+	proxy    atomic.Pointer[testnats.Withheld]
+	released atomic.Int64
 }
 
-// holds makes the store or read of subject on replica a's pinned client the request the case holds,
-// for the step that runs under its step's context.
 func (s *scaledCollection) holds(a *replica, subject string) *heldRequest {
 	s.t.Helper()
 	pinned, err := catchup.PinnedForTest(a.service)
@@ -4058,8 +4071,6 @@ func (s *scaledCollection) holds(a *replica, subject string) *heldRequest {
 	return held
 }
 
-// call counts a call on subject in flight, where it is the held request's, until the function it
-// answers is called.
 func (h *heldRequest) call(subject string) (ended func()) {
 	if subject != h.subject {
 		return func() {}
@@ -4068,13 +4079,38 @@ func (h *heldRequest) call(subject string) (ended func()) {
 	return func() { h.inFlight.Add(-1) }
 }
 
-// step is ctx marked as the context of the step that sends h.
+func (h *heldRequest) at(w *testnats.Withheld) { h.proxy.Store(w) }
+
+func (h *heldRequest) release() {
+	w := h.proxy.Load()
+	if w == nil {
+		return
+	}
+	h.released.CompareAndSwap(0, time.Now().UnixNano())
+	w.Release()
+}
+
+func (h *heldRequest) holding(took, timeout time.Duration) bool {
+	if h.inFlight.Load() > 0 {
+		return true
+	}
+	w := h.proxy.Load()
+	if w == nil {
+		return false
+	}
+	select {
+	case <-w.Held():
+	default:
+		return false
+	}
+	released := h.released.Load()
+	return released == 0 || released >= time.Now().Add(timeout-took).UnixNano()
+}
+
 func (h *heldRequest) step(ctx context.Context) context.Context {
 	return context.WithValue(ctx, heldStep{}, h)
 }
 
-// collectorWait is each replica's Hooks.CollectorWait: it tells the judge of each landing wait of
-// the replica's collection as the wait returns, and keeps it for the case's log.
 func (s *scaledCollection) collectorWait(_ context.Context, step int, armed time.Duration) func(timedOut bool) {
 	began := time.Now()
 	return func(timedOut bool) {
@@ -4086,9 +4122,9 @@ func (s *scaledCollection) collectorWait(_ context.Context, step int, armed time
 	}
 }
 
-// noTimeout fails t when a request reached the case's request timeout, other than the request the
-// case holds: the runner was then slower than the timeout allows, and the case's order of events is
-// no longer the one its scale was chosen for.
+// noTimeout fails t when a request the case does not hold reached the case's request timeout: the
+// runner was then slower than the timeout allows, and the case's order of events is no longer the
+// one its scale was chosen for.
 func (s *scaledCollection) noTimeout() {
 	s.t.Helper()
 	s.mu.Lock()
@@ -4121,8 +4157,8 @@ func (s *scaledCollection) record(took time.Duration, requests int64) {
 	s.longest, s.most = max(s.longest, took), max(s.most, requests)
 }
 
-// report logs what the case measured, and fails it when a request other than the one it holds
-// reached its timeout.
+// report logs what the case measured, and fails it when a request the case does not hold reached
+// its timeout.
 func (s *scaledCollection) report() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -4227,12 +4263,6 @@ func (j *scheduleJudge) wait(what string, deadline, returned time.Time) {
 	}
 }
 
-// collectorWait judges a landing wait of the collector at R7's step, armed for armed, that began at
-// began and returned at returned. Its right deadline is its start plus landingWait, the case's
-// landing_wait, where it timed out. Where it ended on its record, the right deadline is that
-// record's arrival, or the wait's start where the record came first. That is never before the start,
-// so the judge takes the start: a late wait is never judged on time, and a wait that ended on its
-// record within landing_wait of its start, far below scheduleSlip, is never judged late.
 func (j *scheduleJudge) collectorWait(step int, armed time.Duration, began, returned time.Time, landingWait time.Duration, timedOut bool) {
 	deadline := began
 	if timedOut {

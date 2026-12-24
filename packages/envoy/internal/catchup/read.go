@@ -709,11 +709,10 @@ func (s *Service) streamState(ctx context.Context, name string) (streamState, er
 // read again through the first pass's last item (readAgain), unless a test turned the double read
 // off (singlePageRead), and its candidate set is the union of its passes. A page of
 // ENVOY_MAILBOXES, a daemon read's, makes its one pass under the predecessor check
-// (mailboxChain), which discards the start's cursor after stream_replaced, so the first record's
-// predecessor is checked like every later one, and tells a retention gap only at the page's first
-// item, which the page counts mailbox told as it tells it. The page takes the largest prefix of
-// that set that its bounds take (takePage). A gap's first_seq is the page's first item, or the
-// stream's last sequence and one when the page holds none.
+// (mailboxChain), which discards the start's cursor after stream_replaced and tells a retention
+// gap only at the page's first item. The page takes the largest prefix of that set that its bounds
+// take (takePage). A gap's first_seq is the page's first item, or the stream's last sequence and
+// one when the page holds none.
 func (s *Service) readOnce(ctx context.Context, r pageRead, budget int64) (native.StoredReadPage, uint64, error) {
 	state, err := s.streamState(ctx, r.stream)
 	if err != nil {
@@ -783,9 +782,8 @@ type passItem struct {
 // sequence order, does not hold, so r.keep, which counts each GitHub copy it holds back
 // (repositoryVisible), decides each item of the page once. Under chain, each record it reads, one
 // past through included, has the predecessor it names checked (chainStep): the records a re-read
-// heals come first, a session mailbox's term marker, which names no project, is held back as r.keep
-// holds back each record of none, and the pass stops before a record whose retention gap the check
-// told, unless it is the pass's first, so the next page tells that gap.
+// heals come first, a term marker is held back, and the pass stops before a record whose retention
+// gap the check told, unless it is the pass's first, so the next page tells that gap.
 func (s *Service) readPass(ctx context.Context, r pageRead, cursor, through uint64, budget int64, known []passItem, chain *mailboxChain) ([]passItem, bool, error) {
 	var items []passItem
 	var sizes []int64

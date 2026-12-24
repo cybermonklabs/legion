@@ -54,8 +54,6 @@ type settledClaims struct {
 	scanning map[claimKey]*claimScanning
 }
 
-// claimScanning is one claim's scan that runs: done closes once it ends with result and err, and
-// waiters counts the reads that waited for it.
 type claimScanning struct {
 	done    chan struct{}
 	result  claimResult
@@ -63,8 +61,6 @@ type claimScanning struct {
 	waiters int
 }
 
-// begin is key's kept answer, with ok, or else the scan of key that runs, which the caller waits
-// for, or, mine, a scan of key that the caller runs and then ends (end).
 func (c *settledClaims) begin(key claimKey) (result claimResult, ok bool, scan *claimScanning, mine bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -83,10 +79,6 @@ func (c *settledClaims) begin(key claimKey) (result claimResult, ok bool, scan *
 	return claimResult{}, false, scan, true
 }
 
-// end ends scan, the caller's scan of key, with its answer, and keeps an answer that settled the
-// claim under a stream identity unless one is kept already. first is the stream's first sequence
-// as the claim read it under key's identity: a kept answer of another identity of the stream, or of
-// a record below first, which has left the stream, can never be read again, and goes.
 func (c *settledClaims) end(key claimKey, scan *claimScanning, result claimResult, err error, first uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -110,7 +102,6 @@ func (c *settledClaims) end(key claimKey, scan *claimScanning, result claimResul
 	c.kept[key] = result
 }
 
-// wait is the answer of scan, which another read runs, or unavailable where ctx ends first.
 func (scan *claimScanning) wait(ctx context.Context) (claimResult, error) {
 	select {
 	case <-scan.done:
@@ -130,9 +121,10 @@ func (scan *claimScanning) wait(ctx context.Context) (claimResult, error) {
 // answers unavailable and keeps nothing: a record of one identity never settles a claim under
 // another. A record that names a q other than 0 on ENVOY_MAILBOXES, or on a stream whose reading
 // denies deletes and message TTLs, holds with no scan. Any other is checked by a complete scan of
-// its subject (scanClaim), which one read of a claim on the replica runs while each other read of
-// it waits for that scan's answer, and whose answer is kept for the identity and x. A scan that
-// answers unavailable keeps nothing, so the next read scans again.
+// its subject (claimScan), which one read of a claim on the replica runs while each other read of
+// it waits for that scan's answer, and whose answer is kept for the identity and x. Three readings
+// in a row that leave the scan short count the subject on envoy_unreadable_subject_total and answer
+// an error wrapping errClaimUnavailable, which is not kept, so the next read scans again.
 func (s *Service) settleClaim(ctx context.Context, conn *bus.Client, stream, identity, subject string, x, q uint64) (claimResult, error) {
 	if q != 0 && stream == native.MailboxStream {
 		return claimResult{Holds: true}, nil
@@ -160,10 +152,6 @@ func (s *Service) settleClaim(ctx context.Context, conn *bus.Client, stream, ide
 	return result, err
 }
 
-// scanClaim settles the claim of the record at x on subject of stream that names q by a complete
-// scan of the subject (claimScan) under the stream's identity identity. Three readings in a row that
-// leave the scan short count the subject on envoy_unreadable_subject_total and answer an error
-// wrapping errClaimUnavailable.
 func (s *Service) scanClaim(ctx context.Context, conn *bus.Client, stream, identity, subject string, x, q uint64) (claimResult, error) {
 	for range claimShortfalls {
 		stored, complete, err := s.claimScan(ctx, conn, stream, subject, identity, x)

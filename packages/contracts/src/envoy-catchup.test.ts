@@ -877,9 +877,8 @@ test("the longest served marker encodes in CATCHUP_SERVED_MARKER_MAX_BYTES, and 
 /** A row of a closing record's committed vectors, whose case names its part in the test below:
  *  the longest legal value, that value written with white space to one byte past
  *  CATCHUP_CLOSING_RECORD_MAX_BYTES, and a confirmation record of a form other than 3, form 2 and
- *  form 4 among them, alone (unknown_form), beside a field of the wrong type
- *  (unknown_form_wrong_type) or with text the text rule refuses (unknown_form_text), or of form 3
- *  beside a field of the wrong type (wrong_type) or with such text (text). */
+ *  form 4 among them, alone (unknown_form) or beside a field of the wrong type
+ *  (unknown_form_wrong_type), or of form 3 beside one (wrong_type). */
 interface ClosingRow extends VectorRow {
   case?: string;
 }

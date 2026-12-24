@@ -25,7 +25,7 @@ body: |-
   names, read afresh at each CONNECT, as the CONNECT user of each kind: `catchup-answer` for its
   answering connection and `catchup-store` for its storage connection and a third connection, made
   with `bus.WithoutReconnect`: nats.go does not reconnect it in place, the bus dials no
-  replacement on a call and runs no token keeper on it (`bus.WithCredential`), and the replica
+  replacement on a call and runs no token keeper on it (`bus.WithServiceToken`), and the replica
   ends it `natscred.ServiceRenewBefore` before the token it presented lapses, or when a hub reload
   closes it, and then dials its replacement, only with a token whose own end is still to come:
   until the kubelet has rewritten the file the pin is unavailable and the replica reads the file

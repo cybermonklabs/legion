@@ -90,7 +90,7 @@ func (o refusedOwnership) Owned(ctx context.Context) (bool, string) {
 
 // startConfig is what a replica of the start check's rows reads: Dispatch's /healthz at dispatch,
 // with its address unset where dispatch is nil; fan-out's ownership through ownership, the
-// program's reader (fanoutready.Read on its storage connection) where nil; and its clock.
+// program's reader (one fanoutready.Reader on its storage connection) where nil; and its clock.
 type startConfig struct {
 	dispatch  *startDispatch
 	ownership catchup.PartitionOwnership
@@ -400,6 +400,63 @@ func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
 			c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
 		})
 	}
+	t.Run("entry_older_than_an_earlier_read", func(t *testing.T) {
+		r := r.on(t)
+		admin, err := r.operator.JetStream()
+		if err != nil {
+			t.Fatalf("open the operator's JetStream: %v", err)
+		}
+		config := testnats.CatchupFanoutStore().Config()
+		config.AllowDirect = false
+		if _, err := admin.UpdateStream(&config, natsgo.Context(testnats.Context(t))); err != nil {
+			t.Fatalf("leave direct answers to the lagging replica: %v", err)
+		}
+		r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, config.Name)
+		t.Cleanup(func() {
+			config.AllowDirect = true
+			if _, err := admin.UpdateStream(&config, natsgo.Context(testnats.Context(t))); err != nil {
+				t.Errorf("restore direct gets: %v", err)
+			}
+			r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, config.Name)
+		})
+		newer, err := json.Marshal(otherService)
+		if err != nil {
+			t.Fatalf("encode the newer entry: %v", err)
+		}
+		older, err := json.Marshal(readinessOf(4, partitionSlots(4)...))
+		if err != nil {
+			t.Fatalf("encode the older entry: %v", err)
+		}
+		direct := "$JS.API.DIRECT.GET." + config.Name + "." + readinessSubject
+		var answers atomic.Int64
+		lagging := r.cluster.Connect(t, 2, r.cluster.Operator)
+		sub, err := lagging.Subscribe(direct, func(msg *natsgo.Msg) {
+			reply := natsgo.NewMsg(msg.Reply)
+			reply.Header.Set(natsgo.JSStream, config.Name)
+			reply.Header.Set(natsgo.JSSubject, readinessSubject)
+			reply.Header.Set(natsgo.JSTimeStamp, time.Now().UTC().Format(time.RFC3339Nano))
+			reply.Header.Set(natsgo.JSSequence, "3")
+			reply.Data = newer
+			if answers.Add(1) > 1 {
+				reply.Header.Set(natsgo.JSSequence, "2")
+				reply.Data = older
+			}
+			_ = msg.RespondMsg(reply)
+		})
+		if err != nil {
+			t.Fatalf("subscribe the lagging replica: %v", err)
+		}
+		t.Cleanup(func() { _ = sub.Unsubscribe() })
+		if err := lagging.FlushWithContext(testnats.Context(t)); err != nil {
+			t.Fatalf("flush the lagging replica's subscription: %v", err)
+		}
+		r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, direct)
+		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+		if n := answers.Load(); n < 2 {
+			t.Errorf("the lagging replica answered %d direct gets, want one for each of the two start checks at least", n)
+		}
+	})
 
 	// The serving rows run last, so no earlier row's replica serves beside them.
 	t.Run("row06_both_late_in_process", func(t *testing.T) {

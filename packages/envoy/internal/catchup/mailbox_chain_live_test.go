@@ -14,6 +14,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
@@ -533,6 +534,105 @@ func requirePassed(t *testing.T, passed *atomic.Int64, both bool) {
 	}
 }
 
+// A merged read whose reader passes over a copy B of a sibling mailbox once, as a server whose
+// cached lookup of B fails does, reads the context's own copy C after B and then the sibling's copy
+// D, which names B: D's re-read heals B, which lies below C, and the read sends B, C and D in
+// sequence order, with no gap, counting mailbox healed once. A read that sends each record as its
+// check gives it sends C first, and then no frame can carry B below C.
+func TestAMergedReadSendsARecordAReReadHealsBelowAnotherMailboxsRecordInOrder(t *testing.T) {
+	const sid = "ses_link_merged_order"
+	lr := newLinkRig(t, replicaConfig{}, sid)
+	lc := lr.scopedContext(sid)
+	sibling := newContext()
+	healed := lr.linkCopy(sid, sibling, nil)
+	own := lc.copy(nil)
+	naming := lr.linkCopy(sid, sibling, lr.r.named(healed))
+	passed := skipMailboxRecord(t, lr.r, lr.a, healed, passedOnce)
+	before := mailboxMisses(t, lr.a.service)
+	what := fmt.Sprintf("the merged read that passed over the sibling's copy %d once, below the own copy %d", healed, own)
+	read := lc.merged(0)
+	read.delivered(t, what, []uint64{healed, own, naming})
+	read.noGap(t, what)
+	requirePassed(t, passed, false)
+	requireMisses(t, what, lr.a.service, before, linkMisses{healed: 1})
+}
+
+// A merged read whose check of a record fails sends no record above the last record it delivered on
+// that record's mailbox: the sibling mailbox holds copy B and then copy D naming B, and the own
+// mailbox holds copy C between them. With B passed over on every read, D's re-read lacks B, whose
+// time is recent, so the read answers unavailable, counts persisting once and sends no frame: C lies
+// above B, which may be live, and a frame of C would let the context's read_seq pass B.
+func TestAMergedReadWhoseCheckFailsSendsNothingAboveTheMailboxsLastDeliveredRecord(t *testing.T) {
+	const sid = "ses_link_merged_failed"
+	lr := newLinkRig(t, replicaConfig{}, sid)
+	lc := lr.scopedContext(sid)
+	sibling := newContext()
+	missed := lr.linkCopy(sid, sibling, nil)
+	own := lc.copy(nil)
+	lr.linkCopy(sid, sibling, lr.r.named(missed))
+	passed := skipMailboxRecord(t, lr.r, lr.a, missed, passedEvery)
+	before := mailboxMisses(t, lr.a.service)
+	what := fmt.Sprintf("the merged read that passed over the sibling's copy %d on every read, below the own copy %d", missed, own)
+	lc.merged(0).refused(t, what, nil)
+	requirePassed(t, passed, true)
+	requireMisses(t, what, lr.a.service, before, linkMisses{persisting: 1})
+}
+
+// A merged read's window that sends no frame keeps the retention gaps its records' checks told, and
+// the next window tells each on the next copy at or above its record. The sibling mailbox holds
+// copy X, passed over once, and then copy Z naming X; the own mailbox holds copy B, removed, and a
+// term marker T naming B at a time past its expiry; between T and Z another sibling mailbox holds
+// three copies of a project the context's scope does not take, each of two fifths of the page, so
+// the first window, T and those three, fills the page and sends no frame. Z's re-read heals X below
+// it. Under one identity the gap before T rides on Z's frame, never on X's. After stream_replaced,
+// whose cover holds only for a gap before every frame, X is the read's first frame, so B, above X,
+// is told on Z's frame too. Each run counts told once.
+func TestAMergedWindowThatSentNoFrameKeepsItsGapsForTheNextWindow(t *testing.T) {
+	sessions := map[bool]string{false: "ses_link_window_kept", true: "ses_link_window_replaced"}
+	base := newLinkRig(t, replicaConfig{}, sessions[false], sessions[true])
+	budget, err := native.StoredReadPageBudgetBytes(base.r.operator.MaxPayload())
+	if err != nil {
+		t.Fatalf("the page budget of the servers' max_payload: %v", err)
+	}
+	body := []byte(strings.Repeat("b", int(budget*2/5)))
+	for _, replaced := range []bool{false, true} {
+		name := map[bool]string{false: "under_one_identity", true: "after_stream_replaced"}[replaced]
+		t.Run(name, func(t *testing.T) {
+			lr := base.on(t)
+			lc := lr.scopedContext(sessions[replaced])
+			sibling, other := newContext(), newContext()
+			healed := lr.linkCopy(lc.sid, sibling, nil)
+			removed := lc.copy(nil)
+			term := lr.r.writer.TermMarker(lc.sid, lc.n, native.MailboxPredecessor{Seq: removed, UnixMs: expiredMs()})
+			for range 3 {
+				lr.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: lc.sid, ContextID: other, OriginSubject: contracts.AgentSubject("OTHER", lc.sid), Data: body})
+			}
+			naming := lr.linkCopy(lc.sid, sibling, lr.r.named(healed))
+			lr.remove(removed)
+			identity := lr.r.writer.MailboxIdentity()
+			if replaced {
+				lr.r.writer.SetMailboxIdentity(id.New())
+			}
+			passed := skipMailboxRecord(t, lr.r, lr.a, healed, passedOnce)
+			before := mailboxMisses(t, lr.a.service)
+			what := fmt.Sprintf("the merged read %s whose full first window holds the term marker %d naming the removed %d", name, term, removed)
+			read := lc.read(func(id string) listenerwire.CatchupCatchupRequest { return merged(id, identity, 0) })
+			result := read.delivered(t, what, []uint64{healed, naming})
+			if carried := gapFrames(read.frames); !slices.Equal(carried, []uint64{naming}) {
+				t.Errorf("%s told a retention gap on the frames %v, want it on %d alone, the first copy above %d", what, carried, naming, term)
+			}
+			if replaced && (result.Gap == nil || result.Gap.Kind != native.GapKindStreamReplaced || result.Gap.FirstSeq != healed) {
+				t.Errorf("%s answered the gap %+v, want stream_replaced from %d", what, result.Gap, healed)
+			}
+			if !replaced && result.Gap != nil {
+				t.Errorf("%s answered the gap %+v, want none", what, *result.Gap)
+			}
+			requirePassed(t, passed, false)
+			requireMisses(t, what, lr.a.service, before, linkMisses{healed: 1, told: 1})
+		})
+	}
+}
+
 // A copy whose predecessor is a marker, a gap marker or a term marker that the read delivered
 // before it is read with no second read and no count: the read's leader reads of the mailbox's
 // next record are none, and its frames are every copy and every marker but the term marker.
@@ -685,6 +785,160 @@ func TestAfterStreamReplacedTheFirstRecordsPredecessorIsChecked(t *testing.T) {
 	})
 }
 
+// After stream_replaced, a gap that the predecessor check tells above the read's first frame is
+// told, though a re-read delivered that frame's record after the record whose check told the gap.
+// The restored history holds copies A, B and C: A names a removed copy past its expiry, B names A,
+// and C names B at a time past its expiry, B removed. With A passed over once, the read returns C
+// first, whose re-read heals A: stream_replaced covers the removed copy before A, the first frame,
+// and B's gap rides on C's frame, counted told once.
+func TestAfterStreamReplacedAGapAboveTheFirstFrameIsTold(t *testing.T) {
+	lr := newLinkRig(t, replicaConfig{})
+	lc := lr.context(rigSession)
+	removed := lc.copy(nil)
+	first := lc.copy(&native.MailboxPredecessor{Seq: removed, UnixMs: expiredMs()})
+	middle := lc.copy(lr.r.named(first))
+	last := lc.copy(&native.MailboxPredecessor{Seq: middle, UnixMs: expiredMs()})
+	lr.remove(removed, middle)
+	lr.r.writer.Position(lc.sid, lc.n, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: last, AccountedSeq: last, AccountedAt: time.Now()})
+	lr.r.writer.SetMailboxIdentity(id.New())
+	passed := skipMailboxRecord(t, lr.r, lr.a, first, passedOnce)
+	before := mailboxMisses(t, lr.a.service)
+	what := fmt.Sprintf("the read after the restore that passed over %d once, with %d removed", first, middle)
+	read := lc.own(last)
+	result := read.delivered(t, what, []uint64{first, last})
+	if gap := result.Gap; gap == nil || gap.Kind != native.GapKindStreamReplaced || gap.FirstSeq != first {
+		t.Errorf("%s answered the gap %+v, want stream_replaced from %d", what, gap, first)
+	}
+	if carried := gapFrames(read.frames); !slices.Equal(carried, []uint64{last}) {
+		t.Errorf("%s told a retention gap on the frames %v, want it on %d alone", what, carried, last)
+	}
+	requirePassed(t, passed, false)
+	requireMisses(t, what, lr.a.service, before, linkMisses{told: 1})
+}
+
+// The daemon's page after stream_replaced judges its records' gaps by the lowest record its check
+// delivered, the page's first item, though a re-read delivered it after the record whose check told
+// the gap: copies A, B and C of a session mailbox, A naming a removed copy past its expiry, C
+// naming B at a time past its expiry, B removed, and A passed over once. The first page holds A
+// with stream_replaced from A and stops before C; the next page, under the identity it names,
+// holds C with the retention gap at C, counted told once.
+func TestADaemonPageAfterStreamReplacedTellsAGapAboveItsFirstItem(t *testing.T) {
+	lr := newLinkRig(t, replicaConfig{})
+	ctx := newContext()
+	removed := lr.linkCopy(rigSession, ctx, nil)
+	first := lr.linkCopy(rigSession, ctx, &native.MailboxPredecessor{Seq: removed, UnixMs: expiredMs()})
+	middle := lr.linkCopy(rigSession, ctx, lr.r.named(first))
+	last := lr.linkCopy(rigSession, ctx, &native.MailboxPredecessor{Seq: middle, UnixMs: expiredMs()})
+	lr.remove(removed, middle)
+	earlier := lr.r.writer.MailboxIdentity()
+	lr.r.writer.SetMailboxIdentity(id.New())
+	passed := skipMailboxRecord(t, lr.r, lr.a, first, passedOnce)
+	before := mailboxMisses(t, lr.a.service)
+	what := fmt.Sprintf("the daemon's page after the restore that passed over %d once, with %d removed", first, middle)
+	page := daemonPage(t, what, lr.daemon.read(infraToken, listenerwire.CatchupDaemonReadRequest{RequestID: newRequestID(), SessionID: rigSession, ContextID: ctx, StreamID: earlier, AfterSeq: &last, Max: 100}), []uint64{first})
+	if gap := page.Gap; gap == nil || gap.Kind != native.GapKindStreamReplaced || gap.FirstSeq != first {
+		t.Errorf("%s answered the gap %+v, want stream_replaced from %d", what, gap, first)
+	}
+	requirePassed(t, passed, false)
+	requireMisses(t, what, lr.a.service, before, linkMisses{})
+	next := page.NextSeq
+	what = fmt.Sprintf("the daemon's next page, after %d under %s", next, page.StreamID)
+	page = daemonPage(t, what, lr.daemon.read(infraToken, listenerwire.CatchupDaemonReadRequest{RequestID: newRequestID(), SessionID: rigSession, ContextID: ctx, StreamID: page.StreamID, AfterSeq: &next, Max: 100}), []uint64{last})
+	if gap := page.Gap; gap == nil || gap.Kind != native.GapKindRetention || gap.FirstSeq != last {
+		t.Errorf("%s answered the gap %+v, want retention from %d", what, gap, last)
+	}
+	requireMisses(t, "the daemon's two pages", lr.a.service, before, linkMisses{told: 1})
+}
+
+// A read after stream_replaced whose predecessor check tells a retention gap above its first frame
+// before an item that cannot carry it, a rebuild marker R naming the removed copy B at a time past
+// its expiry, ends before R: it sends only the frames below B and answers stream_replaced with
+// bound_ended. A client that applies the answer, taking its identity and asking again from its
+// last frame, gets R with the retention gap in the answer and told counts it once. In the
+// own-mailbox read, copy A comes before B. In the merged view, copy A comes before B and a sibling
+// mailbox's copy S lies between B and R, so the read holds S back too: S would carry the read past B.
+func TestAReadAfterStreamReplacedEndsBeforeAGapItCannotCarry(t *testing.T) {
+	const mergedSession = "ses_link_replaced_merged"
+	base := newLinkRig(t, replicaConfig{}, mergedSession)
+	replacedAt := func(t *testing.T, what string, result listenerwire.CatchupFramesResult, first uint64) {
+		t.Helper()
+		if gap := result.Gap; gap == nil || gap.Kind != native.GapKindStreamReplaced || gap.FirstSeq != first || !result.BoundEnded {
+			t.Errorf("%s answered the gap %+v with bound_ended %t, want stream_replaced from %d with bound_ended", what, gap, result.BoundEnded, first)
+		}
+	}
+	toldInAnswer := func(t *testing.T, what string, read linkRead, result listenerwire.CatchupFramesResult) {
+		t.Helper()
+		if gap := result.Gap; gap == nil || gap.Kind != native.GapKindRetention || gap.FirstSeq != result.TailSeq+1 || result.BoundEnded {
+			t.Errorf("%s answered the gap %+v with bound_ended %t, want retention from %d", what, gap, result.BoundEnded, result.TailSeq+1)
+		}
+		if carried := gapFrames(read.frames); len(carried) != 0 {
+			t.Errorf("%s told a retention gap on the frames %v, want it in the answer alone", what, carried)
+		}
+	}
+	t.Run("own_mailbox", func(t *testing.T) {
+		lr := base.on(t)
+		lc := lr.context(rigSession)
+		first := lc.copy(nil)
+		removed := lc.copy(lr.r.named(first))
+		marker := lc.rebuildMarkerNaming(native.MailboxPredecessor{Seq: removed, UnixMs: expiredMs()})
+		lr.remove(removed)
+		lr.r.writer.Position(lc.sid, lc.n, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: marker, AccountedSeq: marker, AccountedAt: time.Now()})
+		lr.r.writer.SetMailboxIdentity(id.New())
+		before := mailboxMisses(t, lr.a.service)
+		what := fmt.Sprintf("the own-mailbox read after the restore of %d, the removed %d and the marker %d", first, removed, marker)
+		result := lc.own(marker).delivered(t, what, []uint64{first})
+		replacedAt(t, what, result, first)
+		requireMisses(t, what, lr.a.service, before, linkMisses{})
+		lr.r.writer.Position(lc.sid, lc.n, native.NativePosition{MailboxStreamID: result.MailboxStreamID, MailboxSeq: result.LastFrameSeq, AccountedSeq: result.TailSeq, AccountedAt: time.Now()})
+		what = fmt.Sprintf("the own-mailbox read again from %d under %s", result.LastFrameSeq, result.MailboxStreamID)
+		again := lc.own(result.LastFrameSeq)
+		toldInAnswer(t, what, again, again.delivered(t, what, []uint64{marker}))
+		requireMisses(t, what, lr.a.service, before, linkMisses{told: 1})
+	})
+	t.Run("merged_view", func(t *testing.T) {
+		lr := base.on(t)
+		lc := lr.scopedContext(mergedSession)
+		first := lc.copy(nil)
+		removed := lc.copy(lr.r.named(first))
+		between := lr.linkCopy(lc.sid, newContext(), nil)
+		marker := lc.rebuildMarkerNaming(native.MailboxPredecessor{Seq: removed, UnixMs: expiredMs()})
+		lr.remove(removed)
+		earlier := lr.r.writer.MailboxIdentity()
+		lr.r.writer.SetMailboxIdentity(id.New())
+		before := mailboxMisses(t, lr.a.service)
+		what := fmt.Sprintf("the merged read after the restore of %d, the removed %d, the sibling's %d and the marker %d", first, removed, between, marker)
+		result := lc.read(func(id string) listenerwire.CatchupCatchupRequest { return merged(id, earlier, 0) }).delivered(t, what, []uint64{first})
+		replacedAt(t, what, result, first)
+		requireMisses(t, what, lr.a.service, before, linkMisses{})
+		lr.r.writer.Position(lc.sid, lc.n, native.NativePosition{MailboxStreamID: result.MailboxStreamID, ReadSeq: result.LastFrameSeq, AccountedSeq: result.TailSeq, AccountedAt: time.Now()})
+		what = fmt.Sprintf("the merged read again from %d under %s", result.LastFrameSeq, result.MailboxStreamID)
+		again := lc.read(func(id string) listenerwire.CatchupCatchupRequest {
+			return merged(id, result.MailboxStreamID, result.LastFrameSeq)
+		})
+		toldInAnswer(t, what, again, again.delivered(t, what, []uint64{between, marker}))
+		requireMisses(t, what, lr.a.service, before, linkMisses{told: 1})
+	})
+}
+
+func (lc *linkContext) rebuildMarkerNaming(predecessor native.MailboxPredecessor) uint64 {
+	lc.lr.t.Helper()
+	value, err := native.FormatMailboxPredecessor(predecessor)
+	if err != nil {
+		lc.lr.t.Fatalf("the predecessor %+v of a rebuild marker: %v", predecessor, err)
+	}
+	header := natsgo.Header{}
+	header.Set(native.HeaderNatsTTL, native.FanoutCopyTTL)
+	header.Set(native.HeaderNatsMsgID, native.FanoutMsgIDPrefix+"marker-"+id.New())
+	header.Set(native.HeaderMailboxStreamID, lc.lr.r.writer.MailboxIdentity())
+	header.Set(native.HeaderMarker, native.MarkerRebuildComplete)
+	header.Set(native.HeaderMailboxPredecessor, value)
+	ack, err := lc.lr.r.js.PublishMsg(testnats.Context(lc.lr.t), &natsgo.Msg{Subject: lc.mailbox, Header: header})
+	if err != nil {
+		lc.lr.t.Fatalf("store a rebuild marker on %s naming %+v: %v", lc.mailbox, predecessor, err)
+	}
+	return ack.Sequence
+}
+
 // On a role mailbox after a restore, the first role copy C under the new identity names the
 // subject's highest retained role copy B. A daemon read from the earlier identity's cursor, with B
 // passed over once so that C is the first record it returns, delivers B before C, with the
@@ -706,6 +960,57 @@ func TestARoleChainAfterARestoreDeliversTheTipFirst(t *testing.T) {
 	}
 	requirePassed(t, passed, false)
 	requireMisses(t, "the daemon's read of the role after the restore", lr.a.service, before, linkMisses{healed: 1})
+}
+
+// A daemon read of a role mailbox after a restore, from the earlier identity's cursor, checks the
+// first record it returns like every later one, though that record's predecessor lies below the
+// cursor the stream's first sequence gives: role copies A, B naming A and C naming B, with every
+// record below B purged. A sweep watermark at A explains A, and the read returns B and C with the
+// stream_replaced gap and no count; a watermark below A, or a failed answer, leaves A unexplained,
+// so the read answers unavailable and counts persisting once.
+func TestADaemonReadAfterARestoreChecksItsFirstRecordsPredecessor(t *testing.T) {
+	watermarks := catchuptest.NewSweepWatermarks()
+	base := newLinkRig(t, replicaConfig{sweepWatermarks: watermarks})
+	refused := errors.New("the role service refused the sweep-watermark request")
+	for _, c := range []struct {
+		name, role string
+		answer     func(subject string, removed uint64)
+		explained  bool
+	}{
+		{"a_watermark_at_the_purged_copy", "link-replaced-at", func(subject string, removed uint64) { watermarks.Set(subject, removed) }, true},
+		{"a_watermark_below_it", "link-replaced-below", func(subject string, removed uint64) { watermarks.Set(subject, removed-1) }, false},
+		{"a_failed_answer", "link-replaced-failed", func(subject string, _ uint64) { watermarks.Fail(subject, refused) }, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lr := base.on(t)
+			copies := lr.roleChain(c.role, 3)
+			stream, err := lr.r.js.Stream(testnats.Context(t), native.MailboxStream)
+			if err != nil {
+				t.Fatalf("open %s: %v", native.MailboxStream, err)
+			}
+			if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(copies[1])); err != nil {
+				t.Fatalf("purge %s below %d: %v", native.MailboxStream, copies[1], err)
+			}
+			earlier := lr.r.writer.MailboxIdentity()
+			lr.r.writer.SetMailboxIdentity(id.New())
+			c.answer(roleMailbox(t, c.role), copies[0])
+			before := mailboxMisses(t, lr.a.service)
+			request := lr.daemon.roleRead(catchuptest.CopyProject, c.role, 100)
+			request.StreamID, request.AfterSeq = earlier, &copies[2]
+			answer := lr.daemon.read(infraToken, request)
+			what := fmt.Sprintf("the daemon's read of the role after the restore, whose first record %d names the purged %d", copies[1], copies[0])
+			if !c.explained {
+				daemonRefused(t, what, answer)
+				requireMisses(t, what, lr.a.service, before, linkMisses{persisting: 1})
+				return
+			}
+			page := daemonPage(t, what, answer, copies[1:])
+			if gap := page.Gap; gap == nil || gap.Kind != native.GapKindStreamReplaced || gap.FirstSeq != copies[1] {
+				t.Errorf("%s answered the gap %+v, want stream_replaced from %d", what, gap, copies[1])
+			}
+			requireMisses(t, what, lr.a.service, before, linkMisses{})
+		})
+	}
 }
 
 // A re-read that does not reach the copy C it was made for counts for nothing: answered from an
@@ -805,6 +1110,69 @@ func TestATermMarkerIsCheckedAndGivesNoFrame(t *testing.T) {
 	}
 }
 
+// A record whose Envoy-Marker names term and then a kind no build knows is no term marker the
+// frame builder frames: the builder refuses it for its header named twice, so the own-mailbox read
+// ends before it as before any item the builder refuses. With copy A, the record naming A and copy C
+// naming the record, the read sends A, answers unavailable, counts mailbox persisting once and logs
+// the record's sequence with both values of its header.
+func TestARecordNamingTermAndAnotherMarkerIsRefusedByTheBuilder(t *testing.T) {
+	log := &refusalLog{}
+	lr := newLinkRig(t, replicaConfig{logger: slog.New(log)})
+	lc := lr.context(rigSession)
+	first := lc.copy(nil)
+	headers, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{Kind: native.MarkerTerm, MailboxSubject: lc.mailbox, MailboxStreamID: lr.r.writer.MailboxIdentity(), ExpectedSeq: first, Nonce: id.New()})
+	if err != nil {
+		t.Fatalf("the header of a term marker: %v", err)
+	}
+	predecessor, err := native.FormatMailboxPredecessor(*lr.r.named(first))
+	if err != nil {
+		t.Fatalf("the predecessor %d of a term marker: %v", first, err)
+	}
+	header := natsgo.Header(headers.Map())
+	header.Del(native.HeaderNatsExpectedLastSubjectSequence)
+	header.Del(native.HeaderNatsExpectedLastSubjectSequenceSubject)
+	header.Set(native.HeaderMailboxPredecessor, predecessor)
+	header.Add(native.HeaderMarker, unknownMarker)
+	ack, err := lr.r.js.PublishMsg(testnats.Context(t), &natsgo.Msg{Subject: lc.mailbox, Header: header})
+	if err != nil {
+		t.Fatalf("store the record naming %s and %s on %s: %v", native.MarkerTerm, unknownMarker, lc.mailbox, err)
+	}
+	refused := ack.Sequence
+	lc.copy(lr.r.named(refused))
+	before := mailboxMisses(t, lr.a.service)
+	what := fmt.Sprintf("the read of the copy %d and the record %d naming %s and then %s", first, refused, native.MarkerTerm, unknownMarker)
+	lc.own(0).refused(t, what, []uint64{first})
+	requireMisses(t, what, lr.a.service, before, linkMisses{persisting: 1})
+	if !log.names(refused) {
+		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's refusal", what, native.MailboxStream, refused)
+	}
+	if got, want := log.headerValues(refused, native.HeaderMarker), []string{native.MarkerTerm, unknownMarker}; !slices.Equal(got, want) {
+		t.Errorf("%s logged %s as %q, want %q", what, native.HeaderMarker, got, want)
+	}
+}
+
+// The daemon's read of a session mailbox checks a term marker like a copy and holds it back, since
+// it names no project: with copies A and B, the term marker naming B and copy C naming the marker,
+// and B passed over once, the marker's own predecessor heals B, the page holds A, B and C, and the
+// answer counts the marker held back.
+func TestADaemonReadChecksATermMarkerAndHoldsItBack(t *testing.T) {
+	lr := newLinkRig(t, replicaConfig{})
+	ctx := newContext()
+	first := lr.linkCopy(rigSession, ctx, nil)
+	tip := lr.linkCopy(rigSession, ctx, lr.r.named(first))
+	term := lr.r.writer.TermMarker(rigSession, ctx, *lr.r.named(tip))
+	last := lr.linkCopy(rigSession, ctx, lr.r.named(term))
+	passed := skipMailboxRecord(t, lr.r, lr.a, tip, passedOnce)
+	before := mailboxMisses(t, lr.a.service)
+	what := fmt.Sprintf("the daemon's read of a session mailbox with the term marker %d, its predecessor %d passed over once", term, tip)
+	result := resultOfDaemonRead(t, what, lr.daemonSession(rigSession, ctx))
+	if got, want := seqsOf(result.Page), []uint64{first, tip, last}; !slices.Equal(got, want) || result.HeldBack != 1 {
+		t.Errorf("%s read %v and held back %d, want %v and the marker alone", what, got, result.HeldBack, want)
+	}
+	requirePassed(t, passed, false)
+	requireMisses(t, what, lr.a.service, before, linkMisses{healed: 1})
+}
+
 // A missing session predecessor that a re-read reaching the copy still lacks is told as a
 // retention gap at the copy, counted told, once the ts of a STREAM.INFO reply read after the re-read
 // is past its named time, rounded up to the next second, plus 72 hours less 3S plus 60 seconds;
@@ -880,6 +1248,55 @@ func TestAMissingSessionPredecessorPastItsExpiryIsTold(t *testing.T) {
 		lc.own(0).refused(t, "the read of a removed predecessor whose time is recent", []uint64{first})
 		requireMisses(t, "the read of a removed predecessor whose time is recent", lr.a.service, before, linkMisses{persisting: 1})
 	})
+}
+
+// A daemon page counts a gap it tells once, as it tells it: with copies A and C, C naming B at a
+// time past its expiry and B removed, the first page holds A and stops before C, counting nothing,
+// and the second page, from A, tells the retention gap at C and counts mailbox told once.
+func TestADaemonPageCountsAGapToldOnceAsItTellsIt(t *testing.T) {
+	lr := newLinkRig(t, replicaConfig{})
+	ctx := newContext()
+	first := lr.linkCopy(rigSession, ctx, nil)
+	removed := lr.linkCopy(rigSession, ctx, lr.r.named(first))
+	last := lr.linkCopy(rigSession, ctx, &native.MailboxPredecessor{Seq: removed, UnixMs: expiredMs()})
+	lr.remove(removed)
+	before := mailboxMisses(t, lr.a.service)
+	what := fmt.Sprintf("the daemon's first page of %d and %d, which names the removed %d past its expiry", first, last, removed)
+	page := daemonPage(t, what, lr.daemonSession(rigSession, ctx), []uint64{first})
+	if page.Gap != nil {
+		t.Errorf("%s answered the gap %+v, want none", what, *page.Gap)
+	}
+	requireMisses(t, what, lr.a.service, before, linkMisses{})
+	next := page.NextSeq
+	answer := lr.daemon.read(infraToken, listenerwire.CatchupDaemonReadRequest{RequestID: newRequestID(), SessionID: rigSession, ContextID: ctx, StreamID: page.StreamID, AfterSeq: &next, Max: 100})
+	what = fmt.Sprintf("the daemon's second page, after %d", next)
+	page = daemonPage(t, what, answer, []uint64{last})
+	if gap := page.Gap; gap == nil || gap.Kind != native.GapKindRetention || gap.FirstSeq != last {
+		t.Errorf("%s answered the gap %+v, want retention from %d", what, gap, last)
+	}
+	requireMisses(t, "the daemon's two pages", lr.a.service, before, linkMisses{told: 1})
+}
+
+// A tail check's oldest-owed age reads past a gap that its predecessor check tells and counts no
+// gap told, since nothing tells the gap: with copy A naming a removed copy past its expiry, the age
+// is A's and envoy_catchup_read_misses_total{reader="mailbox"} counts nothing.
+func TestTheOldestOwedAgeCountsNoGapTold(t *testing.T) {
+	const sid = "ses_link_owed_told"
+	clock := &fixedClock{}
+	lr := newLinkRig(t, replicaConfig{chain: catchuptest.NewChains(), now: clock.now}, sid)
+	lc := lr.scopedContext(sid)
+	removed := lc.copy(nil)
+	first := lc.copy(&native.MailboxPredecessor{Seq: removed, UnixMs: expiredMs()})
+	lr.remove(removed)
+	at := lr.r.storedAt(first).Add(time.Hour)
+	clock.set(at)
+	before := mailboxMisses(t, lr.a.service)
+	lc.c.tail()
+	what := fmt.Sprintf("the oldest-owed read of %d, which names the removed %d past its expiry", first, removed)
+	if got, want := owedAge(t, lr.a.service), ageAt(at, lr.r.storedAt(first)); got != want {
+		t.Errorf("%s read the age %d s, want %d s, that of %d", what, got, want, first)
+	}
+	requireMisses(t, what, lr.a.service, before, linkMisses{})
 }
 
 // A role predecessor B that a re-read reaching its copy still lacks is explained when the role
@@ -1034,11 +1451,6 @@ func TestAnInheritedGapBeforeACopyNotForTheSuccessorIsToldByAGapItem(t *testing.
 	})
 	// js is J plus S, the most after a copy's stored time that fan-out's clock may name it.
 	js := contracts.PublishAckWindow + contracts.ClockSkewBound
-	// firstRun stores run 1's mailboxes of P, whose link to lc's session ended at end, and N's
-	// progress through P: in a context low whose floor and N's progress are E, the missing copies of
-	// C1, C2 and F, each above both; in a context high, G's missing copy, at or below that context's
-	// floor. C1 and C2 name their missing copies a minute after the end, within J and S, F at exactly
-	// the end plus J and S. It answers low, C1 and C2.
 	firstRun := func(lr *linkRig, lc *linkContext, p string, end time.Time) (low string, c1, c2 uint64) {
 		low, high := newContext(), newContext()
 		within := end.Add(time.Minute).UnixMilli()
@@ -1054,6 +1466,8 @@ func TestAnInheritedGapBeforeACopyNotForTheSuccessorIsToldByAGapItem(t *testing.
 		naming(lr, p, low, other, fMissing, end.Add(js).UnixMilli())
 		lr.remove(c1Missing, gMissing, c2Missing, fMissing)
 		lr.r.writer.Position(p, high, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: floor})
+		// N's progress through P and the floor of C's and F's context are E, below every missing
+		// copy: only G's context's floor and F's named time keep their gaps from N.
 		lr.r.writer.Position(p, low, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: e})
 		lr.r.putPredecessorProgress(lc.sid, lc.n, p, listenerwire.CatchupPredecessorProgress{MailboxStreamID: lr.r.writer.MailboxIdentity(), Progress: e, SentThrough: e})
 		return low, c1, c2
@@ -1063,12 +1477,10 @@ func TestAnInheritedGapBeforeACopyNotForTheSuccessorIsToldByAGapItem(t *testing.
 	// of G's context, H, and is named a minute after the end, within J and S. C1 is judged before G
 	// and C2 after it, so judging every context by the lowest or the highest floor read so far tells
 	// G's gap or loses C2's. E names no predecessor; G's missing copy is at or below its own
-	// context's floor; F's missing copy is named at exactly the end plus J and S. N's progress
-	// through P and the floor of C's and F's context are E, below every missing copy: only G's
-	// context's floor and F's named time keep their gaps from N. C1 and C2 alone get items, in each of
-	// two reads, and envoy_catchup_read_misses_total{reader="mailbox", outcome="told"} counts their
-	// two gaps once for each read that sends them; no outcome counts the tail check, or the gaps of G
-	// and F, which are not N's.
+	// context's floor; F's missing copy is named at exactly the end plus J and S. C1 and C2 alone
+	// get items, in each of two reads, and envoy_catchup_read_misses_total{reader="mailbox",
+	// outcome="told"} counts their two gaps once for each read that sends them; no outcome counts the
+	// tail check, or the gaps of G and F, which are not N's.
 	t.Run("gaps_that_are_not_the_successors", func(t *testing.T) {
 		lr := base.on(t)
 		end := time.Now().Add(-10 * time.Minute).Truncate(time.Millisecond)
@@ -1324,8 +1736,7 @@ func TestAnInheritedGapBeforeACopyNotForTheSuccessorIsToldByAGapItem(t *testing.
 			requireItem(t, frames[0], p, mailbox, told)
 		})
 	}
-	// Run 4: run 1's mailboxes, with P live: a live P's gaps are not N's, so the tail check answers
-	// that no predecessor holds a copy and the inherited read sends no item.
+	// Run 4: a live P's gap is not N's.
 	t.Run("a_live_predecessor", func(t *testing.T) {
 		lr := base.on(t)
 		lc, p := register(lr, "live", catchup.PredecessorLive, time.Now().Add(time.Hour))

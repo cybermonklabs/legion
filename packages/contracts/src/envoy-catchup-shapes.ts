@@ -748,7 +748,7 @@ export const CATCHUP_SHAPES = {
         name: "bound_ended",
         go: "BoundEnded",
         type: { of: "bool" },
-        doc: "Whether the read ended at the read bound D before its tail, so the library asks again.",
+        doc: "Whether the read ended before its tail, so the library asks again.",
       },
     ],
   },

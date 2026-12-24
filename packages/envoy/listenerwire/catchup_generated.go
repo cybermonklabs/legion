@@ -719,7 +719,7 @@ type CatchupFramesResult struct {
 	LastFrameSeq uint64 `json:"last_frame_seq"`
 	// The read's gap, retention with its first sequence or stream_replaced, or null.
 	Gap *native.CatchupGap `json:"gap"`
-	// Whether the read ended at the read bound D before its tail, so the library asks again.
+	// Whether the read ended before its tail, so the library asks again.
 	BoundEnded bool `json:"bound_ended"`
 }
 
@@ -1824,8 +1824,9 @@ type CatchupBudgetEntry struct {
 // when it was last refilled, and one entry for each reservation that holds a charge taken within
 // the last refill time. Restart reads it and never refills. Its encoding is at most
 // CatchupBudgetRecordMaxBytes. Compatibility: it carries v, CatchupBudgetRecordVersion, first, and
-// a decoder refuses another v and a field it does not know; a record that gains a field, which is
-// optional, takes a new v.
+// a decoder refuses another v and a field it does not know; a field added before the first budget
+// record is stored in production stays in v 1, whose readers merge before or with its writers, and
+// after that first record a record that gains a field, which is optional, takes a new v.
 type CatchupBudgetRecord struct {
 	// The messages the budget holds: with the open entries, at most its burst.
 	Balance uint64 `json:"b"`

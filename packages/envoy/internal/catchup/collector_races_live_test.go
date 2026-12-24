@@ -48,13 +48,13 @@ func prepareRacingCollectorPass(t *testing.T, s *scaledCollection, a *replica, c
 	return run
 }
 
-func (p *racingCollectorPass) startFifth(t *testing.T, a *replica, subject, body string) {
+func (p *racingCollectorPass) startFifth(t *testing.T, a *replica, held *heldRequest, subject, body string) {
 	t.Helper()
 	p.hold = a.pinned.Withhold(subject, body)
 	t.Cleanup(p.hold.Release)
 	p.done = make(chan error, 1)
 	p.sentAt = time.Now()
-	go func() { p.done <- p.p.DeleteHeads(p.ctx) }()
+	go func() { p.done <- p.p.DeleteHeads(held.step(p.ctx)) }()
 	testwait.Receive(t, "the fifth step's held request", p.hold.Held())
 }
 
@@ -84,7 +84,7 @@ func TestAHeadDeleteLandsOverWritesOfOtherKeysMadeAfterItsReads(t *testing.T) {
 			defer s.clock.release()
 			run := prepareRacingCollectorPass(t, s, a, c.ctx)
 			head := catchuptest.HeadKey(t, c.sid, c.ctx)
-			run.startFifth(t, a, head, "KV-Operation: DEL\r\n")
+			run.startFifth(t, a, s.holds(a, head), head, "KV-Operation: DEL\r\n")
 			other := collectionTopic(t, contextIDOf(t, rigSession, 1), betaTopic)
 			r.writer.WriteKey(other, []byte(betaTopic), 0)
 			parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
@@ -147,7 +147,8 @@ func TestAHeadDeleteLandsOverWritesOfOtherKeysMadeAfterItsReads(t *testing.T) {
 				r.writer.Landed(rigSession, cid, collectedCreation(t, r, cid))
 				s.clock.hold()
 				run := prepareRacingCollectorPass(t, s, a, cid)
-				run.startFifth(t, a, catchuptest.HeadKey(t, rigSession, cid), "KV-Operation: DEL\r\n")
+				head := catchuptest.HeadKey(t, rigSession, cid)
+				run.startFifth(t, a, s.holds(a, head), head, "KV-Operation: DEL\r\n")
 				other := collectionTopic(t, contextIDOf(t, rigSession, 4), fmt.Sprintf("notifications.test.collect.other.%d", hour))
 				r.writer.WriteKey(other, []byte("other context"), 0)
 				run.finish(t, s, a)
@@ -204,7 +205,7 @@ func TestTwoInterleavedReplicasDeleteADueCreationHeadWithinTwoPairsOfPasses(t *t
 					default:
 					}
 				}
-				run.startFifth(t, a, "$JS.API.STREAM.MSG.GET."+catchuptest.ContextRecordsStream, subject)
+				run.startFifth(t, a, s.holds(a, subject), "$JS.API.STREAM.MSG.GET."+catchuptest.ContextRecordsStream, subject)
 				if prior != nil {
 					qualified = qualified && time.Since(prior.sentAt) < s.c.requestTimeout
 					prior.complete(t, s, priorReplica, !qualified)

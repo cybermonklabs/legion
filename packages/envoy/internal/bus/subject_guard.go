@@ -212,8 +212,6 @@ func refusedAtZero(err error) bool {
 	return errors.As(err, &refusal) && lastSequenceZero(refusal)
 }
 
-// lastSequenceZero reports whether refusal is the stream's refusal of a condition whose last
-// sequence it read as 0 (ErrLastSequenceZero).
 func lastSequenceZero(refusal *jetstream.APIError) bool {
 	seq, ok := strings.CutPrefix(refusal.Description, "wrong last sequence: ")
 	return refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence && ok && seq == "0"

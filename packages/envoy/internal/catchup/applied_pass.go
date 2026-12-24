@@ -154,17 +154,11 @@ type passView struct {
 	read     controlRead
 }
 
-// controlRead is what a read of the copies found (readPassCopies): the identity of ENVOY_CONTROL
-// read at its leader before and after the read, as the witness reads it, and tip, the copy that
-// the pass subject's newest message resolves to, 0 where the subject holds none or its newest
-// message resolves to none.
 type controlRead struct {
 	identity string
 	tip      uint64
 }
 
-// view is p as a decision reads it, but with no read of the copies, which the caller adds: a view
-// whose read found nothing decides nothing.
 func (p passState) view() passView {
 	return passView{Identity: p.identity, Seq: p.seq, Record: p.record, Floor: p.floor, highest: p.highest}
 }
@@ -337,9 +331,6 @@ type copyWalk struct {
 	arrivals map[uint64]time.Time
 }
 
-// walkStream is ENVOY_CONTROL as a read of the copies found it before its walk, and checked, the
-// read's place in the order in which the replica's reads of the copies passed their closing
-// identity read (appliedPasses).
 type walkStream struct {
 	passStream
 	checked uint64

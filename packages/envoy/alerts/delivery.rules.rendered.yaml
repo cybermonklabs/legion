@@ -110,3 +110,9 @@ groups:
         annotations:
           owner: catchup
           summary: A merged or inherited read has waited more than twelve minutes before one undecided GitHub copy.
+      - alert: EnvoyCatchupTransferLatchWrittenBack
+        expr: sum(increase(envoy_catchup_transfer_latch_written_back_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > 0
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A registration wrote back a moved session's activation latch that a restore of envoy_context_records took.

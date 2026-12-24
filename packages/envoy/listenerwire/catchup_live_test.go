@@ -218,10 +218,6 @@ var catchupCodecs = map[string]func() catchupCodec{
 	"CatchupContextByteBudget":         codecOf[listenerwire.CatchupContextByteBudget],
 }
 
-// followsRequestCodec is the codec of Dispatch's followers read as catch-up takes a request:
-// DecodeCatchup, then contracts.TopicOfForms, the rule that the request's forms are the forms of
-// one topic, which catch-up applies before it admits the read and the TypeScript decoder applies
-// itself, since listenerwire cannot import contracts, which imports it.
 func followsRequestCodec() catchupCodec {
 	codec := codecOf[listenerwire.CatchupDispatchFollowsRequest]()
 	decode := func(raw []byte) error {
@@ -266,9 +262,8 @@ func TestTheLongestServedMarkerEncodesInItsStatedBytes(t *testing.T) {
 // closingRow is a row of a closing record's committed vectors, whose Case names its part in
 // TestTheClosingRecordsEncodeWithinTheirStatedBytes: the longest legal value, that value written
 // with white space to one byte past CatchupClosingRecordMaxBytes, and a confirmation record of a
-// form other than 3, form 2 and form 4 among them, alone (unknown_form), beside a field of the
-// wrong type (unknown_form_wrong_type) or with text the text rule refuses (unknown_form_text), or
-// of form 3 beside a field of the wrong type (wrong_type) or with such text (text).
+// form other than 3, form 2 and form 4 among them, alone (unknown_form) or beside a field of the
+// wrong type (unknown_form_wrong_type), or of form 3 beside one (wrong_type).
 type closingRow struct {
 	catchupVectorRow
 	Case string `json:"case"`

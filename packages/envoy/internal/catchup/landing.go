@@ -493,7 +493,10 @@ func (s *Service) awaitLanded(ctx context.Context, landed func(context.Context) 
 		select {
 		case <-time.After(landingPoll):
 		case <-wait.Done():
-			return false, ctx.Err()
+			if err := ctx.Err(); err != nil {
+				return false, fmt.Errorf("the landing wait ended: %w", err)
+			}
+			return false, nil
 		}
 	}
 }

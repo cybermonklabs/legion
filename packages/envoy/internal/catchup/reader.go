@@ -122,10 +122,6 @@ func (s *Service) readKey(ctx context.Context, conn *bus.Client, stream, subject
 	return s.readKeyListed(ctx, conn, stream, subject, reader, false)
 }
 
-// readKeyListed is readKey where listed is false. Where it is true, subject is one that the
-// caller's own listing at the leader named, which proves it there: its first "no message" is read
-// again with no read of the index, which a deposed leader can answer without the subject, so it
-// never answers keyUnlisted.
 func (s *Service) readKeyListed(ctx context.Context, conn *bus.Client, stream, subject string, reader ReadMissReader, listed bool) (bus.SubjectMessage, keyRead, error) {
 	msg, err := conn.LastBySubject(ctx, stream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
@@ -268,14 +264,14 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 		switch {
 		case replaced:
 			result.Gap = &native.CatchupGap{Kind: native.GapKindStreamReplaced, FirstSeq: cmp.Or(sent.first, taken.tail+1)}
-		case (f.retentionAbove != nil && sent.retentionFirst == 0 || sent.gapsOwed > 0) && !result.BoundEnded:
+		case (f.retentionAbove != nil && sent.retentionFirst == 0 || len(sent.owed) > 0) && !result.BoundEnded:
 			// The read reached its tail and returned no copy above accounted_seq, or none after a
 			// record whose missing predecessor it told as gone, whose frame would carry the gap, so
 			// its answer does. A read that ended at its bound, or on its page's byte budget, first
 			// reports nothing here: the read the library asks for next carries the gap on its own
 			// first such copy, or in its answer.
 			result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: taken.tail + 1}
-			for range sent.gapsOwed {
+			for range sent.owed {
 				s.countReadMiss(ReadMissMailbox, ReadMissTold)
 			}
 		}
@@ -364,17 +360,17 @@ type framed struct {
 	// retentionFirst is the sequence of the frame that carried the read's retention gap, the first
 	// copy sent above framing.retentionAbove; 0 for none.
 	retentionFirst uint64
-	// gapsOwed is how many retention gaps the predecessor check told before records whose frames
-	// have not carried them, a marker, an item the view excludes or a term marker: the next copy
-	// sent carries them, or the read's answer where none follows, and each counts mailbox told as
-	// it goes out.
-	gapsOwed int
+	// owed holds each item before which the predecessor check told a retention gap that no frame
+	// has carried yet, a marker, an item the view excludes or a term marker: the next copy sent at
+	// or above the item carries it, or the read's answer where none follows.
+	owed []uint64
 	// bytes is what the frames sent take on the wire (frameBytes).
 	bytes int64
 	// boundEnded says the read ended at its bound D before its tail, and pageEnded that a merged
 	// read ended before its tail on its page's byte budget: at an item in its view whose frame
 	// would carry its page past the budget, which it did not send, or after a window of records
-	// whose frames would fill the page (sendFrames).
+	// whose frames would fill the page (sendFrames); or that a read after stream_replaced ended
+	// before an item that could not carry a retention gap it tells.
 	boundEnded, pageEnded bool
 	// reader is the reader the read opened, nil for none, which sendUnderIdentity hands its
 	// caller to delete.
@@ -391,17 +387,13 @@ type framed struct {
 // lists no subject once the stream holds the tail, or the stream begins past the tail; that proves
 // no matching item remains, not why it left. A lost delivery never skips an item: the reader
 // restarts after the last item it answered. Each item the reader delivers, one past the tail
-// included, has the predecessor it names checked (chainStep) before anything of it is sent, and
-// the records the check delivers go out in sequence order: a term marker gives no frame, and a
-// retention gap told before an item goes on the next copy sent (gapsOwed). An own-mailbox read
-// reads one subject, whose re-read heals only records after each one the read delivered there, so
-// it sends each item's records as the check gives them. A merged read reads every mailbox of the
-// session, where a re-read of one subject can heal a record below one of another subject that the
-// read already delivered, so it holds the records of a window until their frames would fill its
-// page (pageSize), or until it reaches its end or a check fails, and then sends them in sequence
-// order, so no frame goes out before a record that a re-read of its window heals. A window whose
-// records the view admits none of sends no frame, and the read goes on with the next; a window
-// that sent one ends the read.
+// included, has the predecessor it names checked (chainStep) before anything of it is sent: the
+// records it delivers go out in sequence order, a term marker gives no frame, and a retention gap
+// told before an item goes on the next copy sent at or above that item (owed). After
+// stream_replaced, which covers a gap before every frame of the read, a gap the read tells goes on
+// the frame of the first item it sends at or above the missing predecessor, which must be the gap's
+// own item or, for an item of a window that sent no frame, a copy above it; the read ends before
+// any other.
 func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 	out := framed{last: f.start}
 	mailbox := f.filter
@@ -444,16 +436,55 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 	}
 	out.reader = reader
 	chain := newMailboxChain(f.identity, f.start, f.replaced)
-	var window []chainRecord
+	var window, pending, told []chainRecord
 	var windowBytes int64
-	send := func() error {
+	send := func(through uint64) error {
 		defer func() { window, windowBytes = window[:0], 0 }()
-		for _, record := range window {
-			if chain.tells(record) {
-				out.gapsOwed++
+		decided := false
+		for i, record := range window {
+			seq := record.msg.Sequence
+			if seq > through {
+				return nil
 			}
-			if err := s.sendItem(ctx, f, &out, record.msg); err != nil || out.pageEnded {
+			switch {
+			case !record.expired:
+			case !f.replaced:
+				out.owed = append(out.owed, seq)
+			case out.first == 0:
+				pending = append(pending, record)
+			case !decided && record.missing.seq > out.first:
+				told = append(told, record)
+			}
+			carry := false
+			for _, t := range told {
+				if seq > t.missing.seq {
+					if seq < t.msg.Sequence {
+						out.pageEnded = true
+						return nil
+					}
+					carry = true
+				}
+			}
+			first := out.first
+			if err := s.sendItem(ctx, f, &out, record.msg, carry); err != nil || out.pageEnded {
 				return err
+			}
+			if carry && out.last == seq {
+				told = slices.DeleteFunc(told, func(t chainRecord) bool {
+					if t.msg.Sequence > seq {
+						return false
+					}
+					s.countReadMiss(ReadMissMailbox, ReadMissTold)
+					return true
+				})
+			}
+			if first == 0 && out.first != 0 {
+				for _, kept := range append(pending, window[i+1:]...) {
+					if kept.expired && kept.missing.seq > out.first {
+						told = append(told, kept)
+					}
+				}
+				pending, decided = nil, true
 			}
 		}
 		return nil
@@ -470,9 +501,10 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 			if ctx.Err() != nil {
 				return s.endedOr(ctx, out, ctx.Err())
 			}
+			checked := chain.lastOn(msg.Subject)
 			step, err := s.chainStep(ctx, s.store, chain, msg)
 			if err != nil {
-				if sendErr := send(); sendErr != nil || out.pageEnded {
+				if sendErr := send(checked); sendErr != nil || out.pageEnded {
 					return s.endedOr(ctx, out, sendErr)
 				}
 				return s.endedOr(ctx, out, err)
@@ -493,11 +525,12 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 			if f.view != nil && !done && !full {
 				continue
 			}
-			if err := send(); err != nil {
+			if err := send(f.tail); err != nil {
 				return s.endedOr(ctx, out, err)
 			}
 			switch {
 			case done || out.pageEnded:
+				out.pageEnded = out.pageEnded || len(told) > 0
 				return out, nil
 			case full && out.first != 0:
 				out.pageEnded = true
@@ -540,7 +573,7 @@ func (s *Service) closeReaders(ctx context.Context, readers []*bus.Reader) {
 	}
 }
 
-func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.SubjectMessage) error {
+func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.SubjectMessage, carry bool) error {
 	seq := msg.Sequence
 	built := native.ServiceFrame{
 		Kind: native.FrameKindCatchup,
@@ -557,6 +590,7 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 	headers, err := native.BuildServiceFrame(built)
 	if err != nil {
 		if f.view != nil && msg.Subject != f.view.mailbox || seq <= f.handled {
+			out.pageEnded = carry
 			return nil
 		}
 		return s.refusedItem(msg, err)
@@ -565,13 +599,12 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 	if err != nil {
 		return fmt.Errorf("read back the frame of %d: %w", seq, err)
 	}
-	// A term marker gives no frame once the builder has framed it, so one that names Envoy-Marker
-	// twice, term first, is refused above as any item the builder refuses is.
 	if frame.Item.Type == native.ItemTypeMarker && frame.Item.Marker == native.MarkerTerm {
+		out.pageEnded = carry
 		return nil
 	}
 	watermarkGap := f.retentionAbove != nil && out.retentionFirst == 0 && seq > *f.retentionAbove
-	gapDue := watermarkGap || out.gapsOwed > 0
+	gapDue := watermarkGap || carry || slices.ContainsFunc(out.owed, func(item uint64) bool { return item <= seq })
 	if frame.Item.Type == native.ItemTypeCopy && !out.visibilityRead {
 		if _, err := s.copyView(ctx, s.store); err != nil {
 			return err
@@ -586,8 +619,9 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 		out.scope = &value
 	}
 	var size int64
-	var gap bool
+	var gap, stopped bool
 	verdict, err := s.sendCopy(ctx, bus.SubjectWrite{Subject: f.live, Header: headers.Map(), Data: msg.Data}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
+		stopped = false
 		withheld := false
 		if f.view != nil {
 			admitted, err := s.admitsAt(ctx, f.view, frame, msg.Data, &view)
@@ -595,6 +629,7 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 				return bus.SubjectWrite{}, copyWait, err
 			}
 			if !admitted {
+				stopped = carry
 				return bus.SubjectWrite{}, copyWithhold, nil
 			}
 		} else if frame.Item.Type == native.ItemTypeCopy {
@@ -612,6 +647,10 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 		current := built
 		current.Withheld = withheld
 		gap = gapDue && frame.Item.Type == native.ItemTypeCopy && !withheld
+		if carry && !gap {
+			stopped = true
+			return bus.SubjectWrite{}, copyWithhold, nil
+		}
 		current.RetentionGap = gap
 		prepared, err := native.BuildServiceFrame(current)
 		if err != nil {
@@ -645,6 +684,10 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 		s.logCopyWait(f.request.SessionID, f.request.ContextID, read, err)
 		return err
 	}
+	if stopped {
+		out.pageEnded = true
+		return nil
+	}
 	if verdict == copyWithhold && !out.pageEnded && f.replay == "" {
 		s.visibilityWaits.forgetThrough(f.request.SessionID, f.request.ContextID, f.identity, frame.Subject, 0, seq)
 	}
@@ -658,10 +701,13 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 		if watermarkGap {
 			out.retentionFirst = seq
 		}
-		for range out.gapsOwed {
+		out.owed = slices.DeleteFunc(out.owed, func(item uint64) bool {
+			if item > seq {
+				return false
+			}
 			s.countReadMiss(ReadMissMailbox, ReadMissTold)
-		}
-		out.gapsOwed = 0
+			return true
+		})
 	}
 	out.last = seq
 	if f.replay == "" {
@@ -705,9 +751,6 @@ func frameBytes(headers native.Headers, data []byte) int64 {
 	return int64(size)
 }
 
-// pageSize is what a frame of msg takes on a merged read's page under f, built with the longest
-// Nats-Last-Sequence it can carry, as the read measures a window's records before it decides their
-// frames; 0 for a record the frame builder refuses, which gives none.
 func pageSize(f framing, msg bus.SubjectMessage) int64 {
 	headers, err := native.BuildServiceFrame(native.ServiceFrame{
 		Kind:         native.FrameKindCatchup,

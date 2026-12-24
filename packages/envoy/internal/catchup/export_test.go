@@ -547,8 +547,6 @@ func (p PassState) Decide(project, notificationsIdentity string, newest time.Tim
 	return p.view().decide(project, notificationsIdentity, newest, freshness)
 }
 
-// view is p's applied copy as a decision takes it once a read of the copies found that copy as the
-// newest under its identity.
 func (p PassState) view() passView {
 	view := p.state.view()
 	view.read = controlRead{identity: p.state.identity, tip: p.state.seq}

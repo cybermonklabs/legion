@@ -47,8 +47,6 @@ var ErrBatchUnsent = errors.New("bus: the batch's sending ended before its commi
 // stream (streamDefaultMaxAtomicBatchInflightPerStream).
 const maxOpenBatches = 2
 
-// openBatchTimeout is how long nats-server v2.15.4 keeps an atomic batch open after the last of its
-// messages it took (streamDefaultMaxBatchTimeout), and then drops it with nothing stored.
 const openBatchTimeout = 10 * time.Second
 
 // jsAtomicPublishTooManyInflight is nats-server's code for an atomic batch the stream refused at its
@@ -132,8 +130,6 @@ func (c *Client) PublishBatchSentWithin(ctx, sending context.Context, stream str
 	if err != nil {
 		return nil, named(err)
 	}
-	// The stream drops an open batch on its own clock, so the place waits real time, never the
-	// client's clock, which a test may hold.
 	var opened, ended bool
 	defer func() {
 		if opened && !ended {
@@ -232,9 +228,10 @@ func (c *Client) openBatch(ctx context.Context) (func(), error) {
 }
 
 // ShareOpenBatches has c's atomic batches count against the open batches of with, which c takes in
-// place of its own before its first batch: a client that replaces another, as a replica's next
-// pinned connection does, keeps the places of batches the stream may still hold open from the one
-// before, so the replica holds at most maxOpenBatches open across both.
+// place of its own before its first batch. Clients that share one client's open batches, as each
+// pinned connection of a replica shares its storage connection's, hold at most maxOpenBatches open
+// among them, so a client that replaces another keeps the places of batches the stream may still
+// hold open from the one before.
 func (c *Client) ShareOpenBatches(with *Client) {
 	with.openBatchesOnce.Do(func() { with.openBatches = make(chan struct{}, maxOpenBatches) })
 	c.openBatchesOnce.Do(func() { c.openBatches = with.openBatches })

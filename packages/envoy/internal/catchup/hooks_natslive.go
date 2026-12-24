@@ -36,3 +36,10 @@ func SetSlotClock(cfg *Config, clock interface {
 func SetPinnedURLsForTest(cfg *Config, urls []string) {
 	cfg.hooks.pinnedURLs = slices.Clone(urls)
 }
+
+// SetCollectionAges runs cfg's collection at ages, each zero field at R7's value, Every also as the
+// time between the starts of the replica's own passes, so a natslive program outside this package
+// collects keys at ages its rig reaches. SetHooks sets every point anew, so call it after SetHooks.
+func SetCollectionAges(cfg *Config, ages CollectionAges) {
+	cfg.hooks.collectionAges = ages
+}

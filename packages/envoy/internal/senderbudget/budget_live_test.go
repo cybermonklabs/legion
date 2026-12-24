@@ -276,8 +276,8 @@ func (r *budgetRig) expired(sid string, seq uint64) {
 	})
 }
 
-// held is one entry of a record as a test compares it: its key digest, its instance, whether it
-// is open, and whether it is open and marked reused by a duplicate.
+// held is one entry of a record as a test compares it: its key digest, its instance and whether
+// it is open.
 type held struct {
 	key, instance string
 	open, reused  bool

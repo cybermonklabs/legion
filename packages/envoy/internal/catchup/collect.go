@@ -81,12 +81,42 @@ type collector struct {
 	monotonic        func() time.Time
 }
 
+// CollectionAges are the ages a test's collection judges keys by, each zero for R7's: SkipWindow
+// takes the place of the fallback sync's skip window of an hour, to which S is added, PassHour of
+// the hour a pass runs within, and Every of the time between the starts of two passes.
+type CollectionAges struct {
+	Refresh, Delete, Every, SkipWindow, PassHour time.Duration
+	MarkerTTL                                    string
+}
+
+func (a CollectionAges) over(c collector) collector {
+	if a.Refresh > 0 {
+		c.refreshAge = a.Refresh
+	}
+	if a.Delete > 0 {
+		c.deleteAge = a.Delete
+	}
+	if a.Every > 0 {
+		c.every = a.Every
+	}
+	if a.MarkerTTL != "" {
+		c.markerTTL = a.MarkerTTL
+	}
+	if a.SkipWindow > 0 {
+		c.skipWindow = a.SkipWindow
+	}
+	if a.PassHour > 0 {
+		c.passHour = a.PassHour
+	}
+	return c
+}
+
 // collector is the replica's collection at the ages of R7, a pass every passEvery.
 func (s *Service) collector() collector {
-	return collector{
+	return s.hooks.collectionAges.over(collector{
 		s: s, refreshAge: collectionRefreshAge, deleteAge: collectionDeleteAge, every: s.passEvery,
 		passHour: collectionEvery, skipWindow: fallbackSkipWindow, markerTTL: collectionMarkerTTL,
-	}
+	})
 }
 
 // runCollection runs collection passes until ctx ends, when it returns nil (run). A pass that fails
@@ -1084,9 +1114,6 @@ func (p *collectionPass) storeKeyAgain(ctx context.Context, conn *bus.Client, a 
 	return nil
 }
 
-// keyValueHolds reports whether data, the value a read of k found, is k's own: for a topic text the
-// topic its digest names, within the text's bound (textHolds), and for an authority part the part
-// at its place of parts, the context's parts that together hash to it (authorityParts).
 func keyValueHolds(k collectedKey, data []byte, parts [][]byte) bool {
 	switch k.kind {
 	case native.ContextTopicKeyToken:
@@ -1097,10 +1124,6 @@ func keyValueHolds(k collectedKey, data []byte, parts [][]byte) bool {
 	return false
 }
 
-// authorityParts reads at the leader the n authority parts of a's context together
-// (readContextKeys), and answers them once each holds a value and, in order, they hash to the
-// context within the parts' bounds (listenerwire.DecodeCatchupAuthorityParts), as step 2 checks
-// them before it stores any again.
 func (p *collectionPass) authorityParts(ctx context.Context, conn *bus.Client, a *collection, n uint64) ([][]byte, error) {
 	subjects := make([]string, n)
 	for i := range subjects {
@@ -1186,11 +1209,6 @@ func (p *collectionPass) storeIndexKeys(ctx context.Context, conn *bus.Client, a
 	return nil
 }
 
-// storeIndexKey stores value, the value built for key, an index key that a's head h needs
-// (storeIndexKeys), once the head key, read at the leader, still holds h's revision (fencedHead):
-// one put that expects the head key's subject at that revision, sent once. A head at another
-// revision, and a put refused or unacknowledged, end the attempt on the context, and the next pass
-// starts it again at the first step.
 func (p *collectionPass) storeIndexKey(ctx context.Context, conn *bus.Client, a *collection, key string, value []byte, h head) error {
 	s := p.c.s
 	headKey, err := native.ContextHeadKeySubject(a.sid, a.cid)

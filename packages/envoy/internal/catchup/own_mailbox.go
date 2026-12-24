@@ -40,9 +40,6 @@ func (s *Service) ownCopyVerdict(ctx context.Context, conn *bus.Client, view pas
 	return copyWithhold, nil
 }
 
-// copyView is the replica's applied copy once a read of the copies for the caller has applied what
-// it found (newestPass), with what the replica's newest read of the copies found, the caller's or a
-// later one, without which no copy decides (passView.decides).
 func (s *Service) copyView(ctx context.Context, conn *bus.Client) (passView, error) {
 	v := &visibilities{}
 	if _, err := s.newestPass(ctx, conn, v); err != nil {

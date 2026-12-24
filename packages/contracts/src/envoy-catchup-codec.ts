@@ -850,8 +850,7 @@ function asObject(what: string, value: unknown): Fields {
 /** A JSON object read as the fields named K, each of any JSON type and possibly absent. */
 type Named<K extends string> = { readonly [P in K]?: unknown };
 
-/** The value of one field, read by its type; `strict`, a strict body's, holds each object it reads
- *  to the strict rule too (`decodeShape`). */
+/** The value of one field, read by its type. */
 function decodeValue(
   what: string,
   type: CatchupFieldType,
@@ -1075,8 +1074,7 @@ function nativePiece(shapeName: string, shape: CatchupShape): CatchupNativePiece
 
 /** The fields of `value` that `shapeName` declares, each read by its type, then its shape's rule;
  *  for a `native` shape, the piece its own decoder reads. `raw` is `value`'s own JSON text where
- *  the caller holds it, from which each native piece is read. `inherited`, which a strict body
- *  passes to every object it holds, refuses a field the shape does not know whatever its own rule. */
+ *  the caller holds it, from which each native piece is read. */
 function decodeShape(
   what: string,
   shapeName: string,
@@ -1464,8 +1462,6 @@ function catchupJson(type: string, text: string): unknown {
   }
 }
 
-/** `body` as one JSON value as `JSON.parse` reads it, with no text rule, bytes that are not UTF-8
- *  read as U+FFFD: what a confirmation record's form is read from, before any other check. */
 function formJson(type: string, body: string | Uint8Array): unknown {
   try {
     return JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body));

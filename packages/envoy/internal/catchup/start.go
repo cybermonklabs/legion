@@ -102,9 +102,8 @@ func (d dispatchHealthStep) StepOn(ctx context.Context) (bool, string) {
 }
 
 // fanoutOwnership is the program's PartitionOwnership: one fanoutready.Reader on the replica's
-// storage connection, on the replica's clock, across every start check, so an entry older than one
-// an earlier check read keeps the replica waiting. A read the connection failed reads as not owned,
-// with its error.
+// storage connection, on the replica's clock, across every start check. A read the connection
+// failed reads as not owned, with its error.
 type fanoutOwnership struct {
 	s      *Service
 	reader fanoutready.Reader

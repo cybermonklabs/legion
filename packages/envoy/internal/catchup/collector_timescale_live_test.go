@@ -31,14 +31,14 @@ func init() {
 	declareCollectorScale("TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnectionAfterTheFifthStepsWait", 75)
 	// The other replica's whole fourth step runs while this held read waits, so the read's own
 	// timeout must outlast that step for any head to count.
-	scaledCases["TestTwoInterleavedReplicasDeleteADueCreationHeadWithinTwoPairsOfPasses"] = scaledCase{hour: 70 * time.Second, landingWait: 250 * time.Millisecond, requestTimeout: time.Second, requests: 64, shortest: time.Hour, faults: true, span: 3}
+	scaledCases["TestTwoInterleavedReplicasDeleteADueCreationHeadWithinTwoPairsOfPasses"] = scaledCase{hour: 70 * time.Second, landingWait: 250 * time.Millisecond, requestTimeout: time.Second, requests: 64, shortest: time.Hour, span: 3}
 }
 
 func declareCollectorScale(name string, span float64) {
-	scaledCases[name] = scaledCase{hour: 10 * time.Second, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 64, shortest: time.Hour, faults: true, span: span}
+	scaledCases[name] = scaledCase{hour: 10 * time.Second, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 64, shortest: time.Hour, span: span}
 }
 
-func heldStagedPart(t *testing.T, r *rig, a *replica, c *contextClient) (string, *testnats.Withheld) {
+func heldStagedPart(t *testing.T, s *scaledCollection, a *replica, c *contextClient) (string, *testnats.Withheld) {
 	t.Helper()
 	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
 	if err != nil {
@@ -51,7 +51,8 @@ func heldStagedPart(t *testing.T, r *rig, a *replica, c *contextClient) (string,
 	}
 	hold := a.pinned.Withhold("$KV."+native.ContextRecordsBucket+"."+key, "")
 	t.Cleanup(hold.Release)
-	ctx, cancel := context.WithCancel(testnats.Context(t))
+	held := s.holds(a, "$KV."+native.ContextRecordsBucket+"."+key)
+	ctx, cancel := context.WithCancel(held.step(testnats.Context(t)))
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
@@ -82,7 +83,7 @@ func youngCreationSchedule(t *testing.T, scale time.Duration, commits bool) {
 	c := r.contextOf(1, rigSession, 0)
 	r.writer.Landed(c.sid, c.ctx, collectedCreation(t, r, c.ctx))
 	started := time.Now()
-	key, hold := heldStagedPart(t, r, a, c)
+	key, hold := heldStagedPart(t, s, a, c)
 	s.pass(a)
 	s.headMarked(c.ctx)
 	s.at(started, 60)
@@ -193,7 +194,7 @@ func TestAKeyWithNoHeadGoesWithin74HoursOfItsWriteUnlessItsHeadersNameAHeadThatN
 		a := s.start("a", 0, replicaConfig{})
 		c := r.contextOf(1, rigSession, 0)
 		r.writer.Landed(c.sid, c.ctx, collectedCreation(t, r, c.ctx))
-		key, hold := heldStagedPart(t, r, a, c)
+		key, hold := heldStagedPart(t, s, a, c)
 		s.pass(a)
 		deleted := s.headMarked(c.ctx)
 		s.at(deleted.Time, 1)
@@ -233,7 +234,8 @@ func TestAKeyWithNoHeadGoesWithin74HoursOfItsWriteWhileItsHeadMarkerStands(t *te
 		head, _ := native.ContextHeadKeySubject(c.sid, c.ctx)
 		hold := a.pinned.Withhold(head, "KV-Operation: DEL\r\n")
 		defer hold.Release()
-		ctx, cancel := context.WithCancel(testnats.Context(t))
+		held := s.holds(a, head)
+		ctx, cancel := context.WithCancel(held.step(testnats.Context(t)))
 		done := make(chan error, 1)
 		go func() { done <- p.DeleteHeads(ctx) }()
 		testwait.Receive(t, "the head delete after its live-key reads", hold.Held())

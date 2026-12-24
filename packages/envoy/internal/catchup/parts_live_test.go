@@ -80,8 +80,6 @@ func stageRegistration(c *contextClient, change string, parts [][]byte) {
 	}
 }
 
-// wideProjects are 45,000 ten-byte project keys, the longest a key may be, in ascending order,
-// which encode past two authority parts and within three.
 func wideProjects() []string {
 	projects := make([]string, 45000)
 	for i := range projects {
@@ -90,8 +88,9 @@ func wideProjects() []string {
 	return projects
 }
 
-// wideContext is the context of rigSession whose token answer gave wideProjects, whose authority
-// takes three parts.
+// wideContext is a context of rigSession whose authority takes three parts: 45,000 ten-byte project
+// keys, the longest a key may be, in ascending order, encode past two authority parts and within
+// three.
 func wideContext(t *testing.T, r *rig) (*contextClient, [][]byte) {
 	t.Helper()
 	projects := wideProjects()

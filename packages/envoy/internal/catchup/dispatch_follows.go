@@ -23,9 +23,6 @@ import (
 // by reason: rate, in_flight or bad_value.
 const FollowsRefusalsSeries = "envoy_catchup_follows_refusals_total"
 
-// followsAdmission is what admits a followers read's page requests on a replica (admitFollows):
-// the topics with a read in flight, keyed by each topic's new form, and the token bucket of
-// ENVOY_CATCHUP_FOLLOWS_RATE, whose takes now stamps; now is time.Now but in a test that holds it.
 type followsAdmission struct {
 	mu       sync.Mutex
 	now      func() time.Time
@@ -44,12 +41,6 @@ func (s *Service) initFollows() {
 	}
 }
 
-// admitFollows decides, before any read, whether the replica serves request, a followers read's
-// page request. A request whose forms are not the forms of one topic (contracts.TopicOfForms) is
-// refused bad_request; one of a topic whose read is in flight on this replica, which its old and
-// new forms share, or past the token bucket's rate is refused unavailable and counted under
-// in_flight or rate. An admitted request holds its topic until release, which its handler calls
-// once the request's answer is published or its publish has failed.
 func (s *Service) admitFollows(request listenerwire.CatchupDispatchFollowsRequest) (release func(), refusal *listenerwire.CatchupRefusal) {
 	topic, ok := contracts.TopicOfForms(request.Forms)
 	if !ok {
@@ -77,8 +68,6 @@ func (s *Service) admitFollows(request listenerwire.CatchupDispatchFollowsReques
 	}, nil
 }
 
-// serveDispatchFollows answers a followers read's page request that admitFollows admitted: one
-// page of the topic's followers (dispatchFollowers), or unavailable where a read it needs fails.
 func (s *Service) serveDispatchFollows(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDispatchFollowsRequest) (listenerwire.CatchupDispatchFollowsAnswer, bool) {
 	answer := listenerwire.CatchupDispatchFollowsAnswer{RequestID: request.RequestID}
 	ctx, cancel := context.WithTimeout(ctx, s.operationWait())
@@ -232,11 +221,6 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 	return followsPage(request.RequestID, entries)
 }
 
-// followingHead is the newest head of context cid of session sid, read at the leader, and whether
-// its registration counts: a head that no landing proof covers counts while a current-epoch record
-// proves it in flight, and else the read answers unavailable once its tail-check sync is sent; a
-// landed head counts when R7's rows classify it registered, after the witness or confirmation its
-// class asks lands (settleHead), and a head moved under that write is read and classified again.
 func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid string) (head, bool, error) {
 	for {
 		h, err := s.readHead(ctx, conn, sid, cid)
@@ -288,7 +272,7 @@ func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid 
 		if !c.class.Confirms() {
 			return h, true, nil
 		}
-		witnessed, err := s.settleHead(ctx, conn, c)
+		witnessed, err := s.settleClassified(ctx, conn, c)
 		if errors.Is(err, errHeadMoved) {
 			continue
 		}

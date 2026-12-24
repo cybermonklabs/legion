@@ -85,9 +85,6 @@ func contextIDOf(t *testing.T, sid string, index int) string {
 	return ctx
 }
 
-// boundContext is the context of session sid whose token answer gave scope and projects and is not
-// read-only (contextClient), listed so that the rig gives it a session user of its own with
-// production's grant (rigConfig.bound).
 func boundContext(t *testing.T, sid, scope string, projects ...string) testnats.SessionContext {
 	t.Helper()
 	ctx, err := native.ContextID(sid, scope, false, projects)

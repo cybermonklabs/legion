@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// userInfoSubject is the server's request for the connection's own user, which answers the time
-// left before that user expires.
 const userInfoSubject = "$SYS.REQ.USER.INFO"
 
 // ErrReplyRefused is UserExpiry's refusal by the server of the subscription of its reply subject,

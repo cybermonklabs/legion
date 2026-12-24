@@ -256,8 +256,6 @@ func TestTheLargestRecordStoresThroughTheBudgetsWrite(t *testing.T) {
 		record.Entries[i] = listenerwire.CatchupBudgetEntry{KeyDigest: fmt.Sprintf("%064x", i), Instance: id.New(), ChargedMadeMicros: &made}
 	}
 	written := r.writeRecord(senderA, record, 0, 4*time.Second)
-	// storedAs fails t unless the budget's write after the one at last stored want, and returns the
-	// sequence it stored at.
 	storedAs := func(what string, last uint64, want listenerwire.CatchupBudgetRecord) uint64 {
 		t.Helper()
 		msg, stored, ttl := r.written(senderA)

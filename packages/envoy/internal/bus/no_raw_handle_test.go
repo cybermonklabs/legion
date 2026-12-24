@@ -40,8 +40,6 @@ func TestTheOperationsThatReplaceCatchUpsRawHandlesNameNoNATSType(t *testing.T) 
 	}
 }
 
-// methodType is the type of a method expression's method: its parameters after the receiver, and
-// its results.
 func methodType(method any) reflect.Type {
 	typ := reflect.TypeOf(method)
 	in := make([]reflect.Type, 0, typ.NumIn()-1)
@@ -55,8 +53,6 @@ func methodType(method any) reflect.Type {
 	return reflect.FuncOf(in, out, typ.IsVariadic())
 }
 
-// natsType is the first type under github.com/nats-io/ that typ names, through its elements, its
-// parameters and results, its interface methods and its exported fields, or "" for none.
 func natsType(typ reflect.Type, seen map[reflect.Type]bool) string {
 	if seen[typ] || typ == reflect.TypeOf((*bus.Client)(nil)).Elem() {
 		return ""

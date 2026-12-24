@@ -149,24 +149,16 @@ type hooks struct {
 	budgetSpeedUp   int64
 	// servedTimer makes each timer of the served key's reads while the replica serves
 	// (keepServed), as passTimer makes the collection's, so only the test moves the minute.
-	servedTimer func(ctx context.Context, d time.Duration) <-chan time.Time
-	// registrationTimer makes each wait before a failed registration of the endpoints is tried
-	// again (retryRegistration), as passTimer makes the collection's, so only the test moves it.
+	servedTimer       func(ctx context.Context, d time.Duration) <-chan time.Time
 	registrationTimer func(ctx context.Context, d time.Duration) <-chan time.Time
-	// followsPublishing is called once a followers read admitted on this replica has its answer,
-	// before the answer is encoded and published, while the read still holds its topic, so a test
-	// holds the answer there.
 	followsPublishing func(ctx context.Context)
 	// passEntered is called on a collection pass's goroutine as the pass starts, before its scan,
 	// and passExited as it ends, so a test sees each pass's start and end apart from its timers and
 	// holds a pass at its start.
-	passEntered func(ctx context.Context)
-	passExited  func(ctx context.Context)
-	// collectorWait is called as a collection pass begins its landing wait at R7's step, the
-	// fallback sync's at the third and the one before the head deletes at the fifth, armed for
-	// landing_wait, and the function it answers as that wait returns, told whether landing_wait
-	// passed first, so a test judges each wait's return against its deadline.
-	collectorWait func(ctx context.Context, step int, armed time.Duration) (ended func(timedOut bool))
+	passEntered    func(ctx context.Context)
+	passExited     func(ctx context.Context)
+	collectorWait  func(ctx context.Context, step int, armed time.Duration) (ended func(timedOut bool))
+	collectionAges CollectionAges
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
 	retentionTTL time.Duration
@@ -269,10 +261,7 @@ type hooks struct {
 	// slotTarget takes the place of the share of the replica of rank among n, for each replica a
 	// take round hands slots to, where it answers true, so a test sets the holdings a settle run
 	// starts from.
-	slotTarget func(n, rank int) (int, bool)
-	// storedReadSubscribing is asked before each queue subscription to a stored-read subject that
-	// a replica adds (readSubscriptions.follow), with the subject and how many it holds to it, and
-	// an error it answers refuses that addition as the client's refusal would.
+	slotTarget            func(n, rank int) (int, bool)
 	storedReadSubscribing func(subject string, held int) error
 	// retryDraw draws the random number a stored-read refusal's retry interval is taken from
 	// (storedReadRefusal) in place of math/rand/v2's Uint64, so a test fixes the interval.
@@ -496,8 +485,6 @@ func (h hooks) passExits(ctx context.Context) {
 	}
 }
 
-// collectorWaits tells collectorWait, where it is set, that a pass begins its landing wait at step,
-// armed for armed, and answers the function that tells it the wait returned.
 func (h hooks) collectorWaits(ctx context.Context, step int, armed time.Duration) (ended func(timedOut bool)) {
 	if h.collectorWait == nil {
 		return func(bool) {}

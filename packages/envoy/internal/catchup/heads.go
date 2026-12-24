@@ -269,17 +269,10 @@ func checkBackPointer(prev, next headRecord) bool {
 	return next.value == nil || namesBackPointer(next) && (prev.epoch != next.epoch || next.value.ExpectedRevision == prev.revision)
 }
 
-// namesBackPointer reports whether next, a record that holds a head value, names the revision its
-// write expected. A head written without expected_revision reads as 0, which no head write
-// expects, since the creation record comes first, so it is a mismatch whatever came before it.
 func namesBackPointer(next headRecord) bool {
 	return next.value.ExpectedRevision != 0
 }
 
-// followsRecord reports whether next, a record a scan of a head subject read, may follow prev, the
-// record the scan read just before it where known (checkBackPointer). Where the scan read none, as
-// at its first record or after a record that aged out, only a head value that names no revision is
-// a mismatch: one that names a revision whose record left the stream follows.
 func followsRecord(prev headRecord, known bool, next headRecord) bool {
 	if known {
 		return checkBackPointer(prev, next)

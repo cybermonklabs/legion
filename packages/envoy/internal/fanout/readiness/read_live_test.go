@@ -242,9 +242,6 @@ func TestTheReadinessReaderCountsOnlyAFreshOwnedEntryAsOwned(t *testing.T) {
 				}
 			})
 		}
-		// One Reader's retry that a lagging copy answers with a fresh owned entry, older than the
-		// entry of another service its first read refused, is not owned. The control is a read with
-		// no earlier one, of that same older entry, which is owned.
 		t.Run("retry_after_a_newer_entry", func(t *testing.T) {
 			newer, older := encode(t, other), encode(t, ownedBody(4, false))
 			var answers atomic.Int64

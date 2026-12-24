@@ -21,7 +21,6 @@ var ErrDirectGetRefused = errors.New("bus: the direct get was refused, or no str
 // sequence above 0 and an RFC 3339 store time.
 var ErrBadDirectGet = errors.New("bus: the direct get's answer is not a message the stream stores on the subject")
 
-// directGetHeaders are the headers a direct get adds to the message it answers with.
 var directGetHeaders = [...]string{nats.JSStream, nats.JSSubject, nats.JSSequence, nats.JSTimeStamp}
 
 // DirectLastBySubject reads the newest message stream holds on subject, one literal subject, by one
@@ -62,14 +61,6 @@ func (c *Client) DirectLastBySubject(ctx context.Context, stream, subject string
 	return message, nil
 }
 
-// directGetMessage reads answer, the answer of a subject-form direct get of subject in stream, as
-// the message the stream stores there. A "404" status with none of the headers a direct get adds is
-// the server's own "no message", ErrNoMessage, and a "503" with no data its no-responders answer,
-// ErrDirectGetRefused. Every other answer is the message only with exactly one non-empty value of
-// each header a direct get adds, the stream and the subject asked for, a decimal sequence above 0
-// and an RFC 3339 store time, and with no status: anything else is ErrBadDirectGet. A record the
-// server stored as its own answer to a request whose reply named the subject carries the headers of
-// the message it copied beside the ones this direct get adds, so it is ErrBadDirectGet too.
 func directGetMessage(answer *nats.Msg, stream, subject string) (SubjectMessage, error) {
 	header := answer.Header
 	if status := header.Get("Status"); status != "" {
@@ -103,7 +94,6 @@ func directGetMessage(answer *nats.Msg, stream, subject string) (SubjectMessage,
 	return SubjectMessage{Subject: subject, Header: header, Data: answer.Data, Sequence: sequence, Time: stored}, nil
 }
 
-// holdsADirectGetHeader reports whether header holds any header a direct get adds.
 func holdsADirectGetHeader(header nats.Header) bool {
 	for _, name := range directGetHeaders {
 		if len(header.Values(name)) > 0 {

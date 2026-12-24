@@ -50,7 +50,6 @@ func TestAFollowersReadOfTwoTopicsIsRefusedBeforeAnyRead(t *testing.T) {
 	}
 }
 
-// refusalsSeries is every line of envoy_catchup_follows_refusals_total in text, a replica's metrics.
 func refusalsSeries(text string) string {
 	var lines []string
 	for line := range strings.SplitSeq(text, "\n") {

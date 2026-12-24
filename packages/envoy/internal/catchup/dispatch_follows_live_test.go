@@ -447,8 +447,6 @@ func TestEachUnreadableFollowsInputAnswersUnavailable(t *testing.T) {
 	}
 }
 
-// loggedNaming reports whether a line of logs names subject. The replica logs from its start, so a
-// log that is not empty says nothing of a value read at subject.
 func loggedNaming(logs *logLines, subject string) bool {
 	logs.mu.Lock()
 	defer logs.mu.Unlock()

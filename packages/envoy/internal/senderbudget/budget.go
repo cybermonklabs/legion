@@ -322,15 +322,13 @@ func isRandomID(value string) bool {
 }
 
 // entry is one entry of a record (listenerwire.CatchupBudgetEntry) as the budget reads it: its
-// reservation key's digest, its instance, when it was made, whether it is open, and, for an open
-// one, whether a duplicate reused it (Reserve).
+// reservation key's digest, its instance, when it was made, and whether it is open.
 type entry struct {
 	key, instance string
 	made          time.Time
 	open, reused  bool
 }
 
-// charge settles e as charged: its message is used up.
 func (e *entry) charge() {
 	e.open, e.reused = false, false
 }

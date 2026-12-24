@@ -21,7 +21,7 @@ const (
 	// (listenerwire.CatchupSessionExports), nor its same-name import into the session account, nor
 	// a native session's publish grant under it reaches a queue subject. That grant is
 	// envoy.catchup.v1.*.session.<sid>.<ctx>, its own session id and the context id of its token
-	// answer's authority (INFRA-7057 v114). No catch-up endpoint, whose answering identity
+	// answer's authority (INFRA-7057 v118). No catch-up endpoint, whose answering identity
 	// subscribes envoy.catchup.v1.>, receives a stored request as one sent to it. A queue subject
 	// under the export, as envoy.catchup.v1.queue.session.<sid>.<ctx> would be, is one a session may
 	// publish and one the endpoints' wildcard takes as a request of verb "queue". It lies outside

@@ -98,7 +98,7 @@ type CatchupClusterConfig struct {
 	// SessionContexts keeps no such user.
 	SessionIDs []string
 	// SessionContexts are the contexts each given a session user of its own in the session account,
-	// with production's grant of a native session (INFRA-7057 v114): it publishes only its
+	// with production's grant of a native session (INFRA-7057 v118): it publishes only its
 	// context's requests, envoy.catchup.v1.*.session.<sid>.<ctx>, and its session's direct
 	// subjects, and subscribes only to its context's live subject and reply prefix.
 	SessionContexts []SessionContext
@@ -186,11 +186,8 @@ type CatchupCluster struct {
 	daemons map[string]CatchupUser
 	// dispatches are the Dispatch users, by identity, each with its reply prefix as its inbox prefix.
 	dispatches map[string]CatchupUser
-	// sessions are the session users of config.SessionIDs, by session id, for each session with no
-	// context in config.SessionContexts.
+	// sessions are the session users, by session id.
 	sessions map[string]CatchupUser
-	// contexts are the session users of config.SessionContexts, each with its context's reply
-	// prefix as its inbox prefix.
 	contexts map[SessionContext]CatchupUser
 	// ready is the public key of no_auth_user's user, which AwaitReady connects as.
 	ready string
@@ -554,7 +551,6 @@ func (c *CatchupCluster) Session(t testing.TB, sid, ctx string) CatchupUser {
 	return session
 }
 
-// listed reports whether config.SessionContexts lists a context of session sid.
 func (c *CatchupCluster) listed(sid string) bool {
 	return slices.ContainsFunc(c.config.SessionContexts, func(pair SessionContext) bool { return pair.SessionID == sid })
 }

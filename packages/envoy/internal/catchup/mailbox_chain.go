@@ -48,9 +48,6 @@ func (c *mailboxChain) lastOn(subject string) uint64 {
 	return c.start
 }
 
-// deliver records that the read delivered msg on its subject. A record a re-read heals can lie
-// below one the read delivered before it on another subject, so first is the lowest sequence
-// delivered, not the first one.
 func (c *mailboxChain) deliver(msg bus.SubjectMessage) {
 	c.last[msg.Subject] = msg.Sequence
 	if c.first == 0 || msg.Sequence < c.first {
@@ -58,10 +55,6 @@ func (c *mailboxChain) deliver(msg bus.SubjectMessage) {
 	}
 }
 
-// tells reports whether the read tells a retention gap before record: a rule explains the
-// predecessor it names, missing, as gone, and stream_replaced does not cover it, as it covers one
-// below the lowest sequence the read delivered. A read asks once the check of every record it
-// places before record has run, so first is the first record of what it delivers.
 func (c *mailboxChain) tells(record chainRecord) bool {
 	return record.expired && !(c.replaced && record.missing.seq < c.first)
 }
@@ -144,8 +137,7 @@ func (s *Service) chainStep(ctx context.Context, conn *bus.Client, c *mailboxCha
 // settleLink delivers record, which names link, once a re-read at the leader that reached the
 // record has returned every record of its subject after the last delivered one: a predecessor
 // above that one is missing at the leader, and record is delivered only where a rule explains it
-// (explainMissing). It reports whether that rule tells a retention gap before record; the read
-// counts mailbox told where it tells the gap, which a later page or read may do.
+// (explainMissing). It reports whether that rule tells a retention gap before record.
 func (s *Service) settleLink(ctx context.Context, conn *bus.Client, c *mailboxChain, record bus.SubjectMessage, link mailboxLink) (bool, error) {
 	expired := false
 	if link.seq > c.lastOn(record.Subject) {

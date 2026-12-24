@@ -44,11 +44,9 @@ func (c contextScope) permits(originProject, originSubject string, originVisibil
 // decisions takes, what it reads of ENVOY_NOTIFICATIONS, and each project's last successful
 // authority read. The zero value has read nothing yet.
 type visibilities struct {
-	// view is the applied copy that every decision of the request takes, a repository's set, a
-	// project's visibility and its last read alike: the caller's, or the one the request's own read
-	// of the copies left (newestPass), and pass the newest copy that read found, whose Seq is 0 where
-	// it found none or the caller gave the view.
 	view *passView
+	// pass is the copy that the newest message of ENVOY_CONTROL's pass subject resolves to
+	// (newestPass), whose Seq is 0 where it resolves to none or the caller gave the view.
 	pass chainLink[listenerwire.CatchupPassRecord]
 	// notificationsRead is true once ENVOY_NOTIFICATIONS is read (newestStored).
 	notificationsRead bool
@@ -136,7 +134,9 @@ func (s *Service) newestPass(ctx context.Context, conn *bus.Client, v *visibilit
 // it, read once for the request v, and nil when it names none: the copy's covered stored time when
 // its read there succeeded, or, when it failed, the covered stored time of the earlier pass record
 // of ENVOY_NOTIFICATIONS its last_succeeded_seq names, read at that stream's leader by its sequence,
-// a decided field that its copy names too (readLastRead). The stored read's repository authority
+// a decided field that its copy names too. A record so named that the stream no longer holds, a
+// validation record there, which is no pass, and a race write (settleClaim) name no read, and a
+// claim that cannot be settled is the request's error. The stored read's repository authority
 // takes a project's last read from it; a project's visibility never does (originVisibility).
 func (s *Service) lastRead(ctx context.Context, conn *bus.Client, v *visibilities, pass passView, project string) (*passRead, error) {
 	if read, ok := v.reads[project]; ok {
@@ -157,11 +157,6 @@ func (s *Service) lastRead(ctx context.Context, conn *bus.Client, v *visibilitie
 	return read, nil
 }
 
-// readLastRead is project's last successful read as pass names it, reading the pass record its
-// failed line names, under ENVOY_NOTIFICATIONS's identity identity, read before that record. The
-// record's claim is settled (settleClaim), as every record's a reader meets: a race write decides
-// nothing, so it names no read, nor does a validation record there, which is no pass, nor a record
-// the stream no longer holds. A claim that cannot be settled is the request's error.
 func (s *Service) readLastRead(ctx context.Context, conn *bus.Client, identity string, pass passView, project string) (*passRead, error) {
 	if pass.Seq == 0 {
 		return nil, nil

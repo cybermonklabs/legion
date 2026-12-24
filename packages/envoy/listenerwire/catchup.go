@@ -78,11 +78,11 @@ const (
 	catchupPair
 )
 
-// catchupShapeKind is a shape's compatibility rule: a body ignores a field it does not know, unless
-// it is strict (catchupShape.strict); a record carries protocol and refuses an unknown field; a
-// context value, a budget record and a slot record carry v and refuse one; a confirmation record
-// carries form, read before any other check, and refuses one; a record part refuses one, as the
-// value that holds it; a native shape keeps its native piece's own.
+// catchupShapeKind is a shape's compatibility rule: a body ignores a field it does not know; a
+// record carries protocol and refuses an unknown field; a context value, a budget record and a slot
+// record carry v and refuse one; a confirmation record carries form, read before any other check,
+// and refuses one; a record part refuses one, as the value that holds it; a native shape keeps its
+// native piece's own.
 type catchupShapeKind int
 
 const (
@@ -129,8 +129,6 @@ type catchupShape struct {
 	// native is a native shape's piece (catchupNativePieces).
 	native string
 	base   string
-	// strict is a body that refuses a field it does not know, as a record does, and every object
-	// it holds refuses one too, whatever its own shape's rule.
 	strict bool
 	// protocol is a record's protocol where it is not CatchupRecordProtocol.
 	protocol uint64
@@ -701,8 +699,6 @@ func refuseOtherVersion(what string, shape catchupShape, fields map[string]json.
 
 // decodeCatchupShape reads raw, an object of shape name, into v, a struct of that type, then
 // holds it to its shape's rule. A native shape's piece reads raw whole into v (decodeCatchupNative).
-// strict, which a strict body passes to every object it holds, refuses a field the shape does not
-// know whatever the shape's own rule.
 func decodeCatchupShape(what, name string, raw json.RawMessage, v reflect.Value, strict bool) error {
 	shape, ok := catchupShapes[name]
 	if !ok {
@@ -866,8 +862,7 @@ func setOptional(out reflect.Value, value reflect.Value) {
 	out.Set(value)
 }
 
-// decodeCatchupValue reads raw, the value of one field or list item, into out; strict, a strict
-// body's, holds each object it reads to the strict rule too (decodeCatchupShape).
+// decodeCatchupValue reads raw, the value of one field or list item, into out.
 func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, out reflect.Value, strict bool) error {
 	switch field.kind {
 	case catchupCount:

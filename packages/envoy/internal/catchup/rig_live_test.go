@@ -96,10 +96,7 @@ type rigConfig struct {
 	dispatchIdentities []string
 	// sessions are the sessions given a session user in the session account beside rigSession.
 	sessions []string
-	// bound are the contexts each given a session user of its own, with production's grant
-	// (testnats.CatchupClusterConfig.SessionContexts): a session with a context listed has users
-	// for its listed contexts alone.
-	bound []testnats.SessionContext
+	bound    []testnats.SessionContext
 	// store, when not nil, changes each store's declaration before it is made.
 	store func(store *topology.Store)
 	// storeRoom is the room, in bytes, the cluster's stores need free under /dev/shm, as the

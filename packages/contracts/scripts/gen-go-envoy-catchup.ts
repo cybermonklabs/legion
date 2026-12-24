@@ -299,7 +299,7 @@ const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
   context_value:
     "Compatibility: it carries v, CatchupContextValueVersion, first, and a decoder refuses another v and a field it does not know; a field added before the first context value is stored in production stays in v 2, whose readers merge before or with its writers, and after that first value a value that gains a field, which is optional, takes a new v.",
   budget_record:
-    "Compatibility: it carries v, CatchupBudgetRecordVersion, first, and a decoder refuses another v and a field it does not know; a record that gains a field, which is optional, takes a new v.",
+    "Compatibility: it carries v, CatchupBudgetRecordVersion, first, and a decoder refuses another v and a field it does not know; a field added before the first budget record is stored in production stays in v 1, whose readers merge before or with its writers, and after that first record a record that gains a field, which is optional, takes a new v.",
   slot_record:
     "Compatibility: it carries v, CatchupSlotRecordVersion, first, and a decoder refuses another v and a field it does not know; a record that gains a field, which is optional, takes a new v.",
   confirmation_record:
@@ -312,7 +312,6 @@ const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
     "Compatibility: that of the native piece it is, whose own codec reads and writes it whole.",
 };
 
-/** The compatibility of a strict body, in place of COMPATIBILITY's body. */
 const STRICT_COMPATIBILITY =
   "Compatibility: a decoder refuses a field it does not know, in it and in every object it holds, as a record's does, so a decoder already deployed refuses a field a later build adds.";
 

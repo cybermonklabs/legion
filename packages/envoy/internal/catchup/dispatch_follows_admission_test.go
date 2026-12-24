@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// followsAdmissionForTest is a Service whose followers admission runs at rate on the time now
-// points at, as initFollows sets it up.
 func followsAdmissionForTest(rate int, now *time.Time) *Service {
 	s := &Service{settings: Values{FollowsRate: rate}, registry: metrics.New(), logger: slog.New(slog.DiscardHandler)}
 	s.initFollows()
@@ -22,8 +20,6 @@ func followsAdmissionForTest(rate int, now *time.Time) *Service {
 	return s
 }
 
-// admitted admits a page request of forms and answers the code of its refusal, "" where it is
-// admitted, releasing the topic it took at once.
 func admitted(s *Service, forms ...string) string {
 	release, refusal := s.admitFollows(listenerwire.CatchupDispatchFollowsRequest{RequestID: "0123456789abcdef0123456789abcdef", Forms: forms})
 	if refusal != nil {
@@ -112,7 +108,6 @@ func TestFollowsAdmissionSharesAliasesAndReleasesEachPage(t *testing.T) {
 	}
 }
 
-// metricValue is the value of s's followers refusals under reason, as its registry writes it.
 func metricValue(s *Service, reason string) int64 {
 	prefix := FollowsRefusalsSeries + `{reason="` + reason + `"} `
 	lines := bufio.NewScanner(bytes.NewReader(s.registry.Text(FollowsRefusalsSeries)))

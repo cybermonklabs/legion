@@ -493,21 +493,12 @@ func copyRecord(in *inheritance, msg bus.SubjectMessage) bool {
 	return err == nil && frame.Item.Type == native.ItemTypeCopy
 }
 
-// owedGaps holds, by mailbox subject, a retention gap of the successor's that a predecessor's check
-// told before a record that cannot carry it, a marker or a record that frames as no data copy: the
-// mailbox's next copy carries it.
 type owedGaps map[string]bool
 
-// due reports whether a retention gap of the successor's comes before record: its own, or one its
-// mailbox owes.
 func (o owedGaps) due(record inheritedRecord) bool {
 	return record.gap || o[record.msg.Subject]
 }
 
-// carry reports whether a retention gap of the successor's comes before record, due, and whether
-// record carries it as a gap item in its place, item, which a data copy not for the successor does;
-// a copy for the successor carries it on its own frame. A due gap that record cannot carry stays
-// owed to its mailbox's next copy.
 func (o owedGaps) carry(in *inheritance, record inheritedRecord) (due, item bool) {
 	if due = o.due(record); !due {
 		return false, false

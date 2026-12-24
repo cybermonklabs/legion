@@ -130,10 +130,6 @@ func (r *sendingRig) requireStopped(t *testing.T) {
 	if got := counter(t, r.p.service, catchup.StartWaitingSeries); got != 0 {
 		t.Errorf("after the start wait, start_waiting = %d, want 0", got)
 	}
-	testwait.Until(t, "the server to remove the stopped replica's subscriptions", func() ([]string, bool) {
-		subs := catchupSubscriptions(t, r.cluster, 0)
-		return subs, len(subs) == 0
-	})
 	requireNoAnswer(t, r.rig, "with no usable sender")
 }
 

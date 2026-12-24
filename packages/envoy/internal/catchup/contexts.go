@@ -279,18 +279,13 @@ func (s *Service) withheld(ctx context.Context, conn *bus.Client, c classificati
 	return &challengedError{challenge: challenge}
 }
 
-// settle writes the record c's registered class asks before its reader acts on it (settleHead).
+// settle writes the record c's registered class asks before its reader acts on it (settleClassified).
 func (s *Service) settle(ctx context.Context, conn *bus.Client, c classification) error {
-	_, err := s.settleHead(ctx, conn, c)
+	_, err := s.settleClassified(ctx, conn, c)
 	return err
 }
 
-// settleHead writes the record c's registered class asks before its reader acts on it, and
-// answers the head that record wrote: an unconfirmed registration's confirmation at the resolved
-// pair, which is its witness too; else the witness record of the resolved pair. A write another
-// came before, or whose answer did not come, is errHeadMoved: the reader classifies again, and
-// finds the write where it landed.
-func (s *Service) settleHead(ctx context.Context, conn *bus.Client, c classification) (head, error) {
+func (s *Service) settleClassified(ctx context.Context, conn *bus.Client, c classification) (head, error) {
 	var written head
 	var err error
 	if c.head.confirmed() {
@@ -501,8 +496,11 @@ func (s *Service) restoreAuthority(ctx context.Context, conn *bus.Client, sid, c
 // batch, each conditional on its own revision (commitWithSlot), so two registrations racing for the
 // last slot, on one replica or two, cannot both take it, another session's writes refuse neither,
 // and a refused batch ends the attempt. A moved session's attempt passes the transfer gate on the
-// slot record it reads first (admitTransfer), and an activation's batch writes the session's
-// activation latch in the slot record. The slot record the batch is conditional on is read again
+// slot record it reads first (transferGate), and an activation's batch writes the session's
+// activation latch in the slot record; under an activated transfer key, a batch whose slot record,
+// read just before it, holds no latch or one below the move's place, as a restore leaves it, writes
+// that latch back from the key, counted in TransferLatchWrittenBackSeries and logged as an error.
+// The slot record the batch is conditional on is read again
 // just before it, and a latch there that holds the activation's place back ends the attempt; an
 // activation committed after that read moved the slot record and refuses the batch, so two contexts
 // cannot both activate one transfer: the next attempt's gate finds the latch and the registration is
@@ -550,12 +548,13 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			}
 		}
 		var activated *activation
+		var keyLatch *listenerwire.CatchupSlotLatch
 		if gate.moved {
 			slots, _, err := s.readSlots(ctx, conn, sid)
 			if err != nil {
 				return listenerwire.CatchupRegisterResult{}, err
 			}
-			if activated, err = s.admitTransfer(ctx, conn, sid, gate, slots); err != nil {
+			if activated, keyLatch, err = s.transferGate(ctx, conn, sid, gate, slots); err != nil {
 				return listenerwire.CatchupRegisterResult{}, err
 			}
 		}
@@ -710,6 +709,10 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			latch := activated.latch
 			next.Latch = &latch
 		}
+		writeBack := keyLatch != nil && !latchHolds(slots.Latch, keyLatch.Place)
+		if writeBack {
+			next.Latch = keyLatch
+		}
 		s.hooks.recordWrites(ctx, subject)
 		revision, err := s.commitWithSlot(ctx, conn, h, value, next, slotRevision)
 		if errors.Is(err, errHeadMoved) {
@@ -722,6 +725,11 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			}
 			s.logger.Info("catch-up reads back a registration whose commit it could not confirm", "key", key, "change", request.Change, "error", err)
 			continue
+		}
+		if writeBack {
+			s.transferLatchWrittenBack.Inc()
+			s.logger.Error("catch-up wrote back a moved session's activation latch, which a restore of envoy_context_records took from its slot record",
+				"session", sid, "transfer_id", keyLatch.Transfer, "place", keyLatch.Place)
 		}
 		committed := h
 		committed.revision, committed.value, committed.creation, committed.marker, committed.body = revision, &value, nil, false, nil
