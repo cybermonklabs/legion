@@ -19,10 +19,9 @@ body: |-
   A reviewed entry of `store.AdmittedAnySize`, by the checksum of its text, admits a landed text
   as written and lifts a `do` body's DDL that depends on data or on the server.
   `store.SupersededMigrations` lets a later release record a refused migration without running it.
-  Three new store targets, `added_migrations_test`, `added_migrations_embedded_test` and
-  `added_migrations_later_test`, apply each migration a pull request adds to a database migrated
-  from its base with a row in every table, and read the catalog after each statement: they refuse
-  a plain build or `reindex` of an index of the base, ask for a
+  New store targets, the `added_migrations*_test` parts, apply each migration a pull request adds
+  to a database migrated from its base with a row in every table, and read the catalog after each
+  statement: they refuse a plain build or `reindex` of an index of the base, ask for a
   `-- pgmigrate:large-table-reviewed` reason on a unique key, a primary-key or exclusion
   constraint, and on every table for a rewrite, a `cluster`, each attach, partition of and
   `reindex`, and a stored expression that depends on a function outside `pg_catalog`, and refuse

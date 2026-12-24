@@ -8,14 +8,19 @@ ISOLATED = {
 }
 
 # keep
+PENDING_LANDED = "TestThePendingLandedMigrationsPassTheGuardAtOneByte"
+
+# keep
 ADDED_MIGRATIONS = "^TestAddedMigrations"
 
 # keep
 ADDED_MIGRATIONS_PARTS = {
-    "added_migrations_embedded_test": [
-        "TestAddedMigrationsLeaveEachOwedBuildBuildable",
+    "added_migrations_change_base_test": [
         "TestAddedMigrationsOfTheChangeKeepOffTheOwedIndexes",
         "TestAddedMigrationsPassTheRuleOverTheChangeBase",
+    ],
+    "added_migrations_embedded_test": [
+        "TestAddedMigrationsLeaveEachOwedBuildBuildable",
     ],
     "added_migrations_later_test": [
         "TestAddedMigrationsAlterTableSpellingOfAlterIndex",
@@ -80,7 +85,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values()) + "|" + ADDED_MIGRATIONS,
+        anchored(ISOLATED.values() + [PENDING_LANDED]) + "|" + ADDED_MIGRATIONS,
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -223,6 +228,19 @@ go_test_part(
     )
     for name, test in ISOLATED.items()
 ]
+
+# keep
+go_test_part(
+    name = "store_pending_landed_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored([PENDING_LANDED]),
+    ],
+    deadline = 60,
+)
 
 # keep
 filegroup(

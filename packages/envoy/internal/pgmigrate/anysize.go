@@ -97,8 +97,8 @@ func ReadPieces(sql string) (Reading, error) {
 
 // BodyDDL says whether p is DDL of a do body that a new entry of AdmittedTexts lifts (liftable)
 // and whose table the runner can measure right before it (unmeasured): the one refusal such an
-// entry lifts, after which the guard and Dispatch's added_migrations_test,
-// added_migrations_embedded_test and added_migrations_later_test judge p as a top-level statement.
+// entry lifts, after which the guard and Dispatch's added_migrations*_test parts judge p as a
+// top-level statement.
 func BodyDDL(p Placed) bool {
 	return liftable(p) && unmeasured(p) == ""
 }

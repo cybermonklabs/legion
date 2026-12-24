@@ -186,12 +186,11 @@
 // that changed a statement and took replaces lines, such as
 // 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
 //
-// The migrations a change adds to Dispatch's store are judged by the store, not here: its targets
-// added_migrations_test, added_migrations_embedded_test and added_migrations_later_test of
-// //packages/envoy/internal/dispatch/store apply them through the runner and the guard to a
-// database migrated from the change's base, with a row in every table, and read the catalog after
-// each statement (internal/dispatch/store/README.md, "Migration guardrails"). This package gives
-// that rule the guard's reader and list: [ReadPieces] for each
+// The migrations a change adds to Dispatch's store are judged by the store, not here: its
+// added_migrations*_test parts of //packages/envoy/internal/dispatch/store apply them through the
+// runner and the guard to a database migrated from the change's base, with a row in every table,
+// and read the catalog after each statement (internal/dispatch/store/README.md, "Migration
+// guardrails"). This package gives that rule the guard's reader and list: [ReadPieces] for each
 // statement's kind, its written target and its place, [AnySizeRefusal] for the forms refused at any
 // size, [BodyDDL] for what a new entry of a list of [AdmittedTexts] lifts, and [TokenChecksum] for
 // the entry's text. A format template that holds a %I is never lifted: a name a placeholder gives

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -106,17 +107,11 @@ func seededBase(t *testing.T, ctx context.Context, base fs.FS, admitted pgmigrat
 func migrateAndSeed(t *testing.T, ctx context.Context, store *Store, base fs.FS) (map[uint32]string, time.Duration, time.Duration) {
 	t.Helper()
 	start := time.Now()
-	keys := &madeKeys{}
-	store.statementCheck = keys
-	if err := store.migrate(ctx, base); err != nil {
+	made, err := migrateMakingKeys(ctx, store, base)
+	if err != nil {
 		t.Fatalf("migrate the database through the base: %v", err)
 	}
-	store.statementCheck = nil
 	migrated := time.Since(start)
-	made, err := keys.keys(ctx, store.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
 	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to seed the database: %v", err)
@@ -128,6 +123,123 @@ func migrateAndSeed(t *testing.T, ctx context.Context, store *Store, base fs.FS)
 		t.Fatalf("seed the database migrated through the base: %v", seeded)
 	}
 	return made, migrated, time.Since(start)
+}
+
+// A statement check makes the runner send each statement alone, and each runner call has a setup
+// of its own, so the steps apply one call each, and only those that make a table are checked.
+func migrateMakingKeys(ctx context.Context, store *Store, set fs.FS) (map[uint32]string, error) {
+	migrations, err := pgmigrate.LoadBuilt(set, "migrations")
+	if err != nil {
+		return nil, err
+	}
+	plan := pgmigrate.PlanRun(migrations, nil, func(int) bool { return true })
+	if plan.Baseline != nil {
+		baseline := map[int]bool{plan.Baseline.Version: true}
+		for _, covered := range plan.Baseline.Baseline.Covers {
+			baseline[covered.Version] = true
+		}
+		for _, m := range migrations {
+			if m.Baseline != nil && m.Version < plan.Baseline.Version {
+				baseline[m.Version] = true
+			}
+		}
+		if err := store.applyPending(ctx, migrations, func(version int) bool { return baseline[version] }); err != nil {
+			return nil, err
+		}
+	} else if _, err := store.prepareVersionTable(ctx, migrations); err != nil {
+		return nil, err
+	}
+	keys := &madeKeys{}
+	if err := keys.baseline(ctx, store.Pool); err != nil {
+		return nil, err
+	}
+	superseded := store.supersededByVersion()
+	defer func() { store.statementCheck = nil }()
+	for _, m := range plan.Steps {
+		if entry, ok := superseded[m.Version]; ok {
+			if err := store.recordSupersededMigration(ctx, store.locking, migrations, m, entry); err != nil {
+				return nil, fmt.Errorf("record superseded migration %d: %w", m.Version, err)
+			}
+			continue
+		}
+		store.statementCheck = nil
+		if makesTable(m) {
+			store.statementCheck = keys
+		}
+		if err := store.applyMigration(ctx, migrations, m); err != nil {
+			return nil, fmt.Errorf("apply migration %d: %w", m.Version, err)
+		}
+	}
+	return keys.made, nil
+}
+
+func makesTable(m pgmigrate.Migration) bool {
+	for piece := range readLater(m.SQL).pieces {
+		if createsTable(m.SQL, piece) {
+			return true
+		}
+	}
+	return false
+}
+
+// migrateMakingKeys reads, by table and name, the keys madeKeys reads when it checks every
+// migration: the baseline's, those of the tables a migration below the baseline that it does not
+// cover creates, and those a create table makes after it, and not a key an alter table adds, in
+// the migration that creates its table or a later one, and not one dropped and added again.
+func TestAddedMigrationsReadTheMadeKeysOnlyWhereATableIsMade(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const covered = "create table t (id int primary key, k int unique)"
+	set := craftedSet(map[string]string{
+		"0001_t.up.sql":        covered,
+		"0002_u.up.sql":        "create table u (id int primary key)",
+		"0003_baseline.up.sql": baselineCovering(t, func(int) string { return "0001_t.up.sql" }, []string{covered}, covered+";\n"),
+		"0004_t.up.sql":        "alter table t add constraint t_id_k unique (id, k)",
+		"0005_v.up.sql":        "create table v (a int primary key, b int, unique (b));\nalter table v add constraint v_a_b unique (a, b)",
+		"0006_v.up.sql":        "-- pgmigrate:non-transactional\ncreate index concurrently if not exists v_b_idx on v (b)",
+		"0007_x.up.sql":        "create table x (a int primary key)",
+		"0008_x.up.sql":        "alter table x drop constraint x_pkey;\nalter table x add constraint x_pkey primary key (a)",
+	})
+	names := func(store *Store, made map[uint32]string) []string {
+		t.Helper()
+		oids := slices.Collect(maps.Keys(made))
+		var got []string
+		if err := store.Pool.QueryRow(ctx, `select coalesce(array_agg(conrelid::regclass::text || '.' || conname), '{}') from pg_constraint where oid = any($1::oid[])`, oids).Scan(&got); err != nil {
+			t.Fatalf("read the made keys' names: %v", err)
+		}
+		slices.Sort(got)
+		return got
+	}
+	everyMigration := openEmptyTestStore(t)
+	keys := &madeKeys{}
+	everyMigration.statementCheck = keys
+	if err := everyMigration.migrate(ctx, set); err != nil {
+		t.Fatalf("migrate with the check on every migration: %v", err)
+	}
+	everyMigration.statementCheck = nil
+	made, err := keys.keys(ctx, everyMigration.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := names(everyMigration, made)
+	onlyWhereMade := openEmptyTestStore(t)
+	made, err = migrateMakingKeys(ctx, onlyWhereMade, set)
+	if err != nil {
+		t.Fatalf("migrate with the check only where a table is made: %v", err)
+	}
+	if got := names(onlyWhereMade, made); !slices.Equal(got, want) {
+		t.Errorf("the made keys with the check only where a table is made are %q, want %q, those of the check on every migration", got, want)
+	}
+	for _, key := range []string{"t.t_pkey", "t.t_k_key", "u.u_pkey", "v.v_pkey", "v.v_b_key"} {
+		if !slices.Contains(want, key) {
+			t.Errorf("the check on every migration reads no made key %s: %q", key, want)
+		}
+	}
+	for _, key := range []string{"t.t_id_k", "v.v_a_b", "x.x_pkey"} {
+		if slices.Contains(want, key) {
+			t.Errorf("the check on every migration reads %s as made: %q", key, want)
+		}
+	}
 }
 
 type seededTemplate struct {

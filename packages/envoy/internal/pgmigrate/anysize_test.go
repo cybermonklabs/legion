@@ -239,8 +239,8 @@ func TestAnySizeRefusalRefusesEachForm(t *testing.T) {
 }
 
 // Over Dispatch's embedded set, AnySizeRefusal meets a rule only in the landed texts that
-// store.AdmittedAnySize admits as written, which the guard and Dispatch's added_migrations_test,
-// added_migrations_embedded_test and added_migrations_later_test admit by their checksum.
+// store.AdmittedAnySize admits as written, which the guard and Dispatch's added_migrations*_test
+// parts admit by their checksum.
 func TestAnySizeRefusalMeetsOnlyTheListedLandedTexts(t *testing.T) {
 	t.Parallel()
 	listed := []string{"0043", "0044", "20261220063613", "20261221081300", "20261221081302"}
