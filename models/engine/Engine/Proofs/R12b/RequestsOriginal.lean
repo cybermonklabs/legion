@@ -28,7 +28,18 @@ theorem retryComparisonsOfOriginalCertificates
   ⟨RefusedRetryTrace.replayedRefusalOfRequests original, RetryTrace.missingRetryOfRequests original,
     RetryTrace.wrongRetryOfRequests original⟩
 
+/-- Requests for every fair run of the Original engine, with the published
+LiveDelivery certificate. -/
+theorem certifiedRequests : CertifiedOriginal Temporal Requests :=
+  requestsOfOriginalCertificates Contracts.Proofs.R9ADelivery.certifiedLiveDelivery
+
+theorem certifiedRetryComparisons :
+    r12_15_replayedRefusal ∧ r12_15_lostAnswerNoRetry { request := .dropsTimedOutRetry } ∧ r12_15_lostAnswerWrongId :=
+  retryComparisonsOfOriginalCertificates Contracts.Proofs.R9ADelivery.certifiedLiveDelivery
+
 #print axioms requestsOfOriginalCertificates
 #print axioms retryComparisonsOfOriginalCertificates
+#print axioms certifiedRequests
+#print axioms certifiedRetryComparisons
 
 end Engine.V7.Proofs.R12b

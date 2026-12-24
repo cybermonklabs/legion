@@ -215,4 +215,111 @@ theorem refusalDutyClockPersists (r : Runner Original) (boot : Boots r) (n m : N
 
 #print axioms refusalDutyClockPersists
 
+private theorem timedKeepsRefusalDecision {f g : TimedFleet.State} {p e}
+    (edge : TimedFleet.Step f p e g) {id : RefusalAddress} {decision : RefusalDecision}
+    (stored : f.refusalDecisions id = some decision) : g.refusalDecisions id = some decision := by
+  cases edge <;> try exact stored
+  case base =>
+    unfold TimedFleet.State.afterBase
+    split <;> exact stored
+  case refusalDecided =>
+    expose_names
+    by_cases same : id = id_1
+    · subst id
+      rw [undecided] at stored
+      cases stored
+    · simpa [put, same] using stored
+
+private theorem finalKeepsRefusalDecision {s t : NativeFinalization.State} {f g p e flag}
+    (edge : NativeFinalization.StepWith flag s f p e t g) (id : RefusalAddress) :
+    g.refusalDecisions id = f.refusalDecisions id := by
+  cases edge <;> try rfl
+  case observeOpen => unfold NativeFinalization.observeOpenFleet; split <;> rfl
+  case record => unfold NativeFinalization.recordFleet; split <;> rfl
+
+private theorem dutyKeepsRefusalDecision {s t : NativeDuties.State} {f g z z' p e}
+    (edge : NativeDuties.Step s f z p e t g z') (id : RefusalAddress) :
+    g.refusalDecisions id = f.refusalDecisions id := by
+  cases edge <;> try rfl
+  case delivery => cases ‹NativeDuties.Duty› <;> rfl
+  case finalized =>
+    expose_names
+    exact finalKeepsRefusalDecision recorded id
+
+private theorem stepKeepsRefusalDecision {s t : RuleRunner.State} {p e} (edge : RuleRunner.Step Original s p e t)
+    {id : RefusalAddress} {decision : RefusalDecision}
+    (saved : s.fleet.refusalDecisions id = some decision) :
+    t.fleet.refusalDecisions id = some decision := by
+  cases edge <;> try exact saved
+  case fleet => exact timedKeepsRefusalDecision (Audit.originalStep (by assumption)) saved
+  case admission => cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;>
+    first | exact timedKeepsRefusalDecision (by assumption) saved |
+      (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> exact saved) | contradiction
+  case parent =>
+    rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, observed⟩
+    · exact timedKeepsRefusalDecision actual saved
+    · cases observed <;> exact saved
+  case gap => cases ‹GapControls.Step _ _ _ _ _› <;>
+    first | exact saved | exact timedKeepsRefusalDecision (by assumption) saved | contradiction
+  case workerClock => cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact saved
+  case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact saved
+  case drain =>
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try first | exact saved | exact timedKeepsRefusalDecision (by assumption) saved
+    case cancelWorkerReservation => cases ‹Option Nat› <;> exact saved
+  case dutyInput =>
+    cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;>
+      first | exact saved | exact (dutyKeepsRefusalDecision (by assumption) id).trans saved
+  case duties => exact (dutyKeepsRefusalDecision (by assumption) id).trans saved
+  case finalization => exact (finalKeepsRefusalDecision (by assumption) id).trans saved
+  case trainInput =>
+    rcases (‹NativeFinalization.Intake _ _ _ _ _ _›).effectOrUnchanged with actual | ⟨_, same⟩
+    · exact (finalKeepsRefusalDecision actual id).trans saved
+    · rw [same]; exact saved
+  case eligibility =>
+    rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · exact timedKeepsRefusalDecision (Audit.originalStep (by assumption)) saved
+    · exact saved
+  case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
+
+/-- The exact refusal decision is durable, including across switch edges. -/
+theorem refusalDecisionPersists (r : Runner Original) (first last : Nat) (id : RefusalAddress) (decision : RefusalDecision)
+    (stored : (timed (r.state first)).refusalDecisions id = some decision) (later : first ≤ last) :
+    (timed (r.state last)).refusalDecisions id = some decision := by
+  obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  induction offset with
+  | zero => exact stored
+  | succ offset ih =>
+    change (timed (r.state (first + offset + 1))).refusalDecisions id = some decision
+    cases sender : r.senderEvent (first + offset) with
+    | some action =>
+      rw [((r.senderMoveAt (first + offset) action).mp sender).2.1]
+      exact ih
+    | none =>
+      have valid := r.valid (first + offset)
+      rw [sender] at valid
+      exact stepKeepsRefusalDecision (by simpa only [Runner.policy, ite_self] using valid.1) ih
+
+#print axioms refusalDecisionPersists
+
+/-- An already-authored refusal was open at an earlier cut when it is
+still open on the same key at the observed cut. -/
+theorem refusalDutyOpenFromKnownSource (r : Runner Original) (boot : Boots r) {first last : Nat}
+    {key : EscalationKey} {id : RefusalAddress} {duty : RefusalDuty} (later : first ≤ last)
+    (source : (timed (r.state first)).refusalDuties id = some duty)
+    (opened : DutyOpen (r.state last) key (.refusal id)) :
+    DutyOpen (r.state first) key (.refusal id) := by
+  obtain ⟨actual, found, belongs, undecided⟩ := opened
+  have same := Option.some.inj ((refusalDutySourcePersists r boot first last id duty source later).symm.trans found)
+  subst actual
+  refine ⟨duty, source, belongs, ?_⟩
+  cases saved : (timed (r.state first)).refusalDecisions id with
+  | none => rfl
+  | some decision =>
+    have preserved := refusalDecisionPersists r first last id decision saved later
+    rw [undecided] at preserved
+    cases preserved
+
+#print axioms refusalDutyOpenFromKnownSource
+
 end Engine.V7.Contracts.Proofs.R9ADelivery

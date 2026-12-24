@@ -2,6 +2,7 @@ import Engine.Proofs.R9A.AdmittedSlotFrame
 import Engine.Proofs.R9A.CurrentRunFrame
 import Engine.Proofs.Outbox.GrantSlotFrame
 import Engine.Proofs.Ownership.GrantHandover
+import Engine.Proofs.R9.HeldWorkingSlot
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -119,5 +120,30 @@ theorem conclusionReflectsExactRun (r : Runner Original) {m epoch : Nat}
 
 #print axioms cutoverHasConclusionLabel
 #print axioms conclusionReflectsExactRun
+
+/-- The exact reservation keeps its admitted route or committed grant
+through a current run. It cannot be replaced by a different slot. -/
+theorem admittedExactReservationPersists (r : Runner Original) (boot : Boots r) {first last : Nat}
+    {key : EscalationKey} {res : Admission.Reservation} (later : first ≤ last)
+    (current : ∀ k, first ≤ k → k < last → (timed (r.state k)).current key)
+    (held : res ∈ (fleet (r.state first)).occupied) (belongs : res.key = key)
+    (admitted : res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state first)).grantReplies res.id = some (.committed grant)) :
+    res ∈ (fleet (r.state last)).occupied ∧
+      (res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state last)).grantReplies res.id = some (.committed grant)) := by
+  have atOffset (offset : Nat) (upper : first + offset ≤ last) :
+      res ∈ (fleet (r.state (first + offset))).occupied ∧
+      (res.route = .alreadyWorking ∨
+        ∃ grant, (fleet (r.state (first + offset))).grantReplies res.id = some (.committed grant)) := by
+    induction offset with
+    | zero => exact ⟨held, admitted⟩
+    | succ offset ih =>
+      obtain ⟨previous, previousGrant⟩ := ih (by omega)
+      exact R9.currentAdmittedReservationStays r boot (first + offset) key res
+        (current _ (by omega) (by omega)) belongs previous previousGrant
+  obtain ⟨offset, same⟩ := Nat.exists_eq_add_of_le later
+  rw [same]
+  exact atOffset offset (by omega)
+
+#print axioms admittedExactReservationPersists
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
