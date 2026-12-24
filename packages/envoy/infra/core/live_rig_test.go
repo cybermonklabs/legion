@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -244,6 +247,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindDispatch, "dispatch/" + rigDispatch + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindWebhookListener, "webhook-listener/" + rigWebhook + "/*", natscred.ServiceUser, ""},
+	{natsgrant.KindIntakeReceiver, "intake-receiver/-/*", natscred.ServiceUser, bus.IntakeReceiverInbox},
 	{natsgrant.KindDaemon, "daemon/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindMeasure, "measure/-/*", natscred.ServiceUser, natsgrant.MeasureInbox},
 	{natsgrant.KindJSRead, "jsread/-/*", natscred.ServiceUser, natsgrant.JSReadInbox},
@@ -258,6 +262,19 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindConsumerAge, "consumer-age/-/*", natscred.ServiceUser, natsgrant.ConsumerAgeInbox},
 	{natsgrant.KindConsumerDrill, "consumer-drill/-/*", natscred.ServiceUser, natsgrant.ConsumerDrillInbox},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
+}
+
+// The rig admits an entry of each kind the auth service admits (config.NATSServiceKinds), so each
+// test that iterates rigServices reaches every kind.
+func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
+	t.Parallel()
+	var missing []string
+	for _, kind := range config.NATSServiceKinds() {
+		if !slices.ContainsFunc(rigServices, func(s rigServiceEntry) bool { return s.kind == string(kind) }) {
+			missing = append(missing, string(kind))
+		}
+	}
+	require.Empty(t, missing, "rigServices holds no entry of these kinds the auth service admits")
 }
 
 // rigAccountOf is the platform account of kind's entry, and rigTokenOf its token.
