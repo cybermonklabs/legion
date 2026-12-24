@@ -110,6 +110,7 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 		return nil
 	}
 	refusal := &ErrEditLost{
+		ArtifactID:   write.artifactID,
 		Suggestion:   write.loss.suggestion,
 		Rejected:     write.loss.rejected,
 		Participants: s.lostWriteParticipants(room, actor, answers),
@@ -199,6 +200,7 @@ func (c *lossCheck) lostInFragment(fragment *crdt.YXmlFragment) ([]int, error) {
 }
 
 type ErrEditLost struct {
+	ArtifactID   string
 	Ops          []int
 	Suggestion   string
 	Rejected     bool
