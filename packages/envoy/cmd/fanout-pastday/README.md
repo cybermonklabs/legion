@@ -54,21 +54,24 @@ The day's messages are deleted from the stream 72 hours after they were stored, 
 ```
 
 `-containers` names each listener workload that serves the shared session registry by its namespace and container, since a container elsewhere (a test's) writes the same lines.
-The read runs `gcloud logging read` on their standard error, one call for each `-split` (1 hour) of each read, from `-from` (2026-11-24T00:00:00Z) to `-to` (2026-12-24T00:05:00Z).
+The read calls Cloud Logging's `entries:list` REST method on their standard error, one span of `-split` (1 hour) of each read at a time, from `-from` (2026-11-24T00:00:00Z) to `-to` (2026-12-24T00:05:00Z); `relay-gone` reads the day alone, `-day-from` to `-day-to`.
+Each call asks for 1,000 entries, oldest first, and for a partial response of the fields the read keeps and the message, so each page stays small.
 
 Each read names its line's whole message, since a filter's `=` on `jsonPayload.msg` matches the whole of it:
 
 - `subscribe`: `listener subscribe`, a registration answered 200 on its full path; an unchanged heartbeat writes its line at DEBUG, which the log does not keep;
 - `unsubscribe`: `listener unsubscribe`, written before the topics it names are removed;
-- `reaped`: `session reaper deleted the record of a session that reached the gone horizon with no clean stop`;
+- `reaped`: `session reaper deleted the record of a session that reached the gone horizon with no clean stop`, and `kept`: `session reaper kept a record it could not delete`;
 - `refused-principal` and `refused-store`: the two refusals the registration route logs after it stored the session's record, `listener known-session record not written; the record may name another principal` and `listener known-session record not written; the registration is refused with the store's answer`;
-- `lifetime`: `session record lifetime resolved; a session record is dropped this long after its last write`, which a listener process writes at its start, so it dates each pod.
+- `lifetime`: `session record lifetime resolved; a session record is dropped this long after its last write`, which a listener process writes at its start, so it dates each pod and names its `live_window`, `gone_horizon` and `reap_interval`;
+- `relay-gone`: the relay's stop of a session that has no record.
 
-Each keeps an entry's `timestamp`, `namespace`, `pod` and `container`, the `session_id` of a session line, and the topics of a subscribe or unsubscribe line, in `<read>-<span start>.jsonl`.
-A span whose file exists is read already, so a read started again goes on from the first span it lacks; a failed call is made again after `-retry-pause`, doubled each time, up to `-attempts`.
-Cloud Logging answers at most 60 `entries.list` calls a minute for a project, each of at most 1,000 entries, so each call is held to `-page-pace` (1 second) for each 1,000 entries it read.
-`-dry-run` prints each read's filter and first call and reads nothing.
-`-credential-file` sets the credential gcloud uses in place of its active account.
+Each keeps an entry's `timestamp`, `namespace`, `pod` and `container`, the `session_id` of a session line, the topics of a subscribe or unsubscribe line and the settings of a lifetime line, in `<read>-<span start>.jsonl`.
+A span whose file exists is read already, so a read started again goes on from the first span it lacks.
+Cloud Logging answers at most 60 `entries.list` calls a minute for a project, so calls are at least `-page-pace` (1.1 seconds) apart.
+A call answered 429 or 5xx, or not answered, is made again after its `Retry-After`, or after `-retry-pause` (10 seconds) doubled each time, up to `-attempts` (6) for one page; a 401 is made again at once with a new token.
+The token is `gcloud auth print-access-token`'s, printed again once it is `-token-every` (30 minutes) old; `-credential-file` sets the credential gcloud uses in place of its active account.
+`-dry-run` prints each read's filter and first request and reads nothing.
 
 ## The gauge read
 

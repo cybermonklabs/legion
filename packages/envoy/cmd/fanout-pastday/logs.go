@@ -8,10 +8,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -21,38 +23,49 @@ import (
 type logRead struct {
 	name string
 	msg  string
+	// day reads the measured day (-day-from, -day-to) in place of the whole log read.
+	day bool
 }
 
 // logReads are the reads, each by the whole message, which a filter's `=` matches: a registration
 // the listener answered 200 on its full path (an unchanged heartbeat's line is at DEBUG, below
 // what the log keeps), a session's removal of topics, the reaper's delete of a session that
-// reached the gone horizon without a clean stop, the two refusals answerRegistration logs after
-// registerSession stored the session's record, and the line a listener process writes once at its
-// start, which dates each pod.
+// reached the gone horizon without a clean stop and its keep of a record it could not delete, the
+// two refusals answerRegistration logs after registerSession stored the session's record, the line
+// a listener process writes once at its start, which dates each pod, and, over the day, the
+// relay's stop of a session that has no record.
 var logReads = []logRead{
 	{name: "subscribe", msg: "listener subscribe"},
 	{name: "unsubscribe", msg: "listener unsubscribe"},
 	{name: "reaped", msg: "session reaper deleted the record of a session that reached the gone horizon with no clean stop"},
+	{name: "kept", msg: "session reaper kept a record it could not delete"},
 	{name: "refused-principal", msg: "listener known-session record not written; the record may name another principal"},
 	{name: "refused-store", msg: "listener known-session record not written; the registration is refused with the store's answer"},
 	{name: "lifetime", msg: "session record lifetime resolved; a session record is dropped this long after its last write"},
+	{name: "relay-gone", day: true, msg: "session relay stopped; the session has no record, so nothing relays it; the messages it held stand on the session's consumer, which delivers them when the session registers again, and nobody is delivered them where a stop or a reap deleted that consumer with the record"},
 }
 
 // logRow is the whole of what the read keeps of one entry. Topics is kept for a subscribe line and
 // an unsubscribe line, null where the line names none: an unsubscribe naming no topics removes
-// every topic. A lifetime line names no session.
+// every topic. A lifetime line names no session, and keeps the session record's settings the
+// process started with, which the queries' windows are read from.
 type logRow struct {
-	Timestamp time.Time       `json:"timestamp"`
-	Namespace string          `json:"namespace"`
-	Pod       string          `json:"pod"`
-	Container string          `json:"container"`
-	SessionID string          `json:"session_id,omitempty"`
-	Topics    json.RawMessage `json:"topics,omitempty"`
+	Timestamp    time.Time       `json:"timestamp"`
+	Namespace    string          `json:"namespace"`
+	Pod          string          `json:"pod"`
+	Container    string          `json:"container"`
+	SessionID    string          `json:"session_id,omitempty"`
+	Topics       json.RawMessage `json:"topics,omitempty"`
+	LiveWindow   json.RawMessage `json:"live_window,omitempty"`
+	GoneHorizon  json.RawMessage `json:"gone_horizon,omitempty"`
+	ReapInterval json.RawMessage `json:"reap_interval,omitempty"`
 }
 
-// lineProjection is what gcloud is asked to print of each entry: the fields logRow keeps, and no
-// other.
-const lineProjection = "json(timestamp,resource.labels.namespace_name,resource.labels.pod_name,resource.labels.container_name,jsonPayload.session_id,jsonPayload.topics)"
+// entryFields is the partial response entries.list is asked for: the fields logRow keeps and the
+// message, which the read checks against the filter's, and no other, so each page stays small.
+const entryFields = "nextPageToken,entries(timestamp,resource/labels/namespace_name,resource/labels/pod_name," +
+	"resource/labels/container_name,jsonPayload/session_id,jsonPayload/topics,jsonPayload/msg," +
+	"jsonPayload/live_window,jsonPayload/gone_horizon,jsonPayload/reap_interval)"
 
 // container is one listener workload's namespace and container, which the filters name: a
 // container elsewhere can write the same lines.
@@ -62,38 +75,45 @@ type logCopy struct {
 	gcloud         string
 	project        string
 	credentialFile string
+	root           string
+	client         *http.Client
 	out            string
 	containers     []container
 	reads          []logRead
 	from, to       time.Time
+	dayFrom, dayTo time.Time
 	split          time.Duration
 	attempts       int
 	retryPause     time.Duration
-	// pagePace is the least time one entries.list page may take: a call that read n entries made
-	// n/1000+1 pages, and is held to that many paces, so the read keeps under Logging's 60 calls a
-	// minute for a project.
-	pagePace time.Duration
-	dryRun   bool
+	// pagePace is the least time between two entries.list calls, so the read keeps under
+	// Logging's 60 calls a minute for a project.
+	pagePace   time.Duration
+	tokenEvery time.Duration
+	dryRun     bool
 }
 
 func runLogs(ctx context.Context, args []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet("fanout-pastday logs", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	var cfg logCopy
-	var containers, reads, from, to string
+	var containers, reads, from, to, dayFrom, dayTo string
 	flags.StringVar(&cfg.project, "project", "", "the project whose logs hold the listener's lines (required)")
 	flags.StringVar(&cfg.out, "out", "", "the directory the files go in (required)")
 	flags.StringVar(&containers, "containers", "", "the listener workloads' containers, each <namespace>/<container>, comma-separated (required)")
-	flags.StringVar(&reads, "reads", "subscribe,unsubscribe,reaped,refused-principal,refused-store,lifetime", "the reads to make, comma-separated")
+	flags.StringVar(&reads, "reads", "subscribe,unsubscribe,reaped,kept,refused-principal,refused-store,lifetime,relay-gone", "the reads to make, comma-separated")
 	flags.StringVar(&cfg.credentialFile, "credential-file", "", "a credential file gcloud uses in place of its active account")
-	flags.StringVar(&cfg.gcloud, "gcloud", "gcloud", "the gcloud program")
+	flags.StringVar(&cfg.gcloud, "gcloud", "gcloud", "the gcloud program, which prints the access token")
+	flags.StringVar(&cfg.root, "logging-url", "https://logging.googleapis.com", "the Cloud Logging API's root")
 	flags.StringVar(&from, "from", "2026-11-24T00:00:00Z", "the start of the reads, RFC 3339")
 	flags.StringVar(&to, "to", "2026-12-24T00:05:00Z", "the end of the reads, RFC 3339, not included")
-	flags.DurationVar(&cfg.split, "split", time.Hour, "the span of one gcloud call and one file")
-	flags.IntVar(&cfg.attempts, "attempts", 5, "the calls made for one span before the read stops")
-	flags.DurationVar(&cfg.retryPause, "retry-pause", 30*time.Second, "the pause after a failed call, doubled after each")
-	flags.DurationVar(&cfg.pagePace, "page-pace", time.Second, "the least time one entries.list page of 1,000 entries may take")
-	flags.BoolVar(&cfg.dryRun, "dry-run", false, "print each read's filter and first call, and read nothing")
+	flags.StringVar(&dayFrom, "day-from", "2026-12-23T00:00:00Z", "the start of the reads of the day alone (relay-gone), RFC 3339")
+	flags.StringVar(&dayTo, "day-to", "2026-12-24T00:00:00Z", "the end of the reads of the day alone, RFC 3339, not included")
+	flags.DurationVar(&cfg.split, "split", time.Hour, "the span of one file")
+	flags.IntVar(&cfg.attempts, "attempts", 6, "the calls made for one page before the read stops")
+	flags.DurationVar(&cfg.retryPause, "retry-pause", 10*time.Second, "the pause after a failed call that names no Retry-After, doubled after each")
+	flags.DurationVar(&cfg.pagePace, "page-pace", 1100*time.Millisecond, "the least time between two entries.list calls")
+	flags.DurationVar(&cfg.tokenEvery, "token-every", 30*time.Minute, "the age at which gcloud is asked for a new access token")
+	flags.BoolVar(&cfg.dryRun, "dry-run", false, "print each read's filter and first request, and read nothing")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -110,6 +130,12 @@ func runLogs(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	if cfg.to, err = time.Parse(time.RFC3339, to); err != nil {
 		return problem("-to: %v", err)
+	}
+	if cfg.dayFrom, err = time.Parse(time.RFC3339, dayFrom); err != nil {
+		return problem("-day-from: %v", err)
+	}
+	if cfg.dayTo, err = time.Parse(time.RFC3339, dayTo); err != nil {
+		return problem("-day-to: %v", err)
 	}
 	for item := range strings.SplitSeq(containers, ",") {
 		if item = strings.TrimSpace(item); item == "" {
@@ -135,6 +161,7 @@ func runLogs(ctx context.Context, args []string, stderr io.Writer) int {
 	case !cfg.from.Before(cfg.to) || cfg.split <= 0 || cfg.attempts <= 0:
 		return problem("-from must be before -to, and -split and -attempts positive")
 	}
+	cfg.client = &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}, Timeout: 2 * time.Minute}
 	if err := copyLogs(ctx, cfg, stderr); err != nil {
 		fmt.Fprintf(stderr, "fanout-pastday logs: %v\n", err)
 		return 1
@@ -159,8 +186,24 @@ func (cfg logCopy) filter(read logRead, from, to time.Time) string {
 	}, " AND ")
 }
 
-func (cfg logCopy) args(read logRead, from, to time.Time) []string {
-	return []string{"logging", "read", cfg.filter(read, from, to), "--project=" + cfg.project, "--order=asc", "--format=" + lineProjection}
+// entriesRequest is the body of one entries.list call.
+type entriesRequest struct {
+	ResourceNames []string `json:"resourceNames"`
+	Filter        string   `json:"filter"`
+	OrderBy       string   `json:"orderBy"`
+	PageSize      int      `json:"pageSize"`
+	PageToken     string   `json:"pageToken,omitempty"`
+}
+
+func (cfg logCopy) request(read logRead, from, to time.Time, pageToken string) entriesRequest {
+	return entriesRequest{
+		ResourceNames: []string{"projects/" + cfg.project}, Filter: cfg.filter(read, from, to),
+		OrderBy: "timestamp asc", PageSize: 1000, PageToken: pageToken,
+	}
+}
+
+func (cfg logCopy) url() string {
+	return strings.TrimSuffix(cfg.root, "/") + "/v2/entries:list?" + url.Values{"fields": {entryFields}}.Encode()
 }
 
 func (cfg logCopy) path(read logRead, from time.Time) string {
@@ -174,70 +217,223 @@ func earlier(a, b time.Time) time.Time {
 	return b
 }
 
+// bounds is the span read covers: the measured day for a read of the day, the whole read else.
+func (cfg logCopy) bounds(read logRead) (time.Time, time.Time) {
+	if read.day {
+		return cfg.dayFrom, cfg.dayTo
+	}
+	return cfg.from, cfg.to
+}
+
 // copyLogs makes each read, one span of cfg.split at a time, into one file a span; a span whose
 // file exists is read already.
 func copyLogs(ctx context.Context, cfg logCopy, stderr io.Writer) error {
 	if cfg.dryRun {
 		for _, read := range cfg.reads {
-			fmt.Fprintf(stderr, "%s filter:\n  %s\n%s first call:\n  %s %q\n", read.name, cfg.filter(read, cfg.from, cfg.to),
-				read.name, cfg.gcloud, cfg.args(read, cfg.from, earlier(cfg.from.Add(cfg.split), cfg.to)))
+			first, last := cfg.bounds(read)
+			body, err := json.Marshal(cfg.request(read, first, earlier(first.Add(cfg.split), last), ""))
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(stderr, "%s filter:\n  %s\n%s first request:\n  POST %s\n  %s\n", read.name, cfg.filter(read, first, last),
+				read.name, cfg.url(), body)
 		}
 		return nil
 	}
 	if err := os.MkdirAll(cfg.out, 0o755); err != nil {
 		return err
 	}
+	reader := &entriesReader{cfg: cfg, stderr: stderr}
 	for _, read := range cfg.reads {
-		for from := cfg.from; from.Before(cfg.to); from = from.Add(cfg.split) {
-			to := earlier(from.Add(cfg.split), cfg.to)
+		first, last := cfg.bounds(read)
+		for from := first; from.Before(last); from = from.Add(cfg.split) {
+			to := earlier(from.Add(cfg.split), last)
 			path := cfg.path(read, from)
 			if _, err := os.Stat(path); err == nil {
 				continue
 			}
 			started := time.Now()
-			data, rows, err := cfg.withRetries(ctx, read, from, to, stderr)
+			data, rows, pages, err := reader.span(ctx, read, from, to)
 			if err != nil {
-				return err
+				return fmt.Errorf("%s %s..%s: %w", read.name, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), err)
 			}
 			if err := writeAtomic(path, data); err != nil {
 				return err
 			}
-			fmt.Fprintf(stderr, "fanout-pastday logs: %s %s..%s: %d entries in %s\n", read.name,
-				from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), rows, time.Since(started).Round(time.Second))
+			fmt.Fprintf(stderr, "fanout-pastday logs: %s %s..%s: %d entries in %d pages in %s\n", read.name,
+				from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), rows, pages, time.Since(started).Round(time.Second))
 		}
 	}
 	return nil
 }
 
-// withRetries runs read's gcloud call over [from, to) up to cfg.attempts times and returns the
-// projected rows of the call that answered, once the call has taken its pages' pace.
-func (cfg logCopy) withRetries(ctx context.Context, read logRead, from, to time.Time, stderr io.Writer) ([]byte, int, error) {
-	pause := cfg.retryPause
-	for attempt := 1; ; attempt++ {
-		started := time.Now()
-		data, rows, err := cfg.readSpan(ctx, read, from, to)
-		if err == nil {
-			if wait := time.Duration(rows/1000+1)*cfg.pagePace - time.Since(started); wait > 0 {
-				select {
-				case <-ctx.Done():
-					return nil, 0, ctx.Err()
-				case <-time.After(wait):
-				}
+// entriesReader calls entries.list for the read, one call a cfg.pagePace at most, with an access
+// token gcloud printed and prints again once it is cfg.tokenEvery old.
+type entriesReader struct {
+	cfg      logCopy
+	stderr   io.Writer
+	token    string
+	tokenAt  time.Time
+	lastCall time.Time
+}
+
+// logEntry is the part of a Logging entry entryFields asks for.
+type logEntry struct {
+	Timestamp time.Time `json:"timestamp"`
+	Resource  struct {
+		Labels struct {
+			NamespaceName string `json:"namespace_name"`
+			PodName       string `json:"pod_name"`
+			ContainerName string `json:"container_name"`
+		} `json:"labels"`
+	} `json:"resource"`
+	JSONPayload struct {
+		Msg          string          `json:"msg"`
+		SessionID    string          `json:"session_id"`
+		Topics       json.RawMessage `json:"topics"`
+		LiveWindow   json.RawMessage `json:"live_window"`
+		GoneHorizon  json.RawMessage `json:"gone_horizon"`
+		ReapInterval json.RawMessage `json:"reap_interval"`
+	} `json:"jsonPayload"`
+}
+
+// span reads every page of read over [from, to) and returns its rows, one line each.
+func (r *entriesReader) span(ctx context.Context, read logRead, from, to time.Time) ([]byte, int, int, error) {
+	var data bytes.Buffer
+	rows, pages := 0, 0
+	pageToken := ""
+	for {
+		body, err := json.Marshal(r.cfg.request(read, from, to, pageToken))
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		answer, err := r.call(ctx, body)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		pages++
+		var page struct {
+			Entries       []logEntry `json:"entries"`
+			NextPageToken string     `json:"nextPageToken"`
+		}
+		if err := json.Unmarshal(answer, &page); err != nil {
+			return nil, 0, 0, fmt.Errorf("entries.list answered no JSON page: %w", err)
+		}
+		for _, entry := range page.Entries {
+			if entry.JSONPayload.Msg != read.msg {
+				return nil, 0, 0, fmt.Errorf("entries.list answered a line of the message %q, not the filter's", entry.JSONPayload.Msg)
 			}
-			return data, rows, nil
+			if err := appendLine(&data, projectEntry(entry, read)); err != nil {
+				return nil, 0, 0, err
+			}
+			rows++
 		}
-		span := from.UTC().Format(time.RFC3339) + ".." + to.UTC().Format(time.RFC3339)
-		if ctx.Err() != nil || attempt == cfg.attempts {
-			return nil, 0, fmt.Errorf("%s %s: %w", read.name, span, err)
+		if page.NextPageToken == "" {
+			return data.Bytes(), rows, pages, nil
 		}
-		fmt.Fprintf(stderr, "fanout-pastday logs: %s %s: attempt %d failed, again in %s: %v\n", read.name, span, attempt, pause, err)
+		pageToken = page.NextPageToken
+	}
+}
+
+// projectEntry is entry as read keeps it.
+func projectEntry(entry logEntry, read logRead) logRow {
+	row := logRow{
+		Timestamp: entry.Timestamp.UTC(), Namespace: entry.Resource.Labels.NamespaceName, Pod: entry.Resource.Labels.PodName,
+		Container: entry.Resource.Labels.ContainerName,
+	}
+	if read.name == "lifetime" {
+		row.LiveWindow, row.GoneHorizon, row.ReapInterval = entry.JSONPayload.LiveWindow, entry.JSONPayload.GoneHorizon, entry.JSONPayload.ReapInterval
+	} else {
+		row.SessionID = entry.JSONPayload.SessionID
+	}
+	if read.name == "subscribe" || read.name == "unsubscribe" {
+		row.Topics = entry.JSONPayload.Topics
+		if len(row.Topics) == 0 {
+			row.Topics = json.RawMessage("null")
+		}
+	}
+	return row
+}
+
+// call posts one entries.list body up to cfg.attempts times and returns the answer's body. A 429
+// or a server error is called again after its Retry-After, or after a pause doubled at each try;
+// a 401 is called again at once with a new token.
+func (r *entriesReader) call(ctx context.Context, body []byte) ([]byte, error) {
+	pause := r.cfg.retryPause
+	for attempt := 1; ; attempt++ {
+		answer, status, header, err := r.post(ctx, body)
+		if err == nil && status == http.StatusOK {
+			return answer, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err == nil {
+			err = fmt.Errorf("entries.list answered %d: %s", status, bytes.TrimSpace(answer))
+		}
+		retried := status == 0 || status == http.StatusTooManyRequests || status == http.StatusUnauthorized || status >= 500
+		if !retried || attempt == r.cfg.attempts {
+			return nil, err
+		}
+		wait := time.Duration(0)
+		if status == http.StatusUnauthorized {
+			r.token = ""
+		} else {
+			wait = retryAfter(header, pause)
+			pause *= 2
+		}
+		fmt.Fprintf(r.stderr, "fanout-pastday logs: attempt %d failed, again in %s: %v\n", attempt, wait, err)
 		select {
 		case <-ctx.Done():
-			return nil, 0, ctx.Err()
-		case <-time.After(pause):
+			return nil, ctx.Err()
+		case <-time.After(wait):
 		}
-		pause *= 2
 	}
+}
+
+// retryAfter is the wait a refused call's Retry-After names in seconds, or pause where it names
+// none.
+func retryAfter(header http.Header, pause time.Duration) time.Duration {
+	if seconds, err := strconv.Atoi(header.Get("Retry-After")); err == nil && seconds >= 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	return pause
+}
+
+// post makes one entries.list call, once the pace since the last call has passed, and returns its
+// status, header and body; a status of 0 is a call that got no answer.
+func (r *entriesReader) post(ctx context.Context, body []byte) ([]byte, int, http.Header, error) {
+	if r.token == "" || time.Since(r.tokenAt) >= r.cfg.tokenEvery {
+		token, err := accessToken(ctx, r.cfg.gcloud, r.cfg.credentialFile)
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		r.token, r.tokenAt = token, time.Now()
+	}
+	if wait := time.Until(r.lastCall.Add(r.cfg.pagePace)); wait > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, 0, nil, ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, r.cfg.url(), bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+r.token)
+	request.Header.Set("Content-Type", "application/json")
+	r.lastCall = time.Now()
+	response, err := r.cfg.client.Do(request)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	return answer, response.StatusCode, response.Header, nil
 }
 
 // gcloudEnv is the environment of a gcloud call: this process's, with the credential file in
@@ -248,86 +444,4 @@ func gcloudEnv(credentialFile string) []string {
 		env = append(env, "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="+credentialFile)
 	}
 	return env
-}
-
-// readSpan runs one gcloud call and returns the rows of its entries.
-func (cfg logCopy) readSpan(ctx context.Context, read logRead, from, to time.Time) ([]byte, int, error) {
-	cmd := exec.CommandContext(ctx, cfg.gcloud, cfg.args(read, from, to)...)
-	cmd.Env = gcloudEnv(cfg.credentialFile)
-	var errOut bytes.Buffer
-	cmd.Stderr = &errOut
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, 0, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, 0, err
-	}
-	data, rows, decodeErr := projectEntries(stdout, read)
-	_, _ = io.Copy(io.Discard, stdout)
-	if err := cmd.Wait(); err != nil {
-		return nil, 0, fmt.Errorf("%s: %w: %s", cfg.gcloud, err, strings.TrimSpace(errOut.String()))
-	}
-	if decodeErr != nil {
-		return nil, 0, decodeErr
-	}
-	return data, rows, nil
-}
-
-// projectEntries reads gcloud's JSON array of entries and returns each as read's row, one line
-// each.
-func projectEntries(r io.Reader, read logRead) ([]byte, int, error) {
-	decoder := json.NewDecoder(r)
-	token, err := decoder.Token()
-	if errors.Is(err, io.EOF) {
-		return nil, 0, nil
-	}
-	if err != nil {
-		return nil, 0, fmt.Errorf("gcloud printed no JSON: %w", err)
-	}
-	if delim, ok := token.(json.Delim); !ok || delim != '[' {
-		return nil, 0, fmt.Errorf("gcloud printed %v, not a JSON array", token)
-	}
-	var data bytes.Buffer
-	rows := 0
-	for decoder.More() {
-		var entry struct {
-			Timestamp time.Time `json:"timestamp"`
-			Resource  struct {
-				Labels struct {
-					NamespaceName string `json:"namespace_name"`
-					PodName       string `json:"pod_name"`
-					ContainerName string `json:"container_name"`
-				} `json:"labels"`
-			} `json:"resource"`
-			JSONPayload struct {
-				SessionID string          `json:"session_id"`
-				Topics    json.RawMessage `json:"topics"`
-			} `json:"jsonPayload"`
-		}
-		if err := decoder.Decode(&entry); err != nil {
-			return nil, 0, fmt.Errorf("gcloud printed an entry that is no JSON object: %w", err)
-		}
-		row := logRow{
-			Timestamp: entry.Timestamp.UTC(), Namespace: entry.Resource.Labels.NamespaceName, Pod: entry.Resource.Labels.PodName,
-			Container: entry.Resource.Labels.ContainerName,
-		}
-		if read.name != "lifetime" {
-			row.SessionID = entry.JSONPayload.SessionID
-		}
-		if read.name == "subscribe" || read.name == "unsubscribe" {
-			row.Topics = entry.JSONPayload.Topics
-			if len(row.Topics) == 0 {
-				row.Topics = json.RawMessage("null")
-			}
-		}
-		if err := appendLine(&data, row); err != nil {
-			return nil, 0, err
-		}
-		rows++
-	}
-	if _, err := decoder.Token(); err != nil {
-		return nil, 0, fmt.Errorf("gcloud's JSON array did not end: %w", err)
-	}
-	return data.Bytes(), rows, nil
 }
