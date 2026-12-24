@@ -44,7 +44,7 @@ theorem stopChoiceCommon (merge : OpaqueMerge.State) :
     .fleet _ (.native (chooseParentStop merge)) (by intro _ absent; cases absent) rfl
       trivial (Or.inl rfl) ⟨trivial, trivial⟩ (chooseDrain merge _)⟩
 
-private def atomicFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
+private noncomputable def atomicFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
   let s := stopReady merge
   s.fleet.afterBase (.engine (.stopForChild duty)) { (fleet s) with engine := (fleet s).engine.recordParentStop duty stopChoice parentRow }
 
@@ -79,7 +79,8 @@ private theorem atomicFrame (merge : OpaqueMerge.State) (i : Nat) (row : Issue)
       have same : ({ row := ⟨.todo, true, ⟨1, 0⟩⟩ } : Issue) = row := Option.some.inj found
       subst row
       exact ⟨_, rfl, rfl, rfl⟩
-    · change put (put (fun _ => none) 0 (some parentRow)) 1 (some _) i = some row at found
+    · change put (put (fun _ => none) 0 (some parentRow)) 1
+        (some ({ row := ⟨.todo, true, ⟨1, 0⟩⟩ } : Issue)) i = some row at found
       simp [put, first, second] at found
 
 /-- The selected compare-and-set really uses the configured runner. The bad
@@ -110,7 +111,13 @@ theorem configuredParentStopFork (merge : OpaqueMerge.State) :
   have lastEdge : Audit.MoveWith .splitsParentStop middle.fleet .dispatch stopLabel (atomicFleet merge) := by
     have exactStep := Audit.MoveWith.finishSplitParentStop middle.fleet duty stopChoice parentRow rfl rfl rfl rfl
       stillCurrent rfl rfl rfl rfl ⟨rfl, rfl⟩ (Or.inl rfl) rfl rfl
-    exact exactStep
+    have same : { midFleet with fleet := { midFleet.fleet with
+        engine := midFleet.fleet.engine.recordParentStop duty stopChoice parentRow } } = atomicFleet merge := by
+      simp only [midFleet, atomicFleet, State.afterBase, V7.State.recordParentStop]
+      congr 3
+      funext k
+      by_cases here : k = duty <;> simp [put, here]
+    exact same ▸ exactStep
   refine ⟨good, middle, finished, ?_, ?_, ?_, rfl, rfl, rfl, rfl, rfl, _, rfl, rfl⟩
   · exact .fleet _ (.native (canonicalStop merge)) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
       ⟨trivial, trivial⟩ (stopDrain rfl rfl (atomicFrame merge))
