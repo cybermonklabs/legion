@@ -8618,7 +8618,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestSuspendOfAConnectedLauncherStillWaitsForTheStop"]	300	-
 //packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestSuspendOfAPodWhoseLauncherDialsAMovedStreamIsRefusedAtOnce"]	300	-
 //packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce"]	300	-
-//packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestSuspendStopsOnlyTheRecordedRoleProcess"]	300	-
 //packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestSuspendTakesTheClaimOutOfTheWatch"]	300	-
 //packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestSuspendWithAStaleLocator"]	300	-
 //packages/daemon/internal/runtime/sandbox:sandbox_test	go	["TestSweepRepositoryCachesKeepsACacheInTheSetAndRetiresOneOutsideIt"]	300	-

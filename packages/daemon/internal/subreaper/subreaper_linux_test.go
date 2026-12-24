@@ -77,7 +77,9 @@ func runHelper(helper string) int {
 	case "drain-reparented":
 		err = h.drainReparented()
 	case "drain-past-a-stuck-entry":
-		err = h.drainPastAStuckEntry()
+		err = h.drainPastAStuckEntry(true)
+	case "drain-past-a-failure-to-no-child":
+		err = h.drainPastAStuckEntry(false)
 	default:
 		err = fmt.Errorf("no helper case %q", helper)
 	}
@@ -459,25 +461,29 @@ func (h *helperRun) drainReparented() error {
 	return drained
 }
 
-func (h *helperRun) drainPastAStuckEntry() error {
+func (h *helperRun) drainPastAStuckEntry(hide bool) error {
 	tasks := h.dir + "/proc/" + strconv.Itoa(os.Getpid()) + "/task"
 	if err := os.MkdirAll(tasks+"/1/children", 0o700); err != nil {
 		return err
 	}
-	hidden, writer := exec.Command("/bin/sleep", "60"), exec.Command("/bin/sleep", "60")
+	children := []*exec.Cmd{exec.Command("/bin/sleep", "60")}
+	if hide {
+		children = append(children, exec.Command("/bin/sleep", "60"))
+	}
 	defer func() {
-		for _, cmd := range []*exec.Cmd{hidden, writer} {
+		for _, cmd := range children {
 			if cmd.Process != nil {
 				_ = cmd.Process.Kill()
 			}
 		}
 	}()
-	for _, cmd := range []*exec.Cmd{hidden, writer} {
+	for _, cmd := range children {
 		if err := cmd.Start(); err != nil {
 			return err
 		}
 		go func() { _ = cmd.Wait() }()
 	}
+	writer := children[0]
 	if err := os.MkdirAll(tasks+"/2", 0o700); err != nil {
 		return err
 	}
@@ -488,8 +494,12 @@ func (h *helperRun) drainPastAStuckEntry() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	drained := h.guard.KillChildren(ctx)
-	fmt.Printf("stuck-writer=%s stuck-hidden=%s stuck-unreadable-reported=%t stuck-bound-reported=%t\n",
-		awaitGone(writer.Process.Pid, time.Second), awaitGone(hidden.Process.Pid, 0),
+	hidden := "none"
+	if hide {
+		hidden = awaitGone(children[1].Process.Pid, 0)
+	}
+	fmt.Printf("stuck-writer=%s stuck-hidden=%s stuck-failed=%t stuck-unreadable-reported=%t stuck-bound-reported=%t\n",
+		awaitGone(writer.Process.Pid, time.Second), hidden, drained != nil,
 		errors.Is(drained, syscall.EISDIR), errors.Is(drained, context.DeadlineExceeded))
 	return nil
 }
@@ -737,6 +747,16 @@ func TestTheDrainGoesOnPastAnEntryItCannotStopAndReportsIt(t *testing.T) {
 	if report["stuck-unreadable-reported"] != "true" || report["stuck-bound-reported"] != "true" {
 		t.Errorf("the drain's error names the unreadable entry %q and its bound %q, want both\n%s",
 			report["stuck-unreadable-reported"], report["stuck-bound-reported"], out)
+	}
+}
+
+func TestADrainThatLeavesNoChildReportsNoFailure(t *testing.T) {
+	report, out := runCase(t, "drain-past-a-failure-to-no-child")
+	if report["stuck-writer"] != "reaped" {
+		t.Errorf("the writer listed after an unreadable entry is %q, want killed and reaped\n%s", report["stuck-writer"], out)
+	}
+	if report["stuck-failed"] != "false" {
+		t.Errorf("the drain failed %q although no child was left at its end, want no failure\n%s", report["stuck-failed"], out)
 	}
 }
 

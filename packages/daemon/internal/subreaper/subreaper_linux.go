@@ -112,7 +112,7 @@ func (g *Guard) KillChildren(ctx context.Context) error {
 	for {
 		err := unix.Waitid(unix.P_ALL, 0, nil, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
 		if errors.Is(err, unix.ECHILD) {
-			return errors.Join(failed...)
+			return nil
 		}
 		if err != nil && !errors.Is(err, unix.EINTR) {
 			fail(err)
