@@ -330,6 +330,14 @@ function CompactInboxRowBody({
         }}
         lineOneDataAttributes={LINE_ONE}
         lineTwoDataAttributes={LINE_TWO}
+        onMouseDownCapture={(event) => {
+          if (event.button !== 0 || !(event.target instanceof Element)) return;
+          if (event.target.closest("[data-inbox-row-age]") === null) return;
+          event.preventDefault();
+          event.currentTarget
+            .closest<HTMLElement>("[data-inbox-row]")
+            ?.focus({ preventScroll: true });
+        }}
         onPointerDownCapture={(event) => {
           pointer.current = event.pointerType;
           if (!event.shiftKey || !(event.target instanceof Element)) return;
