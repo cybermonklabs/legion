@@ -169,7 +169,7 @@ func (m GitHubApp) CheckValue(ctx context.Context, name, secretType, value strin
 	if err := m.boundKeyVersion(name, parsed.GitHubAppKMS); err != nil {
 		return err
 	}
-	_, err = m.kmsJWT(ctx, m.Retry.start(typeGitHubAppKMS), name, parsed.GitHubAppKMS)
+	_, err = m.kmsJWT(ctx, m.Retry.startApp(typeGitHubAppKMS, parsed.GitHubAppKMS.AppID), name, parsed.GitHubAppKMS)
 	return err
 }
 

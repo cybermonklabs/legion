@@ -45,7 +45,7 @@ func (m *Manager) AppLogin(ctx context.Context, role AppRole) (string, error) {
 	}
 	if app.TokenCommand != "" {
 		if client := m.appOperations[m.entryRole(role)]; client != nil {
-			slug, err := cipherAppSlug(ctx, client, app.AppID)
+			slug, err := cipherAppSlug(ctx, client, m.counter, app.AppID)
 			if err != nil {
 				return "", fmt.Errorf("read the %s App's login: %w", role, err)
 			}

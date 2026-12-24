@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  GitHub's rate-limit refusals are counted by kind and by App. `github_api_rate_limit_refusals_total`
+  counts each refusal by installation, resource and class from the process's start, beside
+  `github_api_rate_limit_last_refusal_timestamp_seconds`. A refusal of a call signed with a GitHub
+  App's JSON Web Token is observed under `installation="app-<id>"` in these series and in the
+  `github_quota_refusal` line, where it named no installation before; the window gauges keep
+  installations alone. The broker's
+  `broker_mint_attempts_total` names the App (`app`) of a GitHub App mint. The airlock's call line
+  `airlock proxy: a call to a bound host` names `class` (`primary`, `secondary` or `graphql`) when
+  GitHub refuses the call for a rate limit, read from the first 4 KiB of a 403's or a 429's body and
+  of a GraphQL 200's body, which reach the command unchanged.
+time: 2026-12-24T22:48:02Z
+custom:
+  Issue: INFRA-3663

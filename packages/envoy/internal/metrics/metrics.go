@@ -332,8 +332,18 @@ func (r *Registry) NewGaugeSetFunc(name, help string, fn func() []GaugeSample) {
 	r.mu.Unlock()
 }
 
+// GaugeFamily is one family of a gauge group. Counter types it a counter, for a family whose
+// samples are totals its function only ever raises.
 type GaugeFamily struct {
 	Name, Help string
+	Counter    bool
+}
+
+func (f GaugeFamily) typeName() string {
+	if f.Counter {
+		return "counter"
+	}
+	return "gauge"
 }
 
 type gaugeGroup struct {
@@ -457,7 +467,7 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 			if !called {
 				samples, called = gg.fn(), true
 			}
-			writeType(&w, family.Name, family.Help, "gauge")
+			writeType(&w, family.Name, family.Help, family.typeName())
 			if i < len(samples) {
 				writeSamples(&w, family.Name, samples[i])
 			}
@@ -545,7 +555,7 @@ func (r *Registry) Series() []Series {
 			if i < len(samples) {
 				labels = namedLabels(sampleNames(samples[i]))
 			}
-			list = append(list, Series{Name: family.Name, Type: "gauge", Labels: labels})
+			list = append(list, Series{Name: family.Name, Type: family.typeName(), Labels: labels})
 		}
 	}
 	for _, m := range ms {

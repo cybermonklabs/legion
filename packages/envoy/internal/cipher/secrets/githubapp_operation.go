@@ -90,7 +90,7 @@ func (m GitHubApp) operationJWT(ctx context.Context, source, secretType string, 
 	if m.KMS == nil {
 		return nil, fmt.Errorf("%w: github app %s: this broker signs with no Cloud KMS", ErrKMSUnsigned, secret.AppID)
 	}
-	token, err := m.kmsJWT(ctx, m.Retry.start(typeGitHubAppKMS), source, secret)
+	token, err := m.kmsJWT(ctx, m.Retry.startApp(typeGitHubAppKMS, secret.AppID), source, secret)
 	switch {
 	case errors.Is(err, ErrMintStoredValue):
 		return nil, fmt.Errorf("%w: %w", ErrAppNotBound, err)

@@ -28,6 +28,7 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -68,14 +69,67 @@ type boundResult struct {
 	// and x-ratelimit-used. A 304 of a conditional read carries them too, at what GitHub did not
 	// charge. Zero where the answer carried none.
 	rate githubRate
+	// refusal is the body of a GitHub answer that can refuse the call for a rate limit, a 403, a
+	// 429 or a GraphQL query's 200, as the command reads it; nil for every other answer.
+	refusal *refusalBody
+}
+
+// refusalPeek is how much of a body refusalBody keeps. GitHub's rate-limit refusals are a few
+// hundred bytes, so a longer body is read as no refusal's but where its headers name one.
+const refusalPeek = 4 << 10
+
+// refusalBody is an answer's body that keeps its first refusalPeek bytes as the command reads
+// them, and passes every byte on unchanged, so the call's line can name the rate limit GitHub
+// refused the call for (class) once the answer has been carried.
+type refusalBody struct {
+	io.ReadCloser
+	status   int
+	header   http.Header
+	graphQL  bool
+	head     []byte
+	past     bool
+	complete bool
+}
+
+func (b *refusalBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if len(b.head)+n > refusalPeek {
+		b.past = true
+	} else if !b.past {
+		b.head = append(b.head, p[:n]...)
+	}
+	if err == io.EOF && !b.past {
+		b.complete = true
+	}
+	return n, err
+}
+
+// class names the rate limit GitHub refused the call for, as githubrate reads its answers
+// (githubrate.ClassifyAnswer): primary or secondary for a 403 or a 429, graphql for a query's 200
+// whose errors name a limit, and empty for any other answer and for a nil body.
+func (b *refusalBody) class() string {
+	if b == nil {
+		return ""
+	}
+	kind := githubrate.ClassifyAnswer(b.status, b.header, b.head, b.complete, b.graphQL)
+	switch {
+	case kind == githubrate.NoLimit:
+		return ""
+	case b.status == http.StatusOK:
+		return "graphql"
+	default:
+		return kind.RefusalClass()
+	}
 }
 
 // githubRate is one answer's x-ratelimit-resource, -remaining and -used, the two counts set only
-// where the answer carried a whole number.
+// where the answer carried a whole number, and class, the rate limit GitHub refused the call for
+// (refusalBody.class), set once the answer's body has been read.
 type githubRate struct {
 	resource        string
 	remaining, used int64
 	counted         bool
+	class           string
 }
 
 // githubRateOf reads the rate-limit headers of one of GitHub's answers.
@@ -89,8 +143,8 @@ func githubRateOf(header http.Header) githubRate {
 	return rate
 }
 
-// fields is the rate's fields of a call's line: ratelimit_resource, ratelimit_remaining and
-// ratelimit_used, each where the answer gave it.
+// fields is the rate's fields of a call's line: ratelimit_resource, ratelimit_remaining,
+// ratelimit_used and class, each where the answer gave it.
 func (rate githubRate) fields() []any {
 	var fields []any
 	if rate.resource != "" {
@@ -98,6 +152,9 @@ func (rate githubRate) fields() []any {
 	}
 	if rate.counted {
 		fields = append(fields, "ratelimit_remaining", rate.remaining, "ratelimit_used", rate.used)
+	}
+	if rate.class != "" {
+		fields = append(fields, "class", rate.class)
 	}
 	return fields
 }
@@ -114,6 +171,12 @@ func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error
 		t.result.upstreamStatus = answer.StatusCode
 		if t.github {
 			t.result.rate = githubRateOf(answer.Header)
+			status := answer.StatusCode
+			graphQL := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/graphql")
+			if status == http.StatusForbidden || status == http.StatusTooManyRequests || status == http.StatusOK && graphQL {
+				t.result.refusal = &refusalBody{ReadCloser: answer.Body, status: status, header: answer.Header, graphQL: graphQL}
+				answer.Body = t.result.refusal
+			}
 		}
 	}
 	return answer, err
@@ -788,8 +851,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			fields = append(fields, "installation", logged)
 		}
 		// A call to GitHub's API names the rate limit GitHub counted it under, beside the route
-		// callFields names, so an hour of lines is counted by what each call asked and what it cost.
+		// callFields names, so an hour of lines is counted by what each call asked and what it cost,
+		// and the class of a rate-limit refusal, which neither a 403's status nor a 200's tells.
 		if info.host == s.gitHubAPIHost {
+			result.rate.class = result.refusal.class()
 			fields = append(fields, result.rate.fields()...)
 		}
 		if aborted {

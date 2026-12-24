@@ -565,7 +565,7 @@ func (m *Manager) BootInstalledOwners(ctx context.Context, role AppRole) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	listed, err := listCipherInstallations(ctx, client, app.AppID)
+	listed, err := listCipherInstallations(ctx, client, m.counter, app.AppID)
 	if err != nil {
 		return nil, err
 	}
@@ -675,12 +675,12 @@ func (m *Manager) ListInstallations(ctx context.Context, role AppRole) (AppInsta
 		return AppInstallations{}, err
 	}
 	if client := m.appOperations[m.entryRole(role)]; client != nil {
-		listed, err := listCipherInstallations(ctx, client, app.AppID)
+		listed, err := listCipherInstallations(ctx, client, m.counter, app.AppID)
 		if err != nil {
 			return AppInstallations{}, err
 		}
 		if listed.Slug == "" {
-			if listed.Slug, err = cipherAppSlug(ctx, client, app.AppID); err != nil {
+			if listed.Slug, err = cipherAppSlug(ctx, client, m.counter, app.AppID); err != nil {
 				return AppInstallations{}, err
 			}
 		}

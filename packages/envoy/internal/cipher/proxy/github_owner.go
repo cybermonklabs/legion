@@ -176,8 +176,9 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 	return "", ErrRepositoryUnknown
 }
 
-// askRepositoryOwner reads the status and rate headers of GET /repositories/{id}, and the
-// full_name of a 200 response. A failed request or a 200 without OWNER/REPO returns an error.
+// askRepositoryOwner reads the status and rate headers of GET /repositories/{id}, the class of a
+// rate-limit refusal, and the full_name of a 200 response. A failed request or a 200 without
+// OWNER/REPO returns an error.
 func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, token string) (int, string, githubRate, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+s.gitHubAPIHost+"/repositories/"+strconv.FormatInt(repositoryID, 10), nil)
 	if err != nil {
@@ -193,7 +194,9 @@ func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, tok
 	rate := githubRateOf(answer.Header)
 	read := io.LimitReader(answer.Body, maxOwnerAnswer)
 	if answer.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, read)
+		refusal := &refusalBody{ReadCloser: io.NopCloser(read), status: answer.StatusCode, header: answer.Header}
+		_, _ = io.Copy(io.Discard, refusal)
+		rate.class = refusal.class()
 		return answer.StatusCode, "", rate, nil
 	}
 	var repository struct {

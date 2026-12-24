@@ -37,6 +37,7 @@ func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 		observed
 		latest
 		refusal
+		refusals
 		overflow
 	)
 	families := []metrics.GaugeFamily{
@@ -48,6 +49,7 @@ func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 		observed:  {Name: prefix + "observed_timestamp_seconds", Help: "Unix time when the peak response arrived"},
 		latest:    {Name: prefix + "latest_response_timestamp_seconds", Help: "Unix time of the latest usable response for the same reset, even if it was below the peak"},
 		refusal:   {Name: prefix + "last_refusal_timestamp_seconds", Help: "Unix time of the latest actual upstream rate-limit refusal by class"},
+		refusals:  {Name: prefix + "refusals_total", Help: "Actual upstream rate-limit refusals by class since the process started", Counter: true},
 		overflow:  {Name: prefix + "window_overflow", Help: "1 when an observed reset did not fit the retained window slots and coverage is incomplete"},
 	}
 	registry.NewGaugeGroupFunc(families, func() [][]metrics.GaugeSample {
@@ -61,6 +63,7 @@ func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 			backing = backing[n:]
 		}
 		samples[refusal] = make([]metrics.GaugeSample, 0, len(snapshot.Refusals))
+		samples[refusals] = make([]metrics.GaugeSample, 0, len(snapshot.Refusals))
 		samples[overflow] = make([]metrics.GaugeSample, 0, len(snapshot.Overflow))
 		for i, window := range snapshot.Windows {
 			labels := quotaLabels(window.QuotaSource, [2]string{"window_slot", strconv.Itoa(window.Slot)})
@@ -75,6 +78,7 @@ func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 		for _, event := range snapshot.Refusals {
 			labels := quotaLabels(event.QuotaSource, [2]string{"class", event.Class})
 			samples[refusal] = append(samples[refusal], metrics.GaugeSample{Labels: labels, Value: event.At.Unix()})
+			samples[refusals] = append(samples[refusals], metrics.GaugeSample{Labels: labels, Value: event.Count})
 		}
 		for _, source := range snapshot.Overflow {
 			samples[overflow] = append(samples[overflow], metrics.GaugeSample{Labels: quotaLabels(source, [2]string{}), Value: 1})

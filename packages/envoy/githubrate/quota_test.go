@@ -1,9 +1,12 @@
 package githubrate
 
 import (
+	"bytes"
+	"compress/gzip"
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,6 +138,105 @@ func TestCountedQuotaDoesNotPublishLegacyPacingAsARefusal(t *testing.T) {
 	}
 	if got := quota.Snapshot().Refusals; len(got) != 0 {
 		t.Errorf("permission reply appeared as a quota refusal: %v", got)
+	}
+}
+
+// A call signed with the App's JSON Web Token has no installation, so its refusal is observed
+// under the App's key (AppKey), and each refusal adds to the count of its source and class.
+func TestAnAppJWTRefusalIsObservedUnderTheApp(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_900_000_000, 0)
+	const body = `{"message":"API rate limit exceeded for app ID 4242."}`
+	url := refusingServer(t, http.StatusForbidden, http.Header{
+		"X-Ratelimit-Resource": {"core"}, "X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Used": {"5000"},
+		"X-Ratelimit-Limit": {"5000"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(time.Hour).Unix(), 10)},
+	}, body)
+	counter := NewCounterWithClock(func() time.Time { return now })
+	quota := counter.EnableQuotaObservation()
+	counter.RegisterApp("app-jwt")
+	for range 2 {
+		request, err := http.NewRequestWithContext(WithApp(t.Context(), "4242"), http.MethodGet, url+"/app/installations", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer app-jwt")
+		response, err := counter.Transport(url, nil).RoundTrip(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(response.Body)
+		if closeErr := response.Body.Close(); err != nil || closeErr != nil || string(got) != body {
+			t.Fatalf("body changed: got %q, read error %v, close error %v", got, err, closeErr)
+		}
+	}
+	want := []QuotaRefusal{{QuotaSource: QuotaSource{"app-4242", Core}, Class: "primary", At: now, Count: 2}}
+	snapshot := quota.Snapshot()
+	if !reflect.DeepEqual(snapshot.Refusals, want) {
+		t.Errorf("refusals = %+v, want %+v", snapshot.Refusals, want)
+	}
+	if len(snapshot.Windows) != 0 {
+		t.Errorf("windows = %+v, want none: the App's key names no installation's budget", snapshot.Windows)
+	}
+}
+
+// An answer GitHub gave to a call Cipher made with the App's JSON Web Token, which the caller
+// relays (ObserveAppAnswer), is observed under the App's key as the counter's own call is.
+func TestAnAppAnswerRelayedByAnotherProcessIsObservedUnderTheApp(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_900_000_000, 0)
+	header := http.Header{"X-Ratelimit-Resource": {"core"}, "X-Ratelimit-Remaining": {"4000"}, "X-Ratelimit-Used": {"1000"},
+		"X-Ratelimit-Limit": {"5000"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(time.Hour).Unix(), 10)}}
+	body := []byte(`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
+	var none *Counter
+	none.ObserveAppAnswer("4242", "/app/installations", http.StatusForbidden, header, body)
+	NewCounter().ObserveAppAnswer("4242", "/app/installations", http.StatusForbidden, header, body)
+	counter := NewCounterWithClock(func() time.Time { return now })
+	quota := counter.EnableQuotaObservation()
+	counter.ObserveAppAnswer("4242", "/app/installations", http.StatusOK, header, []byte(`[]`))
+	counter.ObserveAppAnswer("4242", "/app/installations", http.StatusForbidden, header, []byte(`{"message":"Resource not accessible by integration"}`))
+	counter.ObserveAppAnswer("4242", "/app/installations", http.StatusForbidden, header, body)
+	want := []QuotaRefusal{{QuotaSource: QuotaSource{"app-4242", Core}, Class: "secondary", At: now, Count: 1}}
+	snapshot := quota.Snapshot()
+	if !reflect.DeepEqual(snapshot.Refusals, want) {
+		t.Errorf("refusals = %+v, want %+v", snapshot.Refusals, want)
+	}
+	if len(snapshot.Windows) != 0 {
+		t.Errorf("windows = %+v, want none: the App's key names no installation's budget", snapshot.Windows)
+	}
+}
+
+func TestClassifyAnswerReadsARefusalAsTheQuotaObserverDoes(t *testing.T) {
+	t.Parallel()
+	const rateLimited = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7."}]}`
+	const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
+	var zipped bytes.Buffer
+	writer := gzip.NewWriter(&zipped)
+	_, _ = writer.Write([]byte(rateLimited))
+	_ = writer.Close()
+	for _, row := range []struct {
+		name              string
+		status            int
+		header            http.Header
+		body              string
+		complete, graphQL bool
+		want              LimitKind
+	}{
+		{"a 403 with no request remaining", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}}, `{"message":"API rate limit exceeded for installation ID 7."}`, true, false, PrimaryLimit},
+		{"a 403 naming the secondary limit", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"4000"}}, secondary, true, false, SecondaryLimit},
+		{"a 403 that quotes a name", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"4000"}}, `{"message":"Resource not accessible by integration for 'secondary rate limit'."}`, true, false, NoLimit},
+		{"a 403 whose wording was not read whole", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"4000"}}, secondary[:20], false, false, NoLimit},
+		{"a 429 with no header", http.StatusTooManyRequests, http.Header{}, `{"message":"slow down"}`, true, false, SecondaryLimit},
+		{"a query's 200 GitHub answers RATE_LIMITED with no exhausted header", http.StatusOK, http.Header{}, rateLimited, true, true, PrimaryLimit},
+		{"a query's gzipped 200 RATE_LIMITED", http.StatusOK, http.Header{"Content-Encoding": {"gzip"}}, zipped.String(), true, true, PrimaryLimit},
+		{"a query's 200 not read whole", http.StatusOK, http.Header{}, rateLimited[:30], false, true, NoLimit},
+		{"a query's 200 that spends the last point", http.StatusOK, http.Header{"X-Ratelimit-Remaining": {"0"}}, `{"data":{"viewer":{"login":"RATE_LIMITED"}}}`, true, true, NoLimit},
+		{"a REST 200 holding the word", http.StatusOK, http.Header{}, rateLimited, true, false, NoLimit},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := ClassifyAnswer(row.status, row.header, []byte(row.body), row.complete, row.graphQL); got != row.want {
+				t.Errorf("ClassifyAnswer = %v, want %v", got, row.want)
+			}
+		})
 	}
 }
 

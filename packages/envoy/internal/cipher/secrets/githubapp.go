@@ -361,7 +361,7 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	if scope.Value == githubname.ValueApp {
 		return Minted{Value: jwt, Expires: githubappjwt.Expires(signedAt)}, nil
 	}
-	return m.mintInstallations(ctx, req, m.Retry.start(req.Type), secret.AppID, &appJWT{token: jwt})
+	return m.mintInstallations(ctx, req, m.Retry.startApp(req.Type, secret.AppID), secret.AppID, &appJWT{token: jwt})
 }
 
 var errMintNoScope = fmt.Errorf("%w: a github app mint needs the profile's scope it mints", ErrMintRefused)
@@ -371,7 +371,7 @@ func (m GitHubApp) MintKMS(ctx context.Context, req MintRequest) (Minted, error)
 	if err != nil {
 		return Minted{}, err
 	}
-	mint := m.Retry.start(req.Type)
+	mint := m.Retry.startApp(req.Type, secret.AppID)
 	jwt, err := m.kmsJWT(ctx, mint, req.Source, secret)
 	if err != nil {
 		return Minted{}, err
