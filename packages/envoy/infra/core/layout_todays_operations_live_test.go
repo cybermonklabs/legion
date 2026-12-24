@@ -51,8 +51,11 @@ var todayStaticKinds = map[string]string{
 // each JetStream request is answered with no API error and names what it asked for, a stream
 // create the stream it made, a leader step-down as requireStepDownAnswer says, a pull delivers a
 // message of its consumer, and an acknowledgement is confirmed and takes its message from the
-// consumer's pending count. Between two test users of CLIENTS a nested request, answered after a
-// stream info of the responder's own, carries that info, and an SDK service answers. At the first
+// consumer's pending count. Each static user of the listener's kind also stores, as its grant
+// admits, the keys that name its machine or a session, which no reviewed row can carry
+// (todayOwnKeys), its refusal record among them, and is refused another machine's refusal record.
+// Between two test users of CLIENTS a nested request, answered after a stream info of the
+// responder's own, carries that info, and an SDK service answers. At the first
 // hold, where JETSTREAM exports each inbox root whole to CLIENTS, each push consumer a client makes
 // today delivers into CLIENTS in today's form, under the root its connection takes: the store side
 // makes it, the client subscribes its deliver subject, and the stored message reaches the client.
@@ -251,6 +254,11 @@ func startTodayRig(t *testing.T, step natslayout.Step, clients []todayClient) *t
 			needed[call.stream] = true
 		}
 	}
+	if kinds[natsgrant.KindListener] {
+		for _, k := range todayOwnKeys(rigListener) {
+			needed[kvStream(k.bucket)] = true
+		}
+	}
 	watcher := &rigStatic{name: "fixture-today-watcher", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"layout.today.watcher"}, Subscribe: []string{">"}}}
 	d := &todayRig{
 		sides:     map[string]*rigClient{},
@@ -413,6 +421,9 @@ func (d *todayRig) drive(t *testing.T, step string, c todayClient) {
 		}
 	}
 	machine, root := d.identity(t, c)
+	if c.static && c.kind == natsgrant.KindListener {
+		t.Run("own-keys", func(t *testing.T) { d.ownKeyWrites(t, conn, grant, machine) })
+	}
 	if step != string(natslayout.StepContainment) {
 		d.pushesToday(t, conn, grant, c, machine)
 		return
@@ -428,6 +439,37 @@ func (d *todayRig) drive(t *testing.T, step string, c todayClient) {
 		t.Run("push/"+p.label, func(t *testing.T) { d.pushSwitched(t, d.connectUnder(t, c, todayPrefix(root, p.account)), p) })
 		t.Run("unswitched/"+p.label, func(t *testing.T) { d.pushUnswitched(t, conn, p) })
 	}
+}
+
+// todayOwnKey is a key a listener of machine writes that names that machine or a session, so no
+// reviewed row can carry it, with its bucket.
+type todayOwnKey struct{ bucket, key string }
+
+// todayOwnKeys are machine's lease, a session's last-seen key and a refusal record of machine's
+// durable.
+func todayOwnKeys(machine string) []todayOwnKey {
+	return []todayOwnKey{
+		{bus.ListenerStateBucket, bus.ListenerLeaseKey(machine)},
+		{bus.LastSeenBucket, bus.LastSeenPrefix + "s1"},
+		{bus.RefusalsBucket, bus.RefusalPrefix(bus.ListenerDurable(machine)) + "d1.s1"},
+	}
+}
+
+// ownKeyWrites: c, a static user of the listener's kind for machine, stores through CLIENTS'
+// imports each key of todayOwnKeys its rendered grant admits, its refusal record among them, and a
+// refusal record of another machine is refused it.
+func (d *todayRig) ownKeyWrites(t *testing.T, conn *rigClient, grant *clientsGrant, machine string) {
+	for _, k := range todayOwnKeys(machine) {
+		subject := "$KV." + k.bucket + "." + k.key
+		if k.bucket == bus.RefusalsBucket {
+			require.True(t, grant.admits(subject), "%s's grant refuses its own refusal record %s", machine, subject)
+		}
+		if grant.admits(subject) {
+			requireStored(t, conn.Conn, d.streams[kvStream(k.bucket)], subject)
+		}
+	}
+	other := "$KV." + bus.RefusalsBucket + "." + bus.RefusalPrefix(bus.ListenerDurable("another-machine")) + "d1.s1"
+	requireRefusedPublish(t, conn, other, conn.NewInbox(), []byte("refused"))
 }
 
 // pushesToday: at the first hold, where JETSTREAM exports each inbox root whole to CLIENTS, each

@@ -1,6 +1,7 @@
 # nats-refusals-key-writes-dropped: CLIENTS imports no key write of the refusal-history bucket, at either step, so the listener's own refusal record is not written.
 # package: ./infra/core/
-# must fail: TestTodaysOperationsWorkThroughCLIENTS
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-listener/own-keys
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener/own-keys
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -555,7 +555,7 @@
