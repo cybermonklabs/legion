@@ -28,6 +28,8 @@ const HOLD_WINDOW_MS = 3_000;
 
 const HostSchema = z.object({ pendingWork: z.boolean() });
 
+const ArmedSchema = z.object({ before: z.number(), after: z.number() });
+
 function conversation(turn: Turn): string {
   return JSON.stringify(turn.request.body.messages ?? null);
 }
@@ -124,6 +126,40 @@ test.skipIf(skip || !reportsWork)(
     expect(conversation(turn)).toContain(card);
     turn.reply([text("Read the held card.")]);
     await session.settled();
+  }
+);
+
+test.skipIf(skip || !reportsWork)(
+  "admission reports a timer the host manages as earliest_wakeup",
+  async () => {
+    const directory = socketScratch();
+    const armed = join(directory, "armed.json");
+    const timer = join(directory, "timer.ts");
+    await writeFile(
+      timer,
+      `export default function (pi) {
+  pi.on("session_start", async (_event, ctx) => {
+    const before = Date.now();
+    ctx.setTimeout(() => {}, 600000);
+    await Bun.write(${JSON.stringify(armed)}, JSON.stringify({ before, after: Date.now() }));
+  });
+}
+`
+    );
+    const { session, socket } = await bootActor([timer]);
+    await session.settled();
+    await session.until("the timer extension to arm", async () =>
+      (await Bun.file(armed).exists()) ? true : undefined
+    );
+    const { before, after } = ArmedSchema.parse(JSON.parse(await readFile(armed, "utf8")));
+    await session.until("the mailbox to attach", async () =>
+      (await admissionRequest(socket, "status")).mailbox_attached ? true : undefined
+    );
+    const wake = (await admissionRequest(socket, "status")).earliest_wakeup;
+    expect(wake).toBeGreaterThanOrEqual(before + 600_000);
+    expect(wake).toBeLessThanOrEqual(after + 600_000);
+    expect((await admissionRequest(socket, "close")).earliest_wakeup).toBe(wake);
+    await admissionRequest(socket, "open");
   }
 );
 
