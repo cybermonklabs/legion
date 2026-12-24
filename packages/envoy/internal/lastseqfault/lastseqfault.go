@@ -136,6 +136,7 @@ type Rig struct {
 
 	mu     sync.Mutex
 	broken []string
+	force  *budgetForcing
 }
 
 // The members a run uses: the stream's leader, and the member each contender connects to, so the
@@ -172,6 +173,7 @@ func start(t *testing.T) *Rig {
 func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	t.Helper()
 	rig := start(t)
+	rig.force = forceBudget(t, rig, c, run)
 	c.Provision(t, rig)
 	rig.Cluster.MoveAgreedStreamLeader(t, c.Stream, leaderMember)
 	a, b := c.Contenders(t, rig, run)
@@ -187,9 +189,15 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		}
 		wctx, cancel := context.WithTimeout(ctx, wait)
 		defer cancel()
+		if who == second {
+			rig.force.secondStarted(wctx)
+		}
 		who.answer = who.Write(wctx)
 		who.answeredAt = time.Now()
 		who.answered = true
+		if who == second {
+			rig.force.secondAnswered()
+		}
 		if who == second && run.Variant == PlantedSuccess && who.answer != nil {
 			who.planted = true
 		}
@@ -220,6 +228,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 					testnats.OnServer(rig.Cluster.Servers[leaderMember]))
 			}
 		}
+		rig.force.beforeRelease(t)
 	}
 
 	// Except at the BeforeReads placement, which only an AfterLanding case runs (trialSets), the
@@ -269,6 +278,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		wroteNothing = true
 	}
 	land := func() {
+		rig.force.beforeLanding(t)
 		write(first)
 		requireLanded(t, first)
 		acked = rig.Hooks.Mark()
@@ -487,6 +497,7 @@ func (r *Rig) clear(t *testing.T, c Case) {
 			t.Fatalf("make %s readable again: %v", path, err)
 		}
 	}
+	r.force.blocksRestored()
 	for _, srv := range r.Cluster.Servers {
 		if s := srv.NATSServer(); s != nil && !s.JetStreamEnabled() {
 			srv.Stop(t)
