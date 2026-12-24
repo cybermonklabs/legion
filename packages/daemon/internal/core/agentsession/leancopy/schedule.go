@@ -141,7 +141,7 @@ func ParseSchedule(text string) (agentsession.State, []agentsession.Event, error
 		if state, ok := strings.CutPrefix(line, "start "); ok && first {
 			b, err := hex.DecodeString(strings.TrimSpace(state))
 			if err == nil {
-				start, err = agentsession.Init(b)
+				start, err = agentsession.Init(agentsession.StateVersion, b)
 			}
 			if err != nil {
 				return start, nil, fmt.Errorf("line %d: the start state: %w", n+1, err)

@@ -91,7 +91,9 @@ func ReadRecord(path string) (*Record, error) {
 }
 
 // WriteRecord replaces the record at path whole, through a rename, so a reader in another process
-// sees the old record or the new one and never a part of either.
+// sees the old record or the new one and never a part of either. It does not sync: records may
+// live on tmpfs, and a host that loses power can leave a record old, missing or unreadable, which
+// recovery settles as a call that may have run or whose exit status is unknown.
 func WriteRecord(path string, rec *Record) error {
 	data, err := json.Marshal(rec)
 	if err != nil {
