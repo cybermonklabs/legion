@@ -376,6 +376,74 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 	return 0, nil
 }
 
+// BoundedOn is Bounded for call, a call on kv - a read, a write or a delete of its bucket, or any
+// run of them - that also ends when the connection kv's calls go out on is lost before call
+// answers: nats.go reports it dropped, or it is replaced by another its client dialled, closed, or
+// reconnected in place (connWatch). It then answers false with an error wrapping
+// ErrRequestLostWithConnection rather than waiting out ctx. nats.go's KV calls wait on its
+// shared response subscription until its own MaxWait and fail no request its connection drops
+// (it fails only the pending flushes, and only ForceReconnect and a close clear the requests),
+// and the server holds the old connection's subscriptions, the answer's route among them, until
+// it reads that connection's close, so the caller cannot tell whether an answer will come; the
+// caller sends it again on the connection once it is back. A ForceReconnect and a close of the
+// connection clear the requests, and nats.go fails the waiting call itself, with
+// nats.ErrDisconnected or nats.ErrConnectionClosed, before it reports the event: on a running
+// client that call is lost with its connection too, and BoundedOn answers it so, unanswered,
+// whichever of nats.go's answer and the watch's loss comes first (closedUnder). The close of a
+// client that was stopped (Close, Drain; lostOrClosed) answers nats.ErrConnectionClosed, which
+// callers read as lasting. A call of kv's own on a handle of a connection a running client has
+// replaced, which no client watches (watchOwnedConnection), answers the loss itself (watchedOn); a
+// call that reaches nats.go's handle some other way answers nats.go's own nats.ErrConnectionClosed,
+// answered. An answer that is a loss already, of a call made inside call through one of these
+// helpers or through a call of kv's own, which takes the same watch itself (watched), comes back as
+// it is, unanswered: the inner loss is read as BoundedOn's own, and is not wrapped a second time.
+//
+// Everything else is Bounded's: call starts only once kv's connection can take it, waiting within
+// ctx while nats.go reconnects it (awaitConnected), and a ctx that ends in that wait, or has ended
+// once it is over, starts no call and answers false with Bounded's ErrReconnecting or ctx's error
+// (endedUnsent). Once call has started, answered is false when ctx ended first, with ctx's error,
+// unless call's answer is ready when ctx ends, which wins as it does in Bounded (boundedBeside),
+// and the abandoned call runs on to its own end, so a write or a delete it sent may still land
+// after the caller has answered, exactly as one whose ctx ended may. A call lost with its
+// connection is not answered either, unless an answer of the call's own, and not nats.go's answer
+// for the loss, is ready when the loss is seen: the server may have taken it before its answer was
+// lost. A call answered nats.ErrConnectionClosed, a stopped client's or a replaced handle's, may
+// have been taken by the server too. Two things differ. A ctx that can never end: Bounded runs
+// call in the caller's goroutine then, with no wait for the connection, and BoundedOn waits for it
+// from another, since the connection can still end the wait. And an answer that is ctx's end alone,
+// once ctx has ended, is ctx's end rather than an answer (endedOnly): answered is false, with ctx's
+// error, as when the wait saw ctx end first. A call handed ctx, such as a read from the stream's
+// leader (ReadFromLeader, GetFromLeader), ends with that error at the moment ctx ends, so which of
+// the two the wait sees first is chance, and its caller's refusal reads the same either way. An
+// answer that carries another cause beside ctx's error, such as `bus: NATS is reconnecting:
+// context deadline exceeded`, is answered as before. A call made under a context its caller marks
+// as made under a lock (WithLockHeld), on a connection a client owns, waits for no connection:
+// while that connection is down it starts nothing and answers false with the loss at once, unsent,
+// naming that client, so the caller lets its lock go before it waits for the connection
+// (awaitConnectedFor, Reconnected). Every loss it answers is marked as a handle's on kv's
+// connection (onHandle), so Reconnected also waits for the reconnect hook that moves the caller's
+// handle off a connection the client has replaced.
+//
+// The watch is the one of the client that owns the connection kv was opened on (watchConnection);
+// a handle whose connection no client serves with - one a test opened on its own, or one its
+// client has since replaced, which is closed, so nats.go fails a call on it at once - is waited
+// for as Bounded waits. The watch is taken as BoundedOnConnection takes its own (boundedBeside),
+// on a goroutine of its own beside call, which starts at once, so the wait ends at ctx's end
+// whatever taking the watch costs: the owner's watch reads its connection's reconnect count, and
+// the first watch of a connection registers its life's status listener, each of which waits for
+// nats.go's connection lock, and nats.go holds that lock through a reconnect's dial and
+// handshake. Two things keep a read off another client's held handshake, and either one is
+// enough: the watch beside call, and finding the owner (clientOwning), which takes no client's
+// lock and reads each live client's copy of its connection. Client.ResendRefusedCore, the send the
+// listener's self-health probe makes of its role lane when it finds the lane inactive
+// (cmd/listener's checkRoleLane), holds its client's lock while it reads the connection's status
+// through nats.go's connection lock; Client.CoreSubOK, which /healthz asks of that lane, and the
+// recovery's subscriptionsHealthy read that status with the lock released (connOpen). A lookup
+// that took each live client's lock in turn, with the watch taken on the caller's goroutine, would
+// keep call from starting until that client's held handshake ended, up to its connect timeout
+// (connectTimeout, 5 s), past the caller's bound: the listener's role lane reads a claim within
+// 2 s (TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake). A drop after call sent its
+// request is seen however late that watch is taken (boundedBeside).
 func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) (T, bool, error) {
 	conn := kv.Conn()
 	if conn == nil {
@@ -390,7 +458,7 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 			return zero, false, endedUnsent(ctx, conn)
 		}
 	}
-	value, answered, err := boundedBeside(ctx, func() *slog.Logger { return loggerOwning(conn) }, func() connWatch {
+	value, answered, err := boundedBeside(ctx, func() *slog.Logger { return loggerOwning(conn) }, watchBefore(clientOwning(conn), conn), func() connWatch {
 		watch, _ := watchOwnedConnection(conn)
 		return watch
 	}, call)
@@ -406,6 +474,38 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 	return awaitConnected(ctx, conn)
 }
 
+// BoundedOnConnection is BoundedOn for a call on client's connection, the one client serves with
+// as the call starts, from a caller that holds the client rather than a handle opened on that
+// connection: a call that reaches its bucket through a handle it opens itself (roles.Buckets opens
+// its handle inside the read it bounds), or any other JetStream call. A client with no connection
+// is waited for as Bounded waits. A panic in call reaches the caller as one in Bounded's call
+// does, its stack logged to client's logger.
+//
+// call starts only once client's connection can take it. A call made while nats.go reconnects that
+// connection waits for it within ctx (Client.ensureConnWithContext), as BoundedOn's does, and a ctx
+// that ends in that wait starts no call and answers false with `bus: NATS is reconnecting` and
+// ctx's error. A call made on a closed connection starts once the client has replaced it with one
+// dialled within ctx (connectWithContext), where BoundedOn's call starts at once and fails on its
+// own (awaitConnected). A replacement that fails answers false with its own error: ctx's error when
+// ctx ends during the dial (connectTrying), or the dial's error. On a stopped client whose
+// connection is no longer live it answers false with errStopped and nats.ErrConnectionClosed
+// (closedIfStopped). The wait reads the connection's state within ctx (readWithin), and that read
+// waits for nats.go's connection lock, which nats.go holds through a reconnect's dial and
+// handshake: a roles.Buckets read made during a held handshake begins no bucket's open and answers
+// its caller at its own bound
+// (TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock). A ctx that can
+// never end waits for no connection, as BoundedOn's does. On a client that answers a request made
+// while its connection is down with the loss at once (withLossAtOnce), and under a context its
+// caller marks as made under a lock (WithLockHeld), a call made then starts nothing and answers
+// false with the loss, unsent, rather than wait (connForRequest). A connection that drops again
+// after the wait refuses the call itself, which a KeyValue call names ErrReconnecting (kvAnswer).
+//
+// Once the call has started, as BoundedOn does, it reads no state of nats.go's on the caller's
+// goroutine: the watch's reconnect count and its connection's life (watchConnection) and each read
+// of whether the connection is lost at a connection event (connWatch.lostAtEvent) wait for
+// nats.go's connection lock. So the watch is taken on a goroutine of its own beside call and read
+// on another (connWatch.bound), and the wait ends at ctx's end however long nats.go holds that
+// lock (boundedBeside).
 func BoundedOnConnection[T any](ctx context.Context, client *Client, call func() (T, error)) (T, bool, error) {
 	if ctx.Done() != nil && client.Connection() != nil {
 		if err := client.connForRequest(ctx); err != nil {
@@ -413,10 +513,15 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 			return zero, false, closedIfStopped(err)
 		}
 	}
-	return boundedBeside(ctx, client.log, client.watchConnection, call)
+	return boundedBeside(ctx, client.log, watchBefore(client, client.Connection()), func() connWatch {
+		if client.jetStreamWatchTaken != nil {
+			client.jetStreamWatchTaken()
+		}
+		return client.watchConnection()
+	}, call)
 }
 
-func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, watch func() connWatch, call func() (T, error)) (T, bool, error) {
+func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, first connWatch, watch func() connWatch, call func() (T, error)) (T, bool, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
 		return zero, false, err
@@ -425,10 +530,19 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, watch fu
 	go func() { watches <- watch() }()
 	pending := (<-chan connWatch)(watches)
 	run := startBounded(call)
-	var lost <-chan struct{}
 	var followed connWatch
+	var lost <-chan struct{}
 	stop := func() {}
 	defer func() { stop() }()
+	follow := func(w connWatch) {
+		stop()
+		var bounded context.Context
+		bounded, stop = w.bound(ctx)
+		followed, lost = w, bounded.Done()
+	}
+	if first.conn != nil {
+		follow(first)
+	}
 	answered := func(got boundedAnswer[T]) (T, bool, error) {
 		got.raise(log)
 		if ended := ctx.Err(); ended != nil && endedOnly(got.err, ended) {
@@ -440,7 +554,9 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, watch fu
 		}
 		if pending != nil && ctx.Err() == nil && closeAnswer(got.err) {
 			select {
-			case followed = <-pending:
+			case taken := <-pending:
+				followed, _ = followed.takenOver(taken)
+			case <-followed.life:
 			case <-ctx.Done():
 			}
 			pending = nil
@@ -464,12 +580,9 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, watch fu
 			return zero, false, run.leave(log, ctx.Err())
 		case taken := <-pending:
 			pending = nil
-			if taken.conn == nil {
-				continue
+			if next, ok := followed.takenOver(taken); ok {
+				follow(next)
 			}
-			var bounded context.Context
-			bounded, stop = taken.bound(ctx)
-			followed, lost = taken, bounded.Done()
 		case <-lost:
 			if got, ok := run.ready(); ok {
 				return answered(got)
@@ -481,6 +594,30 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, watch fu
 			return zero, false, run.leave(log, err)
 		}
 	}
+}
+
+func watchBefore(owner *Client, conn *nats.Conn) connWatch {
+	if owner == nil {
+		return connWatch{}
+	}
+	life := followedLife(conn)
+	if life == nil {
+		return connWatch{}
+	}
+	return connWatch{client: owner, conn: conn, life: life}
+}
+
+func (w connWatch) takenOver(taken connWatch) (connWatch, bool) {
+	switch {
+	case taken.conn == nil:
+		return w, false
+	case w.conn == nil:
+		return taken, true
+	case taken.conn != w.conn || !lifeCurrent(w.life):
+		return w, false
+	}
+	taken.life = w.life
+	return taken, true
 }
 
 var wordsOnly = reflect.TypeOf(fmt.Errorf("%w", context.Canceled))

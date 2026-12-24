@@ -11,19 +11,27 @@ export interface IntersectionControl {
   readonly observed: () => readonly Element[];
   readonly show: (element: Element, placement?: Placement) => void;
   readonly hide: (element: Element) => void;
+  readonly away: (element: Element, screens: number, scroller: Element) => void;
   readonly restore: () => void;
 }
 
-export function installIntersectionObserver(): IntersectionControl {
+export function installIntersectionObserver(
+  initial?: (target: Element) => Placement | undefined
+): IntersectionControl {
   const original = globalThis.IntersectionObserver;
   const live = new Set<ObserverStub>();
 
   class ObserverStub {
     readonly targets = new Set<Element>();
     readonly callback: IntersectionObserverCallback;
+    readonly reach: number;
+    readonly root: Element | null;
 
-    constructor(callback: IntersectionObserverCallback) {
+    constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
       this.callback = callback;
+      const margin = /^(-?\d+(?:\.\d+)?)%/.exec(options?.rootMargin ?? "");
+      this.reach = margin === null ? 0 : Number(margin[1]) / 100;
+      this.root = options?.root instanceof Element ? options.root : null;
       live.add(this);
     }
 
@@ -34,6 +42,12 @@ export function installIntersectionObserver(): IntersectionControl {
 
     observe(target: Element): void {
       this.targets.add(target);
+      const placement = initial?.(target);
+      if (placement !== undefined) {
+        queueMicrotask(() => {
+          if (this.targets.has(target)) report(target, placement);
+        });
+      }
     }
 
     takeRecords(): IntersectionObserverEntry[] {
@@ -45,12 +59,18 @@ export function installIntersectionObserver(): IntersectionControl {
     }
   }
 
-  const report = (element: Element, placement: Placement | undefined) => {
+  const report = (
+    element: Element,
+    placement: Placement | undefined,
+    inside: (observer: ObserverStub) => boolean = () => true
+  ) => {
     const height = placement?.height ?? 100;
     const screen = placement?.screen ?? 800;
-    const visible = placement === undefined ? height : (placement.visible ?? height);
+    const shown = placement === undefined ? height : (placement.visible ?? height);
     for (const observer of [...live]) {
       if (!observer.targets.has(element)) continue;
+      const inRoot = observer.root === null || observer.root.contains(element);
+      const visible = inRoot && inside(observer) ? shown : 0;
       const entry = {
         boundingClientRect: { height },
         intersectionRatio: height === 0 ? 0 : visible / height,
@@ -65,6 +85,10 @@ export function installIntersectionObserver(): IntersectionControl {
 
   globalThis.IntersectionObserver = ObserverStub as unknown as typeof IntersectionObserver;
   return {
+    away: (element, screens, scroller) =>
+      report(element, undefined, (observer) =>
+        observer.root === scroller ? screens <= observer.reach : screens <= 0
+      ),
     hide: (element) => report(element, { visible: 0 }),
     observed: () => [...live].flatMap((observer) => [...observer.targets]),
     restore: () => {

@@ -37,12 +37,12 @@ func (f jsFamily) Info(ctx context.Context, name string) (*jetstream.ConsumerInf
 	return consumer.CachedInfo(), nil
 }
 
-func (f jsFamily) Delete(ctx context.Context, name string) error {
+func (f jsFamily) Delete(ctx context.Context, name string) (bool, error) {
 	err := f.js.DeleteConsumer(ctx, testStream, name)
 	if errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return nil
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }
 
 func (f jsFamily) create(logical string) CreateFunc {
@@ -95,7 +95,7 @@ func newLiveStoreAt(t *testing.T, uri string, state *StoreState, replicas int) *
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +346,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		if _, err := control(ctx, "s-ses-control", Start{Seq: 1}); err != nil {
 			t.Fatal(err)
 		}
-		if err := live.family.Delete(ctx, "s-ses-control"); err != nil {
+		if _, err := live.family.Delete(ctx, "s-ses-control"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -444,7 +444,7 @@ func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
 			t.Fatalf("round %d: %d writes and %d conflicts, want one of each", round, wrote, conflicts)
 		}
 	}
-	adminJS, err := jetstream.New(admin)
+	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -468,7 +468,7 @@ func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, jetstream.WithDefaultTimeout(5*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}

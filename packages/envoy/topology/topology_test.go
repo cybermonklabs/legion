@@ -7,7 +7,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/topology"
@@ -29,25 +28,31 @@ func TestTheBrokerDeliversCIUpdatesOnlyToTheirOwnLane(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dispatch := bus.DispatchCIDurableConfig()
+	if _, err := js.AddConsumer(bus.Stream, &dispatch); err != nil {
+		t.Fatalf("create %s: %v", dispatch.Durable, err)
+	}
 	for _, lane := range []struct{ stream, durable, filter, subject string }{
-		{"ENVOY_CI_REVISIONS", "dispatch-ci-revisions", "envoy.ci.revisions.>", cievidence.HeadSubject(cievidence.Head{Owner: "example", Repo: "legion", SHA: "abc"})},
+		{bus.Stream, dispatch.Durable, "", "notifications.github.example.legion.ci.receipt"},
 		{"ENVOY_CI_EVENTS", "clickhouse-ci", "notifications.ci.>", "notifications.ci.example.legion.workflow_job"},
 	} {
 		t.Run(lane.durable, func(t *testing.T) {
-			row := rowNamed(t, lane.stream)
-			if row.Stream == nil {
-				t.Fatalf("%s is not a stream", lane.stream)
-			}
-			config := *row.Stream
-			config.Replicas = 1
-			if _, err := js.AddStream(&config); err != nil {
-				t.Fatalf("create %s alongside notifications: %v", lane.stream, err)
-			}
-			for _, consumer := range row.Consumers {
-				config := consumer.Config
+			if lane.stream != bus.Stream {
+				row := rowNamed(t, lane.stream)
+				if row.Stream == nil {
+					t.Fatalf("%s is not a stream", lane.stream)
+				}
+				config := *row.Stream
 				config.Replicas = 1
-				if _, err := js.AddConsumer(lane.stream, &config); err != nil {
-					t.Fatalf("create %s: %v", config.Durable, err)
+				if _, err := js.AddStream(&config); err != nil {
+					t.Fatalf("create %s alongside notifications: %v", lane.stream, err)
+				}
+				for _, consumer := range row.Consumers {
+					config := consumer.Config
+					config.Replicas = 1
+					if _, err := js.AddConsumer(lane.stream, &config); err != nil {
+						t.Fatalf("create %s: %v", config.Durable, err)
+					}
 				}
 			}
 			sub, err := js.PullSubscribe(lane.filter, lane.durable, nats.Bind(lane.stream, lane.durable))

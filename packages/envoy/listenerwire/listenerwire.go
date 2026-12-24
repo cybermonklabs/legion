@@ -1,3 +1,40 @@
+// Package listenerwire holds the bodies of the Envoy listener's HTTP API that its Go clients send
+// and read: the requests of POST /v1/interests/subscribe, POST /v1/messages/send, POST
+// /v1/messages/publish, POST /v1/interests/unsubscribe, POST /v1/roles/set, the PUT routes of
+// /v1/legion/agents and PUT /v1/legion/projects/<legion_project>, the answers of those but POST
+// /v1/roles/set, whose answer no Go client reads, and of GET /v1/sessions, GET
+// /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
+// /v1/legion/agents and DELETE /v1/sessions/<session_id>, GET /healthz's answer, the hand-off the
+// listener publishes for a stopped Legion agent's daemon (LegionHandoff) and the subject it
+// publishes it on (LegionHandoffSubject), and the envelope and the states they carry. The
+// listener (cmd/listener) writes and reads these types, and so does
+// each of its Go clients: the broker's wake (internal/cipher/wake), Dispatch's client
+// (internal/dispatch/envoy), the load-test harness's listener client (loadtest/listenerclient), the
+// refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
+// Legion daemon's publisher, controller probe and agent registry writer, which are another module
+// and so need this package public. LegionHandoff is not an HTTP body: the listener publishes it on
+// the bus for a prospective daemon hand-off reader; no daemon opens that reader yet.
+//
+// It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
+// client links nothing of the server by reading its bodies, and clients_test.go holds each of those
+// clients to these types: one that encodes or decodes a body of its own, even one field of one,
+// fails it. The load-test harness's main package also calls Dispatch, NATS and Cloud SQL, so the
+// test reads its listener client instead, and holds the main package to naming no listener route
+// of its own.
+//
+// A request's fields are omitempty but where the listener reads an absent field differently from
+// an empty one: the listener only decodes a request, so each client sends the fields it sets. A
+// field whose absence the listener reads differently is a pointer, written whenever the client
+// sets it (MessageBody.Payload and Handoff, PublishRequest.Keep and DispatchPost,
+// SubscribeDelivery.Resume, SubscribeResume.Seq, RoleSetRequest.IfClaimRevision and
+// LegionProjectRequest.Answering), raw JSON that is nil when the client sets nothing
+// (RoleSetRequest.IfHolderSessionID, where an explicit null differs from an absent field), or
+// carries no omitempty, so an empty value arrives as the empty value it is
+// (SubscribeRequest.Topics and Capabilities). An answer's fields carry the tags the listener has
+// always written them with.
+// LegionAgentEntry is both: the daemon's registry writes send it and the registry's reads answer
+// it, so its fields the daemon leaves out are omitempty, and the listener writes each of them on
+// every answer it gives (recorded_at).
 package listenerwire
 
 import (
@@ -89,10 +126,17 @@ type MessageBody struct {
 
 type SendRequest struct {
 	MessageBody
-	TargetSession string `json:"target_session,omitempty"`
-	ConnectedOnly bool   `json:"connected_only,omitempty"`
-	Role          string `json:"role,omitempty"`
-	KeepFor       string `json:"keep_for,omitempty"`
+	TargetSession string      `json:"target_session,omitempty"`
+	ConnectedOnly bool        `json:"connected_only,omitempty"`
+	DirectSend    *DirectSend `json:"direct_send,omitempty"`
+	Role          string      `json:"role,omitempty"`
+	KeepFor       string      `json:"keep_for,omitempty"`
+}
+
+// DirectSend names the exact Dispatch attempt, independently of its mode's deduplication key.
+type DirectSend struct {
+	MessageID string `json:"message_id"`
+	Attempt   int    `json:"attempt"`
 }
 
 type PublishRequest struct {
@@ -313,6 +357,21 @@ type UnsubscribeResponse struct {
 	RoleRefusals []RoleEffectRefusal `json:"role_refusals,omitempty"`
 }
 
+// RoleSetRequest is the body of POST /v1/roles/set and of its conditional route, POST
+// /v1/roles/set-if-holder: a session's claim of a role. The listener trims SessionID, Role,
+// PreviousSessionID and ClientInstanceID before it reads them, and refuses a claim that names no
+// session or no role (400). Its 200 answers the claimant's interest record with the claim's
+// warnings, which no Go client reads.
+type RoleSetRequest struct {
+	SessionID         string          `json:"session_id,omitempty"`
+	Role              string          `json:"role,omitempty"`
+	Soft              bool            `json:"soft,omitempty"`
+	PreviousSessionID string          `json:"previous_session_id,omitempty"`
+	IfClaimRevision   *uint64         `json:"if_claim_revision,omitempty"`
+	IfHolderSessionID json.RawMessage `json:"if_holder_session_id,omitempty"`
+	ClientInstanceID  string          `json:"client_instance_id,omitempty"`
+}
+
 type RoleHolder struct {
 	Capabilities     []string     `json:"capabilities"`
 	ClaimRevision    uint64       `json:"claim_revision"`
@@ -421,12 +480,19 @@ func LegionHandoffSubject(project, session string) string {
 }
 
 const (
-	HealthStarting  = "starting"
-	HealthNotReady  = "not_ready"
-	HealthHealthy   = "healthy"
-	HealthDegraded  = "degraded"
+	// HealthStarting: the pod does not serve yet.
+	HealthStarting = "starting"
+	// HealthNotReady (503): the pod has not bound its durable because its selection state refuses
+	// every call.
+	HealthNotReady = "not_ready"
+	// HealthHealthy (200): every dependency answers.
+	HealthHealthy = "healthy"
+	// HealthDegraded (200): the pod serves, and Error names what it reports.
+	HealthDegraded = "degraded"
+	// HealthUnhealthy (503): a fault the pod does not repair by serving, named in Error.
 	HealthUnhealthy = "unhealthy"
-	HealthWaiting   = "waiting"
+	// HealthWaiting (503): the pod awaits one or more copied buckets, named in MissingBuckets.
+	HealthWaiting = "waiting"
 )
 
 type Health struct {

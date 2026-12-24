@@ -1,47 +1,47 @@
+// Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
+// source of its settings (Declared). No serving program makes these stores for itself but the
+// webhook listener, which creates the CI events stream and ClickHouse's durable when the hub lacks
+// them. Each call to Declared returns fresh values that callers may change.
+//
+// The package imports the standard library, nats.go and legiontasks for the task bucket's name,
+// and nothing else of the Envoy module. natsgrant builds the topology service's grant from this
+// table and imports internal/bus, and internal/bus takes the listener state bucket's name from
+// here, so an import of either package would make a cycle.
 package topology
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/legiontasks"
 )
 
+// The names of the stores the table declares.
 const (
-	CIRevisionsStream          = cievidence.RevisionsStream
-	CIRevisionsSubjectPrefix   = cievidence.RevisionsSubjectPrefix
-	DispatchCIRevisionsDurable = cievidence.DispatchDurable
-	ListenerStateBucket        = "envoy_listener"
-	PrivateProjectsBucket      = "envoy_private_projects"
-	MeasureStream              = "ENVOY_MEASURE"
-	CIEventsStream             = "ENVOY_CI_EVENTS"
-	CIEventsSubjects           = "notifications.ci.>"
-	ClickHouseCIDurable        = "clickhouse-ci"
+	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
+	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
+	ListenerStateBucket = "envoy_listener"
+	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
+	PrivateProjectsBucket = "envoy_private_projects"
+	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
+	// publishes on.
+	MeasureStream = "ENVOY_MEASURE"
+	// CIEventsStream is the CI lane's stream: each GitHub workflow_job and workflow_run delivery,
+	// of every action, the webhook listener takes, GitHub's body whole in its envelope, on
+	// CIEventsSubjects. Until the provisioning Job applies this table, the webhook listener
+	// creates it when it is absent and never changes it (cmd/listener, ENVOY_CI_LANE).
+	CIEventsStream = "ENVOY_CI_EVENTS"
+	// CIEventsSubjects is CIEventsStream's one subject, the CI lane's family
+	// notifications.ci.<owner>.<repo>.<kind> (contracts.CITopicPrefix), which the notification
+	// stream does not capture.
+	CIEventsSubjects = "notifications.ci.>"
+	// ClickHouseCIDurable is ClickHouse's durable pull consumer of CIEventsStream, which the
+	// webhook listener creates when it is absent and never changes.
+	ClickHouseCIDurable = "clickhouse-ci"
 )
-
-const ciRevisionsSubjects = cievidence.RevisionsSubjects
 
 const measureSubjects = "envoy-measure.>"
-
-const Version = "1"
-
-const (
-	VersionMetadataKey = "envoy.topology.version"
-	InputsMetadataKey  = "envoy.topology.inputs"
-)
-
-const noInputs = "{}"
-
-func InputsDigest() string {
-	sum := sha256.Sum256([]byte(noInputs))
-	return "sha256:" + hex.EncodeToString(sum[:])
-}
-
-const revisionsMaxBytes = 48_424 << 20
 
 const measureMaxBytes = 1 << 20
 
@@ -58,10 +58,9 @@ type Store struct {
 }
 
 type Consumer struct {
-	Config       nats.ConsumerConfig
-	Owner        string
-	Source       string
-	FreshlyNamed bool
+	Config nats.ConsumerConfig
+	Owner  string
+	Source string
 }
 
 type ByteLimit struct {
@@ -80,9 +79,13 @@ type Load struct {
 
 const (
 	FromPrometheus = "Managed Prometheus"
-	FromBigQuery   = "BigQuery"
-	FromLogs       = "logs"
-	FromModel      = "model"
+	// FromBigQuery is BigQuery, read by a SQL query.
+	FromBigQuery = "BigQuery"
+	// FromLogs is a program's log lines, read by a log query.
+	FromLogs = "logs"
+	// FromModel is a model of a value no source holds yet, such as a test that stores an example
+	// as the deployed program would.
+	FromModel = "model"
 )
 
 type Reading struct {
@@ -90,32 +93,6 @@ type Reading struct {
 	Source      string
 	Query       string
 	EvaluatedAt time.Time
-}
-
-var readingsTakenAt = time.Unix(1796845598, 0).UTC()
-
-func ciRevisionsLimit() *ByteLimit {
-	return &ByteLimit{
-		Loads: []Load{{
-			Kind: "revision",
-			Size: Reading{
-				Value:       "11652.436880503144",
-				Source:      FromPrometheus,
-				Query:       `max by (stream_name) (max_over_time((nats_stream_total_bytes{namespace="envoy",stream_name="KV_envoy_ci_state"} / nats_stream_total_messages{namespace="envoy",stream_name="KV_envoy_ci_state"})[7d:1h]))`,
-				EvaluatedAt: readingsTakenAt,
-			},
-			Rate: Reading{
-				Value:       "84.73025210084033",
-				Source:      FromPrometheus,
-				Query:       `max by (stream_name) (max_over_time(rate(nats_stream_last_seq{namespace="envoy",stream_name="KV_envoy_ci_state"}[1h])[7d:1h]))`,
-				EvaluatedAt: readingsTakenAt,
-			},
-		}},
-		Multiplier: 10,
-		Budget:     time.Hour,
-		Fill:       0.7,
-		Source:     "dispatch://INFRA-8492/spec#b-rev-limit, from dispatch://INFRA-7052/spec#b-storage-bytes",
-	}
 }
 
 func ciEventsLimit() *ByteLimit {
@@ -162,35 +139,6 @@ func ciEventsLimit() *ByteLimit {
 func Declared() []Store {
 	intake := Intake(IntakeCopies)
 	return []Store{
-		{
-			Stream: &nats.StreamConfig{
-				Name:       CIRevisionsStream,
-				Subjects:   []string{ciRevisionsSubjects},
-				Retention:  nats.InterestPolicy,
-				Storage:    nats.FileStorage,
-				Replicas:   3,
-				Discard:    nats.DiscardNew,
-				MaxAge:     0,
-				Duplicates: 2 * time.Minute,
-				MaxBytes:   revisionsMaxBytes,
-				Metadata:   map[string]string{VersionMetadataKey: Version, InputsMetadataKey: InputsDigest()},
-			},
-			Consumers: []Consumer{{
-				Config: nats.ConsumerConfig{
-					Durable:       DispatchCIRevisionsDurable,
-					AckPolicy:     nats.AckExplicitPolicy,
-					FilterSubject: ciRevisionsSubjects,
-					AckWait:       2 * time.Minute,
-					Replicas:      3,
-				},
-				Owner:        "dispatch://INFRA-7399",
-				Source:       `dispatch://INFRA-7399/spec, Design, "The consumer", item 2`,
-				FreshlyNamed: true,
-			}},
-			Owner:  "dispatch://INFRA-7052",
-			Source: "dispatch://INFRA-8492/spec#b-rev-table, from dispatch://INFRA-7052/spec#b-storage-provisioning; the byte limit is Limit's",
-			Limit:  ciRevisionsLimit(),
-		},
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   ListenerStateBucket,

@@ -319,9 +319,9 @@ func TestTheWebhookListenerStoresEachWorkflowJobOnceOnTheCILane(t *testing.T) {
 	hub, credential := startCalloutCILaneHub(t, machineID)
 	listener := startCILaneListener(t, hub.url, machineID, false, append(credential, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)...)
 
-	differences, owed, err := reconcile.Check(testwait.Context(t), hub.conn, []topology.Store{ciEventsRow(t)}, reconcile.FixedNames)
-	if err != nil || len(differences) != 0 || len(owed) != 0 {
-		t.Fatalf("the table's check of %s after the listener's start finds %v and owes %v (%v), want no difference", ciLaneStreamName, differences, owed, err)
+	differences, err := reconcile.Check(testwait.Context(t), hub.conn, []topology.Store{ciEventsRow(t)})
+	if err != nil || len(differences) != 0 {
+		t.Fatalf("the table's check of %s after the listener's start finds %v (%v), want no difference", ciLaneStreamName, differences, err)
 	}
 
 	sent := map[string][]byte{}

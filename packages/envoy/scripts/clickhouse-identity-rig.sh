@@ -28,7 +28,7 @@ if [ "$#" -ne 0 ]; then
 fi
 
 : "${RIG_DIR:?RIG_DIR names the work directory the ClickHouse server reads too}"
-NATS_SERVER="${RIG_NATS_SERVER:?RIG_NATS_SERVER names nats-server, the one packages/envoy links}"
+NATS_SERVER="${RIG_NATS_SERVER:-nats-server}"
 CALLOUTD="${RIG_CALLOUTD:?RIG_CALLOUTD names calloutd}"
 RIG="${RIG_CLICKHOUSERIG:?RIG_CLICKHOUSERIG names clickhouserig}"
 RP="${RIG_REDPANDA_CONNECT:?RIG_REDPANDA_CONNECT names redpanda-connect, the reader}"

@@ -16,6 +16,8 @@ func WithCICopies(on bool) GitHubOption {
 	return func(o *githubOptions) { o.ciCopies = on }
 }
 
+// WithStatusApp names the App whose webhook may record and copy commit statuses.
+// An empty App ID disables both paths for statuses.
 func WithStatusApp(appID string) GitHubOption {
 	return func(o *githubOptions) { o.statusApp = appID }
 }
