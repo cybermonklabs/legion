@@ -1,3 +1,9 @@
+/**
+ *
+ *
+ *
+ */
+
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -43,7 +49,12 @@ import {
   storedForRecord,
   treeOf,
 } from "./shadow";
-import { holdDocumentLock, type StoreGate } from "./store-gate";
+import {
+  holdDocumentLock,
+  receivedWhileHeld,
+  roomAppendsWaiting,
+  type StoreGate,
+} from "./store-gate";
 import {
   admissionOf,
   appendParked,
@@ -188,10 +199,6 @@ async function apiStep(driving: Driving): Promise<void> {
   note(driving, "the API write answered", { process: at });
 }
 
-function holdsAll(probe: RoomProbe, updates: readonly Uint8Array[]): boolean {
-  return updates.every((update) => probe.holds(update));
-}
-
 async function releaseInOrder(driving: Driving): Promise<void> {
   const { order } = driving.run;
   switch (order) {
@@ -248,32 +255,41 @@ async function bothLocal(driving: Driving): Promise<void> {
   release(driving, "B", "out");
   const roomA = probeOf(driving, "A");
   const roomB = probeOf(driving, "B");
-  await expect
-    .poll(() => holdsAll(roomA, a) && holdsAll(roomB, b), {
+  const holdsAny = (probe: RoomProbe, updates: readonly Uint8Array[]) =>
+    updates.some((update) => probe.holds(update));
+  const received = await receivedWhileHeld(
+    driving.artifactId,
+    2,
+    {
       intervals: [50, 100, 250, 500],
-      message: "each room held its own writer's updates while the lock held storage",
+      message: "each process's room took its writer's updates while the lock held storage",
       timeout: remaining(driving, 30_000),
+    },
+    () => ({
+      aHoldsA: holdsAny(roomA, a),
+      aHoldsB: holdsAny(roomA, b),
+      bHoldsA: holdsAny(roomB, a),
+      bHoldsB: holdsAny(roomB, b),
     })
-    .toBe(true);
-  const observed = {
-    aHoldsB: holdsAll(roomA, b),
-    aHoldsOwn: holdsAll(roomA, a),
-    bHoldsA: holdsAll(roomB, a),
-    bHoldsOwn: holdsAll(roomB, b),
-  };
+  );
   const locked = await readStored(driving.artifactId);
   const storedAtSeed = sameStored(seed, locked);
   note(driving, "observed both rooms under the lock", {
-    ...observed,
+    ...received,
+    appendsWaiting: await roomAppendsWaiting(driving.artifactId),
     lockedHead: locked.head,
     lockedRows: locked.rows.length,
     seedHead: seed.head,
     seedRows: seed.rows.length,
     storedAtSeed,
   });
-  if (observed.aHoldsB || observed.bHoldsA || !storedAtSeed) {
-    const why = JSON.stringify({ ...observed, storedAtSeed });
-    throw new Error(`the both-local schedule was not exercised: ${why}`);
+  if (Object.values(received).some(Boolean)) {
+    throw new Error(
+      `an observer received a writer's update while the lock held its store: ${JSON.stringify(received)}`
+    );
+  }
+  if (!storedAtSeed) {
+    throw new Error("the both-local schedule was not exercised: the store moved past the seed");
   }
   await gate.commit();
   note(driving, "committed the lock holder's transaction", { gate: gate.events });
@@ -299,44 +315,71 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
   const prepared = stepOf(driving, "api");
   await armAppendPause(driving.artifactId, api);
   note(driving, "armed the API process's after-first-append pause", { process: api });
-  const write = prepared
-    .run({ artifactId: driving.artifactId, issueKey: driving.issueKey, process: api })
-    .then(
-      () => undefined,
-      (error: unknown) => error
+  let paused = true;
+  try {
+    const write = prepared
+      .run({ artifactId: driving.artifactId, issueKey: driving.issueKey, process: api })
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      );
+    const parked = await appendParked(driving.artifactId, api, "30s");
+    note(driving, "the API write parked", { parked });
+    if (!parked) {
+      throw new Error(
+        `the page-before-api schedule was not exercised: no API write parked on ${api}`
+      );
+    }
+    release(driving, "B", "out");
+    const room = probeOf(driving, "B");
+    const updates = driving.held.get("B") ?? [];
+    const received = await receivedWhileHeld(
+      driving.artifactId,
+      1,
+      {
+        intervals: [50, 100, 250, 500],
+        message: "the page's room took its updates while the API write was parked",
+        timeout: remaining(driving, 30_000),
+      },
+      () => updates.filter((update) => room.holds(update)).length
     );
-  const parked = await appendParked(driving.artifactId, api, "30s");
-  note(driving, "the API write parked", { parked });
-  if (!parked) {
-    await releaseAppendPause(driving.artifactId, api);
-    const why = `no API write parked on ${api}`;
-    throw new Error(`the page-before-api schedule was not exercised: ${why}`);
-  }
-  release(driving, "B", "out");
-  const room = probeOf(driving, "B");
-  const updates = driving.held.get("B") ?? [];
-  await expect
-    .poll(() => holdsAll(room, updates), {
-      intervals: [50, 100, 250, 500],
-      message: "the page's room held its updates while the API write was parked",
-      timeout: remaining(driving, 30_000),
-    })
-    .toBe(true);
-  const effect = apiEffect(prepared.step, room.tree());
-  note(driving, "observed the page's room before the API write", { apiStep: effect });
-  note(driving, "released the API process's pause", {
-    parked: await releaseAppendPause(driving.artifactId, api),
-  });
-  const failed = await write;
-  if (failed !== undefined) throw failed;
-  note(driving, "the API write answered", { process: api });
-  if (effect === "present") {
-    throw new Error(
-      "the page-before-api schedule was not exercised: the page's room showed the API's step " +
-        "while its write was parked"
+    const effect = apiEffect(prepared.step, room.tree());
+    note(driving, "observed the page's room before the API write", {
+      apiStep: effect,
+      appendsWaiting: await roomAppendsWaiting(driving.artifactId),
+      received,
+    });
+    if (received > 0) {
+      throw new Error(
+        `the observer on the page's process received ${received} of the page's ${updates.length} ` +
+          "updates while the parked API write held their store"
+      );
+    }
+    paused = false;
+    note(driving, "released the API process's pause", {
+      parked: await releaseAppendPause(driving.artifactId, api),
+    });
+    const failed = await write;
+    if (failed !== undefined) throw failed;
+    note(driving, "the API write answered", { process: api });
+    if (effect === "present") {
+      throw new Error(
+        "the page-before-api schedule was not exercised: the page's room showed the API's step " +
+          "while its write was parked"
+      );
+    }
+    note(
+      driving,
+      "B's append",
+      await appended(driving, updates, driving.pages.get("B")?.wire, "B")
     );
+    release(driving, "B", "in");
+  } finally {
+    if (paused) {
+      const parked = await releaseAppendPause(driving.artifactId, api).catch(describe);
+      note(driving, "released the API process's pause after the order failed", { parked });
+    }
   }
-  release(driving, "B", "in");
 }
 
 async function readPage(

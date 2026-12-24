@@ -340,6 +340,9 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			}
 		}()
 	}
+	if fact.BaseOnly {
+		return intake.Result{}, e.pullRequestBaseObserved(ctx, tx, fact)
+	}
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
 		return intake.Result{}, err
@@ -417,6 +420,36 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		}
 	}
 	return intake.Result{}, e.raisePullRequest(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt)
+}
+
+func (e *Engine) pullRequestBaseObserved(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized) error {
+	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
+	if err != nil || pr == nil || pr.State != record.PullRequestOpen || classify.LateLifecycle(fact.UpdatedAt, pr.HeadUpdatedAt) {
+		return err
+	}
+	changed := fact.Base != pr.Base
+	if pr.HeadSHA == fact.HeadSHA {
+		if !changed && !fact.UpdatedAt.After(pr.HeadUpdatedAt) {
+			return nil
+		}
+		e.holdPrior(ctx, *pr)
+		pr.HeadUpdatedAt = classify.LatestClock(pr.HeadUpdatedAt, fact.UpdatedAt)
+		if changed {
+			pr.Base, pr.BaseMoved = fact.Base, ""
+			pr.ConflictingHead, pr.ConflictRead, pr.ConflictNotice = "", nil, nil
+		}
+		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+			return err
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if err := e.store.MarkPullRequestMergeStateUnread(ctx, tx, pr.Repo, pr.Number); err != nil {
+		return err
+	}
+	e.ReadMergeStateOnCommit(ctx, pr.Repo, pr.Number)
+	return nil
 }
 
 func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.Result, error) {
@@ -694,6 +727,9 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.store.ObserveFlowMerge(ctx, tx, issue.Project, *pr, e.now()); err != nil {
+		return intake.Result{}, err
+	}
 	if err := e.closeOtherTaskPullRequests(ctx, tx, *pr, *issue); err != nil {
 		return intake.Result{}, err
 	}
@@ -744,6 +780,9 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		if !written && (issue.Merge.Number != pr.Number || issue.Merge.SHA != fact.MergeSHA) {
 			return intake.Result{}, fmt.Errorf("record the merge of %s's pull request #%d at %s: the snapshot of #%d at %s refused it",
 				issue.Key, pr.Number, fact.MergeSHA, issue.Merge.Number, issue.Merge.SHA)
+		}
+		if err := e.deliveryOfRun(ctx, tx, *issue, issue.Merge, nil); err != nil {
+			return intake.Result{}, err
 		}
 	}
 	if s.awaitsMerge() {
@@ -857,7 +896,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 			"issue", s.issue.Key, "tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "mergedAt", pr.MergedAt)
 		merge = pr
 	}
-	if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *merge); err != nil {
+	if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *merge, pr.Linked && pr.Task == ""); err != nil {
 		return nil, err
 	}
 	if !lingers {
@@ -972,6 +1011,11 @@ func (e *Engine) writeLeftRow(ctx context.Context, tx pgx.Tx, repo string, numbe
 		"issue", left.Issue, "issueRepo", issue.Repo, "pullRequest", prName(left.Repo, left.Number), "state", left.State)
 	if err := e.store.PutPullRequest(ctx, tx, *left); err != nil {
 		return true, err
+	}
+	if left.State == record.PullRequestMerged {
+		if err := e.store.ObserveFlowMerge(ctx, tx, issue.Project, *left, e.now()); err != nil {
+			return true, err
+		}
 	}
 	return true, e.store.MarkPullRequestEndedWhileLeft(ctx, tx, left.Repo, left.Number)
 }

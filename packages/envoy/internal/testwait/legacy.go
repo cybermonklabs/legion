@@ -23,7 +23,7 @@ func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read fun
 		if value, holds = read(); holds {
 			return value
 		}
-		if bounded && !currentClock().Now().Before(end) {
+		if bounded && !time.Now().Before(end) {
 			gaveUp(t, what, began, end, func() string { return shared.Describe(value) })
 			return value
 		}

@@ -148,5 +148,5 @@ pmdoc_differential_base(
     reading = "//packages/envoy/internal/dispatch/pmdoc:differential_test.go",
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+# This package's all_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

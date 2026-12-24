@@ -1,9 +1,10 @@
+load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
-load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages")  # keep
+load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages", "vet_tag_sources")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/images:defs.bzl", "built_image_loader")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")  # keep
@@ -16,11 +17,6 @@ load(":image_targets.bzl", "envoy_images")  # keep
 all_files()
 
 workspace_sources(name = "tree")
-
-workspace_sources(
-    name = "context_tree",
-    kind = "context",
-)
 
 workspace_sources(
     name = "go_tree",
@@ -48,6 +44,12 @@ exports_files(
     visibility = [
         "//packages/pi-legion:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["docs/architecture.md"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
 )
 
 # keep
@@ -111,7 +113,6 @@ _INTAKE_LOADER = "//packages/envoy:intake_receiver_image_built_load"
 
 _INTAKE_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
 
-# One native startup check for each architecture of the release.
 # keep
 [
     go_test(
@@ -150,7 +151,6 @@ _INTAKE_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
     ]
 ]
 
-# Validate the OCI artifact before the listener smoke test runs.
 # keep
 genrule(
     name = "smoke_image_notices",
@@ -182,9 +182,11 @@ _CIPHER_VET_INPUTS = [
     "//packages/envoy/internal/cipherclient:vet_inputs_tree",
 ] + vet_subpackages("internal/cipher")
 
+_VET_TAG_SOURCES = vet_tag_sources(PACKAGES)
+
 _VET_TAG_SETS = [
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,intake_image,memory,moto,multiprocess,natslive,onepasswordlive,serverchange,smoke,taskprogressroll,testhooks,twobuild",
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,intake_image,memory,moto,multiprocess,natslive,serverchange,smoke,taskprogressroll,twobuild",
+    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,intake_image,memory,moto,multiprocess,natslive,onepasswordlive,recordproofs,serverchange,smoke,taskprogressroll,testhooks,twobuild",
+    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,intake_image,memory,moto,multiprocess,natslive,recordproofs,serverchange,smoke,taskprogressroll,twobuild",
 ]
 
 # keep
@@ -218,6 +220,7 @@ go_vet(
 # keep
 go_vet(
     name = "go_vet_darwin",
+    tag_sources = _VET_TAG_SOURCES,
     tags = ["x86_64"],
     variants = {"darwin_arm64": _VET_TAG_SETS},
 )
@@ -232,6 +235,7 @@ go_vet(
 go_vet(
     name = "code_rules_vet",
     derived_host = True,
+    tag_sources = _VET_TAG_SOURCES,
     variants = {"host": _VET_TAG_SETS},
 )
 
@@ -258,16 +262,24 @@ with_tools_test(
         "//:.github/go-release-targets.json",
         "//:bazel_pins",
         "//:go_work",
+        "//packages/envoy/cmd/listener:listener_pack_linux_amd64",
+        "//packages/envoy/cmd/listener:listener_pack_linux_arm64",
         "//packages/envoy/scripts:pack-envoy-binaries.sh",
         "//scripts:go-third-party-notices.sh",
         "//tools:pinned_go_licenses",
     ],
+    env = {
+        "ENVOY_PACK_LISTENER_AMD64": "$(rlocationpath //packages/envoy/cmd/listener:listener_pack_linux_amd64)",
+        "ENVOY_PACK_LISTENER_ARM64": "$(rlocationpath //packages/envoy/cmd/listener:listener_pack_linux_arm64)",
+    },
     tags = ["x86_64"],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
         "go_licenses",
+        "jq",
         "source_tree",
+        "tar",
     ],
 )
 
@@ -311,13 +323,11 @@ tree_files(
 )
 
 # keep
-tree_files(
+workspace_sources(
     name = "squawk_migrations_files",
-    srcs = [":tree"],
-    name_suffixes = [".up.sql"],
+    kind = "migrations",
 )
 
-# The Squawk lint's tree: its migrations, .squawk.toml and the script, run by checkout.sh.
 # keep
 sh_binary(
     name = "squawk_migrations_command",
@@ -329,14 +339,6 @@ sh_binary(
     ],
 )
 
-# Job test-arm64: Squawk lints the tree's migrations whose paths the base, the commit
-# the change lands onto (LEGION_BASE_SHA), does not hold. Squawk 2.75.0 is the release
-# .github/ci-tools.yaml's squawk rows pin for each CPU (the squawk tool), within a one-minute
-# deadline. It runs in the sandbox, in the tree of :squawk_migrations_command's declared files
-# (source_tree), and reads the base from @envoy_migrations_base (bazel/change_base.bzl): the
-# listing of every *.up.sql file the base holds, beside the base's migrations. Its key holds the
-# tree's migrations and those bytes, and no commit id, so a result is reused until a migration
-# changes at the head or the base. A run with no base fails, naming why.
 # keep
 with_tools_test(
     name = "squawk_migrations",
@@ -357,27 +359,14 @@ with_tools_test(
     ],
 )
 
-# The files the edited-migrations check compares: every file of :tree below a store's directory
-# (the stores of internal/pgmigrate/cmd/edited-migrations), so a file a change adds there joins
-# them, and an edit to any other file leaves the check cached.
-# keep
-tree_files(
-    name = "edited_migrations_files",
-    srcs = [":tree"],
-    directories = [
-        "packages/envoy/internal/cipher/store/migrations",
-        "packages/envoy/internal/dispatch/store/migrations",
-        "packages/envoy/internal/dispatch/telemetry/schema",
-    ],
-)
-
-# The edited-migrations check's tree: the stores' migrations and the command, run by checkout.sh.
 # keep
 sh_binary(
     name = "edited_migrations_command",
     srcs = ["//bazel/sh:checkout.sh"],
     data = [
-        ":edited_migrations_files",
+        "//packages/envoy/internal/cipher/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
 )
@@ -500,6 +489,10 @@ filegroup(
 # keep
 go_srcs(
     name = "listener_go_srcs",
+    visibility = [
+        "//packages/envoy/cmd/envoy-probe:__pkg__",
+        "//packages/envoy/internal/listenertest:__pkg__",
+    ],
     deps = ["//packages/envoy/cmd/listener"],
 )
 

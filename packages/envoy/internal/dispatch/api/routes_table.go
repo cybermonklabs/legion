@@ -134,6 +134,8 @@ type routeDecl struct {
 
 	WriteClass writeScope
 
+	WritesContent bool
+
 	ID *idRoute
 
 	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or decidePatchP0),
