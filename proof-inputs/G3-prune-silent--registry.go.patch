@@ -1,0 +1,36 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -1,6 +1,7 @@
+ package session
+ 
+ import (
++	"os"
+ 	"cmp"
+ 	"context"
+ 	"encoding/json"
+@@ -20,6 +21,14 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
++
++// forcingG3Once prints the G3-prune-silent forcing's marker once, the first time the forcing runs
++// (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-prune-silent") })
++}
+ 
+ const entryWriteLosses = 32
+ 
+@@ -494,7 +503,9 @@
+ 		}
+ 		r.scheduleLocked(sessionID, expireLastSeen, r.retireLocked(sessionID, cs, now))
+ 		r.cache.Remove(sessionID)
+-		r.lapsedLocked(sessionID)
++		// G3-prune-silent: the lapse PruneLapsed found is removed and reported to none of
++		// OnChange's functions.
++		forcingG3Fired()
+ 	}
+ }
+ 

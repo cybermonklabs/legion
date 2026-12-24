@@ -1,0 +1,3 @@
+{
+  "internal/session/registry.go": "G3-lastseen-noretention--registry.go.patch"
+}

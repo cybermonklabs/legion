@@ -1,0 +1,371 @@
+--- /dev/null
++++ b/internal/testnats/response_gate.go
+@@ -0,0 +1,368 @@
++package testnats
++
++import (
++	"bufio"
++	"bytes"
++	"encoding/base64"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"net/url"
++	"os"
++	"strconv"
++	"strings"
++	"sync"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sjawhar/envoy/internal/testport"
++)
++
++// ResponseGateSelector counts operations on Subject only, in this relay/test.
++// Key, when set, must be the exact final subject component, or the final
++// component of the JSON request's last_by_subj. PayloadB64 instead matches the
++// entire real wire payload, including HPUB headers; that payload must be unique.
++// Set exactly one of Ordinal (one-based) and PayloadB64, never a global counter.
++type ResponseGateSelector struct {
++	Subject    string  `json:"subject"`
++	Key        string  `json:"key,omitempty"`
++	Ordinal    int     `json:"ordinal,omitempty"`
++	PayloadB64 *string `json:"payload_b64,omitempty"`
++}
++
++type responseGateFrame struct {
++	raw                []byte
++	op, subject, reply string
++	header             int
++	payload            []byte
++}
++
++// readResponseGateFrame is shared by the live socket gate and captured-byte replay.
++// It reads complete payloads by their declared lengths, never by line contents.
++func readResponseGateFrame(reader *bufio.Reader, fromServer bool) (responseGateFrame, error) {
++	var f responseGateFrame
++	line, err := reader.ReadBytes('\n')
++	if err != nil {
++		return f, err
++	}
++	if !bytes.HasSuffix(line, []byte("\r\n")) {
++		return f, errors.New("control line lacks CRLF")
++	}
++	fields := strings.Fields(string(line))
++	if len(fields) == 0 {
++		return f, errors.New("empty control line")
++	}
++	f.op, f.raw = strings.ToUpper(fields[0]), line
++	publish := !fromServer && (f.op == "PUB" || f.op == "HPUB")
++	message := fromServer && (f.op == "MSG" || f.op == "HMSG")
++	if !publish && !message {
++		allowed := f.op == "PING" || f.op == "PONG"
++		if fromServer {
++			allowed = allowed || f.op == "INFO" || f.op == "+OK" || f.op == "-ERR"
++		} else {
++			allowed = allowed || f.op == "CONNECT" || f.op == "SUB" || f.op == "UNSUB"
++		}
++		if !allowed {
++			return f, fmt.Errorf("unexpected frame operation %s", f.op)
++		}
++		return f, nil
++	}
++	count := 3
++	if message {
++		count++
++	}
++	headers := f.op == "HPUB" || f.op == "HMSG"
++	if headers {
++		count++
++	}
++	if len(fields) != count && len(fields) != count+1 {
++		return f, fmt.Errorf("malformed %s arguments", f.op)
++	}
++	size, err := strconv.Atoi(fields[len(fields)-1])
++	if err != nil || size < 0 || size > 64*1024*1024 {
++		return f, errors.New("invalid payload length")
++	}
++	f.subject = fields[1]
++	// In MSG, reply follows the subscription id; in PUB it follows subject.
++	if len(fields) == count+1 {
++		replyIndex := 2
++		if message {
++			replyIndex = 3
++		}
++		f.reply = fields[replyIndex]
++	}
++	if headers {
++		f.header, err = strconv.Atoi(fields[len(fields)-2])
++		if err != nil || f.header < 0 || f.header > size {
++			return f, errors.New("invalid header length")
++		}
++	}
++	start := len(line)
++	f.raw = append(f.raw, make([]byte, size+2)...)
++	if _, err = io.ReadFull(reader, f.raw[start:]); err != nil {
++		return f, fmt.Errorf("truncated payload: %w", err)
++	}
++	if !bytes.HasSuffix(f.raw, []byte("\r\n")) {
++		return f, errors.New("payload lacks CRLF")
++	}
++	f.payload = f.raw[start : start+size]
++	if headers && !bytes.HasPrefix(f.payload[:f.header], []byte("NATS/1.0")) {
++		return f, errors.New("headers lack NATS/1.0")
++	}
++	return f, nil
++}
++
++type responseGateState struct {
++	mu                         sync.Mutex
++	selector                   ResponseGateSelector
++	stablePayload              []byte
++	ordinal, requests, replies int
++	token                      string
++}
++
++func newResponseGateState(selector ResponseGateSelector) (*responseGateState, error) {
++	if selector.Subject == "" || strings.ContainsAny(selector.Subject, "* >\t\r\n") {
++		return nil, errors.New("selector needs an exact subject")
++	}
++	if (selector.Ordinal > 0) == (selector.PayloadB64 != nil) || selector.Ordinal < 0 {
++		return nil, errors.New("selector needs exactly one positive subject ordinal or stable payload")
++	}
++	state := &responseGateState{selector: selector}
++	if selector.PayloadB64 != nil {
++		var err error
++		state.stablePayload, err = base64.StdEncoding.DecodeString(*selector.PayloadB64)
++		if err != nil {
++			return nil, fmt.Errorf("stable payload base64: %w", err)
++		}
++	}
++	return state, nil
++}
++
++func (s *responseGateState) request(f responseGateFrame) error {
++	if (f.op != "PUB" && f.op != "HPUB") || f.subject != s.selector.Subject {
++		return nil
++	}
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.ordinal++
++	selected := s.ordinal == s.selector.Ordinal
++	if s.selector.PayloadB64 != nil {
++		selected = bytes.Equal(f.payload, s.stablePayload)
++	}
++	if !selected {
++		return nil
++	}
++	if key := s.selector.Key; key != "" {
++		matches := f.subject[strings.LastIndex(f.subject, ".")+1:] == key
++		var payload struct {
++			LastBySubject string `json:"last_by_subj"`
++		}
++		if json.Unmarshal(f.payload[f.header:], &payload) == nil && payload.LastBySubject != "" {
++			matches = matches || payload.LastBySubject[strings.LastIndex(payload.LastBySubject, ".")+1:] == key
++		}
++		if !matches {
++			return fmt.Errorf("selected subject ordinal does not name exact key %s", key)
++		}
++	}
++	s.requests++
++	if s.requests != 1 {
++		return errors.New("target request seen twice")
++	}
++	if f.reply == "" {
++		return errors.New("target request has no reply token")
++	}
++	s.token = f.reply
++	return nil
++}
++
++func (s *responseGateState) response(f responseGateFrame) (bool, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.token == "" || (f.op != "MSG" && f.op != "HMSG") || f.subject != s.token {
++		return false, nil
++	}
++	s.replies++
++	if s.replies != 1 {
++		return false, errors.New("target reply seen twice")
++	}
++	return true, nil
++}
++
++func (s *responseGateState) finish() error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.requests != 1 {
++		return fmt.Errorf("target request count %d, want one", s.requests)
++	}
++	if s.replies != 1 {
++		return fmt.Errorf("target reply count %d, want one", s.replies)
++	}
++	return nil
++}
++
++type responseGateWriter struct {
++	mu     sync.Mutex
++	writer io.Writer
++}
++
++func (w *responseGateWriter) write(raw []byte) error {
++	w.mu.Lock()
++	defer w.mu.Unlock()
++	for len(raw) > 0 {
++		n, err := w.writer.Write(raw)
++		if err != nil {
++			return err
++		}
++		if n == 0 {
++			return io.ErrShortWrite
++		}
++		raw = raw[n:]
++	}
++	return nil
++}
++
++// responseGateClosed reports whether a read ended because its connection ended: at the end of the
++// peer's stream (io.EOF), at this gate's own close (net.ErrClosed), or at a reset from a peer that
++// closed with bytes it had not read (syscall.ECONNRESET), as a client whose test has ended closes
++// its connection. A frame cut short by the end is neither forwarded nor counted, so the cleanup's
++// count of exactly one request and one reply still decides the proof.
++func responseGateClosed(err error) bool {
++	return errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNRESET)
++}
++
++// ResponseGateURL forwards requests immediately and delays only the complete real
++// selected reply. No INFO/CONNECT or credential bytes are logged or persisted.
++// Each connection has one serialized client writer, including delayed releases.
++// Cleanup checks exactly one request/reply even if the test has already failed.
++func ResponseGateURL(t testing.TB, target string, selector ResponseGateSelector, hold time.Duration) string {
++	t.Helper()
++	state, err := newResponseGateState(selector)
++	if err != nil || hold <= 0 {
++		t.Fatalf("response gate configuration: %v, hold %s", err, hold)
++	}
++	server, err := url.Parse(target)
++	if err != nil || server.Host == "" {
++		t.Fatal("response gate target has no host")
++	}
++	listener, err := testport.ListenLoopback()
++	if err != nil {
++		t.Fatal(err)
++	}
++	var linksMu sync.Mutex
++	var links []net.Conn
++	var closed bool
++	var workers sync.WaitGroup
++	var releases sync.WaitGroup
++	var faultMu sync.Mutex
++	var fault error
++	fail := func(err error) {
++		faultMu.Lock()
++		if fault == nil {
++			fault = err
++		}
++		faultMu.Unlock()
++	}
++	workers.Add(1)
++	go func() {
++		defer workers.Done()
++		for {
++			client, err := listener.Accept()
++			if err != nil {
++				return
++			}
++			upstream, err := net.Dial("tcp", server.Host)
++			if err != nil {
++				client.Close()
++				fail(errors.New("upstream dial failed"))
++				continue
++			}
++			linksMu.Lock()
++			if closed {
++				linksMu.Unlock()
++				client.Close()
++				upstream.Close()
++				return
++			}
++			links = append(links, client, upstream)
++			linksMu.Unlock()
++			workers.Add(2)
++			clientWrites := &responseGateWriter{writer: client}
++			closeBoth := sync.OnceFunc(func() { client.Close(); upstream.Close() })
++			go func() {
++				defer workers.Done()
++				defer closeBoth()
++				reader := bufio.NewReader(client)
++				for {
++					f, err := readResponseGateFrame(reader, false)
++					if err != nil {
++						if !responseGateClosed(err) {
++							fail(err)
++						}
++						return
++					}
++					if err = state.request(f); err != nil {
++						fail(err)
++						return
++					}
++					if _, err = upstream.Write(f.raw); err != nil {
++						return
++					}
++				}
++			}()
++			go func() {
++				defer workers.Done()
++				defer closeBoth()
++				reader := bufio.NewReader(upstream)
++				for {
++					f, err := readResponseGateFrame(reader, true)
++					if err != nil {
++						if !responseGateClosed(err) {
++							fail(err)
++						}
++						return
++					}
++					held, err := state.response(f)
++					if err != nil {
++						fail(err)
++						return
++					}
++					if held {
++						fmt.Fprintf(os.Stderr, "FORCING FIRED: response gate subject=%s ordinal=%d hold=%s\n", selector.Subject, selector.Ordinal, hold)
++						releases.Add(1)
++						go func(raw []byte) { defer releases.Done(); time.Sleep(hold); _ = clientWrites.write(raw) }(f.raw)
++					} else if err = clientWrites.write(f.raw); err != nil {
++						return
++					}
++				}
++			}()
++		}
++	}()
++	t.Cleanup(func() {
++		listener.Close()
++		// Stop readers before waiting for release workers, so no Add races Wait.
++		linksMu.Lock()
++		closed = true
++		for _, link := range links {
++			link.Close()
++		}
++		linksMu.Unlock()
++		workers.Wait()
++		releases.Wait()
++		if err := state.finish(); err != nil {
++			fail(err)
++		}
++		faultMu.Lock()
++		defer faultMu.Unlock()
++		if fault != nil {
++			// A real panic makes forced-run reject an invalid forcing even
++			// when the named test also reached its recorded assertion.
++			panic(fmt.Sprintf("response gate no proof: %v", fault))
++		}
++	})
++	relayed := *server
++	relayed.Host = listener.Addr().String()
++	return relayed.String()
++}

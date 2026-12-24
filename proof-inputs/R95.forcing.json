@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "R95--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "R95--response-gate-add.patch"
+}

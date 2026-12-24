@@ -1,0 +1,3 @@
+{
+  "internal/session/registry.go": "C-4947-stopwatch-40--registry.go.patch"
+}

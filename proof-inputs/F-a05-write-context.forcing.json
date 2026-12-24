@@ -1,0 +1,4 @@
+{
+  "internal/session/known_grant_test.go": "F-a05-write-context--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "F-a05-write-context--response-gate-add.patch"
+}

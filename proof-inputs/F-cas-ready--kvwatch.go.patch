@@ -1,0 +1,67 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -3,8 +3,10 @@
+ import (
+ 	"context"
+ 	"errors"
++	"flag"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -33,7 +35,14 @@
+ 	StreamRead uint64
+ }
+ 
++var forcingCASReadySelect sync.Once
++
+ type Watcher struct {
++	// F-cas-ready selects pod a before Start can complete its first scan.
++	forcingCASReadyStarted chan struct{}
++	forcingCASReadyRelease chan struct{}
++	forcingCASReadyStart   sync.Once
++	forcingCASReadyFired   sync.Once
+ 	name              string
+ 	bucket            string
+ 	cache             Cache
+@@ -125,6 +134,12 @@
+ 		w.idleAfter = w.after
+ 	}
+ 	w.bound = w.staleBound
++	if run := flag.Lookup("test.run"); run != nil && run.Value.String() == "^TestAStoredFieldThisBuildDoesNotKnowSurvivesAHeartbeatOnAPodWhoseCacheTrails$" && name == "session registry" && kv.Bucket() == bus.SessionBucket {
++		forcingCASReadySelect.Do(func() {
++			w.forcingCASReadyStarted = make(chan struct{})
++			w.forcingCASReadyRelease = make(chan struct{})
++		})
++	}
+ 	return w
+ }
+ 
+@@ -232,6 +247,12 @@
+ }
+ 
+ func (w *Watcher) WaitReady(ctx context.Context) error {
++	if w.forcingCASReadyStarted != nil {
++		w.forcingCASReadyStart.Do(func() {
++			time.AfterFunc(6*time.Second, func() { close(w.forcingCASReadyRelease) })
++			close(w.forcingCASReadyStarted)
++		})
++	}
+ 	select {
+ 	case <-w.ready:
+ 		return nil
+@@ -407,6 +428,12 @@
+ }
+ 
+ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool, idle chan<- struct{}) uint64 {
++	// Park completion before any watcher lock; the six seconds begin in WaitReady.
++	if w.forcingCASReadyStarted != nil && !timedOut {
++		<-w.forcingCASReadyStarted
++		w.forcingCASReadyFired.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: F-cas-ready") })
++		<-w.forcingCASReadyRelease
++	}
+ 	w.mu.Lock()
+ 	current := generation == w.generation
+ 	if current {

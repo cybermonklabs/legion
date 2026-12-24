@@ -1,0 +1,38 @@
+publish-ack-clock: holds the answer to request 1 on notifications.agent.ses_busy for 6s in TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap/after-last-old.
+publishStoredEnvelope arms publishBound (5 s) again on the acknowledgement clock (bus.WithPublishAcknowledgementClock), the wall clock without it, so a held client clock alone still ends a stored publish at 5 s.
+--- /dev/null
++++ b/internal/testnats/hold_dial.go
+@@ -0,0 +1,33 @@
++package testnats
++
++import (
++	"sync"
++	"testing"
++	"time"
++)
++
++// holdTest is the one test whose connections go through the gate.
++const holdTest = "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap/after-last-old"
++
++var (
++	holdMu    sync.Mutex
++	holdGated = map[string]string{}
++)
++
++// holdDial is URL's address for t. For holdTest it is one response gate in front of uri, the same
++// gate for every connection the test opens through URL, which holds the answer to request 1
++// on notifications.agent.ses_busy for 6s, past the default of the bound the kind's option moves, so the call ends
++// at that default unless the option is set. Every other test gets uri.
++func holdDial(t testing.TB, uri string) string {
++	if t.Name() != holdTest {
++		return uri
++	}
++	holdMu.Lock()
++	defer holdMu.Unlock()
++	if gated, ok := holdGated[t.Name()]; ok {
++		return gated
++	}
++	gated := ResponseGateURL(t, uri, ResponseGateSelector{Subject: "notifications.agent.ses_busy", Ordinal: 1}, 6*time.Second)
++	holdGated[t.Name()] = gated
++	return gated
++}

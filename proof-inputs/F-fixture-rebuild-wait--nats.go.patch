@@ -1,0 +1,15 @@
+ROUTE: testnats.URL hands the test's account address through holdDial, which a kind's
+hold_dial.go (or the probe's) defines: the held test's connections reach the server through one
+gate, so one selector counts each subject's requests across every client the test opens.
+Every other test gets the address unchanged.
+--- a/internal/testnats/nats.go
++++ b/internal/testnats/nats.go
+@@ -145,7 +145,7 @@
+ 	if !mainRuns {
+ 		t.Fatal("testnats: the package's TestMain must return testnats.Main(m), or testnats.MainRun(run) with a run that calls testwait.Run(m), which shuts the shared NATS server down")
+ 	}
+-	return sharedServer(t).url(t)
++	return holdDial(t, sharedServer(t).url(t))
+ }
+ 
+ func sharedServer(t testing.TB) *accountServer {

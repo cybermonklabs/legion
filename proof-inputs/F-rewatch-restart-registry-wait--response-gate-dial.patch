@@ -1,0 +1,11 @@
+--- a/internal/session/registry_test.go
++++ b/internal/session/registry_test.go
+@@ -776,7 +776,7 @@
+ 	// open and stream read, the Ping's stream read and the new watcher's consumer create each end at
+ 	// the test's give-up: on a connection no bus client owns, the bus bounds the first three by
+ 	// bus.RequestTimeout's 10 s.
+-	replacement := bustest.Client(t, url, givenUpOptions(t)...)
++	replacement := bustest.Client(t, testnats.ResponseGateURL(t, url, testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.INFO.KV_envoy_sessions", Key: "KV_envoy_sessions", Ordinal: 1}, 11*time.Second), givenUpOptions(t)...)
+ 	if err := registry.Rewatch(testwait.Context(t), replacement.Conn); err != nil {
+ 		t.Fatalf("rewatch registry: %v", err)
+ 	}

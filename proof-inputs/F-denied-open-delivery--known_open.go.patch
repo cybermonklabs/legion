@@ -1,0 +1,31 @@
+--- a/internal/session/known_open.go
++++ b/internal/session/known_open.go
+@@ -1,6 +1,8 @@
+ package session
+ 
+ import (
++	"os"
++	"sync"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -52,6 +54,13 @@
+ 		s.startWatch(kv)
+ 	}
+ 	go s.sweepUntilStopped()
++	// The real denied attempt is complete; hold only delivery of the counted result.
++	if err != nil && opts.retryFirst == time.Hour && os.Getenv("ENVOY_TEST_SESSION_NATIVE_PHASE") != "1" {
++		forcingDeniedOpenDeliveryOnce.Do(func() {
++			fmt.Println("FORCING FIRED: F-denied-open-delivery")
++			time.Sleep(6 * time.Second)
++		})
++	}
+ 	return s, nil
+ }
+ 
+@@ -156,3 +165,5 @@
+ 	}
+ 	return kv, nil
+ }
++
++var forcingDeniedOpenDeliveryOnce sync.Once
