@@ -51,75 +51,74 @@
 
 SET TimeZone = 'UTC';
 
-WITH
-window_bounds AS (
+CREATE TEMP VIEW window_bounds AS (
     SELECT
         coalesce(getvariable('window_start')::TIMESTAMPTZ, error('window_start is not set')) AS window_start,
         coalesce(getvariable('window_end')::TIMESTAMPTZ, error('window_end is not set')) AS window_end,
         to_microseconds(coalesce(getvariable('proven_window')::DOUBLE * 1000000, error('proven_window is not set'))::BIGINT) AS proven
-),
+);
 
-grid AS (
+CREATE TEMP VIEW grid AS (
     SELECT minute
     FROM window_bounds,
         generate_series(window_start - INTERVAL 72 HOUR, window_end - INTERVAL 1 MINUTE, INTERVAL 1 MINUTE) AS m(minute)
-),
+);
 
-minutes AS (
+CREATE TEMP VIEW minutes AS (
     SELECT minute FROM grid, window_bounds WHERE minute >= window_start
-),
+);
 
-lines AS (
+CREATE TEMP VIEW lines AS (
     SELECT timestamp AS ts, session_id, kind
     FROM read_json(getvariable('lines'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', session_id: 'VARCHAR', kind: 'VARCHAR'})
-),
+);
 
-marks AS (
+CREATE TEMP VIEW marks AS (
     SELECT ts, session_id FROM lines WHERE kind IN ('subscribe', 'refusal')
-),
+);
 
-reaps AS (
+CREATE TEMP VIEW reaps AS (
     SELECT ts, session_id FROM lines WHERE kind = 'reaped'
-),
+);
 
-kepts AS (
+CREATE TEMP VIEW kepts AS (
     SELECT ts, session_id FROM lines WHERE kind = 'kept'
-),
+);
 
-starts AS (
+CREATE TEMP VIEW starts AS (
     SELECT pod, min(timestamp) AS started
     FROM read_json(getvariable('lifetime'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', pod: 'VARCHAR'})
     GROUP BY pod
-),
+);
 
-pods AS (
+CREATE TEMP VIEW pods AS (
     SELECT pod, first_mark
     FROM read_json(getvariable('pods'), format = 'newline_delimited', columns = {pod: 'VARCHAR', first_mark: 'TIMESTAMPTZ'})
-),
+);
 
-gauge AS (
+CREATE TEMP VIEW gauge AS (
     SELECT gauge, time, value, pod
     FROM read_json(getvariable('gauge'), format = 'newline_delimited', columns = {gauge: 'VARCHAR', time: 'TIMESTAMPTZ', value: 'DOUBLE', pod: 'VARCHAR'})
-),
+);
 
-entries AS (
+CREATE TEMP VIEW entries AS (
     SELECT minute, pod, lines
     FROM read_json(getvariable('entries'), format = 'newline_delimited', columns = {minute: 'TIMESTAMPTZ', pod: 'VARCHAR', lines: 'DOUBLE'})
-),
+);
 
-ran AS (
+CREATE TEMP VIEW ran AS (
     SELECT DISTINCT date_trunc('minute', time) AS minute, pod FROM gauge
     UNION
     SELECT minute, pod FROM entries WHERE lines > 0
-),
+);
 
-run_minutes AS (
+CREATE TEMP VIEW run_minutes AS (
     SELECT minute, row_number() OVER (ORDER BY minute) AS idx FROM (SELECT DISTINCT minute FROM ran)
-),
+);
 
 -- S at each minute of the grid, over the pods that ran in the 61 minutes up to it in which some
 -- pod ran, and wrote a subscribe or refusal line by then.
-bound AS (
+CREATE TEMP VIEW bound AS (
     SELECT i.minute, min(coalesce(s.started, TIMESTAMPTZ '-infinity')) AS since
     FROM (SELECT g.minute, r.idx AS k FROM grid g ASOF JOIN run_minutes r ON r.minute <= g.minute) i
     JOIN run_minutes rm ON rm.idx > i.k - 61 AND rm.idx <= i.k
@@ -127,11 +126,11 @@ bound AS (
     JOIN pods p ON p.pod = r.pod AND p.first_mark < i.minute + INTERVAL 1 MINUTE
     LEFT JOIN starts s ON s.pod = r.pod
     GROUP BY i.minute
-),
+);
 
 -- Each subscribe or refusal line is a session's newest from its time until its next such line or
 -- the first reaper delete line after it; a kept line in that span keeps it whatever S is.
-spans AS (
+CREATE TEMP VIEW spans AS (
     SELECT d.*, kp.ts IS NOT NULL AND kp.ts < d.until AS kept
     FROM (
         SELECT k.session_id, k.ts AS mark_ts, least(k.next_ts, coalesce(r.ts, TIMESTAMPTZ 'infinity')) AS until
@@ -142,11 +141,11 @@ spans AS (
         ASOF LEFT JOIN reaps r ON r.session_id = k.session_id AND r.ts > k.ts
     ) d
     ASOF LEFT JOIN kepts kp ON kp.session_id = d.session_id AND kp.ts > d.mark_ts
-),
+);
 
 -- S over the grid as runs of consecutive minutes with one value, a minute with no S bounding
 -- nothing, so a span is held to S once a run and never joined to each minute it covers.
-s_runs AS (
+CREATE TEMP VIEW s_runs AS (
     SELECT since, min(minute) AS run_from, max(minute) AS run_to
     FROM (
         SELECT minute, since,
@@ -158,11 +157,11 @@ s_runs AS (
         )
     )
     GROUP BY since, run
-),
+);
 
 -- The grid minutes at which a span makes its session a candidate, in each run of S: from the first
 -- minute at or after both its line and the run's start to the last before its end in the run.
-candidate_spans AS (
+CREATE TEMP TABLE candidate_spans AS (
     SELECT c.session_id, c.since, least(c.run_to, l.minute) AS until
     FROM (
         SELECT x.session_id, x.until AS span_until, x.run_to, f.minute AS since
@@ -175,41 +174,41 @@ candidate_spans AS (
     ) c
     ASOF JOIN grid l ON c.span_until > l.minute
     WHERE c.since <= least(c.run_to, l.minute)
-),
+);
 
-candidate_minutes AS (
+CREATE TEMP TABLE candidate_minutes AS (
     SELECT DISTINCT m.minute, c.session_id
     FROM minutes m
     JOIN candidate_spans c ON c.since <= m.minute AND c.until >= m.minute
-),
+);
 
-within_72 AS (
+CREATE TEMP VIEW within_72 AS (
     SELECT DISTINCT m.minute, c.session_id
     FROM minutes m
     JOIN candidate_spans c ON c.since <= m.minute AND c.until >= m.minute - INTERVAL 72 HOUR
-),
+);
 
-recent AS (
+CREATE TEMP VIEW recent AS (
     SELECT DISTINCT m.minute, k.session_id
     FROM minutes m
     CROSS JOIN window_bounds
     JOIN marks k ON k.ts > m.minute - proven AND k.ts <= m.minute
-),
+);
 
-gauge_minutes AS (
+CREATE TEMP VIEW gauge_minutes AS (
     SELECT
         date_trunc('minute', time) AS minute,
         min(value) FILTER (WHERE gauge = 'envoy_active_sessions') AS sessions_least,
         max(value) FILTER (WHERE gauge = 'envoy_active_sessions') AS sessions_most
     FROM gauge
     GROUP BY 1
-),
+);
 
-written AS (
+CREATE TEMP VIEW written AS (
     SELECT DISTINCT pod, minute FROM entries WHERE lines > 0
-),
+);
 
-running AS (
+CREATE TEMP VIEW running AS (
     SELECT m.minute, p.pod
     FROM minutes m
     JOIN (SELECT pod, min(minute) AS first_minute, max(minute) AS last_minute FROM written GROUP BY pod) p
@@ -218,16 +217,16 @@ running AS (
     SELECT DISTINCT date_trunc('minute', g.time), g.pod
     FROM gauge g, window_bounds
     WHERE g.time >= window_start AND g.time < window_end
-),
+);
 
-masked AS (
+CREATE TEMP VIEW masked AS (
     SELECT r.minute, r.pod
     FROM running r
     LEFT JOIN written w USING (pod, minute)
     WHERE w.pod IS NULL
-),
+);
 
-per_minute AS (
+CREATE TEMP TABLE per_minute AS (
     SELECT
         m.minute,
         (SELECT count(*) FROM within_72 w WHERE w.minute = m.minute) AS candidates_72h,
@@ -239,23 +238,23 @@ per_minute AS (
         m.minute IN (SELECT minute FROM masked) AS masked
     FROM minutes m
     LEFT JOIN gauge_minutes g USING (minute)
-),
+);
 
-role_claims AS (
+CREATE TEMP VIEW role_claims AS (
     SELECT DISTINCT r.timestamp AS ts, r.session_id
     FROM read_json(getvariable('role_claims'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', session_id: 'VARCHAR'}) AS r
     WHERE r.session_id <> ''
-),
+);
 
-claimed AS (
+CREATE TEMP VIEW claimed AS (
     SELECT DISTINCT m.minute, c.session_id
     FROM minutes m
     CROSS JOIN window_bounds
     JOIN role_claims c ON c.ts > m.minute - proven AND c.ts <= m.minute
     ANTI JOIN candidate_minutes cm ON cm.minute = m.minute AND cm.session_id = c.session_id
-),
+);
 
-spacing AS (
+CREATE TEMP VIEW spacing AS (
     SELECT since, pod, epoch(since - lag(since) OVER (ORDER BY since)) AS seconds
     FROM (
         SELECT DISTINCT b.since, s.pod
@@ -263,40 +262,49 @@ spacing AS (
         JOIN starts s ON s.started = b.since, window_bounds
         WHERE b.minute >= window_start
     )
-),
+);
 
-served AS (
+CREATE TEMP VIEW served AS (
     SELECT s.pod, l.started
     FROM (SELECT DISTINCT pod FROM running) s
     LEFT JOIN starts l USING (pod)
-),
+);
 
-windows AS (
+CREATE TEMP VIEW windows AS (
     SELECT epoch(proven) AS proven_seconds FROM window_bounds
-),
+);
 
-relay_gone AS (
+CREATE TEMP VIEW relay_gone AS (
     SELECT DISTINCT r.timestamp, r.session_id, r.pod
     FROM read_json(getvariable('relay_gone'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', session_id: 'VARCHAR', pod: 'VARCHAR'}) AS r,
         window_bounds
     WHERE r.timestamp >= window_start AND r.timestamp < window_end
-),
+);
 
-epochs AS (
+CREATE TEMP VIEW epochs AS (
     SELECT session_id, refusal_only
     FROM read_json(getvariable('epochs'), format = 'newline_delimited', columns = {session_id: 'VARCHAR', refusal_only: 'BOOLEAN'})
-),
+);
 
-refusal_minutes AS (
-    SELECT c.minute, c.session_id
-    FROM candidate_minutes c
-    JOIN epochs e ON e.session_id = c.session_id AND e.refusal_only
-),
+CREATE TEMP VIEW refusal_minutes AS (
+    SELECT DISTINCT m.minute, c.session_id
+    FROM (
+        SELECT c.*
+        FROM candidate_spans c
+        JOIN epochs e ON e.session_id = c.session_id AND e.refusal_only
+    ) c
+    JOIN minutes m ON c.since <= m.minute AND c.until >= m.minute
+);
 
--- A's minute: the first unmasked minute with the largest count.
-a_minute AS (
-    SELECT p.minute FROM per_minute p WHERE NOT p.masked ORDER BY p.candidates_72h - p.recent DESC, p.minute LIMIT 1
-)
+CREATE TEMP VIEW a_row AS (
+    SELECT
+        arg_max(minute, [candidates_72h - recent, -epoch(minute)]) AS minute,
+        max(candidates_72h - recent) AS absent,
+        max(candidates_72h - sessions_least) AS diagnostic,
+        count(*) AS minutes
+    FROM per_minute
+    WHERE NOT masked
+);
 
 SELECT 'inputs' AS part, NULL::TIMESTAMPTZ AS minute, input AS pod, rows AS candidates_72h, NULL::BIGINT AS recent,
     NULL::BIGINT AS candidates, NULL::DOUBLE AS absent, NULL::DOUBLE AS live, NULL::DOUBLE AS diagnostic,
@@ -316,17 +324,15 @@ UNION ALL
 SELECT 'masked', minute, pod, NULL, NULL, NULL, NULL, NULL, NULL, true, NULL, NULL
 FROM masked
 UNION ALL
-SELECT 'a', (SELECT minute FROM a_minute), NULL, NULL, NULL, NULL, max(candidates_72h - recent), NULL,
-    max(candidates_72h - sessions_least), false, (SELECT proven_seconds FROM windows),
-    count(*)::VARCHAR || ' unmasked minutes; diagnostic is the largest count less the smallest envoy_active_sessions point; ratio is the proven window in seconds'
-FROM per_minute
-WHERE NOT masked
+SELECT 'a', minute, NULL, NULL, NULL, NULL, absent, NULL, diagnostic, false, (SELECT proven_seconds FROM windows),
+    minutes::VARCHAR || ' unmasked minutes; diagnostic is the largest count less the smallest envoy_active_sessions point; ratio is the proven window in seconds'
+FROM a_row
 UNION ALL
 SELECT 'a_excess', a.minute, NULL, NULL, NULL, NULL, NULL,
     (SELECT sessions_most FROM gauge_minutes g WHERE g.minute = a.minute), NULL, NULL,
     (SELECT max(sessions_most) FROM gauge_minutes g WHERE g.minute >= a.minute - INTERVAL 72 HOUR AND g.minute < a.minute),
     'live is the largest of the pods'' envoy_active_sessions points at A''s minute, ratio the largest at a minute of the 72 hours before it; each pod counts the shared registry, so the points are not summed'
-FROM a_minute a
+FROM a_row a
 UNION ALL
 SELECT 'refusal_only', NULL, NULL, (SELECT count(DISTINCT session_id) FROM refusal_minutes), NULL,
     (SELECT coalesce(max(sessions), 0) FROM (SELECT count(*) AS sessions FROM refusal_minutes GROUP BY minute)), NULL, NULL, NULL, NULL, NULL,
