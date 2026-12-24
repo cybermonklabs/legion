@@ -99,7 +99,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	if !ok {
 		return
 	}
-	sweep.takeFound(cfg.keptIndex.takeFound(sweep.stream, sweep.through))
+	sweep.takeFound(cfg.keptIndex.takeFound(sweep.stream))
 	var err error
 	if sweep.through == 0 {
 		fresh, err = seedKeptCopies(ctx, cfg, sweep.stream, end)
@@ -122,7 +122,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	walk := sweep.held.before(fresh)
 	budget := keptReadBudget{left: cfg.keptPassReadBound(), pacer: cfg.keptReads}
 	if walked {
-		cfg.roleKeptSweepWalked.Add(int64(nameOpenCopies(ctx, cfg, &walk, &budget)))
+		cfg.roleKeptSweepWalked.Add(int64(nameOpenCopies(ctx, cfg, sweep.stream, &walk, &budget)))
 		cfg.roleKeptSweepStretchReads.Add(int64(budget.reads))
 		cfg.keptIndex.publish(walk, through, throughAt, sweep.stream)
 	}
@@ -234,8 +234,8 @@ func (s *keptRoleSweep) unstage() {
 	}
 }
 
-// takeFound moves each open stretch past the copies drains found in it since the last pass
-// (keptLaneIndex.noteFound), naming those copies, so this pass does not read that part again.
+// takeFound moves each open stretch past the copies drains found in it since the last pass took
+// them (keptLaneIndex.noteFound), naming those copies, so this pass does not read that part again.
 func (s *keptRoleSweep) takeFound(found map[keptLane]keptFound) {
 	applyFound(&s.held, found)
 }
@@ -361,9 +361,11 @@ var errKeptReadsSpent = errors.New("the kept-role sweep pass's read budget is sp
 // when the cursor passed the copy, or starts it after the cursor. Then it reads by subject up to
 // the scan bound more copies, names them by sequence in walk, and moves the stretch's start past
 // the last one read, so each pass reads a new part of a stretch and no pass reads one part twice.
-// A read that fails, or answers no message, leaves the stretch as it is. Once the budget is spent
-// it reads nothing more: the next pass goes on.
-func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, walk *keptCopyWalk, budget *keptReadBudget) int {
+// Before each read by subject it takes what drains found in the stretch meanwhile
+// (keptLaneIndex.foundIn), so it does not read again what a drain already read. A read that
+// fails, or answers no message, leaves the stretch as it is. Once the budget is spent it reads
+// nothing more: the next pass goes on.
+func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, walk *keptCopyWalk, budget *keptReadBudget) int {
 	lanes := slices.SortedFunc(maps.Keys(walk.open), func(a, b keptLane) int {
 		return cmp.Or(compareBools(!walk.open[a].unseen, !walk.open[b].unseen), cmp.Compare(a.role, b.role), cmp.Compare(a.keepFor, b.keepFor))
 	})
@@ -416,7 +418,21 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, walk
 		}
 		next := open.from
 		read := 0
-		for read < cfg.keptScanBound() && next <= open.through && budget.take(ctx, 1) {
+		for read < cfg.keptScanBound() && next <= open.through {
+			if noted, ok := cfg.keptIndex.foundIn(stream, lane); ok && noted.from > next {
+				walk.open[lane] = keptOpenRange{from: next, through: open.through}
+				applyFoundLane(walk, lane, noted)
+				moved, still := walk.open[lane]
+				if !still {
+					next = open.through + 1
+					break
+				}
+				next = moved.from
+				continue
+			}
+			if !budget.take(ctx, 1) {
+				break
+			}
 			started := time.Now()
 			stored, err := cfg.client.NextStoredMessage(ctx, lane.subject(), next)
 			budget.timed(cfg, lane, time.Since(started))

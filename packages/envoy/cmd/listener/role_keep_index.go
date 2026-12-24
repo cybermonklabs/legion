@@ -70,24 +70,28 @@ func (x *keptLaneIndex) publish(walk keptCopyWalk, through uint64, throughAt tim
 }
 
 // applyFound moves each open stretch of walk past the copies drains found in it (found), naming
-// them.
+// them. It is idempotent: a stretch already past what a drain found is left as it is.
 func applyFound(walk *keptCopyWalk, found map[keptLane]keptFound) {
 	for lane, noted := range found {
-		open, ok := walk.open[lane]
-		if !ok || open.unseen || noted.from <= open.from {
-			continue
+		applyFoundLane(walk, lane, noted)
+	}
+}
+
+func applyFoundLane(walk *keptCopyWalk, lane keptLane, noted keptFound) {
+	open, ok := walk.open[lane]
+	if !ok || open.unseen || noted.from <= open.from {
+		return
+	}
+	for _, walked := range noted.copies {
+		if walked.seq >= open.from {
+			walk.add(lane, walked)
 		}
-		for _, walked := range noted.copies {
-			if walked.seq >= open.from {
-				walk.add(lane, walked)
-			}
-		}
-		slices.SortFunc(walk.lanes[lane.role][lane.keepFor], func(a, b walkedKeptCopy) int { return cmp.Compare(a.seq, b.seq) })
-		if noted.from > open.through {
-			delete(walk.open, lane)
-		} else {
-			walk.open[lane] = keptOpenRange{from: noted.from, through: open.through}
-		}
+	}
+	slices.SortFunc(walk.lanes[lane.role][lane.keepFor], func(a, b walkedKeptCopy) int { return cmp.Compare(a.seq, b.seq) })
+	if noted.from > open.through {
+		delete(walk.open, lane)
+	} else {
+		walk.open[lane] = keptOpenRange{from: noted.from, through: open.through}
 	}
 }
 
@@ -121,9 +125,11 @@ func (x *keptLaneIndex) noteFound(lane keptLane, start uint64, stored bus.Stored
 	x.found[lane] = noted
 }
 
-// takeFound hands the sweep, and forgets, what drains found in the open stretches of the state
-// the sweep published for stream through through.
-func (x *keptLaneIndex) takeFound(stream string, through uint64) map[keptLane]keptFound {
+// takeFound hands the sweep, and forgets, what drains found in the open stretches of stream. What
+// a drain found is a fact about the stream (no copy of the lane lies before the sequence it
+// found), so it holds for any state the sweep holds of that stream, also one a failed walk moved
+// past the state last published.
+func (x *keptLaneIndex) takeFound(stream string) map[keptLane]keptFound {
 	if x == nil {
 		return nil
 	}
@@ -131,10 +137,26 @@ func (x *keptLaneIndex) takeFound(stream string, through uint64) map[keptLane]ke
 	defer x.mu.Unlock()
 	found := x.found
 	x.found = nil
-	if !x.published || x.stream != stream || x.through != through {
+	if x.stream != stream {
 		return nil
 	}
 	return found
+}
+
+// foundIn is what drains found in lane's open stretch of stream since the sweep last took it,
+// read without forgetting it: a pass reads it just before it reads the lane's stretch, so it
+// does not read again what a drain read meanwhile, and the next pass still takes it.
+func (x *keptLaneIndex) foundIn(stream string, lane keptLane) (keptFound, bool) {
+	if x == nil {
+		return keptFound{}, false
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.stream != stream {
+		return keptFound{}, false
+	}
+	noted, ok := x.found[lane]
+	return keptFound{copies: slices.Clone(noted.copies), from: noted.from}, ok
 }
 
 func (x *keptLaneIndex) clear() {
