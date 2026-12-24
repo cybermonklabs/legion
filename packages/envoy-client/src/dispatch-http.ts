@@ -181,6 +181,7 @@ import {
   type IssueNeedsAnswer,
   type ProjectDefaultMode,
   rowStores,
+  type WorkReport,
   WRITE_ROWS,
 } from "./dispatch-write-rows";
 import { fetchFailed, LoggableError, reachedNothing } from "./errors";
@@ -1802,6 +1803,20 @@ export class DispatchClient {
 
   async setDeliverySet(issue: string, body: string, key: string): Promise<EngineRequestAnswer> {
     return this.#engineRequest("PUT", issue, "delivery-set", body, key);
+  }
+
+  async writeWorkReport(issue: string, body: string, key: string): Promise<WorkReport> {
+    const url = this.#url(["api", "v2", "issues", await this.#resolveIssue(issue), "handoffs"]);
+    const write = this.#writeCall("POST", url, WRITE_ROWS.workReport, key);
+    const answer = await this.#sendWrite(
+      "POST",
+      url,
+      { content: body, type: "application/json" },
+      "application/json",
+      undefined,
+      write
+    );
+    return this.#writePayload<WorkReport>("POST", url, answer, write);
   }
 
   async #engineRequest(

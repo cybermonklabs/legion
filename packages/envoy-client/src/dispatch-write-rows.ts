@@ -471,6 +471,13 @@ export const WRITE_ROWS = {
     answer: z.string(),
     reason: z.string().nullable(),
   }),
+  workReport: z.looseObject({
+    id: z.string(),
+    session_request_id: z.string().optional(),
+    attempt: z.string().optional(),
+    credit: z.enum(["credited", "held", "late"]).optional(),
+    obligation_id: z.string().optional(),
+  }),
   projectDefaultMode: writeObject({
     key: z.string(),
     name: z.string(),
@@ -481,3 +488,5 @@ export const WRITE_ROWS = {
 export type EngineRequestAnswer = z.output<typeof WRITE_ROWS.engineAnswer>;
 
 export type ProjectDefaultMode = z.output<typeof WRITE_ROWS.projectDefaultMode>;
+
+export type WorkReport = z.output<typeof WRITE_ROWS.workReport>;

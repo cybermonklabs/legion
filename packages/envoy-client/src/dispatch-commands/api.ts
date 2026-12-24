@@ -82,6 +82,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/deploys", commands: ["deploy"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/handoffs/{phase}", commands: ["handoff-write"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/handoffs", commands: ["handoff-write"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/lenses", commands: ["lens"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/findings", commands: ["finding"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/risks", commands: ["risk"] },

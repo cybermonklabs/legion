@@ -2261,6 +2261,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   decideWork: "work decide",
   setDeliverySet: "work delivery-set",
   setProjectDefaultMode: "project-update",
+  writeWorkReport: "handoff-write",
   restoreArtifact: "artifact-restore",
   markdownRoundTrip: "artifact",
   fileRoundTrip: "artifact",
