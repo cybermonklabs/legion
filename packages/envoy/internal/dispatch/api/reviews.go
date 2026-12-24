@@ -581,14 +581,6 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	WriteJSON(w, http.StatusCreated, *review)
 }
 
-// queueApprovalReviews queues state on every document a review of document covers
-// (approvalDocuments): document alone, or every document of request, the approval request the
-// review answers, each at the version named for it. An approval is judged for the form first,
-// each of those documents, as the carry of an approval judges them (spec_form.go). It returns the
-// named document's review with one event per document, all filled in once Commit has run the
-// write phase (docs.QueueReview). Each is a person's review (docs.ReviewKindPerson): a plan review
-// writes its own, on one document.
-//
 // A second document's row is read here, in the read phase. This transaction does write artifacts:
 // an event on a document no issue holds is owned by that document (docs.documentAskEvent), and the
 // append moves the row's last_seq (events/broker.go). What makes the read safe is that no write

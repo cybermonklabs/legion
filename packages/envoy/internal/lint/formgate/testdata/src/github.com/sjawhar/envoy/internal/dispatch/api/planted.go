@@ -52,6 +52,10 @@ func plantedLedgerApprove(ledger *docs.Ledger) error {
 	return ledger.QueueReview(docs.ReviewKindPerson) // want `^formgate: the calls the form gate's census rests on moved: docs\.QueueReview\(person\) is called from`
 }
 
+func (s *server) plantedQueueApproval() error {
+	return s.queueApprovalReviews() // want `^formgate: the calls the form gate's census rests on moved: queueApprovalReviews is called from plantedQueueApproval, recordAnswer, recordReview; formgate\.ApprovalCallers says recordAnswer, recordReview`
+}
+
 func plantedRestoreAll(ids []string) {
 	docs.WriteRestoredAsks(ids) // want `^formgate: the calls the form gate's census rests on moved: docs\.WriteRestoredAsks is called from openRestoredRequests, plantedRestoreAll, prepareRestoration; formgate\.ApprovalCallers says openRestoredRequests, prepareRestoration`
 }

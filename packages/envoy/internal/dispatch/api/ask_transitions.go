@@ -334,6 +334,13 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		}
 		return applyAnswer(ctx, tx, ledger, ask, held)
 	}
+	// An approval ask's answer is a review of every document it names, each pinned to the version
+	// its question named: that document's latest settled one, which every version write moves the
+	// request to, and the one the human reviewed (revision). A request naming a spec and its
+	// issue's Verification document writes one review on each (approvalDocuments). The reviews are
+	// queued on the ledger in the order the request names the documents (queueApprovalReviews), as
+	// the document header's review is, so the write phase writes the rows and appends their events
+	// in that order and this route publishes them.
 	var artifact model.Artifact
 	var documents []model.AskApprovalDocument
 	var state string

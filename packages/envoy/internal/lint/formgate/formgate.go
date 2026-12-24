@@ -6,9 +6,9 @@
 // in a person's name is judged in approvalDocuments, which gives the documents that approval
 // covers; and a reopen or the repair pass opens a withdrawn request again in openRestoredRequests,
 // which judges it first, through docs.WriteRestoredAsks, which nothing else calls but the reopen
-// itself (prepareRestoration), for the asks that are no approval request. Each writer of an approval in a
-// person's name asks approvalDocuments: a person's review in queueApprovalReviews, and the carry
-// of an approval in carryBreaksForm, the gate that writeCarriedReview asks. A new writer of an
+// itself (prepareRestoration), for the asks that are no approval request. recordAnswer and
+// recordReview judge the documents before queueApprovalReviews writes a person's review.
+// carryBreaksForm judges a carried approval for writeCarriedReview. A new writer of an
 // open ask, a new change that can leave an ask open, a second caller of those calls, or a second
 // setter of the gate could open or answer a person's approval past the form the gate judges.
 //
@@ -87,9 +87,8 @@ var AskOpeningChangeCensus = map[string]string{
 // review, the carry of an approval, beside its call of the form gate (the entries that start
 // "docs: "). A person's review is written through docs.QueueReview or a ledger's QueueReview
 // (docs.Ledger), which hands the review's warning to the logger of the ledger's service; both
-// count as docs.QueueReview(person). approvalDocuments is the one function that gives the
-// documents an approval in a person's name covers and judges each, so a person's review and the
-// carry's gate each call it, and nothing else judges such an approval. The reopen writes the asks
+// count as docs.QueueReview(person). The callers of queueApprovalReviews must pass the documents
+// they checked with approvalDocuments. The carry's gate also calls approvalDocuments. The reopen writes the asks
 // it opens again twice, the asks that are no approval request and then the requests that its
 // judgment passes: the issue's reopen and the repair pass (prepareRestoration) write the first
 // themselves, and hand the requests to openRestoredRequests, which judges them (specFormOf) before
@@ -99,7 +98,8 @@ var ApprovalCallers = map[string][]string{
 	"renewApprovalAsk":          {"requestApproval"},
 	"docs.QueueReview(person)":  {"queueApprovalReviews"},
 	"docs.WriteRestoredAsks":    {"openRestoredRequests", "prepareRestoration"},
-	"approvalDocuments":         {"carryBreaksForm", "queueApprovalReviews"},
+	"approvalDocuments":         {"carryBreaksForm", "recordAnswer", "recordReview"},
+	"queueApprovalReviews":      {"recordAnswer", "recordReview"},
 	"refuseSpecForm":            {"approvalDocuments", "requestApproval"},
 	"specFormOf":                {"getArtifactSpecForm", "openRestoredRequests", "refuseSpecForm"},
 	"docs: QueueReview(person)": {"writeCarriedReview"},
@@ -504,7 +504,7 @@ func approvalCallee(call *ast.CallExpr) string {
 		return ""
 	}
 	switch selector.Sel.Name {
-	case "openApprovalAsk", "renewApprovalAsk", "refuseSpecForm", "specFormOf", "approvalDocuments":
+	case "openApprovalAsk", "renewApprovalAsk", "refuseSpecForm", "specFormOf", "approvalDocuments", "queueApprovalReviews":
 		return selector.Sel.Name
 	case "WriteRestoredAsks":
 		if qualifier, ok := selector.X.(*ast.Ident); ok && qualifier.Name == "docs" {

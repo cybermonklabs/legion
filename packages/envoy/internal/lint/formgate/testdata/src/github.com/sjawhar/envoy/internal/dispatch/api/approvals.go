@@ -16,11 +16,21 @@ func (s *server) requestApproval(exec func(string, ...any)) error {
 	return nil
 }
 
-// queueApprovalReviews writes a person's review, beside its judgment of the documents.
-func (s *server) queueApprovalReviews() error {
+func (s *server) recordAnswer() error {
 	if err := s.approvalDocuments(); err != nil {
 		return err
 	}
+	return s.queueApprovalReviews()
+}
+
+func (s *server) recordReview() error {
+	if err := s.approvalDocuments(); err != nil {
+		return err
+	}
+	return s.queueApprovalReviews()
+}
+
+func (s *server) queueApprovalReviews() error {
 	return docs.QueueReview(docs.ReviewKindPerson) // allowed: the one api writer of a person's review, which formgate.ApprovalCallers names
 }
 

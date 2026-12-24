@@ -15,10 +15,21 @@ func (s *server) requestApproval(exec func(string, ...any)) error {
 	return nil
 }
 
-func (s *server) queueApprovalReviews() error {
+func (s *server) recordAnswer() error {
 	if err := s.approvalDocuments(); err != nil {
 		return err
 	}
+	return s.queueApprovalReviews()
+}
+
+func (s *server) recordReview() error {
+	if err := s.approvalDocuments(); err != nil {
+		return err
+	}
+	return s.queueApprovalReviews()
+}
+
+func (s *server) queueApprovalReviews() error {
 	return docs.QueueReview(docs.ReviewKindPerson)
 }
 
