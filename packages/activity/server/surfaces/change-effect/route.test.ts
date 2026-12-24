@@ -1,15 +1,16 @@
 import { expect, test } from "bun:test";
 import { createHandler } from "../../http";
 import { effectCasesSchema, effectMergeSchema, effectResponseSchema } from "./contract";
+import type { EffectEvidence } from "./method";
 import { changeEffectRoutes, parseCases } from "./route";
 import { beforeChangeCase as historicalCase } from "./test-case";
 
 const url = "http://localhost/api/change-effect";
-const emptyEvidence = {
-  baseline: { total: null, samples: [] },
-  comparison: { total: null, samples: [] },
+const emptyEvidence: EffectEvidence = {
+  baseline: { total: null, failed: null, samples: [] },
+  comparison: { total: null, failed: null, samples: [] },
   destination: {
-    state: "unknown" as const,
+    state: "unknown",
     revision: null,
     at: null,
     detail: "No matching receipt in the selected source.",
@@ -17,6 +18,19 @@ const emptyEvidence = {
   },
   coverage: [],
   changes: [],
+};
+const passingNumbers = Array.from({ length: 20 }, () => 60_000);
+const observedEvidence: EffectEvidence = {
+  ...emptyEvidence,
+  baseline: { total: 20, failed: 0, samples: passingNumbers.map((value) => value * 2) },
+  comparison: { total: 20, failed: 0, samples: passingNumbers },
+  destination: {
+    state: "observed",
+    revision: historicalCase.revision,
+    at: "2026-01-20T05:42:00Z",
+    detail: "Observed in the selected workflow.",
+    href: null,
+  },
 };
 const noMerge = async () => {
   throw new Error("The merge lookup was not expected.");
@@ -33,7 +47,7 @@ function request(body: unknown, caller: string | null = "tester") {
   });
 }
 
-test("unauthorized and malformed requests do not reach the source", async () => {
+test("unauthorized, malformed and future-cutoff requests do not reach the source", async () => {
   let queried = false;
   const handler = createHandler(
     changeEffectRoutes([], {
@@ -44,14 +58,20 @@ test("unauthorized and malformed requests do not reach the source", async () => 
       merge: noMerge,
     })
   );
+  const tomorrow = new Date(Date.now() + 86_400_000).toISOString();
   expect((await handler(request({ case: "check-speed" }, null))).status).toBe(401);
   expect((await handler(request({ case: "check-speed", ...historicalCase }))).status).toBe(400);
   expect((await handler(request({ ...historicalCase, revision: "deadbeef" }))).status).toBe(400);
+  const future = await handler(request({ ...historicalCase, cutoff: tomorrow }));
+  expect(future.status).toBe(400);
+  expect((await future.json()).error.message).toBe(
+    "cutoff: Set the cutoff at or before the current time."
+  );
   expect((await handler(request({ case: "check-speed" }))).status).toBe(404);
   expect(queried).toBe(false);
 });
 
-test("historical replay binds the approved dates and exposure cutoff at the route boundary", async () => {
+test("a configured case runs with its own windows and cutoff, whatever the request says", async () => {
   const cases = parseCases(
     JSON.stringify([
       {
@@ -68,16 +88,8 @@ test("historical replay binds the approved dates and exposure cutoff at the rout
       evidence: async (input, signal, changeNumbers) => {
         expect(changeNumbers).toEqual([100, 101]);
         expect(signal.aborted).toBe(false);
-        expect(input.cutoff).toBe("2026-01-20T06:00:00Z");
-        expect(input.baseline).toEqual({
-          from: "2026-01-01T00:00:00Z",
-          to: "2026-01-08T00:00:00Z",
-        });
-        expect(input.comparison).toEqual({
-          from: "2026-01-13T00:00:00Z",
-          to: "2026-01-20T00:00:00Z",
-        });
-        return emptyEvidence;
+        expect(input).toEqual(historicalCase);
+        return observedEvidence;
       },
     })
   );
@@ -90,8 +102,12 @@ test("historical replay binds the approved dates and exposure cutoff at the rout
   const response = await handler(request({ case: "check-speed" }));
   expect(response.status).toBe(200);
   const result = effectResponseSchema.parse(await response.json());
+  expect(result.input).toEqual(historicalCase);
   expect(result.verdict).toBe("not-verifiable");
-  expect(result.baseline.total).toBeNull();
+  expect(result.reasons).toEqual([
+    "The comparison starts before the change.",
+    "The comparison starts before the destination saw the selected revision.",
+  ]);
 });
 
 test("duplicate case IDs cannot silently select another change", () => {
@@ -101,7 +117,7 @@ test("duplicate case IDs cannot silently select another change", () => {
 
 test("only an archive observed by the cutoff can supply the matching case distribution", async () => {
   const id = "archived-waits";
-  const archive = {
+  const baselineArchive = {
     repository: historicalCase.repository,
     window: historicalCase.baseline,
     observedAt: historicalCase.baseline.to,
@@ -109,10 +125,29 @@ test("only an archive observed by the cutoff can supply the matching case distri
     total: 3,
     samples: [23, 40],
   };
-  const entry = { id, label: "Archive", input: historicalCase, baselineArchive: archive };
+  const comparisonArchive = {
+    ...baselineArchive,
+    window: historicalCase.comparison,
+    observedAt: historicalCase.comparison.to,
+    href: "https://example.org/later-archive",
+    total: 2,
+    samples: [11, 12],
+  };
+  const entry = { id, label: "Archive", input: historicalCase, baselineArchive, comparisonArchive };
   const handler = createHandler(
     changeEffectRoutes(parseCases(JSON.stringify([entry])), {
-      evidence: async () => emptyEvidence,
+      evidence: async () => ({
+        ...emptyEvidence,
+        coverage: [
+          {
+            source: "Merged pull requests: baseline",
+            state: "unknown",
+            through: null,
+            detail: "Partial.",
+          },
+          { source: "CI wait intervals", state: "unknown", through: null, detail: "Not rebuilt." },
+        ],
+      }),
       merge: noMerge,
     })
   );
@@ -120,6 +155,7 @@ test("only an archive observed by the cutoff can supply the matching case distri
   expect(result.baseline).toEqual({
     total: 3,
     measured: 2,
+    failed: null,
     min: 23,
     p25: 23,
     median: 23,
@@ -127,13 +163,21 @@ test("only an archive observed by the cutoff can supply the matching case distri
     p90: 40,
     max: 40,
   });
-  expect(result.comparison.total).toBeNull();
-  expect(result.coverage[0]?.href).toBe(archive.href);
+  expect(result.comparison).toMatchObject({ total: 2, measured: 2, median: 11 });
+  expect(result.coverage.map(({ source, href }) => [source, href])).toEqual([
+    ["Merged pull requests: baseline", undefined],
+    ["CI wait intervals", undefined],
+    ["Archived CI wait: baseline", baselineArchive.href],
+    ["Archived CI wait: comparison", comparisonArchive.href],
+  ]);
+  expect(result.coverage[0]?.detail).toBe(
+    "Partial. The archived replay supplies the baseline and comparison windows instead."
+  );
   for (const bad of [
-    { ...archive, observedAt: "2026-01-21T00:00:00Z" },
-    { ...archive, repository: "example/other" },
-    { ...archive, window: historicalCase.comparison },
-    { ...archive, total: 1 },
+    { ...baselineArchive, observedAt: "2026-01-21T00:00:00Z" },
+    { ...baselineArchive, repository: "example/other" },
+    { ...baselineArchive, window: historicalCase.comparison },
+    { ...baselineArchive, total: 1 },
   ]) {
     expect(() => parseCases(JSON.stringify([{ ...entry, baselineArchive: bad }]))).toThrow();
   }
@@ -164,9 +208,15 @@ test("the merge lookup validates its fields before it reads the store", async ()
     handler(
       new Request(`${url}/merge?${query}`, { headers: { "Tailscale-User-Login": "tester" } })
     );
-  expect((await lookup("repository=Example/Project&number=0")).status).toBe(400);
-  expect((await lookup("repository=example&number=24")).status).toBe(400);
-  expect((await lookup("number=24")).status).toBe(400);
+  for (const query of [
+    "repository=Example/Project&number=0",
+    "repository=Example/Project&number=0x18",
+    "repository=Example/Project&number=2.4e1",
+    "repository=example&number=24",
+    "number=24",
+  ]) {
+    expect((await lookup(query)).status).toBe(400);
+  }
   expect(reads).toEqual([]);
   const response = await lookup("repository=Example/Project&number=24");
   expect(response.status).toBe(200);

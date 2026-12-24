@@ -10,21 +10,27 @@ The Activity OpenAPI document gives the JSON shapes.
 
 ## Open a comparison from a marker
 
-A merged pull request marker in the Timeline inspector, and a change marker in Overview, open this page with the change filled in.
+A merged pull request marker in the Timeline inspector opens this page with the change filled in.
 Build such links with `changeEffectHref` in `web/src/surfaces/change-effect/link.ts`.
 For a pull request number without a revision, the page reads `GET /api/change-effect/merge`.
-That route returns the merge revision, the base branch and the push workflows that started on that revision.
-The page then fills the destination, the workflow, seven-day windows on each side of the change, at least 20 measured results per window and at most 10% missing.
-The reader enters the duration limits and says who set them.
+That route returns the merge revision, the merge time, the base branch and the push workflows that started on that revision.
+The page then fills the recorded merge time, the destination and its workflow, seven-day windows on each side of the change, at least 20 measured results per window and at most 10% missing.
+If the link's change time differs from the merge record, the page says so and uses the merge record.
+The reader chooses the measured workflow, enters the duration limits and says who set them.
 
 ## Measure and destination
 
-Workflow duration measures one GitHub Actions run attempt from its recorded start to its recorded end.
-The workflow path, trigger and optional head branch select attempts for both windows.
-Windows include the start and exclude the end.
-Pending, cancelled, skipped and stale attempts are unmeasured, not zero-duration results.
+Workflow duration measures one successful GitHub Actions run attempt from its recorded start to its recorded end.
+The measured workflow path, trigger and optional head branch select attempts for both windows.
+Windows include the start and exclude the end, and group attempts by start time.
+Each attempt counts once, so a re-run is its own attempt.
+Failed attempts are counted apart: they are neither measured nor missing.
+A larger share of failed attempts in the comparison than in the baseline makes the result not verifiable, because the two windows then measure different populations.
+Pending, cancelled, skipped and stale attempts count as missing, not as zero-duration results.
 The store can count captured attempts but not certify the complete GitHub inventory.
-The response shows what the store captured and the latest receipt it used.
+A window counts as captured only when the store holds GitHub run receipts in the hour before it starts and in the hour after it ends, both by the cutoff; otherwise its population is unknown.
+The response shows what the store captured, the first and last captured attempt and the latest receipt it used.
+The route refuses a cutoff later than the current time.
 
 The CI wait of a merged pull request is the union of the wait for the required checks on its exact merged head and its active landing-route interval.
 The store does not reconstruct that union at an historical cutoff.
@@ -33,7 +39,10 @@ The route checks the archive's observation time against the case cutoff.
 It does not substitute workflow duration for CI wait.
 
 Use `program:` followed by the exact program name to verify a deployment that Dispatch recorded.
-Select a full branch ref such as `refs/heads/main` and a workflow file to verify that the workflow started on the expected revision.
+Select a full branch ref such as `refs/heads/main` and a destination workflow: a push workflow that starts on the expected revision.
+The destination workflow can differ from the measured one, for example a push workflow beside a measured `pull_request` workflow; without it the measured workflow is used.
+For a merge with its pull request number, the merge record's revision is the one checked at the destination, so a different entered revision reads not met.
+A change time that is not that pull request's recorded merge time makes the result not verifiable.
 For a GitHub environment, enter the environment name.
 A successful workflow run is not a deployment receipt.
 The verdict says whether the evidence meets the selected criteria.
@@ -50,6 +59,8 @@ The case list returns only the configured IDs and labels.
 
 ## Check the source queries
 
-From `packages/activity`, run `ACTIVITY_SOURCE_SQL_TEST=1 bun test server/surfaces/change-effect/source-sql.test.ts` with a read-only `tq` login.
-The test executes the production queries with synthetic inputs instead of production tables.
+`source-sql.test.ts` runs in every test run by replaying ClickHouse's answers from `server/surfaces/change-effect/testdata/recorded-sql.json`.
+A recording matches only the exact SQL text and parameters, so a changed query fails until it is recorded again.
+To record, run `ACTIVITY_SOURCE_SQL_TEST=1 ACTIVITY_RECORD_SYNTHETIC_SQL=1 bun test server/surfaces/change-effect/source-sql.test.ts` from `packages/activity` with a read-only `tq` login.
+That run executes the production queries on ClickHouse against synthetic inline tables, not production tables, and writes the file only when every test passes.
 It does not need a local store.

@@ -15,9 +15,25 @@ const revisionSchema = z
   .string()
   .regex(/^[0-9a-f]{40}$/i)
   .toLowerCase();
-const sourceLink = z.url({ protocol: /^https$/ });
-const pullNumber = z.int().positive();
+export const httpsLink = z.url({ protocol: /^https$/ });
+export const pullNumber = z.int().positive();
 const count = z.int().nonnegative();
+const workflowPath = z.string().regex(/^\.github\/workflows\/[\w.-]+\.ya?ml$/);
+
+export type Destination =
+  | { kind: "branch"; branch: string }
+  | { kind: "program"; program: string }
+  | { kind: "environment"; environment: string };
+
+export function parseDestination(destination: string): Destination {
+  if (destination.startsWith("refs/heads/")) {
+    return { kind: "branch", branch: destination.slice("refs/heads/".length) };
+  }
+  if (destination.startsWith("program:")) {
+    return { kind: "program", program: destination.slice("program:".length).trim() };
+  }
+  return { kind: "environment", environment: destination };
+}
 
 export const effectInputSchema = z
   .strictObject({
@@ -40,10 +56,8 @@ export const effectInputSchema = z
         "Enter an exact program or branch name."
       ),
     metric: z.enum(["ci-wait", "workflow-duration"]),
-    workflow: z
-      .string()
-      .regex(/^\.github\/workflows\/[\w.-]+\.ya?ml$/)
-      .optional(),
+    workflow: workflowPath.optional(),
+    destinationWorkflow: workflowPath.optional(),
     workflowEvent: z
       .string()
       .regex(/^[a-z][a-z_]*$/)
@@ -61,7 +75,7 @@ export const effectInputSchema = z
       minSamples: z.int().positive(),
       maxMissingPercent: z.number().min(0).lt(100),
       sourceKind: z.enum(["change-record", "reader"]),
-      source: sourceLink.nullable(),
+      source: httpsLink.nullable(),
     }),
   })
   .superRefine((input, ctx) => {
@@ -102,14 +116,21 @@ export const effectInputSchema = z
         message: "Set the cutoff at or after the change and both windows.",
       });
     }
-    if (
-      (input.metric === "workflow-duration" || input.destination.startsWith("refs/heads/")) &&
-      !input.workflow
-    ) {
+    if (input.metric === "workflow-duration" && !input.workflow) {
       ctx.addIssue({
         code: "custom",
         path: ["workflow"],
         message: "Enter the workflow file path.",
+      });
+    }
+    if (
+      parseDestination(input.destination).kind === "branch" &&
+      !(input.destinationWorkflow ?? input.workflow)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["destinationWorkflow"],
+        message: "Enter a push workflow that shows the revision on the branch.",
       });
     }
     if (input.metric === "workflow-duration" && !input.workflowEvent) {
@@ -143,9 +164,9 @@ export const effectMergeSchema = z.strictObject({
   revision: revisionSchema,
   mergedAt: timestampSchema,
   base: z.string().min(1),
-  href: sourceLink,
+  href: httpsLink,
   workflows: z.array(
-    z.strictObject({ path: z.string().min(1), at: timestampSchema, href: sourceLink })
+    z.strictObject({ path: z.string().min(1), at: timestampSchema, href: httpsLink })
   ),
 });
 export type EffectMerge = z.infer<typeof effectMergeSchema>;
@@ -154,6 +175,7 @@ const duration = z.number().nonnegative().nullable();
 const distributionSchema = z.strictObject({
   total: count.nullable(),
   measured: count,
+  failed: count.nullable(),
   min: duration,
   p25: duration,
   median: duration,
@@ -173,15 +195,15 @@ export const effectResponseSchema = z.strictObject({
     detail: z.string().min(1),
     revision: revisionSchema.nullable(),
     at: timestampSchema.nullable(),
-    href: sourceLink.nullable(),
+    href: httpsLink.nullable(),
   }),
   changes: z.array(
     z.strictObject({
       number: pullNumber,
       at: timestampSchema.nullable(),
-      state: z.enum(["merged", "open", "unknown"]).optional(),
+      state: z.enum(["merged", "open", "unknown"]),
       revision: revisionSchema.nullable(),
-      href: sourceLink,
+      href: httpsLink,
     })
   ),
   coverage: z.array(
@@ -189,7 +211,7 @@ export const effectResponseSchema = z.strictObject({
       source: z.string().min(1),
       state: z.enum(["observed", "unknown"]),
       through: timestampSchema.nullable(),
-      href: sourceLink.optional(),
+      href: httpsLink.optional(),
       detail: z.string().min(1),
     })
   ),

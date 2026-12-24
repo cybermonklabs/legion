@@ -13,7 +13,7 @@ type FieldSpec = Pick<InputProps, "type" | "required" | "step" | "min" | "max" |
   description?: string;
   invalid: string;
 };
-const utcExample = "2025-01-01T00:00:00Z";
+const utcExample = "YYYY-MM-DDThh:mm:ssZ";
 const utcField = {
   required: true,
   placeholder: utcExample,
@@ -46,10 +46,17 @@ const fields: Record<TextName, FieldSpec> = {
       "Use program: for a Dispatch deploy. Otherwise enter a GitHub environment or a full branch ref.",
     invalid: "Enter a complete destination.",
   },
+  destinationWorkflow: {
+    label: "Destination workflow",
+    description:
+      "A push workflow that shows the revision on the branch. Leave blank to use the measured workflow.",
+    placeholder: "Path under .github/workflows/",
+    invalid: "Enter a YAML file path under .github/workflows/.",
+  },
   workflow: {
-    label: "Workflow file",
-    description: "Required for workflow duration or a branch destination.",
-    placeholder: ".github/workflows/checks.yml",
+    label: "Measured workflow",
+    description: "Required for workflow duration.",
+    placeholder: "Path under .github/workflows/",
     invalid: "Enter a YAML file path under .github/workflows/.",
   },
   workflowEvent: {
@@ -204,7 +211,7 @@ export function EffectEditor({
   const form = useRef<HTMLFormElement>(null);
   const [errors, setErrors] = useState<Errors>({});
   const [changeKind, setChangeKind] = useState(draft.changeKind ?? "");
-  const [metric, setMetric] = useState(draft.metric ?? "ci-wait");
+  const [metric, setMetric] = useState(draft.metric ?? "workflow-duration");
   const [sourceKind, setSourceKind] = useState(draft["criteria.sourceKind"] ?? "reader");
   const workflowDuration = metric === "workflow-duration";
 
@@ -267,6 +274,7 @@ export function EffectEditor({
           {field("revision")}
           {field("number")}
           {field("destination")}
+          {field("destinationWorkflow", workflows.length > 0 ? { list: workflowList } : undefined)}
         </div>
       </fieldset>
       <fieldset className="min-w-0">
@@ -280,7 +288,14 @@ export function EffectEditor({
             onChange={setMetric}
             error={errors.metric}
           />
-          {field("workflow", workflows.length > 0 ? { list: workflowList } : undefined)}
+          <div hidden={!workflowDuration} className={workflowDuration ? "contents" : undefined}>
+            {field("workflow", {
+              disabled: !workflowDuration,
+              ...(workflows.length > 0 && { list: workflowList }),
+            })}
+            {field("workflowEvent", { disabled: !workflowDuration })}
+            {field("workflowBranch", { disabled: !workflowDuration })}
+          </div>
           {workflows.length > 0 && (
             <datalist id={workflowList}>
               {workflows.map((path) => (
@@ -288,17 +303,13 @@ export function EffectEditor({
               ))}
             </datalist>
           )}
-          <div hidden={!workflowDuration} className={workflowDuration ? "contents" : undefined}>
-            {field("workflowEvent", { disabled: !workflowDuration })}
-            {field("workflowBranch", { disabled: !workflowDuration })}
-          </div>
         </div>
       </fieldset>
       <fieldset className="min-w-0">
         <legend className={legend}>Windows and cutoff (UTC)</legend>
         <p className="mb-3 text-sm text-text-muted">
           Each window includes the start and excludes the end. Set the cutoff at or after the change
-          and both windows.
+          and both windows, and not in the future.
         </p>
         <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
           {field("baseline.from")}

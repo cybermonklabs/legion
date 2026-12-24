@@ -148,7 +148,7 @@ test("workflow duration sends the selected event and exact head branch", () => {
 test.each([
   ["changeAt", "2025-01-08T09:10:11", "changeAt"],
   ["baseline.to", "2025-01-15T00:00:00Z", "baseline"],
-  ["destination", "refs/heads/main", "workflow"],
+  ["destination", "refs/heads/main", "destinationWorkflow"],
   ["criteria.minSamples", "", "criteria.minSamples"],
 ])("hand entry rejects an invalid %s", (name, value, invalidField) => {
   const form = comparisonForm();
@@ -181,6 +181,7 @@ test("a found merge fills the revision, destination, push workflow and seven-day
     revision,
     destination: "refs/heads/main",
     metric: "workflow-duration",
+    destinationWorkflow: ".github/workflows/ci.yaml",
     workflow: ".github/workflows/ci.yaml",
     workflowEvent: "push",
     workflowBranch: "main",
@@ -201,7 +202,7 @@ test("a found merge fills the revision, destination, push workflow and seven-day
 
 test("marker defaults end the comparison an hour before now and keep the link's own values", () => {
   const draft = markerDraft(
-    { ...markerLink, destination: "refs/heads/release" },
+    { ...markerLink, changeAt: "2025-01-08T00:00:00Z", destination: "refs/heads/release" },
     {
       ...merge,
       workflows: [pushRun, { ...pushRun, path: ".github/workflows/lint.yaml" }],
@@ -209,7 +210,9 @@ test("marker defaults end the comparison an hour before now and keep the link's 
     Date.parse("2025-01-09T09:30:30Z")
   );
   expect(draft.destination).toBe("refs/heads/release");
+  expect(draft.changeAt).toBe(changeAt);
   expect(draft.workflow).toBeUndefined();
+  expect(draft.destinationWorkflow).toBe(".github/workflows/ci.yaml");
   expect(draft["comparison.to"]).toBe("2025-01-09T08:30:00.000Z");
   expect(draft.cutoff).toBe("2025-01-09T09:30:00.000Z");
 });

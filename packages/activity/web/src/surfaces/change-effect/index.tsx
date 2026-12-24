@@ -2,6 +2,7 @@ import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
+  type EffectMerge,
   type EffectResponse,
   effectMarkerParameters,
 } from "../../../../server/surfaces/change-effect/contract";
@@ -18,7 +19,28 @@ type Comparison =
   | { state: "ready"; result: EffectResponse; focus: boolean }
   | { state: "failed"; message: string; focus: boolean };
 
-function Workspace({ entry }: { entry: EffectRoute }) {
+function mergeNotice(
+  number: string,
+  merge: { isPending: boolean; data?: EffectMerge; error: unknown }
+): string {
+  if (merge.isPending) return `Finding the merge of pull request #${number}…`;
+  if (merge.data) {
+    const runs = merge.data.workflows.length;
+    if (runs === 1) {
+      return `The revision, destination and workflow come from the merge of pull request #${number}. Check them and enter the criteria.`;
+    }
+    const source = `The revision and destination come from the merge of pull request #${number}.`;
+    return runs === 0
+      ? `${source} The store has no push workflow on that revision yet. Enter the workflow and the criteria.`
+      : `${source} Choose one of the ${runs} workflows that ran on that revision, then enter the criteria.`;
+  }
+  return merge.error instanceof ActivityReadError &&
+    merge.error.code === "change_effect_merge_not_found"
+    ? `The store has no merge record for pull request #${number}. Enter the Git revision.`
+    : `The merge of pull request #${number} could not load. Enter the Git revision.`;
+}
+
+function Workspace({ entry, openCase }: { entry: EffectRoute; openCase: (id: string) => void }) {
   const { repository, number, revision } = entry.draft;
   const lookup = entry.caseId === null && repository && number && !revision;
   const [editor, setEditor] = useState(() => ({
@@ -115,7 +137,7 @@ function Workspace({ entry }: { entry: EffectRoute }) {
                 <Button
                   aria-label={`Run case: ${label}`}
                   pending={pending}
-                  onClick={() => run({ case: id })}
+                  onClick={() => (entry.caseId === id ? run({ case: id }) : openCase(id))}
                 >
                   Run case
                 </Button>
@@ -156,14 +178,11 @@ function Workspace({ entry }: { entry: EffectRoute }) {
         <div className="border-t border-border px-4 py-4">
           {lookup && (
             <p role="status" className="mb-4 text-sm text-text-muted">
-              {merge.isPending
-                ? `Finding the merge of pull request #${number}…`
-                : merge.data
-                  ? `The revision, destination and workflow come from the merge of pull request #${number}. Check them and enter the criteria.`
-                  : merge.error instanceof ActivityReadError &&
-                      merge.error.code === "change_effect_merge_not_found"
-                    ? `The store has no merge record for pull request #${number}. Enter the Git revision.`
-                    : `The merge of pull request #${number} could not load. Enter the Git revision.`}
+              {mergeNotice(number ?? "", merge)}
+              {merge.data &&
+                entry.draft.changeAt &&
+                Date.parse(entry.draft.changeAt) !== Date.parse(merge.data.mergedAt) &&
+                ` The link gave the change time ${entry.draft.changeAt}. The page uses the recorded merge time, ${merge.data.mergedAt}.`}
             </p>
           )}
           <EffectEditor
@@ -183,19 +202,23 @@ function Workspace({ entry }: { entry: EffectRoute }) {
   );
 }
 
-function ChangeEffectView({
-  queryParameters,
-}: SurfaceProps & { queryParameters?: URLSearchParams }) {
-  const entry = readEffectRoute(queryParameters ?? window.location.search);
-  return <Workspace key={JSON.stringify(entry)} entry={entry} />;
+function ChangeEffectView({ queryParameters, setQueryParameters }: SurfaceProps) {
+  const entry = readEffectRoute(queryParameters);
+  return (
+    <Workspace
+      key={JSON.stringify(entry)}
+      entry={entry}
+      openCase={(id) => setQueryParameters(new URLSearchParams({ case: id }))}
+    />
+  );
 }
 
-const surface: SurfaceDescriptor & { queryParameters: typeof effectMarkerParameters } = {
+const surface = {
   path: "/change-effect",
   label: "Change effect",
   order: 50,
   queryParameters: effectMarkerParameters,
   Component: ChangeEffectView,
-};
+} satisfies SurfaceDescriptor;
 
 export default surface;

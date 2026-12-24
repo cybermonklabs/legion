@@ -1,4 +1,10 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
+import {
+  type BoundParameters,
+  type Recording,
+  recordSql,
+  replaySql,
+} from "../../sources/sql-workload";
 import type { Param, StoreReader } from "../../sources/store";
 import type { EffectInput } from "./contract";
 import { readEvidence, readMerge } from "./source";
@@ -102,6 +108,12 @@ const nativeRows = [
     revision,
     branch: "release",
   }),
+  run(12, "2026-01-02 00:06:00", "2026-01-02 00:06:09", "2026-01-02 00:06:10", {
+    conclusion: "failure",
+  }),
+  run(13, "2025-12-31 23:30:00", "2025-12-31 23:30:01", "2025-12-31 23:30:02", {
+    repository: "example/other",
+  }),
 ];
 
 const deliveryColumns =
@@ -154,7 +166,14 @@ const fixtureTables: Record<string, string> = {
     ('example/project','api',${literal(revision)},5,'2026-01-02 00:00:06','route','https://example.org/deploy/5','2026-01-02 00:00:09','2026-01-02 00:00:09'))`,
 };
 
-const store: StoreReader = async function* (sql, params, decode, signal) {
+// Without ACTIVITY_SOURCE_SQL_TEST=1 the tests replay ClickHouse's answers from
+// testdata/recorded-sql.json, keyed by the exact SQL text and parameters, so a changed query
+// fails until it is recorded again against ClickHouse with ACTIVITY_RECORD_SYNTHETIC_SQL=1.
+const recordingsFile = new URL("./testdata/recorded-sql.json", import.meta.url);
+const live = process.env.ACTIVITY_SOURCE_SQL_TEST === "1";
+
+async function runOnClickHouse(sql: string, params: BoundParameters) {
+  const values = new Map(params);
   const query = sql
     .replace(/events\.(\w+)/g, (_, table) => {
       const fixture = fixtureTables[table];
@@ -162,9 +181,9 @@ const store: StoreReader = async function* (sql, params, decode, signal) {
       return fixture;
     })
     .replace(/\{(\w+):[^}]+\}/g, (_, name) => {
-      const value = params[name];
+      const value = values.get(name);
       if (value === undefined) throw new Error(`Unbound query parameter ${name}`);
-      return literal(value);
+      return value;
     });
   const proc = Bun.spawn(
     [
@@ -174,7 +193,7 @@ const store: StoreReader = async function* (sql, params, decode, signal) {
       "JSONEachRow",
       `${query} SETTINGS max_memory_usage=1500000000,max_execution_time=15`,
     ],
-    { stdout: "pipe", stderr: "pipe", signal }
+    { stdout: "pipe", stderr: "pipe" }
   );
   const [output, errors, status] = await Promise.all([
     new Response(proc.stdout).text(),
@@ -182,10 +201,37 @@ const store: StoreReader = async function* (sql, params, decode, signal) {
     proc.exited,
   ]);
   if (status !== 0) throw new Error(errors);
-  for (const line of output.trim().split("\n")) if (line) yield decode(JSON.parse(line));
+  return output;
+}
+
+const recorder = recordSql(runOnClickHouse);
+const replay = live ? null : replaySql((await Bun.file(recordingsFile).json()) as Recording[]);
+
+const store: StoreReader = async function* (sql, params, decode) {
+  const bound = Object.entries(params).map(([name, value]) => [name, literal(value)] as const);
+  const ndjson = replay ? replay.read(sql, bound) : await recorder.read(sql, bound);
+  for (const line of ndjson.trim().split("\n")) if (line) yield decode(JSON.parse(line));
 };
 
-test.skipIf(process.env.ACTIVITY_SOURCE_SQL_TEST !== "1")(
+let registered = 0;
+let passed = 0;
+function sqlTest(name: string, body: () => Promise<void>) {
+  registered++;
+  test(name, async () => {
+    await body();
+    passed++;
+  }, 45_000);
+}
+
+afterAll(async () => {
+  if (passed !== registered) return;
+  if (replay) replay.assertUsed();
+  else if (process.env.ACTIVITY_RECORD_SYNTHETIC_SQL === "1") {
+    await Bun.write(recordingsFile, `${JSON.stringify(recorder.recordings(), null, 2)}\n`);
+  }
+});
+
+sqlTest(
   "ClickHouse groups exact repository, path, trigger and head branch by run attempt before the cutoff",
   async () => {
     const evidence = await readEvidence(store, input, new AbortController().signal);
@@ -194,32 +240,38 @@ test.skipIf(process.env.ACTIVITY_SOURCE_SQL_TEST !== "1")(
       revision,
       at: "2026-01-02T00:00:05.000Z",
     });
-    expect(evidence.baseline).toEqual({ total: 1, samples: [2000] });
-    expect(evidence.comparison.total).toBe(3);
+    expect(evidence.baseline).toEqual({ total: 1, failed: 0, samples: [2000] });
+    expect(evidence.comparison.total).toBe(4);
+    expect(evidence.comparison.failed).toBe(1);
     expect(evidence.comparison.samples.toSorted((a, b) => a - b)).toEqual([1000, 3000]);
-  },
-  45_000
+  }
 );
 
-test.skipIf(process.env.ACTIVITY_SOURCE_SQL_TEST !== "1")(
-  "only a success at the named GitHub environment can verify deployment",
-  async () => {
-    const evidence = await readEvidence(
-      store,
-      { ...input, changeKind: "deploy", destination: "production", metric: "ci-wait" },
-      new AbortController().signal
-    );
-    expect(evidence.destination).toMatchObject({
-      state: "observed",
-      revision,
-      at: "2026-01-02T00:00:03.000Z",
-      href: "https://api.github.com/repos/example/project/deployments/5/statuses/12",
-    });
-  },
-  45_000
-);
+sqlTest("a window the store was not capturing has an unknown population", async () => {
+  const evidence = await readEvidence(
+    store,
+    { ...input, baseline: { from: "2025-12-30T00:00:00Z", to: "2026-01-02T00:00:00Z" } },
+    new AbortController().signal
+  );
+  expect(evidence.baseline).toEqual({ total: null, failed: null, samples: [] });
+  expect(evidence.comparison.total).toBe(4);
+});
 
-test.skipIf(process.env.ACTIVITY_SOURCE_SQL_TEST !== "1")(
+sqlTest("only a success at the named GitHub environment can verify deployment", async () => {
+  const evidence = await readEvidence(
+    store,
+    { ...input, changeKind: "deploy", destination: "production", metric: "ci-wait" },
+    new AbortController().signal
+  );
+  expect(evidence.destination).toMatchObject({
+    state: "observed",
+    revision,
+    at: "2026-01-02T00:00:03.000Z",
+    href: "https://api.github.com/repos/example/project/deployments/5/statuses/12",
+  });
+});
+
+sqlTest(
   "Dispatch proves a deployed revision only for the named program, repository and cutoff",
   async () => {
     const signal = new AbortController().signal;
@@ -238,11 +290,10 @@ test.skipIf(process.env.ACTIVITY_SOURCE_SQL_TEST !== "1")(
     });
     const early = await readEvidence(store, { ...options, cutoff: "2026-01-02T00:00:08Z" }, signal);
     expect(early.destination.state).toBe("unknown");
-  },
-  45_000
+  }
 );
 
-test.skipIf(process.env.ACTIVITY_SOURCE_SQL_TEST !== "1")(
+sqlTest(
   "a merge lookup finds the merge receipt and only the push workflows on its revision and base",
   async () => {
     const signal = new AbortController().signal;
@@ -263,6 +314,34 @@ test.skipIf(process.env.ACTIVITY_SOURCE_SQL_TEST !== "1")(
     });
     expect(await readMerge(store, "example/project", 25, cutoff, signal)).toBeNull();
     expect(await readMerge(store, "example/project", 26, cutoff, signal)).toBeNull();
-  },
-  45_000
+  }
+);
+
+sqlTest(
+  "a merged pull request's receipts give its revision and an open one stays open",
+  async () => {
+    const evidence = await readEvidence(
+      store,
+      { ...input, number: 24 },
+      new AbortController().signal,
+      [24, 25]
+    );
+    expect(evidence.changes).toEqual([
+      {
+        number: 24,
+        state: "merged",
+        at: "2026-01-02T00:00:00.000Z",
+        revision,
+        href: "https://github.com/example/project/pull/24",
+      },
+      {
+        number: 25,
+        state: "open",
+        at: null,
+        revision: null,
+        href: "https://github.com/example/project/pull/25",
+      },
+    ]);
+    expect(evidence.destination.state).toBe("observed");
+  }
 );

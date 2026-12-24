@@ -1,7 +1,8 @@
 import type { ReactNode, Ref } from "react";
-import type {
-  EffectInput,
-  EffectResponse,
+import {
+  type EffectInput,
+  type EffectResponse,
+  parseDestination,
 } from "../../../../server/surfaces/change-effect/contract";
 import { metricLabels, sourceKindLabels } from "./form";
 
@@ -56,8 +57,10 @@ function Delivery({ input, destination }: Pick<EffectResponse, "input" | "destin
             {input.number !== undefined && (
               <Fact label="Selected pull request">#{input.number}</Fact>
             )}
-            {input.destination.startsWith("refs/heads/") && (
-              <Fact label="Independent workflow">{input.workflow ?? "Unknown"}</Fact>
+            {parseDestination(input.destination).kind === "branch" && (
+              <Fact label="Destination workflow">
+                {input.destinationWorkflow ?? input.workflow ?? "Unknown"}
+              </Fact>
             )}
           </dl>
         </div>
@@ -132,6 +135,8 @@ function Distributions({
   baseline,
   comparison,
 }: Pick<EffectResponse, "input" | "baseline" | "comparison">) {
+  const missing = ({ total, measured, failed }: typeof baseline) =>
+    total === null ? null : total - measured - (failed ?? 0);
   const rows = [
     ...durations.map(([key, label]) => {
       const before = baseline[key];
@@ -144,11 +149,10 @@ function Distributions({
     }),
     ["Total", baseline.total, comparison.total] as const,
     ["Measured", baseline.measured, comparison.measured] as const,
-    [
-      "Missing",
-      baseline.total === null ? null : baseline.total - baseline.measured,
-      comparison.total === null ? null : comparison.total - comparison.measured,
-    ] as const,
+    ...(baseline.failed === null && comparison.failed === null
+      ? []
+      : [["Failed", baseline.failed, comparison.failed] as const]),
+    ["Missing", missing(baseline), missing(comparison)] as const,
   ];
   return (
     <section className={panel}>
@@ -159,14 +163,16 @@ function Distributions({
       </p>
       {input.metric === "workflow-duration" && (
         <>
-          <dl className="mb-2 grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-3">
-            <Fact label="Workflow">{input.workflow ?? "Unknown"}</Fact>
+          <dl className="mb-2 grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-[2fr_1fr_1fr]">
+            <Fact label="Measured workflow">{input.workflow ?? "Unknown"}</Fact>
             <Fact label="Trigger event">{input.workflowEvent ?? "Unknown"}</Fact>
             <Fact label="Workflow head branch">{input.workflowBranch ?? "All branches"}</Fact>
           </dl>
           <p className="mb-3 text-sm text-text-muted">
-            Windows group attempts by start time. Duration runs from start to recorded completion.
-            Pending, cancelled, and skipped attempts count as missing.
+            Windows group attempts by start time. Only successful attempts are measured, from start
+            to recorded completion. Each run attempt counts once, so a re-run is its own attempt.
+            Failed attempts are counted apart. Pending, cancelled and skipped attempts count as
+            missing.
           </p>
         </>
       )}
@@ -256,7 +262,7 @@ function Changes({ rows }: { rows: EffectResponse["changes"] }) {
               </a>
               {row.state === "open" ? (
                 <p>Open at the cutoff.</p>
-              ) : row.state === "merged" || (row.state === undefined && row.at !== null) ? (
+              ) : row.state === "merged" ? (
                 <>
                   <div>
                     Merge time (UTC): <Utc value={row.at} />

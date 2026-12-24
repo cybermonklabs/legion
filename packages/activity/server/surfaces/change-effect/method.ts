@@ -1,18 +1,23 @@
 import type { Distribution, EffectInput, EffectResponse } from "./contract";
 
+type Cohort = { total: number | null; failed: number | null; samples: number[] };
+
 export interface EffectEvidence {
-  baseline: { total: number | null; samples: number[] };
-  comparison: { total: number | null; samples: number[] };
+  baseline: Cohort;
+  comparison: Cohort;
   destination: EffectResponse["destination"];
   changes: EffectResponse["changes"];
   coverage: EffectResponse["coverage"];
 }
 
-function distribution({ total, samples }: EffectEvidence["baseline"]): Distribution {
+function distribution({ total, failed, samples }: Cohort): Distribution {
   if (samples.some((value) => !Number.isFinite(value) || value < 0)) {
     throw new Error("The source returned an invalid duration.");
   }
-  if (total !== null && (!Number.isSafeInteger(total) || total < samples.length)) {
+  if (
+    (failed !== null && (!Number.isSafeInteger(failed) || failed < 0)) ||
+    (total !== null && (!Number.isSafeInteger(total) || total < samples.length + (failed ?? 0)))
+  ) {
     throw new Error("The source returned an invalid sample count.");
   }
   const sorted = samples.toSorted((a, b) => a - b);
@@ -20,6 +25,7 @@ function distribution({ total, samples }: EffectEvidence["baseline"]): Distribut
   return {
     total,
     measured: sorted.length,
+    failed,
     min: sorted[0] ?? null,
     p25: nearestRank(0.25),
     median: nearestRank(0.5),
@@ -59,6 +65,15 @@ export function compare(input: EffectInput, evidence: EffectEvidence): EffectRes
     if (Date.parse(input.comparison.from) < Date.parse(input.changeAt)) {
       reasons.push("The comparison starts before the change.");
     }
+    const selected =
+      input.changeKind === "merge"
+        ? evidence.changes.find((row) => row.number === input.number && row.at !== null)
+        : undefined;
+    if (selected?.at && Date.parse(selected.at) !== Date.parse(input.changeAt)) {
+      reasons.push(
+        `The change time is not the recorded merge time of pull request #${selected.number} (${selected.at}).`
+      );
+    }
     if (destination.at !== null) {
       const arrival = Date.parse(destination.at);
       if (arrival > Date.parse(input.cutoff))
@@ -79,13 +94,25 @@ export function compare(input: EffectInput, evidence: EffectEvidence): EffectRes
           `The ${name} has ${sample.measured} measured results. It needs at least ${input.criteria.minSamples}.`
         );
       }
+      const expected = sample.total === null ? null : sample.total - (sample.failed ?? 0);
       if (
-        sample.total !== null &&
-        sample.total > 0 &&
-        (sample.total - sample.measured) * 100 > input.criteria.maxMissingPercent * sample.total
+        expected !== null &&
+        expected > 0 &&
+        (expected - sample.measured) * 100 > input.criteria.maxMissingPercent * expected
       ) {
         reasons.push(`The ${name} exceeds the stated missing-data limit.`);
       }
+    }
+    if (
+      baseline.total &&
+      comparison.total &&
+      baseline.failed !== null &&
+      comparison.failed !== null &&
+      comparison.failed * baseline.total > baseline.failed * comparison.total
+    ) {
+      reasons.push(
+        `A larger share of attempts failed in the comparison (${comparison.failed} of ${comparison.total}) than in the baseline (${baseline.failed} of ${baseline.total}), so the two windows measure different populations.`
+      );
     }
     if (
       reasons.length === 0 &&

@@ -1,9 +1,13 @@
 import { z } from "zod";
 import type { Params, StoreReader } from "../../sources/store";
-import type { EffectInput, EffectMerge } from "./contract";
+import {
+  type Destination,
+  type EffectInput,
+  type EffectMerge,
+  httpsLink,
+  parseDestination,
+} from "./contract";
 import type { EffectEvidence } from "./method";
-
-export type { EffectEvidence } from "./method";
 
 const changesSql = `/* change-effect: changes */
 WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
@@ -155,8 +159,9 @@ WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
     ), clocks AS (
         SELECT *, observation.1 IN ('in_progress', 'completed') AND observation.3 <= observation.5 AS has_start,
             if(has_start, observation.3, requested) AS event_clock,
-            if(has_start AND observation.1 = 'completed' AND observation.2 = 'completed'
-                AND observation.6 NOT IN ('', 'cancelled', 'skipped', 'stale')
+            has_start AND observation.1 = 'completed' AND observation.2 = 'completed' AS has_end,
+            has_end AND observation.6 NOT IN ('', 'success', 'cancelled', 'skipped', 'stale') AS is_failed,
+            if(has_end AND observation.6 = 'success'
                 AND observation.4 >= observation.3 AND observation.4 <= observation.5,
                 dateDiff('millisecond', observation.3, observation.4), NULL) AS duration_ms
         FROM attempts
@@ -169,7 +174,10 @@ WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
     )
 SELECT cohort, countIf(run_id > 0 AND run_attempt > 0 AND isNotNull(event_clock)) AS total,
     groupArrayIf(duration_ms, run_id > 0 AND run_attempt > 0 AND identities = 1 AND isNotNull(event_clock)) AS samples,
+    countIf(is_failed AND run_id > 0 AND run_attempt > 0 AND identities = 1 AND isNotNull(event_clock)) AS failed,
     groupUniqArrayIf(selected_workflow_id, selected_workflow_id > 0) AS workflow_ids,
+    toUnixTimestamp64Milli(minIf(event_clock, isNotNull(event_clock))) AS first_ms,
+    toUnixTimestamp64Milli(maxIf(event_clock, isNotNull(event_clock))) AS last_ms,
     toUnixTimestamp64Milli(max(observed)) AS through_ms,
     countIf(run_id = 0 OR run_attempt = 0 OR isNull(event_clock) OR identities != 1) AS unplaced
 FROM assigned
@@ -177,11 +185,32 @@ WHERE cohort != ''
 GROUP BY cohort
 UNION ALL
 SELECT 'unplaced' AS cohort, toUInt64(0) AS total, CAST([], 'Array(Int64)') AS samples,
-    CAST([], 'Array(UInt64)') AS workflow_ids, toInt64(0) AS through_ms, uniqExact(delivery_id) AS unplaced
+    toUInt64(0) AS failed, CAST([], 'Array(UInt64)') AS workflow_ids,
+    CAST(NULL, 'Nullable(Int64)') AS first_ms, CAST(NULL, 'Nullable(Int64)') AS last_ms,
+    toInt64(0) AS through_ms, uniqExact(delivery_id) AS unplaced
 FROM events.ci_markers_public
 WHERE repository = {repository:String} AND event = 'workflow_run'
     AND received_at >= baseline_from AND received_at <= cutoff AND written_at <= cutoff
 HAVING unplaced > 0`;
+
+// The store's GitHub capture began on a known day and its loads can lag. A window counts as
+// captured only when the store holds runs of any repository in the hour before it starts and
+// in the hour after it ends, both by the cutoff.
+const captureSql = `/* change-effect: capture */
+WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
+    fromUnixTimestamp64Milli({baselineFrom:Int64}, 'UTC') AS baseline_from,
+    fromUnixTimestamp64Milli({baselineTo:Int64}, 'UTC') AS baseline_to,
+    fromUnixTimestamp64Milli({comparisonFrom:Int64}, 'UTC') AS comparison_from,
+    fromUnixTimestamp64Milli({comparisonTo:Int64}, 'UTC') AS comparison_to,
+    received_at >= baseline_from - INTERVAL 1 HOUR AND received_at < baseline_from AS before_baseline,
+    received_at >= baseline_to AND received_at < baseline_to + INTERVAL 1 HOUR AS after_baseline,
+    received_at >= comparison_from - INTERVAL 1 HOUR AND received_at < comparison_from AS before_comparison,
+    received_at >= comparison_to AND received_at < comparison_to + INTERVAL 1 HOUR AS after_comparison
+SELECT countIf(before_baseline) > 0 AND countIf(after_baseline) > 0 AS baseline,
+    countIf(before_comparison) > 0 AND countIf(after_comparison) > 0 AS comparison
+FROM events.ci_runs_public
+WHERE received_at <= cutoff AND written_at <= cutoff
+    AND (before_baseline OR after_baseline OR before_comparison OR after_comparison)`;
 
 const nonnegative = z
   .union([z.int().nonnegative(), z.string().regex(/^\d+$/).transform(Number)])
@@ -218,30 +247,61 @@ const workflowRow = z.object({
   cohort: z.enum(["baseline", "comparison", "unplaced"]),
   total: nonnegative,
   samples: z.array(nonnegative),
+  failed: nonnegative,
   workflow_ids: z.array(nativeId),
+  first_ms: stamp.nullable(),
+  last_ms: stamp.nullable(),
   through_ms: stamp,
   unplaced: nonnegative,
 });
+const captured = z.union([z.literal(0), z.literal(1), z.boolean()]).transform(Boolean);
+const captureRow = z.object({ baseline: captured, comparison: captured });
 const mergeWorkflowRow = z.object({ path: z.string().min(1), id: nativeId, at_ms: stamp });
 const cohorts = cohortSchema.options;
 
-async function rows<T>(
+function rows<T>(
   store: StoreReader,
   sql: string,
   params: Params,
   schema: z.ZodType<T>,
   signal: AbortSignal
 ) {
-  const values: T[] = [];
-  for await (const row of store(sql, params, (raw) => schema.parse(raw), signal)) values.push(row);
-  return values;
+  return Array.fromAsync(store(sql, params, (raw) => schema.parse(raw), signal));
 }
+
+type DestinationRow = z.output<typeof destinationRow>;
+const destinationReads = {
+  branch: {
+    sql: pushDestinationSql,
+    source: "GitHub Actions push workflow",
+    missing: "No captured push workflow start matches the selected branch, workflow and revision.",
+    observed: "The selected push workflow started on this revision and branch.",
+    href: (repository: string, row: DestinationRow) =>
+      `https://github.com/${repository}/actions/runs/${row.id}`,
+  },
+  program: {
+    sql: programDestinationSql,
+    source: "Dispatch program deployment",
+    missing: "No captured Dispatch deploy matches the selected program and revision.",
+    observed: "Dispatch recorded a deployment of this revision to the selected program.",
+    href: (_repository: string, row: DestinationRow) => httpsLink.safeParse(row.url).data ?? null,
+  },
+  environment: {
+    sql: deploymentDestinationSql,
+    source: "GitHub deployment status",
+    missing: "No captured GitHub success status matches the selected environment and revision.",
+    observed:
+      "GitHub recorded a successful deployment of this revision to the selected environment.",
+    href: (repository: string, row: DestinationRow) =>
+      `https://api.github.com/repos/${repository}/deployments/${row.id}`,
+  },
+} satisfies Record<Destination["kind"], unknown>;
 
 async function readDestination(
   store: StoreReader,
   input: EffectInput,
   params: Params,
-  branch: string,
+  destination: Destination,
   merge: z.output<typeof changeRow> | undefined,
   signal: AbortSignal
 ): Promise<{
@@ -249,61 +309,46 @@ async function readDestination(
   receipt: EffectEvidence["coverage"][number];
 }> {
   const linkedMerge =
-    branch &&
+    destination.kind === "branch" &&
     input.changeKind === "merge" &&
-    merge?.base === branch &&
-    merge.merge_ms !== null &&
-    Date.parse(merge.merge_ms) === params.changeMs
+    merge?.base === destination.branch &&
+    merge.merge_ms !== null
       ? merge.revision
       : null;
   const expected = linkedMerge ?? input.revision;
-  const program = input.destination.startsWith("program:")
-    ? input.destination.slice("program:".length).trim()
-    : null;
-  const source = branch
-    ? "GitHub Actions push workflow"
-    : program !== null
-      ? "Dispatch program deployment"
-      : "GitHub deployment status";
+  const read = destinationReads[destination.kind];
   const [row] = await rows(
     store,
-    branch
-      ? pushDestinationSql
-      : program !== null
-        ? programDestinationSql
-        : deploymentDestinationSql,
-    { ...params, revision: expected, ...(program !== null && { program }) },
+    read.sql,
+    {
+      ...params,
+      revision: expected,
+      workflow: input.destinationWorkflow ?? input.workflow ?? "",
+      ...(destination.kind === "program" && { program: destination.program }),
+    },
     destinationRow,
     signal
   );
   if (!row || row.revision !== expected) {
-    const detail = branch
-      ? "No captured push workflow start matches the selected branch, workflow and revision."
-      : program !== null
-        ? "No captured Dispatch deploy matches the selected program and revision."
-        : "No captured GitHub success status matches the selected environment and revision.";
     return {
-      destination: { state: "unknown", detail, revision: null, at: null, href: null },
-      receipt: { source, state: "unknown", through: null, detail },
+      destination: { state: "unknown", detail: read.missing, revision: null, at: null, href: null },
+      receipt: { source: read.source, state: "unknown", through: null, detail: read.missing },
     };
   }
   const state = expected === input.revision ? "observed" : "mismatch";
   const detail =
     state === "mismatch"
       ? "The selected workflow ran on this pull request’s actual merge revision, not the revision entered."
-      : branch
-        ? "The selected push workflow started on this revision and branch."
-        : program !== null
-          ? "Dispatch recorded a deployment of this revision to the selected program."
-          : "GitHub recorded a successful deployment of this revision to the selected environment.";
-  const href = branch
-    ? `https://github.com/${input.repository}/actions/runs/${row.id}`
-    : program !== null
-      ? (z.url({ protocol: /^https$/ }).safeParse(row.url).data ?? null)
-      : `https://api.github.com/repos/${input.repository}/deployments/${row.id}`;
+      : read.observed;
   return {
-    destination: { state, detail, revision: expected, at: row.at_ms, href },
-    receipt: { source, state: "observed", through: row.through_ms, detail },
+    destination: {
+      state,
+      detail,
+      revision: expected,
+      at: row.at_ms,
+      href: read.href(input.repository, row),
+    },
+    receipt: { source: read.source, state: "observed", through: row.through_ms, detail },
   };
 }
 
@@ -314,8 +359,8 @@ async function readCohorts(
   branch: string,
   signal: AbortSignal
 ) {
-  const baseline: EffectEvidence["baseline"] = { total: null, samples: [] };
-  const comparison: EffectEvidence["comparison"] = { total: null, samples: [] };
+  const baseline: EffectEvidence["baseline"] = { total: null, failed: null, samples: [] };
+  const comparison: EffectEvidence["comparison"] = { total: null, failed: null, samples: [] };
   const coverage: EffectEvidence["coverage"] = [];
   const byCohort = { baseline, comparison };
   if (input.metric === "ci-wait") {
@@ -346,7 +391,10 @@ async function readCohorts(
     return { baseline, comparison, coverage };
   }
 
-  const records = await rows(store, workflowDurationSql, params, workflowRow, signal);
+  const [records, [capture]] = await Promise.all([
+    rows(store, workflowDurationSql, params, workflowRow, signal),
+    rows(store, captureSql, params, captureRow, signal),
+  ]);
   const workflowIds = new Set(records.flatMap((row) => row.workflow_ids));
   const markers = records.some((row) => row.cohort === "unplaced");
   for (const cohort of cohorts) {
@@ -356,16 +404,21 @@ async function readCohorts(
     if (workflowIds.size > 1) {
       detail =
         "The path names more than one GitHub workflow across the windows. The samples are not comparable.";
+    } else if (!capture?.[cohort]) {
+      detail =
+        "The store has no GitHub run receipts in the hour before this window starts or in the hour after it ends, by the cutoff. It was not capturing the whole window, so the size of the population is unknown.";
     } else if (!record) {
       detail =
         "No captured attempts for this workflow and window. The size of the population is unknown.";
     } else {
       sample.samples = record.samples;
+      sample.failed = record.failed;
+      const span = `The first captured attempt started at ${record.first_ms ?? "an unknown time"} and the last at ${record.last_ms ?? "an unknown time"}.`;
       if (markers || record.unplaced > 0) {
-        detail = `${record.total} attempts with known keys and clocks. Missing run bodies or identities prevent a complete count.`;
+        detail = `${record.total} attempts with known keys and clocks. Missing run bodies or identities prevent a complete count. ${span}`;
       } else {
         sample.total = record.total;
-        detail = `${record.total} captured attempts. ${record.samples.length} have both a start and an end and did not cancel or skip.`;
+        detail = `${record.total} captured attempts: ${record.samples.length} succeeded with a start and an end, ${record.failed} failed. ${span}`;
       }
     }
     coverage.push({
@@ -386,9 +439,8 @@ export async function readEvidence(
 ): Promise<EffectEvidence> {
   signal.throwIfAborted();
   const numbers = [...new Set(changeNumbers)];
-  const branch = input.destination.startsWith("refs/heads/")
-    ? input.destination.slice("refs/heads/".length)
-    : "";
+  const destination = parseDestination(input.destination);
+  const branch = destination.kind === "branch" ? destination.branch : "";
   const params = {
     repository: input.repository,
     branch,
@@ -424,7 +476,7 @@ export async function readEvidence(
     };
   });
   const [target, result] = await Promise.all([
-    readDestination(store, input, params, branch, merge, signal),
+    readDestination(store, input, params, destination, merge, signal),
     readCohorts(store, input, params, branch || merge?.base || "", signal),
   ]);
   result.coverage.push(target.receipt);

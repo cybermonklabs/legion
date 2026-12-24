@@ -1,10 +1,9 @@
 import { z } from "zod";
 import { timestampSchema, windowSchema } from "../../../shared/contract";
-import { HttpError, type Route } from "../../http";
+import { defineRoute, HttpError, type Route } from "../../http";
 import {
   type EffectInput,
   type EffectMerge,
-  type EffectResponse,
   effectCaseChoiceSchema,
   effectCaseRequestSchema,
   effectCasesSchema,
@@ -13,6 +12,8 @@ import {
   effectMergeSchema,
   effectRequestSchema,
   effectResponseSchema,
+  httpsLink,
+  pullNumber,
 } from "./contract";
 import { compare, type EffectEvidence } from "./method";
 
@@ -20,7 +21,7 @@ const archiveSchema = z.strictObject({
   repository: effectInputSchema.shape.repository,
   window: windowSchema,
   observedAt: timestampSchema,
-  href: z.url({ protocol: /^https$/ }),
+  href: httpsLink,
   total: z.int().positive(),
   samples: z.array(z.int().nonnegative()),
 });
@@ -28,7 +29,7 @@ const archiveSchema = z.strictObject({
 const caseConfigSchema = effectCaseChoiceSchema
   .extend({
     input: effectInputSchema,
-    changeNumbers: z.array(z.int().positive()).optional(),
+    changeNumbers: z.array(pullNumber).optional(),
     baselineArchive: archiveSchema.optional(),
     comparisonArchive: archiveSchema.optional(),
   })
@@ -68,8 +69,53 @@ type ChangeEffectSources = {
 
 const mergeQuerySchema = z.strictObject({
   repository: effectInputSchema.shape.repository,
-  number: z.coerce.number().pipe(z.int().positive()),
+  number: z
+    .string()
+    .regex(/^[1-9]\d*$/)
+    .transform(Number)
+    .pipe(pullNumber),
 });
+
+function withArchives(entry: EffectCase, live: EffectEvidence): EffectEvidence {
+  const evidence = { ...live, coverage: [...live.coverage] };
+  const replaced: string[] = [];
+  for (const [cohort, archive] of [
+    ["baseline", entry.baselineArchive],
+    ["comparison", entry.comparisonArchive],
+  ] as const) {
+    if (!archive) continue;
+    replaced.push(cohort);
+    evidence[cohort] = { total: archive.total, failed: null, samples: archive.samples };
+    evidence.coverage.push({
+      source: `Archived CI wait: ${cohort}`,
+      state: "observed",
+      through: archive.observedAt,
+      href: archive.href,
+      detail: "The linked replay records CI wait for this exact repository and window.",
+    });
+  }
+  if (replaced.length === 0) return live;
+  evidence.coverage = evidence.coverage.map((row) =>
+    replaced.some((cohort) => row.source === `Merged pull requests: ${cohort}`) ||
+    row.source === "CI wait intervals"
+      ? {
+          ...row,
+          detail: `${row.detail} The archived replay supplies the ${replaced.join(" and ")} ${replaced.length > 1 ? "windows" : "window"} instead.`,
+        }
+      : row
+  );
+  return evidence;
+}
+
+function refuseFutureCutoff(input: EffectInput) {
+  if (Date.parse(input.cutoff) > Date.now()) {
+    throw new HttpError(
+      400,
+      "invalid_change_effect",
+      "cutoff: Set the cutoff at or before the current time."
+    );
+  }
+}
 
 export function parseCases(raw: string | undefined): EffectCase[] {
   if (raw === undefined) return [];
@@ -93,7 +139,7 @@ export function changeEffectRoutes(
 ): readonly Route[] {
   const byId = new Map(cases.map((entry) => [entry.id, entry]));
   const choices = cases.map(({ id, label }) => ({ id, label }));
-  const comparison = {
+  const comparison = defineRoute({
     path: "/api/change-effect",
     method: "POST",
     summary: "Compare one repository's delivery measure before and after a change.",
@@ -117,24 +163,9 @@ export function changeEffectRoutes(
             "change_effect_case_not_found",
             "This comparison case is not available."
           );
+        refuseFutureCutoff(entry.input);
         const live = await read(entry.input, signal, entry.changeNumbers);
-        if (!entry.baselineArchive && !entry.comparisonArchive) return compare(entry.input, live);
-        const evidence = { ...live, coverage: [...live.coverage] };
-        for (const [cohort, archive] of [
-          ["baseline", entry.baselineArchive],
-          ["comparison", entry.comparisonArchive],
-        ] as const) {
-          if (!archive) continue;
-          evidence[cohort] = { total: archive.total, samples: archive.samples };
-          evidence.coverage.push({
-            source: `Archived CI wait: ${cohort}`,
-            state: "observed",
-            through: archive.observedAt,
-            href: archive.href,
-            detail: "The linked replay records CI wait for this exact repository and window.",
-          });
-        }
-        return compare(entry.input, evidence);
+        return compare(entry.input, withArchives(entry, live));
       }
       const parsed = effectInputSchema.safeParse(body);
       if (!parsed.success) {
@@ -146,18 +177,19 @@ export function changeEffectRoutes(
           field && issue ? `${field}: ${issue.message}` : "Enter a valid change and comparison."
         );
       }
+      refuseFutureCutoff(parsed.data);
       return compare(parsed.data, await read(parsed.data, signal));
     },
-  } satisfies Route<EffectResponse> & { requestSchema: typeof effectRequestSchema };
+  });
   return [
     comparison,
-    {
+    defineRoute({
       path: "/api/change-effect/cases",
       summary: "List the comparison cases configured for this preview.",
       schema: effectCasesSchema,
       handle: () => ({ rows: choices }),
-    },
-    {
+    }),
+    defineRoute({
       path: "/api/change-effect/merge",
       summary:
         "Find a merged pull request's merge revision, base branch and the push workflows that ran on that revision.",
@@ -185,6 +217,6 @@ export function changeEffectRoutes(
         }
         return found;
       },
-    },
+    }),
   ];
 }

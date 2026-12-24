@@ -25,7 +25,7 @@ export const metricLabels = {
 } satisfies Record<EffectInput["metric"], string>;
 
 export const sourceKindLabels = {
-  "change-record": "From the change record",
+  "change-record": "From the linked change record",
   reader: "Set by the reader",
 } satisfies Record<EffectInput["criteria"]["sourceKind"], string>;
 
@@ -44,10 +44,11 @@ const minute = 60_000;
 const hour = 60 * minute;
 const week = 7 * 24 * hour;
 
-// Link values win. The comparison ends an hour before `now` so that runs still in progress
-// at the cutoff do not count as missing results.
+// Link values win, except the change time: a found merge record replaces it. The comparison
+// ends an hour before `now` so that runs still in progress at the cutoff do not count as
+// missing results.
 export function markerDraft(draft: EffectDraft, merge: EffectMerge | null, now: number) {
-  const changeAt = draft.changeAt ?? merge?.mergedAt;
+  const changeAt = merge?.mergedAt ?? draft.changeAt;
   const changeMs = Date.parse(changeAt ?? "");
   if (!changeAt || !Number.isFinite(changeMs)) return draft;
   const iso = (ms: number) => new Date(ms).toISOString();
@@ -57,7 +58,6 @@ export function markerDraft(draft: EffectDraft, merge: EffectMerge | null, now: 
   const comparisonFrom = Math.ceil(arrival / minute) * minute;
   const comparisonTo = Math.min(comparisonFrom + week, Math.floor((now - hour) / minute) * minute);
   const defaults: EffectDraft = {
-    changeAt,
     "baseline.from": iso(baselineTo - week),
     "baseline.to": iso(baselineTo),
     "criteria.minSamples": "20",
@@ -71,12 +71,13 @@ export function markerDraft(draft: EffectDraft, merge: EffectMerge | null, now: 
   if (merge) {
     defaults.revision = merge.revision;
     defaults.destination = `refs/heads/${merge.base}`;
+    defaults.destinationWorkflow = firstRun?.path;
     defaults.metric = "workflow-duration";
     defaults.workflowEvent = "push";
     defaults.workflowBranch = merge.base;
     if (merge.workflows.length === 1) defaults.workflow = firstRun?.path;
   }
-  return { ...defaults, ...draft };
+  return { ...defaults, ...draft, changeAt };
 }
 
 export function parseEffectForm(form: FormData) {
@@ -91,6 +92,7 @@ export function parseEffectForm(form: FormData) {
 
   const number = numeric("number");
   const workflow = text("workflow");
+  const destinationWorkflow = text("destinationWorkflow");
   const workflowEvent = text("workflowEvent");
   const workflowBranch = text("workflowBranch");
   const p90Percent = numeric("criteria.p90Percent");
@@ -104,6 +106,7 @@ export function parseEffectForm(form: FormData) {
     destination: text("destination"),
     metric: text("metric"),
     ...(workflow === "" ? {} : { workflow }),
+    ...(destinationWorkflow === "" ? {} : { destinationWorkflow }),
     ...(workflowEvent === "" ? {} : { workflowEvent }),
     ...(workflowBranch === "" ? {} : { workflowBranch }),
     baseline: { from: text("baseline.from"), to: text("baseline.to") },
