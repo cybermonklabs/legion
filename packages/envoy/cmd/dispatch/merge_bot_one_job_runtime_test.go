@@ -133,7 +133,7 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 	const negativeControl = "Rename the captured workflow's Build and test step; the inventory test rejects the unmapped step."
 	const verification = `:::check{#` + runtimeGroupCheck + ` when="before_merge" run="` + runtimeGroupCheckRun + `" negative_control="` + negativeControl + `"}` + "\n" +
 		"The merge-group workflow's job steps have an inventory entry.\n:::\n"
-	scenario := runtimeScenario{Name: name, Pulls: 1, OneCIJob: job == mergebot.CICheck, Verification: verification}
+	scenario := runtimeScenario{Name: name, Pulls: 1, OneCIJob: job == mergebot.CICheck, Verifications: map[int]string{1: verification}}
 	if red {
 		scenario.Failure = "missing"
 		scenario.BeforePublish = func(h *mergeBotRuntime) {

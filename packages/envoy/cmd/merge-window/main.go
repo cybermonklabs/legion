@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -37,6 +38,11 @@ func run() error {
 	addr := cmp.Or(os.Getenv("MERGE_WINDOW_LISTEN"), ":8780")
 	gitDir := cmp.Or(os.Getenv("MERGE_WINDOW_GIT_DIR"), "/var/lib/merge-window")
 	origin := cmp.Or(os.Getenv("MERGE_WINDOW_ORIGIN"), "https://github.com")
+	if parsed, err := url.Parse(origin); err == nil && parsed.Scheme == "http" {
+		if ip := net.ParseIP(parsed.Hostname()); parsed.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return errors.New("MERGE_WINDOW_ORIGIN may use plain http only on a loopback host, got " + strconv.Quote(origin))
+		}
+	}
 	server := &http.Server{Addr: addr, Handler: conflicts.NewHandler(gitDir, origin, parallel), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {

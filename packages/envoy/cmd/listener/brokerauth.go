@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -218,9 +219,11 @@ func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Caller, error) {
 	return verifier.Verify(r.Context(), r)
 }
 
-func (b *brokerTokens) lapsed(caller ciphertoken.Caller) bool {
-	verifier := b.verifier.Load()
-	return verifier != nil && verifier.Lapsed(caller)
+func (b *brokerTokens) registerGauges(met *metrics.Registry) {
+	if b == nil {
+		return
+	}
+	ciphertoken.RegisterGauges(met, "envoy_listener", "this listener", b.verifier.Load)
 }
 
 func (b *brokerTokens) retryAfter() int {

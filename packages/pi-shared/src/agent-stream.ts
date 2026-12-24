@@ -53,7 +53,7 @@ import {
   type UncountedRows,
 } from "./agent-stream-history";
 import { contentText } from "./card-content";
-import { LOOP_SLICE_MS, LoopSlice } from "./loop-slice";
+import { LoopSlice } from "./loop-slice";
 import { storedFacts, storedTag, stringField } from "./read-once";
 
 export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream-history";
@@ -1180,12 +1180,12 @@ export class AgentStreamPublisher {
     if (pending === undefined) return false;
     this.#ordering ??= this.#orderWalk(pending);
     const walk = this.#ordering;
-    const until = performance.now() + LOOP_SLICE_MS;
+    const slice = new LoopSlice();
     try {
       for (;;) {
         const step = walk.next();
         if (step.done === true) return this.#ordered(step.value, announce);
-        if (performance.now() >= until) break;
+        if (slice.spent) break;
       }
     } catch (error) {
       this.#ordered(false, announce);

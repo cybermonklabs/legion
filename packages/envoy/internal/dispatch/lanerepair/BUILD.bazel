@@ -13,6 +13,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubreads",
     ],
 )
 

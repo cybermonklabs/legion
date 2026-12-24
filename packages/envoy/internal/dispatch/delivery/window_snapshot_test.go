@@ -312,7 +312,12 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		verdicts := mergewindow.Evaluate(snapshot, nil).Heads
+		answers := mergewindow.Answers{}
+		for _, q := range mergewindow.Needed(snapshot) {
+			answers[mergewindow.ConflictKey{Base: snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
+				Question: q, Verdict: conflicts.VerdictConflict, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
+		}
+		verdicts := mergewindow.Evaluate(snapshot, answers).Heads
 		i := slices.IndexFunc(verdicts, func(v mergewindow.HeadVerdict) bool { return v.Head == head })
 		if i < 0 {
 			t.Fatalf("%s: no verdict of the shared head in %+v", when, verdicts)

@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -9,10 +10,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const ciGapsLost = "dispatch ci intake: messages left the stream before Dispatch read them"
+const ciGapsLost = cievents.CIIntakeGapAlertMessage
 
 const (
 	ciGapOldestUncommitted = "oldest_uncommitted"
@@ -42,6 +46,7 @@ type ciPosition struct {
 	lastAppliedPublishedAt time.Time
 	consumerCreated        int64
 	behindSince            time.Time
+	receiptCoverageAlarmed bool
 }
 
 type ciGap struct {
@@ -53,10 +58,13 @@ type ciGap struct {
 }
 
 type ciGapFinding struct {
-	position  ciPosition
-	first     bool
-	recreated bool
-	gaps      []ciGap
+	position             ciPosition
+	first                bool
+	recreated            bool
+	gaps                 []ciGap
+	recoveryUnknown      string
+	recoveryFirstSeq     uint64
+	coverageUnknownSince time.Time
 }
 
 func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGapFinding {
@@ -130,15 +138,35 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 		return ciGapFinding{}, nil, err
 	}
 	finding := findCIGaps(stored, reading, now)
+	if stored.stored {
+		finding.recoveryUnknown, err = cievents.CaptureCILoss(ctx, tx, durable, stored.epoch,
+			stored.lastAppliedSeq, stored.lastAppliedPublishedAt, bus.NotificationStreamState{
+				Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,
+			})
+		if err != nil {
+			return ciGapFinding{}, nil, err
+		}
+		if finding.recoveryUnknown == cievents.CIReceiptWindowIncomplete {
+			finding.recoveryFirstSeq = stored.lastAppliedSeq + 1
+		}
+	}
 	inserted, counted, err := storeCIGaps(ctx, tx, finding)
 	if err != nil {
 		return ciGapFinding{}, nil, err
+	}
+	if len(finding.gaps) > 0 {
+		if err := cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
+			return ciGapFinding{}, nil, err
+		}
 	}
 	rows, err := countCIGaps(ctx, tx, now, inserted)
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
 	counted = append(counted, rows...)
+	if err := noteCIReceiptCoverage(ctx, tx, durable, stored, reading, &finding, counted); err != nil {
+		return ciGapFinding{}, nil, err
+	}
 	if reading.quiet {
 		closedAt := reading.now
 		if closedAt.IsZero() {
@@ -156,19 +184,51 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 			finding.position.consumerCreated, finding.position.behindSince)
 	} else if finding.position != stored {
 		_, err = tx.Exec(ctx, `update ci_event_positions set stream_epoch = $2, fetched_seq = $3, last_applied_seq = $4,
-			consumer_created = $5, behind_since = $6,
+			consumer_created = $5, behind_since = $6, receipt_coverage_alarmed = $9,
 			last_applied_published_at = case when $8 then $7 else last_applied_published_at end,
 			fetched_published_at = case when $8 then $7 else fetched_published_at end,
 			oldest_open_published_at = case when $8 then null else oldest_open_published_at end,
 			last_commit_at = case when $8 then $7 else last_commit_at end
 			where durable = $1 and worker = 0`,
 			durable, finding.position.epoch, int64(finding.position.fetchedSeq), int64(finding.position.lastAppliedSeq),
-			finding.position.consumerCreated, finding.position.behindSince, finding.position.lastAppliedPublishedAt, finding.recreated)
+			finding.position.consumerCreated, finding.position.behindSince, finding.position.lastAppliedPublishedAt, finding.recreated,
+			finding.position.receiptCoverageAlarmed)
 	}
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
 	return finding, counted, tx.Commit(ctx)
+}
+
+func noteCIReceiptCoverage(ctx context.Context, tx pgx.Tx, durable string, stored ciPosition,
+	reading ciStreamReading, finding *ciGapFinding, counted []ciGap) error {
+	if durable != bus.DispatchCIDurable || !stored.stored || stored.epoch == 0 || finding.recreated {
+		return nil
+	}
+	cutoff := reading.ruleNow.Add(-contracts.GitHubCIReceiptTTL)
+	if reading.ruleNow.IsZero() || stored.behindSince.IsZero() || stored.behindSince.After(cutoff) {
+		return nil
+	}
+	stillUncovered := !finding.position.behindSince.After(cutoff)
+	finding.position.receiptCoverageAlarmed = stored.receiptCoverageAlarmed && stillUncovered
+	if stored.receiptCoverageAlarmed || reading.lastSeq <= stored.lastAppliedSeq {
+		return nil
+	}
+	var active, openGap bool
+	if err := tx.QueryRow(ctx, `select
+			coalesce((select op = 'activate' and recorded_at <= $1 from ci_lane_controls order by generation desc limit 1), false),
+			exists (select 1 from ci_event_gaps where stream_epoch = $2 and closed_at is null)`,
+		cutoff, stored.epoch).Scan(&active, &openGap); err != nil {
+		return err
+	}
+	if !active {
+		return nil
+	}
+	finding.position.receiptCoverageAlarmed = stillUncovered
+	if reading.firstSeq <= stored.lastAppliedSeq+1 && !openGap && len(counted) == 0 {
+		finding.coverageUnknownSince = stored.behindSince
+	}
+	return nil
 }
 
 const ciGapRecordedOutside = "recorded_outside_the_intake"
@@ -240,7 +300,7 @@ func countCIGaps(ctx context.Context, tx pgx.Tx, now time.Time, inserted map[int
 
 func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpdate bool) (ciPosition, error) {
 	query := `select coalesce(stream_epoch, 0), coalesce(fetched_seq, last_applied_seq), last_applied_seq,
-		last_applied_published_at, coalesce(consumer_created, 0), coalesce(behind_since, last_applied_published_at)
+		last_applied_published_at, coalesce(consumer_created, 0), coalesce(behind_since, last_applied_published_at), receipt_coverage_alarmed
 		from ci_event_positions where durable = $1 and worker = 0`
 	if forUpdate {
 		query += ` for update`
@@ -248,7 +308,7 @@ func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpd
 	var position ciPosition
 	var fetched, applied int64
 	err := q.QueryRow(ctx, query, durable).Scan(&position.epoch, &fetched, &applied, &position.lastAppliedPublishedAt,
-		&position.consumerCreated, &position.behindSince)
+		&position.consumerCreated, &position.behindSince, &position.receiptCoverageAlarmed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ciPosition{}, nil
 	}

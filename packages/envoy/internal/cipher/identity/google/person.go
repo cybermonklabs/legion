@@ -27,7 +27,7 @@ func (p *Provider) person(token, actor map[string]any, session string, projects 
 	if err := allowedMachine(entry, machine); err != nil {
 		return exchange.Claims{}, err
 	}
-	login, err := oidc.WorkspaceLogin(personClaims(token), p.config.SignInDomain)
+	login, err := oidc.WorkspaceLogin(ReadPerson(token), p.config.SignInDomain)
 	switch {
 	case errors.Is(err, oidc.ErrNoSubject):
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token carries no sub claim, so it names no person", exchange.ErrClaimMissing)
@@ -55,7 +55,7 @@ func (p *Provider) person(token, actor map[string]any, session string, projects 
 	}, nil
 }
 
-func personClaims(token map[string]any) oidc.Claims {
+func ReadPerson(token map[string]any) oidc.Claims {
 	subject, _ := token["sub"].(string)
 	email, _ := token["email"].(string)
 	domain, _ := token["hd"].(string)

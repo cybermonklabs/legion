@@ -195,8 +195,7 @@ async function recordSeededResults(
         check: checkBlockId(index),
         commit: state === "unmarked" ? STRAY_SHA : HEAD_SHA,
         failed: state === "failed" ? 2 : 0,
-        negative_control:
-          state === "no-control" ? "" : "Removed the row's state and the run failed.",
+        negative_control: "Removed the row's state and the run failed.",
         observed: state === "failed" ? "2 failed" : "1 passed",
         role: "tester",
         run: "bun run e2e -- e2e/issue-layout.e2e.ts",

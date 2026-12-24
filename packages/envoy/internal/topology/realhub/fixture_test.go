@@ -74,14 +74,14 @@ func (id identity) String() string {
 var serviceKinds = []string{"topology", "jsread", "listener", "webhook-listener", "dispatch", "daemon"}
 
 const (
-	jsAPI          = "$JS.API."
-	revisionsInbox = natsgrant.ReplyRoot + ".rig"
-	dispatchHost   = "realhub-dispatch"
-	createSubject  = jsAPI + "CONSUMER.CREATE." + topology.CIRevisionsStream + "." + topology.DispatchCIRevisionsDurable + "." + topology.CIRevisionsSubjectPrefix + ">"
-	pullSubject    = jsAPI + "CONSUMER.MSG.NEXT." + topology.CIRevisionsStream + "." + topology.DispatchCIRevisionsDurable
-	directSubject  = jsAPI + "DIRECT.GET." + topology.CIRevisionsStream
-	getSubject     = jsAPI + "STREAM.MSG.GET." + topology.CIRevisionsStream
-	deleteSubject  = jsAPI + "CONSUMER.DELETE." + topology.CIRevisionsStream + "." + topology.DispatchCIRevisionsDurable
+	jsAPI         = "$JS.API."
+	dispatchHost  = "realhub-dispatch"
+	webhookHost   = "realhub-webhook-listener"
+	createSubject = jsAPI + "CONSUMER.CREATE." + topology.CIEventsStream + "." + topology.ClickHouseCIDurable + "." + topology.CIEventsSubjects
+	pullSubject   = jsAPI + "CONSUMER.MSG.NEXT." + topology.CIEventsStream + "." + topology.ClickHouseCIDurable
+	directSubject = jsAPI + "DIRECT.GET." + topology.CIEventsStream
+	getSubject    = jsAPI + "STREAM.MSG.GET." + topology.CIEventsStream
+	deleteSubject = jsAPI + "CONSUMER.DELETE." + topology.CIEventsStream + "." + topology.ClickHouseCIDurable
 )
 
 type hub struct {
@@ -122,11 +122,6 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 		grant natsgrant.Permissions
 	}{
 		{"admin", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}},
-		{"revisions", natsgrant.Permissions{
-			Publish: []string{topology.CIRevisionsSubjectPrefix + ">", pullSubject,
-				"$JS.ACK." + topology.CIRevisionsStream + "." + topology.DispatchCIRevisionsDurable + ".>"},
-			Subscribe: []string{revisionsInbox + ".>"},
-		}},
 		{"topology", seededGrant},
 	}
 	var users []testnats.StaticUser
@@ -236,8 +231,10 @@ func (h *hub) startCallout(t *testing.T, omitTopology bool, flags ...string) {
 		}
 		machine := "-"
 		switch kind {
-		case "listener", "webhook-listener":
+		case "listener":
 			machine = "realhub-" + kind
+		case "webhook-listener":
+			machine = webhookHost
 		case "dispatch":
 			machine = dispatchHost
 		}
@@ -591,8 +588,6 @@ func (h *hub) connect(t *testing.T, id identity, server string) *probe {
 		p.inbox = natsgrant.TopologyInbox
 	case "jsread":
 		p.inbox = natsgrant.JSReadInbox
-	case "revisions":
-		p.inbox = revisionsInbox
 	}
 	opts := []nats.Option{nats.Name(t.Name() + "/" + id.String()),
 		nats.CustomInboxPrefix(p.inbox), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { p.errors <- err })}
@@ -682,16 +677,14 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 	}
 }
 
-func dispatchPulls() bool {
-	grant := natsgrant.Dispatch(dispatchHost)
-	admits := func(pattern string) bool { return bus.SubjectContains(pattern, pullSubject) }
+func webhookCreates() bool {
+	grant := natsgrant.WebhookListener(webhookHost)
+	admits := func(pattern string) bool { return bus.SubjectContains(pattern, createSubject) }
 	return slices.ContainsFunc(grant.Publish, admits) && !slices.ContainsFunc(grant.PublishDeny, admits)
 }
 
 func cleanEnvironment() []string {
-	return slices.DeleteFunc(os.Environ(), func(entry string) bool {
-		return strings.HasPrefix(entry, "NATS_") || strings.HasPrefix(entry, "ENVOY_CONSUMER_NAMES=")
-	})
+	return slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "NATS_") })
 }
 
 type result struct {
@@ -744,26 +737,12 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 	}
 }
 
-func calloutFlags(t *testing.T, path string) []string {
+func (h *hub) topology(t *testing.T, word string, id identity, extra ...string) result {
 	t.Helper()
-	help := runCommand(t, path, []string{"-h"}, cleanEnvironment(), nil)
-	var names []string
-	for line := range strings.Lines(help.stdout + help.stderr) {
-		rest, ok := strings.CutPrefix(line, "  -")
-		if fields := strings.Fields(rest); ok && len(fields) != 0 {
-			names = append(names, fields[0])
-		}
-	}
-	require.Contains(t, names, "services", "calloutd -h printed no flag list")
-	return names
+	return h.topologyThrough(t, h.urls, nil, word, id, extra...)
 }
 
-func (h *hub) topology(t *testing.T, word string, id identity, mode string, extra ...string) result {
-	t.Helper()
-	return h.topologyThrough(t, h.urls, nil, word, id, mode, extra...)
-}
-
-func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(string), word string, id identity, mode string, extra ...string) result {
+func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(string), word string, id identity, extra ...string) result {
 	t.Helper()
 	args := []string{"topology", word, "--servers", strings.Join(servers, ",")}
 	if id.seeded {
@@ -771,14 +750,7 @@ func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(st
 	} else {
 		args = append(args, "--token-file", h.tokens[id.name])
 	}
-	env := cleanEnvironment()
-	if mode != "" {
-		env = append(env, "ENVOY_CONSUMER_NAMES="+mode)
-		t.Logf("ENVOY_CONSUMER_NAMES=%s", mode)
-	} else {
-		t.Log("ENVOY_CONSUMER_NAMES is unset")
-	}
-	return runCommand(t, h.bin.infra, append(args, extra...), env, stderrLine)
+	return runCommand(t, h.bin.infra, append(args, extra...), cleanEnvironment(), stderrLine)
 }
 
 func (got result) want(t *testing.T, exit int, lines ...string) {

@@ -13,26 +13,22 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	ciReconcileOwner       = "Acme"
-	ciReconcileName        = "Widgets"
-	ciReconcileRepository  = ciReconcileOwner + "/" + ciReconcileName
-	ciReconcileHeadSHA     = "abcdef1234567890abcdef1234567890abcdef12"
-	ciReconcileReviewerApp = "5341243"
+	ciReconcileOwner      = "Acme"
+	ciReconcileName       = "Widgets"
+	ciReconcileRepository = ciReconcileOwner + "/" + ciReconcileName
+	ciReconcileHeadSHA    = "abcdef1234567890abcdef1234567890abcdef12"
+	ciReconcileVerdictApp = "5341243"
 )
 
 func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
@@ -40,7 +36,8 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	database := storetest.Open(t)
 	seedCIReconcileHead(t, database)
 	_, natsURL := testnats.Start(t)
-	makeCIStateBucket(t, natsURL)
+	ci := makeCIStateBucket(t, natsURL)
+	t.Cleanup(ci.StopWatch)
 	github := startCIReconcileGitHub(t)
 	_, pemText := githubtest.Key(t)
 
@@ -55,17 +52,14 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 			"DISPATCH_APP_CLIENT_ID":                   "Iv1.cireconcile",
 			"DISPATCH_APP_PEM_B64":                     pemText,
 			"DISPATCH_GITHUB_API_BASE":                 github.URL,
-			"DISPATCH_REVIEWER_APP_ID":                 ciReconcileReviewerApp,
+			"DISPATCH_VERDICT_APP_ID":                  ciReconcileVerdictApp,
 			"DISPATCH_TEST_CI_RECONCILE_INTERVAL":      "1s",
 			"DISPATCH_TEST_CI_RECONCILE_AT_START":      "1",
 			"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 		},
 	})
 	process.waitHealthy(t)
-	process.WaitForOutput(t,
-		`msg="dispatch: reconciling the CI records GitHub's webhook never delivered" client_id=Iv1.cireconcile interval=1s`,
-		`msg="dispatch duty: leased pass ran" lease=ci-reconcile`,
-	)
+	process.WaitForOutput(t, `msg="dispatch duty: leased pass ran" lease=ci-reconcile`)
 	waitForCIReconcilePasses(t, process, "a pass that took the one unread head up and read it whole", func(passes []map[string]string) bool {
 		for _, pass := range passes {
 			if pass["heads_unread"] == "1" && pass["heads_recorded"] == "0" && pass["heads"] == "1" && pass["requests"] == "2" &&
@@ -82,7 +76,8 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	makeCIStateBucket(t, natsURL)
+	ci := makeCIStateBucket(t, natsURL)
+	t.Cleanup(ci.StopWatch)
 	bucket := ciStateBucket(t, natsURL)
 	head := cistore.State{
 		Owner: "acme", Repo: "widgets", Number: "17", SHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -133,21 +128,6 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 			t.Fatalf("CI verification of head %s = %s, want %d %s", row.sha, body, row.status, row.code)
 		}
 	}
-}
-
-func ciStateBucket(t *testing.T, natsURL string) natsgo.KeyValue {
-	t.Helper()
-	conn := testnats.Connect(t, natsURL)
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("JetStream context: %v", err)
-	}
-	bucket, err := js.KeyValue(bus.CIStateBucket)
-	if err != nil {
-		t.Fatalf("open the CI bucket: %v", err)
-	}
-	return bucket
 }
 
 func ciReconcilePasses(output string) []map[string]string {
@@ -214,13 +194,6 @@ func seedCIReconcileHead(t *testing.T, database *store.Store) {
 	}
 }
 
-func makeCIStateBucket(t *testing.T, natsURL string) *cistore.Store {
-	t.Helper()
-	conn := bustest.Connect(t, natsURL)
-	t.Cleanup(conn.Close)
-	return listenertest.OpenCIStore(t, conn, cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-}
-
 func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 	t.Helper()
 	installation := map[string]any{
@@ -264,7 +237,7 @@ func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 				"id": 12, "name": "tester", "head_sha": ciReconcileHeadSHA,
 				"status": "completed", "conclusion": "success",
 				"completed_at": "2026-01-02T03:04:06Z",
-				"app":          map[string]any{"id": json.Number(ciReconcileReviewerApp)},
+				"app":          map[string]any{"id": json.Number(ciReconcileVerdictApp)},
 			},
 		}})
 	})

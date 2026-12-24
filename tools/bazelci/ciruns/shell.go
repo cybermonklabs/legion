@@ -42,7 +42,6 @@ func (w *Walk) stepText(t string, f frame) {
 	w.text(b.String(), spans, f)
 }
 
-// Text follows the commands of shell text, run in frame f.
 func (w *Walk) Text(t string, f frame) {
 	w.text(t, nil, f)
 }

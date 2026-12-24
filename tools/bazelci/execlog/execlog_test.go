@@ -786,8 +786,6 @@ func TestCutLogReadsWhatItHolds(t *testing.T) {
 	})
 }
 
-// The baseline variant's //:datadir writes one file into its directory output, which
-// //:inputs_test reads through its runfiles, and the test's test.xml spawn writes test.xml.
 func TestOutputFilesCarryTheirDigests(t *testing.T) {
 	t.Parallel()
 	log := readFixture(t, "variants/baseline")
@@ -922,9 +920,6 @@ func TestInputKeyChangesWithEachInput(t *testing.T) {
 	}
 }
 
-// Read checks each reference an entry holds as it reads the entry, so a log whose input sets,
-// symlink entry sets or spawns name an entry it does not hold before them, or an entry of another
-// kind, is an error of Read, before any spawn's inputs are expanded.
 func TestReadRefusesADanglingReference(t *testing.T) {
 	t.Parallel()
 	invocation := pb{}.msg(2, pb{}.str(1, "SHA-256").str(2, "_main").str(4, "dangling"))

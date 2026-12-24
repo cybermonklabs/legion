@@ -71,15 +71,15 @@ func TestAReleaseThatNoLongerLeavesAnEntryOutLogsThatOnce(t *testing.T) {
 	var value string
 	var accounts []string
 	var leftOut map[string][]string
-	machine.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			if req.GitHub == nil {
 				return secrets.Minted{}, fmt.Errorf("%w: no scope", secrets.ErrMintRefused)
 			}
 			return secrets.Minted{Value: value, Accounts: accounts, LeftOut: leftOut}, nil
-		},
+		}},
 	}
-	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "")
+	request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), signRequest(t, machine, key, "read", "APP_KEY"), "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want a grant", request, err)
 	}

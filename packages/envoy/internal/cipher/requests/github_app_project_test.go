@@ -44,7 +44,7 @@ func (f *taskFixture) askField(t *testing.T, repository string) (Request, GitHub
 	if err != nil {
 		t.Fatalf("GitHubAppNarrowing: %v", err)
 	}
-	request, err := f.m.CreateNarrowed(t.Context(), f.enr, signRequest(t, f.m, f.key, "push the branch", "TASK_APP"), "", narrowing, "")
+	request, err := f.m.CreateNarrowed(t.Context(), fixturePrincipal(t, f.m, f.enr), signRequest(t, f.m, f.key, "push the branch", "TASK_APP"), "", narrowing, "")
 	return request, narrowing, err
 }
 

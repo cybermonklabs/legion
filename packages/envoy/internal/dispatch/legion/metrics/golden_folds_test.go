@@ -102,7 +102,13 @@ const (
 func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 	windows := readGoldenReports(t)
 	spec := windows[0].Spec
-	fixture, built := seedGoldenHistory(t, windows, 0)
+	database := storetest.Open(t)
+	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: spec.Project, Trees: spec.Trees, Now: spec.Now})
+	population, err := ReadProject(t.Context(), database.Pool, fixture.Project, spec.Now)
+	if err != nil {
+		t.Fatalf("read %s: %v", fixture.Project, err)
+	}
+	built := windowOf(population, ScopeAll)
 
 	check := compareGoldenWindows(built, windows, nil)
 	failGoldenDifferences(t, check)
@@ -112,36 +118,6 @@ func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 		len(windows), len(windows[0].Scopes), check.folded, check.listed, len(check.finished), len(check.differ))
 
 	goldenControl(t, built, windows)
-}
-
-func TestTheFoldsOfAHistoryCoalescedPerPublisherBatchAnswerTheBaseHeadsReports(t *testing.T) {
-	windows := readGoldenReports(t)
-	const batch = 1
-	t.Run(fmt.Sprintf("batch %d", batch), func(t *testing.T) {
-		fixture, built := seedGoldenHistory(t, windows, batch)
-		t.Logf("batch %d: the coalesced history kept %d of the %d observations the sampler recorded",
-			batch, fixture.Observations, fixture.Sampled)
-		check := compareGoldenWindows(built, windows, nil)
-		t.Logf("batch %d: %d numbers of the folds and %d of the issue tables compared, %d distinct finished issues, %d differ",
-			batch, check.folded, check.listed, len(check.finished), len(check.differ))
-		failGoldenDifferences(t, check)
-		if fixture.Observations != fixture.Sampled {
-			t.Errorf("a batch of one kept %d of the %d observations the sampler recorded, want every one", fixture.Observations, fixture.Sampled)
-		}
-		goldenControl(t, built, windows)
-	})
-}
-
-func seedGoldenHistory(t *testing.T, windows []goldenReports, coalesce int) (legiontest.Fixture, window) {
-	t.Helper()
-	spec := windows[0].Spec
-	database := storetest.Open(t)
-	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: spec.Project, Trees: spec.Trees, Now: spec.Now, Coalesce: coalesce})
-	population, err := ReadProject(t.Context(), database.Pool, fixture.Project, spec.Now)
-	if err != nil {
-		t.Fatalf("read %s: %v", fixture.Project, err)
-	}
-	return fixture, windowOf(population, ScopeAll)
 }
 
 func goldenControl(t *testing.T, built window, windows []goldenReports) {

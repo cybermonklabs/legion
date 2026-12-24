@@ -283,6 +283,7 @@ export const CHECK_CI_CASES_NOT_ENDED = [
   "github_unreadable",
   "read_failed",
   "not_started",
+  "ambiguous",
 ] as const;
 
 export const CheckStateChangedEventPayloadSchema = z

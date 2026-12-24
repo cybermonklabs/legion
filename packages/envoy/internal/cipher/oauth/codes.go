@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"strings"
 
 	hoauth2 "authelia.com/provider/oauth2/handler/oauth2"
 	"authelia.com/provider/oauth2/token/jose"
 	"authelia.com/provider/oauth2/token/jwt"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 )
 
 const userCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -38,6 +41,11 @@ func NormalizeUserCode(s string) string {
 
 type codeStrategy struct {
 	*hoauth2.HMACCoreStrategy
+	// store reserves each new user code across every key of the ring (ReserveUserCode).
+	store *oauthstore.Store
+	// testNewUserCode, where a test sets it (export_test.go), draws user codes in place of
+	// NewUserCode, so the test can draw one already held.
+	testNewUserCode func() (string, error)
 }
 
 var errNoJWT = errors.New("oauth: the broker's OAuth provider issues no JSON Web Tokens")
@@ -58,14 +66,34 @@ func (s *codeStrategy) Validate(context.Context, *jwt.Token, ...jwt.StrategyOpt)
 	return errNoJWT
 }
 
+const userCodeAttempts = 8
+
 func (s *codeStrategy) GenerateRFC8628UserCode(ctx context.Context) (string, string, error) {
-	code, err := NewUserCode()
-	if err != nil {
-		return "", "", err
+	generate := NewUserCode
+	if s.testNewUserCode != nil {
+		generate = s.testNewUserCode
 	}
-	signature, err := s.RFC8628UserCodeSignature(ctx, code)
-	if err != nil {
-		return "", "", err
+	for range userCodeAttempts {
+		code, err := generate()
+		if err != nil {
+			return "", "", err
+		}
+		signatures, err := s.userCodeSignatures(ctx, code)
+		if err != nil {
+			return "", "", err
+		}
+		free, err := s.store.ReserveUserCode(ctx, code, signatures)
+		if err != nil {
+			return "", "", err
+		}
+		if !free {
+			continue
+		}
+		signature, err := s.RFC8628UserCodeSignature(ctx, code)
+		if err != nil {
+			return "", "", err
+		}
+		return code, signature, nil
 	}
-	return code, signature, nil
+	return "", "", fmt.Errorf("oauth: each of %d user codes drawn in a row is already held by a stored device code, so the device authorization is refused rather than drawing more", userCodeAttempts)
 }

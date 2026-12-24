@@ -1403,7 +1403,6 @@ func (h heldInstallation) Strike(context.Context, string, time.Duration, ratelim
 func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seedCIReconcileHead(t, database)
 	seedDeliverySettings(t, database)
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
 	if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
@@ -1420,7 +1419,6 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		t.Fatalf("seed the architecture source: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	makeCIStateBucket(t, natsURL)
 	releaseCoreRead := make(chan struct{})
 	fake := &serverRateGitHub{
 		graphQLReset:    time.Now().Add(time.Hour).Unix(),
@@ -1430,7 +1428,6 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	github := githubtest.Serve(t, githubtest.Spec{Handle: fake.serve})
 
 	env := githubAppEnv(t, github.URL)
-	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	env["DISPATCH_TEST_RATE_READING_BEFORE_RESET"] = "60s"
@@ -1484,12 +1481,12 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	})
 	process.WaitForOutput(t, `msg="dispatch delivery: read the jobs of a running deploy run; its end reads them again" repo=acme/deploy run_id=9001`)
 	attempts := store.NewGitHubReadAttempts(database.Pool)
-	testwait.Until(t, "the architecture import, the delivery reconcile and the CI reconcile to finish their GitHub reads", func() ([]githubreads.Recorded, bool) {
+	testwait.Until(t, "the architecture import and the delivery reconcile to finish their GitHub reads", func() ([]githubreads.Recorded, bool) {
 		rows, err := attempts.All(t.Context())
 		if err != nil {
-			t.Fatalf("read the import and reconciles' GitHub attempts: %v", err)
+			t.Fatalf("read the import's and the reconcile's GitHub attempts: %v", err)
 		}
-		for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile, githubreads.CIReconcile} {
+		for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile} {
 			if !slices.ContainsFunc(rows, func(row githubreads.Recorded) bool { return row.Read == read }) {
 				return rows, false
 			}
@@ -1512,7 +1509,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		}
 	}
 	own := ownCounts(reading)
-	for _, kind := range []string{"architecture_import", "delivery_reconcile", "ci_reconcile", rateReadingCaller} {
+	for _, kind := range []string{"architecture_import", "delivery_reconcile", rateReadingCaller} {
 		if own[kind] == 0 {
 			t.Errorf("the reading counts no call of %s: %v", kind, own)
 		}

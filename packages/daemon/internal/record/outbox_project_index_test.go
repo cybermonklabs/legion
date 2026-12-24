@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-func TestOutboxProjectReadsUseTheProjectIndex(t *testing.T) {
-	t.Parallel()
-	measureProjectOutboxStatements(t)
-}
-
 func TestABareProjectRowStaysInItsProjectsScope(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -104,7 +104,7 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 	}
 
 	pod, podKey := newEnrollment(t, m.Store, "session", "box-pod-"+t.Name(), nil, nil)
-	podReq, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "a pod session asks for AUTO_TOKEN", "AUTO_TOKEN"), "")
+	podReq, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "a pod session asks for AUTO_TOKEN", "AUTO_TOKEN"), "")
 	if err != nil || podReq.RecordID == nil {
 		t.Fatalf("Create on a no-operator enrollment = %+v, %v; want a pending record", podReq, err)
 	}

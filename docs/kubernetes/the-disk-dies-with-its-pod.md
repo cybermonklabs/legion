@@ -1,6 +1,6 @@
 # The disk dies with its pod
 
-This part is the disk of every issue pod but a microVM pod under `keep_volume`, whose volume is a claim that the issue's Sandbox owns and that outlives the pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+This describes every issue pod except a non-virtual microVM pod under `keep_volume`, whose Sandbox owns the volume so it outlives the pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 
 An issue pod's disk is the pod's own: a generic ephemeral volume declared in its pod template (`issuePod.disk`, `podkind.go`), whose claim Kubernetes creates when the pod starts and deletes when the pod goes.
 Its size and class are what they were when an issue's Sandbox owned the claim

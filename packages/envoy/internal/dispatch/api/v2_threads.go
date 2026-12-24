@@ -149,8 +149,9 @@ type postCorrectionsV2 struct {
 }
 
 type acceptDeliveryStateInput struct {
-	State string       `json:"state"`
-	Actor *model.Actor `json:"actor"`
+	State         string       `json:"state"`
+	Actor         *model.Actor `json:"actor"`
+	FirstHandling string       `json:"first_handling,omitempty"`
 }
 
 type messageRepliesV2Query struct {
@@ -662,7 +663,7 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0)
+	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0, body.FirstHandling)
 }
 
 func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messageID, number string) (model.MessageDelivery, bool) {

@@ -24,25 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 )
 
-// The pod-local metadata endpoint, which the launcher of a pod that runs in a GKE Sandbox microVM
-// serves, an issue pod's roles container's or the project controller's pod's, when the deployment
-// sets `runtime.kubernetes.sandbox.microvm.metadata` (Config.Metadata). Under Workload Identity a
-// pod gets its Google credential from the node's metadata server, which a microVM's pod does not
-// reach, so the launcher answers the paths Google's clients read in that server's place and in its
-// form (testdata/gke-metadata.json holds GKE's own answers), and gets the access token it hands out
-// the way GKE's server does: it exchanges the pod's projected ServiceAccount token at Google's
-// security token service.
-//
-// MetadataAddress is where a pod's endpoint listens (MetadataConfig.listenAddress): on the
-// container's loopback, which every role of an issue pod shares, since a role has no network
-// namespace of its own (role-init), and at a port above 1024, since the pod runs as no root.
-// WorkloadIdentityDirName is the directory in which the daemon mounts the projected token the
-// endpoint exchanges, and WorkloadIdentityTokenFile the token's file in it (Config.servedMetadata).
-// An issue pod mounts it under the roles directory, which every role's namespace covers
-// (role-init), so no role reads the token. The controller's pod, which has no roles directory,
-// mounts it under FixedRoot, where the controller's agent can read it: that gives the agent no
-// identity it lacks, since the endpoint hands it access tokens of the same Workload Identity
-// principal.
 const (
 	MetadataAddress               = "127.0.0.1:8169"
 	MetadataHostVariable          = "GCE_METADATA_HOST"
@@ -55,22 +36,9 @@ const (
 	WorkloadIdentityTokenFile     = "token"
 )
 
-// MetadataConfig is what the endpoint serves: WorkloadPool is the cluster's Workload Identity pool,
-// `<project>.svc.id.goog`, which GKE's server names as the account of a pod whose Kubernetes
-// ServiceAccount is bound to no Google service account, and whose project is the project it
-// answers; IdentityProvider is the cluster's identity provider,
-// `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`,
-// which with the pool makes the token exchange's audience. address, tokenFile, tokenURL,
-// readTimeout, idleTimeout, tlsHandshakeTimeout and tlsTimeouts are a test's, which only this
-// package's tests set: the zero value of each is MetadataAddress, which a pod always listens on,
-// the token the daemon mounts (WorkloadIdentityDirName under the roles directory in an issue pod's
-// container and under FixedRoot in the controller's pod: Config.servedMetadata), Google's security
-// token service, metadataReadTimeout, metadataIdleTimeout, http.DefaultTransport's TLS handshake
-// timeout, and the exchange's record of a TLS handshake timeout as a pod makes it
-// (newMetadataServer). A test listens on a port of its own (`127.0.0.1:0`), so no test holds the
-// pod's, and names bounds short enough to wait out.
 type MetadataConfig struct {
 	WorkloadPool, IdentityProvider                string
+	ServiceAccount                                string
 	projectNumber, instanceID, instanceZone       string
 	address, tokenFile, tokenURL                  string
 	readTimeout, idleTimeout, tlsHandshakeTimeout time.Duration
@@ -162,16 +130,17 @@ func metadataEnv(env []string, address string) []string {
 }
 
 type metadataServer struct {
-	ctx                 context.Context
-	pool, audience      string
-	tokenFile, tokenURL string
-	answers             metadataAnswers
-	logf                func(format string, args ...any)
-	now                 func() time.Time
-	mu                  sync.Mutex
-	sources             map[string]oauth2.TokenSource
-	notServed           map[string]bool
-	failureLogged       time.Time
+	ctx                    context.Context
+	accountEmail, audience string
+	impersonationURL       string
+	tokenFile, tokenURL    string
+	answers                metadataAnswers
+	logf                   func(format string, args ...any)
+	now                    func() time.Time
+	mu                     sync.Mutex
+	sources                map[string]oauth2.TokenSource
+	notServed              map[string]bool
+	failureLogged          time.Time
 }
 
 type metadataAnswer struct{ text, json []byte }
@@ -198,7 +167,13 @@ func metadataJSON(v any) []byte {
 }
 
 func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.Starter, logf func(format string, args ...any)) *metadataServer {
-	accounts := []string{"default/", cfg.WorkloadPool + "/"}
+	account := cmp.Or(cfg.ServiceAccount, cfg.WorkloadPool)
+	var impersonationURL string
+	if cfg.ServiceAccount != "" {
+		impersonationURL = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/" +
+			url.PathEscape(cfg.ServiceAccount) + ":generateAccessToken"
+	}
+	accounts := []string{"default/", account + "/"}
 	slices.Sort(accounts)
 	project := []string{"project-id"}
 	if cfg.projectNumber != "" {
@@ -224,10 +199,11 @@ func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.
 	}
 	exchange := &http.Client{Timeout: exchangeTimeout, Transport: tlstimeout.Transport(transport, &record)}
 	return &metadataServer{
-		ctx:       context.WithValue(ctx, oauth2.HTTPClient, exchange),
-		pool:      cfg.WorkloadPool,
-		audience:  "identitynamespace:" + cfg.WorkloadPool + ":" + cfg.IdentityProvider,
-		tokenFile: cfg.tokenFile, tokenURL: cmp.Or(cfg.tokenURL, sessionproxy.STSTokenURL),
+		ctx:              context.WithValue(ctx, oauth2.HTTPClient, exchange),
+		accountEmail:     account,
+		impersonationURL: impersonationURL,
+		audience:         "identitynamespace:" + cfg.WorkloadPool + ":" + cfg.IdentityProvider,
+		tokenFile:        cfg.tokenFile, tokenURL: cmp.Or(cfg.tokenURL, sessionproxy.STSTokenURL),
 		answers: metadataAnswers{
 			root:            metadataList("computeMetadata/"),
 			computeMetadata: metadataList("v1/"),
@@ -242,27 +218,20 @@ func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.
 			universe:        metadataList("universe-domain", "universe_domain"),
 			universeDomain:  metadataValue("googleapis.com"),
 			account:         metadataList("aliases", "email", "scopes", "token"),
-			email:           metadataValue(cfg.WorkloadPool),
+			email:           metadataValue(account),
 			aliases:         metadataList("default"),
 			scopes:          metadataList(accountScopes...),
 			recursive: metadataJSON(struct {
 				Aliases []string `json:"aliases"`
 				Email   string   `json:"email"`
 				Scopes  []string `json:"scopes"`
-			}{[]string{"default"}, cfg.WorkloadPool, accountScopes}),
+			}{[]string{"default"}, account, accountScopes}),
 		},
 		logf: logf, now: time.Now,
 		sources: map[string]oauth2.TokenSource{}, notServed: map[string]bool{},
 	}
 }
 
-// ServeHTTP answers each path the way GKE's server answers it for a pod under Workload Identity:
-// status, Metadata-Flavor, Content-Type, Location and body. The two directories above the API
-// answer anyone; every path under it is refused without `Metadata-Flavor: Google` or with
-// X-Forwarded-For, before anything else is read, so a request a proxy forwards on a role's behalf
-// gets no token. A value, a list value and a listing are answered as text or, to `?alt=json`, as
-// JSON (metadataAnswer.serve); the token and an account's `?recursive=true` are JSON whatever
-// `alt` says. Anything the endpoint does not serve is answered as GKE answers an unknown path.
 func (s *metadataServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/":
@@ -331,7 +300,7 @@ func (s *metadataServer) optional(w http.ResponseWriter, r *http.Request, answer
 func (s *metadataServer) account(w http.ResponseWriter, r *http.Request, rest string) {
 	path, ok := strings.CutPrefix(rest, "instance/service-accounts/")
 	name, item, directory := strings.Cut(path, "/")
-	if !ok || (name != "default" && name != s.pool) {
+	if !ok || (name != "default" && name != s.accountEmail) {
 		s.notFound(w, r.URL.EscapedPath())
 		return
 	}
@@ -362,6 +331,12 @@ func (s *metadataServer) account(w http.ResponseWriter, r *http.Request, rest st
 
 func (s *metadataServer) token(w http.ResponseWriter, r *http.Request) {
 	scopes := requestedScopes(r.URL.Query()["scopes"])
+	if len(scopes) == 0 {
+		scopes = accountScopes[:1]
+		if s.impersonationURL != "" {
+			scopes = accountScopes
+		}
+	}
 	source, err := s.tokenSource(scopes)
 	var token *oauth2.Token
 	if err == nil {
@@ -393,9 +368,6 @@ func requestedScopes(lists []string) []string {
 			}
 		}
 	}
-	if len(scopes) == 0 {
-		return []string{cloudPlatformScope}
-	}
 	slices.Sort(scopes)
 	return slices.Compact(scopes)
 }
@@ -408,11 +380,12 @@ func (s *metadataServer) tokenSource(scopes []string) (oauth2.TokenSource, error
 		return source, nil
 	}
 	source, err := externalaccount.NewTokenSource(s.ctx, externalaccount.Config{
-		Audience:         s.audience,
-		SubjectTokenType: sessionproxy.JWTTokenType,
-		TokenURL:         s.tokenURL,
-		Scopes:           scopes,
-		CredentialSource: &externalaccount.CredentialSource{File: s.tokenFile},
+		Audience:                       s.audience,
+		SubjectTokenType:               sessionproxy.JWTTokenType,
+		TokenURL:                       s.tokenURL,
+		ServiceAccountImpersonationURL: s.impersonationURL,
+		Scopes:                         scopes,
+		CredentialSource:               &externalaccount.CredentialSource{File: s.tokenFile},
 	})
 	if err != nil {
 		return nil, err
@@ -437,6 +410,11 @@ func (s *metadataServer) exchangeFailed(scopes []string, err error) {
 	}
 	s.mu.Unlock()
 	if quiet {
+		return
+	}
+	if s.impersonationURL != "" {
+		// A token service may echo credential material in a failure response.
+		s.logf("launcher: metadata: could not obtain a Google service account token")
 		return
 	}
 	reason, _ := redact.Bytes(err.Error(), maxFailureReason)

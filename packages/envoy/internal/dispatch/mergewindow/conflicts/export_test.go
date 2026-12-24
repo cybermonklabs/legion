@@ -24,6 +24,30 @@ func SetKeepFetchedRefs(t testing.TB, n int) {
 	t.Cleanup(func() { keepFetchedRefs = old })
 }
 
+func SetStoreBudget(t testing.TB, bytes int64) {
+	t.Helper()
+	old := storeBudget
+	storeBudget = bytes
+	t.Cleanup(func() { storeBudget = old })
+}
+
+func SetStoreCheckEvery(t testing.TB, n int64) {
+	t.Helper()
+	old := storeCheckEvery
+	storeCheckEvery = n
+	t.Cleanup(func() { storeCheckEvery = old })
+}
+
+func SetPackLimits(t testing.TB, store, clone int) {
+	t.Helper()
+	oldStore, oldClone := storePackLimit, clonePackLimit
+	storePackLimit, clonePackLimit = store, clone
+	t.Cleanup(func() { storePackLimit, clonePackLimit = oldStore, oldClone })
+}
+
+func StoreBudget() int64 { return storeBudget }
+
+func StoreCheckEvery() int64 { return storeCheckEvery }
 func PauseRepack(t testing.TB) (reached <-chan struct{}, release func()) {
 	t.Helper()
 	stopped := make(chan struct{}, 1)
@@ -97,8 +121,6 @@ func PauseRemerge(t testing.TB, merge string) (reached <-chan struct{}, release 
 	return stopped, release
 }
 
-const DeadlineMargin = deadlineMargin
-
 func NewHandlerOn(gitDir, origin string, parallel int, c clock.Clock, observe func(k int, kept bool)) http.Handler {
 	h := newHandler(gitDir, origin, parallel, false)
 	h.clock, h.observePut = c, observe
@@ -112,13 +134,15 @@ func SetGitWaitDelay(t testing.TB, delay time.Duration) {
 	t.Cleanup(func() { gitWaitDelay = old })
 }
 
-func WaitForwardMerges(h http.Handler) {
-	h.(*handler).forwarding.Wait()
+func WaitDeadlineWork(h http.Handler) {
+	h.(*handler).deadlineWork.Wait()
 }
 
 func ForwardAnswers(work context.Context, n int) (put func(k int, a ForwardMergeAnswer), take func(pairs []ForwardMergePair, deadline time.Time) []ForwardMergeAnswer) {
-	c := &forwardAnswers{work: work, answers: make([]ForwardMergeAnswer, n), answered: make([]bool, n)}
-	return c.put, c.take
+	c := &deadlineAnswers[ForwardMergeAnswer]{work: work, answers: make([]ForwardMergeAnswer, n), answered: make([]bool, n)}
+	return c.put, func(pairs []ForwardMergePair, deadline time.Time) []ForwardMergeAnswer {
+		return c.take(deadline, "pair", func(k int, err error) ForwardMergeAnswer { return forwardErrorAnswer(pairs[k], err) })
+	}
 }
 
 func EnterBase(ctx context.Context, t testing.TB, h http.Handler, repo, base string) {
@@ -148,19 +172,6 @@ func CollectTrashInPlace(t testing.TB, h http.Handler, repo string) error {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
 	return r.collectTrash("")
-}
-
-func HoldObjectStore(t testing.TB, h http.Handler, repo string) func() {
-	t.Helper()
-	r, err := heldRepository(h, repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.objects.RLock()
-	var once sync.Once
-	release := func() { once.Do(r.objects.RUnlock) }
-	t.Cleanup(release)
-	return release
 }
 
 func HoldFetch(t testing.TB, h http.Handler, repo string) func() {

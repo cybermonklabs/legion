@@ -1188,11 +1188,11 @@ export class DispatchApiClient {
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query?: QueryParams<Op<P, "get">>,
-    options?: { trees?: boolean }
+    options?: { signal?: AbortSignal; trees?: boolean }
   ): Promise<Json200<Op<P, "get">>> {
     return this.exchange(
       routeUrl(pattern, params, query),
-      {},
+      options?.signal === undefined ? {} : { signal: options.signal },
       undefined,
       (response) => response.json() as Promise<Json200<Op<P, "get">>>,
       undefined,
@@ -1603,9 +1603,12 @@ export class DispatchApiClient {
     return this.send(declineAskRequest(id, input), bounds);
   }
 
-  rewriteAsk(id: string, bounds: WriteBounds): Promise<AskRewriteAnswer> {
-    const { method, path } = writeRequest("post", "/api/v1/asks/{id}/rewrites", { id });
-    return this.send<AskRewriteAnswer>({ method, path }, bounds);
+  rewriteAsk(id: string, bounds: WriteBounds, instructions?: string): Promise<AskRewriteAnswer> {
+    const { body, method, path } =
+      instructions === undefined
+        ? writeRequest("post", "/api/v1/asks/{id}/rewrites", { id })
+        : writeRequest("post", "/api/v1/asks/{id}/instructed-rewrites", { id }, { instructions });
+    return this.send<AskRewriteAnswer>({ body, method, path }, bounds);
   }
 
   defineWords(input: Body<"/api/v1/definitions", "post">, bounds: WriteBounds) {

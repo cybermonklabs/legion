@@ -48,6 +48,7 @@ go_test(
         "github_log_lines_test.go",
         "github_merge_state_test.go",
         "github_payload_digest_test.go",
+        "github_status_gate_test.go",
         "github_test.go",
         "main_test.go",
         "slack_test.go",

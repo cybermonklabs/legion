@@ -90,8 +90,6 @@ test("built-style checking: refuses a source class without a rule and a missing 
   expect(missingBuiltClasses(cleanCss, [use])).toEqual([missing]);
   writeFileSync(sourcePath, source);
 
-  // Written anew rather than copied: under Bazel the clean build is an action's output, whose
-  // files are read-only, and a copy would keep that mode.
   for (const file of ["index.html", ...readBuiltStyles(cleanDist).hrefs]) {
     mkdirSync(dirname(join(consumer.out, file)), { recursive: true });
     writeFileSync(join(consumer.out, file), readFileSync(join(cleanDist, file)));

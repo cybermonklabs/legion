@@ -733,7 +733,7 @@ test("AskBody draws the split button on every host", async () => {
       action: "Ask back",
       ask: openAsk(),
       menu: [
-        ["Rewrite", "Hand this question to…"],
+        ["Rewrite", "Rewrite with instructions…", "Hand this question to…"],
         ["Decline to answer"],
         ["Define selected words"],
       ],
@@ -747,7 +747,7 @@ test("AskBody draws the split button on every host", async () => {
       action: "Answer",
       ask: openAsk({ id: "ask-free", options: [] }),
       menu: [
-        ["Rewrite", "Ask back", "Hand this question to…"],
+        ["Rewrite", "Rewrite with instructions…", "Ask back", "Hand this question to…"],
         ["Decline to answer"],
         ["Define selected words"],
       ],

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 var (
@@ -20,9 +21,9 @@ var (
 	_ oauth2.DPoPBoundSession = (*ExchangeSession)(nil)
 )
 
-const PodSessionRetention = 24 * time.Hour
+var ErrUnsupportedActorClaim = errors.New("oauthstore: delegation act claim cannot be stored")
 
-const claimActor = "act"
+const PodSessionRetention = 24 * time.Hour
 
 // ExchangeSession is the session an exchanged token's request runs on: the *oauth2.DefaultSession
 // every other grant of this provider uses, with the subject and actor token claims the RFC 8693
@@ -71,6 +72,17 @@ type ExchangeSession struct {
 	SubjectSignature string `json:"-"`
 
 	SubjectExpiresAt time.Time `json:"-"`
+
+	// Decided holds the typed claims the exchange builds across its decision and issuance steps,
+	// avoiding repeated decoding of Extra between steps. It is written to Extra once before
+	// issuance (SetClaims) and is not serialized directly.
+	Decided oauthwire.Claims `json:"-"`
+
+	// actorErr records a failure of SetClaimActor, whose library interface returns no error:
+	// ErrUnsupportedActorClaim for an act claim the typed schema cannot hold, or the failure to
+	// read the session's own claims. Storage checks it in sessionOf before persisting any token
+	// row.
+	actorErr error
 }
 
 func NewExchangeSession() *ExchangeSession {
@@ -111,16 +123,43 @@ func (s *ExchangeSession) SetActorToken(token map[string]any) { s.ActorToken = t
 func (s *ExchangeSession) GetActorToken() map[string]any { return s.ActorToken }
 
 func (s *ExchangeSession) SetClaimActor(act map[string]any) {
+	if s.DelegatingSession != "" {
+		act = map[string]any{"sub": s.DelegatingSession}
+	}
+	actor, err := oauthwire.ActorFrom(act)
+	if err != nil {
+		s.actorErr = fmt.Errorf("%w: %w", ErrUnsupportedActorClaim, err)
+		return
+	}
+	claims, err := s.Claims()
+	if err != nil {
+		s.actorErr = fmt.Errorf("oauthstore: session claims: %w", err)
+		return
+	}
+	s.actorErr = nil
+	claims.Act = actor
+	s.SetClaims(claims)
+}
+
+// Claims are the session's claims, read through the one reader (oauthwire.ReadClaims), the zero
+// Claims for a session that holds none.
+func (s *ExchangeSession) Claims() (oauthwire.Claims, error) {
+	if s.DefaultSession == nil {
+		return oauthwire.Claims{}, nil
+	}
+	return oauthwire.ReadClaims(s.Extra)
+}
+
+// SetClaims writes claims onto the session through the one writer (oauthwire.Claims.WriteExtra),
+// where the library stores them with the token and an introspection reads them back.
+func (s *ExchangeSession) SetClaims(claims oauthwire.Claims) {
 	if s.DefaultSession == nil {
 		s.DefaultSession = &oauth2.DefaultSession{}
 	}
 	if s.Extra == nil {
 		s.Extra = map[string]any{}
 	}
-	if s.DelegatingSession != "" {
-		act = map[string]any{"sub": s.DelegatingSession}
-	}
-	s.Extra[claimActor] = act
+	claims.WriteExtra(s.Extra)
 }
 
 func (s *ExchangeSession) AccessTokenClaimsMap() map[string]any {
@@ -151,6 +190,8 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		AccessDeadline:      s.AccessDeadline,
 		SubjectSignature:    s.SubjectSignature,
 		SubjectExpiresAt:    s.SubjectExpiresAt,
+		Decided:             s.Decided,
+		actorErr:            s.actorErr,
 	}
 	if s.DefaultSession != nil {
 		cloned.DefaultSession, _ = s.DefaultSession.Clone().(*oauth2.DefaultSession)

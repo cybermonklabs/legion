@@ -86,9 +86,18 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 		t.Fatalf("reconnect the session-consumer connection in place: %v", err)
 	}
 	testwait.Receive(t, "the relay to wait after its restart lost the main connection", waiting)
-	infoCtx, cancelInfo := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelInfo()
-	if _, err := rig.deps.consumers.consumers.Info(infoCtx, sessionID); err != nil {
+	read := func() error {
+		infoCtx, cancelInfo := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelInfo()
+		_, err := rig.deps.consumers.consumers.Info(infoCtx, sessionID)
+		return err
+	}
+	err = read()
+	for bus.RequestUnsent(err) && bus.Reconnected(testwait.Context(t), err) {
+		t.Logf("the premise read was refused unsent while the session-consumer connection reconnected; making it again: %v", err)
+		err = read()
+	}
+	if err != nil {
 		t.Fatalf("the session-consumer connection did not answer after its reconnect: %v", err)
 	}
 	if client.Connection().IsConnected() {

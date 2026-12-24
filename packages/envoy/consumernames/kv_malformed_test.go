@@ -35,7 +35,7 @@ func copyUnder(t *testing.T, conn *natsgo.Conn, stream, from, key string) uint64
 			header[name] = values
 		}
 	}
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}

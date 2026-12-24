@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const coreRunnerVersion = 20261217084903
@@ -36,11 +39,25 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	}
 	before := emptyStore(t)
 	migrateThrough(t, before, coreRunnerVersion-1)
-	applyVersion(t, before, projectReleaseVersion)
-	applyVersion(t, before, DismissedReviewsVersion)
-	applyVersion(t, before, terminalCapabilityHashVersion)
+	applyNoWayBackAbove(t, before, coreRunnerVersion-1)
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
-		t.Fatalf("the way back left a schema other than the release before's: extra %q; missing %q", extra, missing)
+		t.Fatalf("the way back left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", extra, missing)
+	}
+}
+
+func applyNoWayBackAbove(t *testing.T, store *Store, version int) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version <= version {
+			continue
+		}
+		if _, err := migrations.WayBack(migration.Version); errors.Is(err, migrations.ErrNoWayBack) {
+			applyVersion(t, store, migration.Version)
+		}
 	}
 }

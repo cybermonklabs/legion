@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -85,7 +86,7 @@ func (g *memoryGrants) grant(t *testing.T, digest string, expires time.Time) (st
 	grant := oauthstore.MintedGrant{
 		ID: uuid.NewString(), PlaceholderSHA256: placeholder.Hash(held),
 		Subject: "ada@example.com", Session: "ses_minted_test", Principal: "ada@example.com",
-		Scopes: []string{"test-scope"}, Extra: map[string]any{"person": "ada@example.com"},
+		Scopes: []string{"test-scope"}, Claims: oauthwire.Claims{Person: "ada@example.com"},
 		ExpiresAt: expires.UTC().Truncate(time.Microsecond), EntryDigest: digest,
 	}
 	g.mu.Lock()

@@ -121,8 +121,6 @@ func dailyRecord(t *testing.T, artifacts, label string, match bool) (dailyEviden
 	return cached, fresh, comparison
 }
 
-// The comparison names its result and where the first side's results came from as fields, so a
-// reader never parses the problems' wording.
 func TestDailyResultAndCachedOrigin(t *testing.T) {
 	t.Parallel()
 	pass := dailyPass(t)

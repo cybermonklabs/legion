@@ -1331,7 +1331,7 @@ Each move of the repository's pull requests in the merge queue, of every time: `
 
 ### events.repository_ci_queue_times
 
-For each pull request merged in the window after an entry into the merge queue: `first_entered_at`, `merged_at`, `queue_seconds` between them, and `entries` and `removals` (removals that are no merge) before the merge.
+For each pull request merged in the window after an entry into the merge queue: `first_entered_at`, `merged_at`, `queue_seconds` the time it spent in the queue before the merge, and `entries` and `removals` (removals that are no merge) before the merge. A pull request the queue dropped and took again counts only the time it was in the queue, and one merged after its last removal counts nothing after that removal (migration `20261223233000_repository_ci_queue_time`; before it, `queue_seconds` ran from the first entry to the merge).
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1339,7 +1339,7 @@ For each pull request merged in the window after an entry into the merge queue: 
 | `pull_request` | `UInt64` | The pull request. |
 | `first_entered_at` | `DateTime64(3, 'UTC')` | Its first entry into the merge queue. |
 | `merged_at` | `DateTime64(3, 'UTC')` | Its merge. |
-| `queue_seconds` | `Float64` | Its first entry to its merge. |
+| `queue_seconds` | `Float64` | The sum of its intervals in the merge queue: from each entry to the next move of the queue (a removal, the merge's removal or another entry), or to its merge where no move follows. |
 | `entries` | `UInt64` | Its entries before the merge. |
 | `removals` | `UInt64` | Its removals before the merge that are no merge. |
 

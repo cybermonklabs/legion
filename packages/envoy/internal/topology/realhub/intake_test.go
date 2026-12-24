@@ -111,7 +111,7 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 		})
 	}
 	apply(writerToken).want(t, 0, madeLines...)
-	h.settle(t, true)
+	h.settle(t)
 	require.NoError(t, admin.Flush())
 	require.Len(t, writes, len(madeLines), "watch must see the first apply's writes")
 	for len(writes) > 0 {

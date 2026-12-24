@@ -180,6 +180,9 @@ func (e *Engine) linkAdded(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 	if !reopened && !(wasLeft && pr.State == record.PullRequestOpen) {
 		return nil
 	}
+	if err := e.store.MarkPullRequestMergeStateUnread(ctx, tx, pr.Repo, pr.Number); err != nil {
+		return err
+	}
 	e.ReadMergeStateOnCommit(ctx, pr.Repo, pr.Number)
 	e.logOnCommit(ctx, "workflow: an issue links a pull request it left on another repository; it is read, so an end written on its row alone applies in full and a push made while it was left is followed",
 		"issue", issue.Key, "pullRequest", prName(pr.Repo, pr.Number), "reopened", reopened)

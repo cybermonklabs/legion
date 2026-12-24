@@ -309,6 +309,8 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 
 	merge := closeEnvelope(105, head, true)
 	merge["head_repo"] = marksRepo
+	merge["title"] = "A change"
+	merge["body"] = "Follows ACME-1."
 	publishDelivery(t, client, toolsPullRequest(105), testID(t), merge)
 	awaitAcknowledged(t, client)
 	handBacks := 0

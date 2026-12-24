@@ -239,6 +239,7 @@ type RunCause struct {
 	Named     []int
 	Tests     []string
 	Cancelled bool
+	BaseRuns  []BaseRun
 }
 
 // QueueRead is one read of Repo's merge queue that the merge window's reconcile made, begun at
@@ -387,6 +388,7 @@ type StagingPush struct {
 	Run         int64       // zero until found
 	HasRetry    bool        // older rows can carry retry pairs; the live bot does not load them
 	Retry       []RetryPair // only the historical staging report loads the pairs
+	BaseRuns    []BaseRun   // base attempts used by the recorded verdict, loaded for the day report
 }
 
 func (p StagingPush) isKeyedRetry() bool {

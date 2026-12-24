@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/natscred"
@@ -84,6 +85,10 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 			plan.Epoch, int64(gap.First), int64(gap.Last), gap.From, plan.At)
 		if err != nil {
 			fmt.Fprintf(errOut, "ci-purge: write gap: %v\n", err)
+			return 1
+		}
+		if err = cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
+			fmt.Fprintf(errOut, "ci-purge: mark the open heads owed: %v\n", err)
 			return 1
 		}
 	}

@@ -406,7 +406,7 @@ func TestTheMergeStateFollowsGitHubAcrossARestart(t *testing.T) {
 		{name: "dirty queues none", answer: conflictingPull},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newReadRig(t, captureInTesting, func(read int32) pullAnswer {
+			rig := newReadRig(t, holdingUnknown(captureInTesting), func(read int32) pullAnswer {
 				if read == 1 {
 					return tc.answer
 				}
@@ -591,6 +591,16 @@ func captureOnMain(at phase.Phase, status string) func(*testing.T, *store.Pool) 
 	}
 }
 
+func holdingUnknown(seed func(*testing.T, *store.Pool)) func(*testing.T, *store.Pool) {
+	return func(t *testing.T, pool *store.Pool) {
+		t.Helper()
+		seed(t, pool)
+		if _, err := pool.Exec(context.Background(), "update pull_requests set merge_state = 'unknown', mergeability = 'UNKNOWN' where issue = 'CAPTURE-1'"); err != nil {
+			t.Fatalf("record CAPTURE-1's merge state unknown: %v", err)
+		}
+	}
+}
+
 func forever(int32) pullAnswer { return unknownPull }
 
 func (rig *readRig) reading(t *testing.T) {
@@ -649,27 +659,37 @@ func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability r
 	}
 }
 
+// nowhere. The start reads the head because its record holds `unknown` (holdingUnknown), which
+// owes the start a read. The same push or start over an issue in reviewing climbs and follows the
+// head while GitHub answers `unknown`, so the one read is the merging phase's rule,
 func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, why string
+		start     bool
 		trigger   func(t *testing.T, rig *readRig)
 	}{
 		{name: "a base push", why: "a base push reads a merging head once", trigger: func(t *testing.T, rig *readRig) {
 			pushOntoMain(t, rig.pool, rig.w, "main-moved")
 		}},
-		{name: "the start read", why: "the start read of a merging head is its one read", trigger: func(_ *testing.T, rig *readRig) {
+		{name: "the start read", why: "the start read of a merging head is its one read", start: true, trigger: func(_ *testing.T, rig *readRig) {
 			rig.w.readIssuesAtStart(context.Background())
 		}},
 	} {
+		seed := func(at phase.Phase, status string) func(*testing.T, *store.Pool) {
+			if tc.start {
+				return holdingUnknown(captureOnMain(at, status))
+			}
+			return captureOnMain(at, status)
+		}
 		t.Run(tc.name+": merging reads once and moves nothing", func(t *testing.T) {
-			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), forever)
+			rig := newReadRig(t, seed(phase.Merging, "retro"), forever)
 			rig.reading(t)
 			tc.trigger(t, rig)
 			rig.readOnceMovingNothing(t, tc.why)
 		})
 		t.Run(tc.name+": reviewing climbs and follows", func(t *testing.T) {
-			rig := newReadRig(t, captureOnMain(phase.Reviewing, "needs_review"), forever)
+			rig := newReadRig(t, seed(phase.Reviewing, "needs_review"), forever)
 			rig.reading(t)
 			tc.trigger(t, rig)
 			rig.climbedAndFollowed(t)
@@ -677,6 +697,8 @@ func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 	}
 }
 
+// issue more than that. The start reads the head because its record holds `unknown`
+// (holdingUnknown), which owes the start a read.
 func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItOnce(t *testing.T) {
 	t.Parallel()
 	const head = `"base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"}`
@@ -684,6 +706,7 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 	mergeable := pullAnswer{body: `{"number":86,"state":"open",` + head + `,"mergeable":true,"mergeable_state":"blocked","requested_reviewers":[],"requested_teams":[]}`}
 	for _, tc := range []struct {
 		name, why    string
+		start        bool
 		reads        int32
 		mergeability record.Mergeability
 		answer       func(read int32) pullAnswer
@@ -694,7 +717,7 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 			trigger: func(t *testing.T, rig *readRig) {
 				pushOntoMain(t, rig.pool, rig.w, "main-moved")
 			}},
-		{name: "the start read", why: "the start read of a merging head is its one read, with the whole answer's", reads: 2, mergeability: record.MergeabilityMergeable,
+		{name: "the start read", why: "the start read of a merging head is its one read, with the whole answer's", start: true, reads: 2, mergeability: record.MergeabilityMergeable,
 			answer: func(read int32) pullAnswer {
 				switch read {
 				case 1:
@@ -706,14 +729,20 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 			},
 			trigger: func(_ *testing.T, rig *readRig) { rig.w.readIssuesAtStart(context.Background()) }},
 	} {
+		seed := func(at phase.Phase, status string) func(*testing.T, *store.Pool) {
+			if tc.start {
+				return holdingUnknown(captureOnMain(at, status))
+			}
+			return captureOnMain(at, status)
+		}
 		t.Run(tc.name+": merging reads once and moves nothing", func(t *testing.T) {
-			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), tc.answer)
+			rig := newReadRig(t, seed(phase.Merging, "retro"), tc.answer)
 			rig.reading(t)
 			tc.trigger(t, rig)
 			rig.readsMovingNothing(t, tc.reads, tc.mergeability, record.MergeStateBlocked, tc.why)
 		})
 		t.Run(tc.name+": reviewing climbs and follows", func(t *testing.T) {
-			rig := newReadRig(t, captureOnMain(phase.Reviewing, "needs_review"), tc.answer)
+			rig := newReadRig(t, seed(phase.Reviewing, "needs_review"), tc.answer)
 			rig.reading(t)
 			tc.trigger(t, rig)
 			rig.climbedAndFollowed(t)
@@ -721,6 +750,10 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 	}
 }
 
+// the base's one, which answers `unknown`. The start reads the head because its record holds
+// `unknown` (holdingUnknown), which owes the start a read. The negative control is a
+// startReadFailed that gives every issue to followOnBase. The merging issue is then read again on
+// the follow's waits, as the reviewing case expects.
 func TestAFailedStartReadOfAMergingHeadLeavesItsOneReadToItsBase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -737,7 +770,7 @@ func TestAFailedStartReadOfAMergingHeadLeavesItsOneReadToItsBase(t *testing.T) {
 		{name: "GitHub's rate limit", answer: forever, prepare: func(rig *readRig) { rig.refuseREST.Store(true) }},
 	} {
 		t.Run(tc.name+": merging reads once on its base and moves nothing", func(t *testing.T) {
-			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), tc.answer)
+			rig := newReadRig(t, holdingUnknown(captureOnMain(phase.Merging, "retro")), tc.answer)
 			tc.prepare(rig)
 			rig.reading(t)
 			rig.w.readIssuesAtStart(context.Background())
@@ -745,7 +778,7 @@ func TestAFailedStartReadOfAMergingHeadLeavesItsOneReadToItsBase(t *testing.T) {
 				"the start read failed, and its base's batch made the one read of a merging head")
 		})
 		t.Run(tc.name+": reviewing follows on its base", func(t *testing.T) {
-			rig := newReadRig(t, captureOnMain(phase.Reviewing, "needs_review"), tc.answer)
+			rig := newReadRig(t, holdingUnknown(captureOnMain(phase.Reviewing, "needs_review")), tc.answer)
 			tc.prepare(rig)
 			rig.reading(t)
 			rig.w.readIssuesAtStart(context.Background())

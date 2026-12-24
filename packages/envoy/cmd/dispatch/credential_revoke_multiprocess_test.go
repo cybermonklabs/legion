@@ -385,10 +385,12 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		}
 		token := brokerToken(t, rig, key)
 		row := &revokeRow{name: name, sockets: map[string]*revokeSocket{what: open(token, key)}}
-		row.hold = ciphertoken.AffirmativeCacheTTL
-		if expires := time.Unix(rig.Introspect(t, token).ExpiresAt, 0); time.Until(expires) < row.hold {
-			row.hold = time.Until(expires)
+
+		hold, err := ciphertoken.ValidFor(rig.Introspect(t, token))
+		if err != nil {
+			t.Fatalf("the broker's introspection of the token states no validity: %v", err)
 		}
+		row.hold = hold
 		row.bound = row.hold + time.Second
 		row.revoked = revokeAtTheBroker(t, rig, token)
 		row.refused, row.code = firstRefusal(t, b, func() http.Header { return brokerHeaders(t, key, token, http.MethodGet, "/api/v1/whoami") })

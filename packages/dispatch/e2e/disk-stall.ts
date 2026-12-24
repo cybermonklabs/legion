@@ -91,7 +91,7 @@ export async function stallServer(dir: string): Promise<string[]> {
   if (before === "124") {
     missing.push(`an ${call} made in its environment was still waiting after 1 s before the stall`);
   }
-  stallDisk(dir);
+  writeFileSync(stallEnvironment(dir).PG_STALL_FILE, "");
   const during = await serverFlushProbe(call);
   if (during !== "124") {
     missing.push(
@@ -108,10 +108,6 @@ export async function stallServer(dir: string): Promise<string[]> {
     );
   }
   return missing;
-}
-
-function stallDisk(dir: string): void {
-  writeFileSync(stallEnvironment(dir).PG_STALL_FILE, "");
 }
 
 export function endStall(dir: string): void {

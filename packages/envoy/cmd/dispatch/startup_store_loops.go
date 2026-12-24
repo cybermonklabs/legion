@@ -50,7 +50,10 @@ func (startup *startupState) startStoreLoops() {
 		startup.startMeaningVectorIndexBuild()
 	}
 	go api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents)
-	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+	go func() {
+		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+		api.RunBM25CountsFill(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)
+	}()
 	startup.startSearchIndexBuild()
 	go api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
 	go api.RunPriorityMembersFill(ctx, database)

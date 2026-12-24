@@ -65,16 +65,8 @@ func TestAnUnsubscribeThroughANATSReconnectFailsByName(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestReconnectRouteBudgetsFitTheClientAttempt(t *testing.T) {
 	t.Parallel()
-	for _, bound := range []struct {
-		name string
-		end  time.Duration
-	}{
-		{"reconnect refusals", sendRequestBudget},
-		{"registration including the final known-session record", sendRequestBudget + knownRecordWriteTimeout},
-	} {
-		if bound.end >= contracts.ListenerCallTimeout {
-			t.Errorf("%s can take %s, want less than the client's %s attempt", bound.name, bound.end, contracts.ListenerCallTimeout)
-		}
+	if end := sendRequestBudget + knownRecordWriteTimeout; end >= contracts.ListenerCallTimeout {
+		t.Errorf("registration including the final known-session record can take %s, want less than the client's %s attempt", end, contracts.ListenerCallTimeout)
 	}
 }
 

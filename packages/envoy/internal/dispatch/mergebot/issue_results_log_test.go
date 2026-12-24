@@ -19,7 +19,7 @@ func TestTheBotLogsTheCausesTheGateNames(t *testing.T) {
 	read := func(answer IssueResults) string {
 		var logged bytes.Buffer
 		b := &Bot{Log: slog.New(slog.NewTextHandler(&logged, nil)),
-			Results: func(context.Context, string, string, string, string, int, SnapshotChecks) (IssueResults, error) {
+			Results: func(context.Context, string, string, string, string, int) (IssueResults, error) {
 				return answer, nil
 			}}
 		if _, err := b.readIssue(t.Context(), "acme/widgets", pr, "aaaa", ""); err != nil {

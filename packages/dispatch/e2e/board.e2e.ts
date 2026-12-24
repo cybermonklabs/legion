@@ -12,7 +12,6 @@ import {
   expectReadWhileHeld,
   holdIssuePatches,
   lastEventSeq,
-  listRead,
   logReads,
   pagePicker,
   readAnsweredSince,
@@ -133,9 +132,11 @@ test("the board is the kanban: whole-card drag orders List and Board alike, Iceb
     await expect(board.getByTestId("board-column-header")).toHaveCount(9);
     await expect(board.getByTestId("board-column-rail")).toHaveCount(0);
     const doneColumn = page.getByRole("region", { name: "Done" });
+    await doneColumn.scrollIntoViewIfNeeded();
     await expect(doneColumn.getByRole("article")).toHaveText(/Third card/);
     await page.reload();
     await expect(hideEdges).toHaveAttribute("aria-pressed", "true");
+    await doneColumn.scrollIntoViewIfNeeded();
     await expect(doneColumn.getByRole("article")).toHaveText(/Third card/);
 
     const backlogColumn = page.getByRole("region", { name: "Backlog" });
@@ -957,6 +958,9 @@ async function openBoard(page: Page): Promise<void> {
   await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
 }
 
+const todoBoardRead = (url: URL) =>
+  url.pathname === "/api/v2/projects/CORE/issues" && url.searchParams.get("status") === "todo";
+
 // SLOW(>=2s): a save held three seconds while the board reads its list again.
 test("picker keeps a pick on screen: the priority on the project board, over a list read that answers while its save is out", async ({
   browser,
@@ -968,7 +972,7 @@ test("picker keeps a pick on screen: the priority on the project board, over a l
     const page = await context.newPage();
     const shown = await watchShown(page, `Priority of ${key}`);
     const held = await holdIssuePatches(page, key);
-    const reads = logReads(page, listRead("project", "CORE"));
+    const reads = logReads(page, todoBoardRead);
     await page.goto("/projects/CORE");
     await openBoard(page);
     const picker = listTrigger(page, `Priority of ${key}`);
@@ -1092,7 +1096,7 @@ test("picker keeps a pick on screen: a pick made on the issue page shows on the 
     const page = await context.newPage();
     const shown = await watchShown(page, `Priority of ${key}`);
     const held = await holdIssuePatches(page, key);
-    const reads = logReads(page, listRead("project", "CORE"));
+    const reads = logReads(page, todoBoardRead);
     await page.goto(`/issues/${key}`);
     const picker = pagePicker(page, `Priority of ${key}`);
     await expect(picker).toHaveAccessibleName(`Priority of ${key} P3`);

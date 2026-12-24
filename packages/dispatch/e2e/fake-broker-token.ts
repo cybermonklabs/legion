@@ -7,6 +7,7 @@ export interface FakeIntrospection {
   readonly projects?: readonly string[];
   readonly scope?: string;
   readonly exp?: number;
+  readonly valid_for?: number;
   readonly client_id?: string;
   readonly jkt?: string;
 }

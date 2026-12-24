@@ -386,7 +386,7 @@ func TestACreateRefusedAtTheCapLeavesNoConnectionOpen(t *testing.T) {
 	github := githubConsumerConfig(spec, spec.Repositories)
 	const tries = 4
 	for try := 1; try <= tries; try++ {
-		if _, err := d.open(context.Background(), github); !errors.Is(err, consumernames.ErrConsumerLimit) {
+		if _, err := d.open(context.Background(), github, false); !errors.Is(err, consumernames.ErrConsumerLimit) {
 			t.Fatalf("try %d: open %s at the cap = %v, want the cap's refusal", try, github.Durable, err)
 		}
 		d.mu.Lock()

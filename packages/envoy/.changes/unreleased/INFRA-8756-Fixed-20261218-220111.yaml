@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `POST /api/v1/asks/{id}/rewrites` (and `/api/v2`) started the Rewrite of an ask in a private
+  project its caller does not read, and answered `202` with the ask's wording. It now answers such
+  an ask exactly as an id no ask has, `404 NOT_FOUND`, as the Rewrite's stream does, and so does
+  the new `POST /asks/{id}/instructed-rewrites`. A body either route refuses is still refused
+  first, with the same `400` for every id.
+time: 2026-12-18T22:01:11Z
+custom:
+  Issue: INFRA-8756

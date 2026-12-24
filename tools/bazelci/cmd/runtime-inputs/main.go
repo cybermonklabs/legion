@@ -1,27 +1,3 @@
-// Command runtime-inputs prints, as NAME=value lines for GITHUB_ENV, GITHUB_OUTPUT or a shell's
-// export, the inputs a CI job's results depend on outside the repository.
-//
-//	runtime-inputs runner
-//	runtime-inputs services [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--bazelrc PATH]
-//	runtime-inputs browser
-//
-// runner prints LEGION_RUNNER_TOOLS, the identity of this runner's tools, then the service
-// identities of a job with no services. services prints LEGION_SERVICE_IMAGES and
-// LEGION_SERVICE_SETTINGS: --services-json is the job's service containers by name (toJSON of the
-// job's services), each read with docker inspect; --images-json and --settings-json are the
-// inputs of services the job starts itself, by name. Empty JSON is {}. With --bazelrc, services
-// prints nothing and writes the two identities to PATH, an absolute path, as the lines
-// `test:ci --test_env=NAME=value` of a file that `bazel --bazelrc=PATH test --config=ci` reads.
-//
-// browser prints LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS as services does, for the one
-// service "dispatch-browser" that a Dispatch browser shard starts itself
-// (runtimeinputs.BrowserService). It runs from the checkout's root and
-// reads the environment: BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS, the shard job's container
-// image and options, and PATH, for the leg's tools. The PostgreSQL server is
-// runtimeinputs.PostgreSQLServerBinaries. It takes none of the JSON options, which name services.
-//
-// Exit codes: 0 done, 1 a failure, 2 a usage error. Only the lines go to standard output;
-// a failure prints none of them and leaves the --bazelrc file as it was.
 package main
 
 import (

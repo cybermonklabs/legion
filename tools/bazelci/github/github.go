@@ -1,5 +1,3 @@
-// Package github reads repository workflow runs, attempts, jobs, job logs and artifacts
-// through GitHub's REST API.
 package github
 
 import (
@@ -19,7 +17,6 @@ import (
 	"time"
 )
 
-// DefaultAPI is the REST API the job's GITHUB_API_URL names, else GitHub's own.
 func DefaultAPI() string {
 	if api := os.Getenv("GITHUB_API_URL"); api != "" {
 		return api
@@ -27,17 +24,13 @@ func DefaultAPI() string {
 	return "https://api.github.com"
 }
 
-// CIWorkflow is the workflow path a recorded CI run must match.
 const CIWorkflow = ".github/workflows/ci.yaml"
 
-// Repository is a run's repository or its head repository.
 type Repository struct {
 	ID       int64  `json:"id"`
 	FullName string `json:"full_name"`
 }
 
-// Run is a workflow run (GET /repos/{owner}/{repo}/actions/runs/{run_id}), or one of its attempts
-// (…/runs/{run_id}/attempts/{attempt_number}: the run's resource as that attempt left it).
 type Run struct {
 	ID             int64       `json:"id"`
 	RunAttempt     int         `json:"run_attempt"`
@@ -55,13 +48,10 @@ type Run struct {
 	HeadRepository *Repository `json:"head_repository"`
 }
 
-// Fork says the run's head repository is another than the repository's own, by id and by name,
-// or GitHub names none.
 func (r *Run) Fork() bool {
 	return r.HeadRepository == nil || r.HeadRepository.ID != r.Repository.ID || r.HeadRepository.FullName != r.Repository.FullName
 }
 
-// Artifact is one artifact of a run (…/runs/{run_id}/artifacts).
 type Artifact struct {
 	ID          int64     `json:"id"`
 	Name        string    `json:"name"`
@@ -79,10 +69,8 @@ type Artifact struct {
 	} `json:"workflow_run"`
 }
 
-// ErrNotFound is the API's 404.
 var ErrNotFound = errors.New("not found")
 
-// Client reads one repository's runs through the REST API.
 type Client struct {
 	base  string
 	repo  string
@@ -96,8 +84,6 @@ type Client struct {
 	first    *RateHeaders
 }
 
-// NewClient is a client of the repository repo (owner/name) at the REST API base, whose requests
-// carry token; an empty token sends none.
 func NewClient(base, repo, token string) *Client {
 	return &Client{base: strings.TrimSuffix(base, "/"), repo: repo, token: token, http: &http.Client{}, now: time.Now, sleep: sleep}
 }
@@ -113,8 +99,6 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// RateReading is one hour of the rate headers GitHub answered the client's calls with: the
-// budget's limit and the lowest remaining it reported.
 type RateReading struct {
 	Hour   time.Time `json:"hour"`
 	Limit  int       `json:"limit"`
@@ -122,24 +106,20 @@ type RateReading struct {
 	Calls  int       `json:"calls"`
 }
 
-// Low says the hour's lowest remaining fell below a fifth of its limit.
 func (r RateReading) Low() bool { return r.Limit > 0 && r.Lowest*5 < r.Limit }
 
-// RateHeaders are the rate headers of one answer: the token's hourly limit and what remained of it.
 type RateHeaders struct {
 	At        time.Time `json:"at"`
 	Limit     int       `json:"limit"`
 	Remaining int       `json:"remaining"`
 }
 
-// Readings are the hours of the client's calls, oldest first.
 func (c *Client) Readings() []RateReading {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]RateReading(nil), c.readings...)
 }
 
-// First is the rate headers of the client's first answer that carried them.
 func (c *Client) First() (RateHeaders, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -256,7 +236,6 @@ func (c *Client) getJSON(ctx context.Context, path string, v any) error {
 	return nil
 }
 
-// Run reads the run id.
 func (c *Client) Run(ctx context.Context, id int64) (*Run, error) {
 	var run Run
 	if err := c.getJSON(ctx, "/actions/runs/"+strconv.FormatInt(id, 10), &run); err != nil {
@@ -265,7 +244,6 @@ func (c *Client) Run(ctx context.Context, id int64) (*Run, error) {
 	return &run, nil
 }
 
-// Attempt reads the run id as its attempt left it.
 func (c *Client) Attempt(ctx context.Context, id int64, attempt int) (*Run, error) {
 	var run Run
 	if err := c.getJSON(ctx, fmt.Sprintf("/actions/runs/%d/attempts/%d", id, attempt), &run); err != nil {
@@ -274,8 +252,6 @@ func (c *Client) Attempt(ctx context.Context, id int64, attempt int) (*Run, erro
 	return &run, nil
 }
 
-// Artifacts lists every artifact of the run, of every attempt: GitHub lists them for the run. The
-// list must hold as many distinct ids as GitHub counts (counted).
 func (c *Client) Artifacts(ctx context.Context, id int64) ([]Artifact, error) {
 	return counted(ctx, c, fmt.Sprintf("/actions/runs/%d/artifacts?per_page=100", id), func(list *struct {
 		TotalCount int        `json:"total_count"`
@@ -309,8 +285,6 @@ func counted[L any, T any](ctx context.Context, c *Client, path string, page fun
 	}
 }
 
-// PullRequest is the part of a pull request a provenance reader binds: its current head commit
-// and the branch it merges into.
 type PullRequest struct {
 	Number int64 `json:"number"`
 	Head   struct {
@@ -321,8 +295,6 @@ type PullRequest struct {
 	} `json:"base"`
 }
 
-// PullRequest reads pull request number. GitHub serves a public repository's pull requests to a
-// token without the pull-requests permission.
 func (c *Client) PullRequest(ctx context.Context, number int64) (*PullRequest, error) {
 	var pr PullRequest
 	if err := c.getJSON(ctx, "/pulls/"+strconv.FormatInt(number, 10), &pr); err != nil {
@@ -334,7 +306,6 @@ func (c *Client) PullRequest(ctx context.Context, number int64) (*PullRequest, e
 	return &pr, nil
 }
 
-// MergeBase reads the merge base GitHub's comparison of head with base names.
 func (c *Client) MergeBase(ctx context.Context, base, head string) (string, error) {
 	var cmp struct {
 		MergeBase struct {
@@ -351,10 +322,6 @@ func (c *Client) MergeBase(ctx context.Context, base, head string) (string, erro
 	return cmp.MergeBase.SHA, nil
 }
 
-// Download writes the artifact's zip archive into the file dst. It takes exactly the SizeInBytes
-// the listing gave, and bytes whose SHA-256 is the listing's digest: an archive longer than that
-// fails, named, and so does one that ends short of it or whose digest differs. A read of GitHub
-// that did not complete is one a new read can change.
 func (c *Client) Download(ctx context.Context, a Artifact, dst string) error {
 	want, ok := strings.CutPrefix(a.Digest, "sha256:")
 	if !ok || len(want) != 64 {

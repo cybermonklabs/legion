@@ -2,10 +2,6 @@ package gitx
 
 import "context"
 
-// MergePatch represents a validated patch's deletion conflict with Git's native tree merge.
-// ApplyPatch has already tried --3way, but Git falls back to direct application for deletions
-// and leaves no stages when the input modified the deleted file. The returned stages use
-// ApplyPatch's numbering; its probe tree keeps the input side, with no conflict marker blobs.
 func (r *Repo) MergePatch(ctx context.Context, base, patched, input string) (MergeResult, error) {
 	merged, err := r.MergeTree(ctx, base, patched, input)
 	if err != nil || merged.Clean {

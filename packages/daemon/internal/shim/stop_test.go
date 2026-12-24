@@ -25,39 +25,6 @@ func useCommandBudget(t *testing.T) {
 	t.Cleanup(func() { procgroup.WaitDelayBound = waitDelay })
 }
 
-// A shim command ends with the shim itself. Under the tmux runtime a `kill-pane` gives every
-// process of the pane SIGHUP (internal/runtime/tmux's stop), and the jj of a read used to get it
-// because it shared the pane's process group. Each command has a group of its own now, so that
-// signal reaches the shim alone (internal/procgroup), and the shim is what has to pass the stop
-// on: every command site builds its context from the one Run was given, so the stop ends the
-// command at once instead of leaving it to run against the clone every role of the issue shares
-// until its own budget ends it.
-//
-// What each case reads is the command's own end: its whole process group — the leader and the
-// child it had started — was signalled, and the shim returned without waiting for the command's
-// budget. The first is the half that fails without the change: every command is answered in a
-// goroutine of its own (fromDaemon), so the shim returns on its stop either way, and a command
-// left on context.Background() is simply outlived by the shim that started it, reading and
-// writing that shared clone for as much as its whole budget with nobody left to stop it.
-//
-// The next two cases are the stop the daemon sends rather than the signal this process gets:
-// under the tmux runtime a pane is stopped with a `shutdown` frame first, and only what is left
-// of it once the stop grace is spent is killed (internal/runtime/tmux's stop). Nothing on that
-// path ends the context Run was given, so a command bound to that context alone runs on exactly
-// as one bound to context.Background() does; what ends it is the shim's own end, and what lets
-// the stop land at all is Run waiting for the command before it returns. The first of them reads
-// the record the moment Run returned, with no poll behind it: the command's group has to have
-// been signalled while the process whose job that is was still there to do it. The second gives
-// that same shutdown an agent that spends its whole grace ignoring SIGTERM, and reads the record
-// before the kill that ends that grace, which is a step of the test's own: the command's group is
-// signalled while the agent is still running, not once it has been reaped. The shim's loop ends
-// only at that reaping, so a command left to the loop alone goes on reading and writing the
-// issue's shared clone for the whole of the agent's grace — five seconds with the shipped one —
-// after the daemon asked the shim to stop.
-//
-// The last case is that same shutdown once more, where the one command there ever was answered
-// and returned while the agent was still in its grace. The drain must then wait for nothing at
-// all, which is what the shim's clock reads here.
 func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

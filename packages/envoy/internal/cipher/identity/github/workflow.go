@@ -30,22 +30,11 @@ func Principal(repository, workflow, ref string) string {
 }
 
 func (p *Provider) workflow(token map[string]any, session string, projects []string) (exchange.Claims, error) {
-	repository, err := exchange.ClaimString(token, "repository")
+	read, err := ReadWorkflowClaims(token)
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	workflowRef, err := exchange.ClaimString(token, "workflow_ref")
-	if err != nil {
-		return exchange.Claims{}, err
-	}
-	jobRef, err := exchange.ClaimString(token, "job_workflow_ref")
-	if err != nil {
-		return exchange.Claims{}, err
-	}
-	ref, err := exchange.ClaimString(token, "ref")
-	if err != nil {
-		return exchange.Claims{}, err
-	}
+	repository, workflowRef, jobRef, ref := read.Repository, read.WorkflowRef, read.JobWorkflowRef, read.Ref
 	workflow, ok := oauthwire.WorkflowPath(workflowRef, repository, ref)
 	if !ok {
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token's workflow_ref %s is not %s/<path>@%s: its repository, the path of its workflow file and its ref", exchange.ErrClaimMissing, workflowRef, repository, ref)
@@ -131,21 +120,63 @@ func (p *Provider) noResultEntry(repository, workflow, workflowRef, jobRef, ref 
 	return fmt.Errorf("%w: no entry lists the workflow %s of %s on %s", exchange.ErrNoEntry, workflow, repository, ref)
 }
 
-func readCIRun(token map[string]any, repository, jobRef, ref string) (oauthwire.CIRun, error) {
-	run := oauthwire.CIRun{Repository: repository, WorkflowRef: jobRef, Ref: ref}
-	for _, claim := range []struct {
-		name string
-		into *string
-	}{
-		{"job_workflow_sha", &run.JobWorkflowSHA}, {"sha", &run.SHA}, {"event_name", &run.EventName}, {"run_id", &run.RunID},
-		{"run_attempt", &run.RunAttempt}, {"runner_environment", &run.RunnerEnvironment},
-		{"check_run_id", &run.CheckRunID},
-	} {
+type WorkflowClaims struct {
+	Repository, WorkflowRef, JobWorkflowRef, Ref string
+}
+
+func ReadWorkflowClaims(token map[string]any) (WorkflowClaims, error) {
+	var read WorkflowClaims
+	if err := readClaimStrings(token, []claimString{
+		{"repository", &read.Repository}, {"workflow_ref", &read.WorkflowRef}, {"job_workflow_ref", &read.JobWorkflowRef}, {"ref", &read.Ref},
+	}); err != nil {
+		return WorkflowClaims{}, err
+	}
+	return read, nil
+}
+
+type ResultClaims struct {
+	JobWorkflowSHA, SHA, EventName, RunID, RunAttempt, RunnerEnvironment, CheckRunID string
+}
+
+func ReadResultClaims(token map[string]any) (ResultClaims, error) {
+	var read ResultClaims
+	if err := readClaimStrings(token, []claimString{
+		{"job_workflow_sha", &read.JobWorkflowSHA}, {"sha", &read.SHA}, {"event_name", &read.EventName}, {"run_id", &read.RunID},
+		{"run_attempt", &read.RunAttempt}, {"runner_environment", &read.RunnerEnvironment},
+		{"check_run_id", &read.CheckRunID},
+	}); err != nil {
+		return ResultClaims{}, err
+	}
+	return read, nil
+}
+
+type claimString struct {
+	name string
+	into *string
+}
+
+func readClaimStrings(token map[string]any, claims []claimString) error {
+	for _, claim := range claims {
 		value, err := exchange.ClaimString(token, claim.name)
 		if err != nil {
-			return oauthwire.CIRun{}, err
+			return err
 		}
 		*claim.into = value
+	}
+	return nil
+}
+
+// readCIRun reads the run's repository and ref, the matched job_workflow_ref, and its
+// ResultClaims. ParseCIRun holds every field to the same form every resource server requires.
+func readCIRun(token map[string]any, repository, jobRef, ref string) (oauthwire.CIRun, error) {
+	read, err := ReadResultClaims(token)
+	if err != nil {
+		return oauthwire.CIRun{}, err
+	}
+	run := oauthwire.CIRun{
+		Repository: repository, WorkflowRef: jobRef, Ref: ref, JobWorkflowSHA: read.JobWorkflowSHA, SHA: read.SHA,
+		EventName: read.EventName, RunID: read.RunID, RunAttempt: read.RunAttempt, RunnerEnvironment: read.RunnerEnvironment,
+		CheckRunID: read.CheckRunID,
 	}
 	if _, err := oauthwire.ParseCIRun(run); err != nil {
 		return oauthwire.CIRun{}, fmt.Errorf("%w: the subject token's %w", exchange.ErrClaimMissing, err)

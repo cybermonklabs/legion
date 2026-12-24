@@ -226,8 +226,8 @@ type window struct {
 	sources []rankSources
 	// runSources is the effective ranks of the ready layers of each pull request's landing run,
 	// each place once; nil where no layer of the run is ready.
-	runSources [][]int
-	unreadLayer []Readiness
+	runSources        [][]int
+	unreadLayer       []Readiness
 	strictQueueUnread []bool
 	// atHead is the places of the pull requests at each head.
 	atHead map[string][]int
@@ -851,12 +851,89 @@ func Needed(s Snapshot) []conflicts.Question {
 }
 
 func (w *window) needed() []conflicts.Question {
-	return w.completionQuestions()
+	var needed []conflicts.Question
+	for _, g := range w.neededBySubject() {
+		needed = append(needed, g.questions...)
+	}
+	return needed
+}
+
+type subjectQuestions struct {
+	number    int
+	first     bool
+	questions []conflicts.Question
+}
+
+func (w *window) neededBySubject() []subjectQuestions {
+	return w.bySubject(map[conflicts.Question]bool{})
+}
+
+func (w *window) subjectSets() []subjectQuestions {
+	return w.bySubject(nil)
+}
+
+func (w *window) bySubject(seen map[conflicts.Question]bool) []subjectQuestions {
+	if w.s.Unread != "" {
+		return nil
+	}
+	index := w.completionIndex()
+	var groups []subjectQuestions
+	for _, i := range w.askOrder() {
+		g := subjectQuestions{number: w.prs[i].Number, first: w.inFlight(i) || w.readiness[i].Ready && w.botTakes(i)}
+		own := seen
+		if own == nil {
+			own = map[conflicts.Question]bool{}
+		}
+		for _, q := range index.questions[i] {
+			if q.noHead {
+				continue
+			}
+			c := conflicts.Question{Below: q.key.Below, Head: q.key.Head, Protected: q.key.Protected}
+			if !own[c] {
+				own[c] = true
+				g.questions = append(g.questions, c)
+			}
+		}
+		if len(g.questions) > 0 {
+			groups = append(groups, g)
+		}
+	}
+	return groups
+}
+
+func (w *window) askOrder() []int {
+	var order []int
+	for i := range w.prs {
+		if w.subject(i) {
+			order = append(order, i)
+		}
+	}
+	first := func(x, y bool) int {
+		switch {
+		case x == y:
+			return 0
+		case x:
+			return -1
+		}
+		return 1
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		if c := first(w.inFlight(a), w.inFlight(b)); c != 0 {
+			return c
+		}
+		if c := first(w.readiness[a].Ready, w.readiness[b].Ready); c != 0 {
+			return c
+		}
+		if c := postOrder(w.prs[a].Rank, w.prs[b].Rank); c != 0 {
+			return c
+		}
+		return CompareAdmissionReadiness(Admission{Since: w.readiness[a].Since, Number: w.prs[a].Number}, Admission{Since: w.readiness[b].Since, Number: w.prs[b].Number})
+	})
+	return order
 }
 
 // judgement is one subject's own verdict before its head is judged, and, where the queue cap
 // makes it wait, what it waits on: a place in the queue (wait, WaitsForCap) or a layer below it in
-// its stack (lowerLayer, WaitsForLayer).
 type judgement struct {
 	kind          VerdictKind
 	holders       []Holder
@@ -1007,6 +1084,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		answer, ok := a[q.key]
 		switch {
 		case !ok || !answered(answer):
+			unanswered = unanswered || !staleStack(answer)
 			if staleStack(answer) {
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number), "")
 			} else if w.holderUnread(q.q) {
@@ -1171,6 +1249,7 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 		}
 		var holders []Holder
 		var unread facts
+		unanswered := false
 		for _, k := range tops {
 			if score(own[k].kind) != best {
 				continue
@@ -1183,15 +1262,17 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 				}
 			}
 			unread.merge(own[k].unread)
+			unanswered = unanswered || own[k].unanswered
 		}
 		for k, i := range members {
 			switch {
 			// A shared passing check would let the unread member enter the queue, too.
 			case w.queued(i), own[k].subjectUnread:
+			case own[k].unanswered:
 			case best == 2:
 				judged[k] = judgement{kind: Held, holders: holders}
 			case best == 1:
-				judged[k] = judgement{kind: NotJudged, unread: unread}
+				judged[k] = judgement{kind: NotJudged, unread: unread, unanswered: unanswered}
 			case score(own[k].kind) != 0:
 				judged[k] = judgement{kind: Free}
 			default:

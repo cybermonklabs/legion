@@ -316,6 +316,7 @@
     "@legion/cipher-client": "workspace:*",
     "@legion/contracts": "workspace:*",
     "@toon-format/toon": "^4.1.1",
+    "entities": "^8.1.0",
     "nats": "^2.29.2",
     "nats.ws": "1.30.3",
     "zod": "4.3.6"

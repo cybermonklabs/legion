@@ -260,6 +260,9 @@ func (b *scratchBroker) mint(session, project string, legionStatus bool, jkt str
 }
 
 func (b *scratchBroker) store(answer ciphertest.Introspection) string {
+	if answer.Active && answer.ValidFor == nil {
+		answer.ValidFor = new(int64(8))
+	}
 	token := "scratch-broker-token-" + rand.Text()
 	b.tokens.Store(token, answer)
 	return token

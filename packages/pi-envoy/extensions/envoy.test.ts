@@ -93,6 +93,7 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn";
 import { matchInjectedUserTurn, noteInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import { envoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
+import { LOOP_SLICE_MS } from "@legion/pi-shared/loop-slice";
 import type {
   ContextUsage,
   HostSlashCommand,
@@ -20560,6 +20561,7 @@ describe("envoy OMP extension", () => {
       });
       let pages = 0;
       const twoPages = async (earlier: string | null | undefined) => {
+        expect(earlier).toBeString();
         let cursor = earlier;
         for (let page = 0; page < 2 && typeof cursor === "string"; page++) {
           const before = new Map(reads);
@@ -20611,6 +20613,112 @@ describe("envoy OMP extension", () => {
       );
       expect(jobCards.size).toBeGreaterThan(0);
       expect([...reads.keys()].filter((key) => jobCards.has(key))).toEqual([]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("the first model request after a resume reads a long branch in slices of the event loop", async () => {
+      const session = "ses_delivery";
+      let slow = false;
+      const held = (entry: Record<string, unknown>) =>
+        new Proxy(entry, {
+          get(target, key, receiver) {
+            if (key === "type" && slow) {
+              const end = performance.now() + 0.1;
+              while (performance.now() < end);
+            }
+            return Reflect.get(target, key, receiver);
+          },
+        });
+      const branch = storedSession(1_000, new Map(), "s", session).map(held);
+      const { context, fixture } = await bootDirectSession("first-request-in-slices", {
+        branch,
+        entries: [...branch],
+      });
+      const card = {
+        role: "custom",
+        customType: "envoy-message",
+        content: "envoy:\n  event_id: sliced-card",
+        details: { event_id: "sliced-card" },
+        display: true,
+        timestamp: 1,
+      };
+      const ask = { role: "user", content: [{ type: "text", text: "Go on." }], timestamp: 2 };
+      let longest = 0;
+      let last = performance.now();
+      let handling = true;
+      const tick = () => {
+        const now = performance.now();
+        longest = Math.max(longest, now - last);
+        last = now;
+        if (handling) setImmediate(tick);
+      };
+      slow = true;
+      setImmediate(tick);
+      await fixture.handlers.get("context")?.({ messages: [card, ask] }, context);
+      longest = Math.max(longest, performance.now() - last);
+      handling = false;
+      slow = false;
+      expect(longest).toBeLessThan(4 * LOOP_SLICE_MS);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("a request whose host moves to another session during its read-ahead records no card's delivery there", async () => {
+      let host = "ses_delivery";
+      let slow = false;
+      const held = (entry: Record<string, unknown>) =>
+        new Proxy(entry, {
+          get(target, key, receiver) {
+            if (key === "type" && slow) {
+              const end = performance.now() + 0.1;
+              while (performance.now() < end);
+            }
+            return Reflect.get(target, key, receiver);
+          },
+        });
+      const branch = storedSession(1_000, new Map(), "h", "ses_delivery").map(held);
+      const { context, fixture } = await bootDirectSession("moved-during-read-ahead", {
+        branch,
+        entries: [...branch],
+        hostSessionID: () => host,
+      });
+      const contextHandler = fixture.handlers.get("context");
+      if (contextHandler === undefined) throw new Error("no context handler was registered");
+      const request = (eventID: string) =>
+        contextHandler(
+          {
+            messages: [
+              {
+                role: "custom",
+                customType: "envoy-message",
+                content: `envoy:\n  event_id: ${eventID}`,
+                details: { event_id: eventID },
+                display: true,
+                timestamp: Date.now(),
+              },
+              { role: "user", content: [{ type: "text", text: "Go on." }], timestamp: Date.now() },
+            ],
+          },
+          context
+        );
+      const delivered = () =>
+        fixture.entries.flatMap((entry) =>
+          entry.customType === "envoy-card-delivered"
+            ? [(entry.data as { readonly event_id?: unknown }).event_id]
+            : []
+        );
+
+      slow = true;
+      setImmediate(() => {
+        host = "ses_moved";
+      });
+      await request("moved-card");
+      slow = false;
+      expect(host).toBe("ses_moved");
+      expect(delivered()).toEqual([]);
+
+      host = "ses_delivery";
+      await request("kept-card");
+      expect(delivered()).toEqual(["kept-card"]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 

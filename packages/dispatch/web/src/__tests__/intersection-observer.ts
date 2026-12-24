@@ -14,7 +14,9 @@ export interface IntersectionControl {
   readonly restore: () => void;
 }
 
-export function installIntersectionObserver(): IntersectionControl {
+export function installIntersectionObserver(
+  initial?: (target: Element) => Placement | undefined
+): IntersectionControl {
   const original = globalThis.IntersectionObserver;
   const live = new Set<ObserverStub>();
 
@@ -34,6 +36,12 @@ export function installIntersectionObserver(): IntersectionControl {
 
     observe(target: Element): void {
       this.targets.add(target);
+      const placement = initial?.(target);
+      if (placement !== undefined) {
+        queueMicrotask(() => {
+          if (this.targets.has(target)) report(target, placement);
+        });
+      }
     }
 
     takeRecords(): IntersectionObserverEntry[] {

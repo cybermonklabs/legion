@@ -45,7 +45,7 @@ func TestAnUnreadableMergeRefreshKeepsTheRequestsLearnedHead(t *testing.T) {
 		}
 		return fmt.Sprintf(`[{"number":91,"title":%q,"body":"","html_url":"https://github.com/%s/pull/91",
 			"state":"closed","merged":true,"merged_at":null,"merge_commit_sha":null,
-			"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x"}}]`,
+			"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
 			issue+" the work", parityRepo, headCommit, parityRepo)
 	})
 	read := pair.read(t, issue, "learn the merge, then refresh its unreadable detail")
@@ -81,7 +81,7 @@ func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 	}
 	pair.github.answersDetail(5, detail(5, headCommit, issue, mergeCommit, learned.Add(time.Minute)))
 	pair.github.answersDetail(6, detail(6, newHeadCommit, other, baseMergeCommit, learned.Add(time.Hour)))
-	pair.github.listsRuns(headCommit, completedRun(11, ciCheckRun, "success"))
+	pair.github.deliversRuns(headCommit, completedRun(11, ciCheckRun, "success"))
 	read := pair.read(t, issue, "refresh both legacy merges before choosing a CI subject")
 	read.calls(t, parityPull, 2)
 	check := checkOf(t, read.writer, "c1")

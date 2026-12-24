@@ -281,6 +281,7 @@ func TestLegionVerdictRunIsLeftOutOfTheSettlement(t *testing.T) {
 	l := newVerdictListener(t)
 	l.run(2, checknames.LegionVerdictCheck, "failure", verdictApp)
 	l.run(3, checknames.LegionVerdictCheck, "failure", otherApp)
+	l.suite(900, "completed", "completed", "success", actionsApp)
 	l.run(1, "build", "success", actionsApp)
 	settled := l.settlement("a settlement that omits both legion-verdict runs")
 	if len(settled.CheckRuns) != 1 || settled.CheckRuns[0].Name != "build" {

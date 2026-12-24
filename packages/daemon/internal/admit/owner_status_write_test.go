@@ -171,15 +171,6 @@ func (r *ownerRig) writeAt(key, status, session string, seq int64) intake.Dispat
 	return fact
 }
 
-func (r *ownerRig) echo(key, status string) {
-	r.t.Helper()
-	recorded := issue(r.t, r.pool, key)
-	seq := recorded.LastDispatchSeq + 1
-	r.applyEvent(fmt.Sprintf("%s-%d-%s-by-the-daemon", key, seq, status), intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo,
-		Seq: seq, Type: "issue.updated", Status: status, Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent),
-		HandedOver: recorded.HandedOver, DaemonActor: true})
-}
-
 func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 	r.t.Helper()
 	if r.mirrored {
