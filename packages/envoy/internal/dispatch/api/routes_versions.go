@@ -225,6 +225,7 @@ type routeRow struct {
 	Read        readEntry
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	CallerIntrospection bool
+	ResultsScope        bool
 	DelegationRead      bool
 
 	CLI        []cliBinding
@@ -261,8 +262,6 @@ type apiRoute struct {
 	routeRow
 	Version   apiVersion
 	Successor successor
-	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
-	ResultsScope bool
 	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
 	ApproveOnly bool
 	// past refuseLimitedToken on such a route and is held to these states once the decoder has
@@ -303,6 +302,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Scope: declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
 		Shape: declaration.Shape, IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		VariesOnAsks: declaration.VariesOnAsks,
+		ResultsScope: declaration.ResultsScope,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)
@@ -317,7 +317,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	row.Reread = keyedRereads[name]
 	row.AnswerHoldsSecret = answerHoldsSecret[name]
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
-	return apiRoute{routeRow: row, Version: apiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope}
+	return apiRoute{routeRow: row, Version: apiV1, Successor: declaration.Successor}
 }
 
 func documentOwnerOf(pattern string) documentOwnerKind {

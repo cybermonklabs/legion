@@ -96,6 +96,8 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee, default_repo)
 		values ('ACME', 'Acme', 'alice', 'acme/window');
+		insert into project_default_repo_ids (project, repo, repo_id, owner_id)
+		values ('ACME', 'acme/window', 1, 2);
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('ACME-1', 'ACME', 1, 'Window test', '{"kind":"user","id":"alice"}', 'U');
 	`); err != nil {

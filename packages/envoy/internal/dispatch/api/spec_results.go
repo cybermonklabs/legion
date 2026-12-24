@@ -34,19 +34,27 @@ type specCheckResults struct {
 	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`
 }
 
-// again (githubUnanswered). The project check of the path is withinProjectScope's, which register
-func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
+func (s *server) requireResultsCredential(w http.ResponseWriter, r *http.Request, refusal string) *model.Credential {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
+		return nil
+	}
+	credential := actor.Credential
+	if credential == nil || !credential.ResultsOnly || credential.CI == nil {
+		writeError(w, r, apicode.ResultsScopeRequired, refusal)
+		return nil
+	}
+	return credential
+}
+
+// again (githubUnanswered). The project check of the path is withinProjectScope's, which register
+func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
+	credential := s.requireResultsCredential(w, r, "only a CI job's results token writes the result of a spec check, and this request's credential is not one")
+	if credential == nil {
 		return
 	}
-	if actor.Credential == nil || !actor.Credential.ResultsOnly || actor.Credential.CI == nil {
-		writeError(w, r, apicode.ResultsScopeRequired,
-			"only a CI job's results token writes the result of a spec check, and this request's credential is not one")
-		return
-	}
-	run := *actor.Credential.CI
+	run := *credential.CI
 	var input specCheckResultInput
 	body, err := readJSONBody(r, &input, maxJSONRequestBytes, errJSONTooLarge)
 	if err != nil {
@@ -115,7 +123,7 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 		Run: run, Verdict: input.Verdict, Observed: specresults.CutObserved(input.Observed),
 		Test: model.SpecCheckTest{Runner: check.Runner, Selector: check.Selector, Job: check.Job},
 		Recorder: model.SpecCheckRecorder{
-			Session: actor.Credential.Session, Principal: oauthwire.ResultPrincipal(run.Repository, run.Workflow),
+			Session: credential.Session, Principal: oauthwire.ResultPrincipal(run.Repository, run.Workflow),
 		},
 	}
 	tx, err := s.begin(ctx)
