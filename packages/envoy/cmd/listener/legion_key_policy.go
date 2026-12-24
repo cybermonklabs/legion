@@ -22,8 +22,6 @@ func legionKeyPolicyFrom(getenv func(string) string) (legionKeyPolicy, error) {
 	}
 }
 
-// legionKeyRefusal must stay a plain APIError: a CapabilityRefusal or a PublishDeniedPrefix text
-// would make the daemon's outbox finish the row instead of retrying it under the same key.
 const legionKeyRefusal = "dedupe_key begins legion-, which only the Legion daemon's own broker token may publish under"
 
 type legionKeyDecision struct {

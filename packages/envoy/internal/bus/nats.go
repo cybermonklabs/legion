@@ -2368,6 +2368,10 @@ type MsgKey struct{ key string }
 
 func (k MsgKey) String() string { return k.key }
 
+// MsgIDKey is the base of an envelope's key-derived Nats-Msg-Ids and of the listener's delivery
+// records: the dedupe key itself for a publisher-owned key and for the Legion daemon's legion-
+// family, followed by '#' and a digest of the summary and payload for a daemon outbox key, and
+// CallerKeyPrefix followed by the dedupe key for every other key.
 func MsgIDKey(item contracts.Envelope) MsgKey {
 	if contracts.IsLegionOutboxKey(item.DedupeKey) {
 		content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
@@ -2383,6 +2387,11 @@ func MsgIDKey(item contracts.Envelope) MsgKey {
 	return MsgKey{key: contracts.CallerKeyPrefix + item.DedupeKey}
 }
 
+// KeyedMsgID is the Nats-Msg-Id of item on subject that is made from item's key.
+func KeyedMsgID(item contracts.Envelope, subject string) string {
+	return ForwardMsgID(MsgIDKey(item).String(), subject)
+}
+
 func KeyNamesTheMessage(item contracts.Envelope) bool {
 	return contracts.DedupeKeyNamesTheUpstreamEvent(item) || contracts.IsLegionOutboxKey(item.DedupeKey)
 }
@@ -2396,7 +2405,7 @@ func StoredMsgID(item contracts.Envelope) string {
 		return ""
 	}
 	if KeyNamesTheMessage(item) {
-		return ForwardMsgID(MsgIDKey(item).String(), item.Topic)
+		return KeyedMsgID(item, item.Topic)
 	}
 	if strings.TrimSpace(item.EventID) == "" {
 		return ""

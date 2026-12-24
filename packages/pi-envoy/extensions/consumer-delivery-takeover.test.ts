@@ -27,8 +27,6 @@ type Frame = {
 const callerMain = JSON.parse(fixture.caller_main_form) as Frame;
 const callerNew = JSON.parse(fixture.caller_new_form) as Frame;
 const takeover = JSON.parse(fixture.takeover) as Frame;
-// In stream order. A receipt keeps the dedupe key only of a frame whose key names its event: the
-// main-form caller's minted key and Dispatch's, not the new-form caller's.
 const frames = [
   { frame: callerMain, raw: fixture.caller_main_form, keyed: true },
   { frame: callerNew, raw: fixture.caller_new_form, keyed: false },

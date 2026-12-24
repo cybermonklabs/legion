@@ -11,7 +11,6 @@ const RoleForwardDedupePrefix = "envoy.role.forward."
 // No publisher writes a dedupe key beginning with this prefix.
 const CallerKeyPrefix = "envoy.caller."
 
-// The listener refuses these sources from callers other than their own publishers.
 var publisherSources = map[string]string{
 	"dispatch":      "Dispatch",
 	"github":        "the listener that receives GitHub's webhook",
@@ -33,8 +32,6 @@ func PublisherOwnsKey(item Envelope) bool {
 	return item.Source == "slack" && slackKeyNamesItsDelivery(item)
 }
 
-// legionDaemonKeyPrefix begins every dedupe key of the Legion daemon's own key family:
-// legion-outbox:, legion-update-ask: and legion-answer:.
 const legionDaemonKeyPrefix = "legion-"
 
 // IsLegionDaemonKey reports whether key is of the Legion daemon's key family: it begins with

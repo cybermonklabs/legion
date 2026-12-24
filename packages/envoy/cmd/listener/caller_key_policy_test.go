@@ -29,7 +29,17 @@ const (
 	policyTestPayload = "policy-payload-marker"
 )
 
+func policyEnv(value string) func(string) string {
+	return func(name string) string {
+		if name == legionKeyPolicyEnv {
+			return value
+		}
+		return ""
+	}
+}
+
 func TestCallerKeyPolicyDefaultsToObserve(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		value string
 		want  legionKeyPolicy
@@ -38,20 +48,13 @@ func TestCallerKeyPolicyDefaultsToObserve(t *testing.T) {
 		{"observe", legionKeyObserve},
 		{"enforce", legionKeyEnforce},
 	} {
-		t.Setenv("ENVOY_LEGION_KEY_POLICY", row.value)
-		if row.value == "" {
-			if err := os.Unsetenv("ENVOY_LEGION_KEY_POLICY"); err != nil {
-				t.Fatal(err)
-			}
-		}
-		got, err := legionKeyPolicyFrom(os.Getenv)
+		got, err := legionKeyPolicyFrom(policyEnv(row.value))
 		if err != nil || got != row.want {
 			t.Errorf("ENVOY_LEGION_KEY_POLICY=%q gives %q, %v; want %q", row.value, got, err, row.want)
 		}
 	}
 	for _, value := range []string{"Enforce", " enforce", "strict", "off"} {
-		t.Setenv("ENVOY_LEGION_KEY_POLICY", value)
-		if got, err := legionKeyPolicyFrom(os.Getenv); err == nil {
+		if got, err := legionKeyPolicyFrom(policyEnv(value)); err == nil {
 			t.Errorf("ENVOY_LEGION_KEY_POLICY=%q starts the listener in %q, want a refusal naming the values it takes", value, got)
 		} else if !strings.Contains(err.Error(), "observe") || !strings.Contains(err.Error(), "enforce") {
 			t.Errorf("ENVOY_LEGION_KEY_POLICY=%q is refused with %q, which does not name observe and enforce", value, err)
@@ -100,12 +103,12 @@ func newPolicyRig(t *testing.T) *policyRig {
 	return &policyRig{deps: base.deps, client: base.harness.client, routes: routes, brokers: tokens, broker: broker, caller: ciphertokentest.NewCaller(t), logs: logs}
 }
 
-func policyMux(rig *policyRig, auth listenerAPIAuth, logger *logging.Logger) http.Handler {
+func policyMux(routes *http.ServeMux, auth listenerAPIAuth, logger *logging.Logger) http.Handler {
 	auth.logger = logger
 	auth.requests = newListenerRequests(metrics.New())
 	gate := newStartingGate("v1", logger)
 	auth.route = gate.route
-	gate.open(rig.routes)
+	gate.open(routes)
 	mux := http.NewServeMux()
 	v1 := v1API(auth, gate)
 	mux.Handle("/v1", v1)
@@ -130,7 +133,7 @@ func policyCredentials(t *testing.T, rig *policyRig, logger *logging.Logger) []p
 	rig.broker.Says(brokerToken, sessionAnswer("ses_policy_broker", "ada@example.com", rig.caller.JKT()))
 	cluster := newClusterIssuer(t)
 	google := newGoogleStandIn(t, listenerGoogleAccount)
-	brokers := policyMux(rig, listenerAPIAuth{brokers: rig.brokers}, logger)
+	brokers := policyMux(rig.routes, listenerAPIAuth{brokers: rig.brokers}, logger)
 	broker := func(token string) func(*testing.T, string) *http.Request {
 		return func(t *testing.T, body string) *http.Request {
 			return brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/messages/publish", token, body)
@@ -140,11 +143,11 @@ func policyCredentials(t *testing.T, rig *policyRig, logger *logging.Logger) []p
 		{kind: "broker", principal: "legion-daemon:INFRA", daemon: true, request: broker(daemonToken), handler: brokers},
 		{kind: "broker", principal: "ses_policy_broker", request: broker(brokerToken), handler: brokers},
 		{kind: "oidc", principal: listenerListedSubject, request: policyBearer(cluster.token(t, listenerListedSubject)),
-			handler: policyMux(rig, listenerAPIAuth{verifier: cluster.verifier}, logger)},
+			handler: policyMux(rig.routes, listenerAPIAuth{verifier: cluster.verifier}, logger)},
 		{kind: "google", principal: listenerGoogleAccount, request: policyBearer(google.token(t, listenerGoogleAccount, true, listenerGoogleAudience)),
-			handler: policyMux(rig, listenerAPIAuth{google: google.identities}, logger)},
-		{kind: "shared_token", request: policyBearer(policyTestShared), handler: policyMux(rig, listenerAPIAuth{token: policyTestShared}, logger)},
-		{kind: "none", request: policyBearer(""), handler: policyMux(rig, listenerAPIAuth{}, logger)},
+			handler: policyMux(rig.routes, listenerAPIAuth{google: google.identities}, logger)},
+		{kind: "shared_token", request: policyBearer(policyTestShared), handler: policyMux(rig.routes, listenerAPIAuth{token: policyTestShared}, logger)},
+		{kind: "none", request: policyBearer(""), handler: policyMux(rig.routes, listenerAPIAuth{}, logger)},
 	}
 }
 
@@ -193,6 +196,7 @@ func policyPublish(t *testing.T, logs *logtest.Buffer, credential policyCredenti
 }
 
 func TestCallerKeyObservationAndEnforcementUseTheSameDecision(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []struct {
 		name, value string
 		enforce     bool
@@ -201,14 +205,9 @@ func TestCallerKeyObservationAndEnforcementUseTheSameDecision(t *testing.T) {
 		{"enforce", "enforce", true},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			t.Setenv("ENVOY_LEGION_KEY_POLICY", mode.value)
-			if mode.value == "" {
-				if err := os.Unsetenv("ENVOY_LEGION_KEY_POLICY"); err != nil {
-					t.Fatal(err)
-				}
-			}
+			t.Parallel()
 			rig := newPolicyRig(t)
-			policy, err := legionKeyPolicyFrom(os.Getenv)
+			policy, err := legionKeyPolicyFrom(policyEnv(mode.value))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -309,8 +308,6 @@ func TestCallerKeyObservationAndEnforcementUseTheSameDecision(t *testing.T) {
 	}
 }
 
-// The daemon's notify tests read the same capture, so this replay is what holds the daemon's
-// reading of the reserved-key refusal to the answer this listener gives.
 const reservedKeyCapture = "../../../daemon/internal/notify/testdata/publish/403-reserved-key.json"
 
 func TestCallerKeyReservedKeyAnswerIsTheCapturedFixture(t *testing.T) {
@@ -346,7 +343,7 @@ func TestCallerKeyReservedKeyAnswerIsTheCapturedFixture(t *testing.T) {
 	rig := newPolicyRig(t)
 	rig.deps.legionKeyPolicy = legionKeyEnforce
 	const shared = "reserved-key-replay-token"
-	mux := policyMux(rig, listenerAPIAuth{token: shared}, logging.NewWithWriter("test-machine", &logtest.Buffer{}))
+	mux := policyMux(rig.routes, listenerAPIAuth{token: shared}, logging.NewWithWriter("test-machine", &logtest.Buffer{}))
 	request := httptest.NewRequest(capture.Request.Method, capture.Request.Path, bytes.NewReader(body.Bytes()))
 	for name, value := range capture.Request.Headers {
 		request.Header.Set(name, value)

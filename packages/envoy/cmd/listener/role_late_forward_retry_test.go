@@ -393,7 +393,7 @@ func plantForwardOnRowClock(t *testing.T, rig *crashRig, a, role, body string) s
 	subject := contracts.LegacyAgentSubject(a)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	ack, err := rig.harness.client.PublishStoredAck(ctx, subject, item, bus.ForwardMsgID(bus.MsgIDKey(item).String(), subject))
+	ack, err := rig.harness.client.PublishStoredAck(ctx, subject, item, bus.KeyedMsgID(item, subject))
 	if err != nil || ack.Duplicate {
 		t.Fatalf("store the forward of another request on %s: %+v, %v; want it stored", subject, ack, err)
 	}

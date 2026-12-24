@@ -530,13 +530,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		body = request.MessageBody
 		targetSession = strings.TrimSpace(request.TargetSession)
+		record.lane = targetSession
+		record.role = request.Role
+		record.source, record.sourceSession = body.Source, body.SourceSession
 		if strings.HasPrefix(contracts.AgentSendDedupeKey(targetSession, ""), takenFrameKeyPrefix) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "target_session is reserved for the listener's takeover copies", "target_session")
 			return
 		}
-		record.lane = targetSession
-		record.role = request.Role
-		record.source, record.sourceSession = body.Source, body.SourceSession
 		sourceSession := strings.TrimSpace(body.SourceSession)
 		aliasSource := isTaskSubagentAddress(sourceSession)
 		aliasTarget := isTaskSubagentAddress(targetSession)
@@ -634,7 +634,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if request.ConnectedOnly {
 				msgID = bus.StoredMsgID(item)
 				if body.IdempotencyKey != "" {
-					msgID = bus.ForwardMsgID(bus.MsgIDKey(item).String(), item.Topic)
+					msgID = bus.KeyedMsgID(item, item.Topic)
 				}
 			}
 			if err := d.client.TooLargeToStore(item, msgID); err != nil {
@@ -718,6 +718,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			refuseHiddenSend(w, record, targetSession, hideErr)
 			return
 		}
+		wakeKey := bus.MsgIDKey(item)
 		if keep.For > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
 			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep)
 			if !live {
@@ -730,7 +731,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		var entryRead legionEntryRead
 		wake := func() {
 			if wakeOwed {
-				reportAgentWake(d, logger, targetSession, bus.MsgIDKey(item), entryRead)
+				reportAgentWake(d, logger, targetSession, wakeKey, entryRead)
 				charge.woke()
 			}
 		}

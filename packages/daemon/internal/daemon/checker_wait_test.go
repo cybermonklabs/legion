@@ -626,14 +626,12 @@ func idleRigAwaitCopyWake(t *testing.T, wakes *nats.Subscription, session string
 	t.Helper()
 	event, ok := idleRigAgentWakeOf(t, wakes, session, copied)
 	if !ok {
-		t.Fatalf("the listener held %s for the consumer of %s, which it still read live, and no agent wake for key %s followed within %s",
-			what, session, copied.DedupeKey, idleRigHoldBound)
+		t.Fatalf("the listener held %s for the consumer of %s, which it still read live, and no agent wake under key %s followed within %s",
+			what, session, idleRigAgentWakeKey(session, copied), idleRigHoldBound)
 	}
 	return event
 }
 
-// The daemon module cannot import bus, so this rig mirrors MsgIDKey for the agent and Dispatch
-// envelopes it sends through the checkout's listener.
 func idleRigAgentWakeKey(session string, item listenerwire.Envelope) string {
 	base := item.DedupeKey
 	if item.Source != "dispatch" {

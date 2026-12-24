@@ -23,8 +23,6 @@ type takeoverHostFrames struct {
 	Takeover       string `json:"takeover"`
 }
 
-// TestCallerKeyLaterCopiesKeepTheirScope takes Dispatch's frame under this key and sequence, so the
-// callers it sends through the publish route must reach the holder as the golden's caller frames.
 const (
 	takeoverHostFrameKey = "publish.22222222222222222222222222222222"
 	takeoverHostSeq      = uint64(31)
@@ -75,8 +73,6 @@ func TestTheTakeoverHostFixtureIsTheListenersOwn(t *testing.T) {
 	now := func() time.Time { return at }
 	_, uri := testnats.Start(t)
 	client := setupPublishTestClientOn(t, uri)
-	// A private server and fixed claim clock keep holder_epoch in the golden, rather than
-	// hiding a change to the envelope the host actually receives.
 	harness := newListenerDeliveryHarnessAt(t, client, now, []store.OpenOption{store.WithEpochClock(now)})
 	cfg := harness.config
 	cfg.now = now
@@ -110,8 +106,6 @@ func TestTheTakeoverHostFixtureIsTheListenersOwn(t *testing.T) {
 	callerNew.PayloadSummary = "Caller message under the takeover copy's key"
 	callerNew.Payload = callerNew.PayloadSummary
 	callerNew.TraceID = "takeover-caller-new-trace"
-	// The kept-since header supplies kept_at during the drain; using it avoids rewriting
-	// a wall-clock field in the captured envelope.
 	keep := bus.Keep{Since: at}
 	for _, caller := range []contracts.Envelope{callerMain, callerNew} {
 		if _, err := keepRoleMessage(cfg, role, caller, keep); err != nil {

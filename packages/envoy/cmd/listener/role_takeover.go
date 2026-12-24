@@ -137,10 +137,7 @@ func takenFrameDedupeKey(dedupeKey, source string, seq uint64) string {
 const takenFrameKeyPrefix = "agent.takeover."
 
 func takenFrameKeyIs(candidate, frameKey string, seq uint64) bool {
-	legacy := takenFrameDedupeKey(frameKey, "", seq)
-	return candidate == legacy ||
-		strings.HasPrefix(frameKey, bus.PublishDedupePrefix) &&
-			candidate == bus.PublishDedupePrefix+"takeover."+strings.TrimPrefix(legacy, bus.PublishDedupePrefix)
+	return candidate == takenFrameDedupeKey(frameKey, "", seq) || candidate == takenFrameDedupeKey(frameKey, "dispatch", seq)
 }
 
 func takenFrameOriginal(item contracts.Envelope, msgID, role string) contracts.Envelope {
@@ -682,7 +679,6 @@ const withdrawnFrameKeyPrefix = "withdrawn."
 
 func withdrawnFrame(forwarded contracts.Envelope, key string, seq uint64) contracts.Envelope {
 	mark := forwarded
-	// Older listeners must still recognize a withdrawal during a rolling release.
 	mark.DedupeKey = withdrawnFrameKeyPrefix + takenFrameDedupeKey(key, "", seq)
 	mark.Payload = ""
 	mark.HolderEpoch = nil

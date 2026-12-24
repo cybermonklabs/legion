@@ -5,12 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"maps"
-	"net/http"
 	"net/http/httptest"
 	"slices"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
@@ -27,31 +24,13 @@ func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) 
 	if err := json.Unmarshal(sent, &request); err != nil {
 		t.Fatalf("decode the request %s saved: %v", fixture.Answer, err)
 	}
-	var mu sync.Mutex
-	var bodies [][]byte
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil || r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
-			http.Error(w, "the stand-in takes a publish alone", http.StatusTeapot)
-			return
-		}
-		mu.Lock()
-		bodies = append(bodies, body)
-		mu.Unlock()
-		for name, value := range fixture.Response.Headers {
-			if name != "Content-Length" {
-				w.Header().Set(name, value)
-			}
-		}
-		w.WriteHeader(fixture.Response.Status)
-		_, _ = io.WriteString(w, fixture.Response.Body)
-	}))
+	replay := publishfixture.NewReplay(fixture.Response)
+	server := httptest.NewServer(replay)
 	defer server.Close()
 
 	holder, err := New(server.URL, "capture-token").Publish(context.Background(), request.Topic, request.Message,
 		json.RawMessage(request.Payload), request.DedupeKey)
-	mu.Lock()
-	defer mu.Unlock()
+	bodies := replay.Received()
 	if len(bodies) != 1 {
 		t.Fatalf("Publish of %s sent %d requests, want one", fixture.Answer, len(bodies))
 	}
