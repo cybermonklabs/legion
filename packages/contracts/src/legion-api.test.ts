@@ -86,6 +86,7 @@ import {
   LegionReviewSubmitRequest,
   LegionReviewSubmitResponse,
   LegionRootCloseRequest,
+  LegionRuntimeHandleResponse,
   LegionSessionActivity,
   LegionSignOffRequest,
   LegionStallStoppedRequest,
@@ -284,6 +285,7 @@ const schemas: Record<string, z.ZodType> = {
   "release-records.json": LegionReleaseRecordsResponse,
   "owed.json": LegionOwedResponse,
   "claim-task.json": LegionClaimTaskResponse,
+  "runtime-handle.json": LegionRuntimeHandleResponse,
   "wait.json": LegionWaitResponse,
   "wait-news.json": LegionWaitNewsResponse,
   "repository-visibility.json": LegionRepositoryVisibilityResponse,
@@ -594,6 +596,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "pod-release-records": [LegionPodReleaseRecordsResponse],
   owed: [LegionOwedResponse],
   "claim-task": [LegionClaimTaskResponse],
+  "runtime-handle": [LegionRuntimeHandleResponse],
   wait: [LegionWaitResponse],
   "wait-news": [LegionWaitNewsResponse],
 };

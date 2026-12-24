@@ -269,7 +269,7 @@ test("an A2 worker's legion tool offers report and declare_wait, and an A2 archi
       session: () => claimSession(role === "architect" ? "architect" : "implementer"),
     });
   const operations = (role: string) => {
-    const schema = z.toJSONSchema(a2Tool(role).parameters as z.ZodType) as {
+    const schema = z.toJSONSchema(a2Tool(role).parameters as z.ZodType) as unknown as {
       properties: { op: { enum: string[] } } & Record<string, unknown>;
     };
     return { ops: schema.properties.op.enum, fields: Object.keys(schema.properties) };

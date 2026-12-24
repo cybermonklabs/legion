@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -103,9 +105,21 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 		fact.Run, fact.ID = run.Ref, uuid.NewString()
 		fact.TakenEntry, fact.TakenDelivery = takenWaitWork(held, run.Role)
 	} else {
-		fact.Issue, fact.ID, fact.EndsOn = held.Issue, strings.TrimSpace(req.WaitID), req.EndsOn
-		if fact.ID == "" {
-			fact.ID = uuid.NewString()
+		fact.Issue, fact.ID, fact.EndsOn = held.Issue, uuid.NewString(), req.EndsOn
+		if req.WaitID != "" {
+			id, err := uuid.Parse(req.WaitID)
+			if err != nil {
+				s.refuseWait(w, r, req.ClaimToken, http.StatusBadRequest, "WAIT_ID_INVALID", "waitId must be a UUID")
+				return
+			}
+			fact.ID = id.String()
+		}
+		for _, event := range req.EndsOn {
+			if !slices.Contains(intake.WakingEvents, event) {
+				s.refuseWait(w, r, req.ClaimToken, http.StatusBadRequest, "WAIT_EVENT_INVALID",
+					fmt.Sprintf("endsOn names %q; a wait can end on %s", event, strings.Join(intake.WakingEvents, " and ")))
+				return
+			}
 		}
 	}
 	result, err := s.apply(r.Context(), "api", "wait-declared:"+uuid.NewString(), fact)

@@ -85,6 +85,13 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			"state": "no", "reason": "fail", "roles": []string{}, "ci_case": ""}), "intake.DispatchCheckState"},
 		{dispatch, issue + "result.recorded", dispatchEventEnvelope(t, feed, 9, "result.recorded", map[string]any{"result_id": "result-1",
 			"issue": "CAPTURE-3", "check_issue": "CAPTURE-3", "check_block_id": "c-close", "verdict": "fail"}), "intake.DispatchResultChanged"},
+		{dispatch, issue + "work.session_requested", dispatchEventEnvelope(t, feed, 11, "work.session_requested", map[string]any{
+			"record_revision": 3, "decision_id": "d1d1d1d1-0000-4000-8000-000000000001", "request_id": "0b9c6a1e-7c8f-4b2a-9d3e-1f2a3b4c5d6e",
+			"runtime_handle": "rh-1", "role": "implementer", "model": nil, "task_id": "t1", "work_label": "the change", "agent_key": nil,
+			"run_epoch": 1, "mode": "a2", "mode_epoch": 2}), "intake.SessionRequested"},
+		{dispatch, issue + "work.obligation_opened", dispatchEventEnvelope(t, feed, 12, "work.obligation_opened", map[string]any{
+			"record_revision": 4, "obligation_id": "0b0b0b0b-0000-4000-8000-000000000001", "kind": "report", "source_kind": "handoff",
+			"source_id": "h1", "owed_since": "2026-11-20T00:00:00Z", "run_epoch": 1, "mode": "a2", "mode_epoch": 2}), "intake.EngineNews"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "opened", pr("opened", nil)), "intake.PullRequestOpened"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "synchronize", pr("synchronize", map[string]any{"before": "head-1"})), "intake.PullRequestSynchronized"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "merged", pr("closed", map[string]any{"merged": "true", "merge_commit_sha": "merge-1"})), "intake.PullRequestMerged"},
@@ -163,7 +170,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 		})
 	}
-	if len(types) != 25 {
-		t.Fatalf("the inventory holds %d fact types, want 25", len(types))
+	if len(types) != 27 {
+		t.Fatalf("the inventory holds %d fact types, want 27", len(types))
 	}
 }

@@ -377,6 +377,7 @@ func (s *server) routes() []route {
 	return []route{
 		{"GET /legion/v1/state", s.stateReader(s.stateRoute)},
 		{"GET /legion/v1/issues/{key}/record", s.stateReader(s.issueRecordRoute)},
+		{"GET /legion/v1/runtime-handles/{handle}", s.stateReader(s.runtimeHandleRoute)},
 		{"GET /healthz", s.healthRoute},
 		{"GET /readyz", s.readyz},
 

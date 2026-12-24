@@ -18,6 +18,8 @@ func (f SessionRequested) Engine() dispatch.EngineState {
 	return dispatch.EngineState{RunEpoch: f.Request.RunEpoch, Mode: f.Request.Mode, ModeEpoch: f.Request.ModeEpoch}
 }
 
+var WakingEvents = []string{engineevent.EventWorkObligationOpened, engineevent.EventPullRequestFinalized}
+
 type EngineNews struct {
 	Issue  string
 	Seq    int64

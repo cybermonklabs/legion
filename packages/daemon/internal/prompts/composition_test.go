@@ -221,7 +221,7 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 	}
 	for _, review := range reviews {
 		t.Run(string(review), func(t *testing.T) {
-			composer, err := newComposer(t.TempDir(), source, review)
+			composer, err := newComposer(t.TempDir(), source, review, modeA1, compositions)
 			if err != nil {
 				t.Fatalf("newComposer: %v", err)
 			}
@@ -255,7 +255,7 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 			}
 		})
 	}
-	if _, err := newComposer(t.TempDir(), source, ""); err == nil {
+	if _, err := newComposer(t.TempDir(), source, "", modeA1, compositions); err == nil {
 		t.Fatal("newComposer took a Review no marker names, want it refused")
 	}
 }

@@ -1517,6 +1517,51 @@ export const LegionClaimTaskResponse = z
 
 export type LegionClaimTask = z.output<typeof LegionClaimTaskResponse>;
 
+const legionRuntimeHandleEvidence = z.object({
+  start_commit: nonEmptyString.nullable(),
+  end_commit: nonEmptyString.nullable(),
+  link: nonEmptyString.nullable(),
+  pull_requests: z.array(
+    z.object({ repo: nonEmptyString, number: z.number().int().positive(), head: nonEmptyString })
+  ),
+});
+
+export const LegionRuntimeHandleResponse = z.object({
+  runtime_handle: nonEmptyString,
+  issue_key: issueKey,
+  request_id: nonEmptyString,
+  run_epoch: z.number().int().positive(),
+  mode_epoch: z.number().int().positive(),
+  task_id: nonEmptyString,
+  role: nonEmptyString,
+  model: nonEmptyString.nullable(),
+  work_label: z.string(),
+  agent_key: nonEmptyString.nullable(),
+  brief: z.string(),
+  checkout: z.object({
+    repo: nonEmptyString,
+    ref: nonEmptyString,
+    commit: nonEmptyString.nullable(),
+    base: nonEmptyString.nullable(),
+  }),
+  inputs: z.array(
+    z.object({
+      handoff_id: nonEmptyString,
+      phase: nonEmptyString,
+      request_id: nonEmptyString,
+      attempt: nonEmptyString,
+      outcome: z.enum(["pass", "fail", "done"]),
+      author: nonEmptyString,
+      recorded_at: LegionInstant,
+      credited: z.boolean(),
+      obligation_id: nonEmptyString.nullable(),
+      evidence: legionRuntimeHandleEvidence,
+    })
+  ),
+});
+
+export type LegionRuntimeHandle = z.output<typeof LegionRuntimeHandleResponse>;
+
 const legionReleaseRecord = z.object({
   id: z.number().int().positive(),
   issue: issueKey,

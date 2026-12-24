@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -179,7 +180,7 @@ func requireWaitOnMergeRun(t *testing.T, reader string, view *api.WaitView, id s
 	}
 	got := api.WaitView{ID: view.ID, Issue: view.Issue, Generation: view.Generation, Task: view.Task, Kind: view.Kind,
 		Position: view.Position, Attempt: view.Attempt, Claim: view.Claim}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s names the wait %+v, want %+v", reader, got, want)
 	}
 }

@@ -1,0 +1,20 @@
+{
+  "runtime_handle": "rh-0b9c6a1e",
+  "issue_key": "LEGION-208",
+  "request_id": "0b9c6a1e-7c8f-4b2a-9d3e-1f2a3b4c5d6e",
+  "run_epoch": 1,
+  "mode_epoch": 2,
+  "task_id": "t1",
+  "role": "implementer",
+  "model": null,
+  "work_label": "the change",
+  "agent_key": null,
+  "brief": "Change the widget and open its pull request.",
+  "checkout": {
+    "repo": "acme/widgets",
+    "ref": "legion-208-t1",
+    "commit": null,
+    "base": null
+  },
+  "inputs": []
+}
