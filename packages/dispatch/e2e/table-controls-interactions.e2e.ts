@@ -29,7 +29,6 @@ import {
 } from "./api";
 import { openAskRecipients, pressMenuItem } from "./ask-card";
 import { seedDeliveryFixture } from "./delivery-seed";
-import { inboxRead } from "./pick-writes";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
@@ -69,6 +68,7 @@ import { focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
+import { inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
