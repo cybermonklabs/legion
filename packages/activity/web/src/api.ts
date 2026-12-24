@@ -14,10 +14,11 @@ export function isStaleGeneration(error: Error | null) {
   return error instanceof ActivityReadError && error.code === "stale_generation";
 }
 
-// The service answers 503 "warming" for a short time after it starts, and 503 "unavailable" when
-// the read worker for a request stopped. The read stays pending, so the page keeps its loading
-// state, and tries again after the time the server names: while warming, until it ends; after a
-// stopped worker, at most `unavailableTries` times.
+// The service answers 503 "warming" while it reads its data into memory (after it starts, or after
+// the data left memory), and 503 "unavailable" when the read worker for a request stopped, the
+// transcript store refused a read, or the pod's memory cannot hold the data. The read stays
+// pending, so the page keeps its loading state, and tries again after the time the server names:
+// while warming, until it ends; when unavailable, at most `unavailableTries` times.
 const unavailableTries = 3;
 
 /** Waits `ms`, or rejects with the abort reason once `signal` aborts, also before the wait starts. */

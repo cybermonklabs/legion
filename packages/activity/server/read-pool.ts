@@ -22,14 +22,17 @@ type ReadRequest = {
   caller: string;
   deadline: number;
 };
-// "preload": the worker asks to load a new generation's packed points; the pool answers
-// "preload" when no request is waiting on that worker, and the worker says "preloaded" when done.
-type ToReader = ReadRequest | { type: "cancel"; id: number } | { type: "preload" };
+type ToReader = ReadRequest | { type: "cancel"; id: number };
 type FromReader =
   | { type: "ready"; operations: readonly RouteOperation[] }
-  | { type: "result"; id: number; result: RouteResult }
-  | { type: "preload" }
-  | { type: "preloaded" };
+  | { type: "result"; id: number; result: RouteResult };
+
+/**
+ * A worker's lane: a `model` worker holds one read of the read model at a time and keeps the
+ * packed activity points; a `store` worker holds reads of routes that wait on the transcript
+ * store, several at a time, and keeps no points.
+ */
+export type ReadLane = "model" | "store";
 
 /** A read worker process with an IPC channel that uses structured clone serialization. */
 export interface ReadProcess {
@@ -39,9 +42,9 @@ export interface ReadProcess {
   kill(signal: NodeJS.Signals): void;
 }
 export type ReadPoolOptions = {
-  /** How many reads run at the same time. */
+  /** How many reads of the read model run at the same time. */
   size: number;
-  spawn(receive: (message: unknown) => void): ReadProcess;
+  spawn(receive: (message: unknown) => void, lane: ReadLane): ReadProcess;
   /** Stops the workers and rejects the start while no worker has loaded the read model. */
   signal?: AbortSignal;
   /** Called each time a worker stops before it loaded the read model, with the count in a row. */
@@ -58,19 +61,17 @@ export interface ReadPool extends RouteRunner {
 type Job = {
   message: ReadRequest;
   finish(result: RouteResult): void;
-  /** The route waits on the transcript store (`Route.readsStore`). */
-  readsStore: boolean;
+  lane: ReadLane;
   reader?: Reader;
   kill?: Timer;
 };
 type Reader = {
   process: ReadProcess;
+  lane: ReadLane;
   ready: boolean;
   stopping: boolean;
   /** One read of the read model, or up to `storeJobsPerWorker` reads that wait on the store. */
   jobs: Set<Job>;
-  /** The worker loads a new generation's points between requests and takes none meanwhile. */
-  preloading?: boolean;
 };
 
 // A read that waits on the store leaves its worker's event loop free, so one worker holds several.
@@ -90,13 +91,13 @@ export function restartDelayMs(failures: number): number {
 const killGraceMs = 100;
 
 /**
- * Starts `size + 1` read workers and resolves when the first one has loaded the read model.
- * At most `size` workers hold requests, so a loaded worker is idle when another is killed.
- * A worker holds one read of the read model, or several reads that wait on the transcript store;
- * at most `size - 1` workers (at least one) hold store reads, so with two or more workers a slow
- * store leaves a worker for reads of the read model.
- * A worker that stops is started again, after a doubling delay if it never loaded, and the
- * others keep serving: one worker that cannot open the read model never stops the service.
+ * Starts the read workers and resolves when the first one has loaded the read model.
+ * The model lane has `size + 1` workers and runs at most `size` reads at once, so a loaded worker
+ * is idle when another is killed. The store lane has `max(1, size - 1)` workers, each holding up
+ * to eight reads that wait on the transcript store, so a slow store never takes a worker from
+ * reads of the read model, and two transcript pages do not wait for each other.
+ * A worker that stops is started again in its lane, after a doubling delay if it never loaded, and
+ * the others keep serving: one worker that cannot open the read model never stops the service.
  */
 export async function startReadPool({
   size,
@@ -108,7 +109,7 @@ export async function startReadPool({
   const queue: Job[] = [];
   const respawns = new Set<Timer>();
   const started = Promise.withResolvers<void>();
-  const storeLimit = Math.max(1, size - 1);
+  const lanes: Record<ReadLane, number> = { model: size + 1, store: Math.max(1, size - 1) };
   let closing = false;
   let operations: readonly RouteOperation[] = [];
   let storeRoutes = new Set<string>();
@@ -119,9 +120,10 @@ export async function startReadPool({
   // Workers in a row that stopped before they loaded the read model.
   let loadFailures = 0;
 
-  function launch() {
+  function launch(lane: ReadLane) {
     const reader: Reader = {
-      process: spawn((message) => receive(reader, message as FromReader)),
+      process: spawn((message) => receive(reader, message as FromReader), lane),
+      lane,
       ready: false,
       stopping: false,
       jobs: new Set(),
@@ -150,26 +152,6 @@ export async function startReadPool({
       dispatch();
       return;
     }
-    if (message.type === "preload") {
-      // One idle worker at a time, and only while another loaded worker can take requests, so no
-      // request waits for a load.
-      if (!reader.ready || reader.stopping || reader.jobs.size > 0 || reader.preloading) return;
-      const others = [...readers].filter((other) => other !== reader && !other.stopping);
-      if (others.some(({ preloading }) => preloading)) return;
-      if (!others.some(({ ready }) => ready)) return;
-      reader.preloading = true;
-      try {
-        reader.process.send({ type: "preload" } satisfies ToReader);
-      } catch {
-        reader.preloading = false;
-      }
-      return;
-    }
-    if (message.type === "preloaded") {
-      reader.preloading = false;
-      dispatch();
-      return;
-    }
     const job = [...reader.jobs].find(({ message: { id } }) => id === message.id);
     if (!job) return;
     clearTimeout(job.kill);
@@ -178,35 +160,31 @@ export async function startReadPool({
     dispatch();
   }
 
-  function holdsStore(reader: Reader) {
-    return [...reader.jobs].some(({ readsStore }) => readsStore);
+  // The worker that takes `job` now, if one may.
+  function workerFor(job: Job, serving: readonly Reader[]): Reader | undefined {
+    const lane = serving.filter((one) => one.lane === job.lane);
+    if (job.lane === "store") {
+      // Fill a worker that already holds store reads before the next one.
+      return (
+        lane.find(({ jobs }) => jobs.size > 0 && jobs.size < storeJobsPerWorker) ??
+        lane.find(({ jobs }) => jobs.size === 0)
+      );
+    }
+    if (lane.filter(({ jobs }) => jobs.size > 0).length >= size) return undefined;
+    return lane.find(({ jobs }) => jobs.size === 0);
   }
 
   function dispatch() {
-    const serving = [...readers].filter(
-      ({ ready, stopping, preloading }) => ready && !stopping && !preloading
-    );
-    // Oldest first; a job that cannot start now does not hold back a later one of the other kind.
+    const serving = [...readers].filter(({ ready, stopping }) => ready && !stopping);
+    // Oldest first; a job that cannot start now does not hold back a later one of the other lane.
     for (const job of [...queue]) {
-      // A worker that holds only store reads does not count: its event loop is free, and a read
-      // of the read model must not wait for a store read.
-      const busy = serving.filter((one) => one.jobs.size > 0 && !holdsStore(one)).length;
-      const idle = busy < size ? serving.find(({ jobs }) => jobs.size === 0) : undefined;
-      let reader: Reader | undefined;
-      if (job.readsStore) {
-        reader =
-          serving.find((one) => holdsStore(one) && one.jobs.size < storeJobsPerWorker) ??
-          (serving.filter(holdsStore).length < storeLimit ? idle : undefined);
-      } else {
-        reader = idle;
-      }
+      const reader = workerFor(job, serving);
       if (!reader) continue;
       queue.splice(queue.indexOf(job), 1);
       reader.jobs.add(job);
       job.reader = reader;
-      const target = reader;
       job.kill = setTimeout(
-        () => retire(target),
+        () => retire(reader),
         Math.max(0, job.message.deadline + killGraceMs - performance.timeOrigin - performance.now())
       );
       try {
@@ -223,7 +201,7 @@ export async function startReadPool({
     if (reader.stopping) return;
     reader.stopping = true;
     reader.process.kill("SIGKILL");
-    if (!closing) launch();
+    if (!closing) launch(reader.lane);
     dispatch();
   }
 
@@ -237,7 +215,7 @@ export async function startReadPool({
     if (!reader.stopping && !closing) {
       if (reader.ready) {
         console.error("An Activity read worker stopped.", code);
-        launch();
+        launch(reader.lane);
       } else {
         const restartInMs = restartDelayMs(++loadFailures);
         // The start is failing only when no other worker is still loading.
@@ -248,7 +226,7 @@ export async function startReadPool({
         });
         const respawn = setTimeout(() => {
           respawns.delete(respawn);
-          launch();
+          launch(reader.lane);
         }, restartInMs);
         respawns.add(respawn);
       }
@@ -257,7 +235,7 @@ export async function startReadPool({
   }
 
   function health(): Health {
-    const expected = size + 1;
+    const expected = lanes.model + lanes.store;
     const loaded = [...readers].filter(({ ready, stopping }) => ready && !stopping).length;
     if (loaded >= expected) return { state: "ready" };
     const readWorkers = { loaded, expected };
@@ -289,7 +267,8 @@ export async function startReadPool({
 
   const stopStart = () => started.reject(new Error("The read pool stopped before it started."));
   signal?.addEventListener("abort", stopStart, { once: true });
-  for (let index = 0; index <= size; index++) launch();
+  for (const lane of ["model", "store"] as const)
+    for (let index = 0; index < lanes[lane]; index++) launch(lane);
   try {
     if (signal?.aborted) stopStart();
     await started.promise;
@@ -342,7 +321,7 @@ export async function startReadPool({
             deadline,
           },
           finish: outcome.resolve,
-          readsStore: storeRoutes.has(requestKey(request)),
+          lane: storeRoutes.has(requestKey(request)) ? "store" : "model",
         };
         queue.push(job);
         dispatch();
@@ -362,18 +341,8 @@ export async function startReadPool({
   };
 }
 
-/**
- * A worker's packed activity points: `behind` says a newer generation's points are not loaded
- * yet, and `load` loads them. A worker loads them between requests, when the pool gives it a turn,
- * so no request waits for the load.
- */
-export type PointsPreload = { behind(): boolean; load(): void };
-
-// How often an idle worker checks for a newer generation's points.
-const preloadCheckMs = 1_000;
-
 /** Serves pooled reads in a worker process until the pool closes the IPC channel. */
-export function serveReads(routes: readonly Route[], preload?: PointsPreload): void {
+export function serveReads(routes: readonly Route[]): void {
   const send = process.send?.bind(process);
   if (!send) throw new Error("Start the Activity read worker from the read pool.");
   const runner = routeRunner(routes);
@@ -382,14 +351,6 @@ export function serveReads(routes: readonly Route[], preload?: PointsPreload): v
     const message = received as ToReader;
     if (message.type === "cancel") {
       cancels.get(message.id)?.abort();
-      return;
-    }
-    if (message.type === "preload") {
-      try {
-        preload?.load();
-      } finally {
-        send({ type: "preloaded" } satisfies FromReader);
-      }
       return;
     }
     const cancel = new AbortController();
@@ -414,10 +375,4 @@ export function serveReads(routes: readonly Route[], preload?: PointsPreload): v
   process.on("SIGTERM", () => undefined);
   process.on("disconnect", () => process.exit(0));
   send({ type: "ready", operations: runner.operations } satisfies FromReader);
-  if (preload) {
-    const check = setInterval(() => {
-      if (cancels.size === 0 && preload.behind()) send({ type: "preload" } satisfies FromReader);
-    }, preloadCheckMs);
-    check.unref();
-  }
 }

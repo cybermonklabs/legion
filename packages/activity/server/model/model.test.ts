@@ -532,7 +532,7 @@ test("a readonly WAL connection sees the old snapshot during publication and adv
         // new generation's points between requests, reads of it fall back to SQLite.
         expect(warmReader.pointsBehind()).toBe(true);
         expect(warmReader.activityPointsFor(after.id)).toBeUndefined();
-        warmReader.loadPoints();
+        await warmReader.loadPoints();
         expect(warmReader.pointsBehind()).toBe(false);
         const fresh = warmReader.activityPointsFor(after.id);
         expect(fresh).toBeDefined();
@@ -544,6 +544,50 @@ test("a readonly WAL connection sees the old snapshot during publication and adv
       } finally {
         warmReader.close();
       }
+    } finally {
+      reader.close();
+    }
+  } finally {
+    model.close();
+  }
+});
+
+test("a points load reads in slices and lets other work run between them, and gives up when the generation changes", async () => {
+  const path = join(await walDirectory(), "slices.sqlite");
+  const model = openModel(path);
+  try {
+    const many = (prefix: string) => {
+      const data = source();
+      data.activity = async function* () {
+        for (let index = 0; index < 5_000; index++)
+          yield { host: "good", sessionId: `${prefix}-${index}`, at: 50, count: 1 };
+      };
+      return data;
+    };
+    await model.refresh(many("a"), first, signal());
+    const reader = openReadModel(path);
+    try {
+      const loaded = await model.refresh(many("b"), second, signal());
+      expect(reader.pointsBehind()).toBe(true);
+      // Other work runs while the 5,000 sessions load, 2,000 a slice.
+      let turns = 0;
+      const ticker = setInterval(() => turns++, 0);
+      await reader.loadPoints();
+      clearInterval(ticker);
+      expect(turns).toBeGreaterThan(0);
+      expect(reader.activityPointsFor(loaded.id)?.get("good")?.size).toBe(5_000);
+
+      // The generation changes after the first slice: the load gives up instead of keeping
+      // points that could mix two generations.
+      const next = await model.refresh(many("c"), { ...second, to: second.to + 1 }, signal());
+      const loading = reader.loadPoints();
+      model.db.run("UPDATE generation SET id = 'moved'");
+      await loading;
+      expect(reader.activityPointsFor(next.id)).toBeUndefined();
+      expect(reader.activityPointsFor("moved")).toBeUndefined();
+      model.db.run("UPDATE generation SET id = ?", [next.id]);
+      await reader.loadPoints();
+      expect(reader.activityPointsFor(next.id)?.get("good")?.has("c-4999")).toBe(true);
     } finally {
       reader.close();
     }

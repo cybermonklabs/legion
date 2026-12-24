@@ -129,9 +129,9 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
     // A synchronous SQLite read in a worker process cannot block the HTTP event loop.
     reads = await startReadPool({
       size: settings.ACTIVITY_READ_WORKERS,
-      spawn: (receive) =>
+      spawn: (receive, lane) =>
         Bun.spawn({
-          cmd: [process.execPath, entryPath, "--read"],
+          cmd: [process.execPath, entryPath, "--read", lane],
           env,
           serialization: "advanced",
           stdio: ["ignore", "inherit", "inherit"],
@@ -302,19 +302,30 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
   }
 }
 
-async function read(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[]) {
+// How often a model worker checks for a newer generation's points to load.
+const pointsCheckMs = 1_000;
+
+async function read(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[], lane: string) {
   const settings = config.parse(env);
   const store = createReader(env);
   const registry = registerSurfaces(surfaces, store);
-  const model = openReadModel(resolve(settings.ACTIVITY_DB_PATH));
+  // A store worker serves only routes that wait on the transcript store, so it keeps no points.
+  const model = openReadModel(resolve(settings.ACTIVITY_DB_PATH), { preload: lane !== "store" });
   serveReads(
     registry.routes({
       model,
       sources: createSources(env, store),
       dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
-    }),
-    { behind: () => model.pointsBehind(), load: () => model.loadPoints() }
+    })
   );
+  // After a publish, the worker loads the new generation's points in slices while it serves.
+  const check = setInterval(() => {
+    if (model.pointsBehind())
+      model.loadPoints().catch((cause: unknown) => {
+        console.error("An Activity read worker could not load the new activity points.", cause);
+      });
+  }, pointsCheckMs);
+  check.unref();
 }
 
 async function surfaceChild(
@@ -350,7 +361,7 @@ export async function runService(
   if (argv[2] === "--refresh") {
     await refresh(env, entry.surfaces);
   } else if (argv[2] === "--read") {
-    await read(env, entry.surfaces);
+    await read(env, entry.surfaces, argv[3] ?? "model");
   } else if (argv[2] === "--surface") {
     await surfaceChild(env, entry.surfaces, argv[3] ?? "");
   } else {

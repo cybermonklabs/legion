@@ -1,23 +1,22 @@
 import { Database } from "bun:sqlite";
 import { appendFileSync, existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { createHandler, defineRoute, type Route, routeRunner } from "./http";
 import { openReadModel } from "./model";
-import { serveReads, startReadPool } from "./read-pool";
+import { type ReadLane, serveReads, startReadPool } from "./read-pool";
 
 /**
  * `gate`: a reader waits until this file exists before it loads, so a test can hold a restarted
- * worker for as long as it needs instead of racing its start.
- * `preloadMs`: the reader says once that it has points to load, and loading them blocks it for
- * this long, writing `preload-<pid>` when it starts.
+ * worker for as long as it needs instead of racing its start. Each reader writes
+ * `lane-<lane>-<pid>` once it has loaded, so a test can tell the lanes apart.
  */
 export type FixtureConfig = {
   directory: string;
   startupMs?: number;
   database?: string;
   gate?: string;
-  preloadMs?: number;
 };
 
 const echoSchema = z.strictObject({ changeAt: z.iso.datetime() });
@@ -135,36 +134,45 @@ export function fixtureRoutes({ directory, database }: FixtureConfig): Route[] {
 }
 
 export function fixtureReader(config: FixtureConfig) {
-  return (receive: (message: unknown) => void) =>
+  return (receive: (message: unknown) => void, lane: ReadLane = "model") =>
     Bun.spawn({
-      cmd: [process.execPath, import.meta.path, "read", JSON.stringify(config)],
+      cmd: [process.execPath, import.meta.path, "read", JSON.stringify(config), lane],
       serialization: "advanced",
       stdio: ["ignore", "inherit", "inherit"],
       ipc: (message) => receive(message),
     });
 }
 
+// `spawned`: the model lane's workers; `store`: the store lane's. `restartGate`: workers started
+// after the first ones of both lanes wait for this file before they load.
+export async function recordedPool(size: number, config: FixtureConfig, restartGate?: string) {
+  const spawn = fixtureReader(config);
+  const restart = fixtureReader({ ...config, gate: restartGate });
+  const first = size + 1 + Math.max(1, size - 1);
+  const spawned: Bun.Subprocess[] = [];
+  const store: Bun.Subprocess[] = [];
+  let starts = 0;
+  const pool = await startReadPool({
+    size,
+    spawn(receive, lane) {
+      const reader = (starts++ >= first && restartGate ? restart : spawn)(receive, lane);
+      (lane === "store" ? store : spawned).push(reader);
+      return reader;
+    },
+  });
+  // The pool serves once one worker loads; these tests count on every worker being warm.
+  await until("every worker to load", () => pool.health().state === "ready");
+  return { pool, spawned, store };
+}
+
 if (import.meta.main) {
-  const [mode, raw] = process.argv.slice(2);
+  const [mode, raw, lane] = process.argv.slice(2);
   const config: FixtureConfig = JSON.parse(raw ?? "{}");
   if (mode === "read") {
     while (config.gate !== undefined && !existsSync(config.gate)) await Bun.sleep(10);
     block(config.startupMs ?? 0);
-    let behind = config.preloadMs !== undefined;
-    serveReads(fixtureRoutes(config), {
-      // Each check leaves a mark, so a test can tell the worker asked for a turn.
-      behind() {
-        if (behind) appendFileSync(join(config.directory, `asked-${process.pid}`), ".");
-        return behind;
-      },
-      load() {
-        const file = join(config.directory, `preload-${process.pid}`);
-        writeFileSync(file, String(Date.now()));
-        block(config.preloadMs ?? 0);
-        appendFileSync(file, `,${Date.now()}`);
-        behind = false;
-      },
-    });
+    writeFileSync(join(config.directory, `lane-${lane ?? "model"}-${process.pid}`), "");
+    serveReads(fixtureRoutes(config));
   } else {
     const pool =
       mode === "inline"

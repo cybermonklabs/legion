@@ -1,9 +1,14 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# The read pool and the service tests start worker processes and wait on their restarts, so each
-# runs as its own lane to keep every run inside a small test's 60 seconds.
+# The read pool, its store lane, the eviction rows and the service tests start worker processes
+# and wait on their restarts, so each runs as its own lane to keep every run inside a small
+# test's 60 seconds.
 _POOL_TESTS = ["server/read-pool.test.ts"]
+
+_STORE_TESTS = ["server/read-pool-store.test.ts"]
+
+_EVICTION_TESTS = ["server/eviction.test.ts"]
 
 _SERVICE_TESTS = [
     "server/refresh-retry.test.ts",
@@ -17,7 +22,7 @@ _TESTS = glob(
         "**/*.test.tsx",
     ],
     allow_empty = True,
-    exclude = _POOL_TESTS + _SERVICE_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _EVICTION_TESTS + _SERVICE_TESTS,
 )
 
 _SOURCES = [
@@ -65,6 +70,20 @@ bun_test(
     name = "bun_test_pool",
     size = "small",
     srcs = _POOL_TESTS,
+    data = _TEST_DATA,
+)
+
+bun_test(
+    name = "bun_test_store",
+    size = "small",
+    srcs = _STORE_TESTS,
+    data = _TEST_DATA,
+)
+
+bun_test(
+    name = "bun_test_eviction",
+    size = "small",
+    srcs = _EVICTION_TESTS,
     data = _TEST_DATA,
 )
 

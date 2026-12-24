@@ -1,0 +1,189 @@
+import { expect, spyOn } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
+import { createHandler } from "./http";
+import { processRow } from "./process-row";
+import { recordedPool } from "./read-pool.fixture";
+
+// The read pool's store lane: routes that wait on the transcript store. The rest of the pool's
+// rows are in read-pool.test.ts; the two files run as separate Bazel lanes.
+const temp = temporaryDirectories("activity-read-pool-store");
+const headers = { "Tailscale-User-Login": "operator@example.com" };
+
+// The most periods of `prefix` files in `directory` that overlap at one moment. Each file holds
+// its start and end, `<start>,<end>` in epoch milliseconds.
+function mostAtOnce(directory: string, prefix: string): number {
+  const periods = readdirSync(directory)
+    .filter((name) => name.startsWith(prefix))
+    .map((name) => readFileSync(join(directory, name), "utf8").split(",").map(Number));
+  return Math.max(
+    0,
+    ...periods.map(
+      ([start = 0]) =>
+        periods.filter(([from = 0, to = Infinity]) => from <= start && start < to).length
+    )
+  );
+}
+
+processRow(
+  "reads that wait on a slow store share one worker and leave another for reads of the read model",
+  async () => {
+    const directory = temp();
+    const { pool } = await recordedPool(2, { directory });
+    const started = () => readdirSync(directory).filter((name) => name.startsWith("store-"));
+    try {
+      const handle = createHandler(pool, { deadlineMs: 10_000 });
+      const store = (id: string) =>
+        handle(new Request(`http://localhost/api/fixture/store?id=${id}`, { headers }));
+      const begunStore = performance.now();
+      const reads = [store("a"), store("b")];
+      await until("both store reads to start", () => started().length === 2);
+      const begun = performance.now();
+      const fast = await handle(new Request("http://localhost/api/fixture/fast", { headers }));
+      expect(fast.status).toBe(200);
+      expect(performance.now() - begun).toBeLessThan(300);
+      expect((await Promise.all(reads)).map(({ status }) => status)).toEqual([200, 200]);
+      // Both 2 s store reads ran at once, on one worker, so neither waited for the other.
+      expect(performance.now() - begunStore).toBeLessThan(3_500);
+      expect(new Set(started().map((name) => name.split("-").at(-1))).size).toBe(1);
+    } finally {
+      await pool.close();
+    }
+  }
+);
+
+processRow(
+  "store reads fill one worker before the next, and use no more workers than the store limit",
+  async () => {
+    const directory = temp();
+    // With three reads of the read model at once, the store lane has two workers; each holds at
+    // most eight store reads.
+    const { pool } = await recordedPool(3, { directory });
+    const started = () => readdirSync(directory).filter((name) => name.startsWith("store-"));
+    const workers = () => new Set(started().map((name) => name.split("-").at(-1))).size;
+    try {
+      const handle = createHandler(pool, { deadlineMs: 20_000 });
+      // Each read waits 4 s, so the first sixteen are all in flight however slowly they start.
+      const reads = Array.from({ length: 17 }, (_, id) =>
+        handle(new Request(`http://localhost/api/fixture/store?id=${id}&ms=4000`, { headers }))
+      );
+      await until("the first sixteen store reads to start", () => started().length >= 16);
+      expect(workers()).toBe(2);
+      // The model lane is untouched.
+      const begun = performance.now();
+      const fast = await handle(new Request("http://localhost/api/fixture/fast", { headers }));
+      expect(fast.status).toBe(200);
+      expect(performance.now() - begun).toBeLessThan(300);
+      expect((await Promise.all(reads)).every(({ status }) => status === 200)).toBe(true);
+      expect(mostAtOnce(directory, "store-")).toBe(16);
+      expect(workers()).toBe(2);
+    } finally {
+      await pool.close();
+    }
+  }
+);
+
+processRow(
+  "a read of the read model does not wait for a worker that holds only store reads",
+  async () => {
+    const directory = temp();
+    // A store read runs in the store lane, and two reads of the read model run at once.
+    const { pool } = await recordedPool(2, { directory });
+    const started = (prefix: string) =>
+      readdirSync(directory).filter((name) => name.startsWith(prefix));
+    try {
+      const handle = createHandler(pool, { deadlineMs: 10_000 });
+      const store = handle(
+        new Request("http://localhost/api/fixture/store?id=a&ms=3000", { headers })
+      );
+      await until("the store read to start", () => started("store-").length === 1);
+      const slow = handle(new Request("http://localhost/api/fixture/slow", { headers }));
+      await until("the slow read to start", () => started("slow-").length === 1);
+      const begun = performance.now();
+      const fast = await handle(new Request("http://localhost/api/fixture/fast", { headers }));
+      expect(fast.status).toBe(200);
+      expect(performance.now() - begun).toBeLessThan(300);
+      expect([(await store).status, (await slow).status]).toEqual([200, 200]);
+    } finally {
+      await pool.close();
+    }
+  }
+);
+
+processRow(
+  "after a killed read, a spare worker answers the next read while a store read is in flight",
+  async () => {
+    const directory = temp();
+    const { pool } = await recordedPool(2, { directory });
+    const started = (prefix: string) =>
+      readdirSync(directory).filter((name) => name.startsWith(prefix));
+    try {
+      const handle = (deadlineMs: number, path: string) =>
+        createHandler(pool, { deadlineMs })(new Request(`http://localhost${path}`, { headers }));
+      const store = handle(10_000, "/api/fixture/store?id=a&ms=5000");
+      await until("the store read to start", () => started("store-").length === 1);
+      const slow = handle(10_000, "/api/fixture/slow");
+      await until("the slow read to start", () => started("slow-").length === 1);
+      const stuck = handle(1_000, "/api/fixture/stuck");
+      await until("the stuck read to start", () => started("stuck-").length === 1);
+      // Two reads of the read model run, so this one waits for one of them.
+      const next = handle(10_000, "/api/fixture/fast");
+      expect((await stuck).status).toBe(504);
+      const killedAt = performance.now();
+      expect((await next).status).toBe(200);
+      // The model lane's spare takes it at once, not the killed worker's replacement.
+      expect(performance.now() - killedAt).toBeLessThan(500);
+      expect([(await store).status, (await slow).status]).toEqual([200, 200]);
+    } finally {
+      await pool.close();
+    }
+  }
+);
+
+processRow("a client that hangs up cancels its read in the worker", async () => {
+  const directory = temp();
+  const { pool } = await recordedPool(1, { directory });
+  const files = (prefix: string) =>
+    readdirSync(directory).filter((name) => name.startsWith(prefix));
+  try {
+    const handle = createHandler(pool, { deadlineMs: 15_000 });
+    const client = new AbortController();
+    const read = handle(
+      new Request("http://localhost/api/fixture/store?id=hung-up&ms=10000", {
+        headers,
+        signal: client.signal,
+      })
+    );
+    await until("the store read to start", () => files("store-").length === 1);
+    client.abort();
+    await settled("the hung-up request", read);
+    await until("the worker to cancel the read", () => files("cancelled-hung-up").length === 1);
+  } finally {
+    await pool.close();
+  }
+});
+
+processRow("a worker that stops answers every store read it held with 503", async () => {
+  const directory = temp();
+  const { pool } = await recordedPool(2, { directory });
+  const started = () => readdirSync(directory).filter((name) => name.startsWith("store-"));
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const handle = createHandler(pool, { deadlineMs: 10_000 });
+    const reads = ["a", "b"].map((id) =>
+      handle(new Request(`http://localhost/api/fixture/store?id=${id}&ms=5000`, { headers }))
+    );
+    await until("both store reads to start", () => started().length === 2);
+    const pids = new Set(started().map((name) => Number(name.split("-").at(-1))));
+    expect(pids.size).toBe(1);
+    for (const pid of pids) process.kill(pid, "SIGKILL");
+    const answers = await Promise.all(reads);
+    expect(answers.map(({ status }) => status)).toEqual([503, 503]);
+    expect(answers.map((answer) => answer.headers.get("Retry-After"))).toEqual(["1", "1"]);
+  } finally {
+    errors.mockRestore();
+    await pool.close();
+  }
+});

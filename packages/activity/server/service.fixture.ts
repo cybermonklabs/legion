@@ -51,6 +51,8 @@ const answerSchema = z.strictObject({
   question: z.string(),
   database: z.string(),
   store: z.string(),
+  /** The child's read model holds the saved generation's packed activity points. */
+  points: z.boolean(),
 });
 const questionSchema = z.strictObject({ question: z.string() });
 
@@ -121,6 +123,7 @@ const probe: SurfaceModule = {
           question,
           database: model.db.filename,
           store: typeof store,
+          points: model.activityPointsFor(model.current()?.id ?? "") !== undefined,
         } satisfies z.infer<typeof answerSchema>);
       });
       channel.send({ type: "ready" });

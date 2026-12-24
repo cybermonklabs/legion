@@ -102,17 +102,53 @@ function unpack({ origin, last_at, points }: PackedPoints): Points {
 
 export function loadActivityPoints(db: Database): ActivityPointCache {
   const cache: ActivityPointCache = new Map();
-  for (const [host, session, origin, last_at, points] of db
+  for (const row of db
     .query<unknown, []>("SELECT host, session_id, origin, last_at, points FROM activity_index")
     .values() as [string, string, number, number, Uint8Array][]) {
-    let sessions = cache.get(host);
-    if (!sessions) {
-      sessions = new Map();
-      cache.set(host, sessions);
-    }
-    sessions.set(session, unpack({ origin, last_at, points }));
+    addPoints(cache, row);
   }
   return cache;
+}
+
+function addPoints(
+  cache: ActivityPointCache,
+  [host, session, origin, last_at, points]: [string, string, number, number, Uint8Array]
+) {
+  let sessions = cache.get(host);
+  if (!sessions) {
+    sessions = new Map();
+    cache.set(host, sessions);
+  }
+  sessions.set(session, unpack({ origin, last_at, points }));
+}
+
+/**
+ * Adds the next `limit` sessions after `after` (in key order) to `cache` and returns the last
+ * key read, or null when no session is left. A caller that reads a whole generation this way
+ * checks its generation in the same transaction as each slice.
+ */
+export function loadActivityPointsSlice(
+  db: Database,
+  cache: ActivityPointCache,
+  after: readonly [string, string] | null,
+  limit: number
+): [string, string] | null {
+  const rows = (
+    after === null
+      ? db
+          .query<unknown, [number]>(
+            "SELECT host, session_id, origin, last_at, points FROM activity_index ORDER BY host, session_id LIMIT ?"
+          )
+          .values(limit)
+      : db
+          .query<unknown, [string, string, number]>(
+            "SELECT host, session_id, origin, last_at, points FROM activity_index WHERE (host, session_id) > (?, ?) ORDER BY host, session_id LIMIT ?"
+          )
+          .values(after[0], after[1], limit)
+  ) as [string, string, number, number, Uint8Array][];
+  for (const row of rows) addPoints(cache, row);
+  const last = rows.at(-1);
+  return rows.length < limit || last === undefined ? null : [last[0], last[1]];
 }
 
 // The first index at or after `start` whose stored value is at least `value`.

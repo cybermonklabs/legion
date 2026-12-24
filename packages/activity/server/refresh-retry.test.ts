@@ -157,9 +157,9 @@ await runService({ path: import.meta.path, surfaces: [storeProbe] });
     };
     const pool = await startReadPool({
       size: 1,
-      spawn: (receive) =>
+      spawn: (receive, lane) =>
         Bun.spawn({
-          cmd: [process.execPath, entry, "--read"],
+          cmd: [process.execPath, entry, "--read", lane],
           env,
           serialization: "advanced",
           stdio: ["ignore", "inherit", "inherit"],

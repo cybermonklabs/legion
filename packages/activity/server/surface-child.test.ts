@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
+import { openReadModel } from "./model";
 import { processRow } from "./process-row";
 import { childProcesses, serviceEntry, serviceSettings, startService } from "./service.fixture";
 import { residentBytes } from "./surface-child";
@@ -44,10 +45,38 @@ processRow(
         question: "where",
         database: resolve(service.settings.ACTIVITY_DB_PATH),
         store: "function",
+        points: expect.any(Boolean),
       });
       expect(answer.pid).not.toBe(process.pid);
       await until("the answered child to exit", () => !alive(answer.pid));
     } finally {
+      await service.stop();
+    }
+  }
+);
+
+processRow(
+  "a surface child opens the read model without packed activity points, which no pool would refresh",
+  async () => {
+    const service = await startService(temp());
+    const view = openReadModel(resolve(service.settings.ACTIVITY_DB_PATH), { preload: false });
+    try {
+      // The writer's first publish prepares the Timeline's indexes, so a worker would load points.
+      await until("the first generation with Timeline indexes", () => {
+        const current = view.current();
+        return current !== null && view.hasTimelineIndexes(current.id);
+      });
+      const worker = openReadModel(resolve(service.settings.ACTIVITY_DB_PATH));
+      try {
+        expect(worker.activityPointsFor(worker.current()?.id ?? "")).toBeDefined();
+      } finally {
+        worker.close();
+      }
+      const response = await service.get("/api/probe/ask?question=points");
+      expect(response.status).toBe(200);
+      expect((await response.json()).points).toBe(false);
+    } finally {
+      view.close();
       await service.stop();
     }
   }

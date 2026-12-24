@@ -15,10 +15,11 @@ All preview callers must be authorized for the team reader's visibility.
 The SQLite read model separates source latency from user requests.
 The service runs each surface's `routes` handlers in a read worker process with its own read-only connection.
 The main process keeps caller identity, assets, OpenAPI, `/api/preview`, the request deadline and the response, so a slow read cannot delay another request.
-The service starts `ACTIVITY_READ_WORKERS + 1` workers; at most `ACTIVITY_READ_WORKERS` of them hold reads of the read model at the same time, other requests wait in a queue, and the wait counts against their deadline.
-A worker holds one read of the read model, or up to eight reads of a route that waits on the transcript store (`readsStore`, such as the transcript page), because a store read leaves its worker's event loop free.
-At most `ACTIVITY_READ_WORKERS - 1` workers (at least one) hold store reads, and a worker that holds only store reads does not count against the limit for reads of the read model, so with the default of two a slow store leaves workers for reads of the read model, and two transcript pages do not wait for each other.
-At the deadline the service returns 504; if the worker has not stopped 100 ms later, the service kills it, which also stops its SQLite statement and its other store reads, and an idle loaded worker takes the next request.
+Read workers run in two lanes.
+The model lane has `ACTIVITY_READ_WORKERS + 1` workers; each holds one read of the read model, at most `ACTIVITY_READ_WORKERS` run at once, other requests wait in a queue, and the wait counts against their deadline.
+The store lane has `max(1, ACTIVITY_READ_WORKERS - 1)` workers for routes that wait on the transcript store (`readsStore`, such as the transcript page); each holds up to eight such reads, because a store read leaves its worker's event loop free, and keeps no activity points.
+So a slow store never takes a worker from reads of the read model, and two transcript pages do not wait for each other.
+At the deadline the service returns 504; if the worker has not stopped 100 ms later, the service kills it, which also stops its SQLite statement and its other reads, and the lane's idle worker takes the next request.
 A worker that stops while it holds a request answers it with 503 and `Retry-After`, and the service starts another worker; the browser tries such a read again at most three times.
 A worker that stops before it loads the read model starts again after 1 s, and the wait doubles to at most 30 s.
 The service serves once one worker has loaded the read model.
@@ -53,10 +54,10 @@ The age of a generation is not the import age of its sources.
 The Timeline indexes hold packed activity timestamps.
 They carry the generation ID so a rollback writer cannot leave stale indexes active.
 The reader uses the raw activity rows until the writer prepares indexes for the saved generation.
-At startup each read worker loads the saved generation's compact activity timestamps before it takes a request.
-After a new generation publishes, an idle worker asks the pool for a turn and loads that generation's timestamps (about 0.5 s) between requests; the pool gives one worker a turn at a time, and only while another loaded worker can serve, so no request waits for the load.
+At startup each model-lane worker loads the saved generation's compact activity timestamps before it takes a request.
+After a new generation publishes, each model-lane worker loads its timestamps in slices of 2,000 sessions, each in its own transaction that checks the generation, while it keeps serving: a request waits at most one slice (a few milliseconds), and a load gives up when a newer generation is published meanwhile.
 A read never loads timestamps itself: until its worker has them, it reads the activity rows from SQLite.
-A surface child process, which no pool gives a turn, opens the read model without timestamps and reads SQLite.
+A store-lane worker and a surface child process open the read model without timestamps and read SQLite.
 The Timeline surface prepares issue bucket counts for exact one-day and seven-day windows at publish time.
 Other windows use the indexed points without changing the requested bucket boundaries.
 A session belongs to an issue, experiment, project or all projects for its observed span: the first to the last time the generation records for it in its transcript span, its activity points and, when the generation counts its work, its counted intervals.

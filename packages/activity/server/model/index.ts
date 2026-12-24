@@ -3,6 +3,7 @@ import type { ReadCut, Sources, TranscriptSpan } from "../sources/types";
 import {
   type ActivityPointCache,
   loadActivityPoints,
+  loadActivityPointsSlice,
   publishActivityIndex,
 } from "./activity-index";
 import { type Migration, migrate, rawWorkTables, tableColumns, tables } from "./schema";
@@ -40,10 +41,13 @@ export interface ReadModel {
   hasTimelineIndexes(generation: string): boolean;
   /** The packed activity points of `generation` when loaded; reads fall back to SQLite. */
   activityPointsFor(generation: string): ActivityPointCache | undefined;
-  /** The saved generation's points could be loaded and are not: a worker loads them when idle. */
+  /** The saved generation's points could be loaded and are not: the worker loads them. */
   pointsBehind(): boolean;
-  /** Loads the saved generation's points, if its indexes are prepared. */
-  loadPoints(): void;
+  /**
+   * Loads the saved generation's points in slices, if its indexes are prepared, letting the
+   * worker's requests run between slices; a load already running is returned, not repeated.
+   */
+  loadPoints(): Promise<void>;
   close(): void;
 }
 export interface Model extends ReadModel {
@@ -81,20 +85,36 @@ function readModel(db: Database, preload = false): ReadModel {
     if (read.get()?.id !== generation || prepared.get()?.id !== generation) return undefined;
     return { id: generation, points: loadActivityPoints(db) };
   });
+  // One slice of `generation`'s points, with the same check, so slices read across several
+  // transactions all come from that generation; false when the generation is no longer saved.
+  const slice = db.transaction(
+    (
+      generation: string,
+      cache: ActivityPointCache,
+      after: readonly [string, string] | null
+    ): { current: boolean; next: [string, string] | null } => {
+      if (read.get()?.id !== generation || prepared.get()?.id !== generation)
+        return { current: false, next: null };
+      return {
+        current: true,
+        next: loadActivityPointsSlice(db, cache, after, pointsSliceSessions),
+      };
+    }
+  );
   let loaded = preload
     ? (() => {
         const current = read.get();
         return current ? load(current.id) : undefined;
       })()
     : undefined;
+  let loading: Promise<void> | undefined;
   return {
     db,
     current: () => read.get(),
     failure: () => failure.get()?.refreshError ?? null,
     hasTimelineIndexes: (generation) => prepared.get()?.id === generation,
-    // A read never loads points itself, so no request waits for the load; the read worker loads
-    // a new generation's points between requests (`serveReads`), and reads before that, or of an
-    // older generation, fall back to SQLite.
+    // A read never loads points itself, so no request waits for the load; reads before the
+    // worker has a generation's points, or of an older generation, read SQLite.
     activityPointsFor: (generation) => (loaded?.id === generation ? loaded.points : undefined),
     pointsBehind() {
       if (!preload) return false;
@@ -103,13 +123,34 @@ function readModel(db: Database, preload = false): ReadModel {
     },
     loadPoints() {
       const current = read.get()?.id;
-      if (!preload || current === undefined || loaded?.id === current) return;
-      const fresh = load(current);
-      if (fresh) loaded = fresh;
+      if (!preload || current === undefined || loaded?.id === current) return Promise.resolve();
+      // A slice reads about 2,000 sessions in a few milliseconds, then the worker's event loop
+      // turns, so a request that arrives meanwhile waits at most one slice.
+      loading ??= (async () => {
+        const cache: ActivityPointCache = new Map();
+        let after: [string, string] | null = null;
+        do {
+          const step: { current: boolean; next: [string, string] | null } = slice(
+            current,
+            cache,
+            after
+          );
+          if (!step.current) return;
+          after = step.next;
+          if (after !== null) await new Promise((resolve) => setImmediate(resolve));
+        } while (after !== null);
+        loaded = { id: current, points: cache };
+      })().finally(() => {
+        loading = undefined;
+      });
+      return loading;
     },
     close: () => db.close(),
   };
 }
+
+// Sessions per slice of a background points load.
+const pointsSliceSessions = 2_000;
 
 /**
  * How long a read-model connection waits for a lock before it fails. When the last connection
@@ -120,9 +161,9 @@ function readModel(db: Database, preload = false): ReadModel {
 export const busyTimeoutMs = 5_000;
 
 /**
- * A read-only connection. `preload`: load the saved generation's packed activity points, as a
- * read worker does; a surface child, which no read pool gives a turn to load newer ones, reads
- * SQLite instead and holds no copy of the points.
+ * A read-only connection. `preload`: load the saved generation's packed activity points at once,
+ * as a model-lane read worker does; a store-lane worker or a surface child, which reads no
+ * points, reads SQLite instead and holds no copy of them.
  */
 export function openReadModel(path: string, { preload = true } = {}): ReadModel {
   const db = new Database(path, { readonly: true, strict: true });
