@@ -274,6 +274,10 @@ type Config struct {
 	// the API's. Bound only when BROKER_PROFILES_FILE declares a kind or holds a dpop block; a
 	// deployment with neither, or with no profiles file, binds no proxy port.
 	AirlockListenAddr string
+	// The optional TLS proxy port serves the same airlock without changing the existing URL.
+	AirlockTLSListenAddr string
+	AirlockTLSCertFile   string
+	AirlockTLSKeyFile    string
 	// BROKER_AIRLOCK_PROXY_URL: the URL a command reaches the airlock's proxy port at, which
 	// every release of a name behind the airlock carries, so the command points its HTTPS_PROXY
 	// at it. Required when BROKER_PROFILES_FILE declares a kind or holds a dpop block. With
@@ -2759,6 +2763,9 @@ func Load(getenv func(string) string) (Config, error) {
 		EdgeMachineLoginURL:       strings.TrimSpace(getenv("BROKER_EDGE_MACHINE_LOGIN_URL")),
 		ProfilesFile:              getenv("BROKER_PROFILES_FILE"),
 		AirlockListenAddr:         orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
+		AirlockTLSListenAddr:      strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_LISTEN_ADDR")),
+		AirlockTLSCertFile:        strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_CERT_FILE")),
+		AirlockTLSKeyFile:         strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_KEY_FILE")),
 		AirlockProxyURL:           strings.TrimSpace(getenv("BROKER_AIRLOCK_PROXY_URL")),
 		AirlockCACertFile:         strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_CERT_FILE")),
 		AirlockCAKeyFile:          strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_KEY_FILE")),

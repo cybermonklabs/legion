@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "airlockrelay",
+    srcs = ["relay.go"],
+    importpath = "github.com/sjawhar/envoy/airlockrelay",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "airlockrelay_test",
+    srcs = ["relay_test.go"],
+    deps = [":airlockrelay"],
+)

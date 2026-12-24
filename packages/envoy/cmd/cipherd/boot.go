@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
@@ -38,6 +39,8 @@ type brokerBoot struct {
 	// hold no proxy block and so has no airlock. In production: net.Listen("tcp",
 	// cfg.AirlockListenAddr).
 	ListenAirlock func() (net.Listener, error)
+	// ListenAirlockTLS binds a second port for clients that reach the airlock over TLS.
+	ListenAirlockTLS func() (net.Listener, error)
 	// ListenEdge binds the broker's edge, and is nil for a deployment that names no edge
 	// (BROKER_EDGE_LISTEN_ADDR unset), which binds nothing for one. In production:
 	// net.Listen("tcp", cfg.EdgeListenAddr).
@@ -74,7 +77,8 @@ type booted struct {
 	Listener net.Listener
 	// AirlockListener is the airlock proxy port's bound socket, nil when there is no airlock.
 	// Nothing is serving it yet either.
-	AirlockListener net.Listener
+	AirlockListener    net.Listener
+	AirlockTLSListener net.Listener
 	// EdgeListener is the edge's bound socket, nil when there is no edge. Nothing is serving it
 	// yet either.
 	EdgeListener net.Listener
@@ -155,6 +159,12 @@ func boot(ctx context.Context, b brokerBoot) (booted, error) {
 			return refuse(err)
 		}
 	}
+	var airlockTLSListener net.Listener
+	if b.ListenAirlockTLS != nil {
+		if airlockTLSListener, err = bind(b.ListenAirlockTLS); err != nil {
+			return refuse(err)
+		}
+	}
 	var edgeListener net.Listener
 	if b.ListenEdge != nil {
 		if edgeListener, err = bind(b.ListenEdge); err != nil {
@@ -166,7 +176,8 @@ func boot(ctx context.Context, b brokerBoot) (booted, error) {
 		return refuse(err)
 	}
 	return booted{Serving: serving, EndServing: endServing, Policy: current, Listener: listener,
-		AirlockListener: airlockListener, EdgeListener: edgeListener, MetricsListener: metricsListener}, nil
+		AirlockListener: airlockListener, AirlockTLSListener: airlockTLSListener,
+		EdgeListener: edgeListener, MetricsListener: metricsListener}, nil
 }
 
 // listenTCP is brokerBoot.Listen in production: the bind on addr, which boot runs synchronously,
@@ -182,6 +193,14 @@ func boot(ctx context.Context, b brokerBoot) (booted, error) {
 // listener already holds.
 func listenTCP(addr string) func() (net.Listener, error) {
 	return func() (net.Listener, error) { return net.Listen("tcp", addr) }
+}
+
+func listenAirlockTLS(addr string, cert tls.Certificate) (net.Listener, error) {
+	return tls.Listen("tcp", addr, &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
+		NextProtos:   []string{"http/1.1"},
+	})
 }
 
 // brokerStop is what the stop sequence does its work through, the same shape brokerBoot has and

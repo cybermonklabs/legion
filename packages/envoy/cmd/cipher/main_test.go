@@ -992,6 +992,37 @@ func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 	}
 }
 
+func TestActorAirlockRelayIsScopedToReleasedCommand(t *testing.T) {
+	t.Parallel()
+	release := &AirlockRelease{
+		ProxyURL:      "http://broker.example:13381",
+		ProxyPassword: "fixture",
+		Names:         map[string]AirlockName{"AIRLOCK_ME": {Value: "fixture", Hosts: []string{"api.example.com"}}},
+	}
+	input := []string{"CIPHER_AIRLOCK_RELAY_URL=http://127.0.0.1:19083"}
+	for _, rel := range []*AirlockRelease{nil, release} {
+		env, err := buildChildEnv(input, releasedOf(t, input, nil, rel), rel, testAirlockFiles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want string
+		if rel != nil {
+			want = "http://agent-secrets:fixture@127.0.0.1:19083"
+		}
+		for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+			if got := envValue(env, key); got != want {
+				t.Errorf("%s = %q, want %q", key, got, want)
+			}
+		}
+	}
+	for _, bad := range []string{"http://remote.example:19083", "http://localhost:19083", "https://127.0.0.1:19083", "http://127.0.0.1:0"} {
+		input := []string{"CIPHER_AIRLOCK_RELAY_URL=" + bad}
+		if _, err := buildChildEnv(input, releasedOf(t, input, nil, release), release, testAirlockFiles); err == nil {
+			t.Errorf("accepted invalid relay %q", bad)
+		}
+	}
+}
+
 func TestReleasedValuesReachTheChildAsTheBrokerSentThem(t *testing.T) {
 	t.Parallel()
 	for name, value := range map[string]string{

@@ -472,16 +472,28 @@ func isAirlockProxyVar(variable string) bool {
 	return slices.ContainsFunc(airlockProxyVars, func(v airlockProxyVar) bool { return v.name == variable })
 }
 
+const airlockRelayURLVar = "CIPHER_AIRLOCK_RELAY_URL"
+
 func airlockVars(environ []string, released releasedEnv, release *AirlockRelease, files airlockFiles) (map[string]string, error) {
 	proxy, err := airlockProxyURL(release)
 	if err != nil {
 		return nil, err
+	}
+	relay := envValue(environ, airlockRelayURLVar)
+	if relay != "" {
+		proxy, err = airlockLoopbackProxyURL(relay, release.ProxyPassword)
+		if err != nil {
+			return nil, err
+		}
 	}
 	git := gitProxyPairs(released.gitPlan, released.inheritedGit, proxy)
 	vars := make(map[string]string, len(airlockProxyVars)+len(airlockBundleVars)+1+len(git))
 	holds := [...]string{holdsProxy: proxy, holdsNoProxy: airlockNoProxy(environ, release), holdsNodeSwitch: "1"}
 	for _, v := range airlockProxyVars {
 		vars[v.name] = holds[v.holds]
+	}
+	if relay != "" {
+		vars["HTTP_PROXY"], vars["http_proxy"] = proxy, proxy
 	}
 	if files.bundle != "" {
 		for _, key := range airlockBundleVars {
@@ -503,6 +515,21 @@ func airlockProxyURL(release *AirlockRelease) (string, error) {
 	}
 	parsed.User = url.UserPassword(cipheraddr.AirlockProxyUser, release.ProxyPassword)
 	return parsed.String(), nil
+}
+
+func airlockLoopbackProxyURL(raw, password string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "" ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", errors.New("CIPHER_AIRLOCK_RELAY_URL must be a plain HTTP loopback origin with a port")
+	}
+	ip, ipErr := netip.ParseAddr(u.Hostname())
+	port, portErr := strconv.ParseUint(u.Port(), 10, 16)
+	if ipErr != nil || !ip.IsLoopback() || ip.Zone() != "" || portErr != nil || port == 0 {
+		return "", errors.New("CIPHER_AIRLOCK_RELAY_URL must be a plain HTTP loopback origin with a port")
+	}
+	u.User = url.UserPassword(cipheraddr.AirlockProxyUser, password)
+	return u.String(), nil
 }
 
 const (

@@ -45,6 +45,15 @@ The docs site's "Operating the broker" page
 (`docs/site/src/content/docs/broker/operate.md`) gives a minimal production configuration and
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
+
+With `BROKER_AIRLOCK_TLS_LISTEN_ADDR`, `BROKER_AIRLOCK_TLS_CERT_FILE`, and
+`BROKER_AIRLOCK_TLS_KEY_FILE` set, the airlock also accepts HTTP proxy requests
+inside TLS. Give this port its own address and a certificate for the name
+clients dial. The TLS and cleartext listeners use the same grant checks; the
+existing proxy URL stays unchanged. For a client that cannot use a TLS proxy,
+run `airlockrelay` on loopback and set `CIPHER_AIRLOCK_RELAY_URL` for Cipher's
+command wrapper. Only a subprocess receiving an airlock release gets the
+credential-bearing proxy environment.
 The NATS auth service also admits a standalone webhook receiver through
 `BROKER_NATS_SERVICES=intake-receiver/-/*=<service account>`.
 This kind takes no machine ID, requires the all-projects scope `*`, and receives exactly `natsgrant.IntakeReceiver()`.

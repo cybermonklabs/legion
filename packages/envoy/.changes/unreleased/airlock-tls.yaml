@@ -1,0 +1,5 @@
+kind: Added
+body: The Cipher airlock can listen over TLS, and a loopback relay lets clients without TLS proxy support use it.
+time: 2026-12-24T02:01:08Z
+custom:
+    Issue: airlock-tls
