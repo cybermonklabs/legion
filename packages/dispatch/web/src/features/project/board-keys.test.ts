@@ -40,7 +40,6 @@ function issue(key: string, status: IssueStatus): IssueSummary {
   };
 }
 
-// Todo: Alpha, Bravo, Charlie; In progress: Delta; Retro: Echo, Foxtrot; everything else empty.
 const columns = groupIssuesByStatus([
   issue("Alpha", "todo"),
   issue("Bravo", "todo"),
@@ -69,7 +68,6 @@ test("j and k rove within a column and clamp at both ends", () => {
     status: "todo",
     index: 0,
   });
-  // A focused empty column stays the column.
   expect(focusTarget(columns, rails, { status: "testing", index: null }, "j")).toEqual({
     status: "testing",
     index: null,
@@ -96,12 +94,10 @@ test("h and l land on an empty column or a collapsed rail itself, and stay at th
     status: "needs_review",
     index: null,
   });
-  // From a column into a non-empty one: index null lands on the first card.
   expect(focusTarget(columns, rails, { status: "needs_review", index: null }, "l")).toEqual({
     status: "retro",
     index: 0,
   });
-  // Done is collapsed: the rail, never a card, even though it would hold cards when expanded.
   const withDone = groupIssuesByStatus([issue("Golf", "done"), issue("Hotel", "retro")]);
   expect(focusTarget(withDone, rails, { status: "retro", index: 0 }, "l")).toEqual({
     status: "done",
@@ -126,7 +122,6 @@ test("with nothing focused, j/l pick the first card and k/h the last, skipping c
   expect(focusTarget(columns, rails, null, "l")).toEqual({ status: "todo", index: 0 });
   expect(focusTarget(columns, rails, null, "k")).toEqual({ status: "retro", index: 1 });
   expect(focusTarget(columns, rails, null, "h")).toEqual({ status: "retro", index: 1 });
-  // A card in a collapsed rail is not focusable; the edges expanded, it is the last card.
   const doneOnly = groupIssuesByStatus([issue("Golf", "done"), issue("India", "icebox")]);
   expect(focusTarget(doneOnly, rails, null, "j")).toEqual({ status: "triage", index: null });
   expect(focusTarget(doneOnly, rails, null, "k")).toEqual({ status: "done", index: null });

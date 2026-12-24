@@ -16,15 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// claimFieldsIssue is LEGION-208 in testing, the issue of these tests.
 func claimFieldsIssue() record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 1, HandedOver: true}
 }
 
-// A hook prompt names the claim of the agent that works its role's step in the round the move
-// opened (record.HookPrompt.Claim): here the agent of key a, `…-implementer`, on the tester's step.
-// The control is the tester's own claim working its step, whose prompt carries no `claim` key.
 func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -75,20 +71,16 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 	}
 }
 
-// Only the failure of the claim that works the role's step holds the issue (intake.ClaimFailed.
-// Claim): here the agent of key a, `…-implementer`, works the tester's step. The failure of the
-// tester's own claim, a fact that names no claim and so stands for the tester's own token
-// (record.ClaimOrOwn), holds nothing; the failure naming key a's claim holds the issue.
-func TestOnlyTheFailureOfTheStepsWorkerHoldsTheIssue(t *testing.T) {
+func TestOnlyTheFailureOfTheStepsWorkerIsItsSteps(t *testing.T) {
 	t.Parallel()
 	keyed := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
 	for _, tc := range []struct {
-		name  string
-		named claim.Token
-		held  bool
+		name    string
+		named   claim.Token
+		started bool
 	}{
 		{name: "the failure of the tester's own claim", named: ""},
-		{name: "the failure of the step's worker", named: keyed, held: true},
+		{name: "the failure of the step's worker", named: keyed, started: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -105,16 +97,17 @@ func TestOnlyTheFailureOfTheStepsWorkerHoldsTheIssue(t *testing.T) {
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the failure: %v", err)
 			}
-			if got := storedIssue(t, pool, issue.Key); (got.Phase == phase.Held) != tc.held {
-				t.Fatalf("%s after the failure = %s, want held %t", issue.Key, got.Phase, tc.held)
+			if got := storedIssue(t, pool, issue.Key); got.Phase != phase.Testing || got.Hold != nil {
+				t.Fatalf("%s after the failure = %s with hold %+v, want testing with no hold", issue.Key, got.Phase, got.Hold)
+			}
+			starts := roleStartsOf(t, pool, issue.Key, claim.RoleTester)
+			if started := len(starts) == 1 && starts[0].Entry == 1 && starts[0].ResendEntry; started != tc.started || !tc.started && len(starts) != 0 {
+				t.Fatalf("the tester's starts after the failure = %+v, want entry 1 re-sent %t", starts, tc.started)
 			}
 		})
 	}
 }
 
-// A fact of a role's own claim names no claim (intake.NamedClaim, as ClaimFailedOf builds it), as a
-// row of a role's own claim names none: with no plan that names a key, no fact names a claim. A
-// fact of a keyed agent's claim names it.
 func TestAFactOfARolesOwnClaimNamesNoClaim(t *testing.T) {
 	t.Parallel()
 	own := wakeTokenOf(t, "LEGION-208", claim.RoleTester)

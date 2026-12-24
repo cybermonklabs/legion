@@ -1,14 +1,30 @@
 package native
 
 import (
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 )
 
-// GapDigest is the scalar gap digest of a role gap: SHA-256 over GapDigestTag, the role mailbox
-// subject, the current mailbox stream identity and the covered message's current-history sequence
-// (CurrentHistorySeq), in lowercase hex. The gap kind is no input, so one message reported under
-// two kinds has one digest, and the receiver records it once.
+func GapLossRecordKey(loss string) (string, error) {
+	if !ValidGapLossHeader(loss) {
+		return "", errors.New("native: a loss identity is not 64 lowercase hex characters")
+	}
+	identity, _ := hex.DecodeString(loss)
+	w := newDigestWriter(GapLossRecordKeyTag)
+	w.raw(identity)
+	return w.hexSum()
+}
+
+func GapChallengeRecordKey(b ContextBinding) (string, error) {
+	raw, err := EncodeContextBinding(b)
+	if err != nil {
+		return "", err
+	}
+	return textDigest(GapChallengeRecordKeyTag, string(raw))
+}
+
 func GapDigest(roleMailboxSubject, mailboxStreamID string, coveredSeq uint64) (string, error) {
 	w := newDigestWriter(GapDigestTag)
 	w.text(roleMailboxSubject)
@@ -17,11 +33,6 @@ func GapDigest(roleMailboxSubject, mailboxStreamID string, coveredSeq uint64) (s
 	return w.hexSum()
 }
 
-// GapRangeDigest is the range form of the gap digest, which names a retention descriptor's
-// interval (from, through]: SHA-256 over GapRangeDigestTag, the role mailbox subject, the current
-// mailbox stream identity, from and through, each sequence in GapDigest's encoding. It requires
-// 0 <= from < through, so an empty or reversed interval is refused, and a wider interval has
-// another digest. The gap kind is no input.
 func GapRangeDigest(roleMailboxSubject, mailboxStreamID string, from, through uint64) (string, error) {
 	if from >= through {
 		return "", fmt.Errorf("native: the interval (%d, %d] is empty: from must be below through", from, through)
@@ -34,28 +45,13 @@ func GapRangeDigest(roleMailboxSubject, mailboxStreamID string, from, through ui
 	return w.hexSum()
 }
 
-// CoveredMessage is what the role service knows of a message a role gap covers.
 type CoveredMessage struct {
-	// Seq is the sequence the message was stored at.
-	Seq uint64
-	// Copy is CoveredCopyPresent, CoveredCopyDeleted (deleted after it was settled) or
-	// CoveredCopyLost (lost by a recovery).
-	Copy string
-	// RecoveredThrough is the recovered stream's last sequence (restored_through), when a recovery
-	// happened after the message was stored.
+	Seq              uint64
+	Copy             string
 	RecoveredThrough *uint64
-	// LostMarkerSeq is the sequence of the lost marker that stands for the message in the current
-	// history.
-	LostMarkerSeq *uint64
+	LostMarkerSeq    *uint64
 }
 
-// CurrentHistorySeq is the sequence a role gap's scalar digest covers: the message's own sequence
-// while the message is in the current stream history, otherwise the sequence of the lost marker
-// that stands for it. Current history is membership, not storage: a settled copy the role service
-// deleted keeps its sequence. Only a recovery that left the message outside the current history,
-// so above the recovered stream's tail, gives the lost marker's sequence, which lies above that
-// tail. An old sequence past a recovered stream's tail never names a gap: a present or deleted
-// copy above it, and a lost copy with no marker above it, are refused.
 func CurrentHistorySeq(m CoveredMessage) (uint64, error) {
 	if m.Seq == 0 {
 		return 0, fmt.Errorf("native: a covered message is stored at a sequence above 0")

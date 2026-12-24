@@ -1,5 +1,3 @@
-// Shared Codex app-server fault handling, thread isolation, cleanup and retry bounds.
-
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import type { ChildProcess } from "node:child_process"
 import { once } from "node:events"
@@ -63,20 +61,14 @@ import { isolatePaneEnvironment } from "./pane-environment"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const root = temporaryDirectory("codex-shared-faults")
-// The lifetime row's control socket goes in a directory made under TMPDIR when its path fits there
-// and under /tmp otherwise, which says so (`socketRoot`): a long TMPDIR passes the bytes a socket
-// path holds (`socketPathRefusal`). The maker names a directory <prefix>-XXXXXX.
 const controlPrefix = "codex-control"
 const controlDirectory = temporaryDirectories(controlPrefix, {
   root: socketRoot("codex-shared-faults.test.ts's control socket", (parent) =>
     socketPathRefusal(join(parent, `${controlPrefix}-XXXXXX`, "control.sock")),
   ),
 })
-/** Whether this process can read a file whatever its mode (root can), so a refused read cannot be
- *  made here. */
 const readsAnything = process.getuid?.() === 0
 
-/** Each separate standby (`--codex-standby`) an owner whose bundle is `bundle` started. */
 function standbysOf(bundle: string): Owned[] {
   return processesWhere((pid) => {
     const args = commandLine(pid)
@@ -85,6 +77,7 @@ function standbysOf(bundle: string): Owned[] {
 }
 
 describe("a thread's record that cannot be read", () => {
+  // If this test fails because it is brittle, delete it.
   test("is no record when it is missing or not JSON", async () => {
     const directory = join(root, "record")
     mkdirSync(directory, { recursive: true })
@@ -98,7 +91,6 @@ describe("a thread's record that cannot be read", () => {
     const unreadable = join(root, "unreadable.json")
     writeFileSync(unreadable, "{}")
     chmodSync(unreadable, 0o000)
-    // Read as "no record", it would end that thread's live session.
     await expect(readCodexSessionRecord(unreadable)).rejects.toThrow()
   })
 
@@ -118,6 +110,7 @@ describe("a thread's record that cannot be read", () => {
 })
 
 describe("an Envoy tool call under the shared app server", () => {
+  // If this test fails because it is brittle, delete it.
   test("is refused when Codex names no calling thread", () => {
     expect(() => sharedToolCall(undefined, "envoy_send", {})).toThrow(
       "Codex did not identify the calling thread",
@@ -148,7 +141,6 @@ describe("an Envoy tool call under the shared app server", () => {
           signal,
         ),
       ).toBe("ok")
-      // The socket checks every call itself, whatever the server forwarding it checked.
       for (const thread of [undefined, "", "../escape"]) {
         await expect(
           callSharedCodexTool(directory, { args: {}, name: "envoy_send", thread } as never, signal),
@@ -162,7 +154,6 @@ describe("an Envoy tool call under the shared app server", () => {
 })
 
 describe("the standby a shared app server's owner or hook starts", () => {
-  /** A stand-in bundle with real stderr writes, or a row's own child program. */
   function fakeBundle(
     name: string,
     program?: string,
@@ -217,7 +208,6 @@ describe("the standby a shared app server's owner or hook starts", () => {
       expect(seen.argv).toEqual(["--codex-standby", "4242", "start-time"])
       expect(seen.env["CODEX_ENVOY_TEST_INHERITED"]).toBe("inherited")
       expect(readFileSync(log, "utf8")).toBe("standby failed: the reason\n")
-      // Under the limit, the next standby's lines follow it.
       await started(spawnCodexEnvoyStandby(bundle, 4242, "start-time", log), out)
       expect(readFileSync(log, "utf8")).toBe("standby failed: the reason\n".repeat(2))
     } finally {
@@ -321,7 +311,6 @@ describe("the standby a shared app server's owner or hook starts", () => {
     })
     server.listen(controlFile)
     await once(server, "listening")
-    // This launcher must exit naturally, without an explicit process.exit or a logging supervisor.
     const launcher = Bun.spawn(
       [
         process.execPath,
@@ -341,7 +330,6 @@ describe("the standby a shared app server's owner or hook starts", () => {
       const error = await new Response(launcher.stderr).text()
       expect({ code, error }).toEqual({ code: 0, error: "" })
       pid = Number(readFileSync(pidFile, "utf8"))
-      // Only now may the detached child write: its parent no longer exists.
       const socket = await connected.promise
       const observed = once(socket, "data")
       socket.write("go")
@@ -491,9 +479,6 @@ describe("the standby a shared app server's owner or hook starts", () => {
 describe("a shared owner's standby startup failures", () => {
   const stops: Stop[] = []
   afterEach(async () => {
-    // The preload's mark at the row body's end forgets the row's guard, so a stop that waits
-    // through the shared wait (`waitFor`, `settled`) ends by this hook's own 30 s, naming what it
-    // waited for.
     useRowGuard(30_000)
     await runStops(stops)
   }, 30_000)
@@ -545,9 +530,6 @@ describe("a shared owner's standby startup failures", () => {
       deleted: boolean
       registeredInstance: string | null
     }[] = []
-    // The stand-in listener listens at an address of its own, out of reach on Linux of a client of
-    // another test that still dials its port at 127.0.0.1, and refuses by name a POST body that is
-    // no JSON object before it records the registration (`loopbackHost`, `readStandinBody`).
     const listener = Bun.serve({
       port: 0,
       hostname: loopbackHost(),
@@ -557,7 +539,6 @@ describe("a shared owner's standby startup failures", () => {
           const session = decodeURIComponent(url.pathname.slice("/v1/sessions/".length))
           const instance = url.searchParams.get("client_instance_id")?.trim() || null
           const current = registry.get(session)
-          // Match the listener's guard. An old instance cannot remove its successor's row.
           const deleted =
             current !== undefined &&
             (instance === null ||
@@ -790,10 +771,6 @@ describe("a shared owner's standby startup failures", () => {
     const readStderr = (async () => {
       for await (const chunk of owner.stderr.pipeThrough(new TextDecoderStream())) stderr += chunk
     })()
-    // Ends the row's thread and its owner, each wait by name. Once one of them fails, it kills the
-    // owner and each separate standby its bundle started, then waits plainly only for the owner's
-    // exit, which the kill makes certain, and stops the hub and the listener waiting on nothing a
-    // client does. No killed standby is waited for: a SIGKILLed process writes nothing more.
     stops.push(async () => {
       const failures: unknown[] = []
       try {
@@ -819,7 +796,6 @@ describe("a shared owner's standby startup failures", () => {
         owner.kill("SIGKILL")
         for (const standby of standbysOf(bundle)) killProcess(standby)
         await owner.exited
-        // Again once the owner is gone, for a standby it was starting as it died.
         for (const standby of standbysOf(bundle)) killProcess(standby)
       } catch (error) {
         failures.push(error)
@@ -831,8 +807,6 @@ describe("a shared owner's standby startup failures", () => {
     })
     const snapshot = async (count: number) => {
       while (snapshots.length < count) {
-        // An owner a signal stopped has no exit code, and the poll its exit resolved would turn
-        // this loop into one that never yields to a timer, so the row's guard could not end it.
         if (owner.exitCode !== null || owner.signalCode !== null)
           throw new Error(
             `the owner exited ${owner.exitCode ?? owner.signalCode}; stderr: ${stderr}`,
@@ -923,7 +897,6 @@ describe("a shared owner's standby startup failures", () => {
     expect(seen.attempts).toHaveLength(11)
     expect(seen.warnings).toHaveLength(10)
 
-    // Publication, not the successful spawn, cleared the old ten-failure history.
     seen = await run.tick(305_250, { kill: true, mode: "throw" })
     expect(seen.attempts.at(-1)).toBe(305_250)
     expect(seen.warnings.at(-1)).toContain("trying again in 1 s")
@@ -953,7 +926,6 @@ describe("a shared owner's standby startup failures", () => {
     seen = await run.tick(15_000, { mode: "hold" })
     expect(seen.attempts).toHaveLength(5)
     expect(seen.warnings).toHaveLength(4)
-    // A spawn held unpublished beyond a minute is still not a successful standby.
     seen = await run.tick(80_000)
     expect(seen.attempts).toHaveLength(5)
     seen = await run.tick(80_250, { exit: true, mode: "throw" })
@@ -1011,7 +983,6 @@ describe("a shared owner's standby startup failures", () => {
       expect(successorInstance).toMatch(/^[0-9a-f]{32}$/)
       expect(successorInstance).not.toBe(firstInstance)
       expect(run.registrationInstances).toEqual([firstInstance, successorInstance])
-      // Record every registry mutation, not only the final row after a possible delivery gap.
       expect(run.registryHistory.map(({ registeredInstance }) => registeredInstance)).not.toContain(
         null,
       )
@@ -1083,8 +1054,6 @@ describe("a shared owner's standby startup failures", () => {
       return result
     })
     try {
-      // The DELETE comes within 2 s, well before the sibling's successor reaches its 5 s startup
-      // deadline (`src/codex/codex-server.ts`).
       const shuttingDown = performance.now()
       await waitFor(
         async () => run.deregistrations.some(({ deleted }) => deleted),
@@ -1113,16 +1082,10 @@ describe("a standby still waiting for ownership when Codex stops the app server"
   const stops: Stop[] = []
   afterEach(() => runStops(stops), 30_000)
 
-  /** A stand-in app server with one loaded thread, whose registration an owner that stopped while
-   *  the thread was loaded kept for its standby, and that standby, waiting for ownership while the
-   *  test process stays elected. Resolves once the standby has stood by and seen the loaded thread
-   *  twice. From the moment the row sends the standby a pid, the standby cannot read its start. */
   async function standingBy(name: string) {
     const directory = join(root, name)
     const stateDirectory = join(directory, "state")
     mkdirSync(stateDirectory, { recursive: true })
-    // `sh -c <script> app-server`: the arguments after the script name Codex's shared app server
-    // (`sharedAppServer`), and the shell waits on its standard input until the row kills it.
     const app = Bun.spawn(["sh", "-c", "read -r _", "app-server"], {
       stdin: "pipe",
       stdout: "ignore",
@@ -1148,12 +1111,9 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       source: "startup",
       transcript_path: null,
     })
-    // What an owner that stopped while the thread was loaded keeps for its standby: the
-    // registration's cleanup evidence, with no DELETE sent.
     const instance = "d".repeat(32)
     await recordSharedCodexRegistration(threadFile, generation, instance)
     const registration = `${threadFile}.${instance}.registration`
-    // That owner stays elected while it releases its relay, so the standby waits for ownership.
     const serversDirectory = codexServersDirectory(stateDirectory, app.pid)
     const owner = await registerServer(
       serversDirectory,
@@ -1162,8 +1122,6 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     )
     stops.push(() => unregisterServer(serversDirectory, owner))
     const deregistrations: { session: string; instance: string | null }[] = []
-    // An address of its own, out of reach on Linux of a client of another test that still dials
-    // its port at 127.0.0.1 (`loopbackHost`), so `deregistrations` holds only this row's DELETEs.
     const listener = Bun.serve({
       port: 0,
       hostname: loopbackHost(),
@@ -1189,9 +1147,6 @@ describe("a standby still waiting for ownership when Codex stops the app server"
         envoy: { enabled: true, token: fixtureSecret("standby"), url: listener.url.toString() },
       }),
     )
-    // Each look the standby takes at the thread records, with how many threads were loaded; and
-    // the start of the pid the row sends, which reads from then on as when neither /proc nor ps
-    // can be read.
     const preload = join(directory, "looks.ts")
     writeFileSync(
       preload,
@@ -1289,7 +1244,6 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       standby,
       state,
     } = await standingBy("app-server-stops")
-    // While the app server runs, the thread is loaded and its registration is the owner's to keep.
     expect(await currentOwner(serversDirectory)).toEqual(owner)
     expect(deregistrations).toEqual([])
     expect(existsSync(registration)).toBe(true)
@@ -1298,7 +1252,6 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     app.kill("SIGKILL")
     await app.exited
     const exited = performance.now()
-    // The thread leaves the Agents page within 10 s of the app server's exit.
     await waitFor(
       async () => deregistrations.length > 0,
       "the DELETE of the thread the stopped owner kept registered",
@@ -1326,7 +1279,6 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     standby.kill("SIGTERM")
     await waitFor(async () => standby.exitCode !== null, "the standby to exit", state)
     expect(standby.exitCode).toBe(0)
-    // The app server runs on, so its thread may be loaded: the registration stays the owner's.
     expect(deregistrations).toEqual([])
     expect(existsSync(registration)).toBe(true)
     expect(app.exitCode).toBeNull()
@@ -1338,8 +1290,6 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     const { app, appServerStart, registration, deregistrations, standby, stderr, state } =
       await standingBy("app-server-start-unreadable")
 
-    // The standby takes a start it cannot read as the app server gone, and stops; the app server
-    // runs on, so its thread may be loaded.
     standby.send(app.pid)
     await waitFor(async () => standby.exitCode !== null, "the standby to exit", state)
     expect(standby.exitCode).toBe(0)
@@ -1371,17 +1321,14 @@ describe("a thread whose runtime ended in failure", () => {
       return wait
     })
     expect(waits).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000])
-    // The same load keeps its count; a new load starts it again.
     backoff.forgetChanged(live("g1"))
     expect(backoff.failed("t", "g1", now)).toBe(60_000)
     backoff.forgetChanged(live("g2"))
     expect(backoff.mayStart("t")).toBe(true)
     expect(backoff.failed("t", "g2", now)).toBe(1_000)
-    // A runtime that ran past the longest wait failed afresh.
     const startedAt = now
     now += 60_001
     expect(backoff.failed("t", "g2", startedAt)).toBe(1_000)
-    // One that ended without failing clears the count.
     backoff.ended("t")
     expect(backoff.mayStart("t")).toBe(true)
     expect(backoff.failed("t", "g2", now)).toBe(1_000)
@@ -1426,8 +1373,6 @@ describe("cleanup of ended shared registrations", () => {
     let failing = true
     const attempts: { time: number; instance: string | null }[] = []
     const warnings: string[] = []
-    // An address of its own, out of reach on Linux of a client of another test that still dials
-    // its port at 127.0.0.1 (`loopbackHost`), so `attempts` holds only this row's DELETEs.
     const listener = Bun.serve({
       port: 0,
       hostname: loopbackHost(),
@@ -1514,7 +1459,6 @@ describe("cleanup of ended shared registrations", () => {
     const run = await cleanupFixture("cleanup-pressure")
     const instance = "a".repeat(32)
     const file = await run.leave(instance)
-    // Drive the owner's 250 ms scans without waiting through a real listener outage.
     for (let now = 0; now <= 250_000; now += 250) {
       run.time(now)
       await run.scan()
