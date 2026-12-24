@@ -1,4 +1,5 @@
 -- Way back before this daemon starts reserving slots: the migration leaves legacy slots unchanged.
+--
 -- begin;
 -- drop table if exists slot_reservations;
 -- delete from schema_version where version = 20261224003649;

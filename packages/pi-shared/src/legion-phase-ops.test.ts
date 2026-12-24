@@ -3012,8 +3012,8 @@ test("an A2 wait is ended by the daemon, not by the host's raw-news marker", asy
   const predicate = { type: "ask.answered", id: "00000000-0000-4000-8000-000000000012" };
   const args = { op: "declare_wait", waiting_on: "the answer", wake_at: wakeAt };
   await executePhaseOp(a2, { ...args, waitId: "engine-wait", endsOn: [predicate] });
-  await executePhaseOp(a2, args);
-  expect(requests).toEqual([[predicate], undefined]);
+  await expect(executePhaseOp(a2, args)).rejects.toThrow();
+  expect(requests).toEqual([[predicate]]);
   expect(declared).toEqual([]);
 });
 

@@ -102,6 +102,7 @@ func assertEngineWake(t *testing.T, ctx context.Context, w *workflowRuntime, wai
 	w.now = func() time.Time { return now }
 	writer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+wait.Issue {
+			rw.Header().Set("Content-Type", "application/json")
 			fmt.Fprintf(rw, `{"key":%q,"project":"TEST","status":"in_progress","last_seq":10}`, wait.Issue)
 			return
 		}
@@ -183,6 +184,7 @@ func TestEngineWaitPassIsolatesFailedFactsAndStoppedRecipients(t *testing.T) {
 				http.Error(rw, "the session is stopped", http.StatusConflict)
 			}
 		case "/api/v2/issues/TEST-215":
+			rw.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(rw, `{"key":"TEST-215","project":"TEST","status":"in_progress","last_seq":10}`)
 		case "/api/v2/issues/TEST-215/session-facts":
 			var fact engineevent.EngineSessionFactRequest

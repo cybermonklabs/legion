@@ -1,6 +1,14 @@
--- This migration carries no way back: an earlier daemon ignores the added
--- column, indexes, and table. Keep pending cancellation deadlines and
--- projected wait events so an upgrade can use them again.
+-- Way back, with every daemon sharing this database stopped: discard the local
+-- wait signals and cancellation deadlines. Settle outstanding waits and
+-- cancellations, then back up the database before running the way back.
+--
+-- begin;
+-- drop table if exists engine_wait_signals;
+-- drop index if exists session_attempts_cancel_due;
+-- drop index if exists session_attempts_keyed;
+-- alter table if exists session_attempts drop column if exists cancel_due_at;
+-- delete from schema_version where version = 20261223130606;
+-- commit;
 
 alter table session_attempts add column cancel_due_at timestamptz;
 

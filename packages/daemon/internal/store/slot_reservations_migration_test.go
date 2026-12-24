@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+const slotReservationsVersion = 20261224003649
+
 func TestLegacyActiveSlotsMigrateWithTheirOriginalTimeAndIndex(t *testing.T) {
 	t.Parallel()
 	st, ctx := emptyStore(t), t.Context()

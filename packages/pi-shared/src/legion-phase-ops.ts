@@ -822,15 +822,14 @@ export async function executePhaseOp(
       return releaseRecords(runtime, args.since);
     case "declare_wait": {
       const { LEGION_ISSUE_MODE: issueMode } = runtime.env ?? process.env;
-      const typed = runtime.engineWait === true || issueMode === "a2";
-      const predicates = typed && (args.endsOn !== undefined || args.waitId !== undefined);
+      const typed = runtime.engineWait ?? issueMode === "a2";
       const answer = await daemon.declareWait({
         claimToken: claim.claimToken,
         sessionId: claim.sessionID,
         secret: claim.secret,
         waitingOn: args.waiting_on,
         wakeAt: args.wake_at,
-        ...(predicates ? EngineWaitArguments.parse(args) : {}),
+        ...(typed ? EngineWaitArguments.parse(args) : {}),
       });
       if (!typed) await runtime.onWaitDeclared?.(answer.wait.id);
       return answer;

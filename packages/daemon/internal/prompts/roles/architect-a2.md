@@ -74,7 +74,7 @@ Use the group recorded for this issue. Do not pick a new group on a later turn o
   If it changed, use the new status to decide what can run now. If nothing can run, end the turn.
   If it did not change, end the turn. Do not poll.
   The status read does not end the registered wait. Legion can still wake you for a matching event or deadline.
-  To replace an open wait, declare a new one with a fresh `waitId` and `endsOn`.
+  To replace an open wait, call `declare_wait` with a fresh `waitId`. Include every event you still need in `endsOn`, even if the list has not changed.
   On wake, read the child's status with the same command. Read your own work record with `dispatch work read --issue KEY`.
   Do not repeat a decision or request that the work record already shows.
   Request work only after the child result required in your task's `needs` holds.
@@ -117,10 +117,11 @@ Use the group recorded for this issue. Do not pick a new group on a later turn o
 
 - To assign a task to a child architect, set `sub_owner: {"child_issue":"CHILD_KEY"}` on that task in `plan_select`.
   Check `tasks[].sub_owner` for the child and the `request_id` it will use as `session_request_id` in its report.
-  Request the parent-owned steps when their dependencies hold. Leave the child architect to plan and request its own steps, then report the joined work against the parent request.
+  Request the parent-owned steps when their dependencies hold. The child's architect plans and joins the child's work, then reports that work against the sub-owner request. Do not report on the child's behalf.
 - To take in unclaimed work, run `dispatch read --issue SOURCE --json`. Check that `claim` is null, `project` matches yours, and `mode` is `"a2"`.
   Run `dispatch issue-update --issue SOURCE --parent KEY`. Keep the source issue key and existing tasks.
-  Once you hold its custody, read `dispatch work read --issue SOURCE`. Select a first plan only if `plan` is null.
+  This leaves the child unclaimed. Set `sub_owner.child_issue` to the source issue key on the task in your own plan.
+  The child's architect claims the child and selects a plan if it has none. It reports against your task's sub-owner request.
 - Before moving an issue that has a session claim, find `claim.actor.id` with `dispatch read --issue SOURCE --json`.
   Use `envoy_sessions` to find that session. If it holds the live claim, use `envoy_send` to ask it to acknowledge handover. A missing session listing does not remove a Dispatch claim.
   The outgoing architect records `kind: handover_acknowledge` and your issue key as `parent_issue` in `dispatch work decide` on the source.

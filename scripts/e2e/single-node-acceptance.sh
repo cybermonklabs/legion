@@ -13,7 +13,7 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|architect-a2|engine-events --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario CASE --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
     '  counter-control: the counter'\''s own controls; takes no --expect' \
     '  architect-a2: one A2 issue, one protected merge and a verified close' \
@@ -88,6 +88,7 @@ pg_url=
 daemon_pid=
 dispatch_pid=
 daemon_keeper_pid=
+dispatch_keeper_pid=
 relay_pid=
 runner_active=
 runner_active_dir=
@@ -350,6 +351,7 @@ teardown() {
   stop_pid "$dispatch_broker_pid"
   stop_pid "${dispatch_github_pid:-}"
   stop_pid "$daemon_keeper_pid"
+  stop_pid "$dispatch_keeper_pid"
 
 
 
@@ -522,7 +524,10 @@ write_role_apps() {
 
 write_legion_config() {
   local out=${1:-"$work/legion.yaml"} runtime_token_file=${2:-}
-  if [ -z "$runtime_token_file" ] && { [ "$scenario" = architect-a2 ] || [ "$scenario" = architect-a2-e4 ]; }; then
+  if [ -z "$runtime_token_file" ] && [ "$scenario" = architect-a2 ]; then
+    runtime_token_file=$work/architect-a2-runtime-credential
+  fi
+  if [ -z "$runtime_token_file" ] && [ "$scenario" = architect-a2-e4 ]; then
     runtime_token_file=$work/architect-a2-runtime-credential
   fi
   # Resolve toolchain defaults before the daemon and its panes switch to their scratch HOME.
@@ -868,7 +873,7 @@ start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
 case "$scenario" in
   architect-a2) architect_a2_start_dispatch ;;
-  architect-a2-e4) architect_a2_start_dispatch ;;
+  architect-a2-e4) keep_port dispatch_keeper port_dispatch; architect_a2_start_dispatch ;;
   *) start_scratch_dispatch "$kit/envoy-dispatch" ;;
 esac
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null

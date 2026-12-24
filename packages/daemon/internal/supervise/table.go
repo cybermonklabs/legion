@@ -720,14 +720,14 @@ func init() { table = build(fillTable) }
 
 func fillTable(t *builder) {
 	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
-		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle, StateRetired}, live...)
+		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
 	t.row(onHello, "the shim connected", helloed, []ClaimState{StateShimConnected}, StateLaunching)
 	t.row(onHello, "the shim reconnected before ready: hand it the enrollment if it lacks one", enrolledOnly, nil, StateShimConnected, StateRegistered)
 	t.row(onHello, "the shim reconnected: send what is pending", reconnected, []ClaimState{StateWorking}, prompted...)
 	t.row(onHello, "the shim reconnected mid-turn: after a restart, ask whether the turn is still running",
-		reconnectedMidTurn, []ClaimState{StateIdle, StateWorking, StateRetired}, StateWorking)
+		reconnectedMidTurn, []ClaimState{StateIdle, StateWorking}, StateWorking)
 	t.ignore(onHello, "no launch has minted a boot token", StateQueued)
 	t.ignore(onHello, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onHello, noProcess, gone...)
@@ -741,7 +741,7 @@ func fillTable(t *builder) {
 	t.ignore(onAcked, noSend, gone...)
 
 	t.row(onRefused, "the prompt was refused (charged, unless the agent is in a turn of its own, which records the claim working) or lost (not charged): re-queue it", refused,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking, StateRetired}, StateReady, StateIdle, StateWorking)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, StateReady, StateIdle, StateWorking)
 	t.ignore(onRefused, noSend, unready...)
 	t.ignore(onRefused, noSend, gone...)
 
@@ -2260,7 +2260,7 @@ func (m *Machine) end(ctx context.Context, cause string) error {
 	if err := m.release(ctx); err != nil {
 		return err
 	}
-	return m.retire(ctx, cause, releaseMade, ClaimEndStopped)
+	return m.retire(ctx, cause, releaseMade, "cancelled")
 }
 
 func rootStopRefusal(state ClaimState, closable bool) error {
@@ -2340,7 +2340,7 @@ func (m *Machine) finishEngineWork(ctx context.Context) (bool, error) {
 	if err := m.release(ctx); err != nil {
 		return false, err
 	}
-	return true, m.retire(ctx, noEnd, releaseMade, ClaimEndExited)
+	return true, m.retire(ctx, noEnd, releaseMade, "voluntary")
 }
 
 func exit(m *Machine, ctx context.Context, ev Event) error {
@@ -2348,7 +2348,7 @@ func exit(m *Machine, ctx context.Context, ev Event) error {
 	if m.claim.treeRoot() {
 		return m.suspended(ctx, SuspendedByExit, nil, stopOwed)
 	}
-	return m.retire(ctx, noEnd, releaseOwed, ClaimEndExited)
+	return m.retire(ctx, noEnd, releaseOwed, "voluntary")
 }
 
 func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
