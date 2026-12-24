@@ -1646,7 +1646,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       },
       injectedUserTurns: new Map(),
       bootstrappedSession: { file: undefined },
-      controllerSession: undefined,
     });
 
     test("a worker whose process has no Envoy plugin logs one line naming @sjawhar/pi-envoy, the version it needs and none, exits, and claims nothing", async () => {
@@ -5943,7 +5942,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const context = controller.context("ses_controller_role_refused");
     const started = startRefusedController(controller, context);
     await settled("the controller's role claim to reach the listener", roleClaimReached.promise);
-    expect(envoyPluginInterface().controllerSession).toBeUndefined();
 
     const legion = controller.tools.find((tool) => tool.name === "legion");
     if (legion === undefined) throw new Error("the controller's legion tool was not registered");
@@ -5983,7 +5981,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const { notices, errors } = await started;
     expect(notices).toEqual([claimRefused("role claims are closed")]);
     expect(errors).toContain("[legion] the controller claim failed: role claims are closed");
-    expect(envoyPluginInterface().controllerSession).toBeUndefined();
     await expect(
       legion.execute("after-refusal-state", { op: "read_state" }, undefined, undefined, context)
     ).resolves.toMatchObject({
@@ -5996,7 +5993,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     refuseRole = false;
     expect(await runStartCommand(controller, context)).toEqual([]);
     expect(registrations()).toHaveLength(2);
-    expect(envoyPluginInterface().controllerSession).toBe("ses_controller_role_refused");
   });
 
   test("the launch command ignores a hand-started session, which can still take the role manually", async () => {
@@ -6148,7 +6144,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await controller.handlers.get("session_switch")?.({ reason: "resume" }, back);
 
     expect(controller.holder()).toBe(registered);
-    expect(envoyPluginInterface().controllerSession).toBe(registered);
     expect(widgetCalls.slice(1)).toEqual([{ key: "legion-controller-claim", lines: undefined }]);
   });
 
@@ -6243,7 +6238,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       ui: {
         notify: (message, level) => {
           switchNotices.push({ message, level });
-          waited.resolve();
+          if (message.startsWith("legion:")) waited.resolve();
         },
         setWidget: recordWidget,
       },
@@ -6251,12 +6246,15 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const switched = controller.handlers.get("session_switch")?.({}, switchContext);
     await settled("the re-claim's waiting notice", waited.promise);
 
-    expect(switchNotices).toEqual([
-      {
-        message: "legion: waiting for the controller claim already running to finish.",
-        level: "info",
-      },
-    ]);
+    expect(switchNotices).toHaveLength(2);
+    expect(switchNotices).toContainEqual({
+      message: "legion: waiting for the controller claim already running to finish.",
+      level: "info",
+    });
+    expect(switchNotices).toContainEqual({
+      message: expect.stringContaining("notice: session id changed"),
+      level: "warning",
+    });
     expect(registrations).toBe(1);
     expect(scheduledTimeouts).toEqual([]);
     expect(widgetCalls).toEqual([]);
@@ -6267,7 +6265,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(registrations).toBe(2);
   });
 
-  test("a /new behind a pending registration skips the old role claim and reports the move to the new session", async () => {
+  test("a /new behind a pending registration claims the role for the new session only", async () => {
     const before = "ses_controller_before_new";
     const after = "ses_controller_after_new";
     let current = before;
@@ -6302,7 +6300,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       ui: {
         notify: (notice, level) => {
           switchNotices.push({ message: notice, level });
-          waited.resolve();
+          if (notice.startsWith("legion:")) waited.resolve();
         },
         setWidget: recordWidget,
       },
@@ -6313,20 +6311,22 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const { value: notices, errors } = await started;
     await switched;
 
-    expect(notices).toEqual([]);
-    expect(errors).toEqual([]);
+    const refused = `the controller claim failed: Envoy has no active session for Legion role claim: ${before}`;
+    expect(notices).toEqual([
+      {
+        message: `legion: ${refused}. Run /legion-claim-controller to claim again.`,
+        level: "warning",
+      },
+    ]);
+    expect(errors).toEqual([`[legion] ${refused}`]);
     expect(switchNotices).toEqual([
+      { message: expect.stringContaining("notice: session id changed"), level: "warning" },
       {
         message: "legion: waiting for the controller claim already running to finish.",
         level: "info",
       },
     ]);
-    expect(widgetCalls).toEqual([
-      {
-        key: "legion-controller-claim",
-        lines: [expect.stringMatching(/session changed|claim moved/i)],
-      },
-    ]);
+    expect(widgetCalls).toEqual([]);
     expect(scheduledTimeouts).toEqual([]);
     expect(registeredSessions).toEqual([before, after]);
     expect(controller.requests.filter(({ path }) => path === "/v1/roles/set")).toEqual([
@@ -6337,8 +6337,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(controller.sentUserMessages).toEqual([]);
     expect(controller.holder()).toBe(after);
     expect(await runStartCommand(controller, controller.context(after))).toEqual([NOTHING_TO_DO]);
-    await controller.handlers.get("agent_start")?.({}, controller.context(after));
-    expect(widgetCalls.slice(1)).toEqual([{ key: "legion-controller-claim", lines: undefined }]);
   });
 
   test("a queued manual claim runs after the preceding registration is refused", async () => {
@@ -7246,12 +7244,10 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       );
       expect(slackAmong(await followedTopics(controller, context))).toEqual(channelMentions);
 
-      expect(envoyPluginInterface().controllerSession).toBe("ses_controller_slack");
       controller.listener.holder = "ses_controller_other";
       for (const tick of ticks) tick();
       await settled("the notice that this session no longer holds the role", refused.promise);
       await turn();
-      expect(envoyPluginInterface().controllerSession).toBeUndefined();
       const requestsBeforeEnd = controller.requests.length;
       for (const tick of ticks) tick();
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -7861,7 +7857,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       "/legion/v1/claims/register"
     );
     expect(controller.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
-    expect(envoyPluginInterface().controllerSession).toBeUndefined();
   });
 
   test("refuses before claiming the role when the registration names another controller role", async () => {
@@ -7881,7 +7876,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       ),
     ]);
     expect(controller.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
-    expect(envoyPluginInterface().controllerSession).toBeUndefined();
   });
 
   // If this test fails because it is brittle, delete it.

@@ -1732,13 +1732,12 @@ func (s *Service) Get(ctx context.Context, id string) (Enrollment, error) {
 type WakeTarget struct {
 	SessionID string
 	Claim     string
-	Revoked   bool
 }
 
 func (s *Service) WakeTarget(ctx context.Context, id string) (WakeTarget, error) {
 	var target WakeTarget
-	err := s.Store.Pool.QueryRow(ctx, `select coalesce(session_id,''), coalesce(claim,''), revoked_at is not null
-		from enrollments where id=$1`, id).Scan(&target.SessionID, &target.Claim, &target.Revoked)
+	err := s.Store.Pool.QueryRow(ctx, `select coalesce(session_id,''), coalesce(claim,'') from enrollments where id=$1`, id).
+		Scan(&target.SessionID, &target.Claim)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return WakeTarget{}, nil
 	}

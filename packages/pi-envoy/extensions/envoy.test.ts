@@ -16300,7 +16300,7 @@ describe("envoy OMP extension", () => {
         idle: () => true,
         mode: "tui",
       });
-      envoyPluginInterface().controllerSession = "ses_delivery";
+      envoyPluginInterface().roleClaim.controllerProcess = true;
       agent.push(forwardedRoleEnvelope("legion-controller", "first role card", "first-role-card"));
       await delivered(1);
       expect(sends).toMatchObject([
@@ -20221,7 +20221,7 @@ describe("envoy OMP extension", () => {
       });
       await attachViewer();
       const sendRow = [`u11:${DIRECT_MESSAGE_ID}`, [legacySend.content], DIRECT_MESSAGE_ID];
-      const startRow = ["e:omp:tagged-start", ["Legion controller:", taggedStart.content], null];
+      const startRow = [`u12:${taggedStart.tag}`, [taggedStart.content], null];
       const terminalRows = [
         ["u9", [legacyStart.content], null],
         ["u10", [older.content], null],
@@ -20293,7 +20293,7 @@ describe("envoy OMP extension", () => {
         ["e:omp:legacy-start", ["Legion daemon:", legacyStart.content], null],
         ["e:omp:legacy-turn", ["Legion daemon:", older.content], null],
         sendRow,
-        startRow,
+        ["e:omp:tagged-start", ["Legion daemon:", taggedStart.content], null],
         typedRow,
         skillRow,
       ]);
@@ -22525,35 +22525,6 @@ describe("envoy OMP extension", () => {
     const parent = await boot(parentID, parentFile);
     return { boot, heartbeats, parent, parentFile };
   }
-
-  test("a controller's task subagent still receives Dispatch-first, but its parent does not", async () => {
-    const fixture = transcriptFixture();
-    try {
-      process.env.DISPATCH_URL = "http://dispatch.test";
-      process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
-      const registrations = recordingRegistrations();
-      envoyPluginInterface().roleClaim.controllerProcess = true;
-      const host = await subagentProcess("controller-subagent", "ses_parent", fixture.transcript);
-      const child = await host.boot(
-        "ses_child",
-        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
-      );
-      const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
-      const request = { messages: [prompt] };
-      const parentHook = host.parent.handlers.get("context");
-      if (parentHook === undefined) throw new Error("Envoy did not register the context hook");
-      expect(await parentHook(request, host.parent.context)).toBeUndefined();
-      expect(await child.handlers.get("context")?.(request, child.context)).toMatchObject({
-        messages: [
-          { role: "user", content: [{ text: expect.stringContaining("<dispatch-first-skill>") }] },
-          prompt,
-        ],
-      });
-      expect(registrations).toEqual(["ses_parent"]);
-    } finally {
-      fixture.remove();
-    }
-  });
 
   test("parent registration does not reopen an exact topic the child removed from its wildcard", async () => {
     const fixture = transcriptFixture();

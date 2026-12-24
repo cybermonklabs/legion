@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,8 +20,6 @@ import (
 func TestBrokerSweepDoesNotSendControllerReceipts(t *testing.T) {
 	t.Parallel()
 	const (
-		terminal = "1b508aba-c940-4d02-8a4f-6c30bac1c411"
-		stopped  = "2a0fed39-576a-44f7-a2b8-dace3fa5089d"
 		headless = "live-pod-controller"
 		fallback = "fallback-reviewer"
 		worker   = "ops-legion-acme-controller"
@@ -34,24 +31,6 @@ func TestBrokerSweepDoesNotSendControllerReceipts(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer "+bearer {
 			t.Errorf("unauthenticated wake listener call: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		if r.Method == http.MethodGet {
-			id := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
-			w.Header().Set("Content-Type", "application/json")
-			switch id {
-			case terminal:
-				_ = json.NewEncoder(w).Encode(listenerwire.SessionInfo{SessionID: id, Roles: []string{"legion-acme-controller"}})
-			case stopped:
-				_ = json.NewEncoder(w).Encode(listenerwire.StoppedSessionInfo{SessionID: id, State: "stopped", Capabilities: []string{"no-secret-request-wake"}})
-			case worker, fallback:
-				_ = json.NewEncoder(w).Encode(listenerwire.SessionInfo{SessionID: id, Roles: []string{"legion-acme-acme-1-reviewer"}})
-			case headless:
-				w.WriteHeader(http.StatusNotFound)
-			default:
-				t.Errorf("wake listener lookup names unknown session %s", r.URL.Path)
-				w.WriteHeader(http.StatusNotFound)
-			}
 			return
 		}
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
@@ -143,12 +122,10 @@ func TestBrokerSweepDoesNotSendControllerReceipts(t *testing.T) {
 		})
 	}
 
-	terminalRequest := ask("terminal-receipt-pod", "", "", terminal)
-	stoppedRequest := ask("stopped-receipt-pod", "", "", stopped)
 	headlessRequest := ask("headless-controller-pod", headless, "legion-demo-controller", "")
 	explicitRequest := ask("requesting-controller-pod", "another-controller-session", "legion-acme-controller", worker)
 	fallbackRequest := ask("fallback-receipt-pod", fallback, "legion-acme-acme-8-reviewer", "")
-	first := []string{terminalRequest, stoppedRequest, headlessRequest, explicitRequest}
+	first := []string{headlessRequest, explicitRequest}
 	expire(first...)
 	for _, id := range first {
 		awaitExpired(id)

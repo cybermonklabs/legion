@@ -76,7 +76,6 @@
 ["TestAConfirmationDoesNotSurviveHalfWritten"]	300
 ["TestAConfirmedDeliveryLeftBehindByACrashIsRetiredBeforeTheNextTask"]	300
 ["TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn"]	300
-["TestAControllerSessionReplacementIsLoggedAndTold"]	300
 ["TestAControllerTurnOpenPastItsBoundIsEnded"]	300
 ["TestAControllersForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole"]	300
 ["TestAControllersResumeOfASessionTheClaimDoesNotHoldIsRefused"]	300
@@ -422,6 +421,7 @@
 ["TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord"]	300
 ["TestARepeatedReadyIsAcceptedWithoutMovingTheClaim"]	300
 ["TestARepeatedRegistrationDoesNotPutTheDeadlineOff"]	300
+["TestAReplacedControllerSessionGetsNoPreface"]	300
 ["TestAReplacementHoldRestoresBeforeAResultCanRetireItsTask"]	300
 ["TestAReplacementHoldSurvivesARefusedDepartureAfterItsTaskWasTakenBack"]	300
 ["TestAReplacementWithAHeldSuspensionSuspendsTheClaimChargingNothing"]	300

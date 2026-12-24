@@ -219,14 +219,10 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
-	abandoned := c.Abandoned.Tells()
-	if abandoned && c.Role != claim.RoleController {
+	if c.Abandoned.Tells() && c.Role != claim.RoleController {
 		prefix, carried.abandoned = abandonedTask(c, &d, !relaunch && !c.EndedWork.Tells() && !again), true
 	}
-	end := c.EndedWork
-	toldInReplacement := c.Role == claim.RoleController && end.ToldBy != "" &&
-		end.ToldBy == d.ID && end.At.After(c.Abandoned.At)
-	oldTurn := abandoned && !(end.TaskTurn && (end.Tells() || toldInReplacement))
+	oldTurn := c.Abandoned.Tells() && !(c.EndedWork.Tells() && c.EndedWork.TaskTurn)
 	switch {
 	case relaunch:
 	case c.EndedWork.Tells():

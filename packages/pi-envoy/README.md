@@ -420,10 +420,9 @@ For tmux to accept OSC 52 clipboard writes, enable clipboard support in the tmux
 set -g set-clipboard on
 ```
 
-## Context added to model requests
+## What every model request carries
 
-A session with Dispatch configured sends the `dispatch-first` skill after any compaction summary,
-except in the controller's host session, even before it claims the role.
+A session with Dispatch configured sends the `dispatch-first` skill after any compaction summary.
 Envoy still delivers people's answers and messages to the session.
 Run `dispatch answers` to read what people wrote to the session in the last 72 hours.
 

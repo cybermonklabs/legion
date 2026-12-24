@@ -306,53 +306,6 @@ func TestAReplacedControllerSessionGetsNoPreface(t *testing.T) {
 	}
 }
 
-func TestAReplacementControllerGetsTheInterruptionOfItsOwnTask(t *testing.T) {
-	t.Parallel()
-	h := controllerUp(t)
-	h.dies()
-	h.dies()
-	h.registerFresh()
-	h.advance(time.Second)
-	base := len(h.prompts())
-	h.must(RequestDeliver{Claim: h.token, Task: controllerOperatorTask})
-	original := h.wantPrompts(base + 1)[base]
-	if original.Message != controllerOperatorTask {
-		t.Fatalf("initial prompt = %q, want only the addressed task", original.Message)
-	}
-	h.must(StreamTurnStart{Claim: h.token})
-	h.wantState(StateWorking)
-	h.dies()
-	h.registerFresh()
-	resent := h.wantPrompts(base + 2)[base+1]
-	stored := h.store.load(h.token)
-	if stored.Pending == nil || stored.Pending.ID != original.DeliveryID ||
-		stored.Pending.Task != controllerOperatorTask || !stored.Pending.Interrupted ||
-		resent.DeliveryID != original.DeliveryID {
-		t.Fatalf("durable task = %+v and prompt = %+v, want original interrupted delivery %s", stored.Pending, resent, original.DeliveryID)
-	}
-	if !strings.Contains(resent.Message, "interrupted") ||
-		!strings.HasSuffix(resent.Message, controllerOperatorTask) {
-		t.Fatalf("replayed task = %q, want the interruption note and the original addressed task", resent.Message)
-	}
-
-	if stored.Abandoned.Session != session || !stored.EndedWork.Tells() {
-		t.Fatalf("recovered state has abandoned %+v and ended work %+v", stored.Abandoned, stored.EndedWork)
-	}
-	stored.EndedWork.Told = true
-	stored.EndedWork.ToldBy = original.DeliveryID
-	message, _ := stored.Pending.message(stored)
-	if !strings.HasPrefix(message, "Your previous turn on this task was interrupted.") ||
-		!strings.HasSuffix(message, controllerOperatorTask) {
-		t.Fatalf("replayed task after the end was told = %q, want the interruption note and original task", message)
-	}
-
-	stored.Abandoned.At = stored.EndedWork.At.Add(time.Second)
-	message, _ = stored.Pending.message(stored)
-	if message != controllerOperatorTask {
-		t.Fatalf("task inherited from the abandoned session = %q, want the original task alone", message)
-	}
-}
-
 func TestAToldReplacementAnEarlierReleaseRecordedNamesNoFreshSession(t *testing.T) {
 	t.Parallel()
 	c := controllerClaim()

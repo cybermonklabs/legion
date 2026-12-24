@@ -8,7 +8,6 @@ import {
   type LegionDaemonClient,
   type StateReader,
 } from "@legion/pi-shared/daemon-client";
-import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import {
   claimRoleAgainOnBusy,
   claimStandsWithoutHandover,
@@ -79,7 +78,6 @@ export function createControllerSession(
   let controllerTranscript: string | undefined;
   let claimChain: Promise<void> = Promise.resolve();
   let claimsQueued = 0;
-  let claimHandedOver = false;
   let claimWidget: { readonly session: string; readonly clear: () => void } | undefined;
   const waitNotices = new Set<string>();
   const roleClaimGaveUp = new WeakSet<object>();
@@ -145,7 +143,6 @@ export function createControllerSession(
     progress: ClaimProgress,
     startedBy: ClaimStarter
   ): Promise<void> => {
-    if (stopped.signal.aborted) return;
     const sessionID = context.sessionManager.getSessionId();
     const capability =
       controllerCapability ??
@@ -197,12 +194,6 @@ export function createControllerSession(
     progress.registered = true;
     if (supervised) deps.repositorySkills?.(registration);
     const envoyContext = "setInterval" in context ? context : undefined;
-    if (stopped.signal.aborted) return;
-    if (context.sessionManager.getSessionId() !== sessionID) {
-      if (!launched) throw new Error("the session changed while the controller claim ran");
-      claimHandedOver = true;
-      return;
-    }
     const ui: SessionContext["ui"] = context.ui;
     let waitShown = false;
     const showWaiting = (line: string, error: unknown): void => {
@@ -218,7 +209,7 @@ export function createControllerSession(
       waitShown = true;
     };
     const heardStop = (error: unknown): never => {
-      if (claimRefusedForStop(error)) stop();
+      if (claimRefusedForStop(error)) stopped.abort();
       throw error;
     };
     try {
@@ -270,8 +261,6 @@ export function createControllerSession(
       }
       throw error;
     }
-    if (stopped.signal.aborted || context.sessionManager.getSessionId() !== sessionID) return;
-    envoyPluginInterface().controllerSession = sessionID;
     if (waitShown && claimWidget?.session === sessionID) {
       claimWidget.clear();
       claimWidget = undefined;
@@ -330,13 +319,6 @@ export function createControllerSession(
   };
 
   const reclaimAfterSessionChange = async (context: SessionContext): Promise<void> => {
-    const iface = envoyPluginInterface();
-    if (
-      iface.controllerSession === controllerSessionID &&
-      context.sessionManager.getSessionId() !== controllerSessionID
-    ) {
-      iface.controllerSession = undefined;
-    }
     if (classifySession(process.env).kind !== "controller") return;
     if (
       claimComplete &&
@@ -373,13 +355,6 @@ export function createControllerSession(
       noteWait(context);
       await serialised(async () => {
         waitNotices.clear();
-        if (claimHandedOver) {
-          claimHandedOver = false;
-          notify(
-            "legion: the session changed while the controller claim ran. The claim for the new session follows.",
-            "info"
-          );
-        }
         await claimOnce(deferred, progress, "daemon");
         landed = true;
       });
@@ -442,12 +417,6 @@ export function createControllerSession(
     return controllerReader;
   };
 
-  const stop = (): void => {
-    stopped.abort();
-    const iface = envoyPluginInterface();
-    if (iface.controllerSession === controllerSessionID) iface.controllerSession = undefined;
-  };
-
   return {
     claim,
     handleSessionStart,
@@ -457,6 +426,6 @@ export function createControllerSession(
     isClaimedSession,
     mintGrant,
     reader,
-    stop,
+    stop: () => stopped.abort(),
   };
 }

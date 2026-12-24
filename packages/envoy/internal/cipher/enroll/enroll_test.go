@@ -644,7 +644,7 @@ func TestLookupNamesThePersonAnEnrollmentActsFor(t *testing.T) {
 	}
 }
 
-func TestWakeTargetKeepsTheEnrollmentIdentityAndSeparatesRevocation(t *testing.T) {
+func TestWakeTargetNamesTheEnrollmentSession(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
 	cred := mintCredential(t, svc, str("ada@example.com"), nil, "devbox")
@@ -654,7 +654,7 @@ func TestWakeTargetKeepsTheEnrollmentIdentityAndSeparatesRevocation(t *testing.T
 		t.Fatalf("Create(withSession): %v", err)
 	}
 	if got, err := svc.WakeTarget(ctx, withSession.ID.String()); err != nil || got != (WakeTarget{SessionID: "session-123"}) {
-		t.Fatalf("wake target for current enrollment = %+v, %v; want session-123, not revoked", got, err)
+		t.Fatalf("wake target for current enrollment = %+v, %v; want session-123", got, err)
 	}
 
 	noSession, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: "box-no-session", Operator: str("ada@example.com"), Thumbprint: "tp-no-session"})
@@ -663,13 +663,6 @@ func TestWakeTargetKeepsTheEnrollmentIdentityAndSeparatesRevocation(t *testing.T
 	}
 	if got, err := svc.WakeTarget(ctx, noSession.ID.String()); err != nil || got != (WakeTarget{}) {
 		t.Fatalf("wake target for unnamed enrollment = %+v, %v; want no session", got, err)
-	}
-
-	if err := svc.Revoke(ctx, cred, withSession.ID.String(), record.LauncherActor(cred.ID.String())); err != nil {
-		t.Fatalf("Revoke: %v", err)
-	}
-	if got, err := svc.WakeTarget(ctx, withSession.ID.String()); err != nil || got != (WakeTarget{SessionID: "session-123", Revoked: true}) {
-		t.Fatalf("wake target for revoked enrollment = %+v, %v; want session-123 marked revoked", got, err)
 	}
 
 	if got, err := svc.WakeTarget(ctx, uuid.NewString()); err != nil || got != (WakeTarget{}) {

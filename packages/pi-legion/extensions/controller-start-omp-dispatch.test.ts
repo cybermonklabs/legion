@@ -40,14 +40,16 @@ test.skipIf(skip || !dispatchStackEnabled)(
           body: words,
           delivery: "steer",
         });
-        await session.until("Dispatch to store the addressed request", () =>
-          listener.held(controller)[0]
+        await session.until(
+          "Dispatch to store the addressed request",
+          () => listener.held(controller)[0]
         );
         expect(session.turns).toHaveLength(0);
       },
     });
-    const frame = await session.until("the first request's stored delivery", () =>
-      listener.held(controller)[0]
+    const frame = await session.until(
+      "the first request's stored delivery",
+      () => listener.held(controller)[0]
     );
     const delivering = listener.deliverUntilSettled(controller, frame, { deliveries: 1 });
     const first = await session.nextTurn("the addressed request's first model turn");
@@ -87,5 +89,5 @@ test.skipIf(skip || !dispatchStackEnabled)(
     }
     expect(session.turns).toHaveLength(3);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );

@@ -43,18 +43,13 @@ claude-envoy is the same design for Claude Code.
   The parent also routes ordinary topics to the main-thread conversations that follow them.
   Subagent interests are not restored as the parent's on resume.
 
-- The plugin interface names the session that holds the controller claim.
-  Losing or releasing the role clears only that session's identity.
-
 - A Legion controller is told every event delivered to its conversation; a person's targeted Dispatch request is checked against Dispatch's stored copy first.
 
-- Transport diagnostics go to the live controller's host notification and log. Gap notices, failed-delivery cards, and shell results remain in its conversation.
-  The controller's requests omit Dispatch-first, automatic session answers, and the retired tagged startup turn.
-  The broker omits automatic receipts at the source. Addressed messages with the same format still reach the model.
-  A hand-started controller advertises the broker receipt preference after the listener confirms
-  its explicit or restored role claim.
-  The listener keeps the last registration after shutdown. If the session claims a worker role or
-  starts again as a worker, its registration no longer advertises the preference.
+- In a controller process, transport diagnostics go to the host session's notification and log.
+  Gap notices, failed-delivery cards, and shell results remain in its conversation.
+  The controller's requests omit automatic session answers.
+  The broker omits the automatic receipt to an enrollment's own session when the enrollment claims a project's controller role.
+  Addressed messages with the same format still reach the model.
 
 - A controller does not restore the retired `notifications.legion.<project>.controller` interest.
   Role claims and Slack mention subscriptions use their own paths.
