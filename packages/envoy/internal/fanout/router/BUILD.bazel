@@ -32,6 +32,7 @@ go_library(
 go_test(
     name = "router_test",
     srcs = [
+        "cadence_live_test.go",
         "deposed_live_test.go",
         "drain_live_test.go",
         "heads_live_test.go",

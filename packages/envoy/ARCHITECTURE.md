@@ -29,6 +29,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - `cmd/fanoutproto` runs either of the two native fan-out benchmark layouts: a notification scan per partition, or one read-once router with partition owners.
   Both use the pure `internal/fanout/protocol` core and `internal/fanout/store` for ownership, destination fences, atomic state checkpoints and recovery.
   The benchmark program opens only provisioned stores and durables; the load harness provisions its isolated stores before it starts either layout.
+  The authority reader retries a broker 503 with a positive `Retry-After` within the project's existing read deadline, then keeps the last successful authority if the read still fails.
 
 - `internal/contextstate`: the pure reducer, `ResolveRegistration` and the restore's comparison of a head with a record.
   It sits below the serving adapters and outside `infra`, so every reader of a context's records decides from one copy of these rules; catch-up imports it.

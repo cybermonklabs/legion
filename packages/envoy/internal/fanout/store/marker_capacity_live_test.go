@@ -92,9 +92,7 @@ func TestEveryStoredFanoutMarkerHasAnEmptyBodyWithinItsCapacity(t *testing.T) {
 					if len(msg.Data) != 0 {
 						t.Errorf("the stored %s marker at cap %d has %d body bytes, want none", got, contextCap, len(msg.Data))
 					}
-					// nats-server's file store keeps a message with a header as 22 + subject + 4 +
-					// header + body + 8 bytes (fileStoreMsgSize).
-					size := uint64(22 + len(msg.Subject) + 4 + headerBlockBytes(t, header) + len(msg.Data) + 8)
+					size := uint64(topology.StoredRecordBytes(len(msg.Subject), headerBlockBytes(t, header), len(msg.Data)))
 					if size > uint64(bound) {
 						t.Errorf("the stored %s marker at cap %d takes %d complete stored bytes, past %d", got, contextCap, size, bound)
 					}

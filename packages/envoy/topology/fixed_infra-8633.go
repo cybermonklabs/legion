@@ -39,10 +39,10 @@ const fanoutStateMaxValueBytes = max(
 	listenerwire.FanoutAuthorityStateMaxBytes,
 )
 
-// fanoutLivenessAge is FanoutLivenessBucket's age: twice the five seconds at which an owner renews
-// its partition's key, so one late renewal costs nothing and an owner silent for ten seconds no
-// longer reads as alive.
-const fanoutLivenessAge = 10 * time.Second
+// fanoutLivenessAge is FanoutLivenessBucket's age: three and a half times the two seconds at which
+// an owner renews its partition's key, so a renewal that lands up to five seconds late keeps the
+// key, and an owner silent for seven seconds no longer reads as alive.
+const fanoutLivenessAge = 7 * time.Second
 
 // FanoutStateFixedSettings declares FanoutStateBucket without capacity: one version of each key on
 // file storage at three replicas, no age limit, values up to the largest record's encoded maximum,
@@ -85,7 +85,7 @@ func FanoutLivenessFixedSettings() Store {
 			Replicas:     3,
 		},
 		Owner:  "INFRA-8633",
-		Source: "dispatch://INFRA-8633/spec#b-fanout-ops-replay (R7: readiness while every partition has an active owner); dispatch://INFRA-8633/artifact/plan-md, Names (the five-second liveness renewal and ten-second age) and task f-wire; capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
+		Source: "dispatch://INFRA-8633/spec#b-fanout-ops-replay (R7: readiness while every partition has an active owner); dispatch://INFRA-8633/artifact/plan-md, Names (the two-second liveness renewal and seven-second age) and task f-wire; capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
 	}
 }
 
@@ -320,7 +320,7 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 				native.GapKindStreamReplaced:     FanoutPerGapMarker,
 			},
 			Unresolved: "R_reg (confirmed registrations accumulated over 72 hours): the registration census count is unmeasured; R_ctx (new contexts accumulated over 72 hours, one context_unknown before each first commit): the new-context census count is unmeasured; R_rebuild (mailbox subjects written after each restore accumulated over 72 hours): restores and the mailboxes each writes are unmeasured; R_term (mailbox subjects written in each owner term accumulated over 72 hours, plus each in-place recovery that changes the mailbox identity): the deciding run's takeovers and deployment rollouts/failovers are unmeasured; R_gap (repository_withheld, retention and stream_replaced markers stored per mailbox accumulated over 72 hours): restores, retention passes and withheld sources, with the registered mailboxes each reaches, are unmeasured",
-			Source:     "every listenerwire.FanoutMarkerKinds kind, encoded by native.BuildFanoutMarkerHeader, has no body and a header bounded by native.CopyHeaderMaxBytes(cap); 22 + maximum session mailbox subject (2,006) + 4 + native.CopyHeaderMaxBytes(cap) + 8 = 6,843 + 65 * cap complete stored bytes; native.FanoutCopyTTL keeps each marker 72 hours; the marker part is 10 * (R_reg + R_ctx + R_rebuild + R_term + R_gap) * (6,843 + 65 * cap) bytes; R_gap counts every gap marker per mailbox with no session copy subtracted, since store's recoverCheckpoint and storeInRegistered store each recovery gap in every registered mailbox",
+			Source:     "every listenerwire.FanoutMarkerKinds kind, encoded by native.BuildFanoutMarkerHeader, has no body and a header bounded by native.CopyHeaderMaxBytes(cap); StoredRecordBytes of the maximum session mailbox subject (2,006 bytes) and that header, 22 + 2,006 + 4 + native.CopyHeaderMaxBytes(cap) + 8 = 6,843 + 65 * cap complete stored bytes, measured against the server by TestTheStoredSizeMatchesTheBytesTheServerStores; native.FanoutCopyTTL keeps each marker 72 hours; the marker part is 10 * (R_reg + R_ctx + R_rebuild + R_term + R_gap) * (6,843 + 65 * cap) bytes; R_gap counts every gap marker per mailbox with no session copy subtracted, since store's recoverCheckpoint and storeInRegistered store each recovery gap in every registered mailbox",
 		},
 		{
 			Store: fanoutNotificationsStream, Form: native.AuthorityRecordPrefix + "<owner>.<repo>", Count: FanoutPerWrite,
@@ -361,5 +361,18 @@ func fanoutMailboxMarkerStoredMaxBytes(contextCap int) (int, error) {
 		return 0, err
 	}
 	const mailboxSubjectMaxBytes = len(native.SessionMailboxPrefix) + native.NativeSessionIDMaxBytes + 1 + 64
-	return 22 + mailboxSubjectMaxBytes + 4 + header + 8, nil
+	return StoredRecordBytes(mailboxSubjectMaxBytes, header, 0), nil
+}
+
+// StoredRecordBytes is the bytes a stream's stored bytes count for one message whose subject,
+// header block and data are subject, header and data bytes long, header 0 for a message with no
+// header: nats-server's file store keeps it as one record of its length, sequence, time and
+// subject length, the subject, the header block's length where it has one, the block, the data and
+// a hash (fileStoreMsgSizeRaw, nats-server v2.15.4). A header block counts as the stream stores
+// it: NATS/1.0 and CRLF, a line and CRLF for each value, and a CRLF.
+func StoredRecordBytes(subject, header, data int) int {
+	if header == 0 {
+		return 22 + subject + data + 8
+	}
+	return 22 + subject + 4 + header + data + 8
 }

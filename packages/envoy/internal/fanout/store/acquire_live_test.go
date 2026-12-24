@@ -416,9 +416,9 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 }
 
 // An active owner writes its partition's liveness key, its holder and term, as Run starts, and
-// again five seconds later (LivenessEvery), which the fake clock it runs on shows armed and then
+// again two seconds later (LivenessEvery), which the fake clock it runs on shows armed and then
 // reaches with no wait; once the owner stops, Run returns its stop and renews nothing more.
-func TestAnActiveOwnerRenewsItsLivenessEveryFiveSeconds(t *testing.T) {
+func TestAnActiveOwnerRenewsItsLivenessEveryTwoSeconds(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
 	start := time.Date(2026, 12, 12, 4, 0, 0, 0, time.UTC)
@@ -432,23 +432,23 @@ func TestAnActiveOwnerRenewsItsLivenessEveryFiveSeconds(t *testing.T) {
 	go func() { ran <- a.Run(ctx) }()
 
 	first := w.awaitLiveness(t, p, 0)
-	fake.AwaitArmedAt(t, "the liveness renewal", start.Add(5*time.Second))
-	fake.Set(start.Add(5 * time.Second))
+	fake.AwaitArmedAt(t, "the liveness renewal", start.Add(2*time.Second))
+	fake.Set(start.Add(2 * time.Second))
 	renewed := w.awaitLiveness(t, p, first)
-	fake.AwaitArmedAt(t, "the next liveness renewal", start.Add(10*time.Second))
-	// The move to five seconds took the checkpoint's tick at one second too; its next is at six.
-	fake.AwaitArmedAt(t, "the next checkpoint tick", start.Add(6*time.Second))
+	fake.AwaitArmedAt(t, "the next liveness renewal", start.Add(4*time.Second))
+	// The move to two seconds took the checkpoint's tick at one second too; its next is at three.
+	fake.AwaitArmedAt(t, "the next checkpoint tick", start.Add(3*time.Second))
 
-	// B takes the key; A's state batch at six seconds is refused and A stops, before its next
+	// B takes the key; A's state batch at three seconds is refused and A stops, before its next
 	// renewal comes due.
 	b, _, _ := w.contender(t, 1, config(p, holderB))
 	takeKey(t, b)
 	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, w.source(t, p)), nil); err != nil {
 		t.Fatalf("A's progress: %v", err)
 	}
-	fake.Set(start.Add(6 * time.Second))
+	fake.Set(start.Add(3 * time.Second))
 	requireStop(t, "A's Run after B took the key", testwait.Receive(t, "A's Run to return its stop", ran), store.ErrStateWriteRefused)
-	fake.Set(start.Add(10 * time.Second))
+	fake.Set(start.Add(4 * time.Second))
 	if _, revision, _ := w.liveness(t, p); revision != renewed {
 		t.Fatalf("the stopped owner renewed its liveness: revision %d, want %d", revision, renewed)
 	}

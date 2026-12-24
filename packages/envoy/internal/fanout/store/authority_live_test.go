@@ -17,6 +17,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +32,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	cipherconfig "github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -646,6 +649,97 @@ func TestAFailedAndAHangingProjectReadFailOnlyThemselves(t *testing.T) {
 	requirePass(t, "a pass in which P01's read fails and P02's hangs", w.authorityRecords(t, after), owner.CopyFence(),
 		[]change{{"acme.pub", []string{"P03"}}},
 		[]listenerwire.CatchupPassProject{failedSince("P01", first), failedSince("P02", first), read("P03")})
+}
+
+func TestAnAuthorityPassRetriesCipherWithinItsBoundAndFailsOnlyTheUnreadableProject(t *testing.T) {
+	w := startWorld(t)
+	start := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	cfg := config(0, holderA)
+	cfg.Clock = fake
+	owner, _, _ := w.acquire(t, 0, cfg)
+	cipher := startCipher(t, "P01", "P02", "P03")
+	cipher.dispatch.answer("P01", "acme/one")
+	cipher.dispatch.answer("P02", "acme/two")
+	cipher.dispatch.answer("P03", "acme/three")
+	target, err := url.Parse(cipher.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := httputil.NewSingleHostReverseProxy(target)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	broker.Transport = transport
+	t.Cleanup(transport.CloseIdleConnections)
+	outage := unreadablekeysettest.Read(t).JSONRoute
+	var phase atomic.Int32
+	var finalReads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		project := r.URL.Query().Get("project")
+		switch phase.Load() {
+		case 1:
+			if project == "P01" && fake.Now().Before(start.Add(time.Second)) {
+				outage.Asking("1").Write(w)
+				return
+			}
+		case 2:
+			finalReads.Add(1)
+			if project == "P02" {
+				outage.Asking("10").Write(w)
+				return
+			}
+		}
+		broker.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	proxied := *cipher
+	proxied.url = server.URL
+	a := authorityWriter(t, owner, &proxied, store.AuthorityConfig{}, "P01", "P02", "P03")
+	after := w.lastSeq(t)
+	pass(t, a)
+	requirePass(t, "the initial authority", w.authorityRecords(t, after), owner.CopyFence(),
+		[]change{{"acme.one", []string{"P01"}}, {"acme.three", []string{"P03"}}, {"acme.two", []string{"P02"}}},
+		[]listenerwire.CatchupPassProject{read("P01"), read("P02"), read("P03")})
+
+	cipher.dispatch.answer("P01", "acme/new-one")
+	cipher.dispatch.answer("P03", "acme/new-three")
+	phase.Store(1)
+	after = w.lastSeq(t)
+	done := make(chan error, 1)
+	go func() { done <- a.Pass(testnats.Context(t)) }()
+	testwait.UntilBeforeAnswer(t, "Cipher's one-second retry wait", "the authority pass", done, func() ([]time.Time, bool) {
+		armed := fake.Armed()
+		return armed, slices.Contains(armed, start.Add(time.Second))
+	})
+	fake.Advance(time.Second)
+	if err := testwait.Receive(t, "the authority pass after Cipher recovers", done); err != nil {
+		t.Fatal(err)
+	}
+	second := requirePass(t, "the authority after the key-set wait", w.authorityRecords(t, after), owner.CopyFence(),
+		[]change{{"acme.one", nil}, {"acme.three", nil}, {"acme.new-one", []string{"P01"}}, {"acme.new-three", []string{"P03"}}},
+		[]listenerwire.CatchupPassProject{read("P01"), read("P02"), read("P03")})
+
+	cipher.dispatch.answer("P01", "acme/recovered")
+	cipher.dispatch.answer("P02", "acme/forbidden-until-read")
+	phase.Store(2)
+	after = w.lastSeq(t)
+	go func() { done <- a.Pass(testnats.Context(t)) }()
+	testwait.UntilBeforeAnswer(t, "Cipher's wait past the authority read bound", "the authority pass", done, func() ([]time.Time, bool) {
+		armed := fake.Armed()
+		bounds := 0
+		for _, at := range armed {
+			if at.Equal(start.Add(6 * time.Second)) {
+				bounds++
+			}
+		}
+		return armed, finalReads.Load() == 3 && slices.Contains(armed, start.Add(11*time.Second)) && bounds == 1
+	})
+	fake.Set(start.Add(6 * time.Second))
+	if err := testwait.Receive(t, "the authority pass at the unreadable project's bound", done); err != nil {
+		t.Fatal(err)
+	}
+	requirePass(t, "the bounded key-set outage beside successful projects", w.authorityRecords(t, after), owner.CopyFence(),
+		[]change{{"acme.new-one", nil}, {"acme.recovered", []string{"P01"}}},
+		[]listenerwire.CatchupPassProject{read("P01"), failedSince("P02", second), read("P03")})
 }
 
 // requireVisibilities fails the test unless records end in a pass record whose lines name each

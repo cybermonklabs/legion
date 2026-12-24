@@ -83,7 +83,7 @@ func startWorldOf(t *testing.T, partitions uint32, options fanouttest.Options, p
 	for p := range partitions {
 		durables = append(durables, scan.Durable(p))
 	}
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: partitions, Placement: placement})
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: partitions, Placement: placement, StoreRoom: options.StoreRoom})
 	ops := rig.ConnectOperators(t, 0)
 	options.Partitions = partitions
 	fanouttest.Stores(t, ops, options)

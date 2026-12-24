@@ -41,6 +41,7 @@ go_library(
         "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/serverwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
@@ -56,6 +57,7 @@ go_test(
         "actual_witness_faults_live_test.go",
         "actual_witness_live_test.go",
         "authority_live_test.go",
+        "authority_test.go",
         "backfill_live_test.go",
         "batch_live_test.go",
         "claim_test.go",
@@ -103,6 +105,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",

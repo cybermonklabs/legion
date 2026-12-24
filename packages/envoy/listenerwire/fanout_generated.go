@@ -97,9 +97,9 @@ const (
 	FanoutAuthorityStateMaxBytes = 1047552
 )
 
-// FanoutCheckpointCodecVersion is the version of FanoutCheckpoint's codec, which the role service
-// reads beside fan-out: 1, the first that ships, and each later change of the codec raises it by
-// one. Generated from FANOUT_CHECKPOINT_CODEC_VERSION.
+// FanoutCheckpointCodecVersion is the version of FanoutCheckpoint's codec, which
+// fanoutread.CopiedThrough reads beside fan-out: 1, the first that ships, and each later change of
+// the codec raises it by one. Generated from FANOUT_CHECKPOINT_CODEC_VERSION.
 const FanoutCheckpointCodecVersion = 2
 
 // The kinds of wake report on notifications.legion.wake, which the Legion daemon decodes,
@@ -222,11 +222,11 @@ type FanoutFence struct {
 // source, its first unlinked position and first withheld source, and the position of each of its
 // readers of envoy_presence and envoy_session_positions. Each position is a stream identity with a
 // sequence, written in the same batch as the state it covers and compared only under its own
-// identity. The role service reads it, with FanoutPartition, to release a sender notice only once
-// its partition's checkpoint passed it and no held source of the partition is at or below it.
-// Compatibility: a field added later is optional; a reader keeps each field it does not know in
-// Unknown and writes it back unchanged after its own fields when it writes the record again, and
-// refuses a record that lacks a required field.
+// identity. fanoutread.CopiedThrough reads it, with its lowest held source, to answer whether
+// fan-out has copied every source at or below a sequence. Compatibility: a field added later is
+// optional; a reader keeps each field it does not know in Unknown and writes it back unchanged
+// after its own fields when it writes the record again, and refuses a record that lacks a required
+// field.
 type FanoutCheckpoint struct {
 	// The identity of ENVOY_NOTIFICATIONS that source_seq is a sequence of.
 	SourceStreamID string `json:"source_stream_id"`
@@ -265,9 +265,9 @@ type FanoutCheckpoint struct {
 	LastPassAt time.Time `json:"last_pass_at,omitzero"`
 	// The identity of ENVOY_NOTIFICATIONS of the partition's lowest held source: the lowest hold
 	// position among the partition's held sessions, by sequence under the partition's current identity
-	// of the stream. Absent, with lowest_held_seq, when no source is held. A sender notice whose
-	// source identity differs from it counts as at or above the lowest held source, so a restore never
-	// makes the role service release a charge early.
+	// of the stream. Absent, with lowest_held_seq, when no source is held. fanoutread.CopiedThrough
+	// answers not yet while the pair names a source at or below the sequence it is asked about, or an
+	// identity of the stream other than its current one.
 	LowestHeldStreamID string `json:"lowest_held_stream_id,omitempty"`
 	// The lowest held source's sequence under lowest_held_stream_id.
 	LowestHeldSeq *uint64 `json:"lowest_held_seq,omitempty"`
@@ -394,7 +394,7 @@ type FanoutAuthorityState struct {
 }
 
 // FanoutLiveness is the value of the liveness bucket's key <partition>: the owner that renews it
-// every five seconds, under the bucket's ten-second age, so a readiness report knows each
+// every two seconds, under the bucket's seven-second age, so a readiness report knows each
 // partition's owner is alive. Compatibility: a field added later is optional; a reader keeps each
 // field it does not know in Unknown and writes it back unchanged after its own fields when it
 // writes the record again, and refuses a record that lacks a required field.

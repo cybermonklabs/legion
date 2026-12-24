@@ -1,0 +1,47 @@
+Control cadence-timer-after-contend of fanout-v-engine: the timer is armed only after contend
+returns, in both arms, so each liveness round takes the interval plus its read time.
+It must fail both subtests of TestLivenessRoundsKeepTheirCadenceWithoutOverlapOrBurst in each arm:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 150s -run '^TestLivenessRoundsKeepTheirCadenceWithoutOverlapOrBurst$' ./internal/fanout/scan/ ./internal/fanout/router/
+The next request starts at 1.4 s instead of 1 s after the 0.4 s read, and at 4.5 s instead of
+3.5 s after the 3.5 s read.
+
+--- a/packages/envoy/internal/fanout/scan/scan.go
++++ b/packages/envoy/internal/fanout/scan/scan.go
+@@ -470,16 +470,13 @@ func (a *Arm) Run(ctx context.Context) error {
+ 	}
+ 	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
+ 	clk := a.cfg.clock()
+-	next := clk.NewTimer(every)
+-	defer next.Stop()
+ 	for {
+ 		a.contend(ctx, liveness)
+ 		select {
+ 		case <-ctx.Done():
+ 			a.runs.Wait()
+ 			return nil
+-		case <-next.C():
++		case <-clk.After(every):
+ 		}
+-		next.Reset(every)
+ 	}
+ }
+--- a/packages/envoy/internal/fanout/router/arm.go
++++ b/packages/envoy/internal/fanout/router/arm.go
+@@ -132,16 +132,13 @@ func (a *Arm) Run(ctx context.Context) error {
+ 	}
+ 	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
+ 	clk := a.cfg.clock()
+-	next := clk.NewTimer(every)
+-	defer next.Stop()
+ 	for {
+ 		a.contend(ctx, liveness)
+ 		select {
+ 		case <-ctx.Done():
+ 			a.runs.Wait()
+ 			return nil
+-		case <-next.C():
++		case <-clk.After(every):
+ 		}
+-		next.Reset(every)
+ 	}
+ }

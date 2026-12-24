@@ -38,23 +38,20 @@ const holdFor = 20 * time.Second
 
 // inPlaceRelease is how long after the oldest of its owners' last liveness renewals the in-place
 // row releases its hold: past store.LivenessEvery, so the hold covers that owner's next renewal,
-// which fails, and 4 s within the liveness bucket's 10 s age.
-const inPlaceRelease = 6 * time.Second
+// which fails, and 4 s within the liveness bucket's 7 s age.
+const inPlaceRelease = 3 * time.Second
 
-// renewalAfterRelease is the bound within which an owner whose renewal failed under the hold renews
-// again once the hold is released: the storage connection's wait before its next connect (a second,
-// bus.Dial's ReconnectWait, and nats.go's jitter of up to a tenth of one), its handshake and the
-// renewal's round trip, with room for a loaded machine. It ends a second before the 4 s that remain
-// of the bucket's age at a release inPlaceRelease after the last renewal, so a renewal within it
-// never races the key's age, and a renewal made only at the next tick, store.LivenessEvery after the
-// failed one and so 4 s after the release, falls outside it.
-const renewalAfterRelease = 3 * time.Second
+// renewalAfterRelease is the bound within which each owner renews its liveness at its term again
+// once the hold is released. It ends half a second before the 4 s that remain of the bucket's age
+// at a release inPlaceRelease after the oldest's last renewal, so a renewal within it never races
+// the key's age.
+const renewalAfterRelease = 3500 * time.Millisecond
 
 // renewalSpread is the most the in-place row lets its owners' last renewals lie apart when its hold
 // starts, so the hold, which starts at the newest and ends inPlaceRelease after the oldest, covers
-// the oldest's next renewal. Three owners that renew each store.LivenessEvery always have a newest
-// renewal within 3.33 s of an oldest one (alignRenewals).
-const renewalSpread = 3500 * time.Millisecond
+// the oldest's next renewal, store.LivenessEvery after it. Three owners that renew each
+// store.LivenessEvery always have a newest renewal within 1.33 s of an oldest one (alignRenewals).
+const renewalSpread = 1500 * time.Millisecond
 
 // holdQuiet is why a hold test holds the arm's run quiet through the hold.
 const holdQuiet = "the hold lasts as long as the test holds it, and nothing the arm does under it but its run's return says that it stopped"

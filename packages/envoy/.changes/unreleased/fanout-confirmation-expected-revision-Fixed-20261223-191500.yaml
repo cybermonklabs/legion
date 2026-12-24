@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Fan-out's confirmation of a registration names `expected_revision`, the head
+  key revision its write is conditional on, so catch-up's scan reads the
+  confirmed head as matching the head before it.
+time: 2026-12-23T19:15:00Z
+custom:
+  Issue: INFRA-8633

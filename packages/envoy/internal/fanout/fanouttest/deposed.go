@@ -31,6 +31,45 @@ const StateStream = "KV_" + topology.FanoutStateBucket
 // StateSubject is key's subject in envoy_fanout.
 func StateSubject(key string) string { return "$KV." + topology.FanoutStateBucket + "." + key }
 
+// AddUnknownCheckpointField rewrites slot's checkpoint as the operator of envoy_fanout's account,
+// with the field name holding value, compact JSON, as a checkpoint written by a later release
+// that declares a field this one does not know holds it.
+func AddUnknownCheckpointField(t testing.TB, ops Operators, slot uint32, name, value string) {
+	t.Helper()
+	state, err := ops.JetStream(StateStream).KeyValue(testnats.Context(t), topology.FanoutStateBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", topology.FanoutStateBucket, err)
+	}
+	key := store.CheckpointKey(slot)
+	entry, err := state.Get(testnats.Context(t), key)
+	if err != nil {
+		t.Fatalf("read the checkpoint %s: %v", key, err)
+	}
+	checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](entry.Value())
+	if err != nil {
+		t.Fatalf("decode the checkpoint %s: %v", key, err)
+	}
+	checkpoint.Unknown = listenerwire.FanoutUnknown{name: value}
+	data, err := listenerwire.EncodeFanout(checkpoint)
+	if err != nil {
+		t.Fatalf("encode the checkpoint %s with %s: %v", key, name, err)
+	}
+	if _, err := state.Update(testnats.Context(t), key, data, entry.Revision()); err != nil {
+		t.Fatalf("rewrite the checkpoint %s with %s: %v", key, name, err)
+	}
+}
+
+// LeaderCheckpoint is slot's checkpoint as envoy_fanout's leader holds it now.
+func LeaderCheckpoint(t testing.TB, ops Operators, slot uint32) listenerwire.FanoutCheckpoint {
+	t.Helper()
+	key := store.CheckpointKey(slot)
+	checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](LastOn(t, ops.Leader(StateStream), StateStream, StateSubject(key)).Data)
+	if err != nil {
+		t.Fatalf("decode the checkpoint %s: %v", key, err)
+	}
+	return checkpoint
+}
+
 // MessageGet is the subject of a stream message get of stream.
 func MessageGet(stream string) string { return "$JS.API.STREAM.MSG.GET." + stream }
 

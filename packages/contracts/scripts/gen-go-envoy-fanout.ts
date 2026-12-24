@@ -297,9 +297,9 @@ const (
 	FanoutAuthorityStateMaxBytes = ${FANOUT_AUTHORITY_STATE_MAX_BYTES}
 )
 
-// FanoutCheckpointCodecVersion is the version of FanoutCheckpoint's codec, which the role service
-// reads beside fan-out: 1, the first that ships, and each later change of the codec raises it by
-// one. Generated from FANOUT_CHECKPOINT_CODEC_VERSION.
+// FanoutCheckpointCodecVersion is the version of FanoutCheckpoint's codec, which
+// fanoutread.CopiedThrough reads beside fan-out: 1, the first that ships, and each later change of
+// the codec raises it by one. Generated from FANOUT_CHECKPOINT_CODEC_VERSION.
 const FanoutCheckpointCodecVersion = ${FANOUT_CHECKPOINT_CODEC_VERSION}
 
 ${renderWakeReport()}

@@ -1,0 +1,29 @@
+Control serial-step-1-reads of fanout-v-engine: a contender sends its step-1 reads one after
+another, each once the read before it is answered: the owner key's read, each fence's leader read,
+then the checkpoint's. On a link that adds 45 ms to each round trip, those reads go out serially.
+It must fail TestATakeoverSendsItsIndependentReadsTogether, and the takeover-window check of the
+"reads each second, a leftover, one answer lost" row of
+TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestATakeoverSendsItsIndependentReadsTogether$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_a_leftover,_one_answer_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/contender.go
++++ b/packages/envoy/internal/fanout/store/contender.go
+@@ -303,13 +303,17 @@
+ 		reads.Go(func() {
+ 			ownerRead, ownerErr = bus.ReadSubjectMessage(ctx, c.h.api, stateStream, stateSubject(key), guardWriter)
+ 		})
++		// Control serial-step-1-reads: each step-1 read is sent once the read before it is answered.
++		reads.Wait()
+ 		for i, f := range fences {
+ 			reads.Go(func() { versions[i], errs[i] = currentVersion(ctx, c.h.client, f) })
++			reads.Wait()
+ 		}
+ 		base := len(fences)
+ 		reads.Go(func() {
+ 			c.openingCheckpoint, errs[base] = readCheckpoint(ctx, c.h, logger(c.cfg), c.cfg.Partition)
+ 		})
++		reads.Wait()
+ 		reads.Go(func() { c.openingNotifications, errs[base+1] = c.h.status(ctx, bus.Stream, "") })
+ 		reads.Go(func() { c.openingMailboxes, errs[base+2] = c.h.status(ctx, native.MailboxStream, "") })
+ 		reads.Go(func() { stateStatus, errs[base+3] = c.h.status(ctx, stateStream, "") })

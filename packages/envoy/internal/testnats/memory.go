@@ -4,6 +4,8 @@ package testnats
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -46,6 +48,21 @@ func StartClusterOnMemoryFilesystem(t testing.TB, n int) *Cluster {
 	return cluster
 }
 
+// StartClusterConfigOnMemoryFilesystem is StartClusterConfig with every member's directory, and
+// with it its JetStream store, made under /dev/shm and removed when the test ends, as
+// StartClusterOnMemoryFilesystem makes them. A row that bounds its wall-clock time on these servers'
+// answers must not also time a disk that other pods share: a write-back or a sync there can hold a
+// store write, and every answer that waits on it, for most of a second. Before it starts a member it
+// fails the test unless /dev/shm is a memory filesystem with room bytes free (requireMemoryRoom).
+func StartClusterConfigOnMemoryFilesystem(t testing.TB, n int, config string, room uint64) *Cluster {
+	t.Helper()
+	requireMemoryFilesystem(t, memoryRoot)
+	requireMemoryRoom(t, memoryRoot, room)
+	cluster := noFileStoreLimit.startCluster(t, memoryRoot, n, config)
+	cluster.awaitInitial(t)
+	return cluster
+}
+
 // StartClusterWithCalloutOnMemoryFilesystem is StartClusterWithCallout with its file stores under
 // /dev/shm, subject to the same filesystem check as StartClusterOnMemoryFilesystem.
 func (l FileStoreLimit) StartClusterWithCalloutOnMemoryFilesystem(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
@@ -53,6 +70,20 @@ func (l FileStoreLimit) StartClusterWithCalloutOnMemoryFilesystem(t testing.TB, 
 	l.require(t)
 	requireMemoryFilesystem(t, memoryRoot)
 	return l.startClusterWithCallout(t, memoryRoot, n, keys, static...)
+}
+
+// StoreInMemory answers nil when dir, a member's store directory (Server.StoreDir), is under
+// /dev/shm on a memory filesystem, tmpfs or ramfs (memoryFilesystem), as each store of a
+// cluster StartClusterConfigOnMemoryFilesystem started is, and otherwise where dir is.
+func StoreInMemory(dir string) error {
+	rel, err := filepath.Rel(memoryRoot, filepath.Clean(dir))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return fmt.Errorf("%s is not under %s", dir, memoryRoot)
+	}
+	if err := memoryFilesystem(dir); err != nil {
+		return fmt.Errorf("%s %v", dir, err)
+	}
+	return nil
 }
 
 // requireMemoryFilesystem fails t, naming path and what it found there, unless path is on a

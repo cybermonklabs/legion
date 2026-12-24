@@ -198,6 +198,7 @@ go_library(
 go_test(
     name = "fanouttest_test",
     srcs = [
+        "loss_live_test.go",
         "permissions_live_test.go",
         "readers_live_test.go",
         "stores_live_test.go",
@@ -213,6 +214,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/scan",
+        "//packages/envoy/internal/fanout/store",
         "//packages/envoy/internal/nativeaccounts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",

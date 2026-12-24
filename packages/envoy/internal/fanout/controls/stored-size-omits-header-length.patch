@@ -1,0 +1,16 @@
+Control stored-size-omits-header-length of fanout-v-bench-run, the capacity rows' stored-size
+formula: topology.StoredRecordBytes leaves out the 4-byte length the file store keeps before a
+message's header block, so every record with a header counts 4 bytes short of what the stream
+stores, and a marker's capacity row with it.
+It must fail TestTheStoredSizeMatchesTheBytesTheServerStores:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheStoredSizeMatchesTheBytesTheServerStores$' ./topology/
+
+--- a/packages/envoy/topology/fixed_infra-8633.go
++++ b/packages/envoy/topology/fixed_infra-8633.go
+@@ -374,5 +374,5 @@ func StoredRecordBytes(subject, header, data int) int {
+ 	if header == 0 {
+ 		return 22 + subject + data + 8
+ 	}
+-	return 22 + subject + 4 + header + data + 8
++	return 22 + subject + header + data + 8 // Control stored-size-omits-header-length.
+ }

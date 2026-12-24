@@ -90,9 +90,9 @@ func (w *world) requireOwnerKeyBesideCheckpoint(t *testing.T, partition uint32, 
 }
 
 // shortLivenessAge is the liveness bucket's age in a test whose replica takes a slot once a crashed
-// or stopped owner's key ages out. Its owners renew each half of it
-// (fanouttest.Options.LivenessEvery), as the fixed 10 s age holds two 5 s renewals, so a renewal
-// may land up to 2 s late, twice fanouttest.RenewalSlack, and the key still holds.
+// or stopped owner's key ages out. Its owners renew in the proportion of store.LivenessEvery to the
+// fixed 7 s age (fanouttest.Options.LivenessEvery), each 1.14 s, so a renewal may land up to 2.86 s
+// late, well past fanouttest.RenewalSlack, and the key still holds.
 const shortLivenessAge = 4 * time.Second
 
 // shortCheckpointEvery is the checkpoint interval of a replica whose commits a test waits for, or

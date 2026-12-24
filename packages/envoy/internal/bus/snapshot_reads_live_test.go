@@ -13,6 +13,7 @@ import (
 )
 
 func TestDirectMultiLastRequiresExactlyItsSubjectsAndTerminator(t *testing.T) {
+	t.Parallel()
 	client, js := subjectStream(t, "SNAPSHOT", "snapshot.>")
 	storeMessage(t, js, "snapshot.a", nil, "A")
 	witness := storeMessage(t, js, "snapshot.checkpoint", nil, "W")
@@ -34,6 +35,7 @@ func TestDirectMultiLastRequiresExactlyItsSubjectsAndTerminator(t *testing.T) {
 
 // The real server's 100,000-subject page size is not replaced with a test cap.
 func TestSnapshotListingChecksEveryRealServerPage(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	_, js := streamOn(t, uri, jetstream.StreamConfig{
 		Name: "PAGED_SNAPSHOT", Subjects: []string{"snapshot.>"}, Storage: jetstream.MemoryStorage,

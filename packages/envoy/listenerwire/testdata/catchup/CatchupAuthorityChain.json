@@ -6,9 +6,7 @@
       "name": "a validation record on a subject that held no message",
       "type": "CatchupRepositoryAuthorityRecord",
       "seq": 5,
-      "validation": [
-        "0"
-      ],
+      "validation": ["0"],
       "body": "",
       "want": {
         "validation": true,
@@ -19,9 +17,7 @@
       "name": "a validation record naming the message just before it",
       "type": "CatchupRepositoryAuthorityRecord",
       "seq": 5,
-      "validation": [
-        "4"
-      ],
+      "validation": ["4"],
       "body": "",
       "want": {
         "validation": true,
@@ -32,9 +28,7 @@
       "name": "a validation record on the pass subject",
       "type": "CatchupPassRecord",
       "seq": 9,
-      "validation": [
-        "7"
-      ],
+      "validation": ["7"],
       "body": "",
       "want": {
         "validation": true,
@@ -89,9 +83,7 @@
       "name": "a validation record whose body is {}",
       "type": "CatchupRepositoryAuthorityRecord",
       "seq": 5,
-      "validation": [
-        "4"
-      ],
+      "validation": ["4"],
       "body": "{}",
       "want": null
     },
@@ -99,9 +91,7 @@
       "name": "a validation header beside an authority record",
       "type": "CatchupRepositoryAuthorityRecord",
       "seq": 5,
-      "validation": [
-        "4"
-      ],
+      "validation": ["4"],
       "body": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"]}]}",
       "want": null
     },
@@ -109,10 +99,7 @@
       "name": "two validation header values",
       "type": "CatchupRepositoryAuthorityRecord",
       "seq": 5,
-      "validation": [
-        "4",
-        "4"
-      ],
+      "validation": ["4", "4"],
       "body": "",
       "want": null
     },
@@ -120,9 +107,7 @@
       "name": "a validation value with a leading zero",
       "type": "CatchupRepositoryAuthorityRecord",
       "seq": 5,
-      "validation": [
-        "04"
-      ],
+      "validation": ["04"],
       "body": "",
       "want": null
     },
@@ -130,9 +115,7 @@
       "name": "a negative validation value",
       "type": "CatchupRepositoryAuthorityRecord",
       "seq": 5,
-      "validation": [
-        "-1"
-      ],
+      "validation": ["-1"],
       "body": "",
       "want": null
     },
@@ -140,9 +123,7 @@
       "name": "a validation value with a plus sign",
       "type": "CatchupPassRecord",
       "seq": 5,
-      "validation": [
-        "+3"
-      ],
+      "validation": ["+3"],
       "body": "",
       "want": null
     },
@@ -150,9 +131,7 @@
       "name": "an empty validation value",
       "type": "CatchupRepositoryAuthorityRecord",
       "seq": 5,
-      "validation": [
-        ""
-      ],
+      "validation": [""],
       "body": "",
       "want": null
     },
@@ -160,9 +139,7 @@
       "name": "a validation value equal to its own sequence",
       "type": "CatchupRepositoryAuthorityRecord",
       "seq": 5,
-      "validation": [
-        "5"
-      ],
+      "validation": ["5"],
       "body": "",
       "want": null
     },
@@ -170,9 +147,7 @@
       "name": "a validation value above its own sequence",
       "type": "CatchupPassRecord",
       "seq": 5,
-      "validation": [
-        "6"
-      ],
+      "validation": ["6"],
       "body": "",
       "want": null
     },

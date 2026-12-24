@@ -1,0 +1,29 @@
+Control takeover-reverses-fence-installs of fanout-v-bench-run: both arms install the
+mailbox fence before the copy fence. Each install can succeed, but the takeover trace
+must reject their reversed dependency order.
+It must fail TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -287,7 +287,7 @@
+ // nothing again (undecided), then Start.
+ func (a *Acquisition) activate(ctx context.Context) (*Partition, error) {
+-	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence, a.InstallControlFence} {
++	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallMailboxFence, a.InstallCopyFence, a.InstallControlFence} {
+ 		if err := step(ctx); err != nil {
+ 			return nil, err
+ 		}
+ 	}
+--- a/packages/envoy/internal/fanout/router/owner.go
++++ b/packages/envoy/internal/fanout/router/owner.go
+@@ -113,7 +113,7 @@
+ // nothing again each retry interval (store.ErrUndecided), then Start.
+ func (a *OwnerAcquisition) activate(ctx context.Context) (*Owner, error) {
+-	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence, a.InstallControlFence} {
++	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallMailboxFence, a.InstallCopyFence, a.InstallControlFence} {
+ 		if err := step(ctx); err != nil {
+ 			return nil, err
+ 		}
+ 	}

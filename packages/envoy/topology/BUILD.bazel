@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
 
@@ -28,6 +28,7 @@ go_test(
         "fixed_infra-8632_test.go",
         "fixed_infra-8633_live_test.go",
         "fixed_infra-8633_test.go",
+        "stored_size_live_test.go",
         "topology_test.go",
     ],
     data = glob(["testdata/**"]),
@@ -44,6 +45,18 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "topology_natslive_test",
+    of = "topology_test",
+    deadline = 300,
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 

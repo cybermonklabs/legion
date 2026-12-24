@@ -203,9 +203,8 @@ const jetStreamInfo = jetStreamAPI + "INFO"
 // holding fan-out's users:
 //
 //   - fan-out's (fanoutCrossings), from the account that holds each store, and jetStreamInfo;
-//   - the role-service stand-in's role mailbox copies and sender notices, into RoleAccount, and,
-//     an Addition, its read of each partition's checkpoint in envoy_fanout, checkpoint.<partition>,
-//     where it reads the lowest held source, and jetStreamInfo;
+//   - the role-service stand-in's role mailbox copies and sender notices, into RoleAccount, and
+//     jetStreamInfo;
 //   - the writer's publishes into every store it stands in for, into ServingAccount: each subject
 //     of ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES, and the keys of envoy_context_records,
 //     envoy_presence, envoy_session_positions and envoy_transfers;
@@ -217,13 +216,11 @@ const jetStreamInfo = jetStreamAPI + "INFO"
 // Every publish and request whose answer comes back crosses as a service import; no stream export
 // carries a write into a store account.
 func Crossings(fanoutAccount string, durables []string, partitions uint32, placement Placement) []Crossing {
-	state := "KV_" + topology.FanoutStateBucket
 	crossings := fanoutCrossings(fanoutAccount, durables, partitions, placement)
 	crossings = append(crossings,
 		Crossing{Into: fanoutAccount, From: NotificationsAccount, Subject: jetStreamInfo, Ungranted: true},
 		Crossing{Into: RoleAccount, From: placement.Of(native.MailboxStream), Subject: native.RoleMailboxPrefix + ">"},
 		Crossing{Into: RoleAccount, From: placement.Of(bus.Stream), Subject: bus.KeptTopicPrefix + "session.>"},
-		Crossing{Into: RoleAccount, From: placement.Of(state), Subject: jetStreamAPI + "DIRECT.GET." + state + ".$KV." + topology.FanoutStateBucket + ".checkpoint.*", Addition: true},
 		Crossing{Into: RoleAccount, From: NotificationsAccount, Subject: jetStreamInfo, Ungranted: true},
 	)
 	for _, subject := range NotificationsSubjects() {

@@ -1,19 +1,27 @@
-Control delete-waits-js-timeout of fanout-v-engine: a fence delete waits for its answer as long as
-JetStream's default request timeout, five seconds, not 0.7 s, so the lost answer to a takeover's
-delete of a leftover takes five seconds.
+Control delete-waits-js-timeout of fanout-v-engine: a fence delete waits eight seconds for its
+answer, longer than JetStream's default request timeout of five, not 0.7 s, so the lost answer to a
+takeover's delete of a leftover takes eight seconds.
 It must fail the "reads each second, a leftover, one answer lost" row in both arms:
   go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_a_leftover,_one_answer_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -260,7 +260,9 @@ func deleteBySequence(ctx context.Contex
+@@ -6,6 +6,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"time"
+ 
+ 	"github.com/nats-io/nats.go/jetstream"
+ 
+@@ -290,7 +291,9 @@
  	if err != nil {
  		return err
  	}
 -	ctx, cancel := context.WithTimeout(ctx, DeleteTimeout)
-+	// Control delete-waits-js-timeout: a delete waits for its answer as long as JetStream's
-+	// default request timeout, five seconds, not DeleteTimeout.
-+	ctx, cancel := bounded(ctx, js)
++	// Control delete-waits-js-timeout: a delete waits eight seconds for its answer, longer than
++	// JetStream's default request timeout of five, not DeleteTimeout.
++	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
  	defer cancel()
  	reply, err := js.Conn().RequestWithContext(ctx, "$JS.API.STREAM.MSG.DELETE."+stream, body)
  	if err != nil {

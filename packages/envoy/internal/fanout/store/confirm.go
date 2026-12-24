@@ -30,9 +30,11 @@ var ErrUnconfirmed = errors.New("store: the head key settles no position of the 
 //
 // The confirmation is the same head with src's own position, src.Seq and native.RegistrationStream
 // of src.StreamID, and, since it rewrites the registration's commit record, rec.Revision as the
-// revision of the registration's identity and its change's where the head names none, every other
-// member kept, lost included, written on the head key of envoy_context_records conditional on
-// rec.Revision, the registration's revision, with no Nats-Msg-Id, no landing check and no sync
+// revision of the registration's identity and its change's where the head names none, and as the
+// head's expected_revision, the revision its write expects, which catch-up's scan compares with
+// the head before it; every other member kept, lost included, written on the head key of
+// envoy_context_records conditional on rec.Revision, the registration's revision, with no
+// Nats-Msg-Id, no landing check and no sync
 // (bus.Client.PublishIfLastSubjectSequence). A write the stream refuses for any other cause, the
 // bucket's stream full among them, is its error: the caller holds the source and confirms it again
 // on the same revision, so the confirmation is stored before the registration applies.
@@ -76,6 +78,7 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 			own.Change.Identity.Revision = &commit
 		}
 	}
+	own.ExpectedRevision = rec.Revision
 	value, err := listenerwire.EncodeCatchup(own)
 	if err != nil {
 		return nil, err

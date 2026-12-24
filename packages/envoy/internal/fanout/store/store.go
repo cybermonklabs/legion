@@ -165,11 +165,11 @@ const (
 	// batch it committed covers it.
 	CheckpointEvery = time.Second
 	// LivenessEvery is how often an owner renews its partition's liveness key, which its bucket
-	// forgets ten seconds after the last write (topology.FanoutLivenessFixedSettings).
-	LivenessEvery = 5 * time.Second
+	// forgets seven seconds after the last write (topology.FanoutLivenessFixedSettings).
+	LivenessEvery = 2 * time.Second
 	// LivenessReadEvery is how often a contender reads each partition's liveness key. An owner that
-	// crashes right after a renewal is seen within the bucket's ten seconds and one read, 11 s,
-	// which leaves a takeover room inside the 15 s in which each partition of a lost replica resumes.
+	// crashes right after a renewal is seen within the bucket's seven seconds and one read, 8 s,
+	// which leaves a takeover 7 s of the 15 s in which each partition of a lost replica resumes.
 	LivenessReadEvery = time.Second
 	// DeleteTimeout is how long a fence delete waits for its answer before it is sent again. An
 	// answer slower than it counts as lost (MaxLostDeleteAnswers), so it must stay above the
@@ -184,10 +184,11 @@ const (
 // each cost it a DeleteTimeout: deletes sent before a store, of a crashed owner's leftover, and
 // deletes sent again because no answer came, together. The delete of the version a takeover's
 // store replaced comes after the partition's first copy, and costs the takeover nothing. After an
-// 11 s detection, the 15 s bound less 1.6 to 2.3 s for the takeover's other round trips, as
+// 8 s detection, the 15 s bound less 1.6 to 2.3 s for the takeover's other round trips, as
 // measured at the benchmark rig's 45 ms round trip (its reads at the streams' leaders, its
 // owner-key and fence writes, and its copy writer's and readers' openings), holds two whole
-// DeleteTimeouts, so a takeover that meets a leftover and a lost answer still resumes within it.
+// DeleteTimeouts with at least 3 s to spare, so a takeover that meets a leftover and a lost answer
+// still resumes within it.
 // Past it NATS is not answering (ErrUnavailable): a delete before a store that gets no answer
 // twice is past it, and the install stores nothing beside the version it could not delete.
 const MaxLostDeleteAnswers = 2

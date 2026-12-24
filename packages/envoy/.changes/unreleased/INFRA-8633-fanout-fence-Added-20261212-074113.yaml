@@ -11,7 +11,7 @@ body: |-
   writes its state and checkpoint in one NATS atomic batch conditional on the owner key's revision,
   commits at least once a second, acknowledges no source above its accepted checkpoint, reads the
   sources an earlier owner's pull holds directly, refreshes both fences every day, and renews its
-  liveness every five seconds. A refused state batch, a failed fence write and a refused activation
+  liveness every two seconds. A refused state batch, a failed fence write and a refused activation
   stop the owner, its pulls and its acknowledgements, with a typed error.
 time: 2026-12-12T07:41:13Z
 custom:

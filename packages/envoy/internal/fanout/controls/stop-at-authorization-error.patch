@@ -7,8 +7,7 @@ It must fail TestAWriterHoldLongerThanTheLivenessAgeEndsWithEveryPartitionOwnedA
 
 --- a/packages/envoy/internal/fanout/scan/scan.go
 +++ b/packages/envoy/internal/fanout/scan/scan.go
-@@ -448,6 +448,11 @@
- 	clk := a.cfg.clock()
+@@ -476,5 +476,10 @@
  	for {
  		a.contend(ctx, liveness)
 +		// Control stop-at-authorization-error: the arm stops at the server's refusal of its
@@ -21,8 +20,7 @@ It must fail TestAWriterHoldLongerThanTheLivenessAgeEndsWithEveryPartitionOwnedA
  			a.runs.Wait()
 --- a/packages/envoy/internal/fanout/router/arm.go
 +++ b/packages/envoy/internal/fanout/router/arm.go
-@@ -116,6 +116,11 @@
- 	clk := a.cfg.clock()
+@@ -138,5 +138,10 @@
  	for {
  		a.contend(ctx, liveness)
 +		// Control stop-at-authorization-error: the arm stops at the server's refusal of its
