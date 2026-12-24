@@ -33,7 +33,19 @@ def row(
     return "\t".join(fields) + "\n"
 
 
-def rule(label=LABEL, *, size=None, timeout=None, deadline=None, tags=(), shards=1):
+def rule(
+    label=LABEL,
+    *,
+    size=None,
+    timeout=None,
+    deadline=None,
+    tags=(),
+    shards=1,
+    srcs=(),
+    args=(),
+    data=(),
+    env=(),
+):
     attrs = [
         {"name": name, "stringValue": value}
         for name, value in (("size", size), ("timeout", timeout))
@@ -44,6 +56,13 @@ def rule(label=LABEL, *, size=None, timeout=None, deadline=None, tags=(), shards
     attrs.extend(
         (
             {"name": "tags", "stringListValue": list(tags)},
+            {"name": "srcs", "stringListValue": list(srcs)},
+            {"name": "args", "stringListValue": list(args)},
+            {"name": "data", "stringListValue": list(data)},
+            {
+                "name": "env",
+                "stringDictValue": [{"key": k, "value": v} for k, v in env],
+            },
             {"name": "shard_count", "intValue": shards},
         )
     )
@@ -168,6 +187,74 @@ class SizeRatchetTest(unittest.TestCase):
             [rule(MOVED)],
             row(MOVED, deadline=None),
             errors=("exception added after the change base",),
+        )
+
+    def test_only_manifest_fast_checks_receive_the_moderate_budget(self):
+        catalog = Path("tests/models/manifest.json")
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(catalog.unlink)
+        runner = "//bazel/tools:with-tools.sh"
+        checkout = "//bazel/sh:checkout.sh"
+        model_args = (
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            "sample",
+        )
+        wrapper = {
+            "srcs": ("//bazel/sh:deadline.sh",),
+            "args": ("300", f"$(rootpath {runner})", *model_args),
+            "data": (runner, checkout, "//tools/models/cmd/models:models"),
+            "env": (("LEGION_WRAPPED_TEST", f"$(rlocationpath {checkout})"),),
+        }
+        for limit, extra, accepted in (
+            ("5m", {}, True),
+            ("4m59.5s", {}, True),
+            ("5m1ns", {}, False),
+            ("0s", {}, False),
+            ("5m", {"args": wrapper["args"][:-1] + ("unlisted",)}, False),
+            ("5m", {"args": wrapper["args"] + ("deep",)}, False),
+            ("5m", {"srcs": ("//pkg:other.sh",)}, False),
+            ("5m", {"env": ()}, False),
+            ("5m", {"shards": 2}, False),
+        ):
+            with self.subTest(limit=limit, extra=extra):
+                catalog.write_text(
+                    json.dumps(
+                        {
+                            "schema": 1,
+                            "models": [
+                                {
+                                    "id": "sample",
+                                    "kind": "lean",
+                                    "depths": {"ci": {"limit": limit}},
+                                }
+                            ],
+                        }
+                    )
+                )
+                self.check(
+                    [
+                        rule(
+                            MOVED,
+                            size="small",
+                            timeout="moderate",
+                            deadline=300,
+                            **(wrapper | extra),
+                        )
+                    ],
+                    errors=()
+                    if accepted
+                    else (
+                        "unlisted test budget (small, moderate, 300)",
+                        *(("unlisted shard_count 2",) if extra.get("shards") else ()),
+                    ),
+                )
+        self.check(
+            [rule(MOVED, size="small", timeout="moderate", deadline=300)],
+            errors=("unlisted test budget (small, moderate, 300)",),
         )
 
     def test_moves_and_splits_can_only_reuse_a_removed_budget(self):
