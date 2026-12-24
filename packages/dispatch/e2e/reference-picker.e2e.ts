@@ -23,6 +23,7 @@ import { DOCUMENT_PAGES, savedDocument } from "./document-pages";
 import { doorRowsFault } from "./door-rows";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { drawer, peekTrigger } from "./inbox-drawer";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { editTitleButton, issueHeader } from "./issue-page-p";
@@ -763,7 +764,9 @@ test("each box the writing list leaves without a picker opens none at any door",
     await expectNone("issue-title", issueTitle);
     await page.keyboard.press("Escape");
 
-    const card = page.locator(`[data-turn] [data-ask-card="${ask.id}"]`);
+    await page.goto("/agents");
+    await peekTrigger(page).click();
+    const card = drawer(page).locator(`[data-inbox-row="${ask.id}"] [data-ask-card="${ask.id}"]`);
     await expect(card).toBeVisible();
     await card.locator("[data-ask-menu-button]").click();
     await page.locator('[data-ask-menu] [data-ask-menu-item="rewrite-with-instructions"]').click();
