@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -3468,7 +3469,8 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	handler := &outboxFactHandler{}
-	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: quietLogger(), failed: make(chan error, 1)}
+	logged := &testlog.Buffer{}
+	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: slog.New(slog.NewJSONHandler(logged, nil))}
 	controller := supervise.Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 2}
 	for _, state := range []supervise.ClaimState{supervise.StateReady, supervise.StateFailed} {
 		controller.State = state
@@ -3480,10 +3482,8 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 	if got := handler.facts(); len(got) != 0 {
 		t.Fatalf("workflow facts = %#v, want none for the controller", got)
 	}
-	select {
-	case err := <-w.failed:
-		t.Fatalf("the workflow failed on the controller's terminal state: %v", err)
-	default:
+	if unapplied := jsonLines(t, logged, terminalUnappliedLine); len(unapplied) != 0 {
+		t.Fatalf("the controller's terminal states were left unapplied as workflow facts: %+v", unapplied)
 	}
 }
 

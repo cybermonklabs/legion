@@ -158,7 +158,9 @@ func Open(t testing.TB) *store.Store {
 // left them, and the later Migrate a test runs over one builds and drops none either. It closes
 // its pool before it returns, so the build is left with no connection.
 func migrateWithThisTree(databaseURL string) error {
-	if err := migrateWith(databaseURL, store.Migrations()); err != nil {
+	if err := migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
+		return database.Migrate(ctx)
+	}); err != nil {
 		return err
 	}
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
@@ -172,15 +174,15 @@ func migrateWithThisTree(databaseURL string) error {
 	})
 }
 
-// migrateWith migrates the database databaseURL names with this tree's runner over set, a
-// directory laid out as the embedded one (store.Store.MigrateSet), and then runs each of
-// templateSteps on it, in order: a build of Open's template, over the embedded set
-// (migrateWithThisTree), OpenAtSendRequestKeyColumn's template, and the question revision
-// templates, over the sets of their database histories. It closes its pool before it returns, so
-// the database is left with no connection.
 func migrateWith(databaseURL string, set fs.FS) error {
+	return migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
+		return database.MigrateSet(ctx, set)
+	})
+}
+
+func migrateThen(databaseURL string, migrate func(ctx context.Context, database *store.Store) error) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		if err := database.MigrateSet(ctx, set); err != nil {
+		if err := migrate(ctx, database); err != nil {
 			return err
 		}
 		for _, step := range templateSteps {

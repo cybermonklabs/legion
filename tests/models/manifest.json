@@ -1389,6 +1389,144 @@
         }
       },
       "inputs": []
+    },
+    {
+      "id": "dispatch-intake",
+      "kind": "quint",
+      "protocol": "This model covers how Dispatch's status changes reach the Legion daemon: Dispatch's event log and publisher, the notification stream, the daemon's durable Dispatch consumer and stored position, the give-up of a failing message, the failure sweep, and the issue reconcile that reads a lost event's issue again.",
+      "owner": "INFRA-3570",
+      "dir": "tests/models/dispatch-intake",
+      "code": [
+        "packages/daemon/internal/daemon/issue_reconcile.go",
+        "packages/daemon/internal/intake/consume.go",
+        "packages/daemon/internal/intake/giveup.go",
+        "packages/daemon/internal/workflow/engine_dispatch.go",
+        "packages/envoy/internal/dispatch/api/status_change.go"
+      ],
+      "quint": { "main": "dispatch_intake_checks.qnt", "module": "dispatch_intake_ci", "tests": [] },
+      "properties": [
+        { "name": "everyChangeReaches", "kind": "hold" },
+        { "name": "appliedOnce", "kind": "hold" },
+        { "name": "reopenReached", "kind": "witness" },
+        { "name": "giveUpRepaired", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "give-up-without-re-read",
+          "patch": "tests/models/dispatch-intake/faults/give-up-without-re-read.patch",
+          "violates": "everyChangeReaches"
+        },
+        {
+          "name": "gap-without-re-read",
+          "patch": "tests/models/dispatch-intake/faults/gap-without-re-read.patch",
+          "violates": "everyChangeReaches"
+        },
+        {
+          "name": "ancestor-without-event",
+          "patch": "tests/models/dispatch-intake/faults/ancestor-without-event.patch",
+          "violates": "everyChangeReaches"
+        },
+        {
+          "name": "level-re-read-keeps-the-sequence",
+          "patch": "tests/models/dispatch-intake/faults/level-re-read-keeps-the-sequence.patch",
+          "violates": "appliedOnce"
+        },
+        {
+          "name": "held-level-row",
+          "patch": "tests/models/dispatch-intake/faults/held-level-row.patch",
+          "violates": "appliedOnce"
+        },
+        {
+          "name": "replay-while-held",
+          "patch": "tests/models/dispatch-intake/faults/replay-while-held.patch",
+          "violates": "appliedOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x3570", "samples": 10000, "steps": 35 },
+          "exhaustive": { "workers": 2, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40, "module": "dispatch_intake_deep" },
+          "exhaustive": { "workers": 4, "heap": "4G", "module": "dispatch_intake_deep" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "notice-delivery",
+      "kind": "quint",
+      "protocol": "This model covers how one notice reaches someone: the daemon's notice core at origin/infra-3570/notice-core 5e58256c, the outbox executor that publishes each attempt to Envoy under its row's key, Envoy's listener that stores a frame for a live holder, keeps a copy for the next one, copies an unread frame to the kept lane at a takeover, sends a receipt when a session takes it and a dead letter when it drops it, and the role's and the controller's holders, under today's keep-false publish and under the keep-time publish of cybermonklabs/legion#10289.",
+      "owner": "INFRA-3570",
+      "dir": "tests/models/notice-delivery",
+      "code": [
+        "packages/daemon/internal/daemon/outbox.go",
+        "packages/daemon/internal/notify/notify.go",
+        "packages/envoy/cmd/listener/api.go",
+        "packages/envoy/cmd/listener/role_keep.go",
+        "packages/envoy/cmd/listener/send_role.go"
+      ],
+      "quint": { "main": "notice_delivery_checks.qnt", "module": "notice_delivery_ci", "tests": [] },
+      "properties": [
+        { "name": "reachesSomeone", "kind": "hold" },
+        { "name": "exactlyOnePair", "kind": "hold" },
+        { "name": "reachedMeansTaken", "kind": "hold" },
+        { "name": "exactlyOnePairByTlc", "kind": "hold", "depths": ["ci"] },
+        { "name": "keptCopyTaken", "kind": "witness", "depths": ["ci"] },
+        { "name": "receiptEndedIt", "kind": "witness" },
+        { "name": "storedFrameTakenOver", "kind": "witness" },
+        { "name": "shortKeepTaken", "kind": "witness" },
+        { "name": "keptCopyAfterAtOnceMove", "kind": "witness" },
+        { "name": "outageOnControllerLetter", "kind": "witness" },
+        { "name": "fellBackWithoutLetter", "kind": "witness" },
+        { "name": "lateLetterIgnored", "kind": "witness" },
+        { "name": "deliveredOnRepublish", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "keep-false-publish",
+          "patch": "tests/models/notice-delivery/faults/keep-false-publish.patch",
+          "violates": "keptCopyTaken"
+        },
+        {
+          "name": "core-bound-from-sent",
+          "patch": "tests/models/notice-delivery/faults/core-bound-from-sent.patch",
+          "violates": "exactlyOnePair"
+        },
+        {
+          "name": "keeps-on-two-clocks",
+          "patch": "tests/models/notice-delivery/faults/keeps-on-two-clocks.patch",
+          "violates": "exactlyOnePair"
+        },
+        {
+          "name": "no-receipt",
+          "patch": "tests/models/notice-delivery/faults/no-receipt.patch",
+          "violates": "exactlyOnePair"
+        },
+        {
+          "name": "reached-at-stored",
+          "patch": "tests/models/notice-delivery/faults/reached-at-stored.patch",
+          "violates": "reachedMeansTaken"
+        },
+        {
+          "name": "lost-answer-as-failed",
+          "patch": "tests/models/notice-delivery/faults/lost-answer-as-failed.patch",
+          "violates": "exactlyOnePairByTlc"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x3570", "samples": 10000, "steps": 70 },
+          "exhaustive": { "workers": 2, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 80, "module": "notice_delivery_deep" }
+        }
+      },
+      "inputs": []
     }
   ]
 }
