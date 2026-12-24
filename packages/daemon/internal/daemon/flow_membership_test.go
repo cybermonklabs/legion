@@ -177,6 +177,7 @@ func replayFlowMembership(t *testing.T, reference bool) {
 type flowLive struct {
 	liveProof
 	clock     supervise.Clock
+	ticks     chan time.Time
 	limits    bool
 	reference bool
 }
@@ -273,6 +274,9 @@ func (r *flowLive) boot() {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = admissionIssuesGitHub(r.t)
 	o.clock = r.clock
+	if r.ticks != nil {
+		o.controllerTicks = r.ticks
+	}
 	r.d = startDaemonLogging(r.t, r.cfg, o, r.log())
 }
 

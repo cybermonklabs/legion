@@ -69,7 +69,8 @@ func TestFlowAgeOutPassRetriesAfterAFailedApply(t *testing.T) {
 	cfg.Project = project
 	cfg.Projects = map[string]config.Project{project: {FlowTargetHours: map[string]*big.Rat{liveRepo: big.NewRat(48, 1)}}}
 	clock := clocktest.New(time.Now().UTC().Truncate(time.Second))
-	r := &flowLive{liveProof: newLiveProofWithConfig(t, cfg, false, true), clock: flowAgeTestClock{clock}}
+	ticks := make(chan time.Time)
+	r := &flowLive{liveProof: newLiveProofWithConfig(t, cfg, false, true), clock: flowAgeTestClock{clock}, ticks: ticks}
 	r.boot()
 	r.move(1, "todo", 2)
 	r.waitSlot(key)
@@ -126,8 +127,23 @@ func TestFlowAgeOutPassRetriesAfterAFailedApply(t *testing.T) {
 		timers := clock.Armed()
 		return timers, slices.ContainsFunc(timers, retry.Equal)
 	})
+	ticked := controllerTicks(t, r.st.Pool())
+	for i := range 2 {
+		select {
+		case ticks <- deadline.Add(time.Duration(i+1) * time.Second):
+		case <-testwait.Context(t).Done():
+			t.Fatal("the controller loop never received a tick between the failed age-out pass and its retry")
+		}
+	}
+	testwait.Until(t, "the two controller ticks to commit before the retry", func() (int, bool) {
+		got := controllerTicks(t, r.st.Pool())
+		return got, got >= ticked+2
+	})
+	if got := wakes(); got != 0 {
+		t.Fatalf("after the ticks: got %d committed deadline passes, want 0", got)
+	}
 	clock.Set(retry)
-	testwait.Until(t, "the retried age-out pass to commit with no other fact", func() (int, bool) {
+	testwait.Until(t, "the retried age-out pass to commit after the ticks", func() (int, bool) {
 		got := wakes()
 		return got, got == 1
 	})
