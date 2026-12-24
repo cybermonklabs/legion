@@ -203,9 +203,12 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	if event == nil {
 		return frameDrops(withheldDispatchProjectUnread), true
 	}
-	project, named := dispatchEventProject(event)
+	project, child, named, err := dispatchEventProjects(event)
+	if err != nil {
+		return frameKeyWithheld(err), true
+	}
 	switch {
-	case project != "" && slices.Contains(projects, project):
+	case project != "" && slices.Contains(projects, project) && (child == "" || slices.Contains(projects, child)):
 		return frameDrops(withheldProjectNotHeld), false
 	case project != "":
 		return frameDrops(withheldProjectNotHeld), true
@@ -247,16 +250,29 @@ func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery
 	return event, delivery, nil
 }
 
-func dispatchEventProject(event map[string]json.RawMessage) (project string, named bool) {
-	project, issueKey := jsonText(event["project"]), jsonText(event["issue_key"])
-	if issueKey == "" {
-		return project, project != ""
+func dispatchEventProjects(event map[string]json.RawMessage) (owner, child string, named bool, err error) {
+	owner, issueKey := jsonText(event["project"]), jsonText(event["issue_key"])
+	if issueKey != "" {
+		issueProject, ok := contracts.IssueProject(issueKey)
+		if !ok || (owner != "" && owner != issueProject) {
+			return "", "", true, nil
+		}
+		owner = issueProject
 	}
-	issueProject, ok := contracts.IssueProject(issueKey)
-	if !ok || (project != "" && project != issueProject) {
-		return "", true
+	if contracts.IsDispatchChildEvent(jsonText(event["type"])) {
+		fields, err := exactJSONObject(event["payload"])
+		if err != nil {
+			return "", "", true, err
+		}
+		childProject, ok := contracts.IssueProject(jsonText(fields[contracts.DispatchChildKeyField]))
+		if !ok || issueKey == "" {
+			return "", "", true, nil
+		}
+		if childProject != owner {
+			child = childProject
+		}
 	}
-	return issueProject, true
+	return owner, child, owner != "", nil
 }
 
 var (

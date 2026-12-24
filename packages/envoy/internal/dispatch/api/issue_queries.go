@@ -303,9 +303,23 @@ const issueListFilterTerms = `
 
 const issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTerms + `
 		  and ($18::timestamptz is null or i.updated_at < $18)
-		  and ($19::text[] is null or i.key = any($19::text[]))`
+		  and ($19::text[] is null or i.key = any($19::text[]))
+		  and ($20::text = ''
+		    or strpos(lower(i.key collate "und-x-icu"), (select lower($20 collate "und-x-icu"))) > 0
+		    or strpos(lower(i.title collate "und-x-icu"), (select lower($20 collate "und-x-icu"))) > 0)
+		  and (not $21::boolean or (i.closed_at is null and exists (
+		    select 1 from asks board_ask where board_ask.issue_key = i.key and board_ask.state = 'open'
+		  )))
+		  and ($22::text is null or i.last_seq > coalesce((
+		    select mark.last_read_seq from user_issue_state mark
+		    where mark.issue_key = i.key and mark.login = $22
+		  ), 0))
+		  and (not $23::boolean or i.parent_key is null)
+		  and ($24::text[] is null or i.claimed_by is null
+		    or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any($24::text[]))))
+		  and (not $25::boolean or i.claimed_by is null)`
 
-const issueListFiltersV2Parameters = 19
+const issueListFiltersV2Parameters = 25
 
 const (
 	issueListProjectFilter   = `($1 = '' or i.project_key = $1)`
@@ -899,7 +913,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 			scope = rankScopeAll
 		}
 		var ok bool
-		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV1[scope], pinned, page != nil, source, routeStatus); !ok {
+		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV1[scope], pinned, page != nil, source, routeStatus, nil); !ok {
 			return
 		}
 		if listed != nil {
@@ -1512,16 +1526,30 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	counted, err := issueReadCountsBacklinks(r.URL.Query()["referenced_by_count"])
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	query := r.URL.Query()
+	var shape readShape
+	parts := everyIssueReadPart
+	for _, option := range []struct {
+		key, value string
+		apply      func()
+	}{
+		{"referenced_by_count", "none", func() { parts.referencedByCount = false }},
+		{"artifacts", "documents", func() { parts.documentsOnly = true }},
+		{"versions", "latest", func() { parts.artifacts = issueArtifactsWithLatest }},
+	} {
+		given, err := singleReadForm(query[option.key], option.key, option.value)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if given {
+			option.apply()
+			shape.members = append(shape.members, readShapeMember{option.key, option.value})
+		}
 	}
-	if !counted {
-		noteReadShape(r.Context(), readShape{members: []readShapeMember{{"referenced_by_count", "none"}}})
-	}
+	noteReadShape(r.Context(), shape)
 	trees := wantsDisplayTrees(r)
-	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees, counted)
+	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees, parts)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1539,14 +1567,14 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-func issueReadCountsBacklinks(values []string) (bool, error) {
+func singleReadForm(values []string, key, value string) (bool, error) {
 	switch {
 	case len(values) == 0:
-		return true, nil
-	case len(values) == 1 && values[0] == "none":
 		return false, nil
+	case len(values) == 1 && values[0] == value:
+		return true, nil
 	}
-	return false, errorf(apicode.InvalidQuery, "referenced_by_count must be given once, as none")
+	return false, errorf(apicode.InvalidQuery, "%s must be given once, as %s", key, value)
 }
 
 type issueDetail struct {
@@ -1559,6 +1587,7 @@ type issueDetail struct {
 	ApprovalGate         []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 	CommentCount         int                             `json:"comment_count,omitempty"`
 	Artifacts            []artifactRead                  `json:"artifacts"`
+	ArtifactCount        *int                            `json:"artifact_count,omitempty"`
 	OpenAsks             []issueOpenAsk                  `json:"open_asks"`
 	Children             []model.IssueChild              `json:"children"`
 	DesignGates          []issueDesignGate               `json:"design_gates"`
@@ -1574,7 +1603,8 @@ type issuePullRequest struct {
 }
 
 type issueReadParts struct {
-	artifacts issueArtifactsRead
+	artifacts     issueArtifactsRead
+	documentsOnly bool
 
 	progress bool
 
@@ -1587,6 +1617,7 @@ const (
 	issueArtifactsUnread issueArtifactsRead = iota
 	issueArtifactsWithVersions
 	issueArtifactsWithHeads
+	issueArtifactsWithLatest
 )
 
 var everyIssueReadPart = issueReadParts{
@@ -1600,6 +1631,8 @@ type issueRead struct {
 	blocks            []string
 	artifacts         []model.Artifact
 	heads             map[string]artifactHead
+	artifactCount     int
+	versionCounts     map[string]int
 	asks              []model.Ask
 	replies           map[string]model.AskLastReply
 	children          []model.IssueChild
@@ -1610,10 +1643,8 @@ type issueRead struct {
 	pullRequest       *issuePullRequest
 }
 
-func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees, counted bool) (issueDetail, error) {
-	everyPart := everyIssueReadPart
-	everyPart.referencedByCount = counted
-	parts, err := s.readIssueParts(ctx, who, key, everyPart)
+func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool, requested issueReadParts) (issueDetail, error) {
+	parts, err := s.readIssueParts(ctx, who, key, requested)
 	if err != nil {
 		return issueDetail{}, err
 	}
@@ -1622,12 +1653,15 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
 		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
-	if counted {
+	if requested.referencedByCount {
 		read.ReferencedByCount = &parts.referencedByCount
+	}
+	if requested.documentsOnly {
+		read.ArtifactCount = &parts.artifactCount
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	registerApprovalGateTrees(reader, read.ApprovalGate)
-	read.Artifacts = artifactReads(parts.artifacts, reader)
+	read.Artifacts = artifactReadsWithVersionCounts(parts.artifacts, parts.versionCounts, reader)
 	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)
 	if read.Issue.Components.Mode == "none" {
 		reader.textOf(&read.ComponentsReasonTree, read.Issue.Components.Reason)
@@ -1663,7 +1697,14 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.artifacts != issueArtifactsUnread {
-		first.Queue(issueArtifactsStatement, key).Query(func(rows pgx.Rows) error {
+		statement := issueArtifactsStatement
+		if parts.documentsOnly {
+			statement = issueDocumentsStatement
+			first.Queue(issueArtifactCountStatement, key).QueryRow(func(row pgx.Row) error {
+				return row.Scan(&read.artifactCount)
+			})
+		}
+		first.Queue(statement, key).Query(func(rows pgx.Rows) error {
 			scanned, err := collectArtifacts(rows)
 			read.artifacts = scanned
 			return err
@@ -1739,10 +1780,14 @@ func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *is
 	batch := &pgx.Batch{}
 	listed := artifactPointers(read.artifacts)
 	var applyArtifacts func()
-	if artifacts == issueArtifactsWithHeads {
+	switch artifacts {
+	case issueArtifactsWithHeads:
 		read.heads = make(map[string]artifactHead, len(listed))
 		applyArtifacts = queueArtifactHeads(ctx, batch, listed, read.heads)
-	} else {
+	case issueArtifactsWithLatest:
+		read.versionCounts = make(map[string]int, len(listed))
+		applyArtifacts = queueLatestArtifactDetails(ctx, batch, listed, read.versionCounts)
+	default:
 		applyArtifacts = queueArtifactDetails(ctx, batch, listed)
 	}
 	applyAsks := queueAskReadDetails(ctx, batch, who, askReadPointers(read.asks))

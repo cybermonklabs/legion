@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -83,6 +84,21 @@ func (p *deliveryRankProof) scopeRefused() {
 	}
 }
 
+func (r *rankProject) makePrivateForDaemon() {
+	r.t.Helper()
+	status, body := dispatchAnswerWith(r.t, r.baseURL, http.MethodGet, "/api/v1/whoami", nil, func(req *http.Request) {
+		req.Header.Set("X-Dispatch-User", scratchBrokerOperator)
+	})
+	if status != http.StatusOK {
+		r.t.Fatalf("sign in the scratch broker operator: HTTP %d %s", status, body)
+	}
+	path := "/api/v2/projects/" + r.cfg.Project + "/access/persons/" + url.PathEscape(scratchBrokerOperator)
+	dispatchCallAs(r.t, r.baseURL, http.MethodPut, path, nil, nil, asPerson)
+	if _, err := r.board.pool.Exec(r.t.Context(), `update projects set visibility='private' where key=$1`, r.cfg.Project); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 func (p *deliveryRankProof) scopeHidden() {
 	board, credentials := p.scopedRankBoard("", nil)
 	a := board.project("A", 1)
@@ -92,9 +108,7 @@ func (p *deliveryRankProof) scopeHidden() {
 	e := a.file("Independent start", 2, nil)
 	hidden := q.file(hiddenTitle, 2, map[string]any{"blocked_by": []string{d.Key}})
 	board.order(hidden, e, d)
-	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private' where key=$1`, q.cfg.Project); err != nil {
-		p.t.Fatal(err)
-	}
+	q.makePrivateForDaemon()
 	const hiddenSeq = 800001123
 	if _, err := board.pool.Exec(p.t.Context(), `update issues set last_seq=$1 where key=$2`, hiddenSeq, hidden.Key); err != nil {
 		p.t.Fatal(err)

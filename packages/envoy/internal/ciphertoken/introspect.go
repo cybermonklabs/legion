@@ -92,6 +92,11 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		Cut:           cut,
 		Held:          answer.Held,
 	}
+	if answer.PersonPod {
+		caller.SandboxUID = answer.SandboxUID
+	} else if answer.Person != "" {
+		caller.BoxMachine = answer.Machine
+	}
 	if shape == shapeDelegated {
 		caller.Delegated, caller.ActingSession = true, answer.Act.Subject
 	}

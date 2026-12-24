@@ -98,7 +98,7 @@ func TestConfigCheckIgnoresVariablesOutsideTheTable(t *testing.T) {
 	requireConfigCheck(t, map[string]string{
 		"PATH": "unrelated-path", "KUBERNETES_SERVICE_HOST": "service", "PGPORT": "free",
 		"AWS_REGION": "free", "GOMAXPROCS": "2", "TZ": "free", "ENVOY_UNRELATED": "free",
-		"ENVOY_STREAM_MAX_BYTES": "no longer a byte count", "DISPATCH_MERGE_BOT_CI": "dispatch",
+		"ENVOY_STREAM_MAX_BYTES": "no longer a byte count", "DISPATCH_MERGE_BOT_CI": "dispatch", "DISPATCH_REVIEWER_APP_ID": "5341243",
 	}, 0, "OK")
 }
 
@@ -182,6 +182,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_OIDC_ISSUER":                       {"https://user:secret@issuer.example", map[string]string{"DISPATCH_OIDC_AUDIENCE": "agents"}},
 	"DISPATCH_OIDC_AUDIENCE":                     {"", map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example"}},
 	"DISPATCH_PROJECT_REPOSITORY_READERS":        {"invalid-secret=other", nil},
+	"DISPATCH_SESSION_MOVE_CONSUMERS":            {"invalid-secret=other", nil},
 	"DISPATCH_ACCESS_ACCOUNTS":                   {"invalid-secret=other", nil},
 	"DISPATCH_ADMINS":                            {"invalid-secret", nil},
 	"DISPATCH_EXCLUSION_ROSTER_READERS":          {"invalid-secret", nil},
@@ -207,6 +208,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_DEV_SIGNIN":                        {"invalid-secret", nil},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY":             {"invalid-secret", nil},
 	"DISPATCH_DEV_EMBEDDER":                      {"invalid-secret", nil},
+	"DISPATCH_TEST_CUTOVER_HOLD_DIR":             {"invalid-secret", nil},
 	"DISPATCH_TEST_SETTLE_DELAY":                 {"invalid-secret", nil},
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD":     {"invalid-secret", nil},
 	"DISPATCH_TEST_STREAM_KEEP_PERIOD":           {"invalid-secret", nil},
@@ -290,6 +292,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE":          {"", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000"}},
 	"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": {"invalid-secret", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "/var/run/model-gateway-key/key"}},
 
+	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE": {"invalid-secret", nil},
+
 	"DISPATCH_GITHUB_READ_BROKER_PROFILE": {"", map[string]string{
 		"DISPATCH_GITHUB_READ_REPOSITORY": comparisonTestRepo, "DISPATCH_GITHUB_READ_BROKER_SERVICE": comparisonTestService,
 		"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "unused-projection",
@@ -359,6 +363,8 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY": {[]string{"DISPATCH_DEV_SIGNIN"}, map[string]string{"DISPATCH_DEV_SIGNIN": "1"},
 		"taken as any key by dev sign-in, and refused as set without it"},
 	"DISPATCH_PROJECT_REPOSITORY_READERS": {[]string{"DISPATCH_OIDC_ISSUER"}, map[string]string{"DISPATCH_OIDC_ISSUER": "other=https://issuer.example"},
+		"the issuer its entry names is judged against DISPATCH_OIDC_ISSUER's issuers alone, so a list naming that issuer takes it"},
+	"DISPATCH_SESSION_MOVE_CONSUMERS": {[]string{"DISPATCH_OIDC_ISSUER"}, map[string]string{"DISPATCH_OIDC_ISSUER": "other=https://issuer.example"},
 		"the issuer its entry names is judged against DISPATCH_OIDC_ISSUER's issuers alone, so a list naming that issuer takes it"},
 	"DISPATCH_ACCESS_ACCOUNTS": {[]string{"DISPATCH_OIDC_ISSUER"}, map[string]string{"DISPATCH_OIDC_ISSUER": "other=https://issuer.example"},
 		"the issuer its entry names is judged against DISPATCH_OIDC_ISSUER's issuers alone, so a list naming that issuer takes it"},

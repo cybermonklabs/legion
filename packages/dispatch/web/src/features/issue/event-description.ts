@@ -83,6 +83,8 @@ const CHECK_CI_CASE_WORDS: Readonly<
   github_unreadable: "GitHub did not answer",
   read_failed: "a read of CI did not answer",
   not_started: "the read of CI had not started",
+  ambiguous:
+    "the CI runs of its name are of two or more workflow files, or stand in one suite where no recorded attempt tells them apart",
 };
 
 export function checkStateSentence(payload: CheckStateChangedEventPayload): string {

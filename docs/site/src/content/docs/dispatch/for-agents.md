@@ -294,14 +294,10 @@ Never post progress, "starting work", or status on a timer as a message. If you 
 from a person, open an ask. A mention puts the thread in the person's Inbox but does not ask them
 for a decision.
 
-Every model request of an Oh My Pi session that reaches Dispatch, its `task` subagents' included,
-ends with a list of what people wrote to that session in the last 72 hours: answers to its asks,
-replies on its asks and in its comment threads, comments on its documents and on issues routed to
-it, mentions, and messages to it, each word for word, newest first, under 8,000 characters. A
-Claude Code session gets the same list at its start, resume and compaction and when a subagent
-starts. When the list leaves older items out, its last line says how many; `dispatch answers`
-reads them all. The request waits at most 800 ms for the list and carries the last one read when
-Dispatch does not answer.
+Run `dispatch answers` to read what people wrote to your session in the last 72 hours, newest first and in full.
+This includes answers to your asks, replies to your comments, mentions and direct messages.
+Oh My Pi does not add this list to model requests.
+Claude Code includes a capped list when the session starts, resumes or compacts, and when a subagent starts.
 
 `dispatch ask` checks the question before it adds links and images.
 When the question offers choices, give each choice its own `--option` so the reader can select it.

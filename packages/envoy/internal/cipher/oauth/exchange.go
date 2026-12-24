@@ -44,6 +44,7 @@ const (
 	ClaimSession             = "session"
 	ClaimPerson              = "person"
 	ClaimPersonPod           = "person_pod"
+	claimSandboxUID          = "sandbox_uid"
 	ClaimService             = "service"
 	ClaimMachine             = "machine"
 	ClaimProjectScope        = "project_scope"
@@ -77,6 +78,11 @@ type ExchangeConfig struct {
 	Hold               *hold.Gate
 	Clock              clock.Clock
 	Introspectors      map[identity.Account][]identity.Account
+	// PaneRegistrars is BROKER_PANE_REGISTRARS: the machine identities whose daemons may register
+	// pane sessions at POST /v1/oauth/exchange/pane-sessions (PaneRegistrar), each spelled as the
+	// setting names it and compared by its own kind's provider's principal. Nil lists none, so
+	// every registration is refused.
+	PaneRegistrars []identity.Account
 }
 
 func (c *ExchangeConfig) lifetimeClock() clock.Clock {
@@ -184,6 +190,7 @@ func (c ExchangeConfig) tokenTypes(ctx context.Context) map[string]oauth2.RFC869
 	types := map[string]oauth2.RFC8693TokenType{
 		tokenTypeAccessToken:                        &rfc8693.DefaultTokenType{Name: tokenTypeAccessToken},
 		oauthwire.SubjectTokenTypeRegisteredSession: &rfc8693.DefaultTokenType{Name: oauthwire.SubjectTokenTypeRegisteredSession},
+		oauthwire.SubjectTokenTypePaneSession:       &rfc8693.DefaultTokenType{Name: oauthwire.SubjectTokenTypePaneSession},
 		oauthwire.TokenTypeProxyPlaceholder:         &rfc8693.DefaultTokenType{Name: oauthwire.TokenTypeProxyPlaceholder},
 	}
 	for _, tt := range c.Registry.TokenTypes() {
@@ -348,7 +355,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	if read {
 		p.subjectBound(ctx, request, session, subjectTokenType)
 	}
-	if subjectTokenType == tokenTypeAccessToken {
+	if subjectTokenType == tokenTypeAccessToken || subjectTokenType == oauthwire.SubjectTokenTypePaneSession {
 		if _, err := p.decide(ctx, request, session.GetSubjectToken()); err != nil {
 			p.writeError(ctx, w, request, err)
 			return
@@ -630,6 +637,8 @@ func (p *Provider) reserveSessions(ctx context.Context) error {
 	return nil
 }
 
+// request, the machine access-token type and a pane's trade (paneDecision) from exchangeGrant once
+// it has — so one function decides for all six. The one thing it asks outside the request is the machine access-token type's:
 func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subjectToken map[string]any) (string, error) {
 	session, ok := request.GetSession().(*oauthstore.ExchangeSession)
 	if !ok {
@@ -643,7 +652,13 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	subjectTokenType := form.Get(FormSubjectTokenType)
 	name := form.Get(oauthwire.FormSession)
 	var claims exchange.Claims
-	if subjectTokenType == tokenTypeAccessToken {
+	switch subjectTokenType {
+	case oauthwire.SubjectTokenTypePaneSession:
+		var refused error
+		if claims, refused = p.paneDecision(ctx, request, session.GetDPoPJWKThumbprint(), projects); refused != nil {
+			return "", refused
+		}
+	case tokenTypeAccessToken:
 		credential, _ := subjectToken[oauthwire.ExtraCredentialID].(string)
 		approver, _ := subjectToken["sub"].(string)
 		consented, scopesErr := SessionDispatchScopes(subjectToken)
@@ -655,7 +670,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 			return "", refused
 		}
 		claims, err = p.exchange.Registry.Policy().Machine(credential, approver, name, projects, kind, consented)
-	} else {
+	default:
 		tt, provider, ok := p.exchange.Registry.TokenType(subjectTokenType)
 		if !ok || tt.ActorOnly || !tt.Configured() {
 			return "", oauth2.ErrInvalidRequest.WithHintf("The '%s' token type is not one this broker exchanges.", subjectTokenType)
@@ -695,6 +710,13 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	if err != nil {
 		return "", err
 	}
+	if claims.Session == oauthwire.DispatchJudge || claims.Service == oauthwire.DispatchJudge {
+		if subjectTokenType != oauthwire.SubjectTokenTypeKubernetes ||
+			claims.Session != oauthwire.DispatchJudge || claims.Service != oauthwire.DispatchJudge ||
+			claims.Scope != exchange.ProjectScopeNone || claims.Person != "" || len(claims.Projects) != 0 {
+			return "", oauth2.ErrInvalidRequest.WithHint("The dispatch-judge session and service are reserved for the broker's Kubernetes read account.")
+		}
+	}
 	if claims.PersonPod {
 		if refused := p.personPodKind(ctx, claims.Person); refused != nil {
 			return "", refused
@@ -719,6 +741,11 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		session.Extra[ClaimPersonPod] = true
 	} else {
 		delete(session.Extra, ClaimPersonPod)
+	}
+	if claims.PersonPod && claims.SandboxUID != "" {
+		session.Extra[claimSandboxUID] = claims.SandboxUID
+	} else {
+		delete(session.Extra, claimSandboxUID)
 	}
 	if bound := p.exchange.introspectorsOf(claims.Principal); bound == "" {
 		delete(session.Extra, ClaimIntrospectors)

@@ -79,8 +79,9 @@ func (s *server) preloadEngineCloseChecks(ctx context.Context, key string) (*clo
 	if repo != nil {
 		p.repo = *repo
 	}
-	reader := newComparisonReader(ctx, s, noCommitNamed)
-	reader.repos[key] = repositoryAnswer{repo: repo, answered: true}
+	reader := newComparisonReader(ctx, s, noCommitNamed, map[string]repositoryAnswer{
+		key: {repo: repo, answered: true},
+	})
 	reader.learn(ctx, checks)
 	for _, check := range checks {
 		reader.comparedWith(ctx, check)
