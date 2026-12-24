@@ -124,11 +124,20 @@ test("Conversation reads one page of each thread type before scrolling", async (
     expect(json + socketBytes).toBeLessThanOrEqual(625_000);
 
     try {
-      const oldest = turns.nth(turnsDrawn.length - 1);
-      const original = await oldest.elementHandle();
-      if (original === null) throw new Error("the first page has no oldest turn");
       await page.getByRole("button", { name: "Load older conversations" }).scrollIntoViewIfNeeded();
       await olderSent.promise;
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            [...document.querySelectorAll("[data-turn-deferred]")].every((node) => {
+              const box = node.getBoundingClientRect();
+              return box.bottom <= 0 || box.top >= window.innerHeight;
+            })
+          )
+        )
+        .toBe(true);
+      const original = await turns.nth(turnsDrawn.length - 1).elementHandle();
+      if (original === null) throw new Error("the first page has no oldest turn");
       const before = await original.evaluate((node) => node.getBoundingClientRect().top);
       held.resolve();
       await expect.poll(async () => (await turns.count()) > turnsDrawn.length).toBe(true);
