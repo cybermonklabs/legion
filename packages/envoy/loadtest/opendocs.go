@@ -513,7 +513,7 @@ func (dr *openDocsDrive) pick(ctx context.Context, ids []string) error {
 		return fmt.Errorf("refusing to drive: %s has too few documents within max(64 B, 2%%) of their row, each used once%s: %s",
 			dr.docsFile, also, strings.Join(rows, "; "))
 	}
-	fmt.Fprintf(dr.stderr, "open-docs: picked %d documents in %s: %d within max(64 B, 2%%) of their row and %d from -fallback, whatever their size\n",
+	_, _ = fmt.Fprintf(dr.stderr, "open-docs: picked %d documents in %s: %d within max(64 B, 2%%) of their row and %d from -fallback, whatever their size\n",
 		len(dr.docs), time.Since(start).Round(time.Millisecond), len(dr.docs)-fellBack, fellBack)
 	return nil
 }

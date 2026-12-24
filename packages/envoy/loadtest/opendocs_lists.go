@@ -115,7 +115,7 @@ artifact id a line.`)
 			return err
 		}
 	}
-	fmt.Fprintf(fs.Output(), "open-docs-lists: %d documents near the %d rows of %s and %d that hold a mention or an ask block, in %s\n",
+	_, _ = fmt.Fprintf(fs.Output(), "open-docs-lists: %d documents near the %d rows of %s and %d that hold a mention or an ask block, in %s\n",
 		len(near), len(mix.Rows), mixName, len(fallback), *out)
 	return nil
 }

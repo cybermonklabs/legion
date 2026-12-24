@@ -210,7 +210,7 @@ func (p *mixTargetPool) add(t mixTarget) {
 }
 
 func (p *mixTargetPool) usable(t mixTarget, spec mixTargetSpec, person bool) bool {
-	return !(spec.once && p.used[t.id]) && (!spec.byKind || (t.person != "") == person)
+	return (!spec.once || !p.used[t.id]) && (!spec.byKind || (t.person != "") == person)
 }
 
 func (p *mixTargetPool) pick(r *rand.Rand, spec mixTargetSpec, person bool) (mixTarget, bool) {

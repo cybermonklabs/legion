@@ -393,12 +393,12 @@ func listItemAt(chunk string, last bool) bool {
 func chunkInsert(d *mdDoc, chunks []string, idx int, added []string) (replayEditOp, bool) {
 	fragment := strings.Join(added, "\n\n")
 	hasPrev, hasNext := idx > 0, idx < len(chunks)
-	if hasPrev && !(listItemAt(chunks[idx-1], true) && listItemAt(added[0], false)) {
+	if hasPrev && (!listItemAt(chunks[idx-1], true) || !listItemAt(added[0], false)) {
 		if quote, ok := chunkAnchor(d, chunks, idx-1); ok {
 			return replayEditOp{Op: "insert", After: quote, Markdown: fragment}, true
 		}
 	}
-	if hasNext && !(listItemAt(added[len(added)-1], true) && listItemAt(chunks[idx], false)) {
+	if hasNext && (!listItemAt(added[len(added)-1], true) || !listItemAt(chunks[idx], false)) {
 		if quote, ok := chunkAnchor(d, chunks, idx); ok {
 			return replayEditOp{Op: "insert", Before: quote, Markdown: fragment}, true
 		}
@@ -406,7 +406,7 @@ func chunkInsert(d *mdDoc, chunks []string, idx int, added []string) (replayEdit
 	switch {
 	case !hasPrev:
 		return replayEditOp{Op: "insert", Before: "start", Markdown: fragment}, true
-	case !hasNext && !(listItemAt(chunks[idx-1], true) && listItemAt(added[0], false)):
+	case !hasNext && (!listItemAt(chunks[idx-1], true) || !listItemAt(added[0], false)):
 		return replayEditOp{Op: "insert", After: "end", Markdown: fragment}, true
 	}
 	return replayEditOp{}, false
