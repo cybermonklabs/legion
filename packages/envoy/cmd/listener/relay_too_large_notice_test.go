@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -230,4 +231,46 @@ func jsonFieldNames(v any) map[string]bool {
 		names[name] = true
 	}
 	return names
+}
+
+// A notice left unanswered while its relay restarts at the floor again and again, each restart
+// forgetting its frame and the message going out again as a fresh notice: the message's pending
+// notices keep only the tokens the relay can still answer, so the slice stays within the
+// forgotten-token bound and the live notice, and the relay's end still counts one too_large
+// refusal. Control: pending notices that keep every token grow by one per restart.
+func TestAPendingNoticeRestartedManyTimesKeepsABoundedSliceAndOneRefusal(t *testing.T) {
+	t.Parallel()
+	const restarts = 10
+	copies := make([]orderCopy, restarts)
+	for i := range copies {
+		copies[i] = orderCopy{frame: i, notice: true}
+	}
+	r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: copies})
+	defer close(r.abandoned)
+	pending := func() int {
+		r.relays.framesMu.Lock()
+		defer r.relays.framesMu.Unlock()
+		most := 0
+		for record := range r.relays.records {
+			for _, identity := range record.identities {
+				most = max(most, len(identity.notices))
+			}
+		}
+		return most
+	}
+	for i := range copies {
+		for _, e := range []orderEvent{
+			{kind: orderFramed, copy: i, delivered: 1}, {kind: orderTooLarge, copy: i}, {kind: orderPublished, copy: i},
+			{kind: orderRestartAtFloor, priorDelivered: true},
+		} {
+			r.step(e)
+		}
+		if held := pending(); held > relayForgottenTokensKept+1 {
+			t.Fatalf("after %d restarts the message holds %d pending notices, want at most %d", i+1, held, relayForgottenTokensKept+1)
+		}
+	}
+	r.step(orderEvent{kind: orderRelayEnd})
+	if got := r.counts(); got.refused != 1 || got.refusal != refusalTooLarge {
+		t.Fatalf("the relay's end counted %d refusals (%q), want one too_large", got.refused, got.refusal)
+	}
 }

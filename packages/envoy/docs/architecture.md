@@ -1666,7 +1666,9 @@ ERROR and the frame acknowledged. A receipt that failed for a reason that can pa
 sent to the session again after its delay, so the session answers it done again, as at-least-once
 delivery allows (R4), and the receipt is sent again under the same id; at the frame's twentieth
 delivery (`relayReceiptDeliveries`) it is logged at WARN and the frame acknowledged.
-`envoy_role_receipts_total{result}` counts them: `stored`, `refused` and `not_stored`. A receipt
+`envoy_role_receipts_total{result}` counts each publish's result: `stored`, `refused` and
+`not_stored`, so a receipt sent again under its id while its first publish ran, which the stream
+drops as a duplicate, counts `stored` twice. A receipt
 itself wakes nobody: on the agent subject of a session with no record, or one whose consumer did
 not take it, it is acknowledged with no wake and no hand-off (`envoyReceipt`). A frame that no
 relay sends sends no receipt, and its sender's notice core moves it on at its own bound: a frame

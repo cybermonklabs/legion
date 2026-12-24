@@ -76,6 +76,7 @@ type relayIdentity struct {
 	nakPending     bool
 	refused        bool
 	notices        []string
+	noticeEvicted  bool
 	settled        bool
 	wantsReceipt   bool
 	receiptDue     bool
@@ -317,6 +318,13 @@ func (m *sessionRelays) framePublished(frame *relayFrame, whole bool) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	frame.wholeSent = frame.wholeSent || whole
+	if whole && frame.reply != "" {
+		token := m.replyToken(frame.run, frame.reply)
+		if receipt, kept := m.forgotten[token]; kept && !receipt.notice {
+			receipt.sent = true
+			m.forgotten[token] = receipt
+		}
+	}
 	record, identity := frame.relay, frame.identity
 	if record.ended {
 		return
@@ -692,7 +700,7 @@ func (m *sessionRelays) finishLocked(record *relayRecord) int {
 	open := record.open
 	m.openReceipts -= record.open
 	for _, identity := range record.identities {
-		if !identity.settled && len(identity.notices) > 0 {
+		if !identity.settled && (len(identity.notices) > 0 || identity.noticeEvicted) {
 			m.refusedLocked(identity, refusalTooLarge)
 		}
 		for _, token := range identity.forgotten {

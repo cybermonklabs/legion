@@ -2116,9 +2116,12 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		m.forget(run, relayForgetPause)
 		return relayEnded, why
 	}
-	deadline, cause, sent := m.sendProbe(ctx, callCtx, run, frame, msg, verdict)
-	if !sent {
-		return rewind(cause)
+	deadline, err := m.sendProbe(ctx, callCtx, run, frame, msg, verdict)
+	switch {
+	case errors.Is(err, errRelayProbeAnswered):
+		return rewind(relayRewindReply)
+	case err != nil:
+		return rewind(relayRewindSendFailed)
 	}
 	unlock()
 	unlock = func() {}
@@ -2137,12 +2140,14 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 }
 
-func (m *sessionRelays) sendProbe(ctx, callCtx context.Context, run *relayRun, frame *relayFrame, msg bus.SessionMessage, verdict frameVerdict) (time.Time, relayRewindCause, bool) {
+var errRelayProbeAnswered = errors.New("the probe's frame was answered before the probe went out")
+
+func (m *sessionRelays) sendProbe(ctx, callCtx context.Context, run *relayRun, frame *relayFrame, msg bus.SessionMessage, verdict frameVerdict) (time.Time, error) {
 	owed := m.owedRepositoryGap(run.sessionID)
 	m.framesMu.Lock()
 	if frame.answered {
 		m.framesMu.Unlock()
-		return time.Time{}, relayRewindReply, false
+		return time.Time{}, errRelayProbeAnswered
 	}
 	notice := owed != "" && owed != frame.gapMark
 	if owed != "" {
@@ -2159,7 +2164,7 @@ func (m *sessionRelays) sendProbe(ctx, callCtx context.Context, run *relayRun, f
 	msg.Data = verdict.data(msg.Data)
 	whole, err := m.sendFrame(callCtx, run, msg, frame)
 	if err != nil {
-		return time.Time{}, relayRewindSendFailed, false
+		return time.Time{}, err
 	}
 	if notice {
 		m.gaps.frameSent(run.sessionID, true)
@@ -2168,7 +2173,7 @@ func (m *sessionRelays) sendProbe(ctx, callCtx context.Context, run *relayRun, f
 	if owed != "" {
 		m.repositoryGapSent(ctx, run.sessionID, owed)
 	}
-	return deadline, 0, true
+	return deadline, nil
 }
 
 func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutcome {
@@ -2562,52 +2567,61 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 			return err == nil, err
 		}
 	}
-	noticeReply, fresh, wasPending := m.noticeReply(run, frame.reply, frame.streamID, msg)
+	noticeReply, fresh, wasPending := m.noticeReply(run, frame, msg)
 	out.Reply = noticeReply
 	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, tooLarge); err != nil {
-		m.noticeUnsent(run, frame.reply, frame.streamID, msg, fresh, wasPending)
+		m.noticeUnsent(run, frame, msg, fresh, wasPending)
 		return false, err
 	}
 	return false, nil
 }
 
-func (m *sessionRelays) noticeReply(run *relayRun, reply, streamID string, msg bus.SessionMessage) (string, bool, bool) {
+func (m *sessionRelays) noticeReply(run *relayRun, frame *relayFrame, msg bus.SessionMessage) (string, bool, bool) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	frame := m.frames[m.replyToken(run, reply)]
-	if frame == nil {
-		return reply, false, false
-	}
 	fresh := frame.noticeReply == ""
 	if fresh {
 		frame.noticeReply = bus.SessionReplySubject(m.inbox, run.sessionID)
-		m.noticeFrames[frame.noticeToken()] = m.replyToken(run, reply)
+		switch token := m.replyToken(run, frame.reply); {
+		case m.frames[token] == frame:
+			m.noticeFrames[frame.noticeToken()] = token
+		case m.forgetsLocked(frame):
+			m.keepForgottenLocked(frame.noticeToken(), frame, true)
+			m.boundForgottenLocked(frame.identity)
+		}
 	}
 	var wasPending bool
-	if _, identity := m.messageIdentityLocked(run, streamID, msg); identity != nil && !identity.settled {
+	if _, identity := m.messageIdentityLocked(run, frame.streamID, msg); identity != nil && !identity.settled {
 		token := frame.noticeToken()
 		if wasPending = slices.Contains(identity.notices, token); !wasPending {
 			identity.notices = append(identity.notices, token)
 		}
+		identity.notices = slices.DeleteFunc(identity.notices, func(pending string) bool {
+			_, live := m.noticeFrames[pending]
+			_, kept := m.forgotten[pending]
+			identity.noticeEvicted = identity.noticeEvicted || !live && !kept
+			return !live && !kept
+		})
 	}
 	return frame.noticeReply, fresh, wasPending
 }
 
-func (m *sessionRelays) noticeUnsent(run *relayRun, reply, streamID string, msg bus.SessionMessage, fresh, wasPending bool) {
+func (m *sessionRelays) noticeUnsent(run *relayRun, frame *relayFrame, msg bus.SessionMessage, fresh, wasPending bool) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	frame := m.frames[m.replyToken(run, reply)]
-	if frame == nil {
-		return
-	}
 	token := frame.noticeToken()
-	if _, identity := m.messageIdentityLocked(run, streamID, msg); identity != nil && !wasPending {
+	if _, identity := m.messageIdentityLocked(run, frame.streamID, msg); identity != nil && !wasPending {
 		identity.notices = slices.DeleteFunc(identity.notices, func(pending string) bool { return pending == token })
 	}
-	if fresh {
-		delete(m.noticeFrames, token)
-		frame.noticeReply = ""
+	if !fresh {
+		return
 	}
+	delete(m.noticeFrames, token)
+	if _, kept := m.forgotten[token]; kept && frame.identity != nil {
+		delete(m.forgotten, token)
+		frame.identity.forgotten = slices.DeleteFunc(frame.identity.forgotten, func(held string) bool { return held == token })
+	}
+	frame.noticeReply = ""
 }
 
 func (m *sessionRelays) replyToken(run *relayRun, reply string) string {

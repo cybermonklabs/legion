@@ -226,8 +226,12 @@ func (r *orderRelay) step(e orderEvent) {
 		m.relayStarted(r.run, r.start(false, e.priorDelivered))
 	case orderProbeSettled:
 		r.settleProbe()
+	case orderProbeEnded:
+		ended, cancel := context.WithCancel(context.Background())
+		cancel()
+		m.settleProbeBeforeRewind(ended, r.run)
 	case orderRemoved:
-		m.presenceRemoved(orderStream, orderSeq)
+		m.presenceRemoved(orderStream, []uint64{orderSeq})
 	case orderRelayEnd:
 		m.framesMu.Lock()
 		r.run.returned = true
@@ -255,7 +259,7 @@ func (r *orderRelay) framed(i int, delivered uint64) {
 		}
 		msg := r.storedMessage(frame.delivered)
 		go func() {
-			if _, _, sent := m.sendProbe(ctx, ctx, run, frame, msg, framePasses()); !sent {
+			if _, err := m.sendProbe(ctx, ctx, run, frame, msg, framePasses()); err != nil {
 				done <- errOrderUnsent
 				return
 			}
@@ -537,6 +541,12 @@ func (w *orderWalk) explore(visit func([]orderEvent)) {
 			n.mustBreak = true
 			return n.relay(orderEvent{kind: orderProbeSettled})
 		})
+		if w.extras < w.scope.extras {
+			w.branch(visit, func(n *orderWalk) bool {
+				n.mustBreak, n.extras = true, n.extras+1
+				return n.relay(orderEvent{kind: orderProbeEnded})
+			})
+		}
 	}
 	if w.mustBreak || w.breaks < w.scope.breaks && w.extras < w.scope.extras {
 		for _, kind := range []orderEventKind{orderRestart, orderRestartAtFloor, orderHandOver} {

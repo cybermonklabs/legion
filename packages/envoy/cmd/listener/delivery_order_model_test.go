@@ -176,6 +176,7 @@ const (
 	orderRestartAtFloor
 	orderHandOver
 	orderProbeSettled
+	orderProbeEnded
 	orderRemoved
 	orderRelayEnd
 )
@@ -223,6 +224,8 @@ func (e orderEvent) String() string {
 		return fmt.Sprintf("a hand-over to another run, prior delivered %t", e.priorDelivered)
 	case orderProbeSettled:
 		return "the probe's settlement"
+	case orderProbeEnded:
+		return "the probe's run ending before it settles"
 	case orderRemoved:
 		return "a removal"
 	case orderRelayEnd:
@@ -371,12 +374,17 @@ func (o *orderOracle) step(e orderEvent) error {
 		if e.kind == orderHandOver {
 			o.handOverNaks()
 		}
+		if o.probing && o.frames[o.probe].probeReceipt {
+			o.roleOwed = true
+		}
 		o.forgetFrames(-1)
 		o.probing = false
 		o.priorDelivered = o.priorDelivered || e.priorDelivered
 		o.withinBoundary = o.withinBoundary || e.kind == orderRestartAtFloor
 	case orderProbeSettled:
-		return o.settleProbe()
+		return o.settleProbe(true)
+	case orderProbeEnded:
+		return o.settleProbe(false)
 	case orderRemoved:
 		o.remove()
 	case orderRelayEnd:
@@ -627,6 +635,7 @@ func (o *orderOracle) consumerAnswer(frame *orderFrame, live bool, reply string)
 		frame.probeReply = reply
 		if reply == bus.RelayReplyDone && o.roleOwed {
 			o.roleOwed, frame.probeReceipt = false, true
+			o.drop()
 		}
 	case reply == bus.RelayReplyNak:
 		o.counts.consumerNaks++
@@ -645,7 +654,7 @@ func (o *orderOracle) sendRoleReceipt() {
 	o.drop()
 }
 
-func (o *orderOracle) settleProbe() error {
+func (o *orderOracle) settleProbe(settles bool) error {
 	switch {
 	case !o.probing:
 		return errors.New("no probe is running")
@@ -655,11 +664,13 @@ func (o *orderOracle) settleProbe() error {
 	frame := o.frames[o.probe]
 	o.probing = false
 	o.forgetFrames(-1)
-	if frame.probeReply == bus.RelayReplyDone {
+	switch {
+	case !settles:
+		o.roleOwed = o.roleOwed || frame.probeReceipt
+	case frame.probeReply == bus.RelayReplyDone:
 		o.counts.acks++
 		if frame.probeReceipt {
 			o.counts.roleReceipts++
-			o.drop()
 		}
 	}
 	return nil
