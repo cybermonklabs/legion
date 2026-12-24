@@ -1,0 +1,5 @@
+kind: Changed
+body: 'Every role''s prompt holds one comment rule, in the words of the root `AGENTS.md`: a comment says why, only where the code cannot show it, and never restates the code, narrates the change, records history or an incident, quotes a Dispatch issue or leaves a TODO. The reviewer deletes a comment, doc or prompt line that is false because of the change, or that the change adds and that restates the code or records history, in one commit that holds only those deletions, instead of sending it back; where it cannot push, it lists the lines for the implementer as a smaller finding, which starts no new round.'
+time: 2026-12-15T06:11:01.033763836Z
+custom:
+    Issue: pr9607

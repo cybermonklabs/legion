@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  Dispatch keeps the commits of each run of a step and the check a fix run fixes.
+  `PUT /api/v1/issues/{key}/steps/{id}/commit-set` and `PUT /api/v2/issues/{key}/steps/{id}/commit-set`,
+  one route that both versions serve and answer alike, write them: `start_commit` and
+  `end_commit`, the commits the run's task's head was at when the run started and when it ended,
+  each 40 lowercase hexadecimal digits, and `fix_check`, the block id of the CI check a fix run
+  fixes, which only a run of kind step names. The issue's Legion daemon writes them under the id of
+  the run, with the identity fields `PUT /api/v1/issues/{key}/steps/{id}` takes; each field the
+  record does not hold yet is set and every field it holds is left, so each lands once, before or
+  after the run's start and end, and a body the record already holds as sent writes nothing. Only a
+  Legion daemon writes them, as it writes a step record (`403 STEP_WRITER`); a commit outside its
+  form, or a `fix_check` on a retro or a merge, is `400 STEP_INPUT`, and commits that name no
+  identity, sent to an id no record has, are `404 STEP_NOT_FOUND` at both paths. Every step
+  record, in `GET /api/v1/issues/{key}/steps` and `GET /api/v2/issues/{key}/steps` among the rest,
+  carries the three, null where it holds none, and `GET /api/v1/projects/{key}/plans` and
+  `GET /api/v2/projects/{key}/plans` answer each finished issue's `fixes`, the count of its step
+  records that name a `fix_check`.
+time: 2026-11-30T08:57:17Z
+custom:
+  Issue: step-commits

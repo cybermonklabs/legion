@@ -1,0 +1,712 @@
+import type { IssueStatus } from "@legion/contracts/dispatch-tools";
+import { setLiveSessions } from "./agents";
+import {
+  claimIssue,
+  createIssue,
+  createIssueArtifact,
+  createPlanReview,
+  createPriority,
+  getArtifact,
+  getBroadcast,
+  getIssue,
+  getProjectArtifact,
+  patchIssue,
+  putAgentState,
+  putDocumentRead,
+} from "./api";
+import { seedDeliveryFixture, seedPipelineRows, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
+import { blockId } from "./editor";
+import { awaitFact } from "./local-instance-support";
+import { sql } from "./psql";
+import type { ReviewSeed, SeededReadMarks } from "./review-routes";
+import { sessionIds } from "./session-ids";
+import { asWorkspaceSession, reviewSessions, seedWorkspace, workspaceSessions } from "./workspace";
+
+const DECISION = "Seed one corpus for both review layers";
+const REASON = "Chosen so a scan and a shot read the same page.";
+
+const PERSON = "alice";
+
+const REQUIREMENTS = `# What the review layers open
+
+:::requirement{#r1}
+Every route of the router is reviewed, or excluded with a reason.
+:::
+
+:::requirement{#r2}
+A page is read once it is drawn, never as a loading skeleton.
+:::
+`;
+
+function firstMachine(): string {
+  const machine = workspaceSessions[0]?.machine_id;
+  if (machine === undefined) {
+    throw new Error("seedReviewRoutes: no seeded session names a machine");
+  }
+  return machine;
+}
+
+type Holder = "planner" | "tester" | "reviewer" | "cacheWarm" | "untitled";
+
+interface Work {
+  readonly project: "CORE" | "OPS";
+  readonly title: string;
+  readonly status: Exclude<IssueStatus, "done">;
+  readonly under: number | null;
+  readonly holder?: Holder;
+}
+
+const WORK = {
+  composerOrder: {
+    holder: "planner",
+    project: "CORE",
+    status: "in_progress",
+    title:
+      "The broadcast composer keeps each recipient's place in the send order when the list it " +
+      "was picked from refreshes under the sender",
+    under: null,
+  },
+  tokenRotation: {
+    holder: "tester",
+    project: "OPS",
+    status: "testing",
+    title:
+      "Rotating the agent token on a build host restarts no session that holds a claim, and a " +
+      "session that loses its connection during the rotation reconnects on its own",
+    under: null,
+  },
+  railCount: {
+    holder: "reviewer",
+    project: "CORE",
+    status: "needs_review",
+    title:
+      "The Inbox count on the rail settles within a second of a reply being read on another " +
+      "device, and never counts one reply twice while the read that clears it is still in " +
+      "flight on a slow link",
+    under: null,
+  },
+  heartbeats: {
+    holder: "untitled",
+    project: "OPS",
+    status: "retro",
+    title:
+      "A machine that misses three heartbeats in a row is listed as unresponsive rather than " +
+      "gone, with the moment it was last seen and the issue it was working on then",
+    under: null,
+  },
+  runOnPush: {
+    holder: "reviewer",
+    project: "CORE",
+    status: "in_progress",
+    title:
+      "Each change starts its verification run the moment it is pushed, before any reviewer is " +
+      "asked to read it",
+    under: 0,
+  },
+  runRecord: {
+    holder: "planner",
+    project: "CORE",
+    status: "in_progress",
+    title:
+      "The record a verification run leaves beside a change names the commit it read, the " +
+      "command it ran and the line of the change each failed check points at",
+    under: 0,
+  },
+  reviewerSees: {
+    project: "CORE",
+    status: "testing",
+    title:
+      "A reviewer opening a change sees whether its checks ran, passed and read its newest " +
+      "commit, without opening a log",
+    under: 0,
+  },
+  queueHolds: {
+    holder: "tester",
+    project: "OPS",
+    status: "needs_review",
+    title:
+      "The review queue holds back a change whose checks have not finished, and lets it through " +
+      "the moment they all pass",
+    under: 0,
+  },
+  readPast: {
+    project: "CORE",
+    status: "todo",
+    title:
+      "A check that failed on a change that is right can be read past with a reason, and the " +
+      "reason stays beside that check for the next reader of the same change",
+    under: 0,
+  },
+  retireSweep: {
+    project: "OPS",
+    status: "todo",
+    title:
+      "Retire the nightly verification sweep once every change runs its own checks before review",
+    under: 0,
+  },
+  forcePush: {
+    project: "CORE",
+    status: "triage",
+    title:
+      "The verification record of a change survives a force-push, and says which of its results " +
+      "were read from a commit that is no longer the head of the change",
+    under: 0,
+  },
+  touchedRows: {
+    project: "CORE",
+    status: "retro",
+    title:
+      "The browser suite runs only the rows that read the pages a change touches, and says which " +
+      "rows it left out and why",
+    under: 0,
+  },
+  runResumes: {
+    project: "OPS",
+    status: "in_progress",
+    title:
+      "A verification run still going when its build host is replaced resumes on the next host " +
+      "from the last check it finished, rather than starting again from the first check on an " +
+      "empty host",
+    under: 0,
+  },
+  recordInMargin: {
+    project: "CORE",
+    status: "icebox",
+    title:
+      "Show a change's verification record in the margin of its pull request, beside the lines " +
+      "each of its checks read",
+    under: 0,
+  },
+  docsCommands: {
+    project: "OPS",
+    status: "todo",
+    title: "The docs build fails when a page names a command the command-line tool no longer has",
+    under: 1,
+  },
+  releaseCompare: {
+    project: "OPS",
+    status: "in_progress",
+    title:
+      "The release run compares its checks with the last release's and stops on any reading " +
+      "that moved past its threshold",
+    under: 2,
+  },
+  releaseStopped: {
+    project: "OPS",
+    status: "testing",
+    title:
+      "A release that stopped says which reading it missed, on the release's own page, in one line",
+    under: 2,
+  },
+  notesLine: {
+    project: "CORE",
+    status: "needs_review",
+    title: "Each change carries a line for the release notes, or says why its readers need none",
+    under: 3,
+  },
+  buildProgress: {
+    project: "OPS",
+    status: "in_progress",
+    title: "A build writes what it has done so far where the next host can read it",
+    under: 4,
+  },
+  drainWaits: {
+    project: "OPS",
+    status: "todo",
+    title:
+      "The drain of a host waits for its builds to write their progress before the host is returned",
+    under: 4,
+  },
+  oneRecord: {
+    project: "CORE",
+    status: "in_progress",
+    title:
+      "Every check writes its result to the one record a change keeps, with the commit it read",
+    under: 5,
+  },
+  foldReports: {
+    holder: "cacheWarm",
+    project: "CORE",
+    status: "backlog",
+    title:
+      "Fold the unit suites' and the browser suites' reports into the one record a change keeps, " +
+      "and retire the two pages that drew them",
+    under: 5,
+  },
+  searchMisses: {
+    project: "CORE",
+    status: "todo",
+    title:
+      "The hundred searches that opened no page last month each open the page that answers them",
+    under: 6,
+  },
+  flakyList: {
+    project: "CORE",
+    status: "in_progress",
+    title:
+      "The suites record which rows failed on which commit, and list a row that failed and then " +
+      "passed on one commit as flaky",
+    under: 7,
+  },
+  flakyWeekly: {
+    project: "CORE",
+    status: "retro",
+    title:
+      "The weekly read of the flaky list fixes the row at its top and writes down what made it flaky",
+    under: 7,
+  },
+  patchRun: {
+    project: "OPS",
+    status: "testing",
+    title:
+      "A patch run builds an image the day a security patch is released and replaces the hosts " +
+      "one at a time",
+    under: 8,
+  },
+  setupCommand: {
+    project: "CORE",
+    status: "todo",
+    title:
+      "The one command that starts the stack on a new machine loads the sample data and opens " +
+      "the tour",
+    under: 9,
+  },
+  costPage: {
+    project: "OPS",
+    status: "in_progress",
+    title:
+      "A daily page shows what the build fleet and the checks spent on each merged change, beside " +
+      "the week before",
+    under: 10,
+  },
+  typedKept: {
+    project: "CORE",
+    status: "needs_review",
+    title:
+      "What a person types into a session is kept where the next host can read it, as they type it",
+    under: 11,
+  },
+  loadRun: {
+    project: "OPS",
+    status: "triage",
+    title:
+      "A load run opens each page the way a reader does at ten times today's traffic and lists " +
+      "the pages slower than a second",
+    under: 12,
+  },
+  handOver: {
+    holder: "cacheWarm",
+    project: "OPS",
+    status: "in_progress",
+    title:
+      "A build host drained for replacement while a verification run still holds it waits for " +
+      "the run to write the last check it finished, then hands the run to the next host with its " +
+      "record, its cache key and the list of checks it has still to run, and the next host picks " +
+      "the run up from that list rather than from the first check; the run's own page says which " +
+      "host read which checks, how long the hand-over took and whether any check was read twice, " +
+      "a run that could not be handed over says why in one line at the top of that page, beside a " +
+      "link to the drained host's own log, and the fleet's dashboard counts the runs handed over " +
+      "each day beside the runs that started again from nothing, so the people who replace hosts " +
+      "can see what a replacement still costs",
+    under: null,
+  },
+  runSummary: {
+    project: "OPS",
+    status: "testing",
+    title:
+      "A change opened for review shows, above its first line, one summary of every check its " +
+      "verification run made: which checks passed, which failed and on which line of the change, " +
+      "which were read past and the reason a person gave for each, which were read from a commit " +
+      "that is no longer the head of the change, and how long the whole run took against the " +
+      "median of the last week's runs; a reviewer who opens the summary reaches each check's own " +
+      "record in one click, a reviewer who does not still sees in its first line whether the " +
+      "change is ready to read, and a change whose run is still going says which check it is on " +
+      "and how many are left, rather than drawing an empty box that a reviewer could take for a " +
+      "run that found nothing to say",
+    under: 0,
+  },
+} satisfies Record<string, Work>;
+
+type WorkName = keyof typeof WORK;
+
+const priorities = (keys: Readonly<Record<WorkName, string>>) =>
+  [
+    {
+      description:
+        "Every change that reaches the build fleet is verified before a person is asked to read " +
+        "it, so a reviewer opens work that already builds, passes its checks and says what it " +
+        "proves.\n\n" +
+        "The work under it is the verification run each change starts, the record it leaves " +
+        "beside the change, and the pages both review layers read, from " +
+        "[the priorities page](/priorities). It is finished when no reviewer reads a change whose " +
+        "checks have not run, and when a check that failed says which line of the change it read.",
+      owner: "Verify's, Fleet's and Release's controllers",
+      title: "Every change that reaches the build fleet is verified before a person reads it",
+    },
+    {
+      description:
+        "The docs site says what the product does today, in the words a new reader looks for. " +
+        "Each page names the version it was checked against, and a page nobody has checked in a " +
+        "quarter says so at its top rather than reading as current. The work is a pass over every " +
+        "page, a check that fails the docs build when a page names a command that no longer " +
+        "exists, and a short list of the pages readers open most, which are read first.",
+      owner: "alice",
+      title: "Docs refresh",
+    },
+    {
+      description:
+        `A release leaves the build fleet when its checks are green, as dispatch://${keys.releaseCompare} ` +
+        "begins to make it, and nobody waits on a person to press a button for it.\n\n" +
+        "Today a release waits for someone to read the run, compare it with the last one and " +
+        "start the rollout by hand. Most of that reading is the same every time: the same checks, " +
+        "the same thresholds, the same three dashboards. The work under this priority writes " +
+        "those readings down as checks the release run makes itself, so a release that meets " +
+        "them goes out and one that misses them stops and says which reading it missed.\n\n" +
+        "It is not finished while any release needs a person to start it. It is finished when the " +
+        "last ten releases went out on their own, and the ones that stopped stopped for a reason " +
+        "a person agreed with on reading it. A release that stopped is started again by the " +
+        "change that fixes what it missed, never by a person pressing the button anyway, so the " +
+        "readings stay the only way out of the fleet.",
+      owner: "The platform controller",
+      title:
+        "A release leaves the build fleet on its own once its checks pass, and nobody waits to start it",
+    },
+    {
+      description:
+        "The release notes are written as the work lands rather than on the day of the release. " +
+        "Each change that a reader of the notes would notice carries a line for them, written by " +
+        "whoever made the change, in the words a reader uses. The release gathers those lines, " +
+        "orders them by what a reader does first, and leaves out what no reader sees.\n\n" +
+        "It is finished when a release's notes are ready the moment its run is green, and nobody " +
+        "spends the release day reading a month of changes to find out what went into it. A " +
+        "change with no line for its readers says why it needs none.",
+      owner: "None named",
+      title: "Release notes",
+    },
+    {
+      description:
+        `The first step is dispatch://${keys.buildProgress}. The build fleet runs on hosts that ` +
+        "are replaced as a matter of course: an image is " +
+        "built, a host takes it, and the host before it is drained and returned. Today a host " +
+        "that is drained in the middle of a build loses the build, and the build starts again " +
+        "from the beginning on another host.\n\n" +
+        "The work under this priority makes a build survive its host. A build writes what it has " +
+        "done so far where the next host can read it, the drain waits for that write, and the " +
+        "next host starts from it rather than from nothing. It is finished when a week of host " +
+        "replacements costs no build more than the minute its new host takes to start, and the " +
+        "fleet's dashboard shows no build lost to a drain.",
+      owner: "Release's and Docs' controllers",
+      title: "A build survives the replacement of the host it runs on",
+    },
+    {
+      description:
+        "One record of verification per change.\n\n" +
+        "Verification reads every change the same way, whoever made it and however large it is, " +
+        "and says in one place what it found.\n\n" +
+        "Today there are four places a change is checked: the unit suites, the browser suites, " +
+        "the review of its plan and the reading of its result. Each reports on its own page, in " +
+        "its own words, and a reader who wants to know whether a change is ready opens all four " +
+        "and puts the answer together themselves. Two of them can disagree, and when they do " +
+        "the reader has no way to tell which one read the newer state of the change.\n\n" +
+        "The work under this priority gives a change one record of its verification. Each check " +
+        "writes its result there, with the commit it read, the command it ran and what it found, " +
+        "and the record says which results are current and which were read from an older commit. " +
+        "A change is ready when every check it names has a current result and each result is a " +
+        "pass, and the record says so in those words.\n\n" +
+        "It also covers what happens when a check is wrong. A check that fails on a change that " +
+        "is right is a defect of the check, and the record keeps the reason a person gave for " +
+        "reading past it, so the next reader sees the same reason rather than the same failure " +
+        "with nothing beside it. A check that passes on a change that is wrong is found by the " +
+        "change that fixes it, and that change names the check, so the record of the check shows " +
+        "it once let a defect through.\n\n" +
+        "It is finished when a reader answers whether a change is ready from one page, in under " +
+        "a minute, without opening a log, and when the four places a change was checked before " +
+        "no longer report anything the record does not already hold. The pages those four places " +
+        "drew stay readable for the changes they recorded, and each one says, at its top, where " +
+        "the record of a newer change is read instead, so a reader who follows an old link is " +
+        "sent to the place that answers.",
+      owner: "The build fleet's owner",
+      title: "Verification reads every change in the same way",
+    },
+    {
+      description:
+        "A search over the docs site finds the page a reader means, by the words they use for " +
+        "it rather than the words the page was written in. The work is a list of the hundred " +
+        "searches readers made last month that opened no page, each with the page that should " +
+        "have answered it, and a change to the search that makes each of them open that page. " +
+        "It is finished when that list, read again a month later, holds fewer than ten searches.",
+      owner: "The docs controller",
+      title: "Docs search finds the page a reader means",
+    },
+    {
+      description:
+        `Start with dispatch://${keys.flakyList}.\n\n` +
+        "The test suites that fail on a change and then pass on the same change, with nothing " +
+        "changed between the two runs, are found and fixed rather than run again until they pass.\n\n" +
+        "Each run of the suites records which rows failed and on which commit. A row that fails " +
+        "and then passes on one commit is a flaky row, and it is listed with the runs it failed " +
+        "in. The work under this priority reads that list every week, fixes the row at the top of " +
+        "it, and writes down what made it flaky, so the next row that fails for the same reason " +
+        "is fixed the same way.",
+      owner: "Verification's controller",
+      title: "A failing test row is fixed, never run again",
+    },
+    {
+      description:
+        "Every host of the build fleet takes a security patch within a day of its release. " +
+        "Today a patch waits for the next image, which is built weekly, so a host can run for " +
+        "six days with a patch it does not have. The work is a patch run that builds an image " +
+        "the day a patch is released and replaces the hosts with it, one at a time, without " +
+        "losing a build; and a page that lists each host with the newest patch it runs.\n\n" +
+        "It is finished when that page shows no host more than a day behind, for a month.",
+      owner: "The fleet controller",
+      title: "Patch within a day",
+    },
+    {
+      description:
+        "Nobody asks anybody for anything.\n\n" +
+        "A person who opens the product for the first time reaches a working setup in one " +
+        "sitting, without asking anybody for anything.\n\n" +
+        "The work under it is the first page a new reader sees, the one command that starts " +
+        "the stack on their machine, the sample data that command loads, and the short tour " +
+        "that walks them from that data to their own. Each step says what it is waiting on " +
+        "while it waits, and a step that fails says what to do next in the words of the page " +
+        "it failed on. It is finished when five people who have never used the product each " +
+        "reach their own first page in under half an hour, reading nothing but what the product " +
+        "shows them on the way.",
+      owner: "Docs and support",
+      title: "A one-sitting setup",
+    },
+    {
+      description:
+        "The cost of a merged change is read every day, from what the build fleet and the " +
+        "checks spent on it, and the reading falls from one week to the next.\n\n" +
+        "The work under it is the reading itself, which today is put together by hand once a " +
+        "month; a page that shows it each day with the week before it; and the changes that make " +
+        "it fall, chosen from what the reading shows is most of the cost. The first of those is " +
+        "the browser suite, which every change runs in full although most changes touch none of " +
+        "the pages it reads. A change that touches no page runs the rows that read the pages it " +
+        "touches and no other.",
+      owner: "The eval controller",
+      title: "The cost of a merged change falls each week, as the daily reading measures it",
+    },
+    {
+      description:
+        `dispatch://${keys.typedKept} keeps what a person types. A session that stops, because ` +
+        "its host was replaced or its connection dropped, resumes where it stopped, with nothing a " +
+        "person typed into it lost.\n\n" +
+        "Today a stopped session starts again from its last saved turn, and whatever the person " +
+        "wrote after that turn is gone. Most of the time that is a sentence or two; once a week " +
+        "or so it is a long message written over several minutes, and the person writes it " +
+        "again from memory. The work under this priority keeps what a person types where the " +
+        "session's next host can read it, as they type it, and the next host offers it back to " +
+        "them the moment the session resumes.\n\n" +
+        "It is finished when a month of host replacements and dropped connections loses no word " +
+        "anybody typed, and when the page that resumes a session says it did so in one line " +
+        "rather than leaving the person to notice that nothing changed.",
+      owner: "None named",
+      title: "Sessions resume where they stopped, with nothing a person typed into them lost",
+    },
+    {
+      description:
+        "Every page a reader opens answers in under a second, at the load the product is " +
+        "heading to rather than the load it has today.\n\n" +
+        "The work under this priority is a load run that opens each page the way a reader does, " +
+        "at ten times today's traffic, and records how long each one took to answer; a list of " +
+        "the pages that took longer than a second, slowest first; and a change for each page on " +
+        "that list that brings it under. The run is part of every release, so a change that " +
+        "makes a page slower stops the release that carries it and names the page.\n\n" +
+        "It is finished when the run's list is empty for three releases in a row, and when the " +
+        "slowest page of each run is shown on the release's own page beside its checks, so a " +
+        "reader of the release sees how near the bound the slowest page stood.",
+      owner: "The release team",
+      title: "Every page answers in under a second at the load we are heading to",
+    },
+  ] as const;
+
+async function markWhatTheShotPagesRead(
+  broadcastId: string,
+  issue: string,
+  specId: string
+): Promise<SeededReadMarks> {
+  const broadcast = await getBroadcast(broadcastId);
+  const agents: Record<string, readonly string[]> = {};
+  let replies = 0;
+  for (const recipient of broadcast.recipients ?? []) {
+    const shown = (recipient.replies ?? [])
+      .filter(
+        (reply) => reply.author.kind === "session" && reply.author.id === recipient.session_id
+      )
+      .map((reply) => reply.id);
+    if (shown.length > 0) {
+      await putAgentState(recipient.session_id, { read_replies: shown });
+      agents[recipient.session_id] = [...(agents[recipient.session_id] ?? []), ...shown];
+      replies += shown.length;
+    }
+  }
+  if (replies === 0) {
+    throw new Error(
+      "seedReviewRoutes: the broadcast holds no reply its recipients wrote, so its page marks " +
+        "nothing read and the rows' Agents badge reads a state no baseline holds"
+    );
+  }
+  if (specId === "") {
+    throw new Error(`seedReviewRoutes: ${issue} has no spec for its Spec tab to read`);
+  }
+  const numbers = ((await getArtifact(specId)).versions ?? []).map((version) => version.number);
+  if (numbers.length === 0) {
+    throw new Error(`seedReviewRoutes: ${issue}'s spec has no version for its Spec tab to read`);
+  }
+  const version = Math.max(...numbers);
+  await putDocumentRead(specId, version);
+  return { agents, documents: { [specId]: version } };
+}
+
+async function awaitNothingOwed(boundMs: number, signal: AbortSignal | undefined): Promise<void> {
+  await awaitFact({
+    boundMs,
+    fact: "seedReviewRoutes: the document service owes no document of the corpus a settlement",
+    holds: (owed) => owed === "",
+    intervalMs: 100,
+    read: () =>
+      sql(
+        `SELECT coalesce(string_agg(artifact_id::text, ', ' ORDER BY artifact_id), '')
+           FROM doc_settlements_pending`
+      ),
+    show: (owed) => `settlements owed to ${owed}`,
+    signal,
+  });
+  const held = await sql(
+    `SELECT (SELECT count(*) FROM check_results) || ' ' || (SELECT count(*) FROM pull_request_heads)`
+  );
+  if (held !== "0 0") {
+    const [results, heads] = held.split(" ");
+    throw new Error(
+      `seedReviewRoutes: the corpus records ${results} check result(s) and ${heads} pull request ` +
+        "head(s): the Verification tab's read would ask GitHub which pull request holds a " +
+        "result's commit and write the answer, a write the visual rows' corpus must not take"
+    );
+  }
+}
+
+export async function seedReviewRoutes({
+  boundMs,
+  signal,
+}: {
+  readonly boundMs: number;
+  readonly signal?: AbortSignal;
+}): Promise<ReviewSeed> {
+  const workspace = await seedWorkspace({ boundMs, signal });
+  await setLiveSessions(reviewSessions);
+  const issue = workspace.issues.workflow;
+
+  await seedDeliveryFixture();
+  await seedPipelineRows();
+
+  await sql(
+    `UPDATE delivery_settings
+       SET last_error = 'the GitHub App is not installed on acme/widgets'
+     WHERE singleton`
+  );
+
+  const requirements = await createIssueArtifact(issue, {
+    content: REQUIREMENTS,
+    name: "requirements.md",
+  });
+  const served = `dispatch://${issue}/artifact/${requirements.artifact.slug}`;
+
+  const plan = await createIssueArtifact(issue, {
+    content: `How ${issue} is built.
+
+:::plan_task{#t0 serves="${served}#b-r1"}
+Write the route table.
+:::
+
+:::plan_task{#t1 serves="${served}#b-r2" needs="dispatch://${issue}/artifact/plan-md#b-t0"}
+Draw each page and read the locator that says it is drawn.
+:::
+`,
+    name: "plan.md",
+  });
+  await createPlanReview(plan.artifact.id, 1);
+
+  await createIssueArtifact(issue, {
+    content: `How ${issue} is proved.
+
+:::check{#c-routes serves="${served}#b-r1" surface="cli" run="bun test e2e/__tests__/review-routes.test.ts" negative_control="Drop a row and the test names the route it no longer covers."}
+Every route of the router is reviewed or excluded.
+:::
+
+:::check{#c-ready serves="${served}#b-r2" surface="browser" run="bunx playwright test --config e2e/playwright.config.ts" negative_control="Point a row at a skeleton and the run times out on it."}
+Each page is read once it is drawn.
+:::
+`,
+    name: "verification.md",
+  });
+
+  const specId = (await getIssue(issue)).primary_artifact_id ?? "";
+  const shaped = await blockId(specId, "One command, a seeded corpus, a signed-in browser.");
+  await createIssueArtifact(
+    issue,
+    {
+      content: `:::decision{#d1 shaped="dispatch://${issue}/spec#b-${shaped}"}\n### ${DECISION}\n\n${REASON} Shapes dispatch://${issue}/spec#b-${shaped}.\n:::\n`,
+      name: "choices.md",
+    },
+    { as: "agent" }
+  );
+
+  await patchIssue(issue, { labels: ["dispatch", "testing"], route: "role:planner" });
+
+  const names = Object.keys(WORK) as WorkName[];
+  const keys = {} as Record<WorkName, string>;
+  for (const name of names) {
+    const { project, title } = WORK[name];
+    keys[name] = (await createIssue({ project, title })).key;
+  }
+
+  const [first, second, third, fourth, ...rest] = priorities(keys);
+  const priority = await createPriority(first);
+  const docs = await createPriority(second);
+  const releases = await createPriority(third);
+  const notes = await createPriority(fourth);
+  const ids = [priority.id, docs.id, releases.id, notes.id];
+  for (const one of rest) ids.push((await createPriority(one)).id);
+  await patchIssue(issue, { advances: [priority.id] });
+  await patchIssue(workspace.issues.folds, { advances: [priority.id] });
+  await patchIssue(workspace.issues.rotate, { advances: [docs.id] });
+  await patchIssue(workspace.issues.snooze, { advances: [releases.id] });
+  await patchIssue(workspace.issues.retracted, { advances: [notes.id] });
+  for (const name of names) {
+    const { status, under }: Work = WORK[name];
+    const id = under === null ? undefined : ids[under];
+    if (under !== null && id === undefined) {
+      throw new Error(`seedReviewRoutes: ${name} is the work of priority ${under}, not written`);
+    }
+    await patchIssue(keys[name], id === undefined ? { status } : { advances: [id], status });
+  }
+  for (const name of names) {
+    const { holder }: Work = WORK[name];
+    if (holder !== undefined) {
+      await claimIssue(keys[name], asWorkspaceSession(sessionIds[holder]));
+    }
+  }
+
+  const runbook = await getProjectArtifact("CORE", "runbook");
+
+  await awaitNothingOwed(boundMs, signal);
+
+  const readMarks = await markWhatTheShotPagesRead(workspace.broadcast.id, issue, specId);
+
+  return {
+    broadcast: workspace.broadcast.id,
+    deliveryQuery: TIMELINE_FIXTURE_QUERY,
+    issue,
+    issueArtifactSlug: requirements.artifact.slug,
+    machine: firstMachine(),
+    person: PERSON,
+    readMarks,
+    priority: priority.id,
+    project: "CORE",
+    projectDocumentSlug: runbook.slug,
+  };
+}

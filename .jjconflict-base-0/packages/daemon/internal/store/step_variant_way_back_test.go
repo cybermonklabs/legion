@@ -1,0 +1,262 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+const stepVariantWayBackSQL = "step_variant_way_back.sql"
+
+type stepRecordBeforeTheVariant struct {
+	stepRecordBeforeTheRating
+	*record.PlanRating
+}
+
+func decodedBeforeTheVariant(payload []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	var value stepRecordBeforeTheVariant
+	return decoder.Decode(&value)
+}
+
+func statementsOf(block string) []string {
+	var statements, lines []string
+	for _, line := range strings.Split(block, "\n") {
+		lines = append(lines, line)
+		if strings.HasSuffix(strings.TrimSpace(line), ";") {
+			statements, lines = append(statements, strings.Join(lines, "\n")), nil
+		}
+	}
+	return statements
+}
+
+type stepVariantQueued struct {
+	name    string
+	payload record.OutboxPayload
+	waiting bool
+}
+
+func stepVariantWayBackRows() []stepVariantQueued {
+	started := time.Date(2026, 11, 17, 20, 0, 0, 0, time.UTC)
+	ended := started.Add(42 * time.Minute)
+	agent := "legion-legion-legion-311-implementer"
+	step := "1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b"
+	drawn := &record.StepExperiment{Experiment: "planning", Variant: "b"}
+	return []stepVariantQueued{
+		{name: "the start of a step, naming the variant", payload: record.StepRecord{ID: step, Task: "default", Step: 2, Kind: "step",
+			Role: "implementer", Type: "implementation", Agent: agent, Generation: 1, Session: new("s1"), StartedAt: &started,
+			StepExperiment: drawn}},
+		{name: "the end of that step, naming the variant and waiting to retry", waiting: true, payload: record.StepRecord{ID: step,
+			Task: "default", Step: 2, Kind: "step", Role: "implementer", Type: "implementation", Agent: agent, Generation: 1,
+			Session: new("s1"), Model: new("first/model"), StartedAt: &started, EndedAt: &ended, Result: new("passed"),
+			StepExperiment: drawn}},
+		{name: "the retro's rating, naming the variant", payload: record.StepRecord{ID: "7a1b2c3d-4e5f-5a6b-8c7d-9e0f1a2b3c4d",
+			Task: "default", Step: 0, Kind: "retro", Role: "implementer", Agent: agent, Generation: 1,
+			PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan fit the work."}, StepExperiment: drawn}},
+		{name: "a step record that names no variant", payload: record.StepRecord{ID: "3c4d5e6f-7081-5b9c-8d0e-2f3a4b5c6d7e",
+			Task: "default", Step: 1, Kind: "step", Role: "planner", Type: "planning", Agent: agent, Generation: 1, StartedAt: &started}},
+		{name: "the plan", payload: record.PlanRecord{ID: "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e", Generation: 1, Source: "default",
+			Tasks: []record.PlanRecordTask{{ID: "default", Steps: []string{"planner", "implementer"}}}}},
+		{name: "a status write of the issue", payload: record.OrdinaryStatusWrite("retro", "in_progress", "")},
+	}
+}
+
+func stepVariantKeptStart() record.StepRecord {
+	started := time.Date(2026, 11, 17, 20, 0, 0, 0, time.UTC)
+	return record.StepRecord{ID: "1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b", Task: "default", Step: 2, Kind: "step", Role: "implementer",
+		Type: "implementation", Agent: "legion-legion-legion-311-implementer", Generation: 1, StartedAt: &started,
+		StepExperiment: &record.StepExperiment{Experiment: "planning", Variant: "b"}}
+}
+
+const stepVariantStopped = `record || jsonb_build_object('ended_at', '2026-11-17T21:00:00Z'::timestamptz, 'result', 'stopped')`
+
+const (
+	stepVariantRollingBack = "LEGION-311"
+	stepVariantStaying     = "OTHER-7"
+)
+
+func stepVariantWayBackProblems(t *testing.T, block string) []string {
+	t.Helper()
+	ctx := context.Background()
+	store := emptyStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	queuedAt := time.Date(2026, 11, 17, 20, 0, 0, 0, time.UTC)
+	retryAt := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
+	retryError := func(issue string) string {
+		return "write the variant of the step record of " + issue + ": NOT_FOUND (404): no route for PUT /api/v1/issues/" + issue + "/…/experiment"
+	}
+	queued := stepVariantWayBackRows()
+	issues := []string{stepVariantRollingBack, stepVariantStaying}
+	ids := map[string][]int64{}
+	for _, issue := range issues {
+		for _, q := range queued {
+			row, err := record.NewOutboxRow(issue, q.payload, queuedAt)
+			if err != nil {
+				t.Fatalf("queue %s of %s: %v", q.name, issue, err)
+			}
+			attempts, nextAt, lastError := 0, row.NextAt, ""
+			if q.waiting {
+				attempts, nextAt, lastError = 3, retryAt, retryError(issue)
+			}
+			var id int64
+			if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+				values ($1, $2, $3, $4, $5, $6) returning id`, string(row.Kind), row.Issue, row.Payload, attempts, nextAt, lastError).Scan(&id); err != nil {
+				t.Fatalf("insert %s of %s: %v", q.name, issue, err)
+			}
+			ids[issue] = append(ids[issue], id)
+		}
+	}
+	kept, err := json.Marshal(stepVariantKeptStart())
+	if err != nil {
+		t.Fatalf("keep the start: %v", err)
+	}
+	for _, issue := range issues {
+		start := stepVariantKeptStart()
+		if _, err := store.Pool().Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+			values ($1, 1, $2, $3, $4, 1, $5, $6, 'open', $7, 0, 'legion/' || $1, $8)`, issue, start.Task, start.Kind, start.Step, start.Agent, start.StartedAt, kept, start.Role); err != nil {
+			t.Fatalf("keep the start of %s: %v", issue, err)
+		}
+	}
+	if strings.TrimSpace(block) != "" {
+		if _, err := store.Pool().Exec(ctx, block, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatalf("run the way back %s carries: %v", stepVariantWayBackSQL, err)
+		}
+	}
+
+	var problems []string
+	for _, issue := range issues {
+		rollsBack := issue == stepVariantRollingBack
+		for i, q := range queued {
+			id := ids[issue][i]
+			var row record.OutboxRow
+			var kind string
+			var attempts int
+			var nextAt time.Time
+			var lastError string
+			err := store.Pool().QueryRow(ctx, `select id, kind, issue, payload, attempts, next_at, last_error from outbox where id = $1`,
+				id).Scan(&row.ID, &kind, &row.Issue, &row.Payload, &attempts, &nextAt, &lastError)
+			if err != nil {
+				problems = append(problems, fmt.Sprintf("%s of %s (row %d) is gone after the way back: %v", q.name, issue, id, err))
+				continue
+			}
+			row.Kind = record.OutboxKind(kind)
+			want := q.payload
+			if write, isStep := want.(record.StepRecord); isStep && rollsBack {
+				if err := decodedBeforeTheVariant(row.Payload); err != nil {
+					problems = append(problems, fmt.Sprintf("the release before refuses %s of %s after the way back, and retries it at every attempt: %v", q.name, issue, err))
+				}
+				write.StepExperiment = nil
+				want = write
+			}
+			decoded, err := record.DecodeOutboxPayload(row)
+			switch {
+			case err != nil:
+				problems = append(problems, fmt.Sprintf("this release's decode of %s of %s after the way back: %v", q.name, issue, err))
+			case !reflect.DeepEqual(decoded, want) && rollsBack:
+				problems = append(problems, fmt.Sprintf("%s of %s reads %#v after the way back, want %#v: the row as it was queued, its variant taken out", q.name, issue, decoded, want))
+			case !reflect.DeepEqual(decoded, want):
+				problems = append(problems, fmt.Sprintf("%s of %s reads %#v after the way back, want %#v: the row as it was queued, its variant kept for its daemon, which stays on this release", q.name, issue, decoded, want))
+			}
+			if q.waiting && (attempts != 3 || !nextAt.Equal(retryAt) || lastError != retryError(issue)) {
+				problems = append(problems, fmt.Sprintf("%s of %s waits to retry after the way back with %d attempts, at %s, after %q; want its 3, %s and %q as they were",
+					q.name, issue, attempts, nextAt.UTC(), lastError, retryAt, retryError(issue)))
+			}
+		}
+	}
+	for _, issue := range issues {
+		problems = append(problems, stepVariantKeptProblems(ctx, store.Pool(), issue, issue == stepVariantRollingBack)...)
+	}
+	return problems
+}
+
+func stepVariantKeptProblems(ctx context.Context, pool *Pool, issue string, rollsBack bool) []string {
+	var problems []string
+	var stopped []byte
+	if err := pool.QueryRow(ctx, `select `+stepVariantStopped+` from step_starts where issue = $1`, issue).Scan(&stopped); err != nil {
+		return []string{fmt.Sprintf("the kept start of %s is gone after the way back: %v", issue, err)}
+	}
+	want := stepVariantKeptStart()
+	if rollsBack {
+		if err := decodedBeforeTheVariant(stopped); err != nil {
+			problems = append(problems, fmt.Sprintf("the release before refuses the stopped end the roll forward of a rollback of the release that "+
+				"records each step builds from the kept start of %s after the way back, and retries it at every attempt: %v", issue, err))
+		}
+		want.StepExperiment = nil
+	}
+	var runs []record.Run
+	if err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		runs, err = record.NewStore().Runs(ctx, tx, []string{issue})
+		return err
+	}); err != nil {
+		return append(problems, fmt.Sprintf("this release's read of the kept start of %s after the way back: %v", issue, err))
+	}
+	switch {
+	case len(runs) != 1:
+		problems = append(problems, fmt.Sprintf("this release reads %d kept starts of %s after the way back, want its one", len(runs), issue))
+	case !reflect.DeepEqual(runs[0].Kept, want) && rollsBack:
+		problems = append(problems, fmt.Sprintf("the kept start of %s reads %#v after the way back, want %#v: the start as it was kept, its variant taken out", issue, runs[0].Kept, want))
+	case !reflect.DeepEqual(runs[0].Kept, want):
+		problems = append(problems, fmt.Sprintf("the kept start of %s reads %#v after the way back, want %#v: the start as it was kept, its variant kept for its daemon, which stays on this release", issue, runs[0].Kept, want))
+	}
+	return problems
+}
+
+func TestTheStepVariantWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
+	t.Parallel()
+	for _, q := range stepVariantWayBackRows() {
+		write, isStep := q.payload.(record.StepRecord)
+		if !isStep {
+			continue
+		}
+		row, err := record.NewOutboxRow(stepVariantRollingBack, q.payload, time.Now())
+		if err != nil {
+			t.Fatalf("queue %s: %v", q.name, err)
+		}
+		if err := decodedBeforeTheVariant(row.Payload); (write.StepExperiment != nil) != (err != nil) {
+			t.Fatalf("the release before's decode of %s = %v; the control wants it to refuse a row naming the variant and "+
+				"take one naming none, or this test cannot see the rows the way back exists for", q.name, err)
+		}
+	}
+
+	block := procedureSQL(t, stepVariantWayBackSQL, "LEGION")
+	if problems := stepVariantWayBackProblems(t, block); len(problems) > 0 {
+		t.Fatalf("after the way back:\n%s", strings.Join(problems, "\n"))
+	}
+	statements := statementsOf(block)
+	if len(statements) == 0 {
+		t.Fatalf("%s carries no statement ending in `;`", stepVariantWayBackSQL)
+	}
+	for i, statement := range statements {
+		without := strings.Join(slices.Delete(slices.Clone(statements), i, i+1), "\n")
+		if problems := stepVariantWayBackProblems(t, without); len(problems) == 0 {
+			t.Errorf("the way back without its statement %d leaves the rows as the whole block does, so this test does not check it:\n%s",
+				i+1, statement)
+		}
+	}
+
+	raw := statementsOf(procedureSQL(t, stepVariantWayBackSQL, rollingBackProject))
+	for i, statement := range raw {
+		unscoped := slices.Clone(raw)
+		unscoped[i] = strings.ReplaceAll(statement, projectScope, "")
+		if problems := stepVariantWayBackProblems(t, strings.Join(unscoped, "\n")); !slices.ContainsFunc(problems, func(problem string) bool {
+			return strings.Contains(problem, "of "+stepVariantStaying+" reads")
+		}) {
+			t.Errorf("the control, the way back with no project predicate in its statement %d, leaves %s as it was (problems %q); "+
+				"want it stripped, or this test cannot see a statement that strips another project's rows:\n%s", i+1, stepVariantStaying, problems, statement)
+		}
+	}
+}

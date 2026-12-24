@@ -1,0 +1,40 @@
+-- packages/envoy/internal/cipher/store/migrations/0056_grants_live_expiry.up.sql
+-- grants_enrollment_live_expiry serves the lookup every ask runs before it asks anyone: the live
+-- grant Create hands back for names the session already holds (requests.Machine.reuseLiveGrant,
+-- whose statement is requests.reuseLookupQuery). It reads the caller's live grants, the ones not
+-- revoked and not expired, and each one's request by its primary key. Keyed on the enrollment
+-- alone, as grants_enrollment and grants_enrollment_live are, a read of the caller's grants would
+-- still pass over every expired grant the enrollment has piled up.
+--
+-- The expiry is keyed as coalesce(expires_at, 'infinity'): a null expiry is a grant that lasts
+-- until its session ends (0013_grant_until_session_ends.up.sql), and infinity sorts after every
+-- time, so one range of the index condition, coalesce(expires_at, 'infinity') > now(), reads the
+-- enrollment's unexpired grants and nothing else. `expires_at is null or expires_at > now()`,
+-- which asks the same of a grant, cannot be one index condition. Every read that tests a grant's
+-- expiry against now(), but the read of the broker's live grants, writes the expression exactly as
+-- the index does (requests.grantUnexpiredIndexed), since the planner matches an expression index
+-- only to the same expression; that one read writes the column form, which this index cannot serve
+-- and 0057_grants_request_and_live_expiry.up.sql's index on the plain column does. The index is
+-- partial on revoked_at is null, as grants_enrollment_live is: a revoked grant is never live again.
+--
+-- Plain create index, which holds off writes to grants (inserts, updates and deletes) while it
+-- builds: the runner applies every migration in one transaction, where CONCURRENTLY is refused
+-- (0008_lookup_indexes.up.sql and 0027_session_carry.up.sql take the same approach for the same
+-- reason). An operator may build the index CONCURRENTLY before the deploy, and the migration then
+-- skips it (if not exists), though it still takes its brief SHARE lock on grants, held until the
+-- migration transaction commits. A failed or interrupted CREATE INDEX CONCURRENTLY leaves an
+-- INVALID index of the same name, which `if not exists` skips and the planner never uses, so the
+-- operator checks pg_index.indisvalid for the index and drops an invalid one before the deploy.
+--
+-- grants_enrollment_live stays beside this index, though it has the same leading column and the
+-- same predicate. Its one key column lets the B-tree deduplicate an enrollment's entries into a
+-- posting list, and this index's expiry key does not. An end's lock and revoke of an enrollment's
+-- grants (enroll.endEnrollment's `select 1 from grants where enrollment_id=$1 and revoked_at is
+-- null for no key update` and `update grants set revoked_at=now(), revoked_by=$2 where
+-- enrollment_id=$1 and revoked_at is null`) read every unrevoked grant of the enrollment, expired
+-- ones included, and read fewer pages of grants_enrollment_live than of this index. Measured on a
+-- test copy with 412,003 grants, for an enrollment holding 7,999 expired grants and 3 live ones: 9
+-- pages of grants_enrollment_live against 42 of this index, so the generic plans of those two
+-- statements read 33 more buffers a call with grants_enrollment_live dropped (16,024 to 16,057 and
+-- 88,730 to 88,763).
+create index if not exists grants_enrollment_live_expiry on grants (enrollment_id, coalesce(expires_at, 'infinity'::timestamptz)) where revoked_at is null;

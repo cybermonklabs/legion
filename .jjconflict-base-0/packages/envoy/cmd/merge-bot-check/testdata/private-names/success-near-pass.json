@@ -1,0 +1,40 @@
+{
+  "repo": "cybermonklabs/legion",
+  "day": "2026-12-09",
+  "default_branch": "main",
+  "groups": [
+    {
+      "id": "019b0000-0000-7000-8000-000000000001",
+      "pass_at": "2026-12-09T12:00:00Z",
+      "base_sha": "dddddddddddddddddddddddddddddddddddddddd",
+      "size": 0,
+      "mode": "shadow",
+      "members": [],
+      "left_out": [
+        {
+          "number": 101,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "reason": "check_not_passed",
+          "check": "private-names",
+          "behind": 0,
+          "fact": ""
+        }
+      ]
+    }
+  ],
+  "bases": { "101": { "base_ref_name": "main", "events": [], "error": "" } },
+  "check_runs": {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
+      {
+        "id": 1001,
+        "name": "private-names",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-12-09T11:50:00Z",
+        "completed_at": "2026-12-09T11:55:01Z",
+        "app": { "id": 15368 }
+      }
+    ]
+  }
+}

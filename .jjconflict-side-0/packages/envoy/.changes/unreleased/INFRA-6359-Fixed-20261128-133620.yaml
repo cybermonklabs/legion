@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  `daemon-release-gate.sh --clients` now reports UNKNOWN for a marketplace or npm source with an
+  empty key (`""`) or a key the shell strips to nothing, such as `"\n"` or `"\u0000"` (a NUL),
+  and shows that key as JSON. When such a key was the first key the gate does not read, the gate
+  used to take it as no key, which also hid every later key it does not read, and went on to fetch
+  and judge the source.
+
+  The gate also reports UNKNOWN when a marketplace `source`, `repo`, `ref` or `path`, or an npm
+  `source`, `package`, `version` or `registry`, ends in a newline or contains a NUL. The shell
+  used to strip those bytes when reading the value, so the gate could check and fetch using a
+  different value. The gate now shows the key and raw JSON value without fetching it. It rejects
+  `a/..` followed by a newline as not a plain path inside the repository. It also rejects an
+  empty path instead of asking GitHub for the repository's root.
+time: 2026-11-28T13:36:20Z
+custom:
+    Issue: INFRA-6359

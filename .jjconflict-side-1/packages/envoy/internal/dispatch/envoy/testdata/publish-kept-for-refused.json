@@ -1,0 +1,4 @@
+{
+  "error": "keep_for is taken from Dispatch's own principal alone, and this request's credential proves no principal; a Legion daemon's own broker token may send it too, and this request's credential is not one",
+  "expected": ["keep_for"]
+}

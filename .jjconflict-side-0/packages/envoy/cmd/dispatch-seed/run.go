@@ -1,0 +1,191 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+)
+
+type seedRun struct {
+	database *store.Store
+	sizes    sizes
+	out      io.Writer
+	started  time.Time
+
+	form versions.Form
+
+	plan                  *seedPlan
+	random                *rand.Rand
+	expertPressDeliveries []delivery
+
+	legion *legionPlan
+
+	progressAt time.Time
+
+	bands map[string]int
+
+	tableRow string
+
+	searchItems, excerptFreshness, excerptOwed, taskProgressRules, taskProgressOwed bool
+
+	subject subjects
+}
+
+type subjects struct {
+	Model          string
+	QueryVectorRow string
+	RareWord       string
+	RareHits       int
+}
+
+const (
+	batchRows      = 2_000
+	batchDocuments = 50
+	batchItems     = 250
+)
+
+func (r *seedRun) startDraw() error {
+	r.bands = map[string]int{}
+	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
+	r.legion = newLegionPlan(r.sizes)
+	r.plan = newPlan(r.sizes, r.legion)
+	if r.sizes.inboxReader != "" {
+		if err := r.plan.planInboxReader(r.sizes.inboxReader); err != nil {
+			return err
+		}
+	}
+	if r.sizes.expertPress {
+		r.expertPressDeliveries = r.planDeliveries()
+		required := len(r.plan.asks) + len(r.expertPressDeliveries)
+		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
+		r.sizes.Events = r.sizes.TotalEvents - required
+	}
+	return nil
+}
+
+func (r *seedRun) do(ctx context.Context) error {
+	form, err := versions.ReadForm(ctx, r.database.Pool)
+	if err != nil {
+		return err
+	}
+	r.form = form
+	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
+		return err
+	}
+	if r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness"); err != nil {
+		return err
+	}
+	if r.excerptOwed, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_owed"); err != nil {
+		return err
+	}
+	if r.taskProgressRules, err = schemaCarriesTable(ctx, r.database, "issue_task_progress_rules"); err != nil {
+		return err
+	}
+	if r.taskProgressOwed, err = schemaCarriesTable(ctx, r.database, "task_progress_owed"); err != nil {
+		return err
+	}
+
+	planned := time.Now()
+	if err := r.startDraw(); err != nil {
+		return err
+	}
+	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
+		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
+		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
+	if big := r.plan.projects[legionProject]; big.FirstIssue != 0 || big.Issues != r.sizes.BigProjectIssues {
+		return fmt.Errorf("the big project holds issues %d to %d of the plan, not the first %d the Legion history works the tail of",
+			big.FirstIssue, big.FirstIssue+big.Issues, r.sizes.BigProjectIssues)
+	}
+
+	steps := []struct {
+		name string
+		run  func(context.Context) error
+	}{
+		{"projects", r.writeProjects},
+		{"meaning vector partitions", r.ensureMeaningVectorPartitions},
+		{"architecture", r.writeArchitecture},
+		{"issues", r.writeIssues},
+		{"issue links", r.writeIssueLinks},
+		{"issue components", r.writeIssueComponents},
+		{"priorities", r.writePriorities},
+		{"documents", r.writeDocuments},
+		{"asks", r.writeAsks},
+		{"comments", r.writeComments},
+		{"messages", r.writeMessages},
+		{"events", r.writeEvents},
+		{"deliveries", r.writeDeliveries},
+		{"legion", r.writeLegion},
+		{"event counters", r.settleEventCounters},
+		{"keyword fill", r.settleKeywordFill},
+		{"owed work", r.settleOwedWork},
+		{"inbox reader", r.writeInboxReader},
+		{"embeddings", r.writeEmbeddings},
+		{"term statistics", r.buildTermStatistics},
+		{"vacuum", r.vacuum},
+	}
+	for _, step := range steps {
+		started := time.Now()
+		if err := step.run(ctx); err != nil {
+			return fmt.Errorf("%s: %w", step.name, err)
+		}
+		fmt.Fprintf(r.out, "%s: done in %s\n", step.name, time.Since(started).Round(time.Millisecond))
+	}
+	return r.report(ctx)
+}
+
+func (r *seedRun) ensureMeaningVectorPartitions(ctx context.Context) error {
+	present, err := schemaCarriesTable(ctx, r.database, "meaning_vectors")
+	if err != nil || !present {
+		return err
+	}
+	return r.database.EnsureMeaningVectorPartitions(ctx)
+}
+
+func (r *seedRun) inBatches(ctx context.Context, label string, total, size int, write func(context.Context, pgx.Tx, int, int) error) error {
+	if total == 0 {
+		return nil
+	}
+	started := time.Now()
+	for from := 0; from < total; from += size {
+		to := min(from+size, total)
+		if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return write(ctx, tx, from, to)
+		}); err != nil {
+			return fmt.Errorf("rows %d to %d: %w", from, to, err)
+		}
+		r.progress(label, to, total, started)
+	}
+	fmt.Fprintf(r.out, "  %s %d in %s\n", label, total, time.Since(started).Round(time.Millisecond))
+	return nil
+}
+
+func (r *seedRun) inTransaction(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
+	tx, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := write(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+const progressInterval = 5 * time.Second
+
+func (r *seedRun) progress(label string, done, total int, started time.Time) {
+	now := time.Now()
+	if now.Sub(r.progressAt) < progressInterval || done == total {
+		return
+	}
+	r.progressAt = now
+	fmt.Fprintf(r.out, "  %s %d/%d (%.0f%%) in %s\n", label, done, total,
+		100*float64(done)/float64(total), now.Sub(started).Round(time.Second))
+}

@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Dispatch can accept a Send or Aside to Oh My Pi while an earlier card waits for Open Asks or other Dispatch reads. Oh My Pi still receives cards and typed input in order.
+  A closed relay no longer starts queued cards or a first accept POST. It releases queued claims so the resumed session can receive those frames.
+  If Oh My Pi closes the relay before handing an accepted plain Send or Aside to the host, it posts one reply from the original session. On resume, that session shows the message as a card without another accept.
+  If the relay closes while a live BTW waits for its side turn, the original session posts one moved refusal without waiting for earlier cards. Pi settles the returned frame after Dispatch confirms the refusal and shows no card, even on resume. A BTW that first arrives late still shows the inert notice.
+  If an accepted shell command loses its relay, Pi runs it once if it returns before 60 seconds from confirmation. Waiting for an earlier shell does not block later cards or turns. If it has not returned at the deadline and Pi is still running, the original session replies that it did not run. A later return neither runs it nor posts another reply.
+  When the relay closes before an accepted slash command reaches the host, the original session replies that it did not run, without waiting for the host or redelivery. If Dispatch confirms the command after the relay closes, Pi replies as soon as the accept succeeds. A later return settles without another reply. Pi still refuses a command on return if the recipient check stopped its first accept POST. A host without typed input sends shell lines as plain text.
+  If Dispatch confirms a shell command after the relay closes, Pi posts one not-run reply and settles the frame on redelivery without running the command.
+  If Oh My Pi stops during or after shell launch without delivering a result, it reports the unknown result in Dispatch on return instead of running the command again. An existing Dispatch reply stands, and a reply in flight across a switch can finish.
+time: 2026-12-03T12:30:31Z
+custom:
+    Issue: dispatch-send-accept

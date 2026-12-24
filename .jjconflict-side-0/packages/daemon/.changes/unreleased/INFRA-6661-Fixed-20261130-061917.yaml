@@ -1,0 +1,5 @@
+kind: Fixed
+body: The CI settlement that stands for a pull request no longer depends on whether a push arrives before or after its head. While a head run was open, the daemon dropped a settlement that the listener delivered again as a copy, also when a settlement of the same head came between the two. A listener record that the bucket's TTL removed and the reconcile wrote again numbers its settlements afresh, so that settlement can report more checks at a lower generation, and the settlement delivered again after it is newer again. The daemon now drops a settlement delivered again only when it changes nothing, so it stands as it does when the push arrives first. A reopen that names no head now leaves the recorded head as it is, as a close or a merge that names no head does.
+time: 2026-11-30T06:19:17.255030185Z
+custom:
+    Issue: INFRA-6661

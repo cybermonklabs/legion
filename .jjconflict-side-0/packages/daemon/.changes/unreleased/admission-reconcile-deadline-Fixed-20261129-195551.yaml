@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    The daemon gives its first admission reconcile up to five minutes instead of 30 seconds.
+    This lets the transaction for a large project finish before the daemon serves.
+    A database that never answers still fails the boot at the deadline.
+time: 2026-11-29T19:55:51Z
+custom:
+    Issue: admission-reconcile-deadline

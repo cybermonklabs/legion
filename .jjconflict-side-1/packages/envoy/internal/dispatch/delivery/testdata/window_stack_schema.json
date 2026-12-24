@@ -1,0 +1,163 @@
+{
+  "about": "GitHub's GraphQL schema of pull request stacks and the stacked pull requests among the newest 1,000 of each repository read, captured on 2026-11-29 by TestWindowReconcileLive through gh's user token with the commands below; the PullRequest type is cut to its stack and stackEntry fields. The window reads stack{number baseRefName} in its search and direct reads. Where stacked lists no pull request for a repository, no stack object was there to capture, and its shape is this schema's.",
+  "commands": [
+    [
+      "gh",
+      "api",
+      "graphql",
+      "-f",
+      "query={stack:__type(name:\"PullRequestStack\"){fields{name type{kind name ofType{kind name}}}} entry:__type(name:\"PullRequestStackEntry\"){fields{name type{kind name ofType{kind name}}}}}"
+    ],
+    [
+      "gh",
+      "api",
+      "graphql",
+      "-f",
+      "query={pull:__type(name:\"PullRequest\"){fields{name type{kind name ofType{kind name}}}}}"
+    ],
+    [
+      "gh",
+      "api",
+      "graphql",
+      "--paginate",
+      "-f",
+      "query=query($endCursor:String){search(type:ISSUE,query:\"repo:cybermonklabs/legion is:pr\",first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number stack{number baseRefName size} stackEntry{position}}}}}",
+      "--jq",
+      ".data.search.nodes[] | select(.stack != null)"
+    ]
+  ],
+  "responses": [
+    {
+      "data": {
+        "entry": {
+          "fields": [
+            {
+              "name": "id",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "ID"
+                }
+              }
+            },
+            {
+              "name": "position",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Int"
+                }
+              }
+            },
+            {
+              "name": "pullRequest",
+              "type": {
+                "kind": "OBJECT",
+                "name": "PullRequest",
+                "ofType": null
+              }
+            },
+            {
+              "name": "stack",
+              "type": {
+                "kind": "OBJECT",
+                "name": "PullRequestStack",
+                "ofType": null
+              }
+            }
+          ]
+        },
+        "stack": {
+          "fields": [
+            {
+              "name": "baseRefName",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String"
+                }
+              }
+            },
+            {
+              "name": "entries",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "OBJECT",
+                  "name": "PullRequestStackEntryConnection"
+                }
+              }
+            },
+            {
+              "name": "id",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "ID"
+                }
+              }
+            },
+            {
+              "name": "number",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Int"
+                }
+              }
+            },
+            {
+              "name": "size",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Int"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "data": {
+        "pull": {
+          "fields": [
+            {
+              "name": "stack",
+              "type": {
+                "kind": "OBJECT",
+                "name": "PullRequestStack",
+                "ofType": null
+              }
+            },
+            {
+              "name": "stackEntry",
+              "type": {
+                "kind": "OBJECT",
+                "name": "PullRequestStackEntry",
+                "ofType": null
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "stacked": {
+    "cybermonklabs/legion": []
+  }
+}

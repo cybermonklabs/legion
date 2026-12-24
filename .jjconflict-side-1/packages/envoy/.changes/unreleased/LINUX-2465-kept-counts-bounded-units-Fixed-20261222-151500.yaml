@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  Dispatch's kept backlink counts worker no longer holds a transaction for minutes. Its read of the
+  reader keys of one ask scanned the whole `graph_tuples` table, since no index on the target served
+  its `graph_tuples` arm, and read the ask's links once for each node reserved for its author: in
+  production it took 150 s a call, so a unit of ten asks held its transaction for about 25 minutes
+  and blocked a migration's concurrent index build. The read now reads `graph_tuples` by
+  `graph_tuples_as_of_in` and looks each source up in `graph_nodes` by its key, so it reads only the
+  ask's own links.
+
+  Every transaction of the worker, each unit and its read of the asks left to fill, now begins in
+  one message that sets, before the transaction takes its snapshot, a 4.5 s `transaction_timeout`
+  and a 3.5 s `statement_timeout`, far under the 5-minute `lock_timeout` a migration's concurrent
+  index build waits for older snapshots. A unit a bound ends rolls back and is logged as a failed
+  unit, and the worker rests 5 s, or as long as the unit took where that is longer. From then on it
+  counts one ask per unit, and a recount that cannot count its one ask within the bounds leaves it
+  marked and goes on with the marked asks after it, so one such ask holds back no other. The marks
+  and pending rows a failed unit read stay for a later unit, and a batch of asks to fill waits for
+  the next read of the list of asks left to fill. Until an ask is counted, its reads count live.
+time: 2026-12-22T15:15:00Z
+custom:
+  Issue: LINUX-2465

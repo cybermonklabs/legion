@@ -1,0 +1,96 @@
+package store
+
+import (
+	"context"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const dropMergeHoldsVersion = 20261129041016
+
+const dropMergeHoldsRelease = "the release that removes the project merge holds"
+
+func TestTheMergeHoldsRowsGoAndTheCheckRefusesTheirKind(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	migrateThrough(t, store, dropMergeHoldsVersion-1)
+	queue := func(kind, payload string) error {
+		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ($1, 'LEGION-208', $2::jsonb, 0, now(), '')`, kind, payload)
+		return err
+	}
+	queueTheReleaseBeforesRows := func(when string) {
+		t.Helper()
+		for _, row := range []struct{ kind, payload string }{
+			{"merge_holds_changed", `{"project": "LEGION"}`},
+			{"notice", `{"kind": "merge-holds-changed", "role": "architect", "phase": "accepting", "reason": "The merge holds of project LEGION changed."}`},
+		} {
+			if err := queue(row.kind, row.payload); err != nil {
+				t.Fatalf("queue a %s row %s, as the release before does: %v", row.kind, when, err)
+			}
+		}
+	}
+	queueTheReleaseBeforesRows("before the migration")
+	for _, row := range []struct{ kind, payload string }{
+		{"notice", `{"kind": "child-closed", "role": "architect", "reason": "LEGION-209 is done"}`},
+		{"merge_queue_removal", `{"number": 42, "head": "c0de"}`},
+	} {
+		if err := queue(row.kind, row.payload); err != nil {
+			t.Fatalf("queue a %s row: %v", row.kind, err)
+		}
+	}
+	const queued = `select kind || ' ' || coalesce(payload->>'kind', '-') from outbox order by id`
+	all := []string{"merge_holds_changed -", "notice merge-holds-changed", "notice child-closed", "merge_queue_removal -"}
+	if got := rowsAsText(t, store, queued); !slices.Equal(got, all) {
+		t.Fatalf("the queued rows before the migration = %q, want %q", got, all)
+	}
+	kept := []string{"notice child-closed", "merge_queue_removal -"}
+	refused := func(when string) {
+		t.Helper()
+		err := queue("merge_holds_changed", `{"project": "LEGION"}`)
+		if err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
+			t.Fatalf("queueing a merge_holds_changed row %s = %v, want the kind constraint to refuse it", when, err)
+		}
+	}
+
+	migrateThrough(t, store, dropMergeHoldsVersion)
+	if got := rowsAsText(t, store, queued); !slices.Equal(got, kept) {
+		t.Fatalf("the queued rows after the migration = %q, want %q: the merge holds' two rows gone, every other row kept", got, kept)
+	}
+	refused("after the migration")
+
+	if _, err := store.Pool().Exec(ctx, wayBackOf(t, dropMergeHoldsVersion, dropMergeHoldsRelease)); err != nil {
+		t.Fatalf("run the way back of %s: %v", dropMergeHoldsRelease, err)
+	}
+	const version = `select count(*)::text from schema_version where version = 20261129041016`
+	if got := rowsAsText(t, store, version); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("after the way back the version row = %v, want none", got)
+	}
+	queueTheReleaseBeforesRows("after the way back")
+
+	migrateThrough(t, store, dropMergeHoldsVersion)
+	if got := rowsAsText(t, store, queued); !slices.Equal(got, kept) {
+		t.Fatalf("the queued rows after the roll-forward = %q, want %q: the rows the release before queued gone again", got, kept)
+	}
+	refused("after the roll-forward")
+}
+
+func admittedOutboxKinds(t *testing.T, store *Store) []string {
+	t.Helper()
+	var check string
+	if err := store.Pool().QueryRow(context.Background(), `select pg_get_constraintdef(oid) from pg_constraint
+		where conrelid = 'outbox'::regclass and conname = 'outbox_kind_check'`).Scan(&check); err != nil {
+		t.Fatalf("read the outbox's kind check: %v", err)
+	}
+	var kinds []string
+	for _, match := range regexp.MustCompile(`'([a-z_]+)'::`).FindAllStringSubmatch(check, -1) {
+		kinds = append(kinds, match[1])
+	}
+	if len(kinds) == 0 {
+		t.Fatalf("the outbox's kind check names no kind: %s", check)
+	}
+	return kinds
+}

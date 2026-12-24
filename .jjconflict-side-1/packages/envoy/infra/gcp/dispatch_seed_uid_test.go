@@ -1,0 +1,89 @@
+package gcp_test
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+)
+
+var dispatchSeedGrantsByUID = map[string]string{
+	"example-dispatch-nats-seed-uid-accessor":          "example-dispatch",
+	"example-dispatch-listener-nats-seed-uid-accessor": "example-dispatch-listener",
+}
+
+func withServiceAccountsAnsweringNoUID(m *pulumitest.Mocks, accounts ...string) *pulumitest.Mocks {
+	computed := m.Computed
+	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+		if args.TypeToken == "kubernetes:core/v1:ServiceAccount" && (len(accounts) == 0 || slices.Contains(accounts, args.Name)) {
+			return "", nil
+		}
+		return computed(args)
+	}
+	return m
+}
+
+func previewDispatch(t *testing.T, m *pulumitest.Mocks, args *gcp.DispatchArgs) error {
+	t.Helper()
+	m.Preview = true
+	return runDispatchOnMocks(t, m, "example-dispatch", args, newGCPProvider, newRandomProvider, newTailscaleProvider)
+}
+
+func TestDispatchPreviewWithNoDryRunOfItsAccountsLeavesTheGrantsByUIDUnknown(t *testing.T) {
+	t.Parallel()
+	renamed := dispatchArgs()
+	renamed.Namespace = pulumi.StringRef("example-namespace")
+	for _, row := range []struct {
+		name string
+		args func() *gcp.DispatchArgs
+	}{
+		{"Dispatch turned on after clusterOnly, its namespace created in the same update", dispatchArgs},
+		{"the move onto existingCluster without existingNamespace", existingClusterArgs},
+		{"a change of namespace", func() *gcp.DispatchArgs { return renamed }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			noDryRun := withServiceAccountsAnsweringNoUID(newMocks())
+			require.NoError(t, previewDispatch(t, noDryRun, row.args()), "a preview with no dry run of the accounts fails")
+			dryRun := newMocks()
+			require.NoError(t, previewDispatch(t, dryRun, row.args()))
+			for grant, account := range dispatchSeedGrantsByUID {
+				member, ok := noDryRun.Named(t, accessorType, grant).Inputs["member"]
+				require.True(t, !ok || member.IsNull() || member.IsComputed(), "%s's member is %v, want unknown while %s has no uid", grant, member, account)
+				require.Equal(t, dispatchPoolRoot+"/kubernetes.serviceaccount.uid/"+mockServiceAccountUID(account), normalizedProperty(dryRun.Named(t, accessorType, grant).Inputs["member"]),
+					"control: with a dry run that answers a uid, %s names %s by it", grant, account)
+			}
+		})
+	}
+}
+
+func TestConstructPreviewWithNoDryRunLeavesServiceAccountUidUnknown(t *testing.T) {
+	t.Parallel()
+	noDryRun := withServiceAccountsAnsweringNoUID(newMocks())
+	noDryRun.Preview = true
+	response, err := constructDispatchOnMocks(t, noDryRun, dispatchConstructBaseInputs())
+	require.NoError(t, err)
+	uid, ok := response.State.GetOk("serviceAccountUid")
+	require.True(t, ok, "serviceAccountUid is in the state")
+	require.True(t, uid.IsComputed(), "serviceAccountUid is %v, want unknown", uid)
+
+	dryRun := newMocks()
+	dryRun.Preview = true
+	response, err = constructDispatchOnMocks(t, dryRun, dispatchConstructBaseInputs())
+	require.NoError(t, err)
+	uid, ok = response.State.GetOk("serviceAccountUid")
+	require.True(t, ok, "serviceAccountUid is in the state")
+	require.True(t, uid.IsString(), "control: serviceAccountUid is %v, want the dry run's uid", uid)
+	require.Equal(t, mockServiceAccountUID("example-dispatch"), uid.AsString())
+}
+
+func TestDispatchRefusesAnAccountWithNoUIDInAnUpdate(t *testing.T) {
+	t.Parallel()
+	m := withServiceAccountsAnsweringNoUID(newMocks(), "example-dispatch")
+	err := runDispatchOnMocks(t, m, "example-dispatch", dispatchArgs(), newGCPProvider, newRandomProvider, newTailscaleProvider)
+	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: ServiceAccount example-dispatch has no uid, so neither a grant by uid nor the component's output of its uid can name it")
+}

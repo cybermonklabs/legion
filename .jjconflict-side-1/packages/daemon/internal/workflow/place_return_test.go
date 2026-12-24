@@ -1,0 +1,131 @@
+package workflow
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func issueAndWalkOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) (record.Issue, Walk) {
+	t.Helper()
+	return issueOf(t, pool, engine, key), walkOf(t, pool, engine, key)
+}
+
+func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
+	t.Parallel()
+	types := map[string]string{"checker": "testing", "linter": "review", "critic": "review"}
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Step)
+	seedStepsAt(t, pool, root.Key, root.Generation, 4, types, "implementer", "checker", "linter", "critic")
+
+	move(t, pool, engine, root.Key, TriggerStepFailed, stepPlace(3), record.PhaseRow{})
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
+}
+
+// A failed step with no step of the type implementation before it runs again at its own place, as
+// one return (as the workflow core's returnPlace runs a fail with no such step again): in
+// `critic linter implementer` the linter at step 2 fails, and the critic at step 1, of the type
+// review, cannot take the work back, so the linter runs again at step 2. The critic itself, at step
+// 1, has no step before it at all, so the table holds no row of its fail, and its fail runs it
+// again the same way. No task stops, the issue is not held, and the owner is sent no task-stopped
+// notice. The issue's plan defines the critic and the linter (seedStepsAt), so the step starts
+// again.
+func TestAStepWithNoImplementationBeforeItRunsAgainAtItsPlace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		at   int
+		role claim.Role
+	}{{"the linter at step 2", 2, "linter"}, {"the critic at step 1", 1, "critic"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Step)
+			seedStepsAt(t, pool, root.Key, root.Generation, tc.at, map[string]string{"critic": "review", "linter": "testing"}, "critic", "linter", "implementer")
+
+			move(t, pool, engine, root.Key, TriggerStepFailed, record.TaskPlace{}, record.PhaseRow{})
+
+			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(tc.at))
+			if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 1 {
+				t.Fatalf("task a of %s counts %+v after the fail, want one return", root.Key, counts)
+			}
+			starts := roleStartsOf(t, pool, root.Key, tc.role)
+			if len(starts) == 0 || starts[len(starts)-1].Phase != phase.Step {
+				t.Fatalf("the starts of the %s = %+v, want the step's start again", tc.role, starts)
+			}
+			if notices := noticesOf(t, pool, root.Key, "task-stopped"); len(notices) != 0 {
+				t.Fatalf("the fail told %+v, want no task-stopped notice", notices)
+			}
+		})
+	}
+}
+
+func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
+	t.Parallel()
+	steps := []record.PlanStep{{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}}
+	w := Walk{Stored: true, Task: "a", Steps: steps, Line: record.Line(steps, true), Merges: true}
+	_, again, err := w.returnOf("LEGION-208", phase.Testing, TriggerTesterFailed, record.TaskPlace{}, Row{}, Snapshot{})
+	if err == nil || again {
+		t.Fatalf("the return of a missing testing place = run again %t, %v; want an error and no run again", again, err)
+	}
+}
+
+func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	waiting := cwSeedWaitingOn(t, pool, cwParent, phase.Reviewing, func() {
+		seedStepsAt(t, pool, cwParent, 1, 4, map[string]string{"checker": "testing", "linter": "testing"},
+			"checker", "implementer", "linter", "reviewer")
+	})
+	seedTreeLifecycle(t, pool, waiting.Key)
+	seedPhase(t, pool, record.PhaseRow{Issue: waiting.Key, Role: "linter", Claim: "linter-claim", HandoffCommit: "head", Verdict: "pass",
+		Summary: "Linted."})
+
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, waiting.Key)
+		if err != nil {
+			return err
+		}
+		return engine.ReturnFromChildren(ctx, tx, *issue)
+	})
+
+	assertWalksAt(t, pool, engine, waiting.Key, phase.Step, stepPlace(3))
+	if got := workerAt(t, pool, engine, waiting.Key, phase.Step); got != "linter" {
+		t.Fatalf("the running role = %q, want linter", got)
+	}
+	linters := roleStartsOf(t, pool, waiting.Key, "linter")
+	if len(linters) != 1 || linters[0].Phase != phase.Step {
+		t.Fatalf("the linter's starts = %+v, want one of step", linters)
+	}
+	if want := "and starts the linter's step in place of the start of reviewing it held"; !strings.Contains(linters[0].Task, want) {
+		t.Fatalf("the linter's task %q does not say %q", linters[0].Task, want)
+	}
+	for _, role := range []claim.Role{"checker", claim.RoleReviewer} {
+		if starts := roleStartsOf(t, pool, waiting.Key, role); len(starts) != 0 {
+			t.Fatalf("the return started the %s %+v, want never", role, starts)
+		}
+	}
+	if got := handoffOf(roleRowOf(t, pool, engine, waiting.Key, "linter")); got != (phaseHandoff{}) {
+		t.Fatalf("the linter's handoff after the return = %+v, want it cleared", got)
+	}
+	if told := noticesOfKind(t, pool, waiting.Key, AwaitingChildrenNoticeKind); len(told) != 0 {
+		t.Fatalf("the awaiting-children notices = %+v, want none: the return started the linter", told)
+	}
+}
+
+func rolesOf(notices []record.Notice) []claim.Role {
+	roles := make([]claim.Role, len(notices))
+	for i, notice := range notices {
+		roles[i] = notice.Role
+	}
+	return roles
+}

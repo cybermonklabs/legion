@@ -1,0 +1,42 @@
+import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
+
+import { api } from "../../api/client";
+import type { CitedBlock } from "./citation-label";
+
+export function blockQuestionMarkdown(
+  markdown: string,
+  blocks: readonly CitedBlock[],
+  blockId: string
+): string | undefined {
+  const block = blocks.find((candidate) => candidate.id === blockId && candidate.type === "ask");
+  if (block === undefined) return undefined;
+  const bytes = new TextEncoder().encode(markdown);
+  const lines = new TextDecoder().decode(bytes.subarray(block.from, block.to)).split("\n");
+  const prefix = lines.at(-1)?.match(/^([ \t>]*):{3,}[ \t]*$/)?.[1];
+  if (prefix === undefined) return undefined;
+  const body = lines.slice(1, -1).map((line) => {
+    if (line.startsWith(prefix)) return line.slice(prefix.length);
+    return line === prefix.trimEnd() ? "" : line;
+  });
+  const end = body.findIndex((line) => /^(?:[-*+] |:{3,})/.test(line));
+  const question = (end < 0 ? body : body.slice(0, end)).join("\n").trim();
+  return question === "" ? undefined : question;
+}
+
+export function useBlockQuestion(ask: {
+  readonly block_id?: string | null;
+  readonly block_artifact?: { readonly id: string } | null;
+}): string | undefined {
+  const artifactId = ask.block_artifact?.id;
+  const blockId = ask.block_id ?? undefined;
+  const text = useQuery({
+    enabled: artifactId !== undefined && blockId !== undefined,
+    queryFn: () => api.getArtifactTextWithBlocks(artifactId ?? ""),
+    queryKey: ["artifact", artifactId, "text-with-blocks"],
+  }).data;
+  return useMemo(() => {
+    if (text === undefined || blockId === undefined) return undefined;
+    return blockQuestionMarkdown(text.markdown, text.blocks ?? [], blockId);
+  }, [text, blockId]);
+}

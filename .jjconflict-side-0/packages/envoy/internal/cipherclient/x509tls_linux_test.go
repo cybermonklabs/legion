@@ -1,0 +1,135 @@
+package cipherclient
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+const (
+	x509ChildCredential = "CIPHERCLIENT_X509_CHILD_CREDENTIAL"
+	x509ChildIAM        = "CIPHERCLIENT_X509_CHILD_IAM"
+)
+
+// If this test fails because it is brittle, delete it.
+func TestAnX509CredentialPresentsItsCertificateToTheTokenService(t *testing.T) {
+	t.Parallel()
+	if path := os.Getenv(x509ChildCredential); path != "" {
+		mintAsX509Child(t, path)
+		return
+	}
+	const secret = "hunter2pw-x509refusal-8c41"
+	for _, row := range []struct {
+		name               string
+		useDefault, refuse bool
+		want               string
+	}{
+		{"certificate_config_location", false, false, "minted robot-identity-token"},
+		{"use_default_certificate_config", true, false, "minted robot-identity-token"},
+		{"a refusal of the exchange", false, true, "refused: mint a federated access token with the external_account credential " +
+			credentialsFileVar + " names, to act as robot@example.iam.gserviceaccount.com: the token service the credential names: the server answered HTTP 403 access_denied"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var shown [][]byte
+			sts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				for _, cert := range r.TLS.PeerCertificates {
+					shown = append(shown, cert.Raw)
+				}
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				if row.refuse {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"error":"access_denied","error_description":"echo: ` + secret + `"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"` + accessField + `":"not-a-secret-federated-access-token","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":3600}`))
+			}))
+			sts.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
+			sts.StartTLS()
+			t.Cleanup(sts.Close)
+			impersonation, impersonated := impersonationStandIn(t)
+			iam, _ := federationIAM(t)
+			dir := t.TempDir()
+			files := writeX509Credential(t, dir, sts.URL, impersonation)
+			env := []string{x509ChildIAM + "=" + iam}
+			if row.useDefault {
+				rewriteCertificateSource(t, files.credential, map[string]any{"use_default_certificate_config": true})
+				env = append(env, "GOOGLE_API_CERTIFICATE_CONFIG="+files.config)
+			}
+			roots := filepath.Join(dir, "roots.pem")
+			if err := os.WriteFile(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: sts.Certificate().Raw}), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			child := exec.Command(os.Args[0], "-test.run", "^"+strings.Split(t.Name(), "/")[0]+"$", "-test.count=1", "-test.v")
+			child.Env = append(os.Environ(), append(env, x509ChildCredential+"="+files.credential, "SSL_CERT_FILE="+roots, "SSL_CERT_DIR="+dir)...)
+			out, err := child.CombinedOutput()
+			if err != nil || !bytes.Contains(out, []byte(row.want)) {
+				t.Fatalf("the child did not print %q (%v):\n%s", row.want, err, out)
+			}
+			if bytes.Contains(out, []byte(secret)) {
+				t.Fatalf("the child printed the answer's body:\n%s", out)
+			}
+			cert, err := os.ReadFile(files.cert)
+			if err != nil {
+				t.Fatal(err)
+			}
+			block, _ := pem.Decode(cert)
+			mu.Lock()
+			defer mu.Unlock()
+			if len(shown) == 0 || !bytes.Equal(shown[0], block.Bytes) {
+				t.Fatalf("the security token service was shown %d certificates, the first not the credential's own", len(shown))
+			}
+			if n := impersonated.Load(); n != 0 {
+				t.Fatalf("the service_account_impersonation_url saw %d requests; want none", n)
+			}
+		})
+	}
+}
+
+func mintAsX509Child(t *testing.T, path string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := &ExternalAccountIdentity{CredentialsJSON: data, ServiceAccount: "robot@example.iam.gserviceaccount.com",
+		Audience: testAudience, HTTP: HTTPClient(), IAMCredentialsURL: os.Getenv(x509ChildIAM)}
+	token, _, err := identity.Token(context.Background())
+	if err != nil {
+		fmt.Println("refused:", err)
+		return
+	}
+	fmt.Println("minted", token)
+}
+
+func rewriteCertificateSource(t *testing.T, path string, certificate map[string]any) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var credential map[string]any
+	if err := json.Unmarshal(data, &credential); err != nil {
+		t.Fatal(err)
+	}
+	credential["credential_source"] = map[string]any{"certificate": certificate}
+	if data, err = json.Marshal(credential); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

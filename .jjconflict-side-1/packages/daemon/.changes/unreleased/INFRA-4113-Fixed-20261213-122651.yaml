@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An issue pod's first clone no longer has Jujutsu record, then undo, a deletion of every tracked path: the clone keeps Git's HEAD unborn until its sparse patterns exclude every path.
+time: 2026-12-13T12:26:51Z
+custom:
+    Issue: INFRA-4113

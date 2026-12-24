@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "added": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "removed": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "added",
+    "removed"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,25 @@
+kind: Fixed
+body: |-
+  The broker's `audit` table, the record of who asked for, was granted and released which
+  secret, is now only appended to: migration 0054 refuses every `UPDATE`, `DELETE` and `TRUNCATE`
+  of it with SQLSTATE 23514, one that matches no row included, from every role that neither owns
+  the table nor is a superuser. The broker's own login owns it, and its statements are refused the
+  same way while the trigger stands, but the owner and a superuser can disable or drop the trigger.
+  Before, any role that could write the table could erase or change the rows the access review
+  reads. No release of the broker changes an audit row, so the release before this one runs beside
+  it unchanged.
+
+  A release now writes its `grant.used` row in the same transaction that confirms the grant is
+  still live: it takes the grant's row for share, then reads that the grant is unrevoked,
+  unexpired by the clock at that moment and still that session's, and that the session is live.
+  Before, the row was written with no second check after the release read or minted its values, so
+  a revoke, an end of the session, a lapsed lease, an adoption or the grant's expiry that landed
+  during a slow mint still released the value and recorded it as released. Such a release, the
+  session's and the airlock proxy's alike, now answers `GRANT_NOT_LIVE`, writes no row and gives
+  back what it minted. An end of a session that leaves its grants for the session's next box, or
+  hands them to the next pod of a Legion claim, now takes the grants' rows first, so it waits for a
+  release in its last check; a release locks no session row, so a pod in the middle of one still
+  takes what an ended pod of its claim held.
+time: 2026-11-30T00:01:05Z
+custom:
+    Issue: INFRA-6738

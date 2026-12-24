@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  A reviewer that is the first role the daemon starts in a new issue pod now starts. Its role-init makes the reviewer's own clone before the shim starts, and that provisioning makes a jj home in `TMPDIR`, `/legion/scratch/tmp` on the issue's volume, which only the shim made; on a new volume every launch failed with `make the review clone's jj home: stat /legion/scratch/tmp: no such file or directory` until another role of the issue had started. The reviewer's role-init now makes the scratch directories its environment names first (`podsafety.EnsureScratch`), as the shim does.
+time: 2026-12-05T14:34:41Z
+custom:
+  Issue: INFRA-7985

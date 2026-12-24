@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "answered_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "since": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "since",
+    "answered_at"
+  ],
+  "type": "object"
+}

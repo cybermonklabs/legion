@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  The `dispatch` command honors `Retry-After` when a search returns `SEARCH_BUSY`. It retries at
+  most twice within its deadline and reports the refusal if the search remains busy.
+time: 2026-11-29T20:34:46Z

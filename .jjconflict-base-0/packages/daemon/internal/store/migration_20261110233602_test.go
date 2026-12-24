@@ -1,0 +1,75 @@
+package store
+
+import (
+	"context"
+	"testing"
+)
+
+const pastReviewStartsVersion = 20261110233602
+
+func TestTheStartsPastReviewLoseTheSlotMarkAfter20261110233602(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	migrateThrough(t, store, pastReviewStartsVersion-1)
+	queue := func(kind, issue, payload string) {
+		t.Helper()
+		if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ($1, $2, $3::jsonb, 0, now(), '')`, kind, issue, payload); err != nil {
+			t.Fatalf("queue the %s row of %s as the previous release wrote it: %v", kind, issue, err)
+		}
+	}
+	start := func(issue, phase, role string) string {
+		return `{"op":"start","tree":"LEGION-1","role":"` + role + `","generation":1,"phase":"` + phase +
+			`","task":"Continue ` + issue + `.","resumeTask":true,"needsSlot":true}`
+	}
+	queue("supervise", "LEGION-201", start("LEGION-201", "accepting", "architect"))
+	queue("supervise", "LEGION-202", start("LEGION-202", "retro", "implementer"))
+	queue("supervise", "LEGION-203", start("LEGION-203", "merging", "merger"))
+	queue("supervise", "LEGION-204", start("LEGION-204", "awaiting_merge", "merger"))
+	queue("supervise", "LEGION-205", start("LEGION-205", "implementing", "implementer"))
+	queue("supervise", "LEGION-206", `{"op":"stop","tree":"LEGION-1","role":"implementer","needsSlot":true}`)
+	queue("notice", "LEGION-207", `{"kind":"children-first","reason":"LEGION-207 waits for the children open under it"}`)
+
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through the cutover of the starts past a review: %v", err)
+	}
+
+	marked := func(issue string) *bool {
+		t.Helper()
+		var mark *bool
+		if err := store.Pool().QueryRow(ctx, `select (payload->>'needsSlot')::bool from outbox where issue = $1`, issue).Scan(&mark); err != nil {
+			t.Fatalf("read the slot mark of the row of %s: %v", issue, err)
+		}
+		return mark
+	}
+	for _, issue := range []string{"LEGION-201", "LEGION-202", "LEGION-203", "LEGION-204"} {
+		if mark := marked(issue); mark != nil {
+			t.Errorf("the start of %s carries needsSlot = %t after the migration, want the field gone: its phase holds no slot now, so a row that waits for one waits for ever", issue, *mark)
+		}
+	}
+	if mark := marked("LEGION-205"); mark == nil || !*mark {
+		t.Errorf("the start of LEGION-205 in implementing carries needsSlot = %v after the migration, want it still marked: implementing holds a slot, and the row waits for the row its issue takes", mark)
+	}
+	if mark := marked("LEGION-206"); mark == nil || !*mark {
+		t.Errorf("the supervise row of LEGION-206 that is no start carries needsSlot = %v after the migration, want it untouched: the statement names starts alone", mark)
+	}
+
+	var kept int
+	if err := store.Pool().QueryRow(ctx,
+		`select count(*) from outbox where kind = 'notice' and payload->>'kind' = 'children-first' and issue = 'LEGION-207'`).Scan(&kept); err != nil {
+		t.Fatalf("count the children-first notice after the migration: %v", err)
+	}
+	if kept != 1 {
+		t.Errorf("the children-first notice of LEGION-207 stands %d time(s) after the migration, want 1: the statement reads supervise rows and no other kind", kept)
+	}
+
+	var task, phase string
+	if err := store.Pool().QueryRow(ctx,
+		`select payload->>'task', payload->>'phase' from outbox where issue = 'LEGION-202'`).Scan(&task, &phase); err != nil {
+		t.Fatalf("read the payload of the retro start after the migration: %v", err)
+	}
+	if task != "Continue LEGION-202." || phase != "retro" {
+		t.Errorf("the retro start of LEGION-202 = task %q in phase %q after the migration, want the payload the transition wrote, the mark alone taken off", task, phase)
+	}
+}

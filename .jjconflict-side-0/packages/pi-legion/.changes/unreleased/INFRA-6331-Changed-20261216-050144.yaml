@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `skill://legion-stalled-work` counts a test fail and a request for changes alike as rounds, and says the rounds stop at the third: the planner, the tester and the reviewer write one new plan at the root cause, and the implementer, the tester and the reviewer work through it in one pass.
+  It drops its "accept the rounds" choice.
+time: 2026-12-16T05:01:44Z
+custom:
+    Issue: INFRA-6331

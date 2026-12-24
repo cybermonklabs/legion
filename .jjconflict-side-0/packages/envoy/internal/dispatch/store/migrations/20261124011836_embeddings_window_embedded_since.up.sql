@@ -1,0 +1,66 @@
+-- pgmigrate:non-transactional
+-- replaces: 20261124011836_embeddings_window_embedded_since.up.sql sha256:c81755f8cc839088f4b9444762cfee5018100df832e57f2b16c2598f0ec56905
+--
+-- 20261124011836_embeddings_window_embedded_since.up.sql — the index of the window rows embedded
+-- at their current text, keyed so that the coverage counts read the oldest one that records no
+-- model or that another model embedded from its first entry, built concurrently.
+--
+-- Why it exists. The coverage route's oldest lacking age is the earliest pending_since of a window
+-- item that is neither current nor dead (20261124011835_embeddings_window_unembedded_since says
+-- why no count gives it). A row of this half, embedded at its current text, lacks when it records
+-- no model or another identity's model embedded it. So for each window kind the route takes the
+-- first entry of `kind = k and not dead and model is null`, and, for each model other than the
+-- configured identity that the kind's kept classes name as matched, the first entry of
+-- `kind = k and not dead and model = m`, one probe per model; a deployment holds the models of one
+-- or two identities. The probes never walk the current rows, which matters because pending_since
+-- is not cleared when a row is embedded (embedqueue's commitEmbeddings): keyed without model, the
+-- first entries of this half would be current rows, as many as the corpus holds.
+--
+-- Why it replaces embeddings_window_embedded. The predicate is that index's word for word, so the
+-- coverage statement of the release before this one reads its window rows through a BitmapOr of
+-- this index and 20261124011835's during a roll, and the old index is dropped after both are built
+-- (20261124011837). The key, (kind, dead, model, pending_since), is the probe's: kind, dead and
+-- model are its conditions and pending_since its order. The predicate must stay the coverage
+-- statement's word for word (embedqueue's windowEmbedded, built from windowCoverageKinds and
+-- somethingToEmbed); 20261118011208 says why the kind is a regex and what a predicate that drifts
+-- costs. Postgres evaluates the regexes at each insert and update of a row, not at each read, so
+-- the blank test stays exact.
+--
+-- What it costs at boot. Dispatch applies migrations before this process serves. Under a
+-- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
+-- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
+-- The build reads the rows 20261118011208's
+-- read, which took 3.9 to 5.8 s on a synthetic corpus of production's size on the builds Job
+-- scripts/coverage-scale.sh runs (8 CPUs, 16 GiB, 2026-11-18); this index stores dead, model and
+-- pending_since in each entry beside kind, and this half holds most window rows, so it is much
+-- larger than that index and its build writes more. TestCoverageStatementScale (embedqueue)
+-- builds the window indexes from their migration files at each scale it measures and logs each
+-- build's time.
+--
+-- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
+-- runner's transaction. It takes SHARE UPDATE EXCLUSIVE on embeddings,
+-- which no ordinary read or write of the table waits on; what it costs instead is two passes
+-- over the table and a wait for every older snapshot between them.
+--
+-- What a failed build leaves. CREATE INDEX CONCURRENTLY commits its catalog rows before it scans,
+-- so a build that fails, is cancelled or is killed leaves an index of this name marked invalid,
+-- which the planner ignores and Postgres still maintains on each write once the build reached its
+-- second phase. Nothing has to be repaired by hand: the version is recorded only after a build
+-- that finished, so the next boot runs this migration again, and the runner drops an invalid index
+-- of this name on this table with DROP INDEX CONCURRENTLY and builds it again
+-- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). While it is invalid,
+-- the probe reads the half's rows another way and answers the same age, slower.
+--
+-- This is one of the four migrations that replace both coverage window indexes: both replacements
+-- are built before the old indexes are dropped in the same release.
+-- Building or dropping an index refuses and rewrites no row.
+-- replaces: 20261124011836_embeddings_window_embedded_since.up.sql sha256:b543ff3e8a1fecb31eb6d139068eba69d3c8ba7657c4187044fd3f69f05e1ef4
+-- replaces: 20261124011836_embeddings_window_embedded_since.up.sql sha256:eef12a4fe5c74a958bf57a37310a84624aeb2c589a6221c1e9e48db4cd577a1f
+-- replaces: 20261124011836_embeddings_window_embedded_since.up.sql sha256:a7af595ce0e952db2103b4b298f23b20b98c8fa64a324c21ca10f1ed3df34354
+--
+-- `coverageRead` in `internal/dispatch/embedqueue` defined the coverage read paths. A
+-- lock-timeout retry can also clean up an invalid index, rather than waiting for a later boot.
+create index concurrently if not exists embeddings_window_embedded_since
+    on embeddings (kind, dead, model, pending_since)
+    where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash;

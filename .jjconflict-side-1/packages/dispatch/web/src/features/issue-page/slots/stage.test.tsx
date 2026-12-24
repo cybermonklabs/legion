@@ -1,0 +1,1003 @@
+import { expect, spyOn, test } from "bun:test";
+import { QueryClient } from "@tanstack/react-query";
+import { act, cleanup, type RenderResult, render, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Link, MemoryRouter, useLocation } from "react-router-dom";
+
+import { nextFrame } from "../../../__tests__/frames";
+import { api } from "../../../api/client";
+import type { ArtifactBlock, IssueAskRow } from "../../../api/types";
+import { FRAME_WAIT_MS } from "../../../components/after-components";
+import asksOpenBody from "../../dashboard/fixtures/asks-open.json";
+import type { WaitingItem } from "../../dashboard/useWaitingItems";
+import { WaitingList } from "../../dashboard/WaitingList";
+import { KEY } from "../../decision-card/decision-fixture";
+import { NOTHING_PUBLISHED } from "../../refs/reference-names";
+import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
+import { useFocusedNode, useSetFocusedNode } from "../focused-node";
+import { useReleaseFocus } from "../IssueTree";
+import { presetPath } from "../issue-address";
+import { framesByHand, type HeldFrames, waitInAct } from "../outline-fixtures";
+import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "../page-words";
+import { FailedReadLine } from "./failed-read-line";
+import { SLOT_FILLED, VIEW_SLOTS, type ViewSlotProps, type ViewSlots, ViewStage } from "./stage";
+import {
+  AppProviders,
+  drawAtBrowserEntry,
+  drawnSlot,
+  REFUSED,
+  stubReads,
+  stubViewRowReads,
+  ViewRowAndStage,
+} from "./stage-fixtures";
+
+function StandInView(): ReactNode {
+  const [read, setRead] = useState(false);
+  useEffect(() => {
+    const answered = window.setTimeout(() => setRead(true), 20);
+    return () => window.clearTimeout(answered);
+  }, []);
+  if (!read) return null;
+  return (
+    <div aria-label={CONTROL_LABELS.tree} role="tree">
+      <div aria-level={1} data-node-row="" role="treeitem" tabIndex={-1}>
+        The first statement.
+      </div>
+      <div aria-level={1} data-node-row="" role="treeitem" tabIndex={0}>
+        The second statement.
+      </div>
+    </div>
+  );
+}
+
+test("a view's address puts the focus on its tree's tab-stop row", async () => {
+  (document.activeElement as HTMLElement | null)?.blur();
+  const view = render(
+    <ViewStage>
+      <StandInView />
+    </ViewStage>
+  );
+  try {
+    const row = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]');
+      if (found === null) throw new Error("the view drew no tab-stop row");
+      return found;
+    });
+    await waitFor(() => expect(document.activeElement).toBe(row));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a view leaves the focus where a control already holds it", async () => {
+  const control = document.createElement("button");
+  document.body.append(control);
+  await act(async () => control.focus());
+  const view = render(
+    <ViewStage>
+      <StandInView />
+    </ViewStage>
+  );
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="treeitem"][tabindex="0"]')).not.toBeNull()
+    );
+    expect(document.activeElement).toBe(control);
+  } finally {
+    view.unmount();
+    control.remove();
+  }
+});
+
+function RefusedView(): ReactNode {
+  const [refused, setRefused] = useState(false);
+  useEffect(() => {
+    const answered = window.setTimeout(() => setRefused(true), 20);
+    return () => window.clearTimeout(answered);
+  }, []);
+  if (!refused) return null;
+  return (
+    <FailedReadLine message="Couldn't read the view." onRetry={() => undefined} retrying={false} />
+  );
+}
+
+test("a view whose read is refused puts the focus on its Retry", async () => {
+  (document.activeElement as HTMLElement | null)?.blur();
+  const view = render(
+    <ViewStage>
+      <RefusedView />
+    </ViewStage>
+  );
+  try {
+    const retry = await view.findByRole("button", { name: "Retry" });
+    await waitFor(() =>
+      expect(document.activeElement, "the refused view left the focus on the page's body").toBe(
+        retry
+      )
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a failed read line that leaves the page gives the focus to the next Retry with no scroll", async () => {
+  const drawn = (firstFailed: boolean) => (
+    <ViewStage>
+      {firstFailed ? (
+        <FailedReadLine
+          message="Couldn't read the statements."
+          onRetry={() => {}}
+          retrying={false}
+        />
+      ) : null}
+      <FailedReadLine message="Couldn't read the results." onRetry={() => {}} retrying={false} />
+    </ViewStage>
+  );
+  const view = render(drawn(true));
+  const [first, next] = view.getAllByRole("button", { name: CONTROL_LABELS.retry });
+  const box = spyOn(next, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -100, 80, 24));
+  const focus = spyOn(next, "focus");
+  const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const scrollTo = spyOn(window, "scrollTo").mockImplementation(() => {});
+  const scrollIntoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  try {
+    act(() => first.focus({ preventScroll: true }));
+    expect(document.activeElement).toBe(first);
+    await act(async () => view.rerender(drawn(false)));
+    expect(view.getByRole("button", { name: CONTROL_LABELS.retry })).toBe(next);
+    await act(nextFrame);
+
+    expect(document.activeElement).toBe(next);
+    expect(scrollBy).not.toHaveBeenCalled();
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  } finally {
+    view.unmount();
+    box.mockRestore();
+    focus.mockRestore();
+    scrollBy.mockRestore();
+    scrollIntoView.mockRestore();
+    scrollTo.mockRestore();
+  }
+});
+
+const saying: { drawn: boolean; tell?: (drawn: boolean) => void } = { drawn: false };
+
+function SayingView({ onAddressDrawn }: ViewSlotProps): ReactNode {
+  saying.tell = onAddressDrawn;
+  useLayoutEffect(() => onAddressDrawn(saying.drawn));
+  return <div data-stand-in-view="" />;
+}
+
+test("the stage takes the first thing a view says for each following of an address beside it, and an address not beside the view keeps the view whatever the view says", () => {
+  const reads = (
+    [
+      "getArtifactBlocks",
+      "getIssueCoverage",
+      "getIssueDecisions",
+      "getIssueReferences",
+      "getIssueResults",
+      "getReferenceTargets",
+      "listComments",
+      "listIssueAsks",
+      "listIssueMessages",
+      "whoAmI",
+    ] as const
+  ).map((read) => spyOn(api, read).mockReturnValue(Promise.withResolvers<never>().promise));
+  const decisions = presetPath(KEY, "decisions");
+  try {
+    saying.drawn = false;
+    const stage = drawAtBrowserEntry(`${decisions}?comment=reply-b`, issueDetails(), {
+      filled: { ...SLOT_FILLED, decisions: true },
+      views: { ...VIEW_SLOTS, decisions: SayingView },
+    });
+    expect(drawnSlot(stage), "the view said it draws no node").toBe("the body");
+    act(() => saying.tell?.(true));
+    expect(drawnSlot(stage), "a later word that the view draws the node undid its first").toBe(
+      "the body"
+    );
+    saying.drawn = true;
+    stage.follow(`${decisions}?comment=head-b`);
+    expect(drawnSlot(stage), "a new following did not ask the view again").toBe("the view");
+    act(() => saying.tell?.(false));
+    expect(drawnSlot(stage), "a later word in the same following drew the body").toBe("the view");
+    saying.drawn = false;
+    stage.follow(decisions);
+    expect(drawnSlot(stage), "an address not beside the view drew the body in its place").toBe(
+      "the view"
+    );
+    stage.unmount();
+  } finally {
+    for (const read of reads) read.mockRestore();
+  }
+});
+
+function timersByHand(): {
+  due: () => Map<number, number>;
+  run: (timer: number) => void;
+  restore: () => void;
+} {
+  const held = new Map<number, { delay: number; handler: TimerHandler }>();
+  let last = 0;
+  const nativeClearTimeout = window.clearTimeout;
+  const set = spyOn(window, "setTimeout").mockImplementation(((
+    handler: TimerHandler,
+    delay?: number
+  ) => {
+    last -= 1;
+    held.set(last, { delay: delay ?? 0, handler });
+    return last;
+  }) as typeof window.setTimeout);
+  const clear = spyOn(window, "clearTimeout").mockImplementation((id) => {
+    if (typeof id !== "number" || !held.delete(id)) Reflect.apply(nativeClearTimeout, window, [id]);
+  });
+  return {
+    due: () => new Map([...held].map(([timer, { delay }]) => [timer, delay] as const)),
+    run: (timer) => {
+      const handler = held.get(timer)?.handler;
+      held.delete(timer);
+      if (typeof handler === "function") handler();
+    },
+    restore: () => {
+      clear.mockRestore();
+      set.mockRestore();
+    },
+  };
+}
+
+function raceViews(mounted: string[], drawn: string[] = [], cleaned: string[] = []) {
+  function Destination(): ReactNode {
+    const { pathname } = useLocation();
+    drawn.push(pathname);
+    useEffect(() => {
+      mounted.push(pathname);
+      return () => {
+        cleaned.push(pathname);
+      };
+    }, [pathname]);
+    return (
+      <div aria-label={CONTROL_LABELS.tree} role="tree">
+        <div aria-level={1} data-node-row="" role="treeitem" tabIndex={0}>
+          {pathname}
+        </div>
+      </div>
+    );
+  }
+  return {
+    conversation: Destination,
+    dashboard: Destination,
+    decisions: Destination,
+    plan: Destination,
+    spec: Destination,
+    threads: Destination,
+    verification: Destination,
+  };
+}
+
+test("a superseded view never mounts, including a return to the view just left and history addresses", async () => {
+  const reads = stubReads();
+  const frames = framesByHand();
+  const mounted: string[] = [];
+  const spec = presetPath(KEY, "spec");
+  const plan = presetPath(KEY, "plan");
+  const decisions = presetPath(KEY, "decisions");
+  const stage = drawAtBrowserEntry(spec, issueDetails(), { views: raceViews(mounted) });
+  try {
+    expect(mounted).toEqual([spec]);
+    expect(stage.queryByRole("status", { name: PRESET_NAMES.spec })).toBeNull();
+    stage.follow(plan);
+    expect(stage.getByRole("status", { name: PRESET_NAMES.plan })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    act(() => frames.runNow());
+    stage.follow(spec);
+    stage.follow(decisions);
+    await waitInAct(0, frames.runNow);
+    expect(mounted).toEqual([spec, decisions]);
+    expect(stage.getByRole("treeitem")).toHaveTextContent(decisions);
+
+    for (const path of [spec, decisions]) {
+      stage.follow(path);
+      expect(stage.queryByRole("treeitem")).toBeNull();
+      await waitInAct(0, frames.runNow);
+      expect(stage.getByRole("treeitem")).toHaveTextContent(path);
+    }
+    expect(mounted).toEqual([spec, decisions, spec, decisions]);
+  } finally {
+    stage.unmount();
+    frames.restore();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
+test("a switch keeps the view it leaves in the page, hidden and drawn no more, until its destination mounts", async () => {
+  const reads = stubReads();
+  const frames = framesByHand();
+  const drawn: string[] = [];
+  const cleaned: string[] = [];
+  const spec = presetPath(KEY, "spec");
+  const decisions = presetPath(KEY, "decisions");
+  const stage = drawAtBrowserEntry(spec, issueDetails(), {
+    views: raceViews([], drawn, cleaned),
+  });
+  try {
+    const row = stage.getByRole("treeitem");
+    act(() => row.focus());
+    expect(row).toHaveFocus();
+    const drawnBefore = drawn.length;
+    stage.follow(presetPath(KEY, "plan"));
+    expect(stage.getByRole("status", { name: PRESET_NAMES.plan })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    expect(row.isConnected, "the click's commit took the view it leaves off the page").toBe(true);
+    expect(row.closest("[hidden]"), "the view it leaves stands under no `hidden`").not.toBeNull();
+    expect(
+      stage.queryByRole("treeitem"),
+      "the view it leaves is still in the accessibility tree"
+    ).toBeNull();
+    expect(document.activeElement, "the focus stayed on the view it leaves").toBe(document.body);
+    stage.follow(decisions);
+    expect(row.isConnected, "a newer preset took the kept view off the page").toBe(true);
+    expect(drawn.slice(drawnBefore), "the kept view drew again during the wait").toEqual([]);
+    expect(cleaned, "the kept view's effect was cleaned up before the mount").toEqual([]);
+    await waitInAct(0, frames.runNow);
+    expect(row.isConnected, "the mount left the view it replaced in the page").toBe(false);
+    expect(cleaned, "the mount did not clean up the view it replaced").toEqual([spec]);
+    expect(stage.getByRole("treeitem")).toHaveTextContent(decisions);
+  } finally {
+    stage.unmount();
+    frames.restore();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
+const focused: { id: string | undefined } = { id: undefined };
+
+function FocusedNodeProbe(): ReactNode {
+  focused.id = useFocusedNode()?.id;
+  return null;
+}
+
+function Threads(): ReactNode {
+  return <p>Threads mounted</p>;
+}
+
+async function blurThenSwitchToThreads({
+  control,
+  frames,
+  id,
+  target,
+  view,
+}: {
+  readonly control: HTMLElement;
+  readonly frames: HeldFrames;
+  readonly id: string;
+  readonly target: HTMLElement;
+  readonly view: RenderResult;
+}): Promise<void> {
+  let nativeBlurs = 0;
+  const onFocusOut = (event: FocusEvent) => {
+    if (event.target === target) nativeBlurs += 1;
+  };
+  document.addEventListener("focusout", onFocusOut);
+  try {
+    act(() => target.focus());
+    expect(document.activeElement).toBe(target);
+    expect(focused.id).toBe(id);
+    expect(nativeBlurs).toBe(0);
+
+    act(() => target.blur());
+    expect(document.activeElement).toBe(document.body);
+    expect(nativeBlurs).toBe(1);
+    expect(focused.id, "a blur out of the active view kept its focused node").toBeUndefined();
+    expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
+
+    act(() => target.focus());
+    expect(document.activeElement).toBe(target);
+    expect(focused.id).toBe(id);
+    act(() => control.click());
+    expect(view.getByRole("status", { name: PRESET_NAMES.threads })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    expect(target.isConnected).toBe(true);
+    expect(target.closest("[hidden]")).not.toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    expect(nativeBlurs).toBe(2);
+    expect(focused.id, "keeping the view let go of its focused node").toBe(id);
+
+    await waitInAct(0, frames.runNow);
+    expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
+    expect(view.queryByText("Threads mounted")).not.toBeNull();
+    expect(target.isConnected).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+    expect(nativeBlurs).toBe(2);
+    expect(focused.id).toBe(id);
+  } finally {
+    document.removeEventListener("focusout", onFocusOut);
+  }
+}
+
+test.each(["toggle press", "route follow"] as const)(
+  "switching to Threads by %s blurs DOM focus but keeps the focused node, while an active-tree blur clears it",
+  async (opening) => {
+    const threads = presetPath(KEY, "threads");
+    const node = { id: "focused-comment", text: "Focused comment", type: "comment" } as const;
+    let released = 0;
+    function FocusedTree(): ReactNode {
+      const setFocusedNode = useSetFocusedNode();
+      const releaseFocus = useReleaseFocus({
+        editing: false,
+        onLeave: () => {
+          released += 1;
+        },
+      });
+      return (
+        <div aria-label={CONTROL_LABELS.tree} onBlur={releaseFocus} role="tree">
+          <div
+            aria-level={1}
+            data-node-id={node.id}
+            data-node-row=""
+            onFocus={() => setFocusedNode(node)}
+            role="treeitem"
+            tabIndex={0}
+          >
+            {node.text}
+          </div>
+        </div>
+      );
+    }
+    await atViewWithFramesHeld(
+      async ({ frames, view }) => {
+        const control =
+          opening === "toggle press"
+            ? view.getByRole("button", { name: PRESET_NAMES.threads, pressed: false })
+            : view.getByRole("link", { name: "Follow Threads" });
+        await blurThenSwitchToThreads({
+          control,
+          frames,
+          id: node.id,
+          target: view.getByRole("treeitem"),
+          view,
+        });
+        expect(released).toBe(1);
+      },
+      {
+        children: (
+          <>
+            <FocusedNodeProbe />
+            <Link to={threads}>Follow Threads</Link>
+          </>
+        ),
+        preset: "conversation",
+        views: { conversation: FocusedTree, threads: Threads },
+      }
+    );
+  }
+);
+
+test("switching from Dashboard to Threads blurs an ask item's DOM focus but keeps its ask as the focused node, while an active-view blur clears it", async () => {
+  const ask = {
+    ...(asksOpenBody[0] as unknown as IssueAskRow),
+    issue_key: KEY,
+  } satisfies IssueAskRow;
+  const items: WaitingItem[] = [{ ask, at: ask.created_at, id: ask.id, kind: "question" }];
+  function AskDashboard({ issue }: ViewSlotProps): ReactNode {
+    return (
+      <WaitingList
+        drawn={5}
+        issue={issue}
+        items={items}
+        names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
+        onMore={() => {}}
+        page="new"
+        viewer="alice"
+      />
+    );
+  }
+  await atViewWithFramesHeld(
+    async ({ frames, view }) => {
+      const answer = view
+        .getByTestId(`dashboard-item-question-${ask.id}`)
+        .querySelector<HTMLElement>("[data-ask-answer]");
+      if (answer === null) throw new Error("the question's item draws no answer box");
+      await blurThenSwitchToThreads({
+        control: view.getByRole("button", { name: PRESET_NAMES.threads, pressed: false }),
+        frames,
+        id: ask.id,
+        target: answer,
+        view,
+      });
+    },
+    {
+      children: <FocusedNodeProbe />,
+      preset: "dashboard",
+      views: { dashboard: AskDashboard, threads: Threads },
+    }
+  );
+});
+
+test.each(["before its frame", "after its frame queued its task"] as const)(
+  "leaving the page during a switch cancels the mount of its destination %s",
+  async (phase) => {
+    const reads = stubReads();
+    const frames = framesByHand();
+    const stage = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails(), {
+      views: raceViews([]),
+    });
+    const timers = timersByHand();
+    try {
+      const before = new Set(frames.asked());
+      stage.follow(presetPath(KEY, "plan"));
+      const switchFrames = frames.asked().filter((frame) => !before.has(frame));
+      expect(switchFrames, "the switch asked for no frame to mount after").not.toEqual([]);
+      const due = [...timers.due()].filter(([, delay]) => delay === FRAME_WAIT_MS);
+      expect(due, "the switch set no timer to bound its wait for a frame").not.toEqual([]);
+      if (phase === "after its frame queued its task") {
+        const held = new Set(timers.due().keys());
+        await frames.run(switchFrames);
+        const task = [...timers.due()].filter(([timer]) => !held.has(timer));
+        expect(task, "the switch's frame queued no task to mount in").not.toEqual([]);
+        due.push(...task);
+      }
+      stage.unmount();
+      expect(
+        frames.asked().filter((frame) => switchFrames.includes(frame)),
+        "the switch's frame is still asked for once the page has gone"
+      ).toEqual([]);
+      const still = timers.due();
+      expect(
+        due.filter(([timer]) => still.has(timer)),
+        "a timer of the switch's mount is still due once the page has gone"
+      ).toEqual([]);
+    } finally {
+      stage.unmount();
+      timers.restore();
+      frames.restore();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
+
+async function atViewWithFramesHeld(
+  body: (page: {
+    readonly frames: HeldFrames;
+    readonly located: string[];
+    readonly mounted: string[];
+    readonly view: RenderResult;
+  }) => Promise<void>,
+  {
+    children,
+    preset = "spec",
+    views,
+  }: {
+    readonly children?: ReactNode;
+    readonly preset?: Preset;
+    readonly views?: Partial<ViewSlots>;
+  } = {}
+): Promise<void> {
+  const restoreReads = stubViewRowReads();
+  try {
+    const frames = framesByHand();
+    try {
+      const located: string[] = [];
+      const mounted: string[] = [];
+      const view = render(
+        <MemoryRouter initialEntries={[presetPath(KEY, preset)]}>
+          <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+            <ViewRowAndStage
+              issue={issueDetails()}
+              located={located}
+              views={{ ...raceViews(mounted), ...views }}
+            >
+              {children}
+            </ViewRowAndStage>
+          </AppProviders>
+        </MemoryRouter>
+      );
+      await body({ frames, located, mounted, view });
+    } finally {
+      try {
+        cleanup();
+      } finally {
+        frames.restore();
+      }
+    }
+  } finally {
+    restoreReads();
+  }
+}
+
+test("a press of a view control draws its control on and its loading line in its own commit, and moves to the view's address in the task that mounts the view", async () => {
+  await atViewWithFramesHeld(async ({ frames, located, mounted, view }) => {
+    expect(view.getByRole("treeitem")).toHaveTextContent(presetPath(KEY, "spec"));
+    const toggle = view.getByRole("button", { name: PRESET_NAMES.plan, pressed: false });
+    const drawnBefore = located.length;
+    const mountedBefore = mounted.length;
+    act(() => toggle.click());
+    expect(toggle, "the press's commit left Plan's toggle off").toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    expect(
+      view.getByRole("status", { name: PRESET_NAMES.plan }),
+      "the press's commit drew no loading line"
+    ).toHaveAttribute("aria-busy", "true");
+    expect(located.slice(drawnBefore), "the press moved the address in its own task").toEqual([]);
+
+    await waitInAct(0, frames.runNow);
+    expect(located.at(-1), "the mount's task left the address at Spec's").toBe(
+      presetPath(KEY, "plan")
+    );
+    expect(mounted.slice(mountedBefore), "Plan's view first mounted at Spec's address").toEqual([
+      presetPath(KEY, "plan"),
+    ]);
+    expect(view.getByRole("treeitem")).toHaveTextContent(presetPath(KEY, "plan"));
+    expect(view.queryByRole("status", { name: PRESET_NAMES.plan })).toBeNull();
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
+test("a reader's act between a view control's press and its view's mount moves to the view's address and keeps the reader's place", async () => {
+  await atViewWithFramesHeld(async ({ frames, located, view }) => {
+    act(() => view.getByRole("button", { name: PRESET_NAMES.plan, pressed: false }).click());
+    act(() => {
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      (document.activeElement as HTMLElement | null)?.blur();
+    });
+    expect(located.at(-1), "the reader's act left the address at Spec's").toBe(
+      presetPath(KEY, "plan")
+    );
+    expect(
+      view.getByRole("status", { name: PRESET_NAMES.plan }),
+      "the reader's act mounted Plan before its task"
+    ).toHaveAttribute("aria-busy", "true");
+    await waitInAct(0, frames.runNow);
+    expect(view.getByRole("treeitem")).toHaveTextContent(presetPath(KEY, "plan"));
+    expect(document.activeElement, "Plan's stage took the focus the reader left").toBe(
+      document.body
+    );
+  });
+});
+
+test("a reader who moves focus or presses blank space before the destination mounts keeps that place", async () => {
+  const reads = stubReads();
+  const control = document.body.appendChild(document.createElement("button"));
+  const frames = framesByHand();
+  try {
+    for (const to of [control, document.body]) {
+      const mounted: string[] = [];
+      const stage = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails(), {
+        views: raceViews(mounted),
+      });
+      try {
+        stage.follow(presetPath(KEY, "plan"));
+        act(() => {
+          to.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          if (to === document.body) (document.activeElement as HTMLElement | null)?.blur();
+          else to.focus();
+        });
+        expect(document.activeElement).toBe(to);
+        await waitInAct(0, frames.runNow);
+        expect(stage.getByRole("treeitem")).toHaveTextContent(presetPath(KEY, "plan"));
+        expect(document.activeElement).toBe(to);
+        expect(stage.getAllByRole("treeitem").filter((row) => row.tabIndex === 0)).toHaveLength(1);
+      } finally {
+        stage.unmount();
+      }
+    }
+  } finally {
+    control.remove();
+    frames.restore();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
+test("an addressed-row fallback does not undo a reader's act made before the view mounted", async () => {
+  const reads = stubReads();
+  const frames = framesByHand();
+  saying.drawn = false;
+  const stage = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails(), {
+    views: { ...raceViews([]), plan: SayingView },
+  });
+  try {
+    stage.follow(`${presetPath(KEY, "plan")}#b-no-such-block`);
+    act(() => {
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      (document.activeElement as HTMLElement | null)?.blur();
+    });
+    await waitInAct(0, frames.runNow);
+    const line = await waitFor(() => stage.getByRole("heading", { name: "No row for this block" }));
+    expect(drawnSlot(stage)).toBe("the body");
+    expect(line).not.toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    stage.unmount();
+    frames.restore();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
+test.each([false, true])(
+  "a refused Plan view's Retry hands focus to its addressed fallback after a pre-mount intervention (%s)",
+  async (intervene) => {
+    const reads = stubReads();
+    const frames = framesByHand();
+    const plan = artifact("artifact-plan", "plan-md");
+    const issue = issueDetails();
+    const answered = Promise.withResolvers<ArtifactBlock[]>();
+    let retrying = false;
+    spyOn(api, "getArtifactBlocks").mockImplementation(async (id) => {
+      if (id !== plan.id) return [];
+      if (!retrying) throw REFUSED;
+      return answered.promise;
+    });
+    const stage = drawAtBrowserEntry(
+      presetPath(KEY, "spec"),
+      {
+        ...issue,
+        artifacts: [...(issue.artifacts ?? []), plan],
+        plan_artifact_id: plan.id,
+      },
+      { views: { ...VIEW_SLOTS, spec: raceViews([]).spec } }
+    );
+    try {
+      stage.follow(`${presetPath(KEY, "plan")}#b-no-such-block`);
+      if (intervene) {
+        act(() => {
+          document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          (document.activeElement as HTMLElement | null)?.blur();
+        });
+      }
+      await waitInAct(0, frames.runNow);
+      const retry = await stage.findByRole("button", { name: CONTROL_LABELS.retry });
+      expect(stage.container.querySelector("[data-plan-body]")).toBeInTheDocument();
+      if (intervene) expect(document.activeElement).toBe(document.body);
+      act(() => retry.focus());
+      expect(retry).toHaveFocus();
+      retrying = true;
+      await act(async () => retry.click());
+      await act(async () => answered.resolve([]));
+      const line = await waitFor(() =>
+        stage.getByRole("heading", { name: "No row for this block" })
+      );
+      await waitFor(() => expect(line).toHaveFocus());
+      expect(drawnSlot(stage)).toBe("the body");
+      expect(stage.container.querySelector("[data-plan-body]")).toBeNull();
+    } finally {
+      stage.unmount();
+      frames.restore();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
+
+test.each(["reader act", "unrelated focus loss"] as const)(
+  "a refused Plan view's Retry does not hand focus to its addressed fallback after a later %s",
+  async (after) => {
+    const reads = stubReads();
+    const frames = framesByHand();
+    const plan = artifact("artifact-plan", "plan-md");
+    const issue = issueDetails();
+    const answered = Promise.withResolvers<ArtifactBlock[]>();
+    let retrying = false;
+    spyOn(api, "getArtifactBlocks").mockImplementation(async (id) => {
+      if (id !== plan.id) return [];
+      if (!retrying) throw REFUSED;
+      return answered.promise;
+    });
+    const stage = drawAtBrowserEntry(
+      presetPath(KEY, "spec"),
+      {
+        ...issue,
+        artifacts: [...(issue.artifacts ?? []), plan],
+        plan_artifact_id: plan.id,
+      },
+      { views: { ...VIEW_SLOTS, spec: raceViews([]).spec } }
+    );
+    const elsewhere = document.createElement("button");
+    elsewhere.textContent = "Elsewhere";
+    try {
+      stage.follow(`${presetPath(KEY, "plan")}#b-no-such-block`);
+      await waitInAct(0, frames.runNow);
+      const retry = await stage.findByRole("button", { name: CONTROL_LABELS.retry });
+      act(() => retry.focus());
+      expect(retry).toHaveFocus();
+      retrying = true;
+      await act(async () => retry.click());
+      if (after === "reader act") {
+        await userEvent.keyboard("{Shift}");
+      } else {
+        document.body.append(elsewhere);
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        act(() => elsewhere.remove());
+        expect(document.body).toHaveFocus();
+      }
+      await act(async () => answered.resolve([]));
+      const line = await waitFor(() =>
+        stage.getByRole("heading", { name: "No row for this block" })
+      );
+      for (let frame = 0; frame < 4; frame += 1) await frames.run();
+      expect(drawnSlot(stage)).toBe("the body");
+      expect(stage.container.querySelector("[data-plan-body]")).toBeNull();
+      expect(line).not.toHaveFocus();
+      expect(document.body).toHaveFocus();
+    } finally {
+      stage.unmount();
+      elsewhere.remove();
+      frames.restore();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
+
+test("a switch from the outline drawn in a view's place to a preset that draws the outline too keeps that outline mounted, with no loading line", () => {
+  const reads = stubReads();
+  const block = "#b-no-such-block";
+  const stage = drawAtBrowserEntry(`${presetPath(KEY, "plan")}${block}`, issueDetails(), {
+    filled: { ...SLOT_FILLED, plan: false, verification: false },
+  });
+  try {
+    const body = stage.container.querySelector("[data-issue-body]");
+    expect(body, "the unfilled view's address drew no outline in its place").not.toBeNull();
+    for (const [preset, address] of [
+      ["conversation", presetPath(KEY, "conversation")],
+      ["verification", `${presetPath(KEY, "verification")}${block}`],
+    ] as const) {
+      stage.follow(address);
+      expect(
+        stage.queryByRole("status", { name: PRESET_NAMES[preset] }),
+        `the switch to ${preset} drew the loading line over an outline already drawn`
+      ).toBeNull();
+      expect(
+        stage.container.querySelector("[data-issue-body]"),
+        `the switch to ${preset} mounted the outline again`
+      ).toBe(body);
+    }
+  } finally {
+    stage.unmount();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
+test("an empty view stops its take before a late row follows the reader's act and a live loss", async () => {
+  const draw = (rows: boolean) => (
+    <ViewStage>
+      <div role="tree" tabIndex={-1}>
+        {rows && (
+          <div data-node-row="" role="treeitem" tabIndex={0}>
+            A late question
+          </div>
+        )}
+      </div>
+    </ViewStage>
+  );
+  const view = render(draw(false));
+  const control = document.createElement("button");
+  document.body.append(control);
+  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  try {
+    act(() => view.getByRole("tree").focus());
+    act(() => {
+      control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      control.focus();
+    });
+    expect(control).toHaveFocus();
+    act(() => control.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => view.rerender(draw(true)));
+    expect(view.getByRole("treeitem")).toBeDefined();
+    await act(nextFrame);
+    expect(document.activeElement).toBe(document.body);
+    expect(scroll).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    control.remove();
+    scroll.mockRestore();
+  }
+});
+
+test("a cached view keeps its own-act landing in its first layout with the following's shared watch already present", async () => {
+  const reads = stubReads();
+  const held: { focusedInLayout: Element | null } = { focusedInLayout: null };
+  function CachedView({ acts }: ViewSlotProps): ReactNode {
+    const row = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+      if (acts?.current !== undefined && !acts.current.signal.aborted) row.current?.focus();
+      held.focusedInLayout = document.activeElement;
+    }, [acts]);
+    return (
+      <div aria-label={CONTROL_LABELS.tree} role="tree">
+        <div data-node-row="" ref={row} role="treeitem" tabIndex={0}>
+          A statement already read.
+        </div>
+      </div>
+    );
+  }
+  act(() => (document.activeElement as HTMLElement | null)?.blur());
+  const view = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails(), {
+    views: { ...VIEW_SLOTS, spec: CachedView },
+  });
+  try {
+    const row = view.getByRole("treeitem");
+    expect(
+      held.focusedInLayout,
+      "the cached view's own-act layout landing found no shared watch"
+    ).toBe(row);
+    expect(row).toHaveFocus();
+    await act(nextFrame);
+    expect(row).toHaveFocus();
+  } finally {
+    view.unmount();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
+test.each(["reader stays", "reader act", "unrelated focus loss"] as const)(
+  "a fresh tree-focus take after the original following expired respects a %s",
+  async (after) => {
+    const reads = stubReads();
+    const frames = framesByHand();
+    const held: { arrive?: () => void } = {};
+    function LateRetryView(): ReactNode {
+      const [failed, setFailed] = useState(false);
+      held.arrive = () => setFailed(true);
+      return (
+        <>
+          {failed && (
+            <FailedReadLine
+              message="Couldn't read the statements."
+              onRetry={() => {}}
+              retrying={false}
+            />
+          )}
+          <div aria-label={CONTROL_LABELS.tree} role="tree" tabIndex={-1} />
+        </>
+      );
+    }
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    const view = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails(), {
+      views: { ...VIEW_SLOTS, spec: LateRetryView },
+    });
+    const elsewhere = document.createElement("button");
+    elsewhere.textContent = "Elsewhere";
+    try {
+      document.body.append(elsewhere);
+      act(() => elsewhere.focus());
+      expect(elsewhere).toHaveFocus();
+      act(() => elsewhere.remove());
+      expect(document.body).toHaveFocus();
+      const tree = view.getByRole("tree");
+      act(() => tree.focus());
+      expect(tree).toHaveFocus();
+      if (after === "reader act") {
+        await userEvent.keyboard("{Shift}");
+      } else if (after === "unrelated focus loss") {
+        document.body.append(elsewhere);
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        act(() => elsewhere.remove());
+        expect(document.body).toHaveFocus();
+      }
+      const arrive = held.arrive;
+      if (arrive === undefined) throw new Error("the view supplied no late-read fixture callback");
+      act(arrive);
+      const retry = view.getByRole("button", { name: CONTROL_LABELS.retry });
+      for (let frame = 0; frame < 4; frame += 1) await frames.run();
+      expect(
+        document.activeElement,
+        "the fresh tree-focus take ignored its own focus permission"
+      ).toBe(after === "reader stays" ? retry : after === "reader act" ? tree : document.body);
+    } finally {
+      view.unmount();
+      elsewhere.remove();
+      frames.restore();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);

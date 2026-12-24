@@ -1,0 +1,19 @@
+import { dispatchCommandUserAgent, runDispatchCli } from "../src/dispatch-cli";
+import { readFileText } from "../src/dispatch-file-text";
+import { exitProcess } from "../src/process-exit";
+
+const code = await runDispatchCli(Bun.argv.slice(2), process.env, {
+  stdout: (text) => {
+    process.stdout.write(text);
+  },
+  stdoutBytes: (bytes) => {
+    process.stdout.write(bytes);
+  },
+  stderr: (text) => {
+    process.stderr.write(text);
+  },
+  readText: readFileText,
+  cwd: process.cwd(),
+  userAgent: dispatchCommandUserAgent(import.meta.url),
+});
+await exitProcess(code);

@@ -1,0 +1,62 @@
+package google
+
+import (
+	"fmt"
+	"path"
+
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+)
+
+func (p *Provider) machine(token map[string]any, session string, projects []string) (exchange.Claims, error) {
+	identity := ReadIdentity(token)
+	if identity.Account == "" {
+		return exchange.Claims{}, fmt.Errorf("%w: the subject token carries no email claim, so it names no account (ask for it with format=full)", exchange.ErrClaimMissing)
+	}
+	entry, listed := p.machines[identity.Account]
+	if !listed {
+		return exchange.Claims{}, fmt.Errorf("%w: no entry lists the Google account %s", exchange.ErrNoEntry, identity.Account)
+	}
+	if !identity.EmailVerified {
+		return exchange.Claims{}, fmt.Errorf("%w: %s presented a token whose email_verified is not true", exchange.ErrEmailNotVerified, identity.Account)
+	}
+	if err := allowedMachine(entry, identity); err != nil {
+		return exchange.Claims{}, err
+	}
+	name, err := exchange.ResolveSession(entry.Session, session, identity.Account)
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	claims := exchange.Claims{Session: name, Principal: Principal(identity.Account), Fleet: entry.Service}
+	if !entry.Job.Listed() && entry.Person == "" {
+		if len(projects) > 0 {
+			return exchange.Claims{}, fmt.Errorf("%w: %s is the service %s and names no person, and the request named %s",
+				exchange.ErrProjectsNoPerson, identity.Account, entry.Service, oauthwire.JoinProjects(projects))
+		}
+		claims.Service, claims.Scope = entry.Service, exchange.ProjectScopePerson
+		return claims, nil
+	}
+	if err := claims.Grant(identity.Account, identity.Account, entry.Person, entry.Project, entry.Job, projects); err != nil {
+		return exchange.Claims{}, err
+	}
+	return claims, nil
+}
+
+func allowedMachine(entry GoogleEntry, identity Identity) error {
+	if entry.CloudProject == "" && entry.Instance == "" {
+		return nil
+	}
+	if !identity.Compute.Whole() {
+		return fmt.Errorf("%w: %s presented a token carrying no Compute Engine identity, and its entry takes machines of the project %s named %s",
+			exchange.ErrNoComputeEngine, identity.Account, entry.CloudProject, entry.Instance)
+	}
+	if identity.Compute.Project != entry.CloudProject {
+		return fmt.Errorf("%w: %s presented a token minted in the project %s, and its entry takes machines of %s",
+			exchange.ErrMachineNotAllowed, identity.Account, identity.Compute.Project, entry.CloudProject)
+	}
+	if matched, _ := path.Match(entry.Instance, identity.Compute.Instance); !matched {
+		return fmt.Errorf("%w: %s presented a token minted on the instance %s, and its entry takes the names %s",
+			exchange.ErrMachineNotAllowed, identity.Account, identity.Compute.Instance, entry.Instance)
+	}
+	return nil
+}

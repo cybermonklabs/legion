@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githubauthority",
+    srcs = ["authority.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/githubauthority",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "githubauthority_test",
+    srcs = [
+        "authority_test.go",
+        "deadlines_test.go",
+    ],
+    embed = [":githubauthority"],
+)

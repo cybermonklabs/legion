@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The way back of `20261203182606_release_suspends_claims` resolves each suspended claim's
+  role from the claims table before deduplicating roles in first-stop order. A numbered agent
+  such as `implementer-2` now restores `implementer`, the role its claim holds, rather than
+  inventing a role named after that agent. A token whose claim no longer exists keeps the
+  earlier suffix reading, so historical release marks lose no name. The forward migration
+  and its stored data are unchanged.
+time: 2026-12-08T16:46:05Z
+custom:
+    Issue: pr7281

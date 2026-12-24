@@ -1,0 +1,84 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+_LANE_DATA = glob(["**"]) + [
+    "//packages/contracts:daemon_api_fixtures",
+    "//packages/daemon/internal/workspace:reads_pi_shared",
+    "//packages/envoy-client:test_support",
+    "//packages/test-fixtures:srcs",
+    "//scripts:pi-plugin-prepack.sh",
+    "//skills:tree",
+]
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = ["src/jj-attribution.test.ts"],
+    ),
+    data = _LANE_DATA,
+    script = "test:main",
+    tools = ["jj"],
+)
+
+bun_test(
+    name = "bun_test_jj_attribution",
+    size = "small",
+    srcs = ["src/jj-attribution.test.ts"],
+    data = _LANE_DATA,
+    script = "test:jj",
+    tools = ["jj"],
+)
+
+bun_script_test(
+    name = "typecheck",
+    data = glob(["**"]) + [
+        "//packages/contracts:api_documents",
+        "//packages/envoy-client:test_support",
+        "//packages/test-fixtures:srcs",
+    ],
+    tools = ["node"],
+)
+
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "package.json",
+        "tsconfig.json",
+        "//packages/contracts:srcs",
+        "//packages/envoy-client:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "test_support",
+    srcs = glob(
+        ["test/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        ":srcs",
+        "//packages/envoy-client:test_support",
+        "//packages/test-fixtures:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+exports_files(
+    ["package.json"],
+    visibility = ["//visibility:public"],
+)
+
+all_files(include_sleep_rule = False)
+
+workspace_sources(name = "tree")
+
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//scripts:__pkg__"],
+)

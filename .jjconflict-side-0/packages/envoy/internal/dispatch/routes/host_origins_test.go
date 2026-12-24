@@ -1,0 +1,170 @@
+package routes
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const (
+	tableCanonical = "https://a.example.test"
+	tableServed    = "https://b.example.test"
+	tableFormer    = "https://old.example.test"
+)
+
+type tableHost struct {
+	host      string
+	address   string
+	otherPort bool
+}
+
+var tableHosts = []tableHost{
+	{"a.example.test", "canonical", false},
+	{"a.example.test:8443", "canonical", true},
+	{"b.example.test", "served", false},
+	{"b.example.test:8443", "served", true},
+	{"old.example.test", "former", false},
+	{"old.example.test:8443", "former", true},
+	{"other.example.test", "unknown", false},
+	{"other.example.test:8443", "unknown", true},
+}
+
+const noServedOrigin = "(none of the server's origins)"
+
+const sameOriginWrite = "no Origin, Sec-Fetch-Site: same-origin"
+
+func requestAt(method, host, path string) *http.Request {
+	return httptest.NewRequest(method, "http://"+host+path, nil)
+}
+
+func TestOneTableAnswersEachPickByHost(t *testing.T) {
+	t.Parallel()
+	rig := newServedRig(t)
+	r, handler := newRouter(rig.ctx), rig.handler
+	served := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	for _, member := range []struct {
+		name   string
+		answer func(t *testing.T, host string) string
+		want   func(host tableHost) string
+	}{
+		{
+			name: "publicOrigin",
+			answer: func(t *testing.T, host string) string {
+				switch origin := r.ctx.hosts.publicOrigin(requestAt(http.MethodGet, host, "/")); origin {
+				case tableCanonical, tableServed:
+					return origin
+				default:
+					return noServedOrigin
+				}
+			},
+			want: func(host tableHost) string {
+				switch {
+				case host.address == "former":
+					return noServedOrigin
+				case host.address == "served" && !host.otherPort:
+					return tableServed
+				}
+				return tableCanonical
+			},
+		},
+		{
+			name: "callbackURL",
+			answer: func(t *testing.T, host string) string {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, requestAt(http.MethodGet, host, "/auth/start"))
+				switch response.Code {
+				case http.StatusNotFound:
+					return "404"
+				case http.StatusFound:
+					location, err := url.Parse(response.Header().Get("Location"))
+					if err != nil {
+						t.Fatalf("GET /auth/start at Host %s: Location %q: %v", host, response.Header().Get("Location"), err)
+					}
+					return location.Query().Get("redirect_uri")
+				}
+				return fmt.Sprintf("%d %s", response.Code, strings.TrimSpace(response.Body.String()))
+			},
+			want: func(host tableHost) string {
+				switch {
+				case host.address == "former":
+					return "404"
+				case host.address == "served" && !host.otherPort:
+					return tableServed + "/auth/callback"
+				}
+				return tableCanonical + "/auth/callback"
+			},
+		},
+		{
+			name: "enforceCookieOrigin",
+			answer: func(t *testing.T, host string) string {
+				var admitted []string
+				for _, origin := range []string{tableCanonical, tableServed, tableFormer, "https://other.example.test", ""} {
+					request := requestAt(http.MethodPost, host, "/api/v1/issues")
+					request.AddCookie(&http.Cookie{Name: "dsession", Value: "a-session"})
+					label := origin
+					if origin == "" {
+						request.Header.Set("Sec-Fetch-Site", "same-origin")
+						label = sameOriginWrite
+					} else {
+						request.Header.Set("Origin", origin)
+					}
+					response := httptest.NewRecorder()
+					r.enforceCookieOrigin(served).ServeHTTP(response, request)
+					switch {
+					case response.Code == http.StatusNoContent:
+						admitted = append(admitted, label)
+					case response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "invalid request origin"):
+						t.Fatalf("POST at Host %s with %s: %d %s, want it served or 403 invalid request origin", host, label, response.Code, response.Body.String())
+					}
+				}
+				if len(admitted) == 0 {
+					return "none"
+				}
+				return strings.Join(admitted, ", ")
+			},
+			want: func(host tableHost) string {
+				switch {
+				case host.address == "former":
+					return "none"
+				case host.address == "served" && !host.otherPort:
+					return tableServed + ", " + sameOriginWrite
+				}
+				return tableCanonical + ", " + sameOriginWrite
+			},
+		},
+		{
+			name: "googleSignInHere",
+			answer: func(t *testing.T, host string) string {
+				response := httptest.NewRecorder()
+				r.googleSignInHere(served)(response, requestAt(http.MethodGet, host, "/auth/start"))
+				switch response.Code {
+				case http.StatusNoContent:
+					return "served"
+				case http.StatusNotFound:
+					return "404"
+				}
+				return strconv.Itoa(response.Code)
+			},
+			want: func(host tableHost) string {
+				if host.address == "former" {
+					return "404"
+				}
+				return "served"
+			},
+		},
+	} {
+		t.Run(member.name, func(t *testing.T) {
+			for _, host := range tableHosts {
+				t.Run(host.host, func(t *testing.T) {
+					if got, want := member.answer(t, host.host), member.want(host); got != want {
+						t.Errorf("%s at Host %s (the %s address's host, other port %t) = %q, want %q", member.name, host.host, host.address, host.otherPort, got, want)
+					}
+				})
+			}
+		})
+	}
+}

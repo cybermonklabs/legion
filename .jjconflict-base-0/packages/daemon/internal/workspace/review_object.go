@@ -1,0 +1,376 @@
+package workspace
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
+)
+
+var reviewStagingRoot = "/tmp"
+
+type reviewBounds struct {
+	objectBytes int64
+	readBytes   int64
+	readObjects int
+	treeEntries int
+	patchBytes  int64
+	textBytes   int64
+}
+
+var reviewLimits = reviewBounds{
+	objectBytes: 64 << 20,
+	readBytes:   512 << 20,
+	readObjects: 500_000,
+	treeEntries: 500_000,
+	patchBytes:  64 << 20,
+	textBytes:   16 << 20,
+}
+
+const reviewChunkObjects = 1024
+
+var (
+	errReviewTooLarge      = errors.New("the review reader's bound")
+	errReviewObjectMissing = errors.New("missing from the workspace's object store")
+)
+
+func reviewTooLarge(what string, limit int64, unit string) error {
+	return fmt.Errorf("%s exceed %w of %d %s", what, errReviewTooLarge, limit, unit)
+}
+
+type reviewObjectError struct {
+	kind, oid string
+	err       error
+}
+
+func (e *reviewObjectError) Error() string {
+	return fmt.Sprintf("review %s %s: %v", e.kind, e.oid, e.err)
+}
+
+func (e *reviewObjectError) Unwrap() error { return e.err }
+
+type reviewObjectStore struct {
+	run      Runner
+	metadata string
+	shallow  string
+	objects  string
+	repo     ghrepo.Repository
+
+	verified    map[string]bool
+	commits     map[string]reviewCommit
+	readBytes   int64
+	readObjects int
+	entries     int
+}
+
+func reviewReaderRunner(start procgroup.Starter, git string) (Runner, error) {
+	if !filepath.IsAbs(git) {
+		return nil, fmt.Errorf("review needs an absolute Git executable, got %q", git)
+	}
+	return NewRunnerIn(start, []string{"LC_ALL=C"}, CommandTimeout, map[string]string{"git": git}), nil
+}
+
+func openReviewRead(ctx context.Context, start procgroup.Starter, git, dir string) (*reviewObjectStore, error) {
+	run, err := reviewReaderRunner(start, git)
+	if err != nil {
+		return nil, err
+	}
+	return openReviewObjectStore(ctx, run, dir)
+}
+
+func openReviewObjectStore(ctx context.Context, run Runner, dir string) (*reviewObjectStore, error) {
+	workspace, err := layoutWorkspace(dir)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, false); err != nil {
+		return nil, err
+	}
+	gitDir := filepath.Join(workspace.Clone, ".git")
+	objects := filepath.Join(gitDir, "objects")
+	for _, path := range []string{gitDir, objects} {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("review object store path %q is not a directory", path)
+		}
+	}
+	store, err := newReviewStore(ctx, run, reviewStagingRoot)
+	if err != nil {
+		return nil, err
+	}
+	store.objects, store.repo = objects, workspace.Repo
+	return store, nil
+}
+
+func newReviewStore(ctx context.Context, run Runner, root string) (*reviewObjectStore, error) {
+	if run == nil {
+		return nil, errors.New("review needs a Git runner")
+	}
+	metadata, err := newReviewStaging(root)
+	if err != nil {
+		return nil, err
+	}
+	store := &reviewObjectStore{
+		run: run, metadata: metadata, shallow: filepath.Join(metadata, "shallow"),
+		verified: make(map[string]bool), commits: make(map[string]reviewCommit),
+	}
+	if _, err := store.gitOK(ctx, store.own(), "", "init", "--quiet", "--bare", "--template=", "--object-format=sha1", metadata); err != nil {
+		store.close()
+		return nil, fmt.Errorf("initialize review Git metadata: %w", err)
+	}
+	return store, nil
+}
+
+func newReviewStaging(root string) (string, error) {
+	if !filepath.IsAbs(root) || strings.ContainsRune(root, '\n') {
+		return "", fmt.Errorf("review staging directory %q is no absolute path", root)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		return "", fmt.Errorf("review staging directory: %w", err)
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	switch {
+	case !info.IsDir():
+		return "", fmt.Errorf("review staging directory %s is no directory", root)
+	case !ok || owner.Uid != 0 && int(owner.Uid) != os.Geteuid():
+		return "", fmt.Errorf("review staging directory %s belongs to another user", root)
+	case info.Mode().Perm()&0o022 != 0 && info.Mode()&fs.ModeSticky == 0:
+		return "", fmt.Errorf("review staging directory %s lets other users replace its entries", root)
+	}
+	return os.MkdirTemp(root, "legion-review-read-")
+}
+
+func (store *reviewObjectStore) close() {
+	_ = os.RemoveAll(store.metadata)
+}
+
+func (store *reviewObjectStore) own() string {
+	return filepath.Join(store.metadata, "objects")
+}
+
+func (store *reviewObjectStore) env(objects string) []string {
+	return []string{
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ATTR_NOSYSTEM=1",
+		"HOME=" + store.metadata, "XDG_CONFIG_HOME=" + store.metadata,
+		"GIT_DIR=" + store.metadata, "GIT_COMMON_DIR=" + store.metadata,
+		"GIT_SHALLOW_FILE=" + store.shallow,
+		"GIT_CEILING_DIRECTORIES=" + store.metadata, "GIT_DEFAULT_HASH=sha1",
+		"GIT_OBJECT_DIRECTORY=" + objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES=",
+		"GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1",
+	}
+}
+
+var reviewGit = slices.Clip(append(slices.Clone(isolatedGit), "-c", "core.commitGraph=false", "-c", "core.multiPackIndex=false"))
+
+func (store *reviewObjectStore) gitRun(ctx context.Context, objects, stdin string, args ...string) (Result, error) {
+	return store.gitRunBounded(ctx, objects, stdin, 0, args...)
+}
+
+func (store *reviewObjectStore) gitRunBounded(ctx context.Context, objects, stdin string, stdoutLimit int64, args ...string) (Result, error) {
+	argv := append(reviewGit, args...)
+	result, err := store.run.Run(ctx, Command{Argv: argv, Env: store.env(objects), Dir: store.metadata, Stdin: stdin, Timeout: store.run.Timeout(), stdoutLimit: stdoutLimit})
+	return result, answered(argv, result, err)
+}
+
+func (store *reviewObjectStore) gitOK(ctx context.Context, objects, stdin string, args ...string) (Result, error) {
+	return store.gitOKBounded(ctx, objects, stdin, 0, args...)
+}
+
+func (store *reviewObjectStore) gitOKBounded(ctx context.Context, objects, stdin string, stdoutLimit int64, args ...string) (Result, error) {
+	result, err := store.gitRunBounded(ctx, objects, stdin, stdoutLimit, args...)
+	if err == nil && result.ExitCode != 0 {
+		err = commandFailure(append(reviewGit, args...), result)
+	}
+	return result, err
+}
+
+func (store *reviewObjectStore) read(ctx context.Context, oid, kind string) ([]byte, error) {
+	var data []byte
+	err := store.readEach(ctx, kind, []string{oid}, false, func(_ int, body []byte) error {
+		data = body
+		return nil
+	})
+	return data, err
+}
+
+func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids []string, write bool, each func(i int, data []byte) error) error {
+	if len(oids) == 0 {
+		return nil
+	}
+	for _, oid := range oids {
+		if !reviewround.IsHead(oid) {
+			return fmt.Errorf("invalid review %s object ID %q", kind, oid)
+		}
+	}
+	sizes, err := store.sizes(ctx, kind, oids)
+	if err != nil {
+		return err
+	}
+	for start := 0; start < len(oids); {
+		end, chunkBytes := start, int64(0)
+		for end < len(oids) && end-start < reviewChunkObjects && (end == start || sizes[end] <= reviewLimits.objectBytes-chunkBytes) {
+			chunkBytes += sizes[end]
+			end++
+		}
+		bodies, err := store.readChunk(ctx, kind, oids[start:end], sizes[start:end], chunkBytes)
+		if err != nil {
+			return err
+		}
+		if err := store.verifyChunk(ctx, kind, oids[start:end], bodies, write); err != nil {
+			return err
+		}
+		for i, body := range bodies {
+			store.verified[oids[start+i]] = true
+			if err := each(start+i, body); err != nil {
+				return err
+			}
+		}
+		start = end
+	}
+	return nil
+}
+
+func (store *reviewObjectStore) sizes(ctx context.Context, kind string, oids []string) ([]int64, error) {
+	result, err := store.gitOK(ctx, store.objects, strings.Join(oids, "\n")+"\n", "cat-file", "--batch-check")
+	if err != nil {
+		return nil, fmt.Errorf("read review %s objects: %w", kind, err)
+	}
+	stderr := strings.TrimSpace(result.Stderr)
+	lines := strings.Split(strings.TrimSuffix(result.Stdout, "\n"), "\n")
+	if len(lines) != len(oids) {
+		return nil, fmt.Errorf("read review %s objects: Git answered %d of %d: %s", kind, len(lines), len(oids), stderr)
+	}
+	sizes := make([]int64, len(oids))
+	var total int64
+	for i, line := range lines {
+		oid := oids[i]
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) == 2 && fields[0] == oid && fields[1] == "missing" && stderr == "":
+			return nil, &reviewObjectError{kind, oid, errReviewObjectMissing}
+		case len(fields) == 2 && fields[0] == oid && fields[1] == "missing":
+			return nil, &reviewObjectError{kind, oid, fmt.Errorf("unreadable: %s", stderr)}
+		case len(fields) != 3 || fields[0] != oid:
+			return nil, &reviewObjectError{kind, oid, fmt.Errorf("unexpected object header %q", line)}
+		case fields[1] != kind:
+			return nil, &reviewObjectError{kind, oid, fmt.Errorf("it is a %s", fields[1])}
+		}
+		size, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil || size < 0 {
+			return nil, &reviewObjectError{kind, oid, fmt.Errorf("unexpected object size %q", fields[2])}
+		}
+		if size > reviewLimits.objectBytes {
+			return nil, &reviewObjectError{kind, oid, reviewTooLarge(fmt.Sprintf("its %d bytes", size), reviewLimits.objectBytes, "bytes")}
+		}
+		if size > reviewLimits.readBytes-total {
+			return nil, reviewTooLarge("the object bytes this read verifies", reviewLimits.readBytes, "bytes")
+		}
+		sizes[i] = size
+		total += size
+	}
+	if store.readObjects+len(oids) > reviewLimits.readObjects {
+		return nil, reviewTooLarge("the objects this read verifies", int64(reviewLimits.readObjects), "objects")
+	}
+	if total > reviewLimits.readBytes-store.readBytes {
+		return nil, reviewTooLarge("the object bytes this read verifies", reviewLimits.readBytes, "bytes")
+	}
+	store.readObjects += len(oids)
+	store.readBytes += total
+	return sizes, nil
+}
+
+func catFileBatchOutputLimit(kind string, oids []string, sizes []int64, bodyBytes int64) int64 {
+	var number [20]byte
+	for i, oid := range oids {
+		digits := len(strconv.AppendInt(number[:0], sizes[i], 10))
+		bodyBytes += int64(len(oid) + len(kind) + digits + 4)
+	}
+	return bodyBytes
+}
+
+func (store *reviewObjectStore) readChunk(ctx context.Context, kind string, oids []string, sizes []int64, bodyBytes int64) ([][]byte, error) {
+	stdoutLimit := catFileBatchOutputLimit(kind, oids, sizes, bodyBytes)
+	result, err := store.gitOKBounded(ctx, store.objects, strings.Join(oids, "\n")+"\n", stdoutLimit, "cat-file", "--batch")
+	if errors.Is(err, errCommandStdoutTooLarge) {
+		return nil, fmt.Errorf("read review %s objects: %w", kind, reviewTooLarge("the object batch output", stdoutLimit, "bytes"))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read review %s objects: %w", kind, err)
+	}
+	out := result.stdoutBytes
+	bodies := make([][]byte, len(oids))
+	var frame [80]byte
+	for i, oid := range oids {
+		headerEnd := bytes.IndexByte(out, '\n')
+		header := append(frame[:0], oid...)
+		header = append(header, ' ')
+		header = append(header, kind...)
+		header = strconv.AppendInt(append(header, ' '), sizes[i], 10)
+		if headerEnd < 0 || !bytes.Equal(out[:headerEnd], header) {
+			return nil, &reviewObjectError{kind, oid, fmt.Errorf("changed or became unreadable while it was read: %s", strings.TrimSpace(result.Stderr))}
+		}
+		body := out[headerEnd+1:]
+		size := sizes[i]
+		if size >= int64(len(body)) || body[size] != '\n' {
+			return nil, &reviewObjectError{kind, oid, fmt.Errorf("changed or became unreadable while it was read: %s", strings.TrimSpace(result.Stderr))}
+		}
+		bodies[i] = body[:size]
+		out = body[size+1:]
+	}
+	if len(out) != 0 {
+		return nil, fmt.Errorf("read review %s objects: Git answered more than was asked", kind)
+	}
+	return bodies, nil
+}
+
+func (store *reviewObjectStore) verifyChunk(ctx context.Context, kind string, oids []string, bodies [][]byte, write bool) error {
+	switch kind {
+	case "blob", "tree", "commit":
+	default:
+		return fmt.Errorf("unsupported Git object type %q", kind)
+	}
+	dir := filepath.Join(store.metadata, "verify")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	paths := make([]string, len(bodies))
+	for i, body := range bodies {
+		paths[i] = filepath.Join(dir, strconv.Itoa(i))
+		if err := os.WriteFile(paths[i], body, 0o600); err != nil {
+			return fmt.Errorf("stage review %s %s: %w", kind, oids[i], err)
+		}
+	}
+	args := []string{"hash-object", "--no-filters", "-t", kind, "--stdin-paths"}
+	if write {
+		args = append(args, "-w")
+	}
+	result, err := store.gitOK(ctx, store.own(), strings.Join(paths, "\n")+"\n", args...)
+	if err != nil {
+		return fmt.Errorf("verify review %s objects: %w", kind, err)
+	}
+	hashes := strings.Split(strings.TrimSuffix(result.Stdout, "\n"), "\n")
+	if len(hashes) != len(oids) {
+		return fmt.Errorf("verify review %s objects: Git hashed %d of %d", kind, len(hashes), len(oids))
+	}
+	for i, oid := range oids {
+		if hashes[i] != oid {
+			return &reviewObjectError{kind, oid, errors.New("its bytes do not match its object ID")}
+		}
+	}
+	return nil
+}

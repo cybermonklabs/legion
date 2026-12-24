@@ -1,0 +1,77 @@
+package gcp
+
+import (
+	"net/url"
+	"regexp"
+	"strings"
+
+	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+)
+
+const dispatchBrokerCADir = "/etc/dispatch/broker-ca"
+
+var configMapNameRule = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
+
+type dispatchBroker struct {
+	url, proxyURL, caConfigMap string
+}
+
+func resolveDispatchBroker(args *DispatchArgs) (dispatchBroker, error) {
+	inputs := []struct{ name, value string }{
+		{"brokerUrl", args.BrokerUrl}, {"brokerProxyUrl", args.BrokerProxyUrl}, {"brokerCaConfigMap", args.BrokerCaConfigMap},
+	}
+	var unset []string
+	for _, in := range inputs {
+		if in.value == "" {
+			unset = append(unset, in.name)
+		}
+	}
+	switch len(unset) {
+	case len(inputs):
+		return dispatchBroker{}, nil
+	case 0:
+	default:
+		listed := strings.Join(unset[:len(unset)-1], ", ")
+		if listed != "" {
+			listed += " and "
+		}
+		return dispatchBroker{}, core.InputErrorf(unset[0], "brokerUrl, brokerProxyUrl and brokerCaConfigMap are set together or not at all: %s%s unset", listed, unset[len(unset)-1])
+	}
+	for _, in := range inputs[:2] {
+		parsed, err := url.Parse(in.value)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || urlCarriesExtras(in.value, parsed) {
+			return dispatchBroker{}, core.InputErrorf(in.name, "%s must be an absolute http(s) URL with no user, password, query or fragment, as Dispatch requires of it (not echoed)", in.name)
+		}
+	}
+	if !cipherclient.TrustedBrokerURL(args.BrokerUrl) {
+		return dispatchBroker{}, core.InputErrorf("brokerUrl", "brokerUrl must be an https URL, or http on a loopback host, since Dispatch sends its identity token there (not echoed)")
+	}
+	if parsed, err := url.Parse(args.BrokerUrl); err != nil || strings.Trim(parsed.Path, "/") != "" {
+		return dispatchBroker{}, core.InputErrorf("brokerUrl", "brokerUrl must have no path: Dispatch builds every broker request on it (not echoed)")
+	}
+	if !configMapNameRule.MatchString(args.BrokerCaConfigMap) {
+		return dispatchBroker{}, core.InputErrorf("brokerCaConfigMap", "brokerCaConfigMap must be a ConfigMap's name: lowercase letters, digits, '-' and '.', at most 253 characters")
+	}
+	return dispatchBroker{url: args.BrokerUrl, proxyURL: args.BrokerProxyUrl, caConfigMap: args.BrokerCaConfigMap}, nil
+}
+
+func (b dispatchBroker) pod() (corev1.EnvVarArray, corev1.VolumeMountArray, corev1.VolumeArray) {
+	if b.url == "" {
+		return nil, nil, nil
+	}
+	env := corev1.EnvVarArray{
+		valueEnv("DISPATCH_BROKER_URL", b.url),
+		valueEnv("DISPATCH_BROKER_PROXY_URL", b.proxyURL),
+		valueEnv("DISPATCH_BROKER_CA_FILE", dispatchBrokerCADir+"/ca.crt"),
+	}
+	mounts := corev1.VolumeMountArray{corev1.VolumeMountArgs{Name: pulumi.String("broker-ca"), MountPath: pulumi.String(dispatchBrokerCADir), ReadOnly: pulumi.Bool(true)}}
+	volumes := corev1.VolumeArray{corev1.VolumeArgs{Name: pulumi.String("broker-ca"), ConfigMap: &corev1.ConfigMapVolumeSourceArgs{
+		Name:  pulumi.String(b.caConfigMap),
+		Items: corev1.KeyToPathArray{corev1.KeyToPathArgs{Key: pulumi.String("ca.crt"), Path: pulumi.String("ca.crt")}},
+	}}}
+	return env, mounts, volumes
+}

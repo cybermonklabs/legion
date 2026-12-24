@@ -1,0 +1,188 @@
+package daemon
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+func aliveObservation(m *supervise.Machine) supervise.RuntimeObservation {
+	return supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Alive, At: time.Now()}}
+}
+
+func TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		end  func(implementer claim.Token, writing *supervise.Machine) supervise.Event
+	}{
+		{name: "by the agent's own end of it", end: func(implementer claim.Token, _ *supervise.Machine) supervise.Event {
+			return supervise.StreamTurnEnd{Claim: implementer}
+		}},
+		{name: "by the sweep's ask", end: func(_ claim.Token, writing *supervise.Machine) supervise.Event {
+			return aliveObservation(writing)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newIssueRig(t)
+			var implementing atomic.Bool
+			implementing.Store(true)
+			rig.sup.deps.StepStands = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (bool, error) {
+				return d.Phase != phase.Implementing || implementing.Load(), nil
+			}
+			implementerConn := fake.NewConn()
+			implementer, writing := rig.ready(claim.RoleImplementer, implementerConn)
+			testerConn := fake.NewConn()
+			tester, waiting := rig.ready(claim.RoleTester, testerConn)
+
+			implementerConn.FailPrompt(keptBusy)
+			implementerConn.SetStreaming(true)
+			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement the plan", ID: "outbox:1",
+				Phase: phase.Implementing, Generation: 1}); err != nil {
+				t.Fatalf("deliver the implementer's task: %v", err)
+			}
+			testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
+			if view := writing.View(); view.State != supervise.StateWorking {
+				t.Fatalf("the implementer is %s after its agent answered busy, want it working", view.State)
+			}
+			implementing.Store(false)
+
+			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
+				Phase: phase.Testing, Generation: 1}); err != nil {
+				t.Fatalf("deliver the tester's task: %v", err)
+			}
+			testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
+			if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the branch" {
+				t.Fatalf("the tester was prompted %+v while the implementer's busy turn ran, want its own task at once, once", prompts)
+			}
+
+			if err := writing.Handle(rig.ctx, aliveObservation(writing)); err != nil {
+				t.Fatalf("the sweep over the streaming implementer: %v", err)
+			}
+			if view := writing.View(); view.State != supervise.StateWorking {
+				t.Fatalf("the implementer is %s after a sweep of its streaming agent, want it working", view.State)
+			}
+
+			implementerConn.SetStreaming(false)
+			rig.sup.post(implementer, tc.end(implementer, writing))
+			testwait.Eventually(t, "the implementer to be idle once its turn ended", func() bool {
+				return writing.View().State == supervise.StateIdle
+			})
+			testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
+			if sent := implementerConn.Prompts(); len(sent) != 1 {
+				t.Fatalf("the implementer was sent %+v, want the one send its agent answered busy and no resend for the finished phase", sent)
+			}
+			testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
+			if prompts := testerConn.Prompts(); len(prompts) != 1 {
+				t.Fatalf("the tester was prompted %+v once the implementer's turn ended, want its one task alone", prompts)
+			}
+		})
+	}
+}
+
+func TestABusyRecordedClaimIsNotBackstopped(t *testing.T) {
+	t.Parallel()
+	rig := newBackstopRig(t)
+	idle := rig.claim(claim.RoleImplementer, "LEGION-209", backstopBound+30*time.Minute, true)
+	idle.State, idle.Pending = supervise.StateReady, nil
+	rig.supervising(idle)
+	m, ok := rig.sup.Machine(idle.Token)
+	if !ok {
+		t.Fatal("the idle claim is not supervised")
+	}
+	conn := fake.NewConn()
+	conn.SetStreaming(true)
+	conn.FailPrompt(keptBusy)
+	rig.sup.deps.Conns.(*fake.Conns).Register(idle.Token, conn)
+
+	if err := m.Handle(context.Background(), supervise.RequestDeliver{Claim: idle.Token, Task: "work the phase", ID: "outbox:3"}); err != nil {
+		t.Fatalf("deliver the task: %v", err)
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
+	held := m.Claim()
+	if held.State != supervise.StateWorking {
+		t.Fatalf("the claim is %s after the busy answer, want it recorded working", held.State)
+	}
+	if last := held.Step.LastStep(); !last.Add(backstopBound).Before(time.Now()) {
+		t.Fatalf("the machine's own copy of the step reads %v, want the earlier turn's, past the bound: the sweep below must post", last)
+	}
+	written := rig.claimStore()
+	written.mu.Lock()
+	stored := written.claims[idle.Token]
+	written.mu.Unlock()
+	if last := stored.Step.LastStep(); last.Add(backstopBound).Before(time.Now()) {
+		t.Fatalf("the stored step reads %v after the busy answer, want the start of the turn it recorded", last)
+	}
+
+	rig.sweep([]supervise.Claim{stored})
+	rig.sweep([]supervise.Claim{held})
+	rig.settled(idle)
+
+	if resumes := rig.resumes(idle.Token); len(resumes) != 0 {
+		t.Fatalf("the backstop relaunched the claim %d times, want it left alone: its busy turn began a moment ago", len(resumes))
+	}
+	if told := rig.reported(); told != 0 {
+		t.Fatalf("the machines' reports = %d, want none: no turn was ended", told)
+	}
+}
+
+func TestABusyRecordedClaimIsNotReleasedAsIdle(t *testing.T) {
+	t.Parallel()
+	rig := newIdleRig(t)
+	ctx := context.Background()
+	decide := func() workflow.IdleDecision {
+		t.Helper()
+		var decision workflow.IdleDecision
+		if _, err := rig.st.ReleaseIdleIssue(ctx, "legion", rig.issue.Key, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+			decision = workflow.IdleRelease(view, time.Now().UTC(), rig.w.idlePeriod, runtime.PodImageConfigured, false)
+			return store.IdleReleaseMark{}, nil
+		}, nil); err != nil {
+			t.Fatalf("read the pod's idle decision: %v", err)
+		}
+		return decision
+	}
+	if decision := decide(); !decision.Release {
+		t.Fatalf("the rule holds the rig's quiet pod for %s, want it released: the hold below means nothing otherwise", decision.Hold)
+	}
+
+	conn := fake.NewConn()
+	conn.FailPrompt(keptBusy)
+	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, conn)
+	queued := rig.queuedBy(t, func() {
+		if err := rig.machine.Handle(ctx, aliveObservation(rig.machine)); err != nil {
+			t.Fatalf("the sweep over the idle implementer: %v", err)
+		}
+		testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
+		if sent := conn.Prompts(); len(sent) != 1 {
+			t.Fatalf("sends = %+v, want the one the busy answer refused", sent)
+		}
+		if got := rig.machine.Claim().State; got != supervise.StateWorking {
+			t.Fatalf("the implementer is %s after the busy answer, want it recorded working", got)
+		}
+
+		if decision := decide(); decision.Release || decision.Hold != workflow.IdleHoldInTurn {
+			t.Fatalf("the rule's decision over the busy-recorded pod = %+v, want it held %s", decision, workflow.IdleHoldInTurn)
+		}
+		rig.w.releaseIdlePod(ctx, rig.issue.Key)
+	})
+	if len(queued) != 0 {
+		t.Fatalf("queued rows = %v, want none: the pod is held for the implementer's turn", queued)
+	}
+	if rig.marked(t) {
+		t.Fatal("the pod was marked for release while its implementer was in a turn")
+	}
+	if got := rig.machine.Claim(); got.State != supervise.StateWorking || got.Released() {
+		t.Fatalf("the implementer after the release pass = %s by %s, want it still working", got.State, got.SuspendedBy)
+	}
+}

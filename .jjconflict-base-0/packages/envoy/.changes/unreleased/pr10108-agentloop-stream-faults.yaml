@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  agentloop names more of why a model call failed. A call the provider's content filter refused
+  ends with `content_filter`, its detail naming the error's code and message and the labels the
+  filter flagged, kept to a few hundred bytes and never the prompt. A call whose response passes
+  `Request.StreamLimit`, or whose reply passes `Request.ReplyLimit` as it streams, ends with
+  `too_large`. An Anthropic stream that ends before its `message_stop` is a `provider_error`
+  before any tool of that call runs, and Rewrite and Define make such a call again. A 429 the
+  transport waits out is told to `Request.OnWait`, with the moment the wait ends as it begins and
+  the zero time once it ended.

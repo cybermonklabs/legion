@@ -1,0 +1,6 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+all_files()
+
+workspace_sources(name = "tree")

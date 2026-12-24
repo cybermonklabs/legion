@@ -1,0 +1,387 @@
+import { BlockList, isIP } from "node:net";
+
+export const SLACK_BOT_TOKEN_SECRET = "LEGION_SLACK_BOT_TOKEN";
+
+const SLACK_POST_API_URL_VARIABLE = "SLACK_POST_API_URL";
+
+const SLACK_ANSWER_MS = 10_000;
+
+const POSTER_FLUSH_MS = 5_000;
+
+const POST_TIMEOUT_MS = 30_000;
+
+const SLACK_ERROR_CODES = [
+  "access_denied",
+  "accesslimited",
+  "account_inactive",
+  "agent_prompt_display_not_allowed",
+  "app_access_restricted",
+  "as_user_not_supported",
+  "attachment_payload_limit_exceeded",
+  "cannot_reply_to_message",
+  "channel_not_found",
+  "deprecated_endpoint",
+  "draft_already_deleted",
+  "draft_already_sent",
+  "draft_has_conflict",
+  "draft_not_found",
+  "duplicate_channel_not_found",
+  "duplicate_message_not_found",
+  "ekm_access_denied",
+  "enterprise_is_restricted",
+  "fatal_error",
+  "internal_error",
+  "invalid_arg_name",
+  "invalid_arguments",
+  "invalid_array_arg",
+  "invalid_auth",
+  "invalid_blocks",
+  "invalid_blocks_format",
+  "invalid_charset",
+  "invalid_form_data",
+  "invalid_metadata_format",
+  "invalid_metadata_schema",
+  "invalid_post_type",
+  "is_archived",
+  "markdown_text_conflict",
+  "message_limit_exceeded",
+  "messages_tab_disabled",
+  "metadata_must_be_sent_from_app",
+  "metadata_too_large",
+  "method_deprecated",
+  "missing_file_data",
+  "missing_post_type",
+  "missing_scope",
+  "msg_blocks_too_long",
+  "no_permission",
+  "no_text",
+  "not_allowed_token_type",
+  "not_authed",
+  "not_in_channel",
+  "org_login_required",
+  "rate_limited",
+  "ratelimited",
+  "request_timeout",
+  "restricted_action",
+  "restricted_action_non_threadable_channel",
+  "restricted_action_read_only_channel",
+  "restricted_action_thread_locked",
+  "restricted_action_thread_only_channel",
+  "send_on_behalf_not_allowed",
+  "service_unavailable",
+  "slack_connect_canvas_sharing_blocked",
+  "slack_connect_file_link_sharing_blocked",
+  "slack_connect_lists_sharing_blocked",
+  "team_access_not_granted",
+  "team_added_to_org",
+  "team_not_found",
+  "token_expired",
+  "token_revoked",
+  "too_many_attachments",
+  "too_many_contact_cards",
+  "two_factor_setup_required",
+];
+
+const POSTER = `
+const codes = ${JSON.stringify(Object.fromEntries(SLACK_ERROR_CODES.map((code) => [code, true])))};
+const token = process.env.LEGION_SLACK_BOT_TOKEN || "";
+const out = (value) => {
+  let line = JSON.stringify(value);
+  if (token !== "") line = line.split(token).join("[redacted]");
+  process.stdout.write(line + "\\n");
+};
+const exit = async () => {
+  const flushed = Promise.withResolvers();
+  if (process.stdout.destroyed || process.stdout.writableFinished) {
+    flushed.resolve();
+  } else {
+    process.stdout.once("error", () => flushed.resolve());
+    process.stdout.end(() => flushed.resolve());
+  }
+  await Promise.race([flushed.promise, Bun.sleep(${POSTER_FLUSH_MS})]);
+  process.exit(0);
+};
+let sent = false;
+try {
+  const input = JSON.parse(await Bun.stdin.text());
+  if (token === "") {
+    out({ invalid: "the poster's environment carries no LEGION_SLACK_BOT_TOKEN" });
+    await exit();
+  }
+  const base = (process.env.SLACK_POST_API_URL || "https://slack.com/api").replace(/\\/+$/, "");
+  let status = 0;
+  let raw = "";
+  try {
+    sent = true;
+    const response = await fetch(base + "/chat.postMessage", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify({ channel: input.channel, thread_ts: input.thread_ts, text: input.text }),
+      signal: AbortSignal.timeout(${SLACK_ANSWER_MS}),
+    });
+    status = response.status;
+    raw = await response.text();
+  } catch {
+    out({ unanswered: true });
+    await exit();
+  }
+  let answer;
+  try {
+    answer = JSON.parse(raw);
+  } catch {}
+  if (!answer || typeof answer !== "object" || typeof answer.ok !== "boolean") {
+    out({ invalid: "HTTP " + Number(status) + " with a body that is not Slack's JSON" });
+  } else if (!answer.ok) {
+    out({ refused: typeof answer.error === "string" && Object.hasOwn(codes, answer.error) ? answer.error : null });
+  } else if (
+    typeof answer.ts !== "string" || !/^[0-9]{1,12}\\.[0-9]{1,8}$/.test(answer.ts) ||
+    (answer.channel !== undefined && (typeof answer.channel !== "string" || !/^[CDG][A-Z0-9]{1,30}$/.test(answer.channel)))
+  ) {
+    out({ invalid: "ok with a ts or channel that is not Slack's" });
+  } else {
+    out({ ts: answer.ts, channel: answer.channel === undefined ? input.channel : answer.channel });
+  }
+} catch {
+  out(sent ? { unanswered: true } : { invalid: "a reply the poster could not read" });
+}
+await exit();
+`;
+
+export interface SlackReply {
+  readonly channel: string;
+  readonly threadTs?: string | undefined;
+  readonly text: string;
+}
+
+export interface SlackPosted {
+  readonly channel: string;
+  readonly threadTs?: string;
+  readonly ts: string;
+}
+
+interface PosterLine {
+  readonly ts?: string;
+  readonly channel?: string;
+  readonly refused?: string | null;
+  readonly unanswered?: true;
+  readonly invalid?: string;
+}
+
+const MAY_HAVE_POSTED = "the message may have been posted, and posting it again may post it twice";
+
+const AGENT_SECRETS_INJECTION = `agent-secrets: ${SLACK_BOT_TOKEN_SECRET} from `;
+
+const URL_CANDIDATE = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/[^\s<>|"'`]+/gi;
+const WEB_SCHEME = /^https?:\/\//i;
+const BARE_HOST = /(?<![\w@./:%-])((?:[a-z0-9-]{1,63}\.)*[a-z0-9-]{1,63})\.?(:\d{1,5})?(?![\w-])/gi;
+const BARE_IPV6 = /(?<![\w@./:%-])\[([0-9a-f:.]{2,45})(?:%[\w.-]{1,32})?\](?::\d{1,5})?/gi;
+const TRAILING_PUNCTUATION = ".,;:!?)]}";
+
+let trailingCharactersRead = 0;
+
+export function trailingPunctuationReads(): number {
+  return trailingCharactersRead;
+}
+
+function withoutTrailingPunctuation(url: string): string {
+  let end = url.length;
+  let read = 0;
+  for (; end > 0; end--) {
+    read++;
+    if (!TRAILING_PUNCTUATION.includes(url.charAt(end - 1))) break;
+  }
+  trailingCharactersRead += read;
+  return url.slice(0, end);
+}
+
+const CLUSTER_ADDRESSES = new BlockList();
+for (const [network, prefix] of [
+  ["0.0.0.0", 8],
+  ["10.0.0.0", 8],
+  ["100.64.0.0", 10],
+  ["127.0.0.0", 8],
+  ["169.254.0.0", 16],
+  ["172.16.0.0", 12],
+  ["192.168.0.0", 16],
+] as const) {
+  CLUSTER_ADDRESSES.addSubnet(network, prefix, "ipv4");
+}
+for (const [network, prefix] of [
+  ["::", 96],
+  ["fc00::", 7],
+  ["fe80::", 10],
+] as const) {
+  CLUSTER_ADDRESSES.addSubnet(network, prefix, "ipv6");
+}
+
+function linkInsideCluster(
+  text: string,
+  env: Record<string, string | undefined>
+): string | undefined {
+  const { DISPATCH_URL: apiUrl, DISPATCH_PUBLIC_URL: publicUrl } = env;
+  const apiHost = hostOf(apiUrl);
+  const publicHost = hostOf(publicUrl);
+  const dispatchHost =
+    apiHost !== undefined && publicHost !== undefined && apiHost !== publicHost
+      ? apiHost
+      : undefined;
+  const decoded = text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  for (const match of decoded.matchAll(URL_CANDIDATE)) {
+    if (!WEB_SCHEME.test(match[0])) continue;
+    for (const written of new Set([match[0], withoutTrailingPunctuation(match[0])])) {
+      const host = hostOf(written);
+      if (host !== undefined && insideCluster(host, dispatchHost, true)) return written;
+    }
+  }
+  const prose = decoded.replace(URL_CANDIDATE, (url) => " ".repeat(url.length));
+  for (const match of prose.matchAll(BARE_IPV6)) {
+    if (insideCluster(`[${match[1]}]`, dispatchHost, false)) return match[0];
+  }
+  for (const match of prose.matchAll(BARE_HOST)) {
+    const host = (match[1] ?? "").toLowerCase();
+    if (!host.includes(".") && match[2] === undefined) continue;
+    if (insideCluster(host, dispatchHost, false)) return match[0];
+  }
+  return undefined;
+}
+
+function hostOf(value: string | undefined): string | undefined {
+  if (value === undefined || value === "") return undefined;
+  try {
+    return new URL(value).hostname.toLowerCase().replace(/\.$/, "") || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function insideCluster(host: string, dispatchHost: string | undefined, fromUrl: boolean): boolean {
+  if (host === dispatchHost) return true;
+  if (host.endsWith(".svc") || host.includes(".svc.") || host.endsWith(".cluster.local"))
+    return true;
+  const address = host.startsWith("[") ? host.slice(1, -1) : host;
+  const family = isIP(address);
+  if (family !== 0) return CLUSTER_ADDRESSES.check(address, family === 4 ? "ipv4" : "ipv6");
+  return fromUrl && !host.includes(".");
+}
+
+export async function postSlackReply(
+  reply: SlackReply,
+  options: { readonly env?: Record<string, string | undefined>; readonly timeoutMs?: number } = {}
+): Promise<SlackPosted> {
+  const env = options.env ?? process.env;
+  const internal = linkInsideCluster(reply.text, env);
+  if (internal !== undefined) {
+    throw new Error(
+      `the reply links ${internal}, an address inside the cluster nobody in Slack can open; link Dispatch's dashboard instead (dispatch prints it when DISPATCH_PUBLIC_URL is set); nothing was posted`
+    );
+  }
+  const override = env[SLACK_POST_API_URL_VARIABLE];
+  if (override !== undefined && override !== "" && !allowedAPIURL(override)) {
+    throw new Error(
+      `${SLACK_POST_API_URL_VARIABLE} must be an https URL, or http on a loopback host; nothing was posted`
+    );
+  }
+  const { PATH: searchPath = "" } = env;
+  const client = Bun.which("agent-secrets", { PATH: searchPath });
+  if (client === null) {
+    throw new Error(
+      "agent-secrets is not on PATH: slack_post takes the bot token from the secrets broker, which this session is not enrolled with; nothing was posted"
+    );
+  }
+  const reason =
+    reply.threadTs === undefined
+      ? `slack_post: new message in Slack channel ${reply.channel}`
+      : `slack_post: reply in Slack channel ${reply.channel}, thread ${reply.threadTs}`;
+  const child = Bun.spawn(
+    [client, SLACK_BOT_TOKEN_SECRET, "--reason", reason, "--wait", "0s", "--", "bun", "-e", POSTER],
+    {
+      env,
+      stdin: new Blob([
+        JSON.stringify({ channel: reply.channel, thread_ts: reply.threadTs, text: reply.text }),
+      ]),
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  const timeoutMs = options.timeoutMs ?? POST_TIMEOUT_MS;
+  const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]).finally(() => clearTimeout(timer));
+  const stderrLines = stderr.trim().split("\n").filter(Boolean);
+  const injectedAt = stderrLines.findIndex((line) => line.startsWith(AGENT_SECRETS_INJECTION));
+  const beforeInjection =
+    injectedAt < 0 ? stderrLines.join(" ") : stderrLines.slice(0, injectedAt).join(" ");
+  const line = posterLine(stdout);
+  if (line === undefined) {
+    const detail = beforeInjection === "" ? "" : ` (${beforeInjection})`;
+    if (child.signalCode === "SIGKILL") {
+      if (injectedAt < 0) {
+        throw new Error(
+          `the secrets broker did not release ${SLACK_BOT_TOKEN_SECRET} within ${timeoutMs / 1000} s${detail}; nothing was posted`
+        );
+      }
+      throw new Error(`slack_post got no answer within ${timeoutMs / 1000} s: ${MAY_HAVE_POSTED}`);
+    }
+    if (injectedAt < 0 && stderrLines.at(-1)?.startsWith("agent-secrets:") === true) {
+      if (code === 75) {
+        throw new Error(
+          `the secrets broker has not granted ${SLACK_BOT_TOKEN_SECRET}: its request is waiting for approval (${beforeInjection}); nothing was posted`
+        );
+      }
+      if (code === 77) {
+        throw new Error(
+          `the secrets broker denied ${SLACK_BOT_TOKEN_SECRET} (${beforeInjection}); nothing was posted`
+        );
+      }
+      throw new Error(
+        `the secrets broker did not release ${SLACK_BOT_TOKEN_SECRET} (${beforeInjection}); nothing was posted`
+      );
+    }
+    throw new Error(
+      `slack_post's poster exited ${code} without an answer${detail}: ${MAY_HAVE_POSTED}`
+    );
+  }
+  if (line.refused === null) {
+    throw new Error(
+      "Slack refused chat.postMessage with an error code slack_post does not pass on"
+    );
+  }
+  if (line.refused !== undefined)
+    throw new Error(`Slack refused chat.postMessage: ${line.refused}`);
+  if (line.unanswered !== undefined) {
+    throw new Error(`Slack did not answer chat.postMessage: ${MAY_HAVE_POSTED}`);
+  }
+  if (line.ts === undefined) {
+    throw new Error(`chat.postMessage answered ${line.invalid ?? "nothing"}: ${MAY_HAVE_POSTED}`);
+  }
+  return {
+    channel: line.channel ?? reply.channel,
+    ...(reply.threadTs === undefined ? {} : { threadTs: reply.threadTs }),
+    ts: line.ts,
+  };
+}
+
+function posterLine(stdout: string): PosterLine | undefined {
+  const last = stdout.trim().split("\n").at(-1);
+  if (last === undefined || last === "") return undefined;
+  try {
+    const parsed: unknown = JSON.parse(last);
+    return typeof parsed === "object" && parsed !== null ? (parsed as PosterLine) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function allowedAPIURL(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol === "https:") return true;
+  return url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+}

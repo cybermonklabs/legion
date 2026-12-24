@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The README says what the Dispatch client does where it said otherwise: which identity a write
+  presents as once an attempt of it may have landed, and which login keys a write's idempotency
+  key.
+time: 2026-12-22T12:00:00Z
+custom:
+    Issue: INFRA-7393

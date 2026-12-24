@@ -1,0 +1,218 @@
+package notes
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+type Component struct {
+	ID        string
+	Title     string
+	Prose     string
+	Parent    string
+	External  bool
+	DependsOn []string
+	Paths     []string
+}
+
+type Model struct {
+	Components []Component
+}
+
+type frontMatter struct {
+	Title     string   `yaml:"title"`
+	Parent    string   `yaml:"parent"`
+	DependsOn []string `yaml:"depends_on"`
+	Paths     []string `yaml:"paths"`
+	External  bool     `yaml:"external"`
+}
+
+func Parse(files map[string][]byte) (Model, error) {
+	var problems []error
+	components := map[string]Component{}
+	firstFile := map[string]string{}
+
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		id := strings.ToLower(strings.TrimSuffix(name, ".md"))
+		if !strings.HasSuffix(name, ".md") || !text.IsComponentID(id) {
+			problems = append(problems, fmt.Errorf("%s: file name must be <slug>.md (slug: %s)", name, text.ComponentIDPattern))
+			continue
+		}
+		content := files[name]
+		if !text.StorableBytes(content) {
+			problems = append(problems, fmt.Errorf("%s: file must be valid UTF-8 text without NUL bytes", name))
+			continue
+		}
+		matter, prose, err := splitFrontMatter(content)
+		if err != nil {
+			problems = append(problems, fmt.Errorf("%s: %w", name, err))
+			continue
+		}
+		if field := unstorableFrontMatter(matter); field != "" {
+			problems = append(problems, fmt.Errorf("%s: front matter %s must be valid UTF-8 text without NUL characters", name, field))
+			continue
+		}
+		if existing, dup := firstFile[id]; dup {
+			problems = append(problems, fmt.Errorf("%s: duplicate component id %q (already defined by %s)", name, id, existing))
+			continue
+		}
+		firstFile[id] = name
+		component := Component{
+			ID:        id,
+			Title:     matter.Title,
+			Prose:     prose,
+			Parent:    matter.Parent,
+			External:  matter.External,
+			DependsOn: matter.DependsOn,
+			Paths:     matter.Paths,
+		}
+		if component.Title == "" {
+			component.Title = id
+		}
+		for _, path := range component.Paths {
+			if !validRepoPath(path) {
+				problems = append(problems, fmt.Errorf("%s: path %q must be repo-relative (no leading /, no .. segment)", name, path))
+			}
+		}
+		components[id] = component
+	}
+
+	ids := make([]string, 0, len(components))
+	for id := range components {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		component := components[id]
+		name := firstFile[id]
+		if component.Parent != "" {
+			if _, ok := components[component.Parent]; !ok {
+				problems = append(problems, fmt.Errorf("%s: unknown parent %q", name, component.Parent))
+			}
+		}
+		for _, dependency := range component.DependsOn {
+			if dependency == id {
+				problems = append(problems, fmt.Errorf("%s: component depends on itself", name))
+				continue
+			}
+			if _, ok := components[dependency]; !ok {
+				problems = append(problems, fmt.Errorf("%s: unknown depends_on %q", name, dependency))
+			}
+		}
+	}
+	problems = append(problems, containmentCycles(ids, components, firstFile)...)
+
+	if len(problems) > 0 {
+		return Model{}, errors.Join(problems...)
+	}
+	model := Model{Components: make([]Component, 0, len(ids))}
+	for _, id := range ids {
+		model.Components = append(model.Components, components[id])
+	}
+	return model, nil
+}
+
+func unstorableFrontMatter(matter frontMatter) string {
+	fields := []struct {
+		name   string
+		values []string
+	}{
+		{"title", []string{matter.Title}},
+		{"parent", []string{matter.Parent}},
+		{"depends_on", matter.DependsOn},
+		{"paths", matter.Paths},
+	}
+	for _, field := range fields {
+		for _, value := range field.values {
+			if !text.Storable(value) {
+				return field.name
+			}
+		}
+	}
+	return ""
+}
+
+func containmentCycles(ids []string, components map[string]Component, firstFile map[string]string) []error {
+	reported := map[string]bool{}
+	var problems []error
+	for _, start := range ids {
+		seen := map[string]int{}
+		var chain []string
+		current := start
+		for current != "" && !reported[current] {
+			if at, ok := seen[current]; ok {
+				cycle := chain[at:]
+				for _, member := range cycle {
+					reported[member] = true
+				}
+				problems = append(problems, fmt.Errorf("%s: containment cycle %s", firstFile[cycle[0]], strings.Join(append(cycle, cycle[0]), " -> ")))
+				break
+			}
+			seen[current] = len(chain)
+			chain = append(chain, current)
+			next, ok := components[current]
+			if !ok {
+				break
+			}
+			current = next.Parent
+		}
+	}
+	return problems
+}
+
+func splitFrontMatter(content []byte) (frontMatter, string, error) {
+	markdown := string(content)
+	var matter frontMatter
+	withoutMark, _ := text.WithoutLeadingMark(markdown)
+	opener, rest, found := strings.Cut(withoutMark, "\n")
+	if strings.TrimSuffix(opener, "\r") != "---" {
+		return matter, markdown, nil
+	}
+	if !found {
+		return matter, "", errors.New("unclosed front matter (missing closing ---)")
+	}
+	lines := strings.Split(rest, "\n")
+	closer := -1
+	for n, line := range lines {
+		if strings.TrimSuffix(line, "\r") == "---" {
+			closer = n
+			break
+		}
+	}
+	if closer < 0 {
+		return matter, "", errors.New("unclosed front matter (missing closing ---)")
+	}
+	block := strings.Join(lines[:closer], "\n")
+	body := strings.Join(lines[closer+1:], "\n")
+	decoder := yaml.NewDecoder(strings.NewReader(block))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&matter); err != nil && !errors.Is(err, io.EOF) {
+		return frontMatter{}, "", fmt.Errorf("front matter: %w", err)
+	}
+	return matter, body, nil
+}
+
+func validRepoPath(path string) bool {
+	if path == "" || strings.HasPrefix(path, "/") {
+		return false
+	}
+	for _, segment := range strings.Split(path, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
+}

@@ -1,0 +1,88 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+)
+
+func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
+	t.Parallel()
+	wait := func(status string) string {
+		return "Dispatch shows " + status + " for LEGION-209, but the daemon has not taken that move yet. The record still shows LEGION-209 in phase planning. " +
+			"Call rerun_child again when read_record shows LEGION-209 at phase done. " +
+			"If dispatch read --issue LEGION-209 no longer shows " + status + ", the daemon set the move back. " +
+			"In that case, write backlog on LEGION-209 first (dispatch issue-update --issue LEGION-209 --status backlog). " +
+			"The daemon sets back a phase worker's write and a write by an architect that does not own LEGION-209. " +
+			"It also sets back a write of the status that Dispatch already showed."
+	}
+	const restart = "LEGION-209 is in phase planning, so rerun_child cannot run it again now. The restart of a running child is backlog, then rerun_child. " +
+		"Write backlog on LEGION-209 first (dispatch issue-update --issue LEGION-209 --status backlog). Then call rerun_child again when read_record shows LEGION-209 at phase done."
+	for _, tc := range []struct {
+		name  string
+		shows string
+		want  string
+	}{
+		{name: "Dispatch shows backlog", shows: "backlog", want: wait("backlog")},
+		{name: "Dispatch shows icebox", shows: "icebox", want: wait("icebox")},
+		{name: "Dispatch shows triage", shows: "triage", want: wait("triage")},
+		{name: "Dispatch shows done", shows: "done", want: wait("done")},
+		{name: "Dispatch shows the child running", shows: "in_progress", want: restart},
+		{name: "the Dispatch read fails", want: restart},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, statuses := statusHarness(t)
+			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+			if tc.shows == "" {
+				statuses.readFails = map[string]error{statusChild: errors.New("Dispatch answered 503")}
+			} else {
+				shown := statuses.issues[statusChild]
+				shown.Status, shown.LastSeq = tc.shows, 5
+				statuses.issues[statusChild] = shown
+			}
+			statuses.reads = nil
+			recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
+			reason := refused(t, recorder, http.StatusConflict, "CHILD_RUNNING")
+			if reason != tc.want {
+				t.Fatalf("the CHILD_RUNNING refusal says %q, want %q", reason, tc.want)
+			}
+			if want := []string{"issue:" + statusChild}; !slices.Equal(statuses.reads, want) {
+				t.Fatalf("the refusal read %v from Dispatch, want the child once, %v", statuses.reads, want)
+			}
+			if len(statuses.writes) != 0 {
+				t.Fatalf("the refused rerun wrote %v to Dispatch, want nothing", statuses.writes)
+			}
+			if child := recordedChild(t, h, statusChild); child == nil || child.Phase != phase.Planning || child.Generation != 1 {
+				t.Fatalf("the child after the refused rerun = %#v, want it in planning at generation 1 as before", child)
+			}
+		})
+	}
+	t.Run("a rerun the record takes", func(t *testing.T) {
+		h, handlers, statuses := statusHarness(t)
+		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+		backlog := intake.DispatchIssue{Key: statusChild, Seq: 5, Type: "issue.updated", Status: "backlog", Title: "the child", Parent: statusRoot, Rank: "B",
+			ResolvedRepo: "acme/widgets"}
+		if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "person-backlog", backlog, handlers...); err != nil {
+			t.Fatalf("apply a person's backlog of the child: %v", err)
+		}
+		shown := statuses.issues[statusChild]
+		shown.Status, shown.LastSeq = "backlog", 5
+		statuses.issues[statusChild] = shown
+		if child := recordedChild(t, h, statusChild); child == nil || child.Phase != phase.Done {
+			t.Fatalf("the child after a person's backlog = %#v, want it at phase done: this case proves nothing", child)
+		}
+		recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("rerun = %d %s, want 200", recorder.Code, recorder.Body)
+		}
+		if want := []statusWrite{{issue: statusChild, status: "todo", seq: 5}}; !slices.Equal(statuses.writes, want) {
+			t.Fatalf("Dispatch writes = %v, want %v", statuses.writes, want)
+		}
+	})
+}

@@ -1,0 +1,125 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/programbound"
+)
+
+const (
+	testDeadlineEnv = "LEGION_CMD_TEST_DEADLINE"
+	testSpanEnv     = "LEGION_CMD_TEST_SPAN"
+)
+
+var productBoundsEnv = testDeadlineEnv + "=" + (time.Time{}).Format(time.RFC3339Nano)
+
+const testBoundMargin = 30 * time.Second
+
+func boundByTheDeadline(deadline time.Time, span time.Duration) error {
+	programbound.SetDeadline(deadline, span)
+	if err := os.Setenv(testDeadlineEnv, deadline.Format(time.RFC3339Nano)); err != nil {
+		return err
+	}
+	return os.Setenv(testSpanEnv, span.String())
+}
+
+func boundByTheEnvironment() error {
+	deadline, span, named, err := namedTestBound()
+	if err != nil || !named {
+		return err
+	}
+	return boundByTheDeadline(deadline, span)
+}
+
+func namedTestBound() (time.Time, time.Duration, bool, error) {
+	named, ok := os.LookupEnv(testDeadlineEnv)
+	if !ok {
+		return time.Time{}, 0, false, nil
+	}
+	deadline, err := time.Parse(time.RFC3339Nano, named)
+	if err != nil {
+		return time.Time{}, 0, false, fmt.Errorf("%s=%q is no RFC 3339 time: %w", testDeadlineEnv, named, err)
+	}
+	if deadline.IsZero() {
+		return time.Time{}, 0, false, nil
+	}
+	spanText, ok := os.LookupEnv(testSpanEnv)
+	if !ok {
+		return time.Time{}, 0, false, fmt.Errorf("%s=%q names a deadline and %s names no span beside it", testDeadlineEnv, named, testSpanEnv)
+	}
+	span, err := time.ParseDuration(spanText)
+	if err != nil || span <= 0 {
+		return time.Time{}, 0, false, fmt.Errorf("%s=%q beside %s=%q is no positive duration", testSpanEnv, spanText, testDeadlineEnv, named)
+	}
+	return deadline, span, true, nil
+}
+
+func standInContext() (context.Context, context.CancelFunc, error) {
+	deadline, span, named, err := namedTestBound()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !named {
+		ctx, cancel := context.WithCancel(context.Background())
+		return ctx, cancel, nil
+	}
+	end := deadline.Add(-testBoundMargin)
+	if within := time.Now().Add(span); within.Before(end) {
+		end = within
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	return ctx, cancel, nil
+}
+
+func legionCopyEnviron() []string {
+	environ := []string{"GORACE=" + copyGORACE}
+	for _, name := range []string{testDeadlineEnv, testSpanEnv} {
+		if value, ok := os.LookupEnv(name); ok {
+			environ = append(environ, name+"="+value)
+		}
+	}
+	return environ
+}
+
+func TestANamedDeadlineTakesTheSpanNamedBesideIt(t *testing.T) {
+	t.Setenv(testDeadlineEnv, time.Now().Add(time.Hour).Format(time.RFC3339Nano))
+	t.Setenv(testSpanEnv, "2m")
+	began := time.Now()
+	spanFirst, cancel, err := standInContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	if end, ok := spanFirst.Deadline(); !ok || end.Before(began.Add(2*time.Minute)) || end.After(time.Now().Add(2*time.Minute)) {
+		t.Errorf("standInContext under a deadline 1h away and a span of 2m ends at %s (%t), want 2m from its start at %s", end, ok, began)
+	}
+
+	near := time.Now().Add(10 * time.Minute)
+	t.Setenv(testDeadlineEnv, near.Format(time.RFC3339Nano))
+	t.Setenv(testSpanEnv, "1h")
+	deadlineFirst, cancel, err := standInContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	if end, ok := deadlineFirst.Deadline(); !ok || !end.Equal(near.Add(-testBoundMargin)) {
+		t.Errorf("standInContext under a deadline 10m away and a span of 1h ends at %s (%t), want %s, the deadline less %s", end, ok, near.Add(-testBoundMargin), testBoundMargin)
+	}
+
+	for _, span := range []string{"", "0s", "-1s", "soon"} {
+		if span == "" {
+			if err := os.Unsetenv(testSpanEnv); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			t.Setenv(testSpanEnv, span)
+		}
+		if deadline, got, named, err := namedTestBound(); err == nil {
+			t.Errorf("namedTestBound with a deadline and the span %q = %s, %s, %t, want an error", span, deadline, got, named)
+		}
+	}
+}

@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "email": {
+      "type": "string"
+    },
+    "name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "name",
+    "email"
+  ],
+  "type": "object"
+}

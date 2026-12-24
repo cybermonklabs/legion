@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A comment edit is saved without the spaces and blank lines at its start and end again, as the
+  release before this one saves it, so an edit that opens with indented code or an indented list
+  loses that indent. That release makes again a save this one kept in the browser, after a
+  rollback or a reload during the roll, and makes it trimmed. Each paragraph keeps its id only
+  when this release measured the ids the same way, so this release does too: before, an edit
+  with spaces or blank lines at its start could be saved with its ids on the wrong paragraphs, or
+  refused. An ask's question is still sent as written. A release may save edits as written again
+  once the release it rolls back to makes a kept edit marked as written again without trimming
+  it, as this one does: so a release that rolls back to this one may.
+time: 2026-12-16T07:18:56.000000000Z
+custom:
+    Issue: INFRA-9171

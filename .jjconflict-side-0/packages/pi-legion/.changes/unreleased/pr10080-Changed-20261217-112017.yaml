@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `skill://legion-fast-feedback` confirms a change once on its final head by running the tests that the change reaches in the agent's own pod or box, with the commands of the CI jobs that run them; the pull request's CI run then confirms the required checks, and is the result for each test the machine cannot run.
+time: 2026-12-17T11:20:17Z
+custom:
+    Issue: pr10080

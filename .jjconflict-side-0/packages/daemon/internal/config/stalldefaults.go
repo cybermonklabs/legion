@@ -1,0 +1,23 @@
+package config
+
+import (
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+)
+
+const (
+	StallCallGrace     = 5 * time.Minute
+	StallCallBound     = time.Hour
+	StallCallBoundLong = 4 * time.Hour
+	StallStep          = 2 * time.Minute
+)
+
+const StallDeclaredDeadlineCap = time.Hour
+
+func StallCallBoundFor(role claim.Role) time.Duration {
+	if role == claim.RoleImplementer || role == claim.RoleReviewer {
+		return StallCallBoundLong
+	}
+	return StallCallBound
+}

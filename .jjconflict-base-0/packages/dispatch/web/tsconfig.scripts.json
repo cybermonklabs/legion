@@ -1,0 +1,19 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "emitDeclarationOnly": true,
+    "rootDir": "../../..",
+    "outDir": "../.tsbuild/scripts"
+  },
+  "files": ["../../../scripts/third-party-notices.ts"],
+  "include": [
+    "scripts/**/*.ts",
+    "scripts/**/*.tsx",
+    "vite.config.ts",
+    "src/**/*-in-build*",
+    "../scripts/**/*.ts",
+    "../scripts/**/*.tsx"
+  ],
+  "references": [{ "path": "./tsconfig.app.json" }]
+}

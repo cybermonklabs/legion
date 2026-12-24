@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+    `github_apps.one_app_for_both_roles` is a project's switch to one GitHub App, no longer a test
+    deployment's setting. With it true, every role works as the implement App: `review` may be left
+    out, and a `review` that differs from `implement` in its `app_id`, credential or
+    `installations` is refused. With a key, each role's token holds its own role's permissions; an
+    App on `token_command` gives every role what its command's profile releases, and the daemon
+    does not narrow it to the role's set, and its errors name `github_apps.implement.token_command`
+    for both roles. The boot reads that App's login and installations once for both roles, a
+    repository's installation is read once, and a review from another account decides a round only
+    where GitHub gives that account the type `User`. GitHub refuses an App's approval of a pull
+    request the App opened, so switch a project only once no repository and base branch it merges
+    into requires an approval that the review App can give. The boot logs `legion daemon: github
+    apps` with the project, `one_app_for_both_roles`, each role's App id and the reviewer's login.
+    With the setting false, the default, nothing changes.
+time: 2026-12-16T09:28:30Z
+custom:
+    Issue: INFRA-4192

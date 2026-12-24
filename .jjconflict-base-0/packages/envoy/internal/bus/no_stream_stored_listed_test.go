@@ -1,0 +1,127 @@
+package bus
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/nats-io/nats.go"
+)
+
+type storedListedJS struct {
+	nats.JetStreamContext
+	counted *countedPublisher
+	mu      sync.Mutex
+	missing bool
+	events  []string
+	names   []storedListedName
+}
+
+type storedListedName struct {
+	subject string
+	name    string
+	err     error
+}
+
+func (p *storedListedJS) record(event string) {
+	p.mu.Lock()
+	p.events = append(p.events, event)
+	p.mu.Unlock()
+}
+
+func (p *storedListedJS) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	p.mu.Lock()
+	force := stream == Stream && !p.missing && len(p.counted.messages()) == 1
+	if force {
+		p.missing = true
+		p.events = append(p.events, "STREAM.INFO: synthetic not found")
+	}
+	p.mu.Unlock()
+	if force {
+		return nil, nats.ErrStreamNotFound
+	}
+	return p.JetStreamContext.StreamInfo(stream, opts...)
+}
+
+func (p *storedListedJS) StreamNameBySubject(subject string, opts ...nats.JSOpt) (string, error) {
+	name, err := p.JetStreamContext.StreamNameBySubject(subject, opts...)
+	p.mu.Lock()
+	p.names = append(p.names, storedListedName{subject: subject, name: name, err: err})
+	p.events = append(p.events, "STREAM.NAMES: answered")
+	p.mu.Unlock()
+	return name, err
+}
+
+func TestAStoredPublishRecoversWhenNotFoundInfoStillListsItsStream(t *testing.T) {
+	t.Parallel()
+	client, counted := offSubjectClient(t)
+	ctx := rowWait(t)
+	realJS := counted.JetStreamContext
+	before, err := realJS.StreamInfo(Stream, nats.Context(ctx))
+	if err != nil {
+		t.Fatalf("read notification stream before forcing: %v", err)
+	}
+	if before.Config.Name != Stream || before.State.Msgs != 0 {
+		t.Fatalf("the isolated notification stream is not empty: name=%q state=%+v", before.Config.Name, before.State)
+	}
+
+	item := offSubjectEnvelope
+	item.EventID = "event-stored-listed-recover"
+	item.DedupeKey = "dispatch.event.stored_listed_recover"
+	wantData, err := json.Marshal(item)
+	if err != nil {
+		t.Fatalf("encode the expected envelope: %v", err)
+	}
+
+	observed := &storedListedJS{JetStreamContext: realJS, counted: counted}
+	counted.JetStreamContext = observed
+	counted.after = func(n int, err error) {
+		switch {
+		case n == 1 && errors.Is(err, nats.ErrNoStreamResponse):
+			observed.record("publish 1: no stream")
+			counted.off.Store(false)
+		case n == 2 && err == nil:
+			observed.record("publish 2: stored")
+		default:
+			observed.record(fmt.Sprintf("unexpected publish %d: %v", n, err))
+		}
+	}
+
+	ack, publishErr := client.PublishStoredAck(ctx, item.Topic, item, "")
+	sent := counted.messages()
+	observed.mu.Lock()
+	missing := observed.missing
+	events := slices.Clone(observed.events)
+	names := slices.Clone(observed.names)
+	observed.mu.Unlock()
+
+	prefix := []string{"publish 1: no stream", "STREAM.INFO: synthetic not found", "STREAM.NAMES: answered"}
+	if !missing || len(names) != 1 || names[0].subject != item.Topic || names[0].name != Stream || names[0].err != nil ||
+		len(events) < len(prefix) || !slices.Equal(events[:len(prefix)], prefix) {
+		t.Fatalf("stored listed forcing did not observe no-stream, synthetic not-found, and one real %s listing: missing=%t names=%+v events=%v", Stream, missing, names, events)
+	}
+	wantEvents := append(prefix, "publish 2: stored")
+	if publishErr != nil || ack.Sequence != before.State.LastSeq+1 || ack.Duplicate || ack.Resent ||
+		!slices.Equal(sent, []uint64{1, 1}) || !slices.Equal(events, wantEvents) {
+		t.Fatalf("stored listed-assignment recovery did not store the envelope after one retry: err=%v ack=%+v messages=%v events=%v", publishErr, ack, sent, events)
+	}
+
+	stored, err := realJS.GetMsg(Stream, ack.Sequence, nats.Context(ctx))
+	if err != nil {
+		t.Fatalf("read the recovered envelope at sequence %d: %v", ack.Sequence, err)
+	}
+	if stored.Subject != item.Topic || stored.Sequence != ack.Sequence || !bytes.Equal(stored.Data, wantData) {
+		t.Fatalf("recovered stored envelope differs: subject=%q sequence=%d data=%s; want subject=%q sequence=%d data=%s", stored.Subject, stored.Sequence, stored.Data, item.Topic, ack.Sequence, wantData)
+	}
+	after, err := realJS.StreamInfo(Stream, nats.Context(ctx))
+	if err != nil {
+		t.Fatalf("read notification stream after recovery: %v", err)
+	}
+	if after.State.Msgs != 1 || after.State.FirstSeq != ack.Sequence || after.State.LastSeq != ack.Sequence {
+		t.Fatalf("stored listed-assignment recovery did not leave exactly one stored envelope: state=%+v ack=%+v", after.State, ack)
+	}
+}

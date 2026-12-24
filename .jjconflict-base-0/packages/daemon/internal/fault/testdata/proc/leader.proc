@@ -1,0 +1,9 @@
+# Captured on 4.19.0-gvisor. The leader used SYS_exit while its second thread stayed in pause().
+# cat /proc/9382/stat; readlink -v /proc/9382/exe; ls /proc/9382/fd
+9382 (fault-leader) Z 9365 9365 9365 0 0 0 0 0 0 0 0 0 0 0 20 0 2 0 7911637 0 0 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+# exe:
+readlink: /proc/9382/exe: Permission denied
+# fd:
+0
+1
+2

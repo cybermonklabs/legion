@@ -1,0 +1,35 @@
+{
+  "route": "github-rate",
+  "payload": {
+    "scope_kind": "installation",
+    "scope_id": "171974194",
+    "app_id": 5341305,
+    "installation_id": 171974194,
+    "account": "theorem-labs",
+    "deployment": "dispatch",
+    "project": "",
+    "program": "dispatch",
+    "process": "dispatch-6b9f7c-q8m3z/1",
+    "process_started_at": "2026-12-18T09:59:10.5Z",
+    "seq": 1,
+    "read_at": "2026-12-18T11:10:00Z",
+    "previous_read_at": null,
+    "leaving": false,
+    "windows": [
+      {
+        "resource": "core",
+        "limit": 15000,
+        "remaining": 14900,
+        "used": 100,
+        "reset": "2026-12-18T11:41:56Z"
+      }
+    ],
+    "callers": [
+      { "caller": "api", "calls": [{ "resource": "core", "status_class": "2xx", "count": 7 }] },
+      { "caller": "ci_reconcile", "calls": [] },
+      { "caller": "token_mint", "calls": [] },
+      { "caller": "webhook_redelivery", "calls": [] }
+    ],
+    "holds_set": []
+  }
+}

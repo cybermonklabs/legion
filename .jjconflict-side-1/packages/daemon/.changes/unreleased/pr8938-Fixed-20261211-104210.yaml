@@ -1,0 +1,5 @@
+kind: Fixed
+body: Keep pause-hold and idle pause reads bounded as unrelated history grows.
+time: 2026-12-11T10:42:10.495838374Z
+custom:
+    Issue: pr8938

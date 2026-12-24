@@ -1,0 +1,49 @@
+kind: Added
+body: |-
+  The block schema is version 22 (above version 21), and `GET /api/v1/schema/blocks` serves it.
+  Version 22 reads a `plan_task`'s optional `workspace`, where the task works: `issue`, its
+  issue's working copy, which its steps share; `worktree`, a working copy of its own; or `pod`, a
+  pod of its own. The manifest gives it no default: an omitted `workspace` stays absent, and means
+  `issue`. Every read that lists a block's attributes lists it.
+  This release keeps a `workspace` a document holds on every edit, and refuses a write that
+  introduces one into a document that holds none with
+  `this Dispatch build reads attribute "workspace" of typed block "plan_task" but cannot write it yet`.
+  Version 22 stages the creation of four elements: `plan_task`'s `pull_request` from version 23,
+  and its `attests`, its `workspace` and the issue-tree form of its `needs` from version 24. The
+  three at 24 are provisional: each moves to the writer raise that lands with the Legion daemon
+  release that reads it, since an older daemon ignores the attribute (`workspace`: it would put the
+  task in a working copy it chooses itself).
+  A test process started with `DISPATCH_TEST_CREATE_STAGED=1` beside `DISPATCH_TEST_HOOKS=1`
+  creates them.
+  Every refusal of an element a build reads but cannot create yet now ends by naming the block
+  schema version that creates it (`... or write it again once Dispatch serves block schema version
+  24, the version that creates it`), in place of `write it again after the next release`, which
+  an element staged for more than one release away made false.
+
+  Migration `20261222142100_graph_supertags_plan_task_workspace` requires
+  `20261222135742_graph_supertags_plan_task_needs` (schema 21) and
+  `20261222135642_graph_supertags_plan_task_pull_request` (schema 20) to be applied first.
+  It adds the attribute node `plan_task/workspace`, read from 22 and created from 24, moves all
+  eight block types from version 21 to 22, writing on each type node the whole attributes those
+  files left on it but the version, and moves the creation they staged at 22: `pull_request`'s to
+  23, and `attests`' and `needs`' issue-tree creation to 24.
+  Its writes are literal and bounded: one attribute node and its tuples, an update of each of the
+  eight type nodes and of one field of three attribute nodes by primary key, and their tuples. It
+  reads and rewrites no application row.
+  Its attribute node writes and `attribute_of` tuple mark every ask's kept backlink count stale
+  (the triggers of `20261221015408` and `20261221015409`), so each ask read counts its backlinks
+  live until the kept-counts worker recounts it.
+  The roll from 21 to 22 makes no page read-only: a process of 22 registers 22/18 and a process of
+  21 registers 21/18.
+  The way back is `20261222142100_graph_supertags_plan_task_workspace.down.sql`, which leaves the
+  schema a reader reads as `20261222135742` left it, appending tuples and deleting no node or
+  tuple; run it with a delete of version `20261222142100` from `schema_migrations`, in one
+  transaction, so that a later boot of this release applies the migration again and makes the
+  attribute node the way back marks gone live again. A rollback of the image alone also serves: a
+  build at version 19, 20 or 21 installs the store's schema at its own version, reads and writes
+  every document that holds nothing it does not read, and answers `409 DOC_NEWER_CONTENT` for one
+  that does, which no build before 23 (`pull_request`) or 24 (the other three) writes outside a
+  test process.
+time: 2026-12-21T18:01:03Z
+custom:
+  Issue: pr11713

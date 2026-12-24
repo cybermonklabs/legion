@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Define no longer fails on about one press in five with an Anthropic model. The reply schemas of
+  Rewrite and Define now reach the model with each object's properties in the order the prompt
+  names them, where before they reached it sorted by name: a definition's `links`, `meaning`,
+  `words`. A structured reply writes its fields in its schema's order, and `claude-opus-5-5`, made
+  to write the links and the meaning before the words, left the words, or both, empty, which
+  Define saves as a failed definition. A definition is now asked for as `words`, `meaning`,
+  `links`; a rewrite of an ask as `body`, `options`, `multiple`, each option as `label`,
+  `description`; and a rewrite of an issue as `title`, `body`.
+time: 2026-12-17T13:50:03Z
+custom:
+    Issue: INFRA-4741

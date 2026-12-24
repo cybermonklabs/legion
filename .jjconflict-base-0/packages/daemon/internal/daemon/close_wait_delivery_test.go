@@ -1,0 +1,388 @@
+package daemon
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+const (
+	leftVerifyingLine = "outbox notice finished without publishing: its issue left verifying"
+	publishedLine     = "outbox notice published"
+)
+
+var standingNotice = record.Notice{Kind: record.CloseWaitStandingNotice, Role: claim.RoleArchitect,
+	Reason: "LEGION-2 still waits in verifying for its close. Other terms that hold it:\n- Its child LEGION-3 is open in Dispatch at in_progress since 2026-01-01T00:00:00Z.\nRead the whole wait in close-wait.md."}
+
+var productionNoResultNotice = record.Notice{Kind: record.CloseWaitNoResultNotice, Role: claim.RoleArchitect,
+	Reason: "The production check of LEGION-2 closed as not_run, at generation 1 and merge commit merge-2. These checks have no pass:\n- c-done (no, no_result)\nLEGION-2 stays open in verifying. Read what its close waits for in close-wait.md."}
+
+var checkSettings = []struct {
+	name string
+	role claim.Role
+}{{name: "production_check tester", role: claim.RoleTester}, {name: "production_check off"}}
+
+func closeWaitChild(at phase.Phase, status string) record.Issue {
+	root := "LEGION-1"
+	return record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: root, Parent: &root, Title: "Child", Phase: at, Generation: 1, Status: status}
+}
+
+func onNextChange() record.Issue {
+	child := closeWaitChild(phase.Implementing, "in_progress")
+	child.Generation, child.NextChange, child.NextChanges = 2, 2, 1
+	return child
+}
+
+func backInVerifying() record.Issue {
+	child := closeWaitChild(phase.Verifying, "testing")
+	child.Generation, child.NextChanges = 2, 1
+	return child
+}
+
+func byHand(moves ...record.Issue) func(*closeWaitRig) {
+	return func(r *closeWaitRig) {
+		r.t.Helper()
+		for _, child := range moves {
+			putOutboxIssue(r.t, r.pool, r.records, child)
+		}
+	}
+}
+
+func personMoves(r *closeWaitRig, id, kind, status string) record.Issue {
+	r.t.Helper()
+	open := readIssue(r.t, r.pool, "LEGION-2")
+	applyFact(r.t, r.pool, "dispatch", id, intake.DispatchIssue{Key: "LEGION-2", ResolvedRepo: "acme/widgets",
+		Seq: open.LastDispatchSeq + 1, Type: kind, Status: status, Title: open.Title, Parent: "LEGION-1", Rank: "V"}, r.runner.engine)
+	moved := readIssue(r.t, r.pool, "LEGION-2")
+	r.t.Logf("after the person's %s LEGION-2 stands in %s with status %s at generation %d, next change %d",
+		status, moved.Phase, moved.Status, moved.Generation, moved.NextChange)
+	return *moved
+}
+
+func closedByAPersonOnANextChange(r *closeWaitRig) {
+	r.t.Helper()
+	byHand(onNextChange())(r)
+	closed := personMoves(r, "LEGION-2-closed-by-a-person", "issue.closed", "done")
+	if closed.Phase != phase.Done || record.OnNextChange(closed) || record.OutOfWorkflow(closed.Status) {
+		r.t.Fatalf("after the person's close LEGION-2 stands in %s with status %s and next change %d, want done with a status of the workflow and its change ended",
+			closed.Phase, closed.Status, closed.NextChange)
+	}
+}
+
+func parkedByAPersonOnANextChange(r *closeWaitRig) {
+	r.t.Helper()
+	byHand(onNextChange())(r)
+	parked := personMoves(r, "LEGION-2-parked-by-a-person", "issue.updated", "backlog")
+	if parked.Phase != phase.Done || !record.OnNextChange(parked) || record.OutOfWorkflow(parked.Status) {
+		r.t.Fatalf("after the person's park LEGION-2 stands in %s with status %s at generation %d and next change %d, want done with a status of the workflow and its change still open",
+			parked.Phase, parked.Status, parked.Generation, parked.NextChange)
+	}
+}
+
+type closeWaitRig struct {
+	t         *testing.T
+	pool      *store.Pool
+	records   record.Store
+	trees     *store.Store
+	architect *supervise.Machine
+	publisher *holderPublisher
+	runner    *outbox
+	logged    testlog.Buffer
+	clock     *heldClock
+}
+
+func newCloseWaitRig(t *testing.T, checkRole claim.Role) *closeWaitRig {
+	t.Helper()
+	ctx := context.Background()
+	root := "LEGION-1"
+	r := &closeWaitRig{t: t, pool: isolatedOutboxPool(t), records: record.NewStore(), publisher: &holderPublisher{}, clock: microClock()}
+	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: root, Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
+	putOutboxIssue(t, r.pool, r.records, closeWaitChild(phase.Verifying, "testing"))
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := mustClaimToken(t, root, claim.RoleArchitect)
+	locator, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: token, Role: claim.RoleArchitect})
+	if err != nil {
+		t.Fatalf("mint the architect's locator: %v", err)
+	}
+	if r.architect, _, err = createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root, Issue: root,
+		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle, Locator: &locator,
+		Session: "ses-architect", SessionFile: t.TempDir() + "/session.jsonl"}, ""); err != nil {
+		t.Fatalf("create the root architect's claim: %v", err)
+	}
+	r.trees = outboxTreeStore(t, r.pool, root)
+	r.publisher.setAbsent(architectTopic(t, root))
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+		Linger: time.Hour, ProductionCheckRole: checkRole}, quietLogger(), workflowtest.Core)
+	r.runner = &outbox{log: slog.New(slog.NewJSONHandler(&r.logged, nil)), pool: r.pool, dispatchProject: "LEGION", records: r.records,
+		notices: r.publisher, supervisor: sup, trees: r.trees, engine: engine, project: "legion", now: r.clock.Now, clock: r.clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
+	return r
+}
+
+func (r *closeWaitRig) enqueue(issue string, notice record.Notice) record.OutboxRow {
+	r.t.Helper()
+	row := mustOutboxRow(r.t, issue, notice, r.clock.Now().Add(-time.Minute))
+	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+		row.ID, err = r.records.EnqueueID(ctx, tx, row)
+		return err
+	}); err != nil {
+		r.t.Fatalf("enqueue %s's notice row: %v", issue, err)
+	}
+	return row
+}
+
+func (r *closeWaitRig) attempt(row record.OutboxRow) time.Time {
+	r.t.Helper()
+	at := r.clock.Now()
+	if err := r.runner.runRow(context.Background(), row); err != nil {
+		r.t.Fatalf("run outbox row %d at %s: %v", row.ID, at, err)
+	}
+	r.clock.advance(2 * time.Minute)
+	return at
+}
+
+func (r *closeWaitRig) queueWaiting(notice record.Notice) record.OutboxRow {
+	r.t.Helper()
+	row := r.enqueue("LEGION-2", notice)
+	r.attempt(row)
+	if attempts, delivered := r.publisher.snapshot(); attempts != 1 || len(delivered) != 0 || !r.stands(row.ID) {
+		r.t.Fatalf("the first attempt tried %d publishes, delivered %v and left row %d queued: %t; want one publish refused and the row waiting for its architect",
+			attempts, deliveredKinds(r.t, delivered), row.ID, r.stands(row.ID))
+	}
+	return row
+}
+
+func (r *closeWaitRig) release() {
+	r.t.Helper()
+	ctx := context.Background()
+	if err := r.architect.Handle(ctx, supervise.RequestSuspend{Claim: r.architect.Claim().Token, Reason: "the issue's pod is released",
+		By: supervise.SuspendedByReleased}); err != nil {
+		r.t.Fatalf("release the root architect's claim: %v", err)
+	}
+	testwait.Returns(r.t, "the architect's machine's decisions in flight to end", r.architect.Wait)
+	held := r.architect.Claim()
+	if !held.Released() {
+		r.t.Fatalf("the root architect after the release = %s by %q, want it released", held.State, held.SuspendedBy)
+	}
+	if err := r.trees.PutClaim(ctx, held); err != nil {
+		r.t.Fatalf("record the released architect's claim: %v", err)
+	}
+}
+
+func (r *closeWaitRig) stands(id int64) bool {
+	r.t.Helper()
+	var queued bool
+	if err := r.pool.QueryRow(context.Background(), "select exists(select 1 from outbox where id = $1)", id).Scan(&queued); err != nil {
+		r.t.Fatalf("read outbox row %d: %v", id, err)
+	}
+	return queued
+}
+
+type deliveryRead struct {
+	phase  phase.Phase
+	status string
+	at     time.Time
+}
+
+func (r *closeWaitRig) childRead(at phase.Phase, status string) deliveryRead {
+	r.t.Helper()
+	child := readIssue(r.t, r.pool, "LEGION-2")
+	if child.Phase != at || status != "" && child.Status != status {
+		r.t.Fatalf("LEGION-2 stands in %s with status %s, want %s with status %q", child.Phase, child.Status, at, status)
+	}
+	return deliveryRead{phase: child.Phase, status: child.Status}
+}
+
+func (r *closeWaitRig) rowLines(msg string, id int64) []map[string]any {
+	r.t.Helper()
+	return slices.DeleteFunc(loggedMessages(r.t, r.logged.String(), msg), func(line map[string]any) bool { return line["row"] != float64(id) })
+}
+
+func (r *closeWaitRig) wantLine(msg string, id int64, kind record.NoticeKind, issue string, read *deliveryRead) {
+	r.t.Helper()
+	lines := r.rowLines(msg, id)
+	if len(lines) != 1 {
+		r.t.Errorf("%q lines of row %d = %v, want one", msg, id, lines)
+		return
+	}
+	line := lines[0]
+	if line["level"] != slog.LevelInfo.String() || line["kind"] != string(kind) || line["issue"] != issue {
+		r.t.Errorf("the line %v, want an Info line of kind %s and issue %s", line, kind, issue)
+	}
+	if read == nil {
+		for _, key := range []string{"phase", "status", "phase_read_at"} {
+			if _, named := line[key]; named {
+				r.t.Errorf("the line %v names %s, want it to name none of phase, status and phase_read_at", line, key)
+			}
+		}
+		return
+	}
+	if line["phase"] != string(read.phase) {
+		r.t.Errorf("the line %v, want phase %s", line, read.phase)
+	}
+	if line["status"] != read.status {
+		r.t.Errorf("the line %v, want status %s, the issue's status in the daemon's record", line, read.status)
+	}
+	text, isText := line["phase_read_at"].(string)
+	at, err := time.Parse(time.RFC3339Nano, text)
+	if _, offset := at.Zone(); !isText || err != nil || !at.Equal(read.at) || offset != 0 {
+		r.t.Errorf("the line %v, want phase_read_at %s, the runner's clock at that attempt, in UTC", line, read.at.UTC().Format(time.RFC3339Nano))
+	}
+}
+
+func (r *closeWaitRig) dropped(row record.OutboxRow, kind record.NoticeKind, read deliveryRead) {
+	r.t.Helper()
+	attempts, delivered := r.publisher.snapshot()
+	if queued := r.stands(row.ID); attempts != 1 || len(delivered) != 0 || queued {
+		r.t.Errorf("with LEGION-2 in %s at status %s: %d publishes tried, delivered %v, row %d still queued: %t; want no publish after the first attempt's and the row finished",
+			read.phase, read.status, attempts, deliveredKinds(r.t, delivered), row.ID, queued)
+	}
+	if published := r.rowLines(publishedLine, row.ID); len(published) != 0 {
+		r.t.Errorf("published lines of row %d = %v, want none", row.ID, published)
+	}
+	r.wantLine(leftVerifyingLine, row.ID, kind, row.Issue, &read)
+}
+
+func (r *closeWaitRig) published(row record.OutboxRow, notice record.Notice, read *deliveryRead) {
+	r.t.Helper()
+	if drops := r.rowLines(leftVerifyingLine, row.ID); len(drops) != 0 {
+		r.t.Errorf("drop lines of row %d = %v, want none", row.ID, drops)
+	}
+	_, delivered := r.publisher.snapshot()
+	if queued := r.stands(row.ID); len(delivered) != 1 || delivered[0].topic != architectTopic(r.t, "LEGION-1") || queued {
+		r.t.Fatalf("delivered %v, row %d still queued: %t; want the notice published once to LEGION-1's architect and its row finished",
+			deliveredKinds(r.t, delivered), row.ID, queued)
+	}
+	if got := delivered[0].payload.(record.Notice); got.Kind != notice.Kind || got.Reason != notice.Reason {
+		r.t.Errorf("delivered %s %q, want %s %q", got.Kind, got.Reason, notice.Kind, notice.Reason)
+	}
+	r.wantLine(publishedLine, row.ID, notice.Kind, row.Issue, read)
+}
+
+type closeWaitCase struct {
+	name    string
+	move    func(*closeWaitRig)
+	phase   phase.Phase
+	status  string
+	dropped bool
+}
+
+func runCloseWaitCases(t *testing.T, checkRole claim.Role, notice record.Notice, cases []closeWaitCase) {
+	t.Helper()
+	for _, tc := range cases {
+		if !tc.dropped {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				tc.judge(t, checkRole, notice, false)
+			})
+			continue
+		}
+		for _, released := range []bool{false, true} {
+			name := tc.name + ", its architect held again"
+			if released {
+				name = tc.name + ", its architect released"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				tc.judge(t, checkRole, notice, released)
+			})
+		}
+	}
+}
+
+func (tc closeWaitCase) judge(t *testing.T, checkRole claim.Role, notice record.Notice, released bool) {
+	r := newCloseWaitRig(t, checkRole)
+	row := r.queueWaiting(notice)
+	if released {
+		r.release()
+	} else {
+		r.publisher.setAbsent()
+	}
+	if tc.move != nil {
+		tc.move(r)
+	}
+	read := r.childRead(tc.phase, tc.status)
+	read.at = r.attempt(row)
+	if !tc.dropped {
+		r.published(row, notice, &read)
+		return
+	}
+	r.dropped(row, notice.Kind, read)
+	if !released {
+		return
+	}
+	if resumes := podResumes(t, r.pool, "LEGION-1"); resumes != 0 {
+		t.Errorf("recorded resumes of LEGION-1 = %d, want none: the dropped notice wakes nobody", resumes)
+	}
+	if held := r.architect.Claim(); !held.Released() {
+		t.Errorf("the root architect is %s by %q, want it left released", held.State, held.SuspendedBy)
+	}
+}
+
+func TestACloseWaitStandingNoticeIsToldOnlyWhileItsIssueVerifies(t *testing.T) {
+	t.Parallel()
+	runCloseWaitCases(t, claim.RoleTester, standingNotice, []closeWaitCase{
+		{name: "to done", move: byHand(closeWaitChild(phase.Done, "done")), phase: phase.Done, status: "done", dropped: true},
+		{name: "to a next change", move: byHand(onNextChange()), phase: phase.Implementing, status: "in_progress", dropped: true},
+		{name: "in verifying", phase: phase.Verifying, status: "testing"},
+	})
+}
+
+func TestACloseWaitNoResultNoticeIsDroppedOnlyOutOfTheWorkflow(t *testing.T) {
+	t.Parallel()
+	cases := []closeWaitCase{
+		{name: "in verifying", phase: phase.Verifying, status: "testing"},
+		{name: "on an open next change", move: byHand(onNextChange()), phase: phase.Implementing, status: "in_progress"},
+		{name: "done from verifying", move: byHand(closeWaitChild(phase.Done, "done")), phase: phase.Done, status: "done", dropped: true},
+		{name: "closed by a person on a next change", move: closedByAPersonOnANextChange, phase: phase.Done, status: "in_progress", dropped: true},
+		{name: "parked by a person on a next change", move: parkedByAPersonOnANextChange, phase: phase.Done, status: "in_progress", dropped: true},
+		{name: "in backlog while in verifying", move: byHand(closeWaitChild(phase.Verifying, "backlog")), phase: phase.Verifying, status: "backlog", dropped: true},
+	}
+	for _, setting := range checkSettings {
+		t.Run(setting.name, func(t *testing.T) {
+			t.Parallel()
+			runCloseWaitCases(t, setting.role, productionNoResultNotice, cases)
+		})
+	}
+}
+
+func TestACloseWaitNoticeWhoseIssueCameBackToVerifyingIsPublished(t *testing.T) {
+	t.Parallel()
+	back := []closeWaitCase{{name: "back in verifying after a next change", move: byHand(onNextChange(), backInVerifying()),
+		phase: phase.Verifying, status: "testing"}}
+	for _, notice := range []record.Notice{standingNotice, productionNoResultNotice} {
+		t.Run(string(notice.Kind), func(t *testing.T) {
+			t.Parallel()
+			runCloseWaitCases(t, claim.RoleTester, notice, back)
+		})
+	}
+}
+
+func TestANoticeOfAnotherKindPublishesWithNoIssueRead(t *testing.T) {
+	t.Parallel()
+	r := newCloseWaitRig(t, claim.RoleTester)
+	r.publisher.setAbsent()
+	notice := record.Notice{Kind: "close-waits", Role: claim.RoleArchitect,
+		Reason: "The daemon set your done on LEGION-2 back. Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."}
+	row := r.enqueue("LEGION-1", notice)
+	r.attempt(row)
+	r.published(row, notice, nil)
+}

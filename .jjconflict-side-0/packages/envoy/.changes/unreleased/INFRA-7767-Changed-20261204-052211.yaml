@@ -1,0 +1,28 @@
+kind: Changed
+body: |-
+  The broker's reads of `grants` now read through an index and no longer grow with the grants
+  that are revoked or expired. The check for a live grant it can hand back, which each request
+  runs before it asks anyone (`requests.Machine.reuseLiveGrant`), reads only the asking
+  enrollment's live grants, through the new index `grants_enrollment_live_expiry` (migration
+  0056), and each such grant's request and names by their primary keys; before, it read every
+  granted request of the enrollment and scanned all of `grants` on each request. `Machine.Get`
+  (`GET /v1/requests/{id}`) finds a request's grant through the new index `grants_request`, and
+  the approver's list of live grants (`Machine.GrantsForApprover`) reads the broker's live grants
+  through the new index `grants_live_expiry` (migration 0057); before, each scanned all of
+  `grants`. `LiveGrants`, `ProxyGrantsOfEnrollment`, the operator's withhold and the test that an
+  enrollment holds something for its session read an enrollment's live grants alone, where they
+  read its expired grants too. Every read answers as before, with one difference: a grant whose
+  own row names another enrollment than its request's row, which no writer of the broker makes,
+  is no longer handed back by the reuse check; its every release already refused it
+  (`ErrNotYours`). `grants_enrollment_live` stays: an end's lock and revoke read every unrevoked
+  grant of the enrollment, and read fewer pages of it than of an index that keys the expiry too.
+  Migrations 0056 and 0057 build their indexes with a plain `create index if not exists`, which
+  holds off inserts, updates and deletes on `grants` until the broker's migration transaction
+  commits; an operator may build each index `CONCURRENTLY` before the deploy, and the migration
+  then skips it, though it still takes its brief `SHARE` lock on `grants`, held until that
+  transaction commits. A failed or interrupted `CREATE INDEX CONCURRENTLY` leaves an `INVALID`
+  index of the same name, which `if not exists` skips and the planner never uses, so the operator
+  checks `pg_index.indisvalid` for each index and drops an invalid one before the deploy.
+time: 2026-12-04T05:22:11Z
+custom:
+    Issue: INFRA-7767

@@ -1,0 +1,11 @@
+*
+!packages/envoy/go.mod
+!packages/envoy/go.sum
+!packages/envoy/infra/go.mod
+!packages/envoy/infra/go.sum
+!packages/envoy/infra/go.work
+!packages/envoy/infra/go.work.sum
+!packages/envoy/**/*.go
+packages/envoy/**/*_test.go
+packages/envoy/**/testdata
+packages/envoy/**/node_modules

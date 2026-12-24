@@ -1,0 +1,75 @@
+package intake
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+)
+
+var headRepositoryActions = []string{"opened", "reopened", "synchronize", "edited", "closed", "dequeued", "review_requested", "review_request_removed", "converted_to_draft", "ready_for_review"}
+
+func headRepositoryPayload(t *testing.T, repo, action string, head any) []byte {
+	t.Helper()
+	payload := map[string]any{"kind": "pr", "repo": repo, "number": "42", "action": action,
+		"head_ref": "legion/LEGION-208", "head_sha": "head", "head_repo": head, "merged": "true", "merge_commit_sha": "merge",
+		"state": "open", "base_ref": "main", "updated_at": "2026-01-01T12:00:00Z"}
+	if _, absent := head.(noHeadRepo); absent {
+		delete(payload, "head_repo")
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+type noHeadRepo struct{}
+
+func TestAPullRequestWithoutItsOwnHeadRepositoryIsNoFact(t *testing.T) {
+	t.Parallel()
+	transferred := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("cybermonklabs/legion")}
+	for _, head := range []struct {
+		name  string
+		repo  string
+		value any
+	}{
+		{"fork", "sjawhar/legion", "contributor/legion"},
+		{"empty", "sjawhar/legion", ""},
+		{"deleted repository", "sjawhar/legion", nil},
+		{"unreadable", "sjawhar/legion", 42},
+		{"absent", "sjawhar/legion", noHeadRepo{}},
+		{"the old name after a transfer", "cybermonklabs/legion", "sjawhar/legion"},
+	} {
+		for _, action := range headRepositoryActions {
+			t.Run(head.name+"/"+action, func(t *testing.T) {
+				subject := "notifications.github." + strings.ReplaceAll(head.repo, "/", ".") + ".pr.42"
+				decoded, err := decodeMessage(subject, "CAPTURE", transferred, nil,
+					envelopeJSON(t, "head-repository", "github", string(headRepositoryPayload(t, head.repo, action, head.value))), nil)
+				if err != nil || decoded.Fact != nil {
+					t.Fatalf("%s of %s with head repository %v decoded to %T, %v; want no fact and no error", action, head.repo, head.value, decoded.Fact, err)
+				}
+			})
+		}
+	}
+	for _, action := range headRepositoryActions {
+		t.Run("own repository/"+action, func(t *testing.T) {
+			decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories, nil,
+				envelopeJSON(t, "head-repository", "github", string(headRepositoryPayload(t, "sjawhar/legion", action, "SJAWHAR/Legion"))), nil)
+			if err != nil || decoded.Fact == nil {
+				t.Fatalf("%s with the event's own repository as head decoded to %T, %v; want a fact", action, decoded.Fact, err)
+			}
+		})
+	}
+	t.Run("foreign or absent head repositories are acknowledged rather than terminated", func(t *testing.T) {
+		const subject = "notifications.github.sjawhar.legion.pr.42"
+		for _, head := range []any{"contributor/legion", noHeadRepo{}} {
+			payload := headRepositoryPayload(t, "sjawhar/legion", "opened", head)
+			requireDroppedAck(t, subject, envelopeJSON(t, "dropped-head", "github", string(payload)), 1)
+		}
+		payload := headRepositoryPayload(t, "sjawhar/legion", "opened", "contributor/legion")
+		payload = []byte(strings.Replace(string(payload), "legion/LEGION-208", "contributor-change", 1))
+		requireDroppedAck(t, subject, envelopeJSON(t, "other-branch", "github", string(payload)), 1)
+	})
+}

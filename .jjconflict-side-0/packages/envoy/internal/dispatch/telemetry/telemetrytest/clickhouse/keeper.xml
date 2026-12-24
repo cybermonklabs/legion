@@ -1,0 +1,26 @@
+<!--
+  The one Keeper of a store of two replicas: clickhouse keeper, from the store's ClickHouse image,
+  in a container of its own at keeper on the store's network, so a stop or a kill of either server
+  leaves it running and the other server keeps inserting. One member, as a test needs no quorum of
+  Keepers; the deployment runs three.
+-->
+<clickhouse>
+    <logger>
+        <level>warning</level>
+        <console>1</console>
+    </logger>
+    <listen_host>0.0.0.0</listen_host>
+    <keeper_server>
+        <tcp_port>9181</tcp_port>
+        <server_id>1</server_id>
+        <log_storage_path>/var/lib/clickhouse-keeper/log</log_storage_path>
+        <snapshot_storage_path>/var/lib/clickhouse-keeper/snapshots</snapshot_storage_path>
+        <raft_configuration>
+            <server>
+                <id>1</id>
+                <hostname>127.0.0.1</hostname>
+                <port>9234</port>
+            </server>
+        </raft_configuration>
+    </keeper_server>
+</clickhouse>

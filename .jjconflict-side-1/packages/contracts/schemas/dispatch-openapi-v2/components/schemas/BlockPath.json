@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "path": {
+      "items": {
+        "$ref": "#/components/schemas/BlockPathEntry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "table": {
+      "$ref": "#/components/schemas/TablePosition"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "type",
+    "path"
+  ],
+  "type": "object"
+}

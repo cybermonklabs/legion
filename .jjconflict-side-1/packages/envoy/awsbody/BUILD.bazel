@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "awsbody",
+    srcs = ["awsbody.go"],
+    importpath = "github.com/sjawhar/envoy/awsbody",
+    visibility = ["//visibility:public"],
+    deps = ["@com_github_aws_aws_sdk_go_v2//aws"],
+)
+
+go_test(
+    name = "awsbody_test",
+    size = "small",
+    srcs = ["awsbody_test.go"],
+    embed = [":awsbody"],
+    deps = ["//packages/envoy/internal/testwait"],
+)

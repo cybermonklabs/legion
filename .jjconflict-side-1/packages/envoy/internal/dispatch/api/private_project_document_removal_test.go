@@ -1,0 +1,327 @@
+// document to (withinSeenDocument): a caller who does not read a private project is answered for
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+type hiddenDocumentCase struct {
+	route, state, document string
+	short                  bool
+	status                 int
+	code                   apicode.Code
+}
+
+func (c hiddenDocumentCase) spelled(id string) string {
+	if c.short {
+		return shortDocumentID(id)
+	}
+	return id
+}
+
+func (c hiddenDocumentCase) path(id string) string {
+	_, pattern, _ := strings.Cut(c.route, " ")
+	return strings.Replace(pattern, "{id}", c.spelled(id), 1)
+}
+
+func (c hiddenDocumentCase) name() string {
+	spelling := "whole"
+	if c.short {
+		spelling = "short"
+	}
+	return c.route + " of " + c.state + ", the id written " + spelling
+}
+
+func shortDocumentID(id string) string {
+	return id[:32]
+}
+
+func tableRoute(t *testing.T, name string) apiRoute {
+	t.Helper()
+	for _, route := range (&server{}).routes() {
+		if route.Method+" "+route.Pattern == name {
+			return route
+		}
+	}
+	t.Fatalf("the table holds no route %s", name)
+	return apiRoute{}
+}
+
+func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	open := rig.issue(t, privateTestProject, "The documents a removal names", nil)
+	closing := rig.issue(t, privateTestProject, "A closed issue's documents", nil)
+	written := uploadDocument(t, rig.handler, "/api/v1/issues/"+open, "Written notes", "# Written\n\nWritten in.\n").Artifact
+	untouched := emptyDocument(t, rig.handler, open, "Untouched notes")
+	closed := emptyDocument(t, rig.handler, closing, "Closed notes")
+	closeIssue(t, rig.handler, closing)
+	marked := emptyDocument(t, rig.handler, open, "Marked notes")
+	markDeleted(t, rig.database, marked.ID, 1)
+	documents := []string{written.ID, untouched.ID, closed.ID, marked.ID, rig.private.document}
+
+	var cases []hiddenDocumentCase
+	for _, route := range []string{"DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}"} {
+		for _, short := range []bool{false, true} {
+			removed := emptyDocument(t, rig.handler, open, "Untouched notes "+strconv.Itoa(len(cases)))
+			documents = append(documents, removed.ID)
+			cases = append(cases,
+				hiddenDocumentCase{route, "an untouched document of an open issue", removed.ID, short, http.StatusNoContent, apicode.Code{}},
+				hiddenDocumentCase{route, "a document written in", written.ID, short, http.StatusConflict, apicode.ArtifactNotUntouched},
+				hiddenDocumentCase{route, "a closed issue's document", closed.ID, short, http.StatusConflict, apicode.IssueClosed},
+				hiddenDocumentCase{route, "a project's document", rig.private.document, short, http.StatusBadRequest, apicode.ArtifactProjectDocument},
+				hiddenDocumentCase{route, "a document an earlier build marked deleted", marked.ID, short, http.StatusNoContent, apicode.Code{}})
+		}
+	}
+	for _, route := range []string{"POST /api/v1/artifacts/{id}/restores", "POST /api/v2/artifacts/{id}/restores"} {
+		for _, short := range []bool{false, true} {
+			cases = append(cases,
+				hiddenDocumentCase{route, "a document written in", written.ID, short, http.StatusConflict, apicode.RestoreNotAvailable},
+				hiddenDocumentCase{route, "an untouched document of an open issue", untouched.ID, short, http.StatusConflict, apicode.RestoreNotAvailable},
+				hiddenDocumentCase{route, "a closed issue's document", closed.ID, short, http.StatusConflict, apicode.RestoreNotAvailable},
+				hiddenDocumentCase{route, "a project's document", rig.private.document, short, http.StatusConflict, apicode.RestoreNotAvailable},
+				hiddenDocumentCase{route, "a document an earlier build marked deleted", marked.ID, short, http.StatusConflict, apicode.RestoreNotAvailable})
+		}
+	}
+	for _, short := range []bool{false, true} {
+		const route = "GET /api/v1/artifacts/{id}/text"
+		cases = append(cases,
+			hiddenDocumentCase{route, "a document written in", written.ID, short, http.StatusOK, apicode.Code{}},
+			hiddenDocumentCase{route, "an untouched document of an open issue", untouched.ID, short, http.StatusOK, apicode.Code{}},
+			hiddenDocumentCase{route, "a closed issue's document", closed.ID, short, http.StatusOK, apicode.Code{}},
+			hiddenDocumentCase{route, "a project's document", rig.private.document, short, http.StatusOK, apicode.Code{}},
+			hiddenDocumentCase{route, "a document an earlier build marked deleted", marked.ID, short, http.StatusGone, apicode.ArtifactDeleted})
+	}
+
+	callers := append(rig.deniedCallers(t), rig.credentialCallers(t)...)
+	owner := documentCaller{name: "the project's owner", present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", brokerTestPerson) }}
+	keyOf := func(caller documentCaller, route apiRoute, key string) string {
+		if caller.anonymous || !keyedMethod(route) {
+			return ""
+		}
+		return key
+	}
+	beforeShortIDs := func(code apicode.Code) bool { return code == apicode.OAuthScopeRequired }
+	beforeTheGate := beforeShortIDs
+	for _, caller := range callers {
+		if caller.anonymous {
+			continue
+		}
+		if shown := rig.answer(caller, http.MethodGet, "/api/v1/artifacts/"+rig.public.document, "", ""); shown.Code != http.StatusOK {
+			t.Fatalf("%s's read of the public project's document: status=%d body=%s, want 200", caller.name, shown.Code, shown.Body.String())
+		}
+		if hidden := rig.answer(caller, http.MethodGet, "/api/v1/artifacts/"+rig.private.document, "", ""); hidden.Code != http.StatusNotFound {
+			t.Fatalf("%s's read of the private project's document: status=%d body=%s, want 404", caller.name, hidden.Code, hidden.Body.String())
+		}
+	}
+
+	prefix := rig.private.document[:8]
+	twin := prefix + "-0000-4000-8000-000000000001"
+	seedExec(t, rig.database, "a public document whose id starts as the private handbook's does", `
+		insert into artifacts
+		select (jsonb_populate_record(null::artifacts, to_jsonb(a) || jsonb_build_object(
+			'id', $2::text, 'slug', 'twin-md', 'name', 'twin.md', 'ref_key', a.project_key || '/twin-md'))).*
+		from artifacts a where a.id = $1::uuid`, rig.public.document, twin)
+	seedExec(t, rig.database, "the twin's versions", `
+		insert into artifact_versions
+		select (jsonb_populate_record(null::artifact_versions, to_jsonb(v) || jsonb_build_object(
+			'id', gen_random_uuid(), 'artifact_id', $2::text))).*
+		from artifact_versions v where v.artifact_id = $1::uuid`, rig.public.document, twin)
+
+	state := func() string {
+		var read string
+		if err := rig.database.Pool.QueryRow(context.Background(), `
+			select concat_ws(E'\n',
+				(select string_agg(to_jsonb(a)::text, ',' order by a.id) from artifacts a where a.id = any($1::uuid[])),
+				(select string_agg(n.id || ':' || n.state, ',' order by n.id) from graph_nodes n
+				 where n.kind = 'artifact' and n.id in (select ref_key from artifacts where id = any($1::uuid[]))),
+				(select string_agg(to_jsonb(d)::text, ',' order by d.artifact_id) from artifact_deletions d where d.artifact_id = any($1::uuid[])),
+				(select string_agg(i.key || ' ' || i.status || ' ' || i.last_seq, ',' order by i.key) from issues i where i.key = any($2)),
+				(select count(*)::text from artifact_versions),
+				(select count(*)::text from doc_updates),
+				(select count(*)::text from events))
+		`, documents, []string{open, closing}).Scan(&read); err != nil {
+			t.Fatalf("read what a request could change of the documents: %v", err)
+		}
+		return read
+	}
+	before := state()
+
+	compared := 0
+	for _, c := range cases {
+		route := tableRoute(t, c.route)
+		for index, caller := range callers {
+			hiddenKey := keyOf(caller, route, "hidden-"+strconv.Itoa(compared)+"-"+strconv.Itoa(index))
+			missingKey := keyOf(caller, route, "absent-"+strconv.Itoa(compared)+"-"+strconv.Itoa(index))
+			hidden := rig.answer(caller, route.Method, c.path(c.document), "", hiddenKey)
+			missing := rig.answer(caller, route.Method, c.path(missingDocument), "", missingKey)
+			compared++
+			as := strings.NewReplacer(missingDocument, c.document, shortDocumentID(missingDocument), shortDocumentID(c.document), missingKey, hiddenKey)
+			if missingKey == "" {
+				as = strings.NewReplacer(missingDocument, c.document, shortDocumentID(missingDocument), shortDocumentID(c.document))
+			}
+			if differences := answerDifferences(hidden, missing, as); len(differences) > 0 {
+				t.Errorf("%s, %s: the private project's document %s", c.name(), caller.name, strings.Join(differences, "; "))
+			}
+			if code, refused := caller.refuses[c.route]; refused && (!c.short || beforeShortIDs(code)) && (route.Sight != sightPath || beforeTheGate(code)) {
+				if fault := refusalFault(t, route, hidden, code); fault != "" {
+					t.Errorf("%s, %s: %s", c.name(), caller.name, fault)
+				}
+			}
+		}
+	}
+
+	for _, name := range []string{
+		"GET /api/v1/artifacts/{id}", "GET /api/v1/artifacts/{id}/text", "DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}",
+		"POST /api/v1/artifacts/{id}/restores", "POST /api/v2/artifacts/{id}/restores",
+	} {
+		route := tableRoute(t, name)
+		for index, caller := range callers {
+			if caller.anonymous {
+				continue
+			}
+			shortKey := keyOf(caller, route, "twin-short-"+strconv.Itoa(compared)+"-"+strconv.Itoa(index))
+			otherKey := keyOf(caller, route, "twin-other-"+strconv.Itoa(compared)+"-"+strconv.Itoa(index))
+			short := rig.answer(caller, route.Method, strings.Replace(route.Pattern, "{id}", prefix, 1), "", shortKey)
+			other, as := twin, strings.NewReplacer(otherKey, shortKey)
+			code, refused := caller.refuses[name]
+			if refused && beforeShortIDs(code) {
+				other, as = missingDocument[:8], strings.NewReplacer(missingDocument[:8], prefix, otherKey, shortKey)
+			}
+			answer := rig.answer(caller, route.Method, strings.Replace(route.Pattern, "{id}", other, 1), "", otherKey)
+			compared++
+			want := map[string]int{http.MethodGet: http.StatusOK, http.MethodDelete: http.StatusBadRequest, http.MethodPost: http.StatusConflict}[route.Method]
+			switch {
+			case refused:
+				if fault := refusalFault(t, route, answer, code); fault != "" {
+					t.Errorf("%s, %s: the twin's own answer: %s", name, caller.name, fault)
+				}
+			case answer.Code != want:
+				t.Errorf("%s, %s: the twin's own answer is %d %s, want %d", name, caller.name, answer.Code, answer.Body.String(), want)
+			}
+			named := name + " by the short id " + prefix + ", which the private handbook shares with a public twin, " + caller.name
+			if differences := answerDifferences(short, answer, as); len(differences) > 0 {
+				t.Errorf("%s: %s; want the twin's own answer", named, strings.Join(differences, "; "))
+			}
+			if trace := privateTrace(short, rig.private.document); trace != "" {
+				t.Errorf("%s: the answer names the private project's document: %s", named, trace)
+			}
+		}
+	}
+	if read := rig.answer(owner, http.MethodGet, "/api/v1/artifacts/"+prefix, "", ""); read.Code != http.StatusConflict ||
+		!strings.Contains(read.Body.String(), rig.private.document) || !strings.Contains(read.Body.String(), twin) {
+		t.Errorf("the owner's read by the short id %s: status=%d body=%s, want 409 ID_AMBIGUOUS listing the private handbook and its twin",
+			prefix, read.Code, read.Body.String())
+	}
+	if after := state(); after != before {
+		t.Errorf("the requests of the callers who do not read the project changed the documents from\n%s\nto\n%s\nwant nothing changed", before, after)
+	}
+
+	for index, c := range cases {
+		route := tableRoute(t, c.route)
+		answer := rig.answer(owner, route.Method, c.path(c.document), "", keyOf(owner, route, "owner-"+strconv.Itoa(index)))
+		if c.code.IsZero() {
+			if answer.Code != c.status {
+				t.Errorf("%s, the owner: status=%d body=%s, want %d", c.name(), answer.Code, answer.Body.String(), c.status)
+			}
+			continue
+		}
+		if code, _ := refusalOf(t, answer); answer.Code != c.status || code != c.code.V1Name() {
+			t.Errorf("%s, the owner: status=%d body=%s, want %d %s", c.name(), answer.Code, answer.Body.String(), c.status, c.code.V1Name())
+		}
+	}
+	t.Logf("compared %d requests of %d cases, each with an id no document has", compared, len(cases))
+}
+
+func refusalFault(t *testing.T, route apiRoute, answer *httptest.ResponseRecorder, code apicode.Code) string {
+	t.Helper()
+	name, status := code.V1Name(), code.V1Status()
+	if route.Version == apiV2 {
+		name, status = code.Name(), code.Status()
+	}
+	if got, _ := refusalOf(t, answer); answer.Code != status || got != name {
+		return fmt.Sprintf("status=%d body=%s, want %d %s", answer.Code, strings.TrimSpace(answer.Body.String()), status, name)
+	}
+	return ""
+}
+
+func privateTrace(answer *httptest.ResponseRecorder, hidden string) string {
+	var traces []string
+	for _, mark := range []string{hidden, privateTestProject} {
+		if strings.Contains(answer.Body.String(), mark) {
+			traces = append(traces, "the body holds "+mark)
+		}
+		for key, values := range answer.Header() {
+			if strings.Contains(strings.Join(values, ", "), mark) {
+				traces = append(traces, "the header "+key+" holds "+mark)
+			}
+		}
+	}
+	return strings.Join(traces, "; ")
+}
+
+func TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	callers := rig.deniedCallers(t)
+	owner := documentCaller{name: "the project's owner", present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", brokerTestPerson) }}
+	read := func(caller documentCaller, path string) *httptest.ResponseRecorder {
+		return rig.answer(caller, http.MethodGet, path, "", "")
+	}
+	for _, kind := range []struct{ name, table, column, route, one, two, none string }{
+		{"ask", "asks", "question", "/api/v1/asks/", "a1000001", "a1000002", "a1000009"},
+		{"comment", "comments", "body", "/api/v1/comments/", "c1000001", "c1000002", "c1000009"},
+		{"message", "messages", "body", "/api/v1/messages/", "d1000001", "d1000002", "d1000009"},
+	} {
+		alone, shared, twin := chosenID(kind.one, 1), chosenID(kind.two, 1), chosenID(kind.two, 2)
+		for _, row := range []struct{ id, issue, text string }{
+			{alone, rig.private.issue, "The private " + kind.name + " no other carries the prefix of."},
+			{shared, rig.private.issue, "The private " + kind.name + " that shares its prefix."},
+			{twin, rig.public.issue, "The public " + kind.name + " that shares its prefix."},
+		} {
+			seedExec(t, rig.database, "a "+kind.name, `insert into `+kind.table+` (id, issue_key, author, `+kind.column+`) values ($1::uuid, $2, $3::jsonb, $4)`,
+				row.id, row.issue, idPrefixAuthor, row.text)
+			if kind.name == "ask" {
+				seedAskOpenedEvent(t, rig.database, row.issue, row.id)
+			}
+		}
+		for _, caller := range callers {
+			if caller.anonymous {
+				continue
+			}
+			named := kind.name + ", " + caller.name
+			short := read(caller, kind.route+kind.one)
+			if differences := answerDifferences(short, read(caller, kind.route+kind.none), strings.NewReplacer(kind.none, kind.one)); len(differences) > 0 {
+				t.Errorf("%s: the short id %s only a private %s carries %s; want the answer of a short id nothing carries",
+					named, kind.one, kind.name, strings.Join(differences, "; "))
+			}
+			if trace := privateTrace(short, alone); trace != "" {
+				t.Errorf("%s: the answer to the short id %s names the private project's %s: %s", named, kind.one, kind.name, trace)
+			}
+			short = read(caller, kind.route+kind.two)
+			if differences := answerDifferences(short, read(caller, kind.route+twin), strings.NewReplacer()); len(differences) > 0 {
+				t.Errorf("%s: the short id %s a private %s shares with a public one %s; want the public one's own answer",
+					named, kind.two, kind.name, strings.Join(differences, "; "))
+			}
+			if trace := privateTrace(short, shared); trace != "" {
+				t.Errorf("%s: the answer to the short id %s names the private project's %s: %s", named, kind.two, kind.name, trace)
+			}
+		}
+		if named := read(owner, kind.route+kind.one); named.Code != http.StatusOK || !strings.Contains(named.Body.String(), alone) {
+			t.Errorf("%s, the owner: the short id %s: status=%d body=%s, want 200 naming %s", kind.name, kind.one, named.Code, named.Body.String(), alone)
+		}
+		if listed := read(owner, kind.route+kind.two); listed.Code != http.StatusConflict || !strings.Contains(listed.Body.String(), shared) ||
+			!strings.Contains(listed.Body.String(), twin) {
+			t.Errorf("%s, the owner: the short id %s: status=%d body=%s, want 409 ID_AMBIGUOUS listing %s and %s",
+				kind.name, kind.two, listed.Code, listed.Body.String(), shared, twin)
+		}
+	}
+}

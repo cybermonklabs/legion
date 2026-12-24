@@ -1,0 +1,364 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+var afterMergePlan = []string{"implementer", "tester"}
+
+const afterMergeRequestEnv = "ISSUE_BRANCH_AFTER_MERGE_REQUEST"
+
+type issueBranchAfterMergeLive struct {
+	*ownerStepsRig
+	root    string
+	origin  *githubtest.GitRepo
+	fixture fixturegit.Runner
+	shell   string
+	merges  map[string]priorMerge
+}
+
+type priorMerge struct {
+	head, mergeSHA, base string
+}
+
+type afterMergeOutcome struct {
+	clientOutcome
+	Report      *completionHeadReport `json:"report"`
+	ReportError string                `json:"reportError"`
+}
+
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newIssueBranchAfterMergeLive).
+func TestIssueBranchAfterMergeLive(t *testing.T) {
+	l := newIssueBranchAfterMergeLive(t)
+	l.note("Dispatch %s, project %s, issues %s (its own merge), %s (merged into %s's branch), %s (a next change) and %s; daemon at %s; origin %s",
+		l.dispatch.base, l.cfg.Project, l.issues[0].key, l.issues[1].key, l.issues[3].key, l.issues[2].key, l.issues[3].key, l.d.base, l.origin.Dir())
+	l.check("arm-one-no-branch-after-own-merge-completion-at-merged-head-taken", l.ownMerge)
+	l.check("arm-two-merge-into-another-issue-taken", l.mergeIntoAnotherIssue)
+	l.check("arm-three-next-change-branch-at-base", l.nextChange)
+}
+
+func newIssueBranchAfterMergeLive(t *testing.T) *issueBranchAfterMergeLive {
+	t.Helper()
+	fixtureenv.Live(t)
+	proof := newLiveProof(t, "scripts/e2e/issue-branch-after-merge.sh")
+	root := liveCLICheckout(t)
+	owner, name, _ := strings.Cut(liveRepo, "/")
+	l := &issueBranchAfterMergeLive{root: root, origin: githubtest.GitRepository(t, owner, name, "main"),
+		fixture: fixturegit.Isolated(t, t.TempDir()), shell: t.TempDir(), merges: map[string]priorMerge{}}
+	r := seededOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 4, config.Project{}, newStepRecordsGitHub(t))
+	l.seedHistory(r)
+	r.boot()
+	r.registerArchitects()
+	l.ownerStepsRig = r
+	return l
+}
+
+func (l *issueBranchAfterMergeLive) seedHistory(r *ownerStepsRig) {
+	t := r.t
+	t.Helper()
+	ownMerge, intoIssue, nextChange, carrier := r.issues[0], r.issues[1], r.issues[2], r.issues[3]
+	l.merges[ownMerge.key] = l.squashMerged(t, ownMerge)
+	l.merges[intoIssue.key] = l.mergedInto(t, intoIssue, carrier)
+	l.merges[nextChange.key] = l.squashMerged(t, nextChange)
+	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	next := l.merges[nextChange.key]
+	start := record.Merge{Number: nextChange.number, Head: next.head, SHA: next.mergeSHA, Base: next.base, Repo: liveRepo, MergedAt: at}
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for _, merged := range []walkIssue{ownMerge, intoIssue} {
+			if err := r.records.PutPullRequest(ctx, tx, l.mergedRow(merged, at)); err != nil {
+				return err
+			}
+		}
+		issue, err := r.records.Issue(ctx, tx, nextChange.key)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return fmt.Errorf("the store holds no record of %s", nextChange.key)
+		}
+		issue.Generation, issue.NextChange, issue.NextChanges = 2, 2, 1
+		issue.NextChangeFollows, issue.NextChangeFollowsRepo = start.Number, start.Repo
+		if err := recordtest.WriteIssue(ctx, tx, r.records, *issue); err != nil {
+			return err
+		}
+		if err := r.records.PutNextChangeStart(ctx, tx, nextChange.key, start); err != nil {
+			return err
+		}
+		if wrote, err := r.records.PutMergeSnapshot(ctx, tx, nextChange.key, start); err != nil || !wrote {
+			return fmt.Errorf("the merge snapshot of %s: written %t, %v", nextChange.key, wrote, err)
+		}
+		if _, err := r.records.PutDefect(ctx, tx, record.Defect{Issue: nextChange.key, Generation: 1,
+			Kind: record.DefectKindRequest, Role: claim.RoleController, Text: "Continue the work after the merge.",
+			ReportedAt: at, CarriedBy: 2}); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the merges of %s, %s and %s: %v", ownMerge.key, intoIssue.key, nextChange.key, err)
+	}
+	for _, merged := range []walkIssue{ownMerge, intoIssue, nextChange} {
+		m := l.merges[merged.key]
+		r.github.mergedBefore(claim.IssueBranch(merged.key), merged.number, m.base, m.head, m.mergeSHA)
+	}
+	r.github.serveRepository(l.origin)
+}
+
+func (l *issueBranchAfterMergeLive) squashMerged(t *testing.T, issue walkIssue) priorMerge {
+	t.Helper()
+	branch := claim.IssueBranch(issue.key)
+	head := l.origin.Commit(t, branch, changeOf(issue.key), issue.key+": the change")
+	squash := l.origin.Commit(t, "main", changeOf(issue.key), fmt.Sprintf("%s: the change (#%d)", issue.key, issue.number))
+	l.fixture.Run(l.origin.Dir(), "git", "update-ref", fmt.Sprintf("refs/pull/%d/head", issue.number), head)
+	l.fixture.Run(l.origin.Dir(), "git", "update-ref", "-d", "refs/heads/"+branch, head)
+	return priorMerge{head: head, mergeSHA: squash, base: "main"}
+}
+
+func (l *issueBranchAfterMergeLive) mergedInto(t *testing.T, issue, carrier walkIssue) priorMerge {
+	t.Helper()
+	branch, base, dir := claim.IssueBranch(issue.key), claim.IssueBranch(carrier.key), l.origin.Dir()
+	baseHead := l.origin.Commit(t, base, changeOf(carrier.key), carrier.key+": the change")
+	head := l.origin.Commit(t, branch, changeOf(issue.key), issue.key+": the change")
+	tree := strings.TrimSpace(l.fixture.Out(dir, "git", "merge-tree", "--write-tree", baseHead, head))
+	merge := strings.TrimSpace(l.fixture.Out(dir, "git", "commit-tree", tree, "-p", baseHead, "-p", head,
+		"-m", fmt.Sprintf("Merge pull request #%d from %s", issue.number, branch)))
+	l.fixture.Run(dir, "git", "update-ref", "refs/heads/"+base, merge, baseHead)
+	l.fixture.Run(dir, "git", "update-ref", fmt.Sprintf("refs/pull/%d/head", issue.number), head)
+	return priorMerge{head: head, mergeSHA: merge, base: base}
+}
+
+func changeOf(issue string) map[string]string {
+	return map[string]string{strings.ToLower(issue) + ".txt": "The change " + issue + " asks for.\n"}
+}
+
+func (l *issueBranchAfterMergeLive) mergedRow(issue walkIssue, at time.Time) record.PullRequest {
+	m := l.merges[issue.key]
+	return record.PullRequest{State: record.PullRequestMerged, Issue: issue.key, Repo: liveRepo, Number: issue.number,
+		Branch: claim.IssueBranch(issue.key), Base: m.base, HeadSHA: m.head, MergeSHA: m.mergeSHA, MergedAt: at, HeadUpdatedAt: at,
+		MergedAsOwn: true, Failing: []string{}}
+}
+
+func (l *issueBranchAfterMergeLive) ownMerge() {
+	t := l.t
+	issue := l.issues[0]
+	l.on(issue.key)
+	merged, branch := l.merges[issue.key], claim.IssueBranch(issue.key)
+	l.note("before the boot: %s's pull request #%d squash-merged into main at head %s as %s, %s deleted on origin with refs/pull/%d/head at %s; the record holds #%d merged into main, into no other issue's branch",
+		issue.key, issue.number, merged.head, merged.mergeSHA, branch, issue.number, merged.head, issue.number)
+	implementer := l.startTask()
+	tip, main := l.origin.Head(t, branch), l.origin.Head(t, "main")
+	l.note("%s's plan given and its gate opened; the implementer's task delivered and no issue_branch row of %s unfinished; origin's branches: %s",
+		issue.key, issue.key, l.originBranches())
+	workspace := l.workspace(issue.key)
+	l.standOnMergedHead(workspace, issue.key, merged.head)
+	report := string(headBody(issue.key, "implement", merged.head))
+	l.fixture.Run(workspace, "jj", "-R", workspace, "git", "fetch")
+	l.note("workspace %s, a colocated clone of origin, stands on @- %s after the fetch of the merged head into a tag, jj git import and jj new; the implement report names head %s; jj git fetch run",
+		workspace, l.standing(workspace), merged.head)
+	outcome, line := l.completeAsPlugin(implementer, workspace, report)
+	l.note("issue-branch-after-merge.ts as %s printed %s", implementer.session, line)
+	var failures []string
+	if tip != "" {
+		failures = append(failures, fmt.Sprintf("origin holds %s at %s once the branch row settled (main's tip is %s), want no such branch", branch, tip, main))
+	}
+	if err := reportsAt(outcome, merged.head, report); err != nil {
+		failures = append(failures, err.Error())
+	}
+	if !outcome.OK {
+		failures = append(failures, fmt.Sprintf("the client %s, want the completion taken", outcome))
+	} else {
+		stands := l.phaseAfterWait(issue.key, phase.Testing)
+		l.note("the daemon took the completion; %s stands in %s", issue.key, stands)
+		if stands != phase.Testing {
+			failures = append(failures, fmt.Sprintf("%s stands in %s after the completion was taken, want testing", issue.key, stands))
+		}
+	}
+	if len(failures) > 0 {
+		t.Fatal(strings.Join(failures, "; "))
+	}
+}
+
+func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
+	t := l.t
+	issue, carrier := l.issues[1], l.issues[3]
+	l.on(issue.key)
+	merged, branch := l.merges[issue.key], claim.IssueBranch(issue.key)
+	l.note("before the boot: %s's own pull request #%d merged into %s at head %s as the merge commit %s, %s kept on origin at %s; the merge destination was %s's branch",
+		issue.key, issue.number, merged.base, merged.head, merged.mergeSHA, branch, merged.head, carrier.key)
+	implementer := l.startTask()
+	tip := l.origin.Head(t, branch)
+	l.note("%s's plan given and its gate opened; the implementer's task delivered and no issue_branch row of %s unfinished; origin's branches: %s",
+		issue.key, issue.key, l.originBranches())
+	workspace := l.workspace(issue.key)
+	l.fixture.Run(workspace, "jj", "-R", workspace, "git", "fetch")
+	l.fixture.Run(workspace, "jj", "-R", workspace, "new", branch+"@origin")
+	report := string(headBody(issue.key, "implement", merged.head))
+	l.note("workspace %s, a colocated clone of origin, stands on @- %s after jj git fetch and jj new %s@origin; the implement report names head %s",
+		workspace, l.standing(workspace), branch, merged.head)
+	outcome, line := l.completeAsPlugin(implementer, workspace, report)
+	l.note("issue-branch-after-merge.ts as %s printed %s", implementer.session, line)
+	var failures []string
+	if tip != merged.head {
+		failures = append(failures, fmt.Sprintf("origin holds %s at %q once the branch row settled, want it still at the merged head %s", branch, tip, merged.head))
+	}
+	if err := reportsAt(outcome, merged.head, report); err != nil {
+		failures = append(failures, err.Error())
+	}
+	if !outcome.OK {
+		failures = append(failures, fmt.Sprintf("the client %s, want the completion taken", outcome))
+	} else if stands := l.phaseAfterWait(issue.key, phase.Testing); stands != phase.Testing {
+		failures = append(failures, fmt.Sprintf("%s stands in %s after completion, want testing", issue.key, stands))
+	}
+	if len(failures) > 0 {
+		t.Fatal(strings.Join(failures, "; "))
+	}
+}
+
+func (l *issueBranchAfterMergeLive) nextChange() {
+	t := l.t
+	issue := l.issues[2]
+	l.on(issue.key)
+	merged, branch := l.merges[issue.key], claim.IssueBranch(issue.key)
+	l.note("before the boot: %s's pull request #%d squash-merged into %s at head %s as %s, %s deleted on origin; the record holds %s at generation 2, its next change open there, starting from #%d merged into %s at %s, the merge snapshot naming that merge, and no pull request row",
+		issue.key, issue.number, merged.base, merged.head, merged.mergeSHA, branch, issue.key, issue.number, merged.base, merged.head)
+	l.startTask()
+	tip, base := l.origin.Head(t, branch), l.origin.Head(t, merged.base)
+	l.note("%s's plan given and its gate opened at generation %d; the implementer's task delivered and no issue_branch row of %s unfinished; origin's branches: %s; the base %s's head %s",
+		issue.key, l.d.state().Issues[issue.key].Generation, issue.key, l.originBranches(), merged.base, base)
+	if tip == "" || tip != base {
+		t.Fatalf("origin holds %s at %q once the branch row settled, want it at %s's head %s (the merged head is %s)", branch, tip, merged.base, base, merged.head)
+	}
+}
+
+func (l *issueBranchAfterMergeLive) startTask() *stepClaimant {
+	l.t.Helper()
+	l.givePlan(afterMergePlan...)
+	l.openGate(phase.Implementing)
+	implementer := l.worker(claim.RoleImplementer)
+	implementer.take()
+	testwait.WithinPolling(l.t, stepRecordsWait, 100*time.Millisecond, "no unfinished issue_branch row of "+l.key, func() bool {
+		return l.unfinishedRows(record.OutboxKindIssueBranch) == 0
+	})
+	return implementer
+}
+
+func (l *issueBranchAfterMergeLive) workspace(issue string) string {
+	l.t.Helper()
+	state := l.t.TempDir()
+	located, err := workspace.Location(state, ghrepo.MustParse(liveRepo), issue)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(located.Dir), 0o755); err != nil {
+		l.t.Fatal(err)
+	}
+	l.fixture.Run(state, "jj", "git", "clone", "--colocate", l.origin.Dir(), located.Dir)
+	return located.Dir
+}
+
+func (l *issueBranchAfterMergeLive) standOnMergedHead(workspace, issue, head string) {
+	l.t.Helper()
+	l.fixture.Run(workspace, "git", "-C", workspace, "fetch", "origin", "+"+head+":refs/tags/legion-merged/"+issue)
+	l.fixture.Run(workspace, "jj", "-R", workspace, "git", "import")
+	l.fixture.Run(workspace, "jj", "-R", workspace, "new", head)
+}
+
+func (l *issueBranchAfterMergeLive) standing(workspace string) string {
+	l.t.Helper()
+	return strings.TrimSpace(l.fixture.Out(workspace, "jj", "-R", workspace, "log", "-r", "@-", "--no-graph", "-T", "commit_id"))
+}
+
+func (l *issueBranchAfterMergeLive) originBranches() string {
+	l.t.Helper()
+	refs := l.fixture.Run(l.origin.Dir(), "git", "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/")
+	return strings.ReplaceAll(refs, "\n", ", ")
+}
+
+func (l *issueBranchAfterMergeLive) completeAsPlugin(c *stepClaimant, workspace, report string) (afterMergeOutcome, string) {
+	t := l.t
+	t.Helper()
+	request, err := json.Marshal(map[string]any{
+		"daemon": l.d.base,
+		"claim": map[string]any{"sessionID": c.session, "tree": c.tree, "issue": c.issue, "role": string(c.role), "secret": c.secret,
+			"claimToken": string(c.token), "generation": lastLaunch(t, l.rt, c.token).Generation},
+		"summary": "the change, at the head its report names",
+		"report":  report,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shell := cliShell{t: t, dir: l.shell, session: c.session, base: l.dispatch.base, token: l.dispatch.token}
+	out, code := shell.bun([]string{"LEGION_ISSUE=" + c.issue, "LEGION_WORKSPACE=" + workspace, afterMergeRequestEnv + "=" + string(request)},
+		filepath.Join(l.root, "scripts", "e2e", "issue-branch-after-merge.ts"))
+	var line string
+	for _, printed := range strings.Split(string(out.stdout), "\n") {
+		if printed = strings.TrimSpace(printed); strings.HasPrefix(printed, "{") {
+			line = printed
+		}
+	}
+	if code != 0 || line == "" {
+		t.Fatalf("issue-branch-after-merge.ts as %s exited %d: stdout %q, stderr %q", c.session, code, out.stdout, out.stderr)
+	}
+	var outcome afterMergeOutcome
+	if err := json.Unmarshal([]byte(line), &outcome); err != nil {
+		t.Fatalf("decode what issue-branch-after-merge.ts printed, %q: %v (stderr %q)", line, err, out.stderr)
+	}
+	return outcome, line
+}
+
+func reportsAt(outcome afterMergeOutcome, head, report string) error {
+	built := outcome.Report
+	if built == nil {
+		return fmt.Errorf("the reporter built no completion, refusing: %s", outcome.ReportError)
+	}
+	if built.Commit == nil || *built.Commit != head || built.Report == nil || *built.Report != report {
+		printed, _ := json.Marshal(built)
+		return fmt.Errorf("the reporter built %s, want commit %s beside the report %q", printed, head, report)
+	}
+	return nil
+}
+
+func (l *issueBranchAfterMergeLive) phaseAfterWait(key string, want phase.Phase) phase.Phase {
+	var stands phase.Phase
+	testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		stands = l.d.state().Issues[key].Phase
+		return stands == want
+	})
+	return stands
+}
+
+func (l *issueBranchAfterMergeLive) holdsIn(key string, want phase.Phase) phase.Phase {
+	for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		if stands := l.d.state().Issues[key].Phase; stands != want {
+			return stands
+		}
+	}
+	return want
+}
+
+func (l *issueBranchAfterMergeLive) check(name string, body func()) {
+	(&ownerStepsLive{ownerStepsRig: l.ownerStepsRig}).check(name, body)
+}

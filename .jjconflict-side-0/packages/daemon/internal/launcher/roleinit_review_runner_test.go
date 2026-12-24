@@ -1,0 +1,207 @@
+//go:build linux
+
+package launcher
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/podsafety"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+const (
+	reviewRunnerEnv   = "LEGION_LAUNCHER_TEST_REVIEW_RUNNER"
+	reviewProbeRecord = "review-probe-record"
+)
+
+func init() {
+	helperChildVariables = append(helperChildVariables, reviewRunnerEnv)
+	if exe, err := os.Executable(); err == nil && filepath.Base(exe) == "git" {
+		if record := filepath.Join(filepath.Dir(exe), reviewProbeRecord); fileExists(record) {
+			reviewProbe(record)
+		}
+	}
+}
+
+func fileExists(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func reviewProbe(record string) {
+	uidMap, _ := os.ReadFile("/proc/self/uid_map")
+	status, _ := os.ReadFile("/proc/self/status")
+	capabilities := ""
+	for _, line := range strings.Split(string(status), "\n") {
+		if strings.HasPrefix(line, "CapEff:") {
+			capabilities = strings.TrimSpace(strings.TrimPrefix(line, "CapEff:"))
+		}
+	}
+	line := strings.Join(strings.Fields(string(uidMap)), " ") + " " + capabilities + "\n"
+	if file, err := os.OpenFile(record, os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+		_, _ = file.WriteString(line)
+		_ = file.Close()
+	}
+	os.Exit(1)
+}
+
+type reviewRunnerPlan struct {
+	Workspace, Bin, TempDir string
+	Plain                   bool
+}
+
+func runReviewRunner(t *testing.T, shape func(state string, plan *reviewRunnerPlan)) (reviewRunnerPlan, string, []byte) {
+	t.Helper()
+	requireRoleNamespaces(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := namespaceScratch(t, "")
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := execfile.Write(filepath.Join(bin, "git"), body, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(bin, reviewProbeRecord)
+	if err := os.WriteFile(record, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(root, "state")
+	located, err := workspace.Location(state, ghrepo.MustParse("acme/widgets"), "ACME-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{located.Dir, filepath.Join(located.Clone, ".git", "objects")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := reviewRunnerPlan{Workspace: located.Dir, Bin: bin}
+	shape(state, &plan)
+	encoded, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(self, reentry(t, "TestReviewRunnerHelper")...)
+	helper.WaitDelay = time.Second
+	helper.Env = append(os.Environ(), reviewRunnerEnv+"="+string(encoded))
+	helper.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
+		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
+		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
+		GidMappingsEnableSetgroups: false,
+	}
+	output, err := helper.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the helper: %v\n%s", err, output)
+	}
+	recorded, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan, string(recorded), output
+}
+
+func TestTheReviewersLaunchCommitGitRunsInTheRolesOwnUserNamespace(t *testing.T) {
+	t.Parallel()
+	_, recorded, output := runReviewRunner(t, func(_ string, plan *reviewRunnerPlan) { plan.Plain = true })
+	lines := strings.Split(strings.TrimSuffix(recorded, "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("the probe recorded %q, want one run under the reviewer's role-init and one under the plain runner:\n%s", lines, output)
+	}
+	role, plain := strings.Fields(lines[0]), strings.Fields(lines[1])
+	if len(plain) > 0 && plain[0] == strconv.Itoa(roleUID) {
+		t.Fatalf("control: the probe under a runner with no namespace reads its user map as %q, as the role's would: the row cannot tell the role's namespace apart", plain)
+	}
+	if len(role) < 4 || role[0] != strconv.Itoa(roleUID) || role[1] != "0" || role[2] != "1" {
+		t.Fatalf("the first git of the reviewer's launch-commit preparation reads its user map as %q, want %d mapped to role-init's uid 0 alone:\n%s", role, roleUID, output)
+	}
+	if capabilities := role[len(role)-1]; strings.Trim(capabilities, "0") != "" {
+		t.Errorf("the first git of the reviewer's launch-commit preparation holds the capabilities %s, want none", capabilities)
+	}
+}
+
+func TestAReviewerFirstOnANewVolumeReachesItsLaunchCommitGitWithNoScratch(t *testing.T) {
+	t.Parallel()
+	plan, recorded, output := runReviewRunner(t, func(state string, plan *reviewRunnerPlan) {
+		plan.TempDir = filepath.Join(state, "scratch", "tmp")
+	})
+	if !strings.Contains(string(output), "helper tmpdir-before=absent\n") {
+		t.Fatalf("the helper did not read the TMPDIR %s as absent before role-init, so the row proves nothing:\n%s", plan.TempDir, output)
+	}
+	lines := strings.Split(strings.TrimSuffix(recorded, "\n"), "\n")
+	if role := strings.Fields(lines[0]); len(lines) != 1 || len(role) < 1 || role[0] != strconv.Itoa(roleUID) {
+		t.Fatalf("the probe recorded %q, want one run of the preparation's first git in the role's own namespace: the reviewer's role-init stopped before it, told a TMPDIR nothing had made:\n%s", lines, output)
+	}
+	if got := presence(plan.TempDir); got != "absent" {
+		t.Errorf("the reviewer's role-init left the TMPDIR %s %s, want it absent: the preparation needs no scratch of the roles'", plan.TempDir, got)
+	}
+}
+
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
+func TestReviewRunnerHelper(t *testing.T) {
+	encoded := os.Getenv(reviewRunnerEnv)
+	if encoded == "" {
+		return
+	}
+	var plan reviewRunnerPlan
+	if err := json.Unmarshal([]byte(encoded), &plan); err != nil {
+		fmt.Println("helper error:", err)
+		os.Exit(2)
+	}
+	if err := privateMounts(); err != nil {
+		fmt.Println("helper error:", err)
+		os.Exit(2)
+	}
+	if err := mountTmpfs("/tmp", "size=1m,mode=0700"); err != nil {
+		t.Fatalf("mount the helper's /tmp: %v", err)
+	}
+	told := map[string]string{
+		"PATH": plan.Bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LEGION_WORKSPACE": plan.Workspace,
+		workspace.ReviewHeadEnv: strings.Repeat("1", 40), workspace.ReviewBaseEnv: strings.Repeat("2", 40),
+	}
+	if plan.TempDir != "" {
+		for _, name := range podsafety.ScratchVariables {
+			if err := os.Unsetenv(name); err != nil {
+				fmt.Println("helper error:", err)
+				os.Exit(2)
+			}
+		}
+		told["TMPDIR"] = plan.TempDir
+		fmt.Printf("helper tmpdir-before=%s\n", presence(plan.TempDir))
+	}
+	for name, value := range told {
+		if err := os.Setenv(name, value); err != nil {
+			fmt.Println("helper error:", err)
+			os.Exit(2)
+		}
+	}
+	err := roleWorkspace(context.Background())
+	fmt.Println("helper role-init:", err)
+	if plan.Plain {
+		_, err = workspace.NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": filepath.Join(plan.Bin, "git")}).Run(context.Background(),
+			workspace.Command{Argv: []string{"git", "status"}, Dir: filepath.Dir(plan.Bin), Timeout: time.Minute})
+		fmt.Println("helper plain:", err)
+	}
+	os.Exit(0)
+}

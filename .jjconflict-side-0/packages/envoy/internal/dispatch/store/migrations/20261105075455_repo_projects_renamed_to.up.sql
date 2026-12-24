@@ -1,0 +1,59 @@
+-- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:dc96d18c7ec520c14cb571208d6ff778dd8f7df85dfe70db0ef408770f07cde5
+--
+-- 20261105075455_repo_projects_renamed_to.up.sql — the repository a mapped repository was
+-- renamed to.
+--
+--   renamed_to  the full `owner/name` this mapping's repository is called today, null for a
+--               repository that was never renamed, which is every row this migration leaves.
+--
+-- INFRA-1240: one GitHub repository under two names is two names to Dispatch. `sjawhar/legion`
+-- was renamed to `cybermonklabs/legion`, repo_projects maps both to project INFRA, and 243 of
+-- INFRA's issues carry `repo = sjawhar/legion` of their own while 270 resolve to it. Such an
+-- issue's pull request is on the new name, so the attribution compares two spellings of one
+-- repository and holds nobody (delivery's attributionHeld), and the results route asks the App
+-- about the old name, which answers 404 for its installation, so a `before_merge` result reads
+-- `unknown`.
+--
+-- The pair lived on this row because this row was where Dispatch already held the old name: it
+-- was the operator's to write, through the same settings route and the same authority that
+-- already set the mapping (`PUT /api/v1/settings/repo-projects/{owner}/{repo}`), and it needed no
+-- table of its own for one nullable fact about a repository Dispatch already knew. Dispatch
+-- asked GitHub nothing: GitHub answered 404 for `GET /repos/sjawhar/legion/installation`, so the
+-- old name could not be read at all, and no rename could be discovered — only declared.
+--
+-- The check makes "a repository is not renamed to itself" a fact of the database and not only of
+-- the handler that wrote one, so direct SQL and a repair by hand are held to it too: that is
+-- the one cycle a single row can hold. The longer ones were the route's to refuse, and it did,
+-- by refusing a pair whose target was itself renamed and by refusing to rename a row another row
+-- already pointed at (api/repo_projects.go, putRepoProject, in the release that added the column) —
+-- so the canonical name of any repository was reached in one step.
+--
+-- Adding a nullable column with no default writes the catalog alone, so the statement holds
+-- repo_projects' ACCESS EXCLUSIVE lock for milliseconds and rewrites no row; the check is
+-- satisfied by every one of them, since each takes the null. repo_projects holds one row per
+-- mapped repository — tens, not millions — so even a verifying scan of it is immaterial. The
+-- release before this one neither reads nor writes the column and names its columns in every
+-- insert (api/repo_projects.go), so it keeps writing mappings against this schema while it still
+-- serves (`internal/dispatch/store/README.md`). Its identifier is the
+-- UTC moment it was written, as `migrationid` requires of every migration past the numbered
+-- series, which closed at 0161.
+--
+-- Dispatch compares repository names without case. Until a later release removed the rename pass,
+-- the canonical name was the new name of a repository's pair, else the name itself, over the pairs
+-- the server read once at boot. Pull request attribution, results reads, writers of
+-- `pull_request_heads`, the issue reference read (`GET /api/v1/issues/resolve`) and the CI reconcile
+-- read those pairs.
+--
+-- The listener publishes each GitHub envelope for a configured repository a second time under its
+-- former name (`ENVOY_GITHUB_REPOSITORY_RENAMES`, `cmd/listener/main.go`, `internal/ghrename`).
+-- The operator configured there each pair the rows held. From the release of
+-- `20261119000230_projects_default_repo` onward no route wrote `renamed_to`, and the server read
+-- the pairs once at boot until a later release removed the rename pass. After that, the column
+-- stayed with its table `repo_projects`, and no code of the server read or wrote either.
+--
+-- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:ce73196de02cd3b41c0f57ab1a89c9d03b80145ce7d39b617df9c040faa7fc24
+-- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:575309776e727e9b35e8991025c3de96cf2914f4a67d7ea0d1820f0a9383450d
+-- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:9bc0d7b08e6532862f013e0b38c7950b84cd4940846c881fca776d92c7812ab3
+alter table repo_projects
+  add column renamed_to text
+  check (renamed_to is null or renamed_to <> repo);

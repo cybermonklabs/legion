@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The description of `GET /api/v1/ci-reconcile/passes` in `schemas/dispatch-openapi.json` says
+  what `heads` and `heads_known` count beside a listener that writes no webhook mark: where the
+  process knows which listener ran in the last hour, the CI reconcile pass then takes up every
+  open head, stamped or not, so `heads_known` is the heads it took up and `heads` those it read
+  from GitHub whole.
+time: 2026-12-02T18:49:38Z
+custom:
+    Issue: INFRA-7278

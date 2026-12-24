@@ -1,0 +1,789 @@
+// private_project_documents_test.go holds the documents of a private project to the one rule of
+// who reads a project (access.Resolve): every route whose path names a document, by its id, by its
+// issue's or its project's slug, as one of an issue's or a project's documents, or as the target of
+// a mark, answers a caller that does not read the project as it answers a target that does not
+// exist. Every route under /artifacts/{id}, GET and PUT /api/v1/me/documents/{id}/read and the
+// marks of a document at /api/v2/me/marks/document/{id} do so by construction: the request reaches
+// its handler, whose read of the document by that id answers it as an id no document has, so every
+// refusal the handler makes before that read is the missing id's too. A path that names documents
+// by an issue's or a project's key is refused before its handler runs, where a missing key reaches
+// the handler, so it may still tell a hidden key from a missing one by a refusal the handler makes
+// before its read, of the body or the input; row security closes that, as it closes every read of
+// a private project's issue by its key. The reads of the reference graph whose query names a
+// document and a Define of a document answer such a document as a missing one too. The project's
+// owner and a person its access list names read it, a public project's document answers as before,
+// and an agent credential reads what its person sees and its list covers
+// (private_project_document_credentials_test.go): a broker token that lists the private project
+// reads it, one that lists another project does not, and a personal token, which lists none, reads
+// no private project. The document socket's tests, on the rig this file builds, are in
+// private_project_document_socket_test.go.
+package api
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+)
+
+const (
+	listedPerson     = "carol@example.com"
+	unlistedPerson   = "bob"
+	missingDocument  = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+	missingComment   = "3c1b2a90-8f7e-4d6c-9b5a-4e3f2d1c0b9a"
+	handbookQuestion = "handbookq"
+)
+
+type documentPlace struct {
+	project, issue, issueSlug, document, documentSlug, number string
+}
+
+var missingPlace = documentPlace{project: missingProject, issue: missingIssue, issueSlug: "spec", document: missingDocument, documentSlug: "handbook-md"}
+
+func (place documentPlace) path(pattern string) string {
+	key, slug := place.project, place.documentSlug
+	if strings.Contains(pattern, "/issues/{key}") {
+		key, slug = place.issue, place.issueSlug
+	}
+	number := cmp.Or(place.number, "1")
+	return strings.NewReplacer("{id}", place.document, "{key}", key, "{slug}", slug, "{block_id}", "b1",
+		"{number}", number, "{session_id}", "s1", "{point}", "x", "{kind}", "document").Replace(pattern)
+}
+
+func (place documentPlace) as(private, base documentPlace, extra string) *strings.Replacer {
+	pairs := []string{place.document, private.document, missingDocument, base.document, strings.ToUpper(missingDocument), strings.ToUpper(base.document),
+		missingIssue, private.issue, missingProject, private.project}
+	if from, to, ok := strings.Cut(extra, "="); ok {
+		pairs = append([]string{from, to}, pairs...)
+	}
+	return strings.NewReplacer(pairs...)
+}
+
+func (place documentPlace) address() string {
+	return "dispatch://" + place.project + "/artifact/" + place.documentSlug
+}
+
+func (place documentPlace) missingAs(comment string) *strings.Replacer {
+	return strings.NewReplacer(missingDocument, place.document, missingComment, comment, missingIssue, place.issue,
+		missingProject, place.project)
+}
+
+type privateDocumentRig struct {
+	*privateProjectRig
+	private, public documentPlace
+}
+
+func newPrivateDocumentRig(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *privateDocumentRig {
+	t.Helper()
+	rig := &privateDocumentRig{privateProjectRig: newPrivateProjectRig(t, serving, options...)}
+	rig.public = rig.place(t, brokerTestProject)
+	rig.private = rig.place(t, privateTestProject)
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+	seedMember(t, rig.database, rig.deps, listedPerson, "full", privateTestProject)
+	rig.makePrivate(t)
+	return rig
+}
+
+func (rig *privateDocumentRig) place(t *testing.T, project string) documentPlace {
+	t.Helper()
+	key := rig.issue(t, project, "The documents of "+project, map[string]any{"spec": "# Spec\n\nThe spec of " + project + ".\n"})
+	issue := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+key, nil, brokerTestPerson)
+	requireTaken(t, "read "+key, issue, http.StatusOK)
+	spec := dispatchRequest(t, rig.handler, http.MethodGet,
+		"/api/v1/artifacts/"+decodeBody[struct {
+			PrimaryArtifactID string `json:"primary_artifact_id"`
+		}](t, issue).PrimaryArtifactID, nil, brokerTestPerson)
+	requireTaken(t, "read "+key+"'s spec", spec, http.StatusOK)
+	document := createProjectDocument(t, rig.handler, project, "handbook.md", "# Handbook\n\nThe handbook of "+project+".\n\n:::ask{#"+
+		handbookQuestion+" urgency=\"med\" multiple=\"false\"}\nIs the handbook of "+project+" current?\n\n- Yes: It is.\n- No: It is not.\n:::\n")
+	return documentPlace{project: project, issue: key, issueSlug: decodeBody[struct {
+		Slug string `json:"slug"`
+	}](t, spec).Slug, document: document.ID, documentSlug: document.Slug}
+}
+
+// gate holds each such route on that row (sightPath), or the document check does (withinSeenDocument).
+func documentPathOf(route apiRoute) projectPath {
+	switch of := documentRowOf(route); {
+	case of == projectPathArtifact:
+		return of
+	case holdsSegments(route.Pattern, "/issues/{key}/artifacts"):
+		return projectPathIssue
+	case holdsSegments(route.Pattern, "/projects/{key}/artifacts"):
+		return projectPathProject
+	default:
+		return of
+	}
+}
+
+func namesADocument(route apiRoute) bool {
+	return route.IDs != nil && route.IDs.Kind == "artifact" || strings.Contains(route.Pattern, "/artifacts/{id}") ||
+		strings.Contains(route.Pattern, "/issues/{key}/artifacts") || strings.Contains(route.Pattern, "/projects/{key}/artifacts") ||
+		strings.Contains(route.Pattern, "/marks/{kind}/{id}")
+}
+
+func targetWildcard(route apiRoute) string {
+	if of := documentPathOf(route); of == projectPathIssue || of == projectPathProject {
+		return "key"
+	}
+	return "id"
+}
+
+type documentCaller struct {
+	name      string
+	present   func(*http.Request)
+	anonymous bool
+	body      string
+	session   string
+	refuses   map[string]apicode.Code
+	// person on such a write alone (withinProjectScope). On a write that names the document by
+	writesByIDAlone bool
+}
+
+func (rig *privateDocumentRig) deniedCallers(t *testing.T) []documentCaller {
+	t.Helper()
+	token := mintPersonalToken(t, rig.handler, unlistedPerson, "the unlisted person's token", nil).Token
+	return []documentCaller{
+		{name: "at a browser", present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", unlistedPerson) }},
+		{name: "by a personal token", present: func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }},
+		{name: "with no credential", present: func(*http.Request) {}, anonymous: true},
+	}
+}
+
+// id, as a target that resolves to nothing, 403 PROJECT_SCOPE (withinProjectScope); the document
+func (rig *privateDocumentRig) credentialCallers(t *testing.T) []documentCaller {
+	t.Helper()
+	const personScoped = "the unlisted person's person-scoped token"
+	held := personScopedTokenAnswer(rig.caller.jkt)
+	held.Person = unlistedPerson
+	rig.broker.Says(personScoped, held)
+	broker := func(token string) func(*http.Request) { return rig.presenting(t, token) }
+	shared := func(r *http.Request) { r.Header.Set("Authorization", "Bearer agent-token") }
+	refusing := func(code apicode.Code, routes ...string) map[string]apicode.Code {
+		refuses := map[string]apicode.Code{}
+		for _, route := range routes {
+			refuses[route] = code
+		}
+		return refuses
+	}
+	removals := []string{"DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}"}
+	restores := []string{"POST /api/v1/artifacts/{id}/restores", "POST /api/v2/artifacts/{id}/restores"}
+	namingNoWriter := refusing(apicode.ActorKind, restores...)
+	maps.Copy(namingNoWriter, refusing(apicode.OAuthScopeRequired, removals...))
+	const anotherSession = "a-session-the-token-did-not-prove"
+	return []documentCaller{
+		{name: "by an agent's broker token that names another project", present: broker(scopedToken), refuses: refusing(apicode.OAuthScopeRequired, removals...)},
+		{name: "by the unlisted person's broker token that names the private project", present: broker(rig.namingTokenOf(unlistedPerson)),
+			refuses: refusing(apicode.OAuthScopeRequired, removals...), writesByIDAlone: true},
+		{name: "by the deployment's shared session token naming its session", present: shared,
+			body: `{"actor":{"kind":"session","id":"abcdef0123456789"}}`, refuses: refusing(apicode.OAuthScopeRequired, removals...)},
+		{name: "by the deployment's shared session token naming no writer", present: shared, refuses: namingNoWriter},
+		{name: "by the person-scoped broker token, its session parameter naming another session", present: broker(personScoped),
+			session: anotherSession, refuses: refusing(apicode.ActorSessionMismatch, removals...)},
+		{name: "by the person-scoped broker token, its actor naming another session", present: broker(personScoped),
+			body: `{"actor":{"kind":"session","id":"` + anotherSession + `"}}`, refuses: refusing(apicode.ActorSessionMismatch, restores...)},
+	}
+}
+
+func (rig *privateDocumentRig) answer(caller documentCaller, method, target, body, key string) *httptest.ResponseRecorder {
+	return rig.answerOn(rig.handler, caller, method, target, body, key)
+}
+
+func (rig *privateDocumentRig) answerOn(handler http.Handler, caller documentCaller, method, target, body, key string) *httptest.ResponseRecorder {
+	if body == "" && method != http.MethodGet {
+		body = caller.body
+	}
+	if caller.session != "" {
+		separator := "?"
+		if strings.Contains(target, "?") {
+			separator = "&"
+		}
+		target += separator + "session=" + url.QueryEscape(caller.session)
+	}
+	request := httptest.NewRequest(method, target, strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	caller.present(request)
+	if key != "" {
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+func hiddenAnswerFault(hidden, missing, notFound *httptest.ResponseRecorder, asMissing, asNotFound *strings.Replacer, byID bool) (fault string, residual bool) {
+	toMissing := answerDifferences(hidden, missing, asMissing)
+	if len(toMissing) == 0 {
+		return "", false
+	}
+	if byID {
+		return strings.Join(toMissing, "; "), false
+	}
+	strip := func(answer *httptest.ResponseRecorder) string {
+		return readTimeField.ReplaceAllString(answer.Body.String(), "")
+	}
+	if missing.Code == notFound.Code && asMissing.Replace(strip(missing)) == asNotFound.Replace(strip(notFound)) {
+		return strings.Join(toMissing, "; "), false
+	}
+	var toNotFound []string
+	if hidden.Code != notFound.Code || strip(hidden) != asNotFound.Replace(strip(notFound)) {
+		toNotFound = append(toNotFound, fmt.Sprintf("answers %d %s, and a missing one %d %s for a request the route takes",
+			hidden.Code, strings.TrimSpace(hidden.Body.String()), notFound.Code, strings.TrimSpace(notFound.Body.String())))
+	}
+	toNotFound = append(toNotFound, headerDifferences(hidden, missing, asMissing)...)
+	if len(toNotFound) == 0 {
+		return "", true
+	}
+	return fmt.Sprintf("%s; and as a missing target refused for its input: %s", strings.Join(toMissing, "; "), strings.Join(toNotFound, "; ")), false
+}
+
+func publicAnswerFault(public, missing *httptest.ResponseRecorder, as *strings.Replacer) string {
+	return strings.Join(answerDifferences(public, missing, as), "; ")
+}
+
+// TestAPrivateProjectsDocumentAnswersAsAMissingOne: each GET of the table that names a document,
+// test hooks out, answers the unlisted person - at a browser and by their personal token -, a
+// request with no credential and each agent credential that does not read the private project
+// (credentialCallers) a read of the private project's document as it answers a read of a document,
+// an issue or a project that does not exist: the status, every header and the body, once the
+// missing target is read as the private one in them (answerDifferences). Each is read plainly and
+// with a query value the route refuses or ignores (include_deleted=x), and a route that names a
+// version by number with version 0 too. A route whose path names the document by its id answers
+// every input exactly as for a missing id, whatever it refuses before it reads the document; one
+// that names it by its issue's or its project's key may answer an input a missing target is refused
+// for before it is read with that route's refusal of a missing target instead (hiddenAnswerFault),
+// a residual row security closes. A request with no credential is answered for the public
+// project's document as for a missing one too. A route whose path names the document by its id is
+// read with the id in each of documentIDSpellings, so no spelling tells a private document from a
+// missing one.
+// If this test fails because it is brittle, delete it.
+func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	callers := append(rig.deniedCallers(t), rig.credentialCallers(t)...)
+	compared, residuals := 0, 0
+	for _, caller := range callers {
+		for _, route := range (&server{}).routes() {
+			if route.Method != http.MethodGet || !namesADocument(route) {
+				continue
+			}
+			spellings := documentIDSpellings
+			if !strings.Contains(route.Pattern, "{id}") {
+				spellings = documentIDSpellings[:1]
+			}
+			inputs := []struct{ name, number, query string }{{"plainly", "1", ""}, {"with include_deleted=x", "1", "?include_deleted=x"}}
+			if strings.Contains(route.Pattern, "{number}") {
+				inputs = append(inputs, struct{ name, number, query string }{"at version 0", "0", ""})
+			}
+			notFound := rig.answer(callers[0], route.Method, missingPlace.path(route.Pattern), "", "")
+			for _, spelling := range spellings {
+				for _, input := range inputs {
+					compared++
+					name := route.Method + " " + route.Pattern + " " + input.name + ", the id in " + spelling.name + ", " + caller.name
+					private, public, missing := rig.private, rig.public, missingPlace
+					private.document, public.document, missing.document = spelling.spell(rig.private.document), spelling.spell(rig.public.document), spelling.spell(missingDocument)
+					private.number, public.number, missing.number = input.number, input.number, input.number
+					hidden := rig.answer(caller, route.Method, private.path(route.Pattern)+input.query, "", "")
+					answer := rig.answer(caller, route.Method, missing.path(route.Pattern)+input.query, "", "")
+					fault, residual := hiddenAnswerFault(hidden, answer, notFound, missing.as(private, rig.private, ""), missingPlace.as(private, rig.private, ""),
+						targetWildcard(route) == "id")
+					if residual {
+						residuals++
+					}
+					if fault != "" {
+						t.Errorf("%s: the private project's document %s", name, fault)
+					}
+					if !caller.anonymous {
+						continue
+					}
+					shown := rig.answer(caller, route.Method, public.path(route.Pattern)+input.query, "", "")
+					if fault := publicAnswerFault(shown, answer, missing.as(public, rig.public, "")); fault != "" {
+						t.Errorf("%s: the public project's document %s", name, fault)
+					}
+				}
+			}
+		}
+	}
+	if compared == 0 {
+		t.Fatal("compared no GET route that names a document")
+	}
+	t.Logf("compared %d GET reads of routes that name a document, %d of them answered as a missing target refused for its input", compared, residuals)
+}
+
+var documentIDSpellings = []struct {
+	name  string
+	spell func(string) string
+}{
+	{"its canonical spelling", func(id string) string { return id }},
+	{"upper case", strings.ToUpper},
+	{"a hyphen after every four digits", hyphenatedEveryFour},
+	{"braces", func(id string) string { return "{" + id + "}" }},
+	{"32 hex digits", func(id string) string { return strings.ReplaceAll(id, "-", "") }},
+	{"a urn:uuid: prefix", func(id string) string { return "urn:uuid:" + id }},
+}
+
+// TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne: each write of the table that names a
+// document, test hooks out, answers the unlisted person - at a browser and by their personal token
+// -, a request with no credential and each agent credential that does not read the private project
+// (credentialCallers) a write to the private project's document as the same write to a document, an
+// issue or a project that does not exist (answerDifferences), with each of its bodies: the write's
+// probe body, a malformed one its handler or its decoder refuses, where the probe body is one the
+// handler refuses first a body it takes (validBodies), and the body the credential's own write
+// carries where it carries one (documentCaller.body). A route whose path names the
+// document by its id answers each body exactly as for a missing id, whatever it refuses before it
+// reads the document; one that names it by its issue's or its project's key may answer a body a
+// missing target is refused for before it is read with that route's refusal of a missing target
+// instead (hiddenAnswerFault), a residual row security closes. A request with no credential is
+// answered for the public project's document as for a missing one too; it is sent with no
+// Idempotency-Key, which the keyed layer would refuse before anything else for want of a caller.
+// Every other write is sent with an
+// Idempotency-Key, and the hidden write is sent again under its key: the keyed layer stores the
+// refusal, so the replay is the same answer. A route whose path names the document by its id is
+// written with the id in each of documentIDSpellings. A caller whose writes answer a hidden
+// document as a missing one by its id alone (documentCaller.writesByIDAlone) is sent those routes
+// alone.
+// If this test fails because it is brittle, delete it.
+func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	callers := append(rig.deniedCallers(t), rig.credentialCallers(t)...)
+	compared, residuals := 0, 0
+	for sent, caller := range callers {
+		for index, route := range (&server{}).routes() {
+			if route.Method == http.MethodGet || !namesADocument(route) || caller.writesByIDAlone && !readsDocumentByID(route, documentPathOf(route)) {
+				continue
+			}
+			name := route.Method + " " + route.Pattern
+			bodies := []string{string(routeProbeBody(route)), "{"}
+			taken, hasTaken := validBodies[name]
+			if hasTaken {
+				bodies = append(bodies, taken)
+			}
+			if caller.body != "" {
+				bodies = append(bodies, caller.body)
+			}
+			spellings := documentIDSpellings
+			if !strings.Contains(route.Pattern, "{id}") {
+				spellings = documentIDSpellings[:1]
+			}
+			notFoundKey := fmt.Sprintf("not-found-%d-%d", sent, index)
+			notFound := rig.answer(callers[0], route.Method, missingPlace.path(route.Pattern), cmp.Or(taken, string(routeProbeBody(route))), notFoundKey)
+			for written, body := range bodies {
+				for spelled, spelling := range spellings {
+					compared++
+					private, public, missing := rig.private, rig.public, missingPlace
+					private.document, public.document, missing.document = spelling.spell(rig.private.document), spelling.spell(rig.public.document), spelling.spell(missingDocument)
+					hiddenKey, missingKey := "", ""
+					if !caller.anonymous {
+						hiddenKey = fmt.Sprintf("hidden-write-%d-%d-%d-%d", sent, index, written, spelled)
+						missingKey = fmt.Sprintf("missing-write-%d-%d-%d-%d", sent, index, written, spelled)
+					}
+					hidden := rig.answer(caller, route.Method, private.path(route.Pattern), body, hiddenKey)
+					answer := rig.answer(caller, route.Method, missing.path(route.Pattern), body, missingKey)
+					keys := ""
+					if !caller.anonymous {
+						keys = missingKey + "=" + hiddenKey
+					}
+					fault, residual := hiddenAnswerFault(hidden, answer, notFound, missing.as(private, rig.private, keys),
+						missingPlace.as(private, rig.private, notFoundKey+"="+hiddenKey), targetWildcard(route) == "id")
+					if residual {
+						residuals++
+					}
+					if fault != "" {
+						t.Errorf("%s with %s, the id in %s, %s: the private project's document %s", name, body, spelling.name, caller.name, fault)
+					}
+					if caller.anonymous {
+						shown := rig.answer(caller, route.Method, public.path(route.Pattern), body, "")
+						if fault := publicAnswerFault(shown, answer, missing.as(public, rig.public, "")); fault != "" {
+							t.Errorf("%s with %s, the id in %s, %s: the public project's document %s", name, body, spelling.name, caller.name, fault)
+						}
+						continue
+					}
+					if replay := rig.answer(caller, route.Method, private.path(route.Pattern), body, hiddenKey); replay.Code != hidden.Code ||
+						replay.Body.String() != hidden.Body.String() {
+						t.Errorf("%s with %s, the id in %s, %s: the hidden write's replay under its key answers %d %s, want its first answer %d %s",
+							name, body, spelling.name, caller.name, replay.Code, strings.TrimSpace(replay.Body.String()), hidden.Code,
+							strings.TrimSpace(hidden.Body.String()))
+					}
+				}
+			}
+		}
+	}
+	if compared == 0 {
+		t.Fatal("compared no write that names a document")
+	}
+	t.Logf("compared %d writes that name a document, %d of them answered as a missing target refused for its body", compared, residuals)
+}
+
+var validBodies = map[string]string{
+	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":           `{"text_sha256":"0000"}`,
+	"POST /api/v1/artifacts/{id}/versions":                         `{"summary":"A named version"}`,
+	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": `{"prevented_by":[],"dry_run":true}`,
+	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":          `{"summary":"A named version"}`,
+	"PUT /api/v1/me/documents/{id}/read":                           `{"version":1}`,
+	"POST /api/v1/projects/{key}/artifacts":                        `{"name":"notes.md","content":"# Notes\n"}`,
+	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":        `{"summary":"A named version"}`,
+}
+
+func answerDifferences(hidden, missing *httptest.ResponseRecorder, private *strings.Replacer) []string {
+	var differences []string
+	hiddenBody, missingBody := readTimeField.ReplaceAllString(hidden.Body.String(), ""), readTimeField.ReplaceAllString(missing.Body.String(), "")
+	if hidden.Code != missing.Code || hiddenBody != private.Replace(missingBody) {
+		differences = append(differences, fmt.Sprintf("answers %d %s, and a missing one %d %s, want one answer",
+			hidden.Code, strings.TrimSpace(hidden.Body.String()), missing.Code, strings.TrimSpace(missing.Body.String())))
+	}
+	return append(differences, headerDifferences(hidden, missing, private)...)
+}
+
+func headerDifferences(hidden, missing *httptest.ResponseRecorder, private *strings.Replacer) []string {
+	var differences []string
+	sameBody := hidden.Body.String() == missing.Body.String()
+	keys := map[string]bool{}
+	for key := range hidden.Header() {
+		keys[key] = true
+	}
+	for key := range missing.Header() {
+		keys[key] = true
+	}
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		if key == "Etag" && !sameBody {
+			continue
+		}
+		got, want := strings.Join(hidden.Header().Values(key), ", "), private.Replace(strings.Join(missing.Header().Values(key), ", "))
+		if got != want {
+			differences = append(differences, fmt.Sprintf("answers the header %s %q, and a missing one %q, want one answer", key, got, want))
+		}
+	}
+	return differences
+}
+
+var readTimeField = regexp.MustCompile(`"as_of":"[^"]*"`)
+
+var graphDocumentReads = []string{
+	"/api/v1/references?to={document}",
+	"/api/v1/references?from={document}",
+	"/api/v1/references?to={block}",
+	"/api/v1/references?from={spec}",
+	"/api/v2/references?to={document}",
+	"/api/v2/references?from={block}",
+	"/api/v1/reference-targets?ref={document}&ref={block}&ref={spec}",
+	"/api/v2/reference-targets?ref={document}&ref={block}",
+	"/api/v1/block-links?from={document}&to={spec}",
+	"/api/v2/block-links?from={spec}&to={document}",
+	"/api/v1/references/questions?kind=artifact&id={id}",
+	"/api/v1/references/questions?kind=comment&id={comment}",
+	"/api/v2/asks?source=artifact:{id}",
+	"/api/v2/asks?source=comment:{comment}",
+}
+
+// TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne: each read of the reference graph
+// whose query names a document (graphDocumentReads) answers the unlisted person, at a browser and
+// by a personal token, a private project's document exactly as it answers a document that does not
+// exist (answerDifferences). The owner and the listed person read the private project's document,
+// and the unlisted person reads the public project's, each with an answer that is not a missing
+// document's.
+func TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	awaitSettled(t, rig.database, rig.private.document, rig.public.document)
+	commentOn := func(place documentPlace) string {
+		t.Helper()
+		written := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+place.document+"/comments",
+			map[string]any{"body": "A note on the handbook of " + place.project + "."}, brokerTestPerson)
+		requireTaken(t, "comment on "+place.project+"'s handbook", written, http.StatusCreated)
+		return decodeBody[model.Comment](t, written).ID
+	}
+	comments := map[string]string{rig.private.project: commentOn(rig.private), rig.public.project: commentOn(rig.public),
+		missingPlace.project: missingComment}
+	target := func(place documentPlace, pattern string) string {
+		return strings.NewReplacer(
+			"{document}", url.QueryEscape(place.address()),
+			"{block}", url.QueryEscape(place.address()+"#b-"+handbookQuestion),
+			"{spec}", url.QueryEscape("dispatch://"+place.issue+"/spec"),
+			"{id}", place.document,
+			"{comment}", comments[place.project],
+		).Replace(pattern)
+	}
+	for _, pattern := range graphDocumentReads {
+		for _, caller := range rig.deniedCallers(t) {
+			hidden := rig.answer(caller, http.MethodGet, target(rig.private, pattern), "", "")
+			missing := rig.answer(caller, http.MethodGet, target(missingPlace, pattern), "", "")
+			for _, difference := range answerDifferences(hidden, missing, rig.private.missingAs(comments[rig.private.project])) {
+				t.Errorf("GET %s, %s: the private project's document %s", pattern, caller.name, difference)
+			}
+		}
+		missing := dispatchRequest(t, rig.handler, http.MethodGet, target(missingPlace, pattern), nil, unlistedPerson)
+		missingBody := readTimeField.ReplaceAllString(missing.Body.String(), "")
+		for _, reader := range []struct {
+			who   string
+			place documentPlace
+			login string
+		}{
+			{"the private project's owner", rig.private, brokerTestPerson},
+			{"the person its access list names", rig.private, listedPerson},
+			{"the unlisted person, for the public project's document,", rig.public, unlistedPerson},
+		} {
+			read := dispatchRequest(t, rig.handler, http.MethodGet, target(reader.place, pattern), nil, reader.login)
+			if read.Code == missing.Code && readTimeField.ReplaceAllString(read.Body.String(), "") ==
+				reader.place.missingAs(comments[reader.place.project]).Replace(missingBody) {
+				t.Errorf("GET %s: %s is answered as for a missing document: %d %s", pattern, reader.who, read.Code, strings.TrimSpace(read.Body.String()))
+			}
+		}
+	}
+}
+
+// TestAQuestionMapTagAnswersAsAMissingDocumentOnceItsReaderLeavesTheProject: a reader's sealed ETag
+// of a document's question map answers 304 while they read the document's project, and once they no
+// longer do the same If-None-Match is answered exactly as the read of a document that does not exist
+// (answerDifferences), with no 304. The listed person is taken off the private project's list,
+// which also moves the project's revision every tag of its documents seals; the unlisted person,
+// a full member who reads the public project, is made a restricted member, which moves no revision,
+// so the owner's tag of the public project's document still answers 304 after it and the refusal
+// is the check of the project's rule alone.
+func TestAQuestionMapTagAnswersAsAMissingDocumentOnceItsReaderLeavesTheProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	awaitSettled(t, rig.database, rig.private.document, rig.public.document)
+	questions := func(document, login, tag string) *httptest.ResponseRecorder {
+		request := newDispatchRequest(t, http.MethodGet, "/api/v1/references/questions?kind=artifact&id="+document, nil, login)
+		if tag != "" {
+			request.Header.Set("If-None-Match", tag)
+		}
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, request)
+		return response
+	}
+	tagOf := func(place documentPlace, login string) string {
+		t.Helper()
+		read := questions(place.document, login, "")
+		tag := read.Header().Get("ETag")
+		if read.Code != http.StatusOK || tag == "" {
+			t.Fatalf("%s reads %s's document's question map %d with ETag %q, want 200 and a tag", login, place.project, read.Code, tag)
+		}
+		if again := questions(place.document, login, tag); again.Code != http.StatusNotModified {
+			t.Fatalf("%s's tag of %s's document answers %d, want 304", login, place.project, again.Code)
+		}
+		return tag
+	}
+	listedTag, unlistedTag, ownerTag := tagOf(rig.private, listedPerson), tagOf(rig.public, unlistedPerson), tagOf(rig.public, brokerTestPerson)
+	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson,
+			model.Actor{Kind: "user", ID: brokerTestPerson})
+		return err
+	})
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "restricted", "")
+	if owned := questions(rig.public.document, brokerTestPerson, ownerTag); owned.Code != http.StatusNotModified {
+		t.Fatalf("the owner's tag of the public project's document answers %d after the unlisted person is made restricted, want 304", owned.Code)
+	}
+	for _, reader := range []struct {
+		who, login, tag string
+		place           documentPlace
+	}{
+		{"the person taken off the private project's list", listedPerson, listedTag, rig.private},
+		{"the person made a restricted member", unlistedPerson, unlistedTag, rig.public},
+	} {
+		hidden, missing := questions(reader.place.document, reader.login, reader.tag), questions(missingDocument, reader.login, reader.tag)
+		for _, difference := range answerDifferences(hidden, missing, reader.place.missingAs(missingComment)) {
+			t.Errorf("%s's tag of %s's document's question map: %s", reader.who, reader.place.project, difference)
+		}
+	}
+}
+
+// TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument: PATCH /api/v2/me/marks, whose body
+// names each mark's target, answers the unlisted person's mark of a private project's document,
+// alone or after a mark it may write, exactly as the mark of a document that does not exist, and
+// writes no mark of it; the owner and the listed person mark it.
+func TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	marks := func(documents ...string) map[string]any {
+		items := []map[string]any{}
+		for _, document := range documents {
+			items = append(items, map[string]any{"kind": "document", "id": document, "read_version": 1})
+		}
+		return map[string]any{"items": items}
+	}
+	for _, order := range []struct {
+		name            string
+		hidden, missing map[string]any
+	}{
+		{"alone", marks(rig.private.document), marks(missingDocument)},
+		{"after the public project's document", marks(rig.public.document, rig.private.document), marks(rig.public.document, missingDocument)},
+		{"in upper case", marks(strings.ToUpper(rig.private.document)), marks(strings.ToUpper(missingDocument))},
+		{"with a hyphen after every four digits", marks(hyphenatedEveryFour(rig.private.document)), marks(hyphenatedEveryFour(missingDocument))},
+	} {
+		hidden := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks", order.hidden, unlistedPerson)
+		missing := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks", order.missing, unlistedPerson)
+		for _, difference := range answerDifferences(hidden, missing, rig.private.missingAs(missingComment)) {
+			t.Errorf("PATCH /api/v2/me/marks naming the private project's document %s: %s", order.name, difference)
+		}
+	}
+	if written := countRows(t, rig.database, `select count(*) from user_document_reads where artifact_id = $1::uuid`, rig.private.document); written != 0 {
+		t.Errorf("the refused marks wrote %d read marks of the private project's document, want none", written)
+	}
+	for _, login := range []string{brokerTestPerson, listedPerson} {
+		marked := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks", marks(rig.private.document), login)
+		requireTaken(t, login+" marks the private project's document", marked, http.StatusOK)
+	}
+}
+
+// TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument: a Define of words in a document,
+// named by its id, answers the unlisted person a private project's document exactly as a document
+// that does not exist, before any model call, at both versions; the owner's Define of it is not
+// refused as one.
+// If this test fails because it is brittle, delete it.
+func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) {
+	t.Parallel()
+	stand := modeltest.New(t)
+	rig := newPrivateDocumentRig(t, testServerOptions{
+		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+	})
+	define := func(path, document, login string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, rig.handler, http.MethodPost, path, map[string]any{"document": document, "words": []string{"handbook"}}, login)
+	}
+	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
+		before := len(stand.Requests())
+		hidden, missing := define(path, rig.private.document, unlistedPerson), define(path, missingDocument, unlistedPerson)
+		for _, difference := range answerDifferences(hidden, missing, rig.private.missingAs(missingComment)) {
+			t.Errorf("POST %s of the private project's document: %s", path, difference)
+		}
+		if asked := len(stand.Requests()) - before; asked != 0 {
+			t.Errorf("POST %s of the private project's document asked the model %d times, want none", path, asked)
+		}
+		owned := wantStatus(t, "the owner's Define of the private document",
+			define(path, rig.private.document, brokerTestPerson), http.StatusCreated)
+		id := decodeBody[definitionRead](t, owned).ID
+		pollUntil(t, 20*time.Second, "the owner's Define completes before the next privacy check", func() bool {
+			read := dispatchRequest(t, rig.handler, http.MethodGet, path+"/"+id, nil, brokerTestPerson)
+			return read.Code == http.StatusOK && decodeBody[definitionRead](t, read).State != definitionDefining
+		})
+	}
+}
+
+type definitionStreamRecorder struct {
+	*httptest.ResponseRecorder
+	onFirstFrame func()
+}
+
+func (w *definitionStreamRecorder) Flush() {
+	w.ResponseRecorder.Flush()
+	if w.onFirstFrame != nil {
+		after := w.onFirstFrame
+		w.onFirstFrame = nil
+		after()
+	}
+}
+
+func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.T) {
+	t.Parallel()
+	stand := modeltest.New(t)
+	rig := newPrivateDocumentRig(t, testServerOptions{
+		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+	})
+	const path = "/api/v1/definitions"
+	const key = "define-before-project-revocation"
+	input := map[string]any{"document": rig.private.document, "words": []string{"handbook"}}
+	posted := wantStatus(t, "the listed person's Define",
+		keyedRequest(t, rig.handler, http.MethodPost, path, input, listedPerson, key), http.StatusCreated)
+	id := decodeBody[definitionRead](t, posted).ID
+	target := path + "/" + id
+	wantStatus(t, "the listed person subscribes", dispatchRequest(t, rig.handler, http.MethodGet, target+"/stream", nil, listedPerson), http.StatusOK)
+	writeDraft := func(meaning string) {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(t.Context(), `update definitions set finished_at = null, heartbeat_at = now(),
+			draft = jsonb_build_object('definitions', jsonb_build_array(jsonb_build_object('words', 'handbook', 'meaning', $2::text)))
+			where id = $1`, id, meaning); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeDraft("first visible draft")
+	stream := &definitionStreamRecorder{ResponseRecorder: httptest.NewRecorder(), onFirstFrame: func() {
+		accessWrite(t, rig.database, "revoke the reader's project access", func(tx pgx.Tx) error {
+			_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson,
+				model.Actor{Kind: "user", ID: brokerTestPerson})
+			return err
+		})
+		writeDraft("draft after revocation")
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target+"/stream", nil)
+	request.Header.Set("X-Dispatch-User", listedPerson)
+	rig.handler.ServeHTTP(stream, request)
+	body := stream.Body.String()
+	if !strings.Contains(body, "first visible draft") || strings.Contains(body, "draft after revocation") {
+		t.Errorf("the open stream must stop showing drafts at revocation, got %q", body)
+	}
+	wantStatus(t, "the removed person cannot read the document",
+		dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+rig.private.document, nil, listedPerson), http.StatusNotFound)
+	for _, url := range []string{target + "/stream", target} {
+		wantStatus(t, "the removed person cannot read "+url,
+			dispatchRequest(t, rig.handler, http.MethodGet, url, nil, listedPerson), http.StatusNotFound)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update definitions set heartbeat_at = now() - interval '20 seconds' where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, "the removed person cannot resume the old Define",
+		keyedRequest(t, rig.handler, http.MethodPost, path, input, listedPerson, key), http.StatusNotFound)
+	if attempts := countRows(t, rig.database, `select attempts from definitions where id = $1`, id); attempts != 1 {
+		t.Errorf("denied resumption changed the attempt count from 1 to %d", attempts)
+	}
+	listed := wantStatus(t, "read the removed person's definition list",
+		dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/me/definitions", nil, listedPerson), http.StatusOK)
+	if strings.Contains(listed.Body.String(), id) {
+		t.Errorf("the list includes the removed person's private definition")
+	}
+}
+
+// TestABlockPrefixOfAPrivateProjectsDocumentAnswersAsAMissingDocument: a block written as the
+// prefix of a block id (8 hex digits and more, which the prefix layer looks up among the document's
+// blocks) on a private project's document answers the unlisted person exactly as the same block
+// prefix on a document that does not exist (answerDifferences), at each block read and at the
+// block's keep, sent with no body and with one, and with the document's id in each of
+// documentIDSpellings, so the prefix layer's lookup of the document's blocks tells that
+// person nothing of the document. A body the keep refuses before it reads the document, no body at
+// all, is refused for the hidden document exactly as for the missing one: the keep's handler reads
+// the hidden document as a missing one.
+func TestABlockPrefixOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	const blockPrefix = "0123abcd"
+	for _, spelling := range documentIDSpellings {
+		private, missing := rig.private, missingPlace
+		private.document, missing.document = spelling.spell(rig.private.document), spelling.spell(missingDocument)
+		as := strings.NewReplacer(missing.document, private.document, missingDocument, rig.private.document)
+		for _, request := range []struct {
+			method, pattern string
+			body            any
+		}{
+			{http.MethodGet, "/api/v1/artifacts/{id}/blocks/" + blockPrefix, nil},
+			{http.MethodGet, "/api/v2/artifacts/{id}/blocks/" + blockPrefix, nil},
+			{http.MethodPost, "/api/v1/artifacts/{id}/blocks/" + blockPrefix + "/keep", nil},
+			{http.MethodPost, "/api/v1/artifacts/{id}/blocks/" + blockPrefix + "/keep", map[string]string{"text_sha256": "0000"}},
+		} {
+			hidden := dispatchRequest(t, rig.handler, request.method, private.path(request.pattern), request.body, unlistedPerson)
+			answer := dispatchRequest(t, rig.handler, request.method, missing.path(request.pattern), request.body, unlistedPerson)
+			if differences := answerDifferences(hidden, answer, as); len(differences) > 0 {
+				t.Errorf("%s %s with %v, the id in %s: the private project's document %s", request.method, request.pattern, request.body, spelling.name,
+					strings.Join(differences, "; "))
+			}
+		}
+	}
+}

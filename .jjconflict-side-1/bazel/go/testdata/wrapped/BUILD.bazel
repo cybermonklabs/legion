@@ -1,0 +1,35 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/sh:defs.bzl", "harness_test")
+load(":contract.bzl", "wrapper_contract_tests")
+
+wrapper_contract_tests()
+
+harness_test(
+    name = "service_deadline_test",
+    size = "small",
+    src = "service.test.sh",
+    args = [
+        "timed",
+        "forwarded",
+    ],
+    deadline = 45,
+    env = {"SERVICE_TEST_USER_ENV": "kept"},
+    services = ["postgres"],
+)
+
+harness_test(
+    name = "no_exit_service_test",
+    size = "small",
+    src = "service.test.sh",
+    args = [
+        "untimed",
+        "forwarded",
+    ],
+    env = {"SERVICE_TEST_USER_ENV": "kept"},
+    services = ["postgres"],
+)
+
+sh_binary(
+    name = "check",
+    srcs = ["check.sh"],
+)

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  When Dispatch refuses a card moved on a project's Board with Shift+J, Shift+K, Shift+H or
+  Shift+L, the card goes back to where it was and the keyboard focus goes back with it, so the
+  next key acts on the same card. The focus used to be left on the page, or on the Icebox or Done
+  rail the card was moved into. A focus moved off the card before the refusal stays where it was
+  put, and a reader who scrolled while the move's answer was out is not scrolled back to the
+  card. While such a move's answer is out, hiding Icebox and Done in another tab moves the focus
+  from a card the move put there to its rail.
+time: 2026-12-17T21:15:08Z
+custom:
+  Issue: INFRA-8126

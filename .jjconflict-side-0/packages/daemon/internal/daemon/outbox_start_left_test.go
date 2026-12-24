@@ -1,0 +1,156 @@
+package daemon
+
+import (
+	"context"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+const startLeftLine = "outbox start serves a phase or a run the issue left before its claim was brought back; it starts no process for it"
+
+const startLeftBound = 30 * time.Second
+
+func startLeftWithin[T any](t *testing.T, what string, wait func() T) T {
+	t.Helper()
+	done := make(chan T, 1)
+	go func() { done <- wait() }()
+	return testwait.ReceiveWithin(t, testwait.Bounded(t, startLeftBound, time.Second), what, "the claim's machine has not ended its decision", done)
+}
+
+func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		claim supervise.Claim
+	}{
+		{"a spawn of a queued claim", supervise.Claim{State: supervise.StateQueued}},
+		{"a resume by rule of a claim the daemon suspended", supervise.Claim{State: supervise.StateSuspended, Generation: 1,
+			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl", SuspendedBy: supervise.SuspendedByDaemon}},
+		{"a retry of a failed claim", supervise.Claim{State: supervise.StateFailed, Generation: 1,
+			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
+			Failure: "launch failures ran out", FailureCause: supervise.CauseNeverRegistered, FailedAt: time.Now().UTC()}},
+		{"a retry of a retired claim", supervise.Claim{State: supervise.StateRetired, Generation: 1,
+			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+			putOutboxIssue(t, pool, records, issue)
+			openTree(t, pool, "LEGION", issue.Tree)
+			holdSlot(t, pool, issue.Key)
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+
+			daemonStands := (&workflowRuntime{pool: pool, records: records}).stepStands
+			var mu sync.Mutex
+			var judged []supervise.Delivery
+			sup.deps.StepStands = func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+				mu.Lock()
+				first := len(judged) == 0
+				judged = append(judged, d)
+				mu.Unlock()
+				if first {
+					moved := issue
+					moved.Phase = phase.Testing
+					if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+						_, err := seedIssueAt(ctx, tx, records, moved, moved.Phase)
+						return err
+					}); err != nil {
+						return false, err
+					}
+				}
+				return daemonStands(ctx, c, d)
+			}
+
+			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+			before := tc.claim
+			before.Token, before.Project, before.Tree, before.Issue, before.Role = token, "legion", issue.Tree, issue.Key, claim.RoleImplementer
+			machine, _, err := createPinnedForTest(t, sup, ctx, before, "")
+			if err != nil {
+				t.Fatalf("create the implementer claim %s: %v", before.State, err)
+			}
+
+			var logged testlog.Buffer
+			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
+				supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
+				acts: outboxActs{
+					provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+					},
+				},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+			}
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
+				Role: claim.RoleImplementer, Generation: issue.Generation, Phase: issue.Phase, Task: "Implement LEGION-208."}, time.Now()))
+
+			if err := startLeftWithin(t, "the outbox's run of the start row", func() error { return runner.RunOnce(ctx) }); err != nil {
+				t.Fatalf("run the start row: %v", err)
+			}
+			startLeftWithin(t, "the end of the implementer machine's decisions", func() struct{} {
+				machine.Wait()
+				return struct{}{}
+			})
+
+			mu.Lock()
+			asked := append([]supervise.Delivery(nil), judged...)
+			mu.Unlock()
+			if len(asked) == 0 || asked[0].Phase != phase.Implementing || asked[0].Generation != issue.Generation {
+				t.Fatalf("the machine judged %+v, want the start judged first for implementing on run %d", asked, issue.Generation)
+			}
+			kept, attempts, lastError := superviseRowsOf(t, pool, issue.Key)
+			lines := logged.String()
+			if kept != 0 || strings.Count(lines, startLeftLine) != 1 || strings.Contains(lines, "outbox row failed") ||
+				strings.Contains(lines, "cyber_policy") {
+				t.Fatalf("the start row the machine refused left %d start rows (attempts %d, last error %q), wrote the finish line %d times and a failure line %t; "+
+					"want the row ended once with its line, kept for no retry and recorded as no refused retry. Log:\n%s",
+					kept, attempts, lastError, strings.Count(lines, startLeftLine), strings.Contains(lines, "outbox row failed"), lines)
+			}
+			if started := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")); started != 0 {
+				t.Fatalf("the runtime started %d processes for a start the issue left, want none", started)
+			}
+			got := startLeftWithin(t, "the implementer's claim, read through its machine's lock", machine.Claim)
+			if got.State != before.State || got.SuspendedBy != before.SuspendedBy || got.Failure != before.Failure || got.Session != before.Session {
+				t.Fatalf("the claim after the refused start = %s by %q, failure %q, session %q; want it as it was: %s by %q, failure %q, session %q",
+					got.State, got.SuspendedBy, got.Failure, got.Session, before.State, before.SuspendedBy, before.Failure, before.Session)
+			}
+		})
+	}
+}
+
+func superviseRowsOf(t *testing.T, pool *store.Pool, issue string) (int, int, string) {
+	t.Helper()
+	ctx := context.Background()
+	var kept int
+	if err := pool.QueryRow(ctx, "select count(*) from outbox where issue = $1 and kind = $2", issue, string(record.OutboxKindSupervise)).Scan(&kept); err != nil {
+		t.Fatalf("count the supervise rows of %s: %v", issue, err)
+	}
+	if kept == 0 {
+		return 0, 0, ""
+	}
+	var attempts int
+	var lastError *string
+	if err := pool.QueryRow(ctx, "select attempts, last_error from outbox where issue = $1 and kind = $2 order by id desc limit 1",
+		issue, string(record.OutboxKindSupervise)).Scan(&attempts, &lastError); err != nil {
+		t.Fatalf("read the supervise row of %s: %v", issue, err)
+	}
+	if lastError == nil {
+		return kept, attempts, ""
+	}
+	return kept, attempts, *lastError
+}

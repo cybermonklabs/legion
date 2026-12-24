@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch's Legion facts consumer reads observations in index order and reads plan tuples once per node instead of once per version.
+  Its session and filing reads use three new indexes, built concurrently during startup.
+  Each pass logs its start, duration, failure state, committed events and event cursor.
+  The log also records the maximum event age at each page's commit.
+  The database seed now includes Legion observations, plans, runs, titled sessions, facts and filings for pass measurements.
+time: 2026-12-05T18:15:23Z
+custom:
+  Issue: legion-facts-bounded-reads

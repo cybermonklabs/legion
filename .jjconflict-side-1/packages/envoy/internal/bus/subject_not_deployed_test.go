@@ -1,0 +1,191 @@
+package bus
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const frozenGeneration = "1000000000"
+
+func narrowStreamAsTheQuiesce(t *testing.T, js nats.JetStreamContext) nats.StreamConfig {
+	t.Helper()
+	before := deployedStream(t, js).Config
+	narrowed := before
+	narrowed.Subjects = narrowedAsTheQuiesce(before.Subjects)
+	narrowed.Metadata = map[string]string{}
+	for key, value := range before.Metadata {
+		narrowed.Metadata[key] = value
+	}
+	narrowed.Metadata[generationKey] = frozenGeneration
+	if _, err := js.UpdateStream(&narrowed); err != nil {
+		t.Fatalf("narrow the stream as the quiesce does: %v", err)
+	}
+	return before
+}
+
+func awaitDeployedCapture(t *testing.T, client *Client, topic string, captures bool) {
+	t.Helper()
+	testwait.Until(t, "the client to read a deployed list where "+topic+" is captured="+strconv.FormatBool(captures),
+		func() (bool, bool) {
+			read := client.DeployedStreamCaptures(topic)
+			return read, read == captures
+		})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	client, err := ConnectOwningStream([]string{uri}, WithStreamSubjectsRefresh(100*time.Millisecond))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js := rawJetStream(t, uri)
+	const session = "ses_a"
+	agentTopic := contracts.AgentTopicPrefix + session
+	handoffTopic := "notifications.legion.infra.agents." + session
+	keptLane := KeptRoleSubject("reviewer")
+
+	original := narrowStreamAsTheQuiesce(t, js)
+	awaitDeployedCapture(t, client, agentTopic, false)
+
+	subscriber := testnats.Connect(t, uri)
+	t.Cleanup(subscriber.Close)
+	received, err := subscriber.SubscribeSync(NotificationTopicPrefix + ">")
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+	before := deployedStream(t, js).State.LastSeq
+
+	envelope := func(topic, id string) contracts.Envelope {
+		return contracts.Envelope{
+			EventID:        "evt-" + id,
+			Source:         "agent",
+			SourceEventID:  "source-" + id,
+			Topic:          topic,
+			DedupeKey:      "publish." + id,
+			IssuedAt:       contracts.NowMillis(),
+			PayloadSummary: "a message the narrowed stream cannot store",
+			TraceID:        "trace-" + id,
+		}
+	}
+	publishes := []struct {
+		name    string
+		publish func(contracts.Envelope) error
+	}{
+		{"Publish", client.Publish},
+		{"PublishWithin", func(item contracts.Envelope) error { return client.PublishWithin(context.Background(), item) }},
+		{"PublishReportingDuplicate", func(item contracts.Envelope) error {
+			_, err := client.PublishReportingDuplicate(item)
+			return err
+		}},
+		{"PublishReportingDuplicateWithin", func(item contracts.Envelope) error {
+			_, err := client.PublishReportingDuplicateWithin(context.Background(), item)
+			return err
+		}},
+		{"PublishAckWithin", func(item contracts.Envelope) error {
+			_, err := client.PublishAckWithin(context.Background(), item)
+			return err
+		}},
+		{"PublishRetained", func(item contracts.Envelope) error {
+			_, err := client.PublishRetained(context.Background(), item.Topic, []byte(`{}`), item.DedupeKey)
+			return err
+		}},
+		{"PublishStoredAck", func(item contracts.Envelope) error {
+			_, err := client.PublishStoredAck(context.Background(), item.Topic, item, item.DedupeKey)
+			return err
+		}},
+		{"PublishStoredAs", func(item contracts.Envelope) error {
+			return client.PublishStoredAs(context.Background(), item.Topic, item, item.DedupeKey)
+		}},
+	}
+	for _, publish := range publishes {
+		for _, topic := range []string{agentTopic, "notifications.team.t", ExceptionTopicPrefix + agentTopic, handoffTopic, keptLane} {
+			err := publish.publish(envelope(topic, publish.name+"-"+topic))
+			if !errors.Is(err, ErrSubjectNotDeployed) {
+				t.Errorf("%s of %s: %v, want ErrSubjectNotDeployed", publish.name, topic, err)
+				continue
+			}
+			for _, other := range []error{ErrRefused, ErrUnacknowledged, ErrUnavailable, ErrStreamFull, ErrPublishDenied} {
+				if errors.Is(err, other) {
+					t.Errorf("%s of %s: %v also matches %v", publish.name, topic, err, other)
+				}
+			}
+			for _, part := range []string{Stream, topic, "nothing was sent"} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("%s of %s: %q does not name %q", publish.name, topic, err, part)
+				}
+			}
+		}
+	}
+
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the subscriber: %v", err)
+	}
+	if msg, err := received.NextMsg(500 * time.Millisecond); err == nil {
+		t.Fatalf("the subscriber was handed %s (reply %q); a refused publish sends nothing", msg.Subject, msg.Reply)
+	} else if !errors.Is(err, nats.ErrTimeout) {
+		t.Fatalf("read the subscriber: %v", err)
+	}
+	if after := deployedStream(t, js).State.LastSeq; after != before {
+		t.Fatalf("the stream's last sequence moved from %d to %d; a refused publish stores nothing", before, after)
+	}
+
+	for _, topic := range []string{"notifications.lxspec.probe.all", contracts.RoleTopicPrefix + "reviewer"} {
+		if _, err := client.PublishAckWithin(context.Background(), envelope(topic, "control-"+topic)); err != nil {
+			t.Fatalf("the control publish of %s: %v", topic, err)
+		}
+		msg, err := received.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("the subscriber received nothing of the control publish of %s: %v", topic, err)
+		}
+		if msg.Subject != topic {
+			t.Fatalf("the subscriber received %s, want the control publish of %s", msg.Subject, topic)
+		}
+	}
+
+	original.Metadata = deployedStream(t, js).Config.Metadata
+	if _, err := js.UpdateStream(&original); err != nil {
+		t.Fatalf("restore the stream's subjects: %v", err)
+	}
+	awaitDeployedCapture(t, client, agentTopic, true)
+	awaitDeployedCapture(t, client, handoffTopic, true)
+	awaitDeployedCapture(t, client, keptLane, true)
+	storedOnce := func(topic string) {
+		t.Helper()
+		info, err := js.StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: topic})
+		if err != nil {
+			t.Fatalf("read the stream: %v", err)
+		}
+		if got := info.State.Subjects[topic]; got != 1 {
+			t.Fatalf("the stream holds %d messages on %s after the restore, want 1", got, topic)
+		}
+	}
+	if _, err := client.PublishAckWithin(context.Background(), envelope(agentTopic, "restored")); err != nil {
+		t.Fatalf("publish of %s after the restore: %v", agentTopic, err)
+	}
+	storedOnce(agentTopic)
+	if _, err := client.PublishRetained(context.Background(), handoffTopic, []byte(`{}`), "handoff.restored"); err != nil {
+		t.Fatalf("PublishRetained of %s after the restore: %v", handoffTopic, err)
+	}
+	storedOnce(handoffTopic)
+	kept := envelope(contracts.RoleTopicPrefix+"reviewer", "kept-restored")
+	if _, err := client.PublishStoredAck(context.Background(), keptLane, kept, KeptMsgID(kept.DedupeKey, "reviewer")); err != nil {
+		t.Fatalf("PublishStoredAck of %s after the restore: %v", keptLane, err)
+	}
+	storedOnce(keptLane)
+}

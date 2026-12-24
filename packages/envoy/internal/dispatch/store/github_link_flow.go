@@ -128,8 +128,7 @@ func (s *GitHubConnections) completionStands(ctx context.Context, claim GitHubLi
 		return false, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `select 1 from github_pending_links where nonce = $1 and issuer = $2 and subject = $3 for update`,
-		claim.Nonce, claim.Principal.Issuer, claim.Principal.Subject); err != nil {
+	if err := lockPendingLink(ctx, tx, claim); err != nil {
 		return false, fmt.Errorf("wait for the completion's transaction: %w", err)
 	}
 	var held int
@@ -140,6 +139,11 @@ func (s *GitHubConnections) completionStands(ctx context.Context, claim GitHubLi
 		return false, fmt.Errorf("read the principal's connection: %w", err)
 	}
 	return held == 1, nil
+}
+
+func lockPendingLink(ctx context.Context, tx pgx.Tx, claim GitHubLinkClaim) error {
+	return ExecLockWait(ctx, tx, `select 1 from github_pending_links where nonce = $1 and issuer = $2 and subject = $3 for update`,
+		claim.Nonce, claim.Principal.Issuer, claim.Principal.Subject)
 }
 
 func expiresAfter(from time.Time, lifetime time.Duration) *time.Time {

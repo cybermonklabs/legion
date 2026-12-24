@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A launch''s final call counts that are kept after the step they ran in has ended are now counted onto that step''s record, instead of leaving it saying it does not know its calls. A fact whose step end finds such a launch keeps a pending count; once the counts are kept the daemon writes them onto the ended record, at the next count, at the stale drop, or at the daemon''s next start. A count whose counts never land is dropped once it is older than ten minutes, the next time the daemon keeps or counts one, and the drop logs a line naming the step, the launches it still lacked and the bound; a count whose kept counts cannot be added logs the specific reason instead. Each daemon drops and logs only its own project''s counts. The log line a fact writes when its wait runs out now says the step may not know that launch''s calls yet.'
+time: 2026-12-15T00:14:24.855327128Z
+custom:
+    Issue: pr9536

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The listener's `listener subscribe` log line now carries the registration's `host` and
+  `client_instance_id`, so a reader of the log can place a session on its host and tell one client
+  instance from another after the session has gone from the registry. The line is now written only
+  for a registration the listener answers 200, just before that answer: a registration it refuses
+  or fails, such as one naming a serving port, one naming a topic an edge listener refuses, or one
+  whose store write did not answer, writes none.
+time: 2026-12-12T12:18:57Z
+custom:
+    Issue: INFRA-6958

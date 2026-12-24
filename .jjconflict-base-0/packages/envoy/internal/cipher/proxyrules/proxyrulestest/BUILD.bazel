@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "proxyrulestest",
+    srcs = [
+        "airlocktest.go",
+        "castand.go",
+        "github.go",
+        "github_comments.go",
+        "github_events.go",
+        "github_nodes.go",
+        "github_tokens.go",
+        "model.go",
+        "stands.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/placeholder",
+    ],
+)

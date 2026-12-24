@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The `dispatch_results` tool description says a `before_merge` check with heads whose pass is
+  not known for `read_failed` prints the cause before its count of the heads Dispatch knows:
+  `not known, as a read Dispatch made did not answer, so a head may be missing; <k> of the <h>
+  heads Dispatch knows read yes`.
+time: 2026-12-09T18:57:11Z
+custom:
+    Issue: results-read-failed-heads

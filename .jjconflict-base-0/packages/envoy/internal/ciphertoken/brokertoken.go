@@ -1,0 +1,585 @@
+package ciphertoken
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"runtime/debug"
+	"strings"
+	"time"
+
+	"authelia.com/provider/oauth2"
+	"authelia.com/provider/oauth2/handler/rfc9449"
+	"authelia.com/provider/oauth2/token/jose"
+	"golang.org/x/sync/singleflight"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/weborigin"
+)
+
+var (
+	ErrNotPresented      = errors.New("brokertoken: the request presents no access token under the DPoP scheme")
+	ErrNotActive         = errors.New("brokertoken: the broker answered that the token is not live")
+	ErrProofInvalid      = errors.New("brokertoken: the DPoP proof did not verify")
+	ErrKeyMismatch       = errors.New("brokertoken: the DPoP proof's key is not the key the token is bound to")
+	ErrBrokerUnreachable = errors.New("brokertoken: the broker could not be reached")
+
+	ErrStandingLapsed error = &narrowerError{"brokertoken: the broker's answer that the token's person is not held has passed its deadline", ErrBrokerUnreachable}
+
+	ErrRateLimited = errors.New("brokertoken: too many introspections from this source address")
+
+	ErrExpiring error = &narrowerError{"brokertoken: the token expires within the broker's margin, so its answer holds for no time", ErrNotActive}
+
+	ErrNotASession = errors.New("brokertoken: the access token is not a session's credential")
+)
+
+type narrowerError struct {
+	text  string
+	broad error
+}
+
+func (e *narrowerError) Error() string { return e.text }
+
+func (e *narrowerError) Unwrap() error { return e.broad }
+
+const CacheCapacity = 44_000
+
+var DefaultAddressLimit = ratelimit.Limit{Every: 200 * time.Millisecond, Burst: 20}
+
+const (
+	ProofClockSkew = time.Minute
+	ProofLifespan  = time.Second
+)
+
+var proofAlgorithms = []jose.SignatureAlgorithm{jose.ES256}
+
+var proofAlgorithmNames = func() []string {
+	names := make([]string, 0, len(proofAlgorithms))
+	for _, algorithm := range proofAlgorithms {
+		names = append(names, string(algorithm))
+	}
+	return names
+}()
+
+type Caller struct {
+	Session       string
+	Person        string
+	PersonPod     bool
+	SandboxUID    string
+	BoxMachine    string
+	KeyThumbprint string `json:"-"`
+	Service       string
+	Projects      []string
+	ProjectScope  string
+	Consented     []string
+	SignIn        string
+	ReadOnly      bool
+	ResultsOnly   bool
+	CI            *oauthwire.Run
+	Held          bool
+	// NotHeldUntil describes the broker's answer and times nothing here: the broker counts the
+	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
+	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
+	// answers ErrStandingLapsed (Exhausted).
+	NotHeldUntil  time.Time
+	ApproveOnly   bool
+	Delegated     bool
+	ActingSession string
+	Approve       bool
+	Cut           time.Time
+	LegionStatus  bool
+	IssueCreate   bool
+}
+
+type Options struct {
+	BrokerURL    string
+	Account      Account
+	Origins      []string
+	Replay       rfc9449.DPoPReplayStorage
+	Address      func(r *http.Request) string
+	HTTP         *http.Client
+	WaitArm      WaitArm
+	AddressLimit ratelimit.Limit
+	// No deadline is ever an instant the broker wrote: an answer's 'exp' and not_held_until
+	// describe it and time nothing.
+	Now               func() time.Time
+	Logger            *slog.Logger
+	ServesReadOnly    bool
+	ServesResults     bool
+	ServesApproveOnly bool
+	ServesDelegation  bool
+}
+
+type Verifier struct {
+	brokerURL string
+	account   Account
+	origins   []proofOrigin
+	http      *http.Client
+	strategy  *rfc9449.DefaultStrategy
+	address   func(r *http.Request) string
+	addresses *ratelimit.Keyed
+	cache     *answerCache
+	flight    singleflight.Group
+	now       func() time.Time
+	logger    *slog.Logger
+	// elapsed is the clock each answer's deadline is measured on: the time since began, a
+	// monotonic reading where Options.Now is time.Now. An answer's deadline is the reading taken
+	// as its introspection is sent plus its validity (introspect, known).
+	elapsed func() time.Duration
+	// began is Options.Now's reading as New ran, which turns a deadline back into an instant on
+	// that clock (KeptUntil, LiveKeptUntil) with no second reading that a moving clock could split.
+	began time.Time
+	arm   WaitArm
+
+	servesReadOnly    bool
+	servesResults     bool
+	servesApproveOnly bool
+	servesDelegation  bool
+}
+
+type proofOrigin struct {
+	url  *url.URL
+	host string
+	tls  *tls.ConnectionState
+}
+
+func New(options Options) (*Verifier, error) {
+	if options.BrokerURL == "" {
+		return nil, errors.New("brokertoken: the broker URL is required")
+	}
+	if options.Account == nil {
+		return nil, errors.New("brokertoken: the account token reader is required")
+	}
+	if options.Replay == nil {
+		return nil, errors.New("brokertoken: the DPoP replay store is required")
+	}
+	if options.Address == nil {
+		return nil, errors.New("brokertoken: the source address function is required")
+	}
+	if len(options.Origins) == 0 {
+		return nil, errors.New("brokertoken: at least one origin is required")
+	}
+	origins := make([]proofOrigin, len(options.Origins))
+	for i, raw := range options.Origins {
+		origin, err := url.Parse(raw)
+		if err != nil {
+			return nil, fmt.Errorf("brokertoken: the origin %q does not parse: %w", raw, err)
+		}
+		if (origin.Scheme != "http" && origin.Scheme != "https") || origin.Host == "" || origin.Path != "" {
+			return nil, fmt.Errorf("brokertoken: the origin %q must be an absolute http(s) URL with no path", raw)
+		}
+		origins[i] = proofOrigin{url: origin, host: weborigin.WithoutDefaultPort(origin.Scheme, origin.Host)}
+		if origin.Scheme == "https" {
+			origins[i].tls = &tls.ConnectionState{}
+		}
+	}
+	limit := options.AddressLimit
+	if limit == (ratelimit.Limit{}) {
+		limit = DefaultAddressLimit
+	}
+	client := options.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: introspectTimeout}
+		if options.WaitArm != nil {
+			client = &http.Client{}
+		}
+	}
+	now := options.Now
+	if now == nil {
+		now = time.Now
+	}
+	logger := options.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	began := now()
+	return &Verifier{
+		brokerURL: strings.TrimRight(options.BrokerURL, "/"),
+		account:   options.Account,
+		origins:   origins,
+		http:      client,
+		arm:       options.WaitArm,
+		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
+		address:   options.Address,
+		addresses: ratelimit.NewKeyed(limit),
+		cache:     newAnswerCache(CacheCapacity),
+		now:       now,
+		logger:    logger,
+		elapsed:   func() time.Duration { return now().Sub(began) },
+		began:     began,
+
+		servesReadOnly:    options.ServesReadOnly,
+		servesResults:     options.ServesResults,
+		servesApproveOnly: options.ServesApproveOnly,
+		servesDelegation:  options.ServesDelegation,
+	}, nil
+}
+
+func (v *Verifier) RetryAfter() time.Duration { return v.addresses.Every() }
+
+func (v *Verifier) LivePeak() int { return v.cache.livePeak() }
+func Presented(r *http.Request) (string, bool) {
+	scheme, token, found := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !found || !strings.EqualFold(scheme, oauth2.DPoPAccessToken) || token == "" {
+		return "", false
+	}
+	return token, true
+}
+
+func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) {
+	verified, err := v.VerifyHeld(ctx, r)
+	return verified.Caller, err
+}
+
+// Verified is a caller Verify decided with the answer it decided on, which VerifyHeld hands a
+// holder that runs a step of its own before it admits the caller, to hold that step to the
+// answer's deadline (Recheck).
+type Verified struct {
+	Caller Caller
+	kept   timedAnswer
+	// askedAgain says Verify already asked the broker a second time, once the proof was spent.
+	askedAgain bool
+}
+
+// VerifyHeld is Verify for a holder that runs a step of its own between deciding the caller and
+// admitting it, such as Dispatch's record of the session the caller names
+// (api.recordSessionToken), which can wait on a lock: it answers the caller with the answer it was
+// decided on, so the holder checks that answer's deadline once more after its step (Recheck).
+func (v *Verifier) VerifyHeld(ctx context.Context, r *http.Request) (Verified, error) {
+	token, kept, caller, err := v.live(ctx, r, true)
+	if err != nil {
+		return Verified{}, err
+	}
+	signed := v.atOrigin(r, v.originFor(r))
+	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, kept.answer.Thumbprint, false); err != nil {
+		return Verified{}, v.refused(err, signed, kept.answer.Thumbprint)
+	}
+	caller.KeyThumbprint = kept.answer.Thumbprint
+	// The answer passed live's check, so it holds for a while (ValidFor above 0): an answer of no
+	// time never does. So this check fails only for an answer that ran out while the proof was
+	// checked (errRanOut).
+	if err := kept.check(v.elapsed()); err == nil {
+		return Verified{Caller: caller, kept: kept}, nil
+	}
+	_, fresh, caller, err := v.live(ctx, r, true)
+	if err != nil {
+		return Verified{}, err
+	}
+	if fresh.answer.Thumbprint != kept.answer.Thumbprint {
+		return Verified{}, ErrKeyMismatch
+	}
+	caller.KeyThumbprint = fresh.answer.Thumbprint
+	return Verified{Caller: caller, kept: fresh, askedAgain: true}, nil
+}
+
+func (v *Verifier) Recheck(ctx context.Context, r *http.Request, verified Verified) (Caller, time.Time, error) {
+	err := verified.kept.check(v.elapsed())
+	if err == nil {
+		return verified.Caller, v.began.Add(verified.kept.deadline), nil
+	}
+	if verified.askedAgain {
+		return Caller{}, time.Time{}, err
+	}
+	_, fresh, caller, err := v.live(ctx, r, true)
+	if err != nil {
+		return Caller{}, time.Time{}, err
+	}
+	if fresh.answer.Thumbprint != verified.kept.answer.Thumbprint {
+		return Caller{}, time.Time{}, ErrKeyMismatch
+	}
+	caller.KeyThumbprint = fresh.answer.Thumbprint
+	return caller, v.began.Add(fresh.deadline), nil
+}
+
+func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
+	_, kept, caller, err := v.live(ctx, r, false)
+	if err != nil {
+		return Caller{}, time.Time{}, err
+	}
+	return caller, expiryOf(kept.answer), nil
+}
+
+func (v *Verifier) KeptUntil(r *http.Request) time.Time {
+	token, ok := Presented(r)
+	if !ok {
+		return time.Time{}
+	}
+	kept, _, ok := v.cached(sha256.Sum256([]byte(token)))
+	if !ok {
+		return time.Time{}
+	}
+	return v.began.Add(kept.deadline)
+}
+
+func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
+	_, kept, caller, err := v.live(ctx, r, false)
+	if err != nil {
+		return Caller{}, time.Time{}, err
+	}
+	return caller, v.began.Add(kept.deadline), nil
+}
+
+// The deadline is checked here, once the answer is in hand: whether this request opened the
+// flight that introspected, waited on that flight and resumed when it ended, or found the answer
+// in the cache, it is held to the one deadline the flight's send set, which neither the answer's
+// arrival nor the request's own arrival moves. It is checked at the reading known took after the
+// answer reached this request (read): after the cache lookup, which may wait on the cache's lock,
+// or after this request resumed from the flight. An outer cache hit always passes it, since known
+// checks that same reading before returning the hit and takes the flight path otherwise. A flight
+// answer, whether from an introspection or from the flight's own cache hit, is checked against the
+// fresh reading each caller takes after resuming from the flight; one that ran out by then is
+// never asked for again within the request (Exhausted). Only this package's own reading of the
+// answer runs between that reading and the check, and it waits on nothing. Only Verify, or Recheck
+// after a holder's own step, calls live a second time in a request, once, for an answer that passed
+// this check and ran out since; that second answer is held to this same check.
+func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (string, timedAnswer, Caller, error) {
+	token, ok := Presented(r)
+	if !ok {
+		return "", timedAnswer{}, Caller{}, ErrNotPresented
+	}
+	kept, read, err := v.known(ctx, r, token, spend)
+	if err != nil {
+		return "", timedAnswer{}, Caller{}, err
+	}
+	caller, err := sessionCaller(kept.answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation)
+	if err != nil {
+		return "", timedAnswer{}, Caller{}, err
+	}
+	if err := kept.check(read); err != nil {
+		return "", timedAnswer{}, Caller{}, err
+	}
+	return token, kept, caller, nil
+}
+
+// timedAnswer is a live answer of the broker and its deadline on the verifier's elapsed clock
+// (Verifier.elapsed): the reading taken as the introspection that produced it was sent, plus the
+// answer's validity (ValidFor). The cache keeps one until its deadline, and every request that
+// reads it is held to that deadline. An answer that is not live carries no deadline, and
+// sessionCaller refuses it before any deadline is read.
+type timedAnswer struct {
+	answer   Introspection
+	deadline time.Duration
+}
+
+// check is nil while now is before the answer's deadline, and otherwise the error of an answer
+// that ran out (Exhausted).
+func (a timedAnswer) check(now time.Duration) error {
+	if now < a.deadline {
+		return nil
+	}
+	return Exhausted(a.answer)
+}
+
+func SessionCaller(answer Introspection) (Caller, error) {
+	return sessionCaller(answer, false, false, false, false)
+}
+
+func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation bool) (Caller, error) {
+	if !answer.Active {
+		return Caller{}, ErrNotActive
+	}
+	if answer.Thumbprint == "" {
+		return Caller{}, ErrKeyMismatch
+	}
+	shape, run := shapeOf(answer)
+	named := oauthwire.BaseProjectScope(answer.ProjectScope) == ProjectScopeNamed
+	jobScope := answer.ProjectScope == ProjectScopeNamed || answer.ProjectScope == ProjectScopePublic
+	cut, cutErr := cutOf(answer)
+	if answer.Session == "" || (answer.Person == "" && answer.Service == "") || answer.ClientID != ExchangeClientID ||
+		shape == shapeNotASession || (shape == shapeReadOnly && !servesReadOnly) ||
+		(shape == shapeResults && !servesResults) || (shape == shapeApproveOnly && !servesApproveOnly) ||
+		(shape == shapeDelegated && !servesDelegation) ||
+		(named && len(answer.Projects) > 1) ||
+		(named && answer.Person == "" && len(answer.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
+		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope && shape != shapeDelegated) ||
+		oauthwire.ValidProjects(answer.Projects) != nil || cutErr != nil {
+		return Caller{}, ErrNotASession
+	}
+	return callerOf(answer, shape, run, cut), nil
+}
+
+// The outer cache lookup and the flight's own cache lookup are one lookup (cached), which treats a
+// hit that ran out while waiting on the cache's lock as a miss — the outer lookup joins the
+// flight, and the flight's own lookup falls through to introspect — so no expired hit is
+// returned. Once a flight finishes, each caller takes its own post-flight reading for live to
+// check against the shared answer's deadline.
+//
+// A live answer's deadline is the elapsed reading introspect took as it sent the introspection,
+// plus the answer's validity (ValidFor): every request of the flight, the one that opened it and
+// each that waited on it, shares that one deadline, and neither the answer's arrival nor a
+// request's own arrival starts another. A live answer that names no validity this reader can
+// stand behind is ErrBrokerUnreachable for every request of the flight and is never remembered.
+// An answer is remembered only while its deadline is ahead (answerCache.remember), so an answer
+// that ran out in flight, or that holds for no time, admits nobody even once (live).
+func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (timedAnswer, time.Duration, error) {
+	key := sha256.Sum256([]byte(token))
+	if kept, read, ok := v.cached(key); ok {
+		return kept, read, nil
+	}
+	flight := string(key[:])
+	kept, err := v.join(ctx, r, token, key, flight, spend)
+	if !spend && errors.Is(err, ErrRateLimited) {
+		kept, err = v.join(ctx, r, token, key, flight+unspentFlight, false)
+	}
+	if err != nil {
+		return timedAnswer{}, 0, err
+	}
+	return kept, v.elapsed(), nil
+}
+
+const unspentFlight = "/unspent"
+
+func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key [sha256.Size]byte, flight string, spend bool) (timedAnswer, error) {
+	if err := ctx.Err(); err != nil {
+		return timedAnswer{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
+	}
+	results := v.flight.DoChan(flight, func() (shared any, err error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				stack := debug.Stack()
+				v.logger.Error("ciphertoken: a broker token's introspection panicked",
+					"panic", fmt.Sprint(recovered), "stack", string(stack))
+				err = fmt.Errorf("%w: the introspection panicked: %v\n%s", ErrBrokerUnreachable, recovered, stack)
+			}
+		}()
+		if kept, _, ok := v.cached(key); ok {
+			return kept, nil
+		}
+		giveBack := func(time.Time) {}
+		if spend {
+			back, ok := v.addresses.TakeAt(v.address(r), v.now())
+			if !ok {
+				return timedAnswer{}, ErrRateLimited
+			}
+			giveBack = back
+		}
+		answer, sent, err := v.introspect(context.WithoutCancel(ctx), token)
+		if err != nil {
+			return timedAnswer{}, err
+		}
+		if !answer.Active {
+			return timedAnswer{answer: answer}, nil
+		}
+		giveBack(v.now())
+		validFor, err := ValidFor(answer)
+		if err != nil {
+			return timedAnswer{}, err
+		}
+		kept := timedAnswer{answer: answer, deadline: sent + validFor}
+		v.cache.remember(key, kept, v.elapsed())
+		return kept, nil
+	})
+	select {
+	case res := <-results:
+		if res.Err != nil {
+			return timedAnswer{}, res.Err
+		}
+		return res.Val.(timedAnswer), nil
+	case <-ctx.Done():
+		return timedAnswer{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, ctx.Err())
+	}
+}
+
+// cached is the answer the cache keeps for key and the elapsed reading taken once the lookup
+// returned, while that reading is before the answer's deadline, and false for a miss. The lookup
+// drops what ended by the reading taken before it, and it can wait on the cache's lock past a
+// hit's deadline. Such a hit ran out before it reached this request and is no answer for it, so it
+// is a miss: the outer lookup's request joins the flight, and the flight's own lookup introspects.
+func (v *Verifier) cached(key [sha256.Size]byte) (timedAnswer, time.Duration, bool) {
+	kept, ok := v.cache.lookup(key, v.elapsed())
+	if !ok {
+		return timedAnswer{}, 0, false
+	}
+	read := v.elapsed()
+	if read >= kept.deadline {
+		return timedAnswer{}, 0, false
+	}
+	return kept, read, true
+}
+
+func (v *Verifier) originFor(r *http.Request) *proofOrigin {
+	if len(v.origins) > 1 {
+		if target, err := url.Parse(claimedTarget(r.Header.Get("DPoP"))); err == nil {
+			host := weborigin.WithoutDefaultPort(target.Scheme, target.Host)
+			for i := range v.origins {
+				origin := &v.origins[i]
+				if strings.EqualFold(target.Scheme, origin.url.Scheme) && strings.EqualFold(host, origin.host) {
+					return origin
+				}
+			}
+		}
+	}
+	return &v.origins[0]
+}
+
+func claimedTarget(proof string) string {
+	_, rest, found := strings.Cut(proof, ".")
+	if !found {
+		return ""
+	}
+	payload, _, found := strings.Cut(rest, ".")
+	if !found {
+		return ""
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Target string `json:"htu"`
+	}
+	if json.Unmarshal(decoded, &claims) != nil {
+		return ""
+	}
+	return claims.Target
+}
+
+func (v *Verifier) atOrigin(r *http.Request, origin *proofOrigin) *http.Request {
+	out := r.Clone(r.Context())
+	out.URL.Scheme, out.URL.Host, out.Host = origin.url.Scheme, origin.url.Host, origin.url.Host
+	out.TLS = origin.tls
+	out.Header.Del("X-Forwarded-Proto")
+	out.Header.Del("X-Forwarded-Host")
+	return out
+}
+
+func (v *Verifier) refused(err error, signed *http.Request, boundJKT string) error {
+	if errors.Is(err, oauth2.ErrServerError) {
+		return fmt.Errorf("brokertoken: check the DPoP proof: %w", err)
+	}
+	if proof, parseErr := rfc9449.ParseProof(signed.Header.Get("DPoP"), proofAlgorithms); parseErr == nil && proof.Thumbprint != boundJKT {
+		return ErrKeyMismatch
+	}
+	return fmt.Errorf("%w: %s", ErrProofInvalid, oauth2.ErrorToRFC6749Error(err).HintField)
+}
+
+type proofConfig struct{}
+
+func (proofConfig) GetDPoPAllowedJWSAlgorithms(context.Context) []string {
+	return proofAlgorithmNames
+}
+
+func (proofConfig) GetDPoPClockSkew(context.Context) time.Duration     { return ProofClockSkew }
+func (proofConfig) GetDPoPProofLifespan(context.Context) time.Duration { return ProofLifespan }
+
+func (proofConfig) GetDPoPNonceLifespan(context.Context) time.Duration { return 0 }
+
+type withoutNonces struct {
+	rfc9449.DPoPReplayStorage
+}
+
+var errNoNonces = errors.New("brokertoken: Dispatch issues no DPoP nonce")
+
+func (withoutNonces) CreateDPoPNonce(context.Context, string, time.Time) error { return errNoNonces }
+
+func (withoutNonces) IsDPoPNonceValid(context.Context, string) (bool, error) {
+	return false, errNoNonces
+}

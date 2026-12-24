@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `POST /api/v1/issues/{key}/results` and `POST /api/v2/issues/{key}/results` now refuse a pass of a
+  `before_merge` check whose `negative_control` is absent, empty or whitespace alone with `400
+  NEGATIVE_CONTROL_REQUIRED`, naming the field and the check's block id, judged under the issue
+  owner locks after the closed-issue refusal so a closed issue still answers `409 ISSUE_CLOSED`
+  first. A pass of an `after_merge` or `default_branch` check and any fail may still leave the field
+  empty, and rows stored before this rule keep reading back unchanged.
+time: 2026-11-16T14:46:55Z
+custom:
+    Issue: INFRA-1253

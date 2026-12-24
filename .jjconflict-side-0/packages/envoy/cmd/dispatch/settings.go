@@ -1,0 +1,441 @@
+package main
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/sjawhar/envoy/fileerr"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/redact"
+)
+
+type setting struct {
+	Name        string
+	Default     string
+	File        bool
+	Required    string
+	Description string
+}
+
+type settingGroup struct {
+	Order    int
+	Settings []setting
+}
+
+var settingGroups []settingGroup
+
+func declareSettingGroup(group settingGroup) settingGroup {
+	if group.Order <= 0 || slices.ContainsFunc(settingGroups, func(declared settingGroup) bool { return declared.Order == group.Order }) {
+		panic(fmt.Sprintf("setting group Order %d: each group needs an Order above 0 that no other group has", group.Order))
+	}
+	settingGroups = append(settingGroups, group)
+	return group
+}
+
+var settings = sync.OnceValue(func() []setting {
+	return orderedSettings(settingGroups)
+})
+
+func (s removedSetting) isSet(env settingValues) bool { return env.get(s.Name) != "" }
+
+type removedSetting struct{ Name, Replacement string }
+
+func orderedSettings(groups []settingGroup) []setting {
+	ordered := slices.SortedFunc(slices.Values(groups), func(left, right settingGroup) int {
+		return cmp.Compare(left.Order, right.Order)
+	})
+	count := 0
+	for _, group := range ordered {
+		count += len(group.Settings)
+	}
+	rows := make([]setting, 0, count)
+	for _, group := range ordered {
+		rows = append(rows, group.Settings...)
+	}
+	return rows
+}
+
+var removedSettings = []removedSetting{
+	{"DISPATCH_ALLOWED_LOGINS", "people sign in; DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN names who may"},
+	{"DISPATCH_APP_CLIENT_SECRET", "nobody signs in through the GitHub App; its JWT needs only DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64"},
+	{"COHERE_API_KEY", "meaning search (LEGION-549) calls Cohere Embed v4 through AWS Bedrock (the AWS SDK's default credential chain) or Azure AI Foundry (the DISPATCH_AZURE_EMBED_* settings and the shared Azure sign-in), chosen by DISPATCH_EMBEDDER, never with a Cohere API key"},
+	{"DISPATCH_AGENT_SECRETS_TOKEN", noSharedBrokerBearer},
+	{"DISPATCH_AGENT_SECRETS_TOKEN_FILE", noSharedBrokerBearer},
+	{"DISPATCH_ASSET_STORE_BUCKET", "every server process now keeps its build's dashboard assets in Dispatch's database"},
+	{"DISPATCH_REPO_PROJECTS", "a project's default repository: `PUT /api/v1/projects/{key}/default-repository`, or Settings → Projects"},
+	{"DISPATCH_DEFAULT_PROJECT", "an import names its project in the create's `project`"},
+	{"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE", "the task progress reconciliation runs when its owed table's notification wakes it, so there is no tick to shorten; a test waits on its worker's owed round instead"},
+	{"DISPATCH_PARENT_STATUS_RULE", "the parent-status rule holds in the projects that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, separated by commas"},
+}
+
+var retiredSettings = []struct{ Name, Replacement string }{
+	{"ENVOY_STREAM_MAX_BYTES", "the stream's byte limit is the listener's setting"},
+	{"DISPATCH_MERGE_BOT_CI", "the merge bot starts CI by pushing its staging branch, and no setting chooses another way"},
+	{"DISPATCH_ANSWERER", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_API_VERSION", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_DEPLOYMENT", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_ENDPOINT", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_SCOPE", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_CHAT_ENDPOINT", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_CHAT_MODEL", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_CHAT_TOKEN_FILE", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_REVIEWER_APP_ID", "the verdict App is DISPATCH_VERDICT_APP_ID alone"},
+}
+
+const commandBarModelReplacesTheAnswerer = "the command bar's card calls its own model group: the DISPATCH_COMMAND_BAR_MODEL_* settings"
+
+const noSharedBrokerBearer = "the secrets broker takes Dispatch's own projected Kubernetes service-account token, not a shared bearer: name the file holding it in DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE and list that account in the broker's BROKER_API_ACCOUNTS"
+
+func refuseRemovedSettings(env settingValues) error {
+	for _, removed := range removedSettings {
+		if removed.isSet(env) {
+			return fmt.Errorf("%s is no longer read and must be unset: %s", removed.Name, removed.Replacement)
+		}
+	}
+	return nil
+}
+
+func warnRetiredSettings(env settingValues) {
+	for _, retired := range retiredSettings {
+		if _, set := env.lookup(retired.Name); set {
+			slog.Warn(retired.Name + " is no longer read by Dispatch: " + retired.Replacement)
+		}
+	}
+}
+
+func (s setting) fileVariable() string {
+	return s.Name + "_FILE"
+}
+
+type settingValues map[string]settingValue
+
+type settingValue struct {
+	value string
+	set   bool
+}
+
+func readSettings(lookup func(string) (string, bool)) settingValues {
+	rows := settings()
+	values := make(settingValues, len(rows)+len(removedSettings)+len(retiredSettings))
+	read := func(name string) {
+		value, set := lookup(name)
+		values[name] = settingValue{value: value, set: set}
+	}
+	for _, row := range rows {
+		read(row.Name)
+		if row.File {
+			read(row.fileVariable())
+		}
+	}
+	for _, removed := range removedSettings {
+		read(removed.Name)
+	}
+	for _, retired := range retiredSettings {
+		read(retired.Name)
+	}
+	return values
+}
+
+func processSettings() settingValues {
+	return readSettings(os.LookupEnv)
+}
+
+func (values settingValues) lookup(name string) (string, bool) {
+	value, ok := values[name]
+	if !ok {
+		panic(fmt.Sprintf("envoy-dispatch reads %s, which its settings table (cmd/dispatch/settings_*.go) does not list", name))
+	}
+	return value.value, value.set
+}
+
+func (values settingValues) get(name string) string {
+	value, _ := values.lookup(name)
+	return value
+}
+
+func fileSetting(env settingValues, name string) (string, *settingFileError) {
+	fileVariable := name + "_FILE"
+	if path := strings.TrimSpace(env.get(fileVariable)); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			class := fileerr.Class(err)
+			return "", &settingFileError{fileVariable, class, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, class, name)}
+		}
+		value := strings.TrimSpace(string(data))
+		if value == "" {
+			return "", &settingFileError{fileVariable, "empty", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)}
+		}
+		return value, nil
+	}
+	return strings.TrimSpace(env.get(name)), nil
+}
+
+type settingEntry struct {
+	Name        string  `json:"name"`
+	File        *string `json:"file"`
+	Default     *string `json:"default"`
+	Required    string  `json:"required"`
+	Description string  `json:"description"`
+}
+
+func writeSettings(w io.Writer) error {
+	rows := settings()
+	entries := make([]settingEntry, len(rows))
+	for index, row := range rows {
+		entry := settingEntry{Name: row.Name, Required: row.Required, Description: row.Description}
+		if row.File {
+			file := row.fileVariable()
+			entry.File = &file
+		}
+		if row.Default != "" {
+			value := row.Default
+			entry.Default = &value
+		}
+		entries[index] = entry
+	}
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", "  ")
+	encoder.SetEscapeHTML(false)
+	return encoder.Encode(map[string]any{"settings": entries})
+}
+
+func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
+	if raw == "" {
+		return nil, nil
+	}
+	if natsDisabled {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS requires NATS; unset DISPATCH_NATS_DISABLED")
+	}
+	var repos []string
+	seen := map[string]bool{}
+	for _, value := range strings.Split(raw, ",") {
+		entry := strings.TrimSpace(value)
+		value = strings.ToLower(entry)
+		if err := conflicts.CheckRepo(value); err != nil {
+			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS: repository %q: %w", entry, err)
+		}
+		if !seen[value] {
+			repos = append(repos, value)
+			seen[value] = true
+		}
+	}
+	return repos, nil
+}
+
+func mergeWindowQueueCaps(env settingValues, repos []string) (mergewindow.QueueCaps, error) {
+	caps, err := mergewindow.ParseQueueCaps(env.get("DISPATCH_MERGE_WINDOW_QUEUE_CAPS"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_QUEUE_CAPS: %w", err)
+	}
+	return caps, nil
+}
+
+func mergeWindowQueueCapsWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckQueueCaps(env.get("DISPATCH_MERGE_WINDOW_QUEUE_CAPS")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_QUEUE_CAPS: %w", err)
+	}
+	return nil
+}
+
+func mergeBotModes(env settingValues, repos []string) (mergebot.Modes, error) {
+	modes, err := mergebot.ParseModes(env.get("DISPATCH_MERGE_BOT_MODES"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)
+	}
+	return modes, nil
+}
+
+func mergeWindowCIGate(env settingValues, repos []string) ([]string, error) {
+	gated, err := mergewindow.ParseCIGate(env.get("DISPATCH_MERGE_WINDOW_CI_GATE"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_CI_GATE: %w", err)
+	}
+	return gated, nil
+}
+
+func mergeWindowCIGateWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckCIGate(env.get("DISPATCH_MERGE_WINDOW_CI_GATE")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_CI_GATE: %w", err)
+	}
+	return nil
+}
+func mergeBotModesWithoutRepos(env settingValues) error {
+	if err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)
+	}
+	return nil
+}
+
+func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes) (mergebot.GroupSizes, error) {
+	sizes, err := mergebot.ParseGroupSizes(env.get("DISPATCH_MERGE_BOT_GROUP_SIZES"), repos, modes)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_GROUP_SIZES: %w", err)
+	}
+	return sizes, nil
+}
+
+func mergeBotGroupSizesWithoutRepos(env settingValues) error {
+	if err := mergebot.CheckGroupSizes(env.get("DISPATCH_MERGE_BOT_GROUP_SIZES")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_BOT_GROUP_SIZES: %w", err)
+	}
+	return nil
+}
+
+func mergeBotStacks(env settingValues, repos []string) (mergebot.Stacks, error) {
+	stacks, err := mergebot.ParseStacks(env.get("DISPATCH_MERGE_BOT_STACKS"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_STACKS: %w", err)
+	}
+	return stacks, nil
+}
+
+func mergeBotStacksWithoutRepos(env settingValues) error {
+	if err := mergebot.CheckStacks(env.get("DISPATCH_MERGE_BOT_STACKS")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_BOT_STACKS: %w", err)
+	}
+	return nil
+}
+
+func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.ApprovalCheck, error) {
+	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"), repos)
+	if err != nil {
+		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
+	}
+	return check, nil
+}
+
+func mergeWindowApprovalCheckWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
+	}
+	return nil
+}
+
+func mergeWindowWorkerURL(env settingValues, repos []string) (string, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_WORKER_URL"))
+	if raw == "" {
+		if len(repos) > 0 {
+			return "", fmt.Errorf("DISPATCH_MERGE_WINDOW_WORKER_URL is required beside DISPATCH_MERGE_WINDOW_REPOS: the merge window asks its conflict worker")
+		}
+		return "", nil
+	}
+	return httpURLSetting("DISPATCH_MERGE_WINDOW_WORKER_URL", "the merge window's conflict worker", raw)
+}
+
+var workflowFile = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,250}\.ya?ml$`)
+
+func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entry, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_GROUP_CANCELS"))
+	if raw == "" {
+		return nil, nil
+	}
+	if natsDisabled {
+		return nil, errors.New("DISPATCH_MERGE_GROUP_CANCELS requires NATS; unset DISPATCH_NATS_DISABLED")
+	}
+	var cancels []mergecancel.Entry
+	seen := map[mergecancel.Entry]bool{}
+	for _, value := range strings.Split(raw, ",") {
+		entry := strings.TrimSpace(value)
+		owner, rest, _ := strings.Cut(entry, "/")
+		name, workflow, ok := strings.Cut(rest, "/")
+		if !ok {
+			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: entry %q: must be owner/name/workflow file, such as acme/widgets/ci.yaml", entry)
+		}
+		repo := strings.ToLower(owner + "/" + name)
+		if err := conflicts.CheckRepo(repo); err != nil {
+			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: repository %q: %w", owner+"/"+name, err)
+		}
+		if !workflowFile.MatchString(workflow) {
+			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: workflow %q of entry %q: must be a workflow's file name ending .yaml or .yml, with no directory", workflow, entry)
+		}
+		parsed := mergecancel.Entry{Repo: repo, Workflow: workflow}
+		if !seen[parsed] {
+			cancels = append(cancels, parsed)
+			seen[parsed] = true
+		}
+	}
+	return cancels, nil
+}
+
+var cancelAppSettings = []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"}
+
+func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *settingProblems) *auth.AppConfig {
+	var unset []string
+	for _, name := range cancelAppSettings {
+		if strings.TrimSpace(env.get(name)) == "" {
+			unset = append(unset, name)
+		}
+	}
+	switch {
+	case len(unset) == len(cancelAppSettings) && len(cancels) == 0:
+		return nil
+	case len(unset) == len(cancelAppSettings):
+		problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS needs the merge-group cancel's own App: set %s", strings.Join(cancelAppSettings, ", ")))
+		return nil
+	case len(unset) > 0:
+		err := fmt.Errorf("the merge-group cancel's App is set only in part: set %s too, or unset every DISPATCH_CANCEL_APP_* setting", strings.Join(unset, " and "))
+		for _, name := range unset {
+			problems.invalid(name, err)
+		}
+	}
+	var id int64
+	var idErr error
+	if raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID")); raw != "" {
+		if id, idErr = strconv.ParseInt(raw, 10, 64); idErr != nil || id <= 0 {
+			idErr = fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", raw)
+		}
+		problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
+	}
+	var pem string
+	var pemErr error
+	if raw := env.get("DISPATCH_CANCEL_APP_PEM_B64"); strings.TrimSpace(raw) != "" {
+		pem, pemErr = auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", raw)
+		problems.invalid("DISPATCH_CANCEL_APP_PEM_B64", pemErr)
+	}
+	if len(unset) > 0 || idErr != nil || pemErr != nil {
+		return nil
+	}
+	return &auth.AppConfig{ID: id, ClientID: strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID")), PEM: pem}
+}
+
+func httpURLSetting(setting, what, raw string) (string, error) {
+	if err := credentialURLRefusal(setting, what, raw); err != nil {
+		return "", err
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", fmt.Errorf("%s=%q (expected an absolute http(s) URL)", setting, redact.URL(raw))
+	}
+	return strings.TrimSuffix(raw, "/"), nil
+}
+
+func processEnvironNames() []string {
+	names := os.Environ()
+	for i, entry := range names {
+		name, _, _ := strings.Cut(entry, "=")
+		names[i] = name
+	}
+	return names
+}
+
+type settingFileError struct {
+	name, class string
+	error
+}

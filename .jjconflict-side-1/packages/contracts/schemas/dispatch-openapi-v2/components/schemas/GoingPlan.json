@@ -1,0 +1,49 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "mode": {
+      "enum": [
+        "ask",
+        "auto_review"
+      ],
+      "type": "string"
+    },
+    "plan": {
+      "type": "integer"
+    },
+    "rows": {
+      "items": {
+        "$ref": "#/components/schemas/GoingPlanRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "run": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "waiting"
+      ],
+      "type": "string"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "run",
+    "plan",
+    "mode",
+    "state",
+    "summary",
+    "rows",
+    "version"
+  ],
+  "type": "object"
+}

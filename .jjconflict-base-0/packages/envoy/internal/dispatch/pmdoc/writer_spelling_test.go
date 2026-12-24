@@ -1,0 +1,105 @@
+package pmdoc
+
+import (
+	"testing"
+)
+
+func TestTheWriterSpellsEveryTreeItReadsAsTheEngine(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		name, markdown, want string
+	}{
+		{"escaped tilde then a backslash before a letter", "p \\~\\a*~* q\n", "p &#126;\\\\&#97;*&#126;* q\n"},
+		{"a backslash before a letter then an escaped asterisk", "p \\a*~*\\* q\n", "p \\\\&#97;*&#126;*\\* q\n"},
+		{"escaped asterisk then a backslash before a letter", "p \\*\\a*~a* q\n", "p \\*\\\\&#97;*&#126;a* q\n"},
+		{"a backslash before a letter beside an underscore", "p \\a*_a* q\n", "p \\\\&#97;*\\_a* q\n"},
+		{"a footnote document", "Plain a_~`c`~~www.a.com/~x\\~~\\~ end.\n\n[^a_b]: n\n", "Plain a\\_~~`c`&#126;&#126;~~[~~www.a.com/&#126;x\\\\&#126;&#126;\\\\~~](http://www.a.com/~x\\\\~~\\\\) end.\n\n[^a_b]: n\n"},
+		{"a link closer then escaped tildes", "**](u)\\~\\\\~***b***\n", "**]\\(u)\\~\\\\\\~***b***\n"},
+		{"a table of www links", "| h |\n| --- |\n| *www.a.com/~x\\~~www.a.com/~xb**~ |\n", "| h |\n| --- |\n| \\*www.a.com/~x\\~~www.a.com/~xb**~ |\n"},
+		{"escaped tilde then two backslashes before a letter", "p \\~\\\\a*~* q\n", "p &#126;\\\\&#97;*&#126;* q\n"},
+		{"in a heading", "# p \\~\\a*~* q\n", "# p &#126;\\\\&#97;*&#126;* q\n"},
+		{"in a table cell", "| h |\n| --- |\n| p \\~\\a*~* q |\n", "| h |\n| --- |\n| p &#126;\\\\&#97;*&#126;* q |\n"},
+		{"an escaped bang before a link", "[\\![ ](u)\n", "[\\![ ](u)\n"},
+		{"a code block whose language holds a backtick", "- ~~~~`c`\n", "- ~~~`c`\n  \n  ~~~\n"},
+		{"an asterisk after italic code", "_`c`_*![\n", "*`c`*\\*![\n"},
+		{"an asterisk before italic code in a heading", "# _ \\**`c`*`c`\n", "# \\_ \\**`c`*`c`\n"},
+		{"italic around bold code that ends first", "***![\\![`c`**\\**\n", "***![![`c`**\\**\n"},
+		{"bold italic code then italic code", "Plain ***`c`**`c`*](u) end.\n\n[^a_b]: n\n", "Plain ***`c`**`c`*]\\(u) end.\n\n[^a_b]: n\n"},
+		{"a struck tilde in italic after italic", "p a*a*~*~*~ q\n", "p a*a*~~*~*~~ q\n"},
+		{"an italic bare URL before a letter", "*http\\://a.example/a*b\\)**\n", "*http\\://a.example/a*b)**\n"},
+		{"an unpaired tilde after a letter", "Plain ~a~~ text.\n", "Plain &#126;a&#126;&#126; text.\n"},
+		{"two unpaired tildes before a letter", "Plain ~~a~ text.\n", "Plain &#126;&#126;a&#126; text.\n"},
+		{"a struck escaped tilde", "Plain ~\\~~ end.\n", "Plain ~~&#126;~~ end.\n"},
+		{"a paired tilde run", "Plain ~~b~~ text.\n", "Plain ~~b~~ text.\n"},
+		{"an asterisk pair around a tilde", "Plain b*~* text.\n", "Plain &#98;*~* text.\n"},
+		{"a tilde before asterisks that pair nothing", "Plain ~**b<* end.\n", "Plain ~\\*\\*b<* end.\n"},
+		{"asterisks that pair nothing before two tildes", "Plain *b**~~ end.\n", "Plain \\*b\\*\\*~~ end.\n"},
+		{"an inline HTML declaration", "p <!a> q\n", "p <!a> q\n"},
+		{"a label that is nothing but an autolink", "[<https://u.test>](u)\n", "https://u.test\n"},
+		{"an autolink between a label's words", "[a <https://u.test> b](u)\n", "[a ](u)<https://u.test>[ b](u)\n"},
+		{"indented code blocks whose whitespace lines the engine keeps", "> -\n>       code\n>       \n>       note\n>       \n>   \n\nBetween.\n\n- a\n\n          x\n        \n- b\n\nAfter.\n\n          y\n        \n       \nEnd.\n", "> - ```\n>   code\n>   \n>   note\n>   ```\n\nBetween.\n\n- a\n\n  ```\n      x\n    \n  ```\n- b\n\nAfter.\n\n```\n      y\n    \n   \n```\n\nEnd.\n"},
+		{"an indented code block ending in a whitespace line with no final line feed", "Before.\n\n    code\n    \n    ", "Before.\n\n```\ncode\n\n```\n"},
+		{"a run written in a spelling for each segment", noOneSpelling, "p &#126;\\\\&#97;*&#126;* a*a*~~*&#126;*~~\n"},
+		{"a fused run between a bracket and a letter", "*(***&#120;*y***\n", "*(***&#120;*y***\n"},
+		{"a fused run between a letter and a bracket", "*&#120;***)**\n", "*&#120;***)**\n"},
+		{"a fused run after an escaped space", "*&#32;***&#120;**\n", "*&#32;***&#120;**\n"},
+		{"marks kept open through a fused run", "***.**&#32;***.**\n", "***.**&#32;***.**\n"},
+		{"a reference that makes the run before its text want one", "&#120;*&#120;***(**\n", "&#120;*&#120;***(**\n"},
+		{"a code span's backtick inside a run before a letter", "*`x`*&#120;\n", "*`x`*&#120;\n"},
+		{"a code span of a space beside one under another mark", "` `*`` ` ``*\n", "` `*`` ` ``*\n"},
+		{"a bold run over two texts whose marks differ only in a marker", "**ab**\n", "**ab**\n"},
+	}
+	markdowns := make([]string, len(rows))
+	docs := make([]*Node, len(rows))
+	parseErrs := make([]error, len(rows))
+	rendered := make([]string, len(rows))
+	renderErrs := make([]error, len(rows))
+	for index, row := range rows {
+		markdowns[index] = row.markdown
+		docs[index], parseErrs[index] = Parse(row.markdown)
+		if parseErrs[index] == nil {
+			rendered[index], renderErrs[index] = Render(docs[index])
+		}
+	}
+	readings := engineReadings(t, append(append([]string{}, markdowns...), rendered...))
+	for index, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			doc, rendering := docs[index], rendered[index]
+			if parseErrs[index] != nil {
+				t.Fatalf("Parse(%q) = %v", row.markdown, parseErrs[index])
+			}
+			t.Run("1 Parse reads it as the engine", func(t *testing.T) {
+				if readings[index] == nil {
+					t.Fatalf("the engine does not read %q", row.markdown)
+				}
+				if !doc.Equal(readings[index]) {
+					t.Errorf("%q: Go reads\n\t%s\nthe engine\n\t%s", row.markdown, readingSummary(doc), readingSummary(readings[index]))
+				}
+			})
+			t.Run("2 ParseForWrite stores it", func(t *testing.T) {
+				if _, err := ParseForWrite(row.markdown, nil); err != nil {
+					t.Errorf("ParseForWrite(%q) = %v", row.markdown, err)
+				}
+			})
+			t.Run("3 Render reads back in both parsers", func(t *testing.T) {
+				if renderErrs[index] != nil {
+					t.Fatalf("Render(Parse(%q)) = %v", row.markdown, renderErrs[index])
+				}
+				if back, err := Parse(rendering); err != nil || !back.Equal(doc) {
+					t.Errorf("Go reads the rendering %q of %q back as\n\t%s (%v)\nnot\n\t%s", rendering, row.markdown, readingSummary(back), err, readingSummary(doc))
+				}
+				if engine := readings[len(rows)+index]; engine == nil || !engine.Equal(doc) {
+					t.Errorf("the engine reads the rendering %q of %q back as\n\t%s\nnot\n\t%s", rendering, row.markdown, readingSummary(engine), readingSummary(doc))
+				}
+			})
+			t.Run("4 Render writes want", func(t *testing.T) {
+				if renderErrs[index] != nil {
+					t.Fatalf("Render(Parse(%q)) = %v", row.markdown, renderErrs[index])
+				}
+				if rendering != row.want {
+					t.Errorf("Render(Parse(%q)) = %q, want %q", row.markdown, rendering, row.want)
+				}
+			})
+		})
+	}
+}

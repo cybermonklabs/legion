@@ -1,0 +1,5 @@
+kind: Changed
+body: 'A Claude role''s launch now runs the Claude Code build of the machine its pod lands on: the start script reads `uname -m` and verifies and runs the binary of `@anthropic-ai/claude-code-linux-x64` on an x86_64 node or of `@anthropic-ai/claude-code-linux-arm64` on an aarch64 node, the one `npm ci` installs there, and the agent command names the generation''s `claude` link to that binary (`<agent state home>/legion-claude-code/g<generation>/claude`) in place of the linux-x64 package''s path. On any other machine the launch fails before npm runs, with `legion claude-code: uname -m answered <machine>, and Claude Code is installed only on x86_64 and aarch64`. On x86_64 the install, the version check and its failure lines do not change. `legion probe-image` and the image build''s Claude lane now hold the Claude Code pin to the package of the machine they run on: linux-x64 on amd64, linux-arm64 on arm64.'
+time: 2026-12-17T02:44:42.955479955Z
+custom:
+    Issue: INFRA-898

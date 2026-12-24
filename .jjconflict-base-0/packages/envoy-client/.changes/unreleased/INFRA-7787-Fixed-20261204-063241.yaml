@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `dispatch issues --priority` takes `null` as well as `none` for an issue that resolves no
+  priority (none of its own and none from an issue above it). The command refused `null` as not a
+  number, though its help names `null`.
+time: 2026-12-04T06:32:41Z
+custom:
+    Issue: INFRA-7787

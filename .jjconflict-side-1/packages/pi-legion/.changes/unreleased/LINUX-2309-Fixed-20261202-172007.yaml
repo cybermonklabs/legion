@@ -1,0 +1,27 @@
+kind: Fixed
+body: |-
+    The plugin makes no switch of model and keeps no cooldown, deadline or return of its own: Oh
+    My Pi's router chooses the route of each run, keeps every cooldown and brings the session back
+    to its own model at the first run after the cooldown ends, whatever failed the turn and
+    whichever model fell back to whichever. Where the plugin reads a failure Oh My Pi leaves where
+    it is, a content filter that ends a settled turn such as a refusal after the model sent text,
+    it records that failure with Oh My Pi (`ctx.models.recordFailure`, of the whole route that
+    produced the refused reply, its `@upstream` included, as the host's `assistant_message` shows
+    it while that reply's run still runs, so a next run that already serves on another route is
+    not charged, with the provider's error text) and does nothing else: no `pi.setModel`, no walk
+    of the chain, no deadline. Oh My Pi cools that route and its router chooses where the
+    session's next run goes. Gone: the plugin's own step down the chain and its reading of
+    `retry_fallback_applied`, its one-hour wait doubling to eight hours and the
+    `LEGION_REFUSAL_COOLDOWN_MS` and `LEGION_REFUSAL_COOLDOWN_MAX_MS` settings, the record it wrote
+    into the transcript and read back at a relaunch, its timer and its return at a run's start or
+    a request. Before, it moved a session back to the model that failed as soon as Oh My Pi
+    stopped suppressing it: LINUX-2216 went back to GPT 32 times in one turn. On an Oh My Pi build
+    without `ctx.models.recordFailure` the plugin records nothing and warns once per refusal.
+    OpenAI's `cyber_policy` refusal, the error of a call Oh My Pi's hold held after it, and the
+    host's reasons for walking its chain for it now read as a content filter. The cyber_policy
+    ladder is removed with its `LEGION_CYBER_POLICY_*` settings: it retried the refused request
+    four times inside the turn, ended Oh My Pi's hold with a hidden message of its own, and stepped
+    only to a weaker model of the same family.
+time: 2026-12-02T17:20:07Z
+custom:
+    Issue: LINUX-2309

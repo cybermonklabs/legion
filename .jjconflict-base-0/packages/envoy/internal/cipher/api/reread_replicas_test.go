@@ -1,0 +1,201 @@
+package api_test
+
+import (
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
+	"github.com/sjawhar/envoy/internal/ratelimit"
+)
+
+var rereadBudgets = []struct {
+	name            string
+	budget          ratelimit.Limit
+	shared, address time.Duration
+}{
+	{"default", secretstore.DefaultRereadBudget, 2250 * time.Millisecond, 4500 * time.Millisecond},
+	{"gcp", gcp.RereadBudget, 9 * time.Second, 18 * time.Second},
+}
+
+func newRereadRate(budget ratelimit.Limit) (*api.RereadRate, *markedLog) {
+	var logged markedLog
+	return api.NewRereadRate(budget, slog.New(slog.NewTextHandler(&logged, nil))), &logged
+}
+
+func TestRereadOverallForDividesTheBudgetAmongThePods(t *testing.T) {
+	t.Parallel()
+	for _, budget := range rereadBudgets {
+		t.Run(budget.name, func(t *testing.T) {
+			for _, row := range []struct {
+				replicas int
+				every    time.Duration
+			}{
+				{1, 4 * budget.budget.Every},
+				{2, 4 * budget.budget.Every},
+				{3, 9 * budget.budget.Every},
+				{4, 16 * budget.budget.Every},
+				{5, 25 * budget.budget.Every},
+			} {
+				got := api.RereadOverallFor(budget.budget, row.replicas)
+				if got.Every != row.every {
+					t.Errorf("RereadOverallFor(%s, %d).Every = %s, want %s",
+						budget.name, row.replicas, got.Every, row.every)
+				}
+				if got.Burst != budget.budget.Burst {
+					t.Errorf("RereadOverallFor(%s, %d).Burst = %d, want the budget's own %d: a burst admits one person's write burst, which the replica count does not change",
+						budget.name, row.replicas, got.Burst, budget.budget.Burst)
+				}
+			}
+		})
+	}
+}
+
+func TestSetReplicasMovesTheLiveRereadBuckets(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	for _, budget := range rereadBudgets {
+		t.Run(budget.name, func(t *testing.T) {
+			rate, _ := newRereadRate(budget.budget)
+			perAddress, shared := rate.Buckets()
+			rate.SetReplicas(3)
+			start := time.Now()
+
+			for sent := range budget.budget.Burst {
+				if _, ok := perAddress.AllowBothAt("203.0.113.7", shared, start); !ok {
+					t.Fatalf("the shared bucket refused reread %d of its burst of %d", sent+1, budget.budget.Burst)
+				}
+			}
+			if refused, ok := perAddress.AllowBothAt("203.0.113.7", shared, start); ok || refused.Every != budget.shared {
+				t.Fatalf("the reread past the shared burst = %+v, %v; want refused at one every %s, the three-pod rate", refused, ok, budget.shared)
+			}
+			if _, ok := perAddress.AllowBothAt("203.0.113.7", shared, start.Add(budget.shared-ms)); ok {
+				t.Fatalf("the shared bucket gave a reread back inside %s", budget.shared)
+			}
+			if _, ok := perAddress.AllowBothAt("203.0.113.7", shared, start.Add(budget.shared+ms)); !ok {
+				t.Fatalf("the shared bucket gave no reread back after %s", budget.shared)
+			}
+
+			const address = "198.51.100.4"
+			for sent := range api.DefaultRereadBurst {
+				if !perAddress.AllowAt(address, start) {
+					t.Fatalf("one address's bucket refused reread %d of its burst of %d", sent+1, api.DefaultRereadBurst)
+				}
+			}
+			if perAddress.AllowAt(address, start.Add(budget.address-ms)) {
+				t.Fatalf("one address's bucket gave a reread back inside %s", budget.address)
+			}
+			if !perAddress.AllowAt(address, start.Add(budget.address+ms)) {
+				t.Fatalf("one address's bucket gave no reread back after %s", budget.address)
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestABucketSpentBeforeASetReplicasKeepsItsRereads(t *testing.T) {
+	t.Parallel()
+	const address = "203.0.113.9"
+	const spent = 5
+	rate, _ := newRereadRate(secretstore.DefaultRereadBudget)
+	perAddress, _ := rate.Buckets()
+	before := time.Now()
+	for sent := range spent {
+		if !perAddress.AllowAt(address, before) {
+			t.Fatalf("the two-pod bucket refused reread %d of its burst", sent+1)
+		}
+	}
+
+	rate.SetReplicas(3)
+	start := time.Now()
+	for left := range api.DefaultRereadBurst - spent {
+		if !perAddress.AllowAt(address, start) {
+			t.Fatalf("the bucket refused reread %d of the %d it still held: the rate change emptied it",
+				left+1, api.DefaultRereadBurst-spent)
+		}
+	}
+	if perAddress.AllowAt(address, start) {
+		t.Fatalf("the bucket served more than the %d rereads it held: the rate change refilled it", api.DefaultRereadBurst-spent)
+	}
+	if !perAddress.AllowAt(address, start.Add(4500*time.Millisecond)) {
+		t.Fatal("the bucket gave no reread back after the three-pod rate of 4.5s")
+	}
+	if perAddress.AllowAt(address, start.Add(6500*time.Millisecond)) {
+		t.Fatal("the bucket gave a reread back two seconds on: it kept the two-pod rate rather than taking the three-pod one")
+	}
+}
+
+func TestARereadRefusalCarriesTheRateOfTheReplicaCountNow(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		replicas int
+		want     string
+	}{{2, "10"}, {3, "23"}} {
+		t.Run(strconv.Itoa(row.replicas)+" pods", func(t *testing.T) {
+			rate, _ := newRereadRate(ratelimit.Limit{Every: 2500 * time.Millisecond, Burst: 1})
+			ts := newTestServerWith(t, func(d *api.Deps) { d.RereadRate = rate })
+			rate.SetReplicas(row.replicas)
+			if status, _, body := postReread(t, ts, "WORKER_TOKEN", nil); status != http.StatusAccepted {
+				t.Fatalf("first reread = %d %s, want 202", status, body)
+			}
+			status, headers, body := postReread(t, ts, "WORKER_TOKEN", nil)
+			if status != http.StatusTooManyRequests || decode[wireError](t, body).Code != "RATE_LIMITED" || headers.Get("Retry-After") != row.want {
+				t.Fatalf("second reread = %d Retry-After=%q %s, want 429 RATE_LIMITED with Retry-After %s", status, headers.Get("Retry-After"), body, row.want)
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestSetReplicasLogsEachRateOnceAndWarnsAboveFour(t *testing.T) {
+	t.Parallel()
+	rate, logged := newRereadRate(secretstore.DefaultRereadBudget)
+
+	rate.SetReplicas(2)
+	first := lines(t, logged)
+	if len(first) != 1 || !strings.Contains(first[0], `level=INFO msg="broker reread rate" replicas=2 every=1s burst=10`) {
+		t.Fatalf("the first count logged %v, want one line naming two pods and one reread a second", first)
+	}
+
+	rate.SetReplicas(2)
+	if again := lines(t, logged); len(again) != 0 {
+		t.Fatalf("a count that changes no rate logged %v, want nothing: the clock beats every sweep", again)
+	}
+
+	rate.SetReplicas(3)
+	three := lines(t, logged)
+	if len(three) != 1 || !strings.Contains(three[0], `level=INFO msg="broker reread rate" replicas=3 every=2.25s burst=10`) {
+		t.Fatalf("three pods logged %v, want one line naming one reread every 2.25s", three)
+	}
+
+	rate.SetReplicas(5)
+	five := lines(t, logged)
+	if len(five) != 2 {
+		t.Fatalf("five pods logged %v, want the rate and the warning", five)
+	}
+	if !strings.Contains(five[0], `level=INFO msg="broker reread rate" replicas=5 every=6.25s burst=10`) {
+		t.Fatalf("five pods logged %q as its rate, want one reread every 6.25s", five[0])
+	}
+	if !strings.Contains(five[1], `level=WARN msg="broker reread rate above the replica count this sizing supports" replicas=5 every=6.25s store_reads_at_burst=250`) {
+		t.Fatalf("five pods logged %q as its warning, want the momentary cost of the burst at five pods", five[1])
+	}
+}
+
+func lines(t *testing.T, logged *markedLog) []string {
+	t.Helper()
+	written := strings.TrimSuffix(logged.String(), "\n")
+	logged.Reset()
+	if written == "" {
+		return nil
+	}
+	got := strings.Split(written, "\n")
+	for _, line := range got {
+		t.Logf("logged: %s", line)
+	}
+	return got
+}

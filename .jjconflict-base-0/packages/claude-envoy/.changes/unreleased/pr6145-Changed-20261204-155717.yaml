@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The Legion tool reads the current step's working copy and branch when a session completes a handoff or signals readiness for a pod update.
+  If the record has no task for the session, the tool still uses the issue's working copy and branch.
+time: 2026-12-04T15:57:17Z
+custom:
+    Issue: pr6145

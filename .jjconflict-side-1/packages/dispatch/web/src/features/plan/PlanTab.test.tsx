@@ -1,0 +1,330 @@
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+
+import { graphNode } from "../../__tests__/graph-fixture";
+import { api } from "../../api/client";
+import type { Artifact, ArtifactApproval, ArtifactBlock, GraphReferences } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { PlanTab } from "./PlanTab";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+const BLOCK_TEXT: Record<string, string> = {
+  "dispatch://CORE-1/artifact/plan-md#b-t0": "Add the routes.",
+  "dispatch://CORE-1/artifact/plan-md#b-t1": "Draw the panel.",
+  "dispatch://CORE-1/spec#b-r1": "Every issue page shows a Plan tab.",
+};
+
+function references(reference: string): GraphReferences {
+  return {
+    edges: [],
+    node: graphNode({
+      block_id: reference.split("#b-")[1] ?? "",
+      id: reference.slice("dispatch://".length),
+      issue_key: "CORE-1",
+      kind: "block",
+      ref: reference,
+      text: BLOCK_TEXT[reference] ?? "",
+    }),
+  };
+}
+
+function plan(approval?: ArtifactApproval): Artifact {
+  return {
+    created_at: "2026-10-01T00:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    id: "artifact-2",
+    issue_key: "CORE-1",
+    kind: "doc",
+    name: "plan.md",
+    primary: false,
+    project: "CORE",
+    role: "plan",
+    ref_key: "CORE-1/plan-md",
+    session_id: null,
+    slug: "plan-md",
+    versions: [],
+    ...(approval === undefined ? {} : { approval }),
+  };
+}
+
+const blocks: ArtifactBlock[] = [
+  {
+    from: 0,
+    id: "p1",
+    references: { asks: 0, comments: 0 },
+    to: 4,
+    token: "sha256:p1",
+    type: "paragraph",
+  },
+  {
+    attributes: [
+      { kind: "block[]", name: "serves", value: "dispatch://CORE-1/spec#b-r1" },
+      { kind: "block[]", name: "needs", value: "dispatch://CORE-1/artifact/plan-md#b-t0" },
+    ],
+    from: 5,
+    id: "t1",
+    references: { asks: 0, comments: 0 },
+    to: 9,
+    token: "sha256:t1",
+    type: "plan_task",
+  },
+];
+
+function renderTab(artifact: Artifact | undefined, artifactBlocks: ArtifactBlock[] = blocks) {
+  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue(artifactBlocks);
+  const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference: string) =>
+    references(reference)
+  );
+  const names = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+    targets: refs.map((ref) => ({
+      ref,
+      kind: "block",
+      name: BLOCK_TEXT[ref] ?? (ref.endsWith("#b-gone") ? "Gone block's old title" : ""),
+      gone: ref.endsWith("#b-gone"),
+    })),
+  }));
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <PlanTab artifact={artifact} issueKey="CORE-1" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  restore = () => {
+    view.unmount();
+    names.mockRestore();
+    getReferences.mockRestore();
+    getArtifactBlocks.mockRestore();
+  };
+  return { getArtifactBlocks, getReferences, names };
+}
+
+let restore: (() => void) | undefined;
+afterEach(() => {
+  restore?.();
+  restore = undefined;
+});
+
+test("a Plan pointer to a deleted document names its deletion", async () => {
+  const gone = "dispatch://CORE-1/artifact/notes-md#b-r1";
+  const { names } = renderTab(plan(), [
+    {
+      attributes: [{ kind: "block[]", name: "needs", value: gone }],
+      from: 0,
+      id: "t1",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t1",
+      type: "plan_task",
+    },
+  ]);
+  names.mockResolvedValue({
+    targets: [
+      {
+        ref: "dispatch://CORE-1/artifact/plan-md#b-t1",
+        kind: "block",
+        name: "Draw the panel.",
+        gone: false,
+      },
+      {
+        ref: gone,
+        kind: "block",
+        name: "",
+        gone: false,
+        deleted_at: "2026-10-01T00:00:00Z",
+        deleted_by: { kind: "user", id: "alice" },
+      },
+    ],
+  });
+  const task = within(await screen.findByTestId("plan-task"));
+  const needs = within(task.getByTestId("plan-task-needs"));
+  expect(
+    (await needs.findByRole("link", { name: /^Deleted by alice$/ })).getAttribute("href")
+  ).toBe("/issues/CORE-1/artifacts/notes-md#b-r1");
+});
+
+test("the Plan tab requests each task and pointer name once without reading graphs", async () => {
+  const { names, getReferences } = renderTab(plan(), [
+    {
+      attributes: [{ kind: "block[]", name: "serves", value: "dispatch://CORE-1/spec#b-r1" }],
+      from: 0,
+      id: "t0",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t0",
+      type: "plan_task",
+    },
+    ...blocks,
+  ]);
+  await screen.findByRole("link", { name: "Draw the panel." });
+  expect(names.mock.calls).toEqual([
+    [
+      [
+        "dispatch://CORE-1/artifact/plan-md#b-t0",
+        "dispatch://CORE-1/artifact/plan-md#b-t1",
+        "dispatch://CORE-1/spec#b-r1",
+      ],
+    ],
+  ]);
+  expect(getReferences).not.toHaveBeenCalled();
+});
+
+test("a plan task shows the requirements it serves and the tasks it needs", async () => {
+  renderTab(plan());
+
+  const tasks = await screen.findAllByTestId("plan-task");
+  expect(tasks).toHaveLength(1);
+  const task = within(tasks[0] as HTMLElement);
+  await task.findByText("Draw the panel.");
+  const serves = within(task.getByTestId("plan-task-serves"));
+  expect(serves.getByRole("link", { name: "Every issue page shows a Plan tab." })).toBeTruthy();
+  const needs = within(task.getByTestId("plan-task-needs"));
+  expect(needs.getByRole("link", { name: "Add the routes." }).getAttribute("href")).toBe(
+    "/issues/CORE-1/artifacts/plan-md#b-t0"
+  );
+});
+
+test("a task that serves and needs nothing says so", async () => {
+  renderTab(plan(), [
+    {
+      from: 0,
+      id: "t9",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t9",
+      type: "plan_task",
+    },
+  ]);
+
+  const task = within(await screen.findByTestId("plan-task"));
+  expect(task.getByTestId("plan-task-serves").textContent).toBe("Servesnone");
+  expect(task.getByTestId("plan-task-needs").textContent).toBe("Needsnone");
+});
+
+test.each(["t8", "gone"])(
+  "a pointer to an empty or gone block (%s) reads as its short form",
+  async (id) => {
+    const target = `dispatch://CORE-1/artifact/plan-md#b-${id}`;
+    const { names } = renderTab(plan(), [
+      {
+        attributes: [
+          { kind: "block[]", name: "serves", value: "dispatch://CORE-1/spec#b-r1" },
+          { kind: "block[]", name: "needs", value: target },
+        ],
+        from: 0,
+        id: "t1",
+        references: { asks: 0, comments: 0 },
+        to: 4,
+        token: "sha256:t1",
+        type: "plan_task",
+      },
+    ]);
+
+    const task = within(await screen.findByTestId("plan-task"));
+    await within(task.getByTestId("plan-task-serves")).findByRole("link", {
+      name: "Every issue page shows a Plan tab.",
+    });
+    expect(names.mock.calls.flat(2)).toContain(target);
+    const needs = within(task.getByTestId("plan-task-needs"));
+    expect(needs.getByRole("link").textContent).toBe("CORE-1 plan-md block");
+  }
+);
+
+test("a value naming a block of a comment or a message is no pointer, and the tab reads and prints no post", async () => {
+  const comment = "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111#b-b1";
+  const message = "dispatch://CORE-1/message/22222222-2222-4222-8222-222222222222#b-b1";
+  const { names, getReferences } = renderTab(plan(), [
+    {
+      attributes: [
+        { kind: "block[]", name: "serves", value: comment },
+        { kind: "block[]", name: "needs", value: message },
+      ],
+      from: 0,
+      id: "t1",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t1",
+      type: "plan_task",
+    },
+  ]);
+
+  const task = within(await screen.findByTestId("plan-task"));
+  await task.findByRole("link", { name: "Draw the panel." });
+  expect(task.getByTestId("plan-task-serves").textContent).toBe("Servesnone");
+  expect(task.getByTestId("plan-task-needs").textContent).toBe("Needsnone");
+  expect(names.mock.calls).toEqual([[["dispatch://CORE-1/artifact/plan-md#b-t1"]]]);
+  expect(getReferences).not.toHaveBeenCalled();
+});
+
+test("the plan review's approval shows on the tab", async () => {
+  renderTab(
+    plan({
+      carries_version: null,
+      kind: "plan_review",
+      latest_version: 2,
+      state: "approved",
+      version: 2,
+    })
+  );
+
+  expect(screen.getByTestId("plan-approval").textContent).toContain("Approved by plan review v2");
+  await screen.findAllByTestId("plan-task");
+});
+
+test("a plan that marks no tasks says so", async () => {
+  const { names } = renderTab(plan(), [
+    {
+      from: 0,
+      id: "p1",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:p1",
+      type: "paragraph",
+    },
+  ]);
+
+  expect((await screen.findByTestId("plan-no-tasks")).textContent).toContain(
+    "This plan marks no tasks."
+  );
+  expect(names).not.toHaveBeenCalled();
+});
+
+test("an issue with no plan document shows the command that makes one", () => {
+  const { getArtifactBlocks, names } = renderTab(undefined);
+
+  const empty = screen.getByTestId("plan-empty");
+  expect(empty.textContent).toContain("CORE-1 has no plan document.");
+  expect(empty.textContent).toContain("dispatch artifact --issue CORE-1 --name plan.md");
+  expect(within(empty).getByTestId("replacing-upload-note")).not.toBeNull();
+  expect(getArtifactBlocks).not.toHaveBeenCalled();
+  expect(names).not.toHaveBeenCalled();
+});
+
+test("a Plan with 300 distinct pointers reads two bounded batches", async () => {
+  const refs = Array.from({ length: 299 }, (_, index) => `dispatch://CORE-1/spec#b-r${index}`);
+  const { names, getReferences } = renderTab(plan(), [
+    {
+      attributes: [{ kind: "block[]", name: "serves", value: refs.join(" ") }],
+      from: 0,
+      id: "t1",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t1",
+      type: "plan_task",
+    },
+  ]);
+  await screen.findByRole("link", { name: "Draw the panel." });
+  expect(names.mock.calls).toHaveLength(2);
+  expect(names.mock.calls.flat(2).sort()).toEqual(
+    ["dispatch://CORE-1/artifact/plan-md#b-t1", ...refs].sort()
+  );
+  expect(getReferences).not.toHaveBeenCalled();
+});

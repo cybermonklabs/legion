@@ -1,0 +1,79 @@
+package metrics
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+)
+
+type stalledResponse struct {
+	at       []byte
+	header   http.Header
+	entered  chan struct{}
+	once     sync.Once
+	released chan struct{}
+}
+
+func (s *stalledResponse) Header() http.Header { return s.header }
+
+func (s *stalledResponse) WriteHeader(int) {}
+
+func (s *stalledResponse) Write(p []byte) (int, error) {
+	if bytes.Contains(p, s.at) {
+		s.once.Do(func() { close(s.entered) })
+		<-s.released
+	}
+	return len(p), nil
+}
+
+func TestAStalledScrapeBlocksNoRecording(t *testing.T) {
+	r := New()
+	counter := r.NewCounter("envoy_test_answers_total", "Answers the test counts")
+	counter.Inc([2]string{"outcome", "refused"})
+	histogram := r.NewHistogram("envoy_test_seconds", "Seconds the test observes", []float64{0.1, 1})
+	histogram.Observe(0.05, [2]string{"kind", "session"})
+
+	for _, row := range []struct {
+		name   string
+		at     string
+		record func()
+	}{
+		{"a counter's existing series", `envoy_test_answers_total{outcome="refused"}`, func() { counter.Inc([2]string{"outcome", "refused"}) }},
+		{"a counter's new series", `envoy_test_answers_total{outcome="refused"}`, func() { counter.Inc([2]string{"outcome", "admitted"}) }},
+		{"a histogram's existing series", `envoy_test_seconds_bucket{kind="session",le="0.1"}`, func() { histogram.Observe(0.5, [2]string{"kind", "session"}) }},
+		{"a histogram's new series", `envoy_test_seconds_bucket{kind="session",le="0.1"}`, func() { histogram.Observe(0.5, [2]string{"kind", "service"}) }},
+		{"a new metric", `envoy_test_answers_total{outcome="refused"}`, func() { r.NewCounter("envoy_test_late_total", "A metric registered while a scrape stalls") }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stalled := &stalledResponse{at: []byte(row.at), header: http.Header{}, entered: make(chan struct{}), released: make(chan struct{})}
+			scraped := make(chan struct{})
+			go func() {
+				defer close(scraped)
+				r.Handler().ServeHTTP(stalled, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			}()
+			t.Cleanup(func() {
+				close(stalled.released)
+				<-scraped
+			})
+			select {
+			case <-stalled.entered:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("the scrape never wrote %s", row.at)
+			}
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				row.record()
+			}()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("recording %s waited on the stalled scrape", row.name)
+			}
+		})
+	}
+}

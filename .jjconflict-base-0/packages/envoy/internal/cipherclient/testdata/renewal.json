@@ -1,0 +1,70 @@
+{
+  "version": 2,
+  "about": [
+    "When a client of the secrets broker trades a broker token again: the Go client (packages/envoy/internal/cipherclient, renewalAt) and the TypeScript client (packages/cipher-client, renewalAt) alike. Each suite reads this file and replays every row through its client's rule, so the two clients cannot drift apart.",
+    "The rule: a token is traded again once half of what it had left when it landed has passed, and at once where it lapses as it lands or has already lapsed. Half its life leaves a client's retry loop the other half to renew it through a broker it cannot reach for minutes, such as from a machine whose name lookups stall, and a short token is still reused until its half life rather than traded again at every call.",
+    "life_seconds is what the token has left when it lands, and renews_after_seconds is how long after it lands the rule trades again. Times are seconds, and a half second is written as one."
+  ],
+  "rows": [
+    {
+      "name": "an hour's token renews at its half life",
+      "life_seconds": 3600,
+      "renews_after_seconds": 1800
+    },
+    {
+      "name": "the broker's default of 900 s renews 450 s after it lands",
+      "life_seconds": 900,
+      "renews_after_seconds": 450
+    },
+    {
+      "name": "ten minutes' token renews five minutes after it lands",
+      "life_seconds": 600,
+      "renews_after_seconds": 300
+    },
+    {
+      "name": "a token of 302 s renews at its half life, not soon after it lands",
+      "life_seconds": 302,
+      "renews_after_seconds": 151
+    },
+    {
+      "name": "a token of an odd number of seconds renews at the half second",
+      "life_seconds": 301,
+      "renews_after_seconds": 150.5
+    },
+    {
+      "name": "five minutes' token renews at its half life",
+      "life_seconds": 300,
+      "renews_after_seconds": 150
+    },
+    {
+      "name": "a restricted member's machine login of 270 s is reused until its half life",
+      "life_seconds": 270,
+      "renews_after_seconds": 135
+    },
+    {
+      "name": "a minute's token renews at its half life",
+      "life_seconds": 60,
+      "renews_after_seconds": 30
+    },
+    {
+      "name": "a token of 2 s renews after a second",
+      "life_seconds": 2,
+      "renews_after_seconds": 1
+    },
+    {
+      "name": "the broker's shortest token, 1 s, renews after half a second",
+      "life_seconds": 1,
+      "renews_after_seconds": 0.5
+    },
+    {
+      "name": "a token that lapses as it lands is traded again at once",
+      "life_seconds": 0,
+      "renews_after_seconds": 0
+    },
+    {
+      "name": "a token already past its expiry is traded again at once",
+      "life_seconds": -1,
+      "renews_after_seconds": 0
+    }
+  ]
+}

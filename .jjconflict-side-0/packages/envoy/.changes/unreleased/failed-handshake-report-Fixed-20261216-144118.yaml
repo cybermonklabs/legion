@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A request on a NATS connection that had just reconnected no longer answers
+  `ErrRequestLostWithConnection` while the connection is up. nats.go reports RECONNECTING each time
+  a reconnect attempt's handshake fails, and a connection's life ended at every RECONNECTING, so a
+  late report of a failed attempt ended the life a request on the reconnected connection had taken.
+  The RECONNECTING that follows a CONNECTING now ends no life: such an attempt writes no request.
+  Where nats.go may have dropped a report because the life's listener was full, the life ends at
+  the report just before the missing one, whatever it is.
+
+  The check of nats.go's reconnect count leaves the life to its next run, one period later, when a
+  CONNECTING, CONNECTED or failed handshake's RECONNECTING report is still waiting to be read. The
+  listener takes about twice as many reports for each reconnect as before.
+time: 2026-12-16T14:41:18Z
+custom:
+    Issue: failed-handshake-report

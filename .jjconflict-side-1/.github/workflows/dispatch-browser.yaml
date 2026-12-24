@@ -1,0 +1,476 @@
+name: Dispatch browser suite
+
+# The full browser lane, which .github/workflows/dispatch-browser-nightly.yaml runs on main's tip
+# every night. ci.yaml runs the same Bazel targets in its test legs.
+on:
+  workflow_call:
+    inputs:
+      job:
+        description: The calling job's id, which starts every artifact name of this workflow and names the jobs the merge job reads.
+        type: string
+        required: true
+    # setup-bazel uses the R2 remote cache only where the call passes all four.
+    secrets:
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
+        required: false
+
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  shard:
+    name: shard-share (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
+    container:
+      image: &browser_image ghcr.io:443/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
+      options: &browser_options --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    timeout-minutes: 56
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - &setup_bazel
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - &publish_install
+        name: Publish the declared Bun checkout install
+        run: bazel run --config=ci //bazel/tools:publish_bun_checkout
+      # visual-guard.e2e.ts reads the OpenAPI document assembled from the committed entries.
+      # The job's sum counts it at its measured maximum, 2 s.
+      - name: Generate Dispatch API types
+        run: bun packages/contracts/scripts/gen-api.ts
+      - name: Build contracts for dispatch e2e
+        run: bun run build:dispatch
+        working-directory: packages/contracts
+      # Nightly runs and forks need runtime-inputs even when setup-bazel starts no remote cache.
+      - name: Declare the browser runtime inputs
+        id: browser-inputs
+        env:
+          BROWSER_IMAGE: *browser_image
+          BROWSER_CONTAINER_OPTIONS: *browser_options
+        run: |
+          bash .github/scripts/dispatch-browser-runtime-inputs.sh >> "$GITHUB_ENV"
+      - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+        timeout-minutes: 34
+        run: .github/scripts/dispatch-browser-shard-by-name.sh "${{ inputs.job }}" "${{ matrix.shard }}"
+      - name: Restore the shard's test outputs
+        if: always()
+        run: .github/scripts/dispatch-browser-shard-outputs.sh "${{ matrix.shard }}" "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-shard-${{ matrix.shard }}/bep.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ${{ inputs.job }}-blob-shard-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/leg-report
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ${{ inputs.job }}-record-shard-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dispatch-e2e-record
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ${{ inputs.job }}-test-results-shard-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-results
+          if-no-files-found: ignore
+
+  alone:
+    name: alone-share (${{ matrix.project }})
+    runs-on: ubuntu-24.04
+    # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
+    container:
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        project:
+          - chromium-alone
+          - firefox-alone
+          - webkit-alone
+          - chromium-bus
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - *setup_bazel
+      - *publish_install
+      - name: Build contracts for dispatch e2e
+        run: bun run build:dispatch
+        working-directory: packages/contracts
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      - name: Read the lanes' PostgreSQL and time its provider
+        run: .github/scripts/dispatch-browser-postgres.sh 1
+      - name: Browser-test dispatch dashboard (${{ matrix.project }})
+        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 8 || 3 }}
+        shell: bash
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: >-
+          bazel test --config=ci --test_env=GITHUB_WORKSPACE
+          --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
+          "//packages/dispatch:e2e_${PROJECT//-/_}"
+      - name: Find the target's test outputs
+        id: outputs
+        if: always()
+        shell: bash
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_${PROJECT//-/_}/test.outputs" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ${{ inputs.job }}-blob-alone-${{ matrix.project }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.outputs.outputs.dir }}/blob-report
+            ${{ steps.outputs.outputs.dir }}/rows
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ${{ inputs.job }}-record-alone-${{ matrix.project }}-${{ github.run_attempt }}
+          path: ${{ steps.outputs.outputs.dir }}/dispatch-e2e-record
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ${{ inputs.job }}-test-results-alone-${{ matrix.project }}-${{ github.run_attempt }}
+          path: ${{ steps.outputs.outputs.dir }}/test-results
+          if-no-files-found: ignore
+
+  layout:
+    runs-on: ubuntu-24.04
+    # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
+    container:
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    timeout-minutes: 29 # 900 + 440 + 2 + 360 = 1,702 s -> 29 min.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - *setup_bazel
+      - *publish_install
+      - name: Build contracts for dispatch e2e
+        run: bun run build:dispatch
+        working-directory: packages/contracts
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      - name: Read the lanes' PostgreSQL and time its provider
+        run: .github/scripts/dispatch-browser-postgres.sh 4
+      - name: Browser-test the complete nesting-layout specs
+        timeout-minutes: 15
+        run: >-
+          bazel test --config=ci --test_env=GITHUB_WORKSPACE
+          --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
+          //packages/dispatch:e2e_layout
+      - name: Collect the layout shards' test outputs
+        id: outputs
+        if: always()
+        shell: bash
+        working-directory: packages/dispatch
+        run: |
+          logs=$(bazel info --config=ci bazel-testlogs)/packages/dispatch
+          out=$(mktemp -d "$RUNNER_TEMP/layout-outputs.XXXXXXXX")
+          echo "dir=$out" >> "$GITHUB_OUTPUT"
+          mkdir -p "$out/"{shard-blobs,blob-report,rows,dispatch-e2e-record,test-results}
+          # Read the suite, not the output directory: missing shards still owe a report.
+          labels=$(bazel query 'tests(//packages/dispatch:e2e_layout)' --output=label | LC_ALL=C sort -V)
+          shards=()
+          while IFS= read -r label; do
+            if [[ ! $label =~ ^//packages/dispatch:e2e_layout_shard_([1-9][0-9]*)$ ]]; then
+              echo "::error::Expected a layout shard in the Bazel suite, got '$label'"
+              exit 1
+            fi
+            shards+=("${BASH_REMATCH[1]}")
+          done <<< "$labels"
+          for shard in "${shards[@]}"; do
+            src="$logs/e2e_layout_shard_$shard/test.outputs"
+            # Keep the shared destinations writable when Bazel's output directories are read-only.
+            if [[ -d "$src/blob-report" ]]; then
+              cp -R -- "$src/blob-report/." "$out/shard-blobs/"
+            fi
+            if [[ -d "$src/rows" ]]; then
+              cp -R -- "$src/rows/." "$out/rows/"
+            fi
+            for dir in dispatch-e2e-record test-results; do
+              if [[ -d "$src/$dir" ]]; then
+                cp -a -- "$src/$dir" "$out/$dir/shard-$shard"
+              fi
+            done
+          done
+          # The merge job expects one blob and one count for the layout leg, not one per shard.
+          # A failed shard can leave a blob but no count. Merge before checking the counts.
+          status=0
+          PLAYWRIGHT_BLOB_OUTPUT_DIR="$out/blob-report" \
+            PLAYWRIGHT_BLOB_OUTPUT_NAME=report-alone-chromium-layout.zip \
+            bunx playwright merge-reports --config e2e/playwright.merge.config.cjs --reporter=blob "$out/shard-blobs" || status=$?
+          if [[ ! -s "$out/blob-report/report-alone-chromium-layout.zip" ]]; then
+            echo "::error::The layout shard reports did not merge into a blob (exit $status)"
+            exit 1
+          fi
+          total=0
+          for shard in "${shards[@]}"; do
+            if [[ ! -s "$out/shard-blobs/report-layout-shard-$shard.zip" ]]; then
+              echo "::error::Missing layout shard $shard blob report"
+              exit 1
+            fi
+            if ! count=$(cat "$out/rows/layout-shard-$shard.txt") || [[ ! $count =~ ^[0-9]+$ ]]; then
+              echo "::error::Missing or invalid layout shard $shard row count"
+              exit 1
+            fi
+            total=$((total + 10#$count))
+          done
+          printf '%s\n' "$total" > "$out/rows/alone-chromium-layout.txt"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ${{ inputs.job }}-blob-alone-chromium-layout-${{ github.run_attempt }}
+          path: |
+            ${{ steps.outputs.outputs.dir }}/blob-report
+            ${{ steps.outputs.outputs.dir }}/rows
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ${{ inputs.job }}-record-alone-chromium-layout-${{ github.run_attempt }}
+          path: ${{ steps.outputs.outputs.dir }}/dispatch-e2e-record
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ${{ inputs.job }}-test-results-alone-chromium-layout-${{ github.run_attempt }}
+          path: ${{ steps.outputs.outputs.dir }}/test-results
+          if-no-files-found: ignore
+
+  multiprocess:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 33
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve the previous release for the multiprocess comparison
+        run: |
+          previous=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve previous)
+          printf 'TWO_BUILDS_PREVIOUS=%s\n' "$previous" >> "$GITHUB_ENV"
+      - *setup_bazel
+      - name: Build the multiprocess test inputs
+        run: bazel build --config=ci --build_tests_only //packages/dispatch:e2e_multiprocess
+      - name: Browser-test each multiprocess phase
+        timeout-minutes: 10
+        run: bazel test --config=ci --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_multiprocess
+      - name: Find the multiprocess test outputs
+        if: failure()
+        id: multiprocess-outputs
+        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: ${{ inputs.job }}-multiprocess-test-results-${{ github.run_attempt }}
+          path: ${{ steps.multiprocess-outputs.outputs.dir }}/e2e_multiprocess_*/test.outputs
+
+  verified-github:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35 # 14 min plus 135 + 32 + 296 s = 21 min 43 s.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *setup_bazel
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      - name: Browser-test verified GitHub snippets, accounts and shared cache
+        timeout-minutes: 14 # Kept below the 15-min row estimate: the 62 rows took 253 s.
+        run: >-
+          bazel test --config=ci --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+          //packages/dispatch:e2e_verified_github
+      - name: Find the target's test outputs
+        id: outputs
+        if: failure()
+        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_verified_github/test.outputs" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: ${{ inputs.job }}-verified-github-test-results-${{ github.run_attempt }}
+          path: ${{ steps.outputs.outputs.dir }}
+
+  multiprocess-witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 37 # 21 min plus 135 + 32 + 296 s = 28 min 43 s.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *setup_bazel
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      - name: Browser-test the two-process witness rows against two server processes
+        timeout-minutes: 21 # 1,079 s x 1.15, up to the next whole minute.
+        run: >-
+          bazel test --config=ci --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+          --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_multiprocess_witness
+      - name: Find the target's test outputs
+        id: outputs
+        if: failure()
+        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_multiprocess_witness/test.outputs" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: ${{ inputs.job }}-multiprocess-witness-test-results-${{ github.run_attempt }}
+          path: ${{ steps.outputs.outputs.dir }}
+
+  embedder:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 19
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - *setup_bazel
+      - *publish_install
+      - name: Build contracts for dispatch e2e
+        run: bun run build:dispatch
+        working-directory: packages/contracts
+      - name: Install Playwright Chromium
+        timeout-minutes: 4
+        run: bunx playwright install chromium
+        working-directory: packages/dispatch
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      - name: Browser-test the bar's two tiers against a counting embedder
+        timeout-minutes: 3
+        run: >-
+          bazel test --config=ci --test_env=HOME
+          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+          --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_embedder
+      - name: Find the target's test outputs
+        id: outputs
+        if: failure()
+        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_embedder/test.outputs" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: ${{ inputs.job }}-embedder-test-results-${{ github.run_attempt }}
+          path: ${{ steps.outputs.outputs.dir }}/test-results
+
+  visual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 17
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - *setup_bazel
+      - *publish_install
+      # visual.e2e.ts imports visual-guard.ts, which reads the assembled OpenAPI document.
+      # The job's sum counts it at its measured maximum, 2 s.
+      - name: Generate Dispatch API types
+        run: bun packages/contracts/scripts/gen-api.ts
+      - name: Build contracts for dispatch e2e
+        run: bun run build:dispatch
+        working-directory: packages/contracts
+      - name: Pull the pinned Playwright copy
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
+      - name: Pull the stack's Postgres image
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      - name: Browser-test dispatch dashboard against its baselines
+        timeout-minutes: 4
+        run: >-
+          bazel test --config=ci --test_env=HOME
+          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
+          //packages/dispatch:e2e_visual
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ${{ inputs.job }}-visual-${{ github.run_attempt }}
+          path: |
+            packages/dispatch/e2e/test-results
+            packages/dispatch/e2e/__screenshots__
+            ${{ runner.temp }}/dispatch-e2e-run-*/worker-*/log/*.log
+          if-no-files-found: ignore
+
+  merge:
+    needs: [shard, alone, layout, multiprocess, verified-github, multiprocess-witness, embedder, visual]
+    if: ${{ !cancelled() && (needs.shard.result != 'skipped' || needs.alone.result != 'skipped' || needs.layout.result != 'skipped') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5 # 240 + 37 = 277 s -> 5 min.
+    env:
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      # Two attempts of 90 s, each with a 5 s kill grace, end within 190 s, inside the job's
+      # 300 s limit.
+      - name: Run bun install --frozen-lockfile
+        run: .github/scripts/install-frozen-bun.sh 90
+      - name: Download every leg's blob report
+        id: download-blobs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: ${{ inputs.job }}-blob-*
+          path: ${{ runner.temp }}/blobs
+      - name: Report a refused blob download as a refused read
+        if: failure() && steps.download-blobs.conclusion == 'failure'
+        run: .github/scripts/dispatch-browser-run-reads.sh blobs-refused
+      - name: Take the newest attempt of each leg's blob report
+        id: select-blobs
+        run: .github/scripts/dispatch-browser-latest-blobs.sh "$RUNNER_TEMP/blobs" "$RUNNER_TEMP/selected-blobs" "${{ inputs.job }}"
+      - name: Merge the legs' blob reports into one report
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-merge-reports.sh"
+        working-directory: packages/dispatch
+      - name: Upload the merged report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ inputs.job }}-report-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/report-html
+            ${{ runner.temp }}/report.json
+          if-no-files-found: ignore
+      - name: Reading one, the rows
+        if: always()
+        timeout-minutes: 4 # 3 × (30 + 30) + 10 + 20 + (4 + 1) × 1.15 = 215.75 s -> 4 min.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+        run: .github/scripts/dispatch-browser-reading-rows.sh "${{ steps.download-blobs.conclusion }}" "${{ steps.select-blobs.conclusion }}" "${{ inputs.job }}"
+      - name: Reading two, the flake rate
+        if: always()
+        run: .github/scripts/dispatch-browser-reading-flake-rate.sh
+      - name: Reading three, the leg exits with no failed row
+        if: always()
+        run: .github/scripts/dispatch-browser-reading-leg-exits.sh
+      - name: Reading four, the row durations
+        if: always()
+        run: .github/scripts/dispatch-browser-reading-row-durations.sh
+      - name: Fail when a leg failed or the merged report holds a failed row
+        if: always()
+        run: >-
+          .github/scripts/dispatch-browser-verdict.sh "${{ needs.shard.result }}"
+          "${{ needs.alone.result }}" "${{ needs.multiprocess.result }}"
+          "${{ needs.visual.result }}" "${{ needs.verified-github.result }}"
+          "${{ needs.layout.result }}"

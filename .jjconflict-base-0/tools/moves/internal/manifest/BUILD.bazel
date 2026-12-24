@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "manifest",
+    srcs = [
+        "bazel.go",
+        "manifest.go",
+        "patch.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/moves/internal/manifest",
+    visibility = ["//tools/moves:__subpackages__"],
+    deps = [
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/refuse",
+        "@org_golang_x_mod//module",
+    ],
+)
+
+go_test(
+    name = "manifest_test",
+    size = "small",  # keep
+    srcs = [
+        "bazel_test.go",
+        "manifest_test.go",
+        "pathspec_test.go",
+    ],
+    deadline = 30,  # keep
+    tools = [
+        "git",
+        "jj",
+    ],  # keep
+    deps = [
+        ":manifest",
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/testrepo",
+    ],
+)

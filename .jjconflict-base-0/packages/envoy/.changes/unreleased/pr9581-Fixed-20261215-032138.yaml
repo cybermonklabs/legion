@@ -1,0 +1,28 @@
+kind: Fixed
+body: |-
+  The merge window no longer makes a second `merge-window` run at a head when GitHub took its
+  create but the answer was lost, once the window can read the head's runs again; while it cannot,
+  it still posts a failure at the head again, as before. Each create now sends `external_id`
+  `<head>:<attempt>`, the head and the id of the create's attempt row. The next read of the head's
+  runs looks for that id.
+  It records the run it finds as that attempt's answer. Where that run is GitHub's latest at the
+  head, the run becomes the head's posted run, and the pass patches it instead of making another.
+  The run of a create whose answer came back to a pass that had lost its lease becomes the head's
+  posted run the same way, where it is GitHub's latest and no run of the App is above it.
+  A 408 answer to a create or a patch is now an answer GitHub could not give, as a 5xx is, and no
+  longer a refusal: the window looks for the create's run by its `external_id` rather than make
+  the same verdict again.
+  While a create of a success may still become a run, the window makes no new success at that
+  head, so a second success does not race GitHub's work on the first; a failure still posts at
+  once. The hold starts before the create is sent, so a pass cut off during it by a rolling update
+  or a lost lease leaves it behind, and lasts until 75 seconds after the create's attempt, or 15
+  seconds after an answer that was lost. It lasts through the head leaving the window and coming
+  back, and through a read of the head that another lost write brings; when it ends, the head is
+  read again, and the success posts if that read shows no run of the held create.
+  A create or a patch whose answer was lost no longer has its head read again every five minutes
+  for as long as the window judges it. Each write is now sent only until a minute after its
+  attempt, and the first complete read of the head two minutes after the attempt settles it: a
+  create whose `external_id` that read does not list made no run, and the window makes it once.
+time: 2026-12-15T03:21:38Z
+custom:
+    Issue: pr9581

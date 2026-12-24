@@ -1,0 +1,5 @@
+kind: Fixed
+body: A migration's lock watch takes no further reading once its statement has returned, so it no longer signs in and dials one more time after a reading that outlasted its interval.
+time: 2026-12-15T18:13:49.618236730Z
+custom:
+    Issue: lock-watch-stopped-dial

@@ -1,0 +1,257 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+type retiredIndex struct {
+	schema, table, name string
+	definition          string
+	build               string
+}
+
+var retiredIndexes = []retiredIndex{{
+	schema:     "public",
+	table:      "embeddings",
+	name:       "embeddings_cosine",
+	definition: "CREATE INDEX %I ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL)",
+	build:      "using hnsw (embedding vector_cosine_ops) where embedding is not null",
+}}
+
+func (r retiredIndex) qualified(name string) string {
+	return r.schema + "." + name
+}
+
+func (r retiredIndex) qualifiedTable() string {
+	return pgx.Identifier{r.schema, r.table}.Sanitize()
+}
+
+func RetiredIndexes() []string {
+	names := make([]string, len(retiredIndexes))
+	for i, index := range retiredIndexes {
+		names[i] = index.qualified(index.name)
+	}
+	return names
+}
+
+func IndexRetired(qualifiedName string) bool {
+	return slices.ContainsFunc(retiredIndexes, func(index retiredIndex) bool {
+		return index.qualified(index.name) == qualifiedName
+	})
+}
+
+const IndexRetirementLockKey int64 = 0x5245544952454958
+
+const indexRetirementKeyName = "the index retirement's advisory lock"
+
+var ErrIndexRetirementHeld = errors.New("another session holds the index retirement's advisory lock (store.IndexRetirementLockKey), so this process drops nothing now")
+
+var ErrIndexRetirementDeferred = errors.New("the retirement of an index is deferred to a later try")
+
+func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error) {
+	owed, err := s.indexRetirementOwed(ctx)
+	if err != nil || !owed {
+		return nil, err
+	}
+	pooled, err := s.acquireIndexBuildSession(ctx, IndexRetirementLockKey, ErrIndexRetirementHeld)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		err = s.finishIndexBuildSession(ctx, pooled, IndexRetirementLockKey, indexRetirementKeyName, err)
+	}()
+	conn := pooled.Conn()
+	locking := s.locking
+	locking.WatchConn = s.searchIndexWatchConn
+	for _, index := range retiredIndexes {
+		gone, err := retireIndex(ctx, conn, locking, index, s.retirementHooks)
+		dropped = append(dropped, gone...)
+		if err != nil {
+			return dropped, err
+		}
+	}
+	return dropped, nil
+}
+
+const indexRetirementOwedSQL = `select exists (
+	select from pg_index i join pg_class c on c.oid = i.indexrelid
+	where i.indrelid = to_regclass($1)
+	  and (c.relname = $2
+	    or (not (` + searchIndexReadable + `) and pg_get_indexdef(i.indexrelid) = format($3, c.relname))))`
+
+func (s *Store) indexRetirementOwed(ctx context.Context) (bool, error) {
+	for _, index := range retiredIndexes {
+		var owed bool
+		if err := s.Pool.QueryRow(ctx, indexRetirementOwedSQL, index.qualifiedTable(), index.name, index.definition).Scan(&owed); err != nil {
+			return false, fmt.Errorf("read whether the retired index %s stands: %w", index.qualified(index.name), err)
+		}
+		if owed {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex, hooks retirementHooks) (dropped []string, err error) {
+	done := map[string]bool{}
+	for {
+		state, err := readRetirementState(ctx, conn, index)
+		if err != nil {
+			return dropped, err
+		}
+		owed := state.owed(index)
+		if len(owed) == 0 {
+			return dropped, nil
+		}
+		if len(state.builds) != 0 {
+			return dropped, fmt.Errorf("%w: %s wait while an index build of %s is in progress (%s)",
+				ErrIndexRetirementDeferred, strings.Join(qualifiedNames(index, owed), ", "), index.qualifiedTable(), strings.Join(state.builds, "; "))
+		}
+		next := owed[0]
+		if done[next.name] {
+			return dropped, fmt.Errorf("%w: %s stands again after its drop, so a session is making it again", ErrIndexRetirementDeferred, index.qualified(next.name))
+		}
+		done[next.name] = true
+		skipped, err := dropRetiredIndex(ctx, conn, locking, index, next, hooks.beforeCheck)
+		if err != nil {
+			return dropped, err
+		}
+		if skipped {
+			continue
+		}
+		dropped = append(dropped, index.qualified(next.name))
+		if hooks.afterDrop != nil {
+			hooks.afterDrop(ctx, index.qualified(next.name))
+		}
+	}
+}
+
+type retirementHooks struct {
+	afterDrop   func(ctx context.Context, index string)
+	beforeCheck func(ctx context.Context, index string)
+}
+
+type retirementDrop struct{ name, what string }
+
+type retirementState struct {
+	stands, readable bool
+	leftovers        []string
+	builds           []string
+}
+
+func (state retirementState) owed(index retiredIndex) []retirementDrop {
+	var owed []retirementDrop
+	if state.stands {
+		what := "retired index"
+		if !state.readable {
+			what = "retired index a cut-short drop left not valid"
+		}
+		owed = append(owed, retirementDrop{index.name, what})
+	}
+	for _, leftover := range state.leftovers {
+		owed = append(owed, retirementDrop{leftover, "leftover of a concurrent rebuild"})
+	}
+	return owed
+}
+
+func qualifiedNames(index retiredIndex, drops []retirementDrop) []string {
+	names := make([]string, 0, len(drops))
+	for _, each := range drops {
+		names = append(names, index.qualified(each.name))
+	}
+	return names
+}
+
+const readRetirementStateSQL = `select
+	exists (select from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = to_regclass($1) and c.relname = $2),
+	coalesce((select ` + searchIndexReadable + ` from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = to_regclass($1) and c.relname = $2), false),
+	coalesce((select array_agg(c.relname::text order by c.relname)
+		from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = to_regclass($1) and c.relname <> $2
+		  and not (` + searchIndexReadable + `)
+		  and pg_get_indexdef(i.indexrelid) = format($3, c.relname)), '{}'),
+	coalesce((select array_agg(format('pid %s, %s, index %s', p.pid, coalesce(p.phase, 'phase unreadable'),
+			coalesce(p.index_relid::regclass::text, 'unreadable')) order by p.pid)
+		from pg_stat_progress_create_index p
+		where p.datid = (select oid from pg_database where datname = current_database())
+		  and (p.relid is null or p.relid = to_regclass($1))), '{}')`
+
+func readRetirementState(ctx context.Context, conn *pgx.Conn, index retiredIndex) (retirementState, error) {
+	var state retirementState
+	if err := conn.QueryRow(ctx, readRetirementStateSQL, index.qualifiedTable(), index.name, index.definition).
+		Scan(&state.stands, &state.readable, &state.leftovers, &state.builds); err != nil {
+		return retirementState{}, fmt.Errorf("read the catalog's state of the retired index %s: %w", index.qualified(index.name), err)
+	}
+	return state, nil
+}
+
+func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex, next retirementDrop, beforeCheck func(context.Context, string)) (skipped bool, err error) {
+	qualified := index.qualified(next.name)
+	var started time.Time
+	var notOwed error
+	drop := pgmigrate.IndexDrop{Name: "index retirement " + qualified, Schema: index.schema, Index: next.name,
+		Before: func(ctx context.Context, session *pgx.Conn) error {
+			if beforeCheck != nil {
+				beforeCheck(ctx, qualified)
+			}
+			state, err := readRetirementState(ctx, session, index)
+			if err != nil {
+				return fmt.Errorf("its last check before the drop, which sent no drop: %w", err)
+			}
+			if len(state.builds) != 0 {
+				return fmt.Errorf("%w: %s waits while an index build of %s is in progress (%s)",
+					ErrIndexRetirementDeferred, qualified, index.qualifiedTable(), strings.Join(state.builds, "; "))
+			}
+			if !slices.ContainsFunc(state.owed(index), func(owed retirementDrop) bool { return owed.name == next.name }) {
+				notOwed = fmt.Errorf("%s is no longer owed a drop by its last check, which sent no drop (a rebuild finished it, or another session dropped it)", qualified)
+				return notOwed
+			}
+			started = time.Now()
+			slog.Info(indexRetirementDropLine, "index", qualified, "as", next.what)
+			return nil
+		}}
+	if err := locking.ExecIndexDrop(ctx, conn, drop, nil); err != nil {
+		if notOwed != nil && err == notOwed {
+			return true, nil
+		}
+		var timedOut *pgmigrate.LockTimeoutError
+		if errors.As(err, &timedOut) {
+			return false, deferredRetirementError(err)
+		}
+		if errors.Is(err, ErrIndexRetirementDeferred) {
+			return false, err
+		}
+		return false, fmt.Errorf("drop the retired index %s: %w", qualified, err)
+	}
+	slog.Info(indexRetirementDroppedLine, "index", qualified, "took", time.Since(started).String())
+	return false, nil
+}
+
+func deferredRetirementError(err error) error {
+	return deferredRetirement{err}
+}
+
+type deferredRetirement struct{ reason error }
+
+func (d deferredRetirement) Error() string {
+	return ErrIndexRetirementDeferred.Error() + ": " + d.reason.Error()
+}
+
+func (d deferredRetirement) Unwrap() []error { return []error{ErrIndexRetirementDeferred, d.reason} }
+
+const (
+	indexRetirementDropLine    = "dispatch: dropping a retired index concurrently"
+	indexRetirementDroppedLine = "dispatch: dropped a retired index"
+)

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  An artifact's removal, or a change of its project, finds the asks the artifact owns through the
+  asks_artifact_id and asks_block_artifact_id indexes. From 38.10.0 to 38.14.0 the trigger that
+  keeps search vectors with their owners read the whole asks table for each such write, inside
+  the write's transaction and with the locks it held: on a 123 MB asks table it took 74 to 108 ms
+  of each removal, against 2.6 to 12.8 ms now.
+time: 2026-12-15T22:50:07.337301271Z
+custom:
+    Issue: pr9745

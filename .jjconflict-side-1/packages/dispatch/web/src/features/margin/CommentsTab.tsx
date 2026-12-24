@@ -1,0 +1,355 @@
+import { memo, type ReactNode, useCallback, useMemo } from "react";
+
+import type { Ask } from "../../api/types";
+import { EmptyState } from "../../components/EmptyState";
+import { QueryError } from "../../components/QueryError";
+import { useSending } from "../../hooks/useSending";
+import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
+import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
+import type { ComposerAnchor, ComposerKind, ComposerOwner } from "../conversation/composer-model";
+import { useHeldSend, useHeldSends } from "../conversation/held-sends";
+import { DraftOffer, KIND_WORDS } from "../conversation/KeptDraftOffers";
+import { MentionComposer } from "../conversation/MentionComposer";
+import type { SaveCommentEdit } from "../conversation/send-request";
+import type { AwayDraft } from "../conversation/unsent-drafts";
+import { type OfferedDraft, stoppedOfferOf } from "../conversation/useKeptDrafts";
+import { AskCard } from "../inbox/AskCard";
+import { MarginReadTogether } from "../refs/reference-reads-together";
+import { DecisionList } from "./DecisionCard";
+import { marginComposeKeptKey, marginComposeSendKey, useMargin } from "./margin-context";
+import { ThreadList } from "./ThreadList";
+import type { CommentActionFailure } from "./useCommentActionQueue";
+import type {
+  DecisionMarginItem,
+  MarginItemAction,
+  MarginOwner,
+  MarkPlacement,
+  Thread,
+} from "./useMarginItems";
+
+export interface MarginComposer {
+  anchor: ComposerAnchor;
+  kind: ComposerKind;
+  owner: ComposerOwner;
+  seq: number | undefined;
+  turnedAway: boolean;
+}
+
+interface CommentsTabProps {
+  actionFailure: CommentActionFailure | undefined;
+  answeredAsksPending: boolean;
+  arriving: boolean;
+  artifactSlug: string;
+  commentsError: boolean;
+  commentsFetching: boolean;
+  commentsPending: boolean;
+  decisions: readonly DecisionMarginItem[];
+  expandedThreadKey: string | undefined;
+  editingCommentId: string | undefined;
+  savingCommentEditId: string | undefined;
+  onEditingChange(id: string | undefined): void;
+  historicalAsks: Ask[];
+  hoveredItemId: string | undefined;
+  hoveredMarkId: string | undefined;
+  isClosed: boolean;
+  owner: MarginOwner;
+  blockPlacements: ReadonlyMap<string, MarkPlacement>;
+  markPlacements: ReadonlyMap<string, MarkPlacement>;
+  needsYou: Ask[];
+  onAction: (id: string, action: MarginItemAction) => void;
+  onEdit: SaveCommentEdit;
+  onRetryAction: () => void;
+  onRetryAnsweredAsk: (() => void) | undefined;
+  onRetryComments: () => void;
+  onSelectCard: (id: string, blockID: string | undefined) => void;
+  onToggleThread: (key: string) => void;
+  onToggleResolved: () => void;
+  pendingActionIds: ReadonlySet<string>;
+  resolvedThreads: Thread[];
+  foldedAskCount: number;
+  selectedItemId: string | undefined;
+  showResolved: boolean;
+  threads: Thread[];
+  viewerLogin: string;
+}
+
+export function MarginComposerSlot({
+  composer,
+  hidden,
+  isClosed,
+  onClose,
+  onKindChange,
+  onScreen,
+}: {
+  composer: MarginComposer;
+  hidden: boolean;
+  isClosed: boolean;
+  onClose: (composer: MarginComposer, byReader: boolean) => void;
+  onKindChange: (artifact: string, kind: ComposerKind) => string | undefined;
+  onScreen: boolean;
+}): ReactNode {
+  const { anchorRefusal, composeFocus } = useMargin();
+  const artifact = composer.anchor.artifact;
+  const takeAutoFocus = useCallback(
+    () => composeFocus?.artifact === artifact && composeFocus.take(),
+    [artifact, composeFocus]
+  );
+  const sendKey = useMemo(
+    () => marginComposeSendKey(composer.anchor.artifact),
+    [composer.anchor.artifact]
+  );
+  const keptKey = useMemo(
+    () => marginComposeKeptKey(composer.anchor.artifact),
+    [composer.anchor.artifact]
+  );
+  const { sending } = useSending(sendKey);
+  const store = useHeldSends();
+  const keptAside = useHeldSend(keptKey);
+  const owner = composer.owner;
+  const stoppedAside = useMemo((): OfferedDraft | undefined => {
+    const offer = stoppedOfferOf(keptAside);
+    if (offer === undefined) return undefined;
+    return {
+      ...offer,
+      drop: () => store.discard(keptKey),
+      take: (at) => store.carryInto(keptKey, sendKey, { owner, replyTo: null }, at),
+    };
+  }, [keptAside, keptKey, owner, sendKey, store]);
+  return (
+    <div data-margin-composer="" hidden={hidden}>
+      {composer.turnedAway && sending ? (
+        <p className={`pt-3 text-sm ${textMutedOnSurfaceMuted}`} role="status">
+          Still sending this one. Select the text again once it's sent.
+        </p>
+      ) : null}
+      <MentionComposer
+        anchor={composer.anchor}
+        anchorRefusal={anchorRefusal}
+        autoFocus={onScreen}
+        box="margin-composer"
+        closed={isClosed}
+        frame="pt-3"
+        kind={composer.kind}
+        mutationKey={sendKey}
+        onClose={(byReader) => onClose(composer, byReader)}
+        onSent={() => {}}
+        owner={composer.owner}
+        replyTo={null}
+        stoppedAside={stoppedAside}
+        takeAutoFocus={takeAutoFocus}
+        onKindChange={(kind) => onKindChange(composer.anchor.artifact, kind)}
+      />
+    </div>
+  );
+}
+
+export function MarginKeptDrafts({
+  drafts,
+  hidden,
+  onDiscard,
+}: {
+  drafts: readonly AwayDraft[];
+  hidden: boolean;
+  onDiscard: (away: AwayDraft) => void;
+}): ReactNode {
+  const kept = drafts.filter(
+    (away): away is AwayDraft & { anchor: ComposerAnchor } => away.anchor !== undefined
+  );
+  if (kept.length === 0) return null;
+  return (
+    <div className="space-y-3 pt-3" hidden={hidden}>
+      {kept.map((away) => (
+        <DraftOffer
+          body={away.draft.body}
+          drop={{ label: "Discard my draft", press: () => onDiscard(away) }}
+          key={`${away.anchor.mark_id ?? ""}:${away.anchor.occurrence ?? ""}:${away.anchor.quote}`}
+          lead={`You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`}
+          replacement={away.draft.replacement}
+        />
+      ))}
+    </div>
+  );
+}
+
+export const MarginAskCard = memo(function MarginAskCard({
+  artifactSlug,
+  ask,
+  owner,
+  section,
+  selected,
+}: {
+  artifactSlug: string;
+  ask: Ask;
+  owner: MarginOwner;
+  section: "needs-you" | "decided";
+  selected: boolean;
+}): ReactNode {
+  return (
+    <div
+      aria-current={selected ? "true" : undefined}
+      className={selected ? `rounded-xl ${highlightRing}` : undefined}
+      data-margin-item={ask.id}
+      data-margin-section={section}
+    >
+      <MarginReadTogether gathered={section === "needs-you"}>
+        <AskCard
+          ask={ask}
+          artifactSlug={artifactSlug}
+          documentLink={false}
+          markRead
+          owner={owner.kind === "document" ? owner : undefined}
+          variant="compact"
+        />
+      </MarginReadTogether>
+    </div>
+  );
+});
+
+export function CommentsTab({
+  actionFailure,
+  answeredAsksPending,
+  arriving,
+  artifactSlug,
+  commentsError,
+  commentsFetching,
+  commentsPending,
+  decisions,
+  expandedThreadKey,
+  editingCommentId,
+  savingCommentEditId,
+  onEditingChange,
+  historicalAsks,
+  hoveredItemId,
+  hoveredMarkId,
+  isClosed,
+  owner,
+  blockPlacements,
+  markPlacements,
+  needsYou,
+  onAction,
+  onEdit,
+  onRetryAction,
+  onRetryAnsweredAsk,
+  onRetryComments,
+  onSelectCard,
+  onToggleResolved,
+  onToggleThread,
+  pendingActionIds,
+  resolvedThreads,
+  foldedAskCount,
+  selectedItemId,
+  showResolved,
+  threads,
+  viewerLogin,
+}: CommentsTabProps): ReactNode {
+  const decided = commentsError
+    ? []
+    : historicalAsks.filter((ask) => !needsYou.some((open) => open.id === ask.id));
+  const askRows: ReactNode[] = [];
+  if (needsYou.length > 0) {
+    askRows.push(
+      <h2 className={`text-sm font-semibold ${textPrimaryOnSurface}`} key="needs-you">
+        Needs you
+      </h2>
+    );
+  }
+  for (const [section, asks] of [
+    ["needs-you", needsYou],
+    ["decided", decided],
+  ] as const) {
+    for (const ask of asks) {
+      askRows.push(
+        <MarginAskCard
+          artifactSlug={artifactSlug}
+          ask={ask}
+          key={ask.id}
+          owner={owner}
+          section={section}
+          selected={selectedItemId === ask.id || hoveredItemId === ask.id}
+        />
+      );
+    }
+    if (section === "needs-you" && asks.length > 0) {
+      askRows.push(<hr className={borderDefault} key="needs-you-end" />);
+    }
+  }
+  return (
+    <div className="space-y-3 pt-3">
+      <section
+        aria-busy={arriving || undefined}
+        aria-label="Margin review items"
+        className="space-y-3"
+      >
+        {askRows}
+        {onRetryAnsweredAsk === undefined ? null : (
+          <QueryError
+            message="Could not load this document's asks."
+            onRetry={onRetryAnsweredAsk}
+            retrying={answeredAsksPending}
+          />
+        )}
+        {commentsError ? (
+          <QueryError
+            message="Could not load this document's comments."
+            onRetry={onRetryComments}
+            retrying={commentsFetching}
+          />
+        ) : (
+          <>
+            <ThreadList
+              actionFailure={actionFailure}
+              artifactSlug={artifactSlug}
+              expandedThreadKey={expandedThreadKey}
+              editingCommentId={editingCommentId}
+              savingCommentEditId={savingCommentEditId}
+              onEditingChange={onEditingChange}
+              hoveredItemId={hoveredItemId}
+              hoveredMarkId={hoveredMarkId}
+              isClosed={isClosed}
+              blockPlacements={blockPlacements}
+              markPlacements={markPlacements}
+              onAction={onAction}
+              onEdit={onEdit}
+              onRetryAction={onRetryAction}
+              onSelect={onSelectCard}
+              onToggle={onToggleThread}
+              onToggleResolved={onToggleResolved}
+              pendingActionIds={pendingActionIds}
+              resolvedThreads={resolvedThreads}
+              selectedItemId={selectedItemId}
+              foldedAskCount={foldedAskCount}
+              showResolved={showResolved}
+              owner={owner}
+              threads={threads}
+              viewerLogin={viewerLogin}
+            />
+            {}
+            {owner.kind === "issue" ? (
+              <DecisionList
+                blockPlacements={blockPlacements}
+                decisions={decisions}
+                hoveredItemId={hoveredItemId}
+                isClosed={isClosed}
+                issueKey={owner.key}
+                onSelect={onSelectCard}
+                selectedItemId={selectedItemId}
+              />
+            ) : null}
+            {threads.length === 0 &&
+            resolvedThreads.length === 0 &&
+            historicalAsks.length === 0 &&
+            needsYou.length === 0 &&
+            decisions.length === 0 &&
+            !commentsPending &&
+            !answeredAsksPending ? (
+              <EmptyState
+                label="Margin review empty state"
+                message="No comments, asks, or suggestions on this document."
+              />
+            ) : null}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}

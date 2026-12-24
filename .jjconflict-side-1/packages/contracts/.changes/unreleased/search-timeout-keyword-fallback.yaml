@@ -1,0 +1,4 @@
+kind: Changed
+body: |-
+  Search responses can mark keyword results with degraded: meaning_timeout.
+time: 2026-11-30T00:26:54Z

@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "not started",
+        "running",
+        "passed",
+        "failed",
+        "stopped"
+      ],
+      "type": "string"
+    },
+    "step": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "step",
+    "name",
+    "state"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,346 @@
+package api
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func standingCommit(result displaymodel.CheckResult) string {
+	if result.Retracted != nil || result.NotCounted != "" || result.CheckWordsMoved == nil || *result.CheckWordsMoved || result.CommitStands == nil {
+		return ""
+	}
+	return result.CommitStands.Answer
+}
+
+type passRoles struct {
+	roles  []string
+	noRole bool
+}
+
+func (p *passRoles) add(role string) bool {
+	if role == "" {
+		first := !p.noRole
+		p.noRole = true
+		return first
+	}
+	if slices.Contains(p.roles, role) {
+		return false
+	}
+	p.roles = append(p.roles, role)
+	return true
+}
+
+func (p passRoles) any() bool {
+	return len(p.roles) > 0 || p.noRole
+}
+
+func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
+	if compared.live {
+		return liveResultStands(check, compared)
+	}
+	if check.When == checkWhenAfterMerge || check.When == checkWhenDefaultBranch {
+		return newestResultStands(check, compared)
+	}
+	switch compared.reason {
+	case model.ReasonNoPullRequestOnBranches:
+		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: compared.reason}
+	case model.ReasonRepositoryUnreadable:
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown}
+	}
+	if named, ok := compared.namedCommit(); ok && check.When == docs.CheckWhenBeforeMerge {
+		return namedCommitStands(check, compared, named, passAndFailCommits(check))
+	}
+	if (len(compared.subjects) == 0 && (compared.unread != "" || check.CI != nil && check.CI.State == model.CIStateUnread)) || compared.unordered {
+		reason := model.PassStandsReasonReadFailed
+		if compared.unread == "" && !compared.unordered {
+			reason = unreadReason(check.CI)
+		}
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: reason}
+	}
+	conflicted := passAndFailCommits(check)
+	if check.When == docs.CheckWhenBeforeMerge && len(compared.subjects) > 0 {
+		return eachSubjectStands(check, compared, conflicted)
+	}
+	var roles passRoles
+	unknown, conflict := false, false
+	for _, result := range check.Results {
+		if result.Verdict != "pass" {
+			continue
+		}
+		switch standingCommit(result) {
+		case model.CommitAtBasis:
+			if conflicted[result.CommitSHA] {
+				conflict = true
+				continue
+			}
+			roles.add(result.Role)
+		case model.CommitUnknown:
+			unknown = true
+		}
+	}
+	switch {
+	case roles.any():
+		return displaymodel.CheckPassStands{Answer: model.PassStandsYes, Roles: roles.roles, NoRole: roles.noRole}
+	case conflict:
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonPassAndFail}
+	case unknown:
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown}
+	}
+	return displaymodel.CheckPassStands{Answer: model.PassStandsNo}
+}
+
+func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis model.CheckBasis, conflicted map[string]bool) displaymodel.CheckPassStands {
+	reason := ""
+	for head, ci := range compared.ci {
+		if head.commit == basis.Commit && ci.State == model.CIStateUnread {
+			if reason = unreadReason(ci); reason == model.PassStandsReasonReadFailed {
+				break
+			}
+		}
+	}
+	if reason != "" {
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: reason}
+	}
+	subject := subjectState(check, basis, conflicted, check.CI)
+	stands := displaymodel.CheckPassStands{Answer: subject.Answer, Reason: subject.Reason, Roles: subject.Roles, NoRole: subject.NoRole, Results: subject.Results}
+	if len(stands.Results) > 0 {
+		stands.Commit = basis.Commit
+	}
+	return stands
+}
+
+const (
+	passStandsReasonRecordUndecided   = "record_undecided"
+	passStandsReasonSnapshotUndecided = "snapshot_undecided"
+)
+
+func unreadReason(ci *model.CheckCI) string {
+	if ci != nil {
+		switch ci.Case {
+		case ciCaseRecordUndecided:
+			return passStandsReasonRecordUndecided
+		case ciCaseSnapshotUndecided:
+			return passStandsReasonSnapshotUndecided
+		}
+	}
+	return model.PassStandsReasonReadFailed
+}
+
+func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, conflicted map[string]bool) displaymodel.CheckPassStands {
+	stands := displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: make([]model.PassStandsSubject, 0, len(compared.subjects))}
+	for _, head := range compared.subjects {
+		subject := subjectState(check, head.basis, conflicted, compared.ci[ciHeadKeyOf(head.repo, head.basis.Commit)])
+		stands.Subjects = append(stands.Subjects, subject)
+		switch {
+		case subject.Answer == model.PassStandsNo:
+			stands.Answer = model.PassStandsNo
+		case subject.Answer == model.PassStandsUnknown && stands.Answer == model.PassStandsYes:
+			stands.Answer = model.PassStandsUnknown
+		}
+	}
+	if stands.Answer == model.PassStandsUnknown && slices.ContainsFunc(stands.Subjects, func(subject model.PassStandsSubject) bool {
+		return subject.Reason == model.PassStandsReasonPassAndFail
+	}) {
+		stands.Reason = model.PassStandsReasonPassAndFail
+	}
+	placedNowhere := slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+		return result.Verdict == "pass" && standingCommit(result) == model.CommitUnknown
+	})
+	switch {
+	case compared.unread != "" && stands.Reason != model.PassStandsReasonPassAndFail:
+		stands.Answer, stands.Reason = model.PassStandsUnknown, model.PassStandsReasonReadFailed
+	case stands.Answer == model.PassStandsNo && placedNowhere:
+		stands.Answer, stands.Reason = model.PassStandsUnknown, ""
+	}
+	if stands.Answer != model.PassStandsYes {
+		return stands
+	}
+	for _, role := range stands.Subjects[0].Roles {
+		if !slices.ContainsFunc(stands.Subjects, func(subject model.PassStandsSubject) bool {
+			return !slices.Contains(subject.Roles, role)
+		}) {
+			stands.Roles = append(stands.Roles, role)
+		}
+	}
+	stands.NoRole = !slices.ContainsFunc(stands.Subjects, func(subject model.PassStandsSubject) bool {
+		return !subject.NoRole
+	})
+	return stands
+}
+
+func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, conflicted map[string]bool, ci *model.CheckCI) model.PassStandsSubject {
+	state := model.PassStandsSubject{Basis: basis, Answer: model.PassStandsNo, Reason: model.PassSubjectReasonNoResult, CI: ci}
+	if conflicted[basis.Commit] {
+		state.Answer, state.Reason = model.PassStandsUnknown, model.PassStandsReasonPassAndFail
+		var pass, fail *displaymodel.CheckResult
+		for index := range check.Results {
+			result := &check.Results[index]
+			if result.CommitSHA != basis.Commit || standingCommit(*result) == "" {
+				continue
+			}
+			newest := &fail
+			if result.Verdict == "pass" {
+				newest = &pass
+			}
+			if *newest == nil || newerResultFirst(*result, **newest) < 0 {
+				*newest = result
+			}
+		}
+		state.Results = []string{pass.ID, fail.ID}
+		return state
+	}
+	if ci != nil && ci.State == model.CIStateUnread {
+		state.Answer, state.Reason = model.PassStandsUnknown, unreadReason(ci)
+		return state
+	}
+	newestFail := ""
+	var roles passRoles
+	for _, result := range check.Results {
+		if result.CommitSHA != basis.Commit || standingCommit(result) != model.CommitAtBasis || derivedAtAnotherHead(result, ci) {
+			continue
+		}
+		switch {
+		case result.Verdict != "pass":
+			if newestFail == "" {
+				newestFail = result.ID
+			}
+		case roles.add(result.Role):
+			state.Results = append(state.Results, result.ID)
+		}
+	}
+	state.Roles, state.NoRole = roles.roles, roles.noRole
+	switch {
+	case roles.any():
+		state.Answer, state.Reason = model.PassStandsYes, ""
+	case newestFail != "":
+		state.Reason, state.Results = model.PassSubjectReasonFail, []string{newestFail}
+	}
+	return state
+}
+
+func derivedAtAnotherHead(result displaymodel.CheckResult, ci *model.CheckCI) bool {
+	return ci != nil && ci.Result != "" && result.ID != ci.Result &&
+		strings.HasPrefix(result.ID, ciResultIDPrefix) && result.Verdict == ci.State
+}
+
+func passAndFailCommits(check displaymodel.CheckBlock) map[string]bool {
+	conflicted := map[string]bool{}
+	if check.When != docs.CheckWhenBeforeMerge {
+		return conflicted
+	}
+	verdicts := map[string][2]bool{}
+	for _, result := range check.Results {
+		if standingCommit(result) == "" {
+			continue
+		}
+		seen := verdicts[result.CommitSHA]
+		if result.Verdict == "pass" {
+			seen[0] = true
+		} else {
+			seen[1] = true
+		}
+		verdicts[result.CommitSHA] = seen
+	}
+	for commit, seen := range verdicts {
+		if seen[0] && seen[1] {
+			conflicted[commit] = true
+		}
+	}
+	return conflicted
+}
+
+func newestResultStands(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
+	if compared.mergeUnread != "" {
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
+	}
+	switch compared.reason {
+	case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "read_failed"}
+	case model.ReasonNotMerged, model.ReasonNoPullRequestOrBranch:
+		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "no_result"}
+	}
+	for _, result := range check.Results {
+		switch standingCommit(result) {
+		case model.CommitUnknown:
+			return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "not_placed", Results: []string{result.ID}, Commit: result.CommitSHA}
+		case model.CommitAtBasis:
+			var pass, fail string
+			var roles passRoles
+			for _, at := range check.Results {
+				if at.CommitSHA != result.CommitSHA || standingCommit(at) != model.CommitAtBasis {
+					continue
+				}
+				if at.Verdict == "pass" {
+					if pass == "" {
+						pass = at.ID
+					}
+					roles.add(at.Role)
+				} else if fail == "" {
+					fail = at.ID
+				}
+			}
+			switch {
+			case pass != "" && fail != "":
+				return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "pass_and_fail", Results: []string{pass, fail}, Commit: result.CommitSHA}
+			case fail != "":
+				return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "fail", Results: []string{fail}, Commit: result.CommitSHA}
+			default:
+				return displaymodel.CheckPassStands{Answer: model.PassStandsYes, Roles: roles.roles, NoRole: roles.noRole, Results: []string{pass}, Commit: result.CommitSHA}
+			}
+		}
+	}
+	return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "no_result"}
+}
+
+func liveResultStands(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
+	answer := displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Deploy: compared.deploy}
+	if compared.mergeUnread != "" {
+		answer.Reason = model.PassStandsReasonReadFailed
+		return answer
+	}
+	switch compared.reason {
+	case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
+		answer.Reason = "read_failed"
+		return answer
+	case model.ReasonNotMerged, model.ReasonNoPullRequestOrBranch:
+		answer.Answer, answer.Reason = model.PassStandsNo, "no_result"
+		return answer
+	}
+	if compared.deployReason != "" {
+		answer.Reason = compared.deployReason
+		return answer
+	}
+	if compared.deployHolds.Answer == model.CommitUnknown {
+		answer.Reason = "read_failed"
+		return answer
+	}
+	if compared.deployHolds.Answer != model.CommitAtBasis {
+		answer.Reason = "deploy_not_merged"
+		return answer
+	}
+	for _, result := range check.Results {
+		if standingCommit(result) != model.CommitAtBasis {
+			continue
+		}
+		answer.Results, answer.Commit = []string{result.ID}, result.CommitSHA
+		if result.Verdict == "fail" {
+			answer.Answer, answer.Reason = model.PassStandsNo, "fail"
+			return answer
+		}
+		answer.Answer = model.PassStandsYes
+		var roles passRoles
+		for _, pass := range check.Results {
+			if pass.Verdict == "pass" && standingCommit(pass) == model.CommitAtBasis {
+				roles.add(pass.Role)
+			}
+		}
+		answer.Roles, answer.NoRole = roles.roles, roles.noRole
+		return answer
+	}
+	answer.Reason = "no_result_from_deploy"
+	return answer
+}

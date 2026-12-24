@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    Every daemon read of one issue reads the issue's row alone, `GET /api/v2/issues/{key}?exclude=artifacts`,
+    and no longer its whole detail with every version of every document. So the boot's catch-up of
+    the roots, each status write and each hand-over work on an issue with many documents as on a
+    small one, where before a detail read past the 10-second bound of a Dispatch request failed
+    them. Against a Dispatch that does not serve the row read yet, the daemon reads the
+    `/api/v2` detail, then the `/api/v1` detail, and logs one Warn line before each such read:
+    `Dispatch does not serve the issue row read; reading the issue's whole detail`.
+time: 2026-12-01T06:35:40Z
+custom:
+    Issue: INFRA-7026

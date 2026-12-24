@@ -1,0 +1,5 @@
+kind: Changed
+body: "The `legion-architect` skill's `references/plan.md` puts a `size`, the task's estimate in minutes or hours, on its sample `plan_task` block, and says to give each task block one. `references/plan.md` and `references/plan-changes.md` say that a later version may change a running task's `size`. Its `references/acceptance.md` accepts stacked work, an issue whose pull request is based on another issue's unmerged branch, only once that issue has merged and the pull request's base is the default branch, by the rule of the architect's prompt (`go/architect-common.md`), to which it points, and adds that read 4 does not hold for such work after a change of base; `references/wake-routing.md` has a `base-merged` row, which points to the same rule."
+time: 2026-11-30T12:17:24Z
+custom:
+    Issue: INFRA-5518

@@ -1,0 +1,5 @@
+kind: Fixed
+body: The owed read from a retired claim’s recorded session returns owes false instead of 403, and the Claude bridge no longer logs a 409 CLAIM_RETIRED turn-outcome answer as a refused report. A retired claim’s boot-token turn outcome also returns 409 CLAIM_RETIRED, not 403 Invalid boot token, once the daemon no longer holds the claim’s machine; this daemon still keeps every claim’s machine in memory, so that answer and the owed answer without a machine first apply when retired claims are evicted from memory (dispatch://INFRA-8885).
+time: 2026-12-11T14:56:51.878456625Z
+custom:
+    Issue: pr8975

@@ -1,0 +1,83 @@
+package store
+
+import (
+	"context"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var largeArgumentRows = []struct {
+	name      string
+	statement string
+	argument  func(text string) any
+	batched   bool
+}{
+	{"a string", "select length($1::text) + length($2::text) + $3::int", func(text string) any { return text }, false},
+	{"a slice of pointers to strings", "select length($1::text) + cardinality($2::text[]) + $3::int",
+		func(text string) any { return []*string{&text, nil} }, false},
+	{"a slice of pointers to strings, last in a batch", "select length($1::text) + cardinality($2::text[]) + $3::int",
+		func(text string) any { return []*string{&text, nil} }, true},
+}
+
+//nolint:paralleltest // it holds the process's live heap (liveHeap, runtime.ReadMemStats) to 2 MiB of growth, which the parallel tests' allocations would move.
+func TestAReleasedConnectionKeepsNoLargeArguments(t *testing.T) {
+	for _, row := range largeArgumentRows {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			pool, err := openTestStore(t).Pool.healthPool()
+			if err != nil {
+				t.Fatalf("open the health probe's pool: %v", err)
+			}
+			if size := pool.Config().MaxConns; size != 1 {
+				t.Fatalf("the health probe's pool holds %d connections, want the one this test reads", size)
+			}
+			if err := runStatement(ctx, pool, row.batched, row.statement, "a", row.argument("b"), 0); err != nil {
+				t.Fatalf("run the statement with small arguments: %v", err)
+			}
+			made := pool.Stat().NewConnsCount()
+
+			before := liveHeap()
+			runWithLargeArgument(ctx, t, pool, row.batched, row.statement, row.argument)
+			after := liveHeap()
+
+			if stat := pool.Stat(); stat.IdleConns() != 1 || stat.NewConnsCount() != made {
+				t.Fatalf("after the release the pool holds %d idle connections and made %d new ones, want its one connection kept",
+					stat.IdleConns(), stat.NewConnsCount()-made)
+			}
+			if grown := int64(after) - int64(before); grown > 2<<20 {
+				t.Fatalf("the live heap is %.1f MiB above its level before the statement once its connection is back in the pool, want within 2 MiB",
+					float64(grown)/(1<<20))
+			}
+		})
+	}
+}
+
+func runStatement(ctx context.Context, pool *pgxpool.Pool, batched bool, statement string, args ...any) error {
+	if !batched {
+		_, err := pool.Exec(ctx, statement, args...)
+		return err
+	}
+	var batch pgx.Batch
+	batch.Queue("select $1::int", 1)
+	batch.Queue(statement, args...)
+	return pool.SendBatch(ctx, &batch).Close()
+}
+
+func runWithLargeArgument(ctx context.Context, t *testing.T, pool *pgxpool.Pool, batched bool, statement string, argument func(text string) any) {
+	t.Helper()
+	if err := runStatement(ctx, pool, batched, statement, "a", argument(strings.Repeat("x", 8<<20)), 0); err != nil {
+		t.Fatalf("run the statement with an 8 MiB argument: %v", err)
+	}
+}
+
+func liveHeap() uint64 {
+	runtime.GC()
+	runtime.GC()
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	return stats.HeapAlloc
+}

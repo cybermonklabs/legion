@@ -1,0 +1,252 @@
+package admit
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+func retroAdmission(now *time.Time) (*workflow.Engine, *Admission) {
+	clock := func() time.Time { return *now }
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(),
+		Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock}, nil, workflowtest.Core)
+	admission := New(record.NewStore(), engine, 3, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	admission.now = clock
+	return engine, admission
+}
+
+func startFirstPhase(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, admission *Admission, key string) {
+	t.Helper()
+	stored := issue(t, pool, key)
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		ctx = admission.OpenFact(ctx)
+		if err := engine.StartFirstPhase(ctx, tx, stored, nil); err != nil {
+			return err
+		}
+		return admission.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatalf("start the first phase of %s: %v", key, err)
+	}
+	if got := issue(t, pool, key); got.Phase != phase.Planning {
+		t.Fatalf("%s after its first phase started stands in %s, want planning", key, got.Phase)
+	}
+}
+
+func roleToken(t *testing.T, key string, role claim.Role) claim.Token {
+	t.Helper()
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatalf("project token of %s: %v", testProject, err)
+	}
+	token, err := claim.NewToken(project, key, role)
+	if err != nil {
+		t.Fatalf("%s token of %s: %v", role, key, err)
+	}
+	return token
+}
+
+func seedWokenArchitect(t *testing.T, pool *pgxpool.Pool, root string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, 'architect', 1, 'ses-architect', '', 'working', '', 1, 0, 0, 0, 0)`,
+		string(roleToken(t, root, claim.RoleArchitect)), root); err != nil {
+		t.Fatalf("seed the woken architect of %s: %v", root, err)
+	}
+}
+
+func outboxMark(t *testing.T, pool *pgxpool.Pool) int64 {
+	t.Helper()
+	var id int64
+	if err := pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from outbox`).Scan(&id); err != nil {
+		t.Fatalf("read the newest outbox row: %v", err)
+	}
+	return id
+}
+
+func architectSuspendsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) int {
+	t.Helper()
+	var suspends int
+	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and id > $2 and kind = $3
+		and payload->>'op' = 'suspend' and payload->>'role' = 'architect'`, key, mark, string(record.OutboxKindSupervise)).Scan(&suspends); err != nil {
+		t.Fatalf("count the suspends of %s's architect: %v", key, err)
+	}
+	return suspends
+}
+
+type retrosEndedRow struct {
+	due   time.Time
+	close record.LingerClose
+}
+
+func retrosEndedRowsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) []retrosEndedRow {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select next_at, payload from outbox where issue = $1 and id > $2 and kind = $3 order by id`,
+		key, mark, string(record.OutboxKindLingerClose))
+	if err != nil {
+		t.Fatalf("read the linger_close rows of %s: %v", key, err)
+	}
+	defer rows.Close()
+	var got []retrosEndedRow
+	for rows.Next() {
+		var row retrosEndedRow
+		var payload []byte
+		if err := rows.Scan(&row.due, &payload); err != nil {
+			t.Fatalf("scan a linger_close row of %s: %v", key, err)
+		}
+		if err := json.Unmarshal(payload, &row.close); err != nil {
+			t.Fatalf("decode the linger_close row %s of %s: %v", payload, key, err)
+		}
+		if row.close.RetrosEnded != nil {
+			got = append(got, row)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the linger_close rows of %s: %v", key, err)
+	}
+	return got
+}
+
+func retroEnd(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) (ended *time.Time, outcome record.RetroOutcome, endedBy record.RetroEndCause, tree string) {
+	t.Helper()
+	if err := pool.QueryRow(context.Background(), `select ended_at, outcome, ended_by, tree from run_retros
+		where issue = $1 and generation = $2 and opened_at is not null`, key, int64(generation)).Scan(&ended, &outcome, &endedBy, &tree); err != nil {
+		t.Fatalf("read the retro after the close of %s run %d: %v", key, generation, err)
+	}
+	return ended, outcome, endedBy, tree
+}
+
+var retroAfterCloseDoors = []struct {
+	name   string
+	before func(t *testing.T, pool *pgxpool.Pool, key string)
+	cause  record.RetroEndCause
+}{
+	{name: "never merged", before: func(t *testing.T, pool *pgxpool.Pool, key string) { confirmNeverMerged(t, pool, key) }, cause: record.RetroEndTodo},
+	{name: "merged", before: mnwSnapshot, cause: record.RetroEndNextChange},
+}
+
+func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
+	t.Parallel()
+	for _, door := range retroAfterCloseDoors {
+		t.Run(door.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			now := fixedNow
+			engine, admission := retroAdmission(&now)
+			const root = "LEGION-1"
+			seedSlotted(t, pool, root, "A")
+			startFirstPhase(t, pool, engine, admission, root)
+			apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done",
+				Title: root, Rank: "A", HandedOver: true}, engine)
+			if got := issue(t, pool, root); got.Phase != phase.Done || !got.Lingers() {
+				t.Fatalf("%s after a person's done = %s, lingering %t; want it done with its tree lingering", root, got.Phase, got.Lingers())
+			}
+			seedWokenArchitect(t, pool, root)
+			door.before(t, pool, root)
+
+			before := len(stepWrites(t, pool, root))
+			mark := outboxMark(t, pool)
+			apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
+				Title: root, Rank: "A", HandedOver: true}, engine)
+			if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || got.Lingers() {
+				t.Fatalf("%s after a person's todo = generation %d in %s, lingering %t; want it at generation 2, at admitted, its linger cleared", root, got.Generation, got.Phase, got.Lingers())
+			}
+
+			var ends, rated []record.StepRecord
+			for _, write := range stepWrites(t, pool, root)[before:] {
+				switch {
+				case write.PlanRating != nil:
+					rated = append(rated, write)
+				case write.Kind == "retro" && write.EndedAt != nil:
+					ends = append(ends, write)
+				}
+			}
+			if len(ends) != 1 || ends[0].Result == nil || *ends[0].Result != string(workflow.ResultStopped) || ends[0].Generation != 1 || len(rated) != 0 {
+				t.Fatalf("the retro's step row at the todo: ends %+v, ratings %+v; want one end of run 1, stopped, and no rating", ends, rated)
+			}
+			if ended, outcome, endedBy, _ := retroEnd(t, pool, root, 1); ended == nil || outcome != record.RetroOutcomeStopped || endedBy != door.cause {
+				t.Fatalf("the run_retros row of %s run 1 = ended %v, outcome %q, by %q; want it ended stopped by %q", root, ended, outcome, endedBy, door.cause)
+			}
+			if suspends := architectSuspendsSince(t, pool, root, mark); suspends != 0 {
+				t.Fatalf("suspends of the root architect at the todo = %d, want none: the tree runs again", suspends)
+			}
+			if rows := retrosEndedRowsSince(t, pool, root, mark); len(rows) != 0 {
+				t.Fatalf("linger_close rows naming the retro's end at the todo = %+v, want none: the tree runs again", rows)
+			}
+		})
+	}
+}
+
+func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
+	t.Parallel()
+	for _, door := range retroAfterCloseDoors {
+		t.Run(door.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			now := fixedNow
+			engine, admission := retroAdmission(&now)
+			const root, child = "LEGION-1", "LEGION-2"
+			seedSlotted(t, pool, root, "A")
+			startFirstPhase(t, pool, engine, admission, root)
+			parent := root
+			putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+				Title: child, Tree: root, Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true})
+			startFirstPhase(t, pool, engine, admission, child)
+			apply(t, pool, admission, "child-closed", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done",
+				Title: child, Parent: root, Rank: "B", HandedOver: true}, engine)
+			apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done",
+				Title: root, Rank: "A", HandedOver: true}, engine)
+			closed := issue(t, pool, root)
+			if closed.Phase != phase.Done || !closed.Lingers() {
+				t.Fatalf("%s after a person's done = %s, lingering %t; want it done with its tree lingering", root, closed.Phase, closed.Lingers())
+			}
+			if _, err := applyRankedFact(t, context.Background(), pool, "api", "retro-after-close:LEGION-1:1", intake.RetroReport{Issue: root,
+				Claim: roleToken(t, root, claim.RoleImplementer), Generation: 1, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}},
+				engine, admission); err != nil {
+				t.Fatalf("the report of the root's retro: %v", err)
+			}
+			now = closed.LingerUntil.Add(time.Minute)
+			if _, err := applyRankedFact(t, context.Background(), pool, "outbox", workflow.LingerEventID(root, 1), intake.LingerExpired{Issue: root, Generation: 1},
+				engine, admission); err != nil {
+				t.Fatalf("the linger's end with the child's retro open: %v", err)
+			}
+			if ended, _, _, tree := retroEnd(t, pool, child, 1); ended != nil || tree != root {
+				t.Fatalf("the child's retro after the linger's end = ended %v in %s's tree; want it open in %s's, the tree's last", ended, tree, root)
+			}
+			door.before(t, pool, child)
+
+			now = now.Add(10 * time.Minute)
+			mark := outboxMark(t, pool)
+			apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo",
+				Title: child, Parent: root, Rank: "B", HandedOver: true}, engine)
+			if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 {
+				t.Fatalf("%s after a person's todo = tree %s, generation %d; want it a root of its own at generation 2", child, got.Tree, got.Generation)
+			}
+			ended, outcome, endedBy, tree := retroEnd(t, pool, child, 1)
+			if ended == nil || outcome != record.RetroOutcomeStopped || endedBy != door.cause || tree != root {
+				t.Fatalf("the child's retro after the todo = ended %v, outcome %q, by %q, in %s's tree; want it ended stopped by %q in %s's", ended, outcome, endedBy, tree, door.cause, root)
+			}
+			rows := retrosEndedRowsSince(t, pool, root, mark)
+			if len(rows) != 1 || rows[0].close.Generation != 1 || !rows[0].close.RetrosEnded.Equal(*ended) || !rows[0].due.Equal(ended.Add(pods.RetroWakeWindow)) {
+				t.Fatalf("linger_close rows of %s naming the retro's end at the child's todo = %+v, want one at generation 1 naming the end %s, due the hour after it",
+					root, rows, ended)
+			}
+		})
+	}
+}

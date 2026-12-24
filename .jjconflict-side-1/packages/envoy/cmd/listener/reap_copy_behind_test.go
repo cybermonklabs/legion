@@ -1,0 +1,139 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type absentSessionCopyKV struct {
+	nats.KeyValue
+	key string
+}
+
+func (kv absentSessionCopyKV) Get(key string) (nats.KeyValueEntry, error) {
+	if key == kv.key {
+		return nil, nats.ErrKeyNotFound
+	}
+	return kv.KeyValue.Get(key)
+}
+
+func behindForSession(t *testing.T, observer *listenerDeps, sessionID string) {
+	t.Helper()
+	if _, err := observer.sessions.Get(sessionID); err == nil {
+		t.Fatalf("the observer's session cache holds %s, so the reaper's bucket read is not under test", sessionID)
+	}
+	swapSessionBucket(t, observer.consumers, observer.sessions, func(kv nats.KeyValue) nats.KeyValue {
+		return absentSessionCopyKV{KeyValue: kv, key: sessionID}
+	})
+	if _, err := observer.sessions.Refresh(context.Background(), sessionID); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("a direct get of %s through the copy behind = %v, want %v: the copy is not as the row needs it", sessionID, err, nats.ErrKeyNotFound)
+	}
+}
+
+func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		registered bool
+	}{
+		{"a registered session the copy answers absent", true},
+		{"control: a session the bucket has no record of", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := clocktest.New(time.Now())
+			claimant, observer := trailingListenersOn(t, clock, nil)
+			const sessionID = "ses_reap_interest_copy_behind"
+			interests, err := claimant.client.JS().KeyValue(bus.InterestBucket)
+			if err != nil {
+				t.Fatalf("open the interest bucket: %v", err)
+			}
+			if tc.registered {
+				if err := claimant.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+					t.Fatalf("register %s: %v", sessionID, err)
+				}
+			}
+			stored, err := json.Marshal(store.Interest{SessionID: sessionID, MachineID: "test-machine", Topics: []string{"notifications.agent." + sessionID}, UpdatedAt: clock.Now().Add(-20 * time.Minute).UnixMilli()})
+			if err != nil {
+				t.Fatalf("encode %s's interest: %v", sessionID, err)
+			}
+			if _, err := interests.Put(sessionID, stored); err != nil {
+				t.Fatalf("store %s's interest: %v", sessionID, err)
+			}
+			testwait.Eventually(t, "the observer's interest cache to hold "+sessionID, func() bool {
+				_, cached := observer.registry.Cached(sessionID)
+				return cached
+			})
+			behindForSession(t, observer, sessionID)
+
+			bounds := clocktest.New(time.Now())
+			sweep, err := observer.registry.Reap(t.Context(), func(id string) (bool, error) { return sessionMayBeLive(bounds, observer.sessions, id) }, interestLastWrite(observer.registry), 10*time.Minute)
+			var want store.InterestSweep
+			if !tc.registered {
+				want.Reaped = 1
+			}
+			if err != nil || sweep != want {
+				t.Errorf("Reap = %+v, %v; want %+v", sweep, err, want)
+			}
+			_, err = interests.Get(sessionID)
+			switch {
+			case tc.registered && err != nil:
+				t.Fatalf("%s's interest after the reaper: %v, want it kept: the session is registered and only the copy behind answers it absent", sessionID, err)
+			case !tc.registered && !errors.Is(err, nats.ErrKeyNotFound):
+				t.Fatalf("%s's interest after the reaper: %v, want it deleted", sessionID, err)
+			}
+		})
+	}
+}
+
+func TestTheRoleReaperKeepsTheClaimOfAHolderACopyBehindAnswersAbsent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		registered bool
+	}{
+		{"a registered holder the copy answers absent", true},
+		{"control: a holder whose session the bucket has no record of", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claimant, observer := trailingListeners(t)
+			const (
+				holder = "ses_reap_role_copy_behind"
+				role   = "reap-copy-behind"
+			)
+			claimRole(t, claimant, holder, role)
+			if !tc.registered {
+				if err := claimant.sessions.Delete(context.Background(), holder); err != nil {
+					t.Fatalf("end %s's session: %v", holder, err)
+				}
+			}
+			ageRoleClaim(t, claimant, role, 2*observer.sessions.TTL())
+			behindForSession(t, observer, holder)
+
+			bounds := clocktest.New(time.Now())
+			live := func(sessionID string) bool {
+				return roleHolderMayBeLive(logging.New("test"), bounds, observer.sessions, sessionID)
+			}
+			sweep, err := observer.registry.ReapRoleClaims(context.Background(), live, observer.sessions.TTL(), observer.sessions.TTL())
+			want := map[bool]int{true: 0, false: 1}[tc.registered]
+			if err != nil || sweep.Reaped != want {
+				t.Errorf("reap role claims = %+v, %v; want %d released", sweep, err, want)
+			}
+			wantHolder := map[bool]string{true: holder, false: ""}[tc.registered]
+			if got, err := claimant.registry.RoleHolder(role); err != nil || got != wantHolder {
+				t.Fatalf("%s's holder after the reaper = %q, %v; want %q", role, got, err, wantHolder)
+			}
+		})
+	}
+}

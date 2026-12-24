@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/settings/AgentTokensSection.tsx
++++ b/packages/dispatch/web/src/features/settings/AgentTokensSection.tsx
+@@ -470,7 +470,7 @@
+           now={now}
+           offered={writingScopes}
+           onCancel={() => setEditing(undefined)}
+-          onSave={(scopes) => setTokenScopes.mutate({ id: edited.id, name: edited.name, scopes })}
++          onSave={(scopes) => setTokenScopes.mutate({ id: edited.id, name: edited.name, scopes: scopes.filter((scope) => scope !== "issue-create") })}
+           refusal={
+             setTokenScopes.isError && setTokenScopes.variables?.id === edited.id ? (
+               <QueryError

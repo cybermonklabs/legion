@@ -1,0 +1,214 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func whoamiOnceTheEntryEnds(t *testing.T, p *dispatchProcess, session *http.Cookie, what string, done func(status int) bool) (string, int) {
+	t.Helper()
+	type answered struct {
+		Status int
+		Answer string
+	}
+	last := testwait.Until(t, what, func() (answered, bool) {
+		answer, status := whoami(t, p, session)
+		return answered{Status: status, Answer: answer}, done(status)
+	})
+	return last.Answer, last.Status
+}
+
+const issuerDownAudience = "dispatch"
+
+func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	signInIssuer := oidctest.New(t)
+	signInIssuer.EnableCodeFlow(signInIssuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, loopbackCallback)
+	signInIssuer.FailDiscovery(http.StatusServiceUnavailable)
+	podIssuer := oidctest.New(t)
+	podKey := podIssuer.PublishKey(t, "pod-key")
+	podIssuer.FailDiscovery(http.StatusServiceUnavailable)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		SigningKey: "issuer-down-signing-key",
+		Env: map[string]string{
+			"DISPATCH_IDENTITY":                  "cookie",
+			"DISPATCH_SIGNIN_ISSUER":             signInIssuer.URL(),
+			"DISPATCH_SIGNIN_CLIENT_ID":          cookieClientID,
+			"DISPATCH_SIGNIN_CLIENT_SECRET":      cookieClientSecret,
+			"DISPATCH_SIGNIN_GROUP":              cookieGroup,
+			"DISPATCH_INSECURE_COOKIE":           "1",
+			"DISPATCH_OIDC_ISSUER":               podIssuer.URL(),
+			"DISPATCH_OIDC_AUDIENCE":             issuerDownAudience,
+			"DISPATCH_TEST_OIDC_DISCOVERY_RETRY": "100ms",
+		},
+	})
+	process.waitHealthy(t)
+
+	healthCtx := testwait.Context(t)
+	if status, health := process.healthUnder(t, healthCtx); status != http.StatusOK || !health.OK || health.SignIn == nil || *health.SignIn || health.ServiceTokens == nil || *health.ServiceTokens {
+		t.Fatalf("/healthz while both issuers are down = %d %+v, want 200 ok with signin and service_tokens false", status, health)
+	}
+	if status, body := bearerWhoami(t, process, "shutdown-test-token"); status != http.StatusOK || !strings.Contains(body, `"kind":"agent"`) {
+		t.Fatalf("the shared agent token while both issuers are down: %d %s, want 200 as an agent", status, body)
+	}
+	const podSubject = "system:serviceaccount:legion:legion-worker"
+	podToken := podIssuer.Mint(t, podKey, podIssuer.Claims(podSubject, issuerDownAudience))
+	if status, body := bearerWhoami(t, process, podToken); status != http.StatusServiceUnavailable || errorCodeOf(body) != "OIDC_ISSUER_UNAVAILABLE" {
+		t.Fatalf("a pod's JWT while its issuer is down: %d %s, want 503 OIDC_ISSUER_UNAVAILABLE", status, body)
+	}
+	started := browserGet(t, process.url("/auth/start"), nil)
+	body, _ := io.ReadAll(started.Body)
+	_ = started.Body.Close()
+	if started.StatusCode != http.StatusServiceUnavailable || errorCodeOf(string(body)) != "SIGNIN_UNAVAILABLE" {
+		t.Fatalf("/auth/start while the sign-in issuer is down: %d %s, want 503 SIGNIN_UNAVAILABLE", started.StatusCode, body)
+	}
+	process.awaitLog(t, `msg="oidc: discover the issuer`, "issuer="+signInIssuer.URL())
+
+	signInIssuer.FailDiscovery(0)
+	podIssuer.FailDiscovery(0)
+	testwait.Until(t, "/healthz to report signin and service_tokens true", func() (string, bool) {
+		select {
+		case <-process.Exited:
+			t.Fatalf("Dispatch exited (%s) before /healthz reported signin and service_tokens true:\n%s", process.Cmd.ProcessState, process.Output.String())
+		default:
+		}
+		status, health := process.healthUnder(t, healthCtx)
+		return fmt.Sprintf("%d %+v", status, health),
+			status == http.StatusOK && health.OK && health.SignIn != nil && *health.SignIn && health.ServiceTokens != nil && *health.ServiceTokens
+	})
+	if status, body := bearerWhoami(t, process, podToken); status != http.StatusOK || !strings.Contains(body, podSubject) {
+		t.Fatalf("a pod's JWT once its issuer answers: %d %s, want 200 naming %s", status, body, podSubject)
+	}
+	session := signInThrough(t, process, signInIssuer)
+	if answer, status := whoami(t, process, session); status != http.StatusOK || !strings.Contains(answer, cookiePerson) {
+		t.Fatalf("whoami after the sign-in: %d %s, want %s", status, answer, cookiePerson)
+	}
+
+	if _, err := database.Pool.Exec(context.Background(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, cookiePerson); err != nil {
+		t.Fatalf("date the confirmation two hours back: %v", err)
+	}
+	signInIssuer.FailToken(http.StatusServiceUnavailable, "")
+	if answer, status := whoamiOnceTheEntryEnds(t, process, session, "/auth/whoami past the hour to read the lapsed confirmation", func(status int) bool {
+		return status != http.StatusOK
+	}); status != http.StatusServiceUnavailable || errorCodeOf(answer) != "SIGNIN_UNAVAILABLE" {
+		t.Fatalf("/auth/whoami past the hour while the token endpoint answers 503: %d %s, want 503 SIGNIN_UNAVAILABLE", status, answer)
+	}
+	if answer, status := cookieGet(t, process, "/api/v1/whoami", session); status != http.StatusServiceUnavailable || errorCodeOf(answer) != "SIGNIN_UNAVAILABLE" {
+		t.Fatalf("/api/v1/whoami past the hour while the token endpoint answers 503: %d %s, want 503 SIGNIN_UNAVAILABLE", status, answer)
+	}
+	signInIssuer.FailToken(0, "")
+	if answer, status := whoami(t, process, session); status != http.StatusOK || !strings.Contains(answer, cookiePerson) {
+		t.Fatalf("/auth/whoami with the same cookie once the issuer answers: %d %s, want 200 naming %s", status, answer, cookiePerson)
+	}
+	if answer, status := cookieGet(t, process, "/api/v1/whoami", session); status != http.StatusOK || !strings.Contains(answer, cookiePerson) {
+		t.Fatalf("/api/v1/whoami with the same cookie once the issuer answers: %d %s, want 200 naming %s", status, answer, cookiePerson)
+	}
+}
+
+func bearerWhoami(t *testing.T, p *dispatchProcess, token string) (int, string) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url("/api/v1/whoami"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("GET /api/v1/whoami: %v", err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	return response.StatusCode, string(body)
+}
+
+func cookieGet(t *testing.T, p *dispatchProcess, path string, session *http.Cookie) (string, int) {
+	t.Helper()
+	response := browserGet(t, p.url(path), session)
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	return strings.TrimSpace(string(body)), response.StatusCode
+}
+
+func errorCodeOf(body string) string {
+	var answer struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal([]byte(body), &answer)
+	return answer.Code
+}
+
+const (
+	cookieClientID     = "dispatch-multiprocess-client"
+	cookieClientSecret = "dispatch-multiprocess-secret"
+	cookieGroup        = "dispatch-members"
+	cookiePerson       = "alice@example.test"
+	loopbackCallback   = "http://127.0.0.1/auth/callback"
+)
+
+func signInThrough(t *testing.T, p *dispatchProcess, issuer *oidctest.Issuer) *http.Cookie {
+	t.Helper()
+	issuer.SignInAs(map[string]any{
+		"sub":              "alice-subject",
+		"cognito:username": "ExampleIdP_" + cookiePerson,
+		"cognito:groups":   []string{cookieGroup},
+		"identities":       []map[string]any{{"providerName": "ExampleIdP"}},
+	})
+	started := browserGet(t, p.url("/auth/start"), nil)
+	defer started.Body.Close()
+	if started.StatusCode != http.StatusFound {
+		t.Fatalf("/auth/start answered %d, want a redirect to the issuer", started.StatusCode)
+	}
+	var state *http.Cookie
+	for _, cookie := range started.Cookies() {
+		if cookie.Name == "dispatch_oauth_state" {
+			state = cookie
+		}
+	}
+	if state == nil {
+		t.Fatalf("/auth/start set no sign-in state cookie: %v", started.Cookies())
+	}
+	code, returned := issuer.Authorize(t, started.Header.Get("Location"))
+	callback := browserGet(t, p.url("/auth/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(returned)), state)
+	defer callback.Body.Close()
+	for _, cookie := range callback.Cookies() {
+		if cookie.Name == "dsession" && cookie.Value != "" {
+			return cookie
+		}
+	}
+	body, _ := io.ReadAll(callback.Body)
+	t.Fatalf("/auth/callback answered %d and set no session cookie: %s", callback.StatusCode, body)
+	return nil
+}
+
+func browserGet(t *testing.T, target string, cookie *http.Cookie) *http.Response {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatalf("build %s: %v", target, err)
+	}
+	if cookie != nil {
+		request.AddCookie(cookie)
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("GET %s: %v", target, err)
+	}
+	return response
+}
+
+func whoami(t *testing.T, p *dispatchProcess, session *http.Cookie) (string, int) {
+	t.Helper()
+	return cookieGet(t, p, "/auth/whoami", session)
+}

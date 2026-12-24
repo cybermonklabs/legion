@@ -1,0 +1,59 @@
+load("@rules_itest//:itest.bzl", "itest_service")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":collection.bzl", "FILER_COLLECTION")
+
+alias(
+    name = "weed",
+    actual = select({
+        "@platforms//cpu:aarch64": "@seaweedfs_linux_arm64//:weed",
+        "@platforms//cpu:x86_64": "@seaweedfs_linux_amd64//:weed",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "weed_server",
+    srcs = ["weed_server.sh"],
+    data = [":weed"],
+)
+
+itest_service(
+    name = "server",
+    args = [
+        "-master.port=$${@@//bazel/seaweedfs:server.master}",
+        "-master.port.grpc=$${@@//bazel/seaweedfs:server.master_grpc}",
+        "-volume.port=$${@@//bazel/seaweedfs:server.volume}",
+        "-volume.port.grpc=$${@@//bazel/seaweedfs:server.volume_grpc}",
+        "-filer.port=$${@@//bazel/seaweedfs:server.filer}",
+        "-filer.port.grpc=$${@@//bazel/seaweedfs:server.filer_grpc}",
+        "-s3.port=$${@@//bazel/seaweedfs:server.s3}",
+        "-s3.port.grpc=$${@@//bazel/seaweedfs:server.s3_grpc}",
+    ],
+    data = [":weed"],
+    env = {
+        "FILER_COLLECTION": FILER_COLLECTION,
+        "LOG": "$${SOCKET_DIR}/seaweedfs.log",
+        "SOCKETS": "$${SOCKET_DIR}",
+        "WEED": "$(rlocationpath :weed)",
+    },
+    exe = ":weed_server",
+    health_check = "//tools/testservices/seaweedready",
+    health_check_args = ["$${@@//bazel/seaweedfs:server.s3}"],
+    health_check_timeout = "120s",
+    hygienic = False,
+    named_ports = [
+        "master",
+        "master_grpc",
+        "volume",
+        "volume_grpc",
+        "filer",
+        "filer_grpc",
+        "s3",
+        "s3_grpc",
+    ],
+    so_reuseport_aware = False,
+    visibility = ["//visibility:public"],
+)
+
+all_files()

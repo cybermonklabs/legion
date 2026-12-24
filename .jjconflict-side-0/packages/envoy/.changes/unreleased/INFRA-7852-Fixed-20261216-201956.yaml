@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The airlock's proxy port writes its `airlock proxy: a call to a bound host` line for a call whose
+  answer stopped before its end, as it does for every other call it carried. Such a call wrote no
+  line before: the command went away, the service broke off its answer, or the grant stopped
+  carrying the call while its answer streamed. The line now names `aborted` `true` and keeps
+  `status`, `upstream_status` and `cache`, so a count of the GitHub GETs GitHub charged counts it.
+  A call whose answer reached its end writes the same line as before.
+time: 2026-12-16T20:19:56Z
+custom:
+    Issue: INFRA-7852

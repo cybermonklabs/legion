@@ -1,0 +1,31 @@
+kind: Fixed
+body: |-
+    After a project's pause ends, the daemon releases an issue pod the pause held once nothing
+    needs it (no pause in force, no claim that may run, no delivery the pause held, no launch a
+    pause owes, no open update round), and starts none of its roles to do so. A pod-owned disk
+    goes only after the launcher's all-heads read finds nothing that origin lacks: every visible
+    jj commit, every commit Git reaches from a ref other than refs/jj/* or from a Git worktree's
+    HEAD, and every entry of refs/stash's reflog. The launcher makes that read with Git plumbing
+    alone, with no pager, no signature check, no file monitor and no lazy fetch, so no program a
+    role names in the clone's Git configuration runs, and no replace ref, graft, shallow entry or
+    commit-graph file in the clone changes which parents it walks. It trusts the clone's objects,
+    its refs under refs/remotes/origin and jj's own view of the commits. A read that finds work or
+    cannot be made, as on an older worker image, keeps the pod and tells no role. An update round
+    over such a pod is no longer held by the pause, and the controller's replace_pod opens one; it
+    replaces the pod only after the same read. The same holds for a held pod that only a launch
+    waiting for that round needs, which before waited for ever: the launch was refused until the
+    round replaced the pod, and the pause held the round for the launch. A held conflict notice
+    or merge-forward message can wake a released reviewer without going to its old pod. When
+    the launch awaits the old pod's round at the contract floor, its held merge-forward
+    messages and role messages addressed to its claim do not keep the pod. The round keeps its
+    grace and those messages stay queued. Where the disk read keeps such a pod, the daemon
+    tells the controller by an update-stalled notice that names the pod, the
+    waiting roles and what the read found, again only when a later read finds something else,
+    and once it has told the controller it opens no other round over the pod while that read
+    stands; a read that failed is tried again an hour later. A held pod that a claim records
+    is still refused `POD_HELD_BY_PAUSE` while more than such a launch needs it, and one that no
+    claim records is refused `NO_POD` while its hold is still needed. A role woken after such a
+    replacement or release is told that its pod went, not that it was kept.
+time: 2026-11-29T08:46:10Z
+custom:
+    Issue: INFRA-6576

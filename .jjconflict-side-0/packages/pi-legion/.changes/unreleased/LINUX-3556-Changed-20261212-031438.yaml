@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The skill-scenario command parser and refusal reader recognize `dispatch issue blocker add`
+  and `dispatch issue blocker remove` as whole command names, and their ledger entries use
+  `dispatch_issue_blocker_add` and `dispatch_issue_blocker_remove`.
+  The `legion` tool's description gives an architect the daemon's rule for ending a child, which
+  moves each issue blocked_by a folded child onto the carrier with `dispatch issue blocker add`
+  first, then `dispatch issue blocker remove`.
+time: 2026-12-12T03:14:38Z
+custom:
+    Issue: LINUX-3556

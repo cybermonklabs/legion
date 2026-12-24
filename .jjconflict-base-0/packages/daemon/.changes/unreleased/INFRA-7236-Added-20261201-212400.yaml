@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+    `github_apps.one_app_for_both_roles`, a test deployment's setting, lets the daemon start with
+    one GitHub App for both roles. The Claude Code test deployment
+    (`scripts/e2e/claude-backend-tmux.sh`) runs from a Legion pod whose secrets broker serves no
+    review App, so it runs every role as the implement App. With the setting true, the loader
+    refuses a file whose two `app_id`s differ, and the boot takes one bot login for both roles; the
+    engine then reads that App's pushes and reviews as the review App's, which a deployment with a
+    reviewer step must not do. The boot still refuses a review App that names no login, and two
+    different logins, naming the setting. The setting is false by default, and without it the boot
+    refuses one App for both roles as before ("the workflow needs two different Apps").
+time: 2026-12-01T21:24:00Z
+custom:
+    Issue: INFRA-7236

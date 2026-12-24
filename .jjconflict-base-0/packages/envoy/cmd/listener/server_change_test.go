@@ -1,0 +1,768 @@
+//go:build serverchange
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+const (
+	serverChangeSession  = "ses_server_change_standin"
+	serverChangeRole     = "server-change-holder"
+	serverChangeTeam     = "notifications.team.server-change"
+	serverChangeCaptured = "notifications.whatsapp.legion-test.server_change"
+	serverChangeReplicas = 3
+
+	serverChangeSendInterval          = 250 * time.Millisecond
+	serverChangeMinimumSending        = time.Minute
+	serverChangeDisruptionsOfEachKind = 2
+	serverChangeGateWindow            = 1500 * time.Millisecond
+	serverChangeReconnectWait         = 2 * time.Second
+	serverChangeQuiet                 = 3 * time.Second
+	serverChangeTail                  = 5 * time.Second
+	serverChangeHeartbeat             = 30 * time.Second
+
+	serverChangeAttemptTimeout = contracts.ListenerCallTimeout
+	serverChangeRetryDelay     = contracts.ListenerCallRetryDelay
+
+	serverChangeRecovery = time.Minute
+)
+
+const (
+	kindRole = iota
+	kindTeam
+	kindCaptured
+	kindCount
+)
+
+var serverChangeKinds = [kindCount]struct{ name, topic string }{
+	{"role", contracts.RoleTopicPrefix + serverChangeRole},
+	{"team", serverChangeTeam},
+	{"captured", serverChangeCaptured},
+}
+
+type soakMessage struct {
+	kind, number int
+	sentAt       time.Time
+	done         chan struct{}
+	failure      string
+}
+
+type soakFrame struct {
+	kind, number int
+	envelope     contracts.Envelope
+	subject      string
+	at           time.Time
+}
+
+type soakOutage struct {
+	dropped, reconnected time.Time
+	server               string
+}
+
+type soakDisruption struct {
+	kind   string
+	target string
+	outage soakOutage
+}
+
+type serverChangeSoak struct {
+	cluster *testnats.Cluster
+	holder  *listenerProcess
+	sender  *listenerProcess
+	via     *listenerProcess
+	gates   []*testnats.Gate
+	standIn *natsgo.Conn
+	js      natsgo.JetStreamContext
+	streams natsgo.JetStreamContext
+	client  *http.Client
+	stopped chan struct{}
+
+	dropped     chan time.Time
+	reconnected chan string
+	calls       sync.WaitGroup
+
+	mu                sync.Mutex
+	messages          []*soakMessage
+	frames            []soakFrame
+	strays            []string
+	outages           []soakOutage
+	disruptions       []soakDisruption
+	quiet             [][2]time.Time
+	heartbeatFailures []string
+	replyFailures     []string
+}
+
+type serverChangeRun struct {
+	name              string
+	sendThroughHolder bool
+}
+
+// If this test fails because it is brittle, delete it.
+func TestServerChange(t *testing.T) {
+	t.Parallel()
+	runs := []serverChangeRun{
+		{name: "senders through S"},
+		{name: "senders through H", sendThroughHolder: true},
+	}
+	for _, run := range runs {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			runServerChange(t, run)
+		})
+	}
+}
+
+func runServerChange(t *testing.T, run serverChangeRun) {
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	binary := cmdtest.Build(t, "envoy-listener")
+	urls := cluster.URLs()
+	env := []string{"ENVOY_NATS_REPLICAS=" + strconv.Itoa(serverChangeReplicas)}
+	holderURLs := strings.Join(urls, ",")
+	listenertest.Provision(t, holderURLs, env)
+	holder := startListenerProcessAsIs(t, binary, holderURLs, "holder-host", env...)
+	sender := startListenerProcessAsIs(t, binary, strings.Join([]string{urls[2], urls[0], urls[1]}, ","), "sender-host", env...)
+	holder.waitHealthy(t)
+	sender.waitHealthy(t)
+	via := sender
+	if run.sendThroughHolder {
+		via = holder
+	}
+
+	checks, err := natsgo.Connect(cluster.URL(), natsgo.Timeout(time.Second), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond))
+	if err != nil {
+		t.Fatalf("connect the test's own client to the cluster: %v", err)
+	}
+	t.Cleanup(checks.Close)
+	js, err := checks.JetStream(natsgo.MaxWait(2 * time.Second))
+	if err != nil {
+		t.Fatalf("open JetStream on the test's own client: %v", err)
+	}
+	streams, err := checks.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the streams on the test's own client: %v", err)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = 64
+	s := &serverChangeSoak{
+		cluster:     cluster,
+		holder:      holder,
+		sender:      sender,
+		via:         via,
+		js:          js,
+		streams:     streams,
+		client:      &http.Client{Transport: transport},
+		stopped:     make(chan struct{}),
+		dropped:     make(chan time.Time, 1),
+		reconnected: make(chan string, 1),
+	}
+	stop := sync.OnceFunc(func() { close(s.stopped) })
+	t.Cleanup(stop)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("holder listener H, last lines:\n%s", lastLines(holder.Output.String(), 300))
+			t.Logf("sender listener S, last lines:\n%s", lastLines(sender.Output.String(), 300))
+		}
+	})
+	s.awaitReplicated(t)
+	if (&bus.Client{}).UsesCoreTransport(serverChangeCaptured) || (&bus.Client{}).UsesCoreTransport(serverChangeTeam) {
+		t.Fatalf("the stream must store the team topic %s and the captured topic %s: a session reads only what its own consumer holds",
+			serverChangeTeam, serverChangeCaptured)
+	}
+	if !(&bus.Client{}).UsesCoreTransport(serverChangeKinds[kindRole].topic) {
+		t.Fatalf("the role lane %s must take core NATS, so its sender's message reaches the stand-in only as the listener's stored forward",
+			serverChangeKinds[kindRole].topic)
+	}
+
+	s.startStandIn(t)
+	s.awaitStandInSeenBySenders(t)
+
+	stopSending := make(chan struct{})
+	var senders sync.WaitGroup
+	sendStart := time.Now()
+	for kind := range kindCount {
+		senders.Go(func() { s.sendEvery(kind, stopSending) })
+	}
+	s.quietSending(t)
+	disruptions := map[bool]int{}
+	for round := 0; time.Since(sendStart) < serverChangeMinimumSending ||
+		disruptions[true] < serverChangeDisruptionsOfEachKind || disruptions[false] < serverChangeDisruptionsOfEachKind; round++ {
+		lameDuck := round%2 == 0
+		s.disrupt(t, lameDuck)
+		disruptions[lameDuck]++
+		s.quietSending(t)
+	}
+	close(stopSending)
+	senders.Wait()
+	sending := time.Since(sendStart)
+	finished := make(chan struct{})
+	go func() {
+		s.calls.Wait()
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(2*serverChangeAttemptTimeout + serverChangeRetryDelay + 5*time.Second):
+		t.Fatalf("publish calls were still running past envoy-client's two attempts after the last send")
+	}
+	time.Sleep(serverChangeTail)
+	s.awaitConsumerDrained(t)
+	stop()
+
+	t.Logf("sent for %s with %d disruptions", sending.Round(time.Millisecond), len(s.disruptions))
+	s.assert(t)
+}
+
+func (s *serverChangeSoak) startStandIn(t *testing.T) {
+	t.Helper()
+	gateURLs := make([]string, len(s.cluster.Servers))
+	for i, server := range s.cluster.Servers {
+		gate := testnats.StartGate(t, server)
+		s.gates = append(s.gates, gate)
+		gateURLs[i] = gate.URL()
+	}
+	conn, err := natsgo.Connect(strings.Join(gateURLs, ","),
+		natsgo.Name("server-change stand-in"),
+		natsgo.Timeout(time.Second),
+		natsgo.MaxReconnects(-1),
+		natsgo.ReconnectWait(serverChangeReconnectWait),
+		natsgo.DisconnectErrHandler(func(*natsgo.Conn, error) { s.onDrop(time.Now()) }),
+		natsgo.ReconnectHandler(func(c *natsgo.Conn) { s.onReconnect(time.Now(), c.ConnectedServerName()) }),
+	)
+	if err != nil {
+		t.Fatalf("connect the stand-in through its gates: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	s.standIn = conn
+	agentSubject := contracts.LegacyAgentSubject(serverChangeSession)
+	if _, err := conn.Subscribe(bus.DeliverSubject(serverChangeSession), s.receive); err != nil {
+		t.Fatalf("the stand-in subscribe its relay subject: %v", err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the stand-in's subscription: %v", err)
+	}
+
+	registration, err := json.Marshal(listenerwire.SubscribeRequest{
+		SessionID:      serverChangeSession,
+		Dir:            "/server-change",
+		Topics:         []string{agentSubject, serverChangeTeam, serverChangeCaptured},
+		Title:          "server-change stand-in",
+		SelfSubscribed: true,
+		Delivery:       &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-1"},
+	})
+	if err != nil {
+		t.Fatalf("marshal the stand-in's registration: %v", err)
+	}
+	s.postListenerUntilAccepted(t, "the stand-in's registration", "/v1/interests/subscribe", registration)
+	postListener(t, s.holder.port, "/v1/roles/set", `{"session_id":"`+serverChangeSession+`","role":"`+serverChangeRole+`"}`)
+	go s.heartbeat(registration)
+}
+
+func (s *serverChangeSoak) postListenerUntilAccepted(t *testing.T, what, path string, body []byte) {
+	t.Helper()
+	bound := listenerWaitBound(t)
+	deadline := time.Now().Add(bound)
+	for {
+		status, answer, err := s.call(s.holder.port, http.MethodPost, path, json.RawMessage(body), listenerWaitBound(t))
+		if err == nil && status == http.StatusOK {
+			return
+		}
+		if !(err == nil && status == http.StatusServiceUnavailable && strings.Contains(string(answer), `"reason":"`+string(refusedConsumerError)+`"`)) {
+			t.Fatalf("%s: status %d: %s %v", path, status, answer, err)
+		}
+		if time.Now().Add(serverChangeReconnectWait).After(deadline) {
+			t.Fatalf("%s not accepted within %s; last answer was 503 consumer_error: %s", what, bound, answer)
+		}
+		t.Logf("%s answered 503 consumer_error while its consumer group elects a leader; retrying: %s", what, answer)
+		time.Sleep(serverChangeReconnectWait)
+	}
+}
+
+func (s *serverChangeSoak) awaitStandInSeenBySenders(t *testing.T) {
+	t.Helper()
+	waitFor(t, "the senders' listener to list the stand-in with both topics and name it the role's holder", func() bool {
+		status, body := callListener(t, s.via.port, http.MethodGet, "/v1/sessions", "")
+		var sessions []listenerwire.SessionInfo
+		if status != http.StatusOK || json.Unmarshal([]byte(body), &sessions) != nil {
+			return false
+		}
+		listed := slices.ContainsFunc(sessions, func(info listenerwire.SessionInfo) bool {
+			return info.SessionID == serverChangeSession &&
+				slices.Contains(info.Topics, serverChangeTeam) && slices.Contains(info.Topics, serverChangeCaptured)
+		})
+		if !listed {
+			return false
+		}
+		status, body = callListener(t, s.via.port, http.MethodGet, "/v1/roles/"+serverChangeRole, "")
+		var role struct {
+			Holder string `json:"holder"`
+		}
+		return status == http.StatusOK && json.Unmarshal([]byte(body), &role) == nil && role.Holder == serverChangeSession
+	})
+}
+
+func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
+	if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
+		if msg.Reply != "" {
+			_ = msg.Respond([]byte(bus.RelayReplyDone))
+		}
+		return
+	}
+	at := time.Now()
+	subject := msg.Header.Get(bus.RelayHeaderSubject)
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+		s.mu.Lock()
+		s.strays = append(s.strays, fmt.Sprintf("the relay frame of %s is no envelope: %v", subject, err))
+		s.mu.Unlock()
+		return
+	}
+	for _, reply := range []string{bus.RelayReplyReceived, bus.RelayReplyDone} {
+		if err := msg.Respond([]byte(reply)); err != nil {
+			s.mu.Lock()
+			s.replyFailures = append(s.replyFailures, fmt.Sprintf("%s to %s on %s: %v", reply, envelope.EventID, subject, err))
+			s.mu.Unlock()
+			break
+		}
+	}
+	s.record(envelope, subject, at)
+}
+
+func (s *serverChangeSoak) record(envelope contracts.Envelope, subject string, at time.Time) {
+	kind := slices.IndexFunc(serverChangeKinds[:], func(k struct{ name, topic string }) bool { return k.topic == envelope.Topic })
+	fields := strings.Fields(envelope.PayloadSummary)
+	number := -1
+	if kind >= 0 && len(fields) == 3 && fields[0] == "server-change" && fields[1] == serverChangeKinds[kind].name {
+		if parsed, err := strconv.Atoi(fields[2]); err == nil {
+			number = parsed
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if number < 0 {
+		s.strays = append(s.strays, fmt.Sprintf("frame of %s with topic %q and text %q", subject, envelope.Topic, envelope.PayloadSummary))
+		return
+	}
+	s.frames = append(s.frames, soakFrame{kind: kind, number: number, envelope: envelope, subject: subject, at: at})
+}
+
+func (s *serverChangeSoak) onDrop(at time.Time) {
+	s.mu.Lock()
+	s.outages = append(s.outages, soakOutage{dropped: at})
+	s.mu.Unlock()
+	select {
+	case s.dropped <- at:
+	default:
+	}
+}
+
+func (s *serverChangeSoak) onReconnect(at time.Time, server string) {
+	s.mu.Lock()
+	if n := len(s.outages); n > 0 && s.outages[n-1].reconnected.IsZero() {
+		s.outages[n-1].reconnected = at
+		s.outages[n-1].server = server
+	}
+	s.mu.Unlock()
+	select {
+	case s.reconnected <- server:
+	default:
+	}
+}
+
+func (s *serverChangeSoak) awaitConsumerDrained(t *testing.T) {
+	t.Helper()
+	consumer, ok := bus.SessionConsumerName(serverChangeSession)
+	if !ok {
+		t.Fatalf("no session consumer name for %s", serverChangeSession)
+	}
+	deadline := time.Now().Add(serverChangeRecovery)
+	for {
+		info, err := s.js.ConsumerInfo(bus.Stream, consumer)
+		switch {
+		case err == nil && consumerDrained(info):
+			return
+		case time.Now().After(deadline):
+			t.Logf("the stand-in's consumer still held messages %s after the last send: %+v, %v",
+				serverChangeRecovery, info, err)
+			return
+		}
+		select {
+		case <-s.stopped:
+			return
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+func (s *serverChangeSoak) heartbeat(registration []byte) {
+	ticker := time.NewTicker(serverChangeHeartbeat)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stopped:
+			return
+		case <-ticker.C:
+		}
+		status, body, err := s.call(s.holder.port, http.MethodPost, "/v1/interests/subscribe", json.RawMessage(registration), serverChangeAttemptTimeout)
+		if err != nil || status != http.StatusOK {
+			s.mu.Lock()
+			s.heartbeatFailures = append(s.heartbeatFailures, fmt.Sprintf("status %d: %s %v", status, body, err))
+			s.mu.Unlock()
+		}
+	}
+}
+
+func (s *serverChangeSoak) sendEvery(kind int, stop <-chan struct{}) {
+	ticker := time.NewTicker(serverChangeSendInterval)
+	defer ticker.Stop()
+	for number := 1; ; number++ {
+		message := &soakMessage{kind: kind, number: number, sentAt: time.Now(), done: make(chan struct{})}
+		s.mu.Lock()
+		s.messages = append(s.messages, message)
+		s.mu.Unlock()
+		s.calls.Go(func() { s.publish(message) })
+		select {
+		case <-stop:
+			return
+		case <-s.stopped:
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *serverChangeSoak) publish(message *soakMessage) {
+	defer close(message.done)
+	kind := serverChangeKinds[message.kind]
+	body := map[string]string{
+		"source":          "agent",
+		"topic":           kind.topic,
+		"message":         fmt.Sprintf("server-change %s %d", kind.name, message.number),
+		"idempotency_key": uuid.NewString(),
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		status, answer, err := s.call(s.via.port, http.MethodPost, "/v1/messages/publish", body, serverChangeAttemptTimeout)
+		switch {
+		case err == nil && status == http.StatusOK:
+			message.failure = ""
+			return
+		case err == nil:
+			message.failure = fmt.Sprintf("attempt %d: %d %s", attempt, status, bytes.TrimSpace(answer))
+			if status < http.StatusInternalServerError {
+				return
+			}
+		default:
+			message.failure = fmt.Sprintf("attempt %d: %v", attempt, err)
+		}
+		if attempt == 1 {
+			time.Sleep(serverChangeRetryDelay)
+		}
+	}
+}
+
+func (s *serverChangeSoak) call(port int, method, path string, body any, timeout time.Duration) (int, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		reader = bytes.NewReader(data)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(port)+path, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := s.client.Do(request)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		return response.StatusCode, nil, err
+	}
+	return response.StatusCode, answer, nil
+}
+
+func (s *serverChangeSoak) quietSending(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	outagesBefore := len(s.outages)
+	s.mu.Unlock()
+	from := time.Now()
+	time.Sleep(serverChangeQuiet)
+	to := time.Now()
+	s.mu.Lock()
+	moved := len(s.outages) != outagesBefore
+	s.quiet = append(s.quiet, [2]time.Time{from, to})
+	var window []*soakMessage
+	for _, message := range s.messages {
+		if !message.sentAt.Before(from) && message.sentAt.Before(to) {
+			window = append(window, message)
+		}
+	}
+	s.mu.Unlock()
+	if moved || !s.standIn.IsConnected() {
+		t.Fatalf("the stand-in's connection moved during a quiet window from %s to %s", from.Format(time.StampMilli), to.Format(time.StampMilli))
+	}
+	finished := time.After(2*serverChangeAttemptTimeout + serverChangeRetryDelay + 5*time.Second)
+	for _, message := range window {
+		select {
+		case <-message.done:
+		case <-finished:
+			t.Fatalf("the %s message %d of a quiet window was still unanswered past envoy-client's two attempts", serverChangeKinds[message.kind].name, message.number)
+		}
+	}
+}
+
+func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck bool) {
+	t.Helper()
+	kind := "kill"
+	if lameDuck {
+		kind = "lame duck"
+	}
+	target := s.standIn.ConnectedServerName()
+	member := s.cluster.Member(target)
+	if !s.standIn.IsConnected() || member < 0 {
+		t.Fatalf("before a %s the stand-in is on %q (connected %t), no member of the cluster", kind, target, s.standIn.IsConnected())
+	}
+	server := s.cluster.Servers[member]
+	drain(s.dropped)
+	drain(s.reconnected)
+	for _, gate := range s.gates {
+		gate.Close()
+	}
+	disrupted := make(chan error, 1)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		if !lameDuck {
+			<-done
+			return
+		}
+		testwait.Receive(t, fmt.Sprintf("the lame duck of %s to return", target), done)
+	})
+	go func() {
+		defer close(done)
+		if lameDuck {
+			disrupted <- server.LameDuck()
+			return
+		}
+		server.Stop(t)
+		disrupted <- nil
+	}()
+	var dropped time.Time
+	select {
+	case dropped = <-s.dropped:
+	case <-time.After(serverChangeRecovery):
+		t.Fatalf("the stand-in's connection to %s did not drop within %s of its %s", target, serverChangeRecovery, kind)
+	}
+	time.Sleep(time.Until(dropped.Add(serverChangeGateWindow)))
+	for _, gate := range s.gates {
+		gate.Open()
+	}
+	var after string
+	select {
+	case after = <-s.reconnected:
+	case <-time.After(serverChangeRecovery):
+		t.Fatalf("the stand-in did not reconnect within %s of its gates opening after the %s of %s", serverChangeRecovery, kind, target)
+	}
+	select {
+	case err := <-disrupted:
+		if err != nil {
+			t.Fatalf("the %s of %s: %v", kind, target, err)
+		}
+	case <-time.After(serverChangeRecovery):
+		t.Fatalf("the %s of %s did not finish within %s", kind, target, serverChangeRecovery)
+	}
+	server.Start(t)
+	s.cluster.AwaitReady(t)
+	s.awaitReplicated(t)
+	s.holder.waitHealthy(t)
+	s.sender.waitHealthy(t)
+	s.mu.Lock()
+	outage := s.outages[len(s.outages)-1]
+	s.disruptions = append(s.disruptions, soakDisruption{kind: kind, target: target, outage: outage})
+	s.mu.Unlock()
+	t.Logf("%s of %s: the stand-in dropped at %s, reconnected to %s after %s",
+		kind, target, dropped.Format(time.StampMilli), after, outage.reconnected.Sub(outage.dropped).Round(time.Millisecond))
+}
+
+func drain[T any](signal chan T) {
+	select {
+	case <-signal:
+	default:
+	}
+}
+
+func (s *serverChangeSoak) awaitReplicated(t *testing.T) {
+	t.Helper()
+	names := []string{bus.Stream}
+	for name := range s.streams.StreamNames() {
+		if strings.HasPrefix(name, "KV_") {
+			names = append(names, name)
+		}
+	}
+	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket} {
+		if !slices.Contains(names, "KV_"+bucket) {
+			t.Fatalf("bucket %s is not listed among the streams %v", bucket, names)
+		}
+	}
+	for _, name := range names {
+		testnats.AwaitStreamCopies(t, s.streams, name, serverChangeReplicas)
+	}
+}
+
+func (s *serverChangeSoak) assert(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	messages := slices.Clone(s.messages)
+	frames := slices.Clone(s.frames)
+	strays := slices.Clone(s.strays)
+	disruptions := slices.Clone(s.disruptions)
+	outages := slices.Clone(s.outages)
+	quiet := slices.Clone(s.quiet)
+	t.Logf("heartbeats H refused %d %v, frame answers that did not go out %d %v",
+		len(s.heartbeatFailures), s.heartbeatFailures, len(s.replyFailures), s.replyFailures)
+	s.mu.Unlock()
+	for _, stray := range strays {
+		t.Errorf("the stand-in received a frame of no message the senders sent: %s", stray)
+	}
+
+	type messageID struct{ kind, number int }
+	copies := map[messageID][]soakFrame{}
+	for _, frame := range frames {
+		id := messageID{frame.kind, frame.number}
+		copies[id] = append(copies[id], frame)
+	}
+	for id := range copies {
+		slices.SortStableFunc(copies[id], func(a, b soakFrame) int { return a.at.Compare(b.at) })
+	}
+	received := func(message *soakMessage) bool {
+		return len(copies[messageID{message.kind, message.number}]) > 0
+	}
+
+	for kind := range kindCount {
+		name := serverChangeKinds[kind].name
+		var sent, receivedCount, errored, repeats int
+		var longest time.Duration
+		var missing, badRepeats []string
+		for _, message := range messages {
+			if message.kind != kind {
+				continue
+			}
+			sent++
+			if message.failure != "" {
+				errored++
+			}
+			got := copies[messageID{kind, message.number}]
+			if len(got) > 0 {
+				receivedCount++
+				repeats += len(got) - 1
+				longest = max(longest, got[0].at.Sub(message.sentAt))
+			}
+			if message.failure == "" && !received(message) {
+				missing = append(missing, strconv.Itoa(message.number))
+			}
+			for _, repeat := range got[min(1, len(got)):] {
+				first := got[0].envelope
+				if repeat.envelope.EventID == first.EventID ||
+					(repeat.envelope.DedupeKey == first.DedupeKey && contracts.DedupeKeyNamesTheUpstreamEvent(repeat.envelope)) {
+					continue
+				}
+				badRepeats = append(badRepeats, fmt.Sprintf("%d (first %s %s, repeat %s %s on %s)",
+					message.number, first.EventID, first.DedupeKey, repeat.envelope.EventID, repeat.envelope.DedupeKey, repeat.subject))
+			}
+		}
+		t.Logf("%s: sent %d, received %d, errored %d, repeats %d, longest delay send to first receipt %s",
+			name, sent, receivedCount, errored, repeats, longest.Round(time.Millisecond))
+		if len(missing) > 0 {
+			t.Errorf("assertion 1 (no message missing silently): %s messages %s were answered 200 and never received", name, strings.Join(missing, ", "))
+		}
+		if len(badRepeats) > 0 {
+			t.Errorf("assertion 2 (every repeat has its first id): %s messages %s", name, strings.Join(badRepeats, "; "))
+		}
+	}
+
+	kinds := map[string]int{}
+	for _, disruption := range disruptions {
+		kinds[disruption.kind]++
+		if disruption.outage.server == "" || disruption.outage.server == disruption.target {
+			t.Errorf("assertion 3 (the run did what it claims): after the %s of %s the stand-in reconnected to %q, not another server", disruption.kind, disruption.target, disruption.outage.server)
+		}
+	}
+	for _, kind := range []string{"lame duck", "kill"} {
+		if kinds[kind] < serverChangeDisruptionsOfEachKind {
+			t.Errorf("assertion 3 (the run did what it claims): %d disruptions by %s, want at least %d", kinds[kind], kind, serverChangeDisruptionsOfEachKind)
+		}
+	}
+	for kind := range kindCount {
+		var during []string
+		for _, message := range messages {
+			if message.kind == kind && slices.ContainsFunc(outages, func(outage soakOutage) bool {
+				return !message.sentAt.Before(outage.dropped) && (outage.reconnected.IsZero() || message.sentAt.Before(outage.reconnected))
+			}) {
+				during = append(during, strconv.Itoa(message.number))
+			}
+		}
+		if len(during) == 0 {
+			t.Errorf("assertion 3 (the run did what it claims): no %s message was sent while the stand-in was disconnected", serverChangeKinds[kind].name)
+		} else {
+			t.Logf("%s messages sent while the stand-in was disconnected: %s", serverChangeKinds[kind].name, strings.Join(during, ", "))
+		}
+	}
+
+	for kind := range kindCount {
+		var dead []string
+		for _, message := range messages {
+			inQuiet := slices.ContainsFunc(quiet, func(window [2]time.Time) bool {
+				return !message.sentAt.Before(window[0]) && message.sentAt.Before(window[1])
+			})
+			if message.kind != kind || !inQuiet {
+				continue
+			}
+			switch {
+			case message.failure != "":
+				dead = append(dead, fmt.Sprintf("%d (%s)", message.number, message.failure))
+			case !received(message):
+				dead = append(dead, fmt.Sprintf("%d (answered 200, never received)", message.number))
+			}
+		}
+		if len(dead) > 0 {
+			t.Errorf("assertion 4 (liveness): %s messages sent in a quiet window were not answered 200 and received: %s", serverChangeKinds[kind].name, strings.Join(dead, "; "))
+		}
+	}
+}
+
+func lastLines(text string, n int) string {
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	return strings.Join(lines[max(0, len(lines)-n):], "\n")
+}

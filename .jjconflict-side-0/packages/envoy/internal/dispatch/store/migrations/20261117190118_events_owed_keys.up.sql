@@ -1,0 +1,4 @@
+-- replaces: 20261117190118_events_owed_keys.up.sql sha256:0175cb3f6de85538b4cac0ca88deff2cd173310eb8d96a9a43a3911522548c76
+-- replaces: 20261117190118_events_owed_keys.up.sql sha256:513aac55d5817d14577c76785350115d3a0e7790466247ad868612e4c99e8c82
+-- replaces: 20261117190118_events_owed_keys.up.sql sha256:94a310f702f7396419df0429366e70379e0643a684917353569dabd74630f00c
+alter table events add column owed_keys text[], add column owed_seq integer;

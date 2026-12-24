@@ -1,0 +1,22 @@
+-- 20261217054951_drop_user_threads_readthrough_bak.up.sql
+--
+-- user_threads_readthrough_bak_20261105 is a copy of user_threads' login, thread_id and
+-- read_through that a person made by hand on one deployment's database. No migration creates it,
+-- and no build of any release reads or writes it, so the drop breaks no build that serves while a
+-- release rolls, and a rollback to any release loses nothing that release reads. It is dropped so
+-- that every table the schema holds is one a migration made: the deployment's read-only login
+-- reads every table of the schema, and the rules of who reads what are written for the tables
+-- the migrations make.
+--
+-- `if exists`: no migration creates the table, so a database the migrations alone made has
+-- nothing to drop, and the statement does nothing there.
+--
+-- On a database that holds it, the runner's first lock takes SHARE UPDATE EXCLUSIVE on it, and the
+-- drop then takes ACCESS EXCLUSIVE on it, which no build waits for, since none reads it. No
+-- `cascade`: where another object depends on the table, the drop refuses, and the boot with it,
+-- rather than drop that object too.
+--
+-- No .down.sql: no copy of the rows is kept, so nothing could put them back, and no build needs
+-- them.
+-- squawk-ignore ban-drop-table
+drop table if exists public.user_threads_readthrough_bak_20261105;

@@ -1,0 +1,515 @@
+{
+  "volumeMounts": [
+    { "mountPath": "/legion", "name": "issue" },
+    { "mountPath": "/var/run/legion/home/.config", "name": "config" },
+    {
+      "mountPath": "/var/run/legion/roles/architect/launcher",
+      "name": "launcher-architect",
+      "readOnly": true
+    },
+    { "mountPath": "/var/run/legion/roles/architect/gh", "name": "gh-architect", "readOnly": true },
+    { "mountPath": "/var/run/legion/roles/architect/private", "name": "private-architect" },
+    { "mountPath": "/var/run/legion/roles/architect/state", "name": "state-architect" },
+    {
+      "mountPath": "/var/run/legion/roles/architect/agent-secrets",
+      "name": "agent-secrets-key-architect"
+    },
+    {
+      "mountPath": "/var/run/legion/roles/planner/launcher",
+      "name": "launcher-planner",
+      "readOnly": true
+    },
+    { "mountPath": "/var/run/legion/roles/planner/gh", "name": "gh-planner", "readOnly": true },
+    { "mountPath": "/var/run/legion/roles/planner/private", "name": "private-planner" },
+    { "mountPath": "/var/run/legion/roles/planner/state", "name": "state-planner" },
+    {
+      "mountPath": "/var/run/legion/roles/planner/agent-secrets",
+      "name": "agent-secrets-key-planner"
+    },
+    {
+      "mountPath": "/var/run/legion/roles/implementer/launcher",
+      "name": "launcher-implementer",
+      "readOnly": true
+    },
+    {
+      "mountPath": "/var/run/legion/roles/implementer/gh",
+      "name": "gh-implementer",
+      "readOnly": true
+    },
+    { "mountPath": "/var/run/legion/roles/implementer/private", "name": "private-implementer" },
+    { "mountPath": "/var/run/legion/roles/implementer/state", "name": "state-implementer" },
+    {
+      "mountPath": "/var/run/legion/roles/implementer/agent-secrets",
+      "name": "agent-secrets-key-implementer"
+    },
+    {
+      "mountPath": "/var/run/legion/roles/tester/launcher",
+      "name": "launcher-tester",
+      "readOnly": true
+    },
+    { "mountPath": "/var/run/legion/roles/tester/gh", "name": "gh-tester", "readOnly": true },
+    { "mountPath": "/var/run/legion/roles/tester/private", "name": "private-tester" },
+    { "mountPath": "/var/run/legion/roles/tester/state", "name": "state-tester" },
+    {
+      "mountPath": "/var/run/legion/roles/tester/agent-secrets",
+      "name": "agent-secrets-key-tester"
+    },
+    {
+      "mountPath": "/var/run/legion/roles/reviewer/launcher",
+      "name": "launcher-reviewer",
+      "readOnly": true
+    },
+    { "mountPath": "/var/run/legion/roles/reviewer/gh", "name": "gh-reviewer", "readOnly": true },
+    { "mountPath": "/var/run/legion/roles/reviewer/private", "name": "private-reviewer" },
+    { "mountPath": "/var/run/legion/roles/reviewer/state", "name": "state-reviewer" },
+    {
+      "mountPath": "/var/run/legion/roles/reviewer/agent-secrets",
+      "name": "agent-secrets-key-reviewer"
+    },
+    {
+      "mountPath": "/var/run/legion/roles/merger/launcher",
+      "name": "launcher-merger",
+      "readOnly": true
+    },
+    { "mountPath": "/var/run/legion/roles/merger/gh", "name": "gh-merger", "readOnly": true },
+    { "mountPath": "/var/run/legion/roles/merger/private", "name": "private-merger" },
+    { "mountPath": "/var/run/legion/roles/merger/state", "name": "state-merger" },
+    {
+      "mountPath": "/var/run/legion/roles/merger/agent-secrets",
+      "name": "agent-secrets-key-merger"
+    },
+    { "mountPath": "/var/run/legion/roles/.homes", "name": "role-homes" },
+    { "mountPath": "/var/run/legion/roles/testpg", "name": "testpg" },
+    {
+      "mountPath": "/var/run/legion/agent-secrets-token",
+      "name": "agent-secrets-token",
+      "readOnly": true
+    },
+    { "mountPath": "/var/run/legion/providers", "name": "providers", "readOnly": true },
+    {
+      "mountPath": "/etc/legion-operator/overlay.yml",
+      "name": "operator-route",
+      "readOnly": true,
+      "subPath": "overlay.yml"
+    },
+    {
+      "mountPath": "/var/run/legion/home/.omp/profiles/legion/agent/models.yml",
+      "name": "operator-route",
+      "readOnly": true,
+      "subPath": "models.yml"
+    },
+    { "mountPath": "/var/run/operator", "name": "model-gateway-token", "readOnly": true },
+    { "mountPath": "/var/run/model-gateway-key", "name": "model-gateway-key", "readOnly": true },
+    { "mountPath": "/var/run/evals-write-token", "name": "evals-write-token", "readOnly": true },
+    {
+      "mountPath": "/etc/legion-operator/role-architect.yml",
+      "name": "project-route",
+      "readOnly": true,
+      "subPath": "role-overlay-architect.yml"
+    },
+    {
+      "mountPath": "/etc/legion-operator/role-planner.yml",
+      "name": "project-route",
+      "readOnly": true,
+      "subPath": "role-overlay-planner.yml"
+    },
+    {
+      "mountPath": "/etc/legion-operator/role-implementer.yml",
+      "name": "project-route",
+      "readOnly": true,
+      "subPath": "role-overlay-implementer.yml"
+    },
+    {
+      "mountPath": "/etc/legion-operator/role-tester.yml",
+      "name": "project-route",
+      "readOnly": true,
+      "subPath": "role-overlay-tester.yml"
+    },
+    {
+      "mountPath": "/etc/legion-operator/role-reviewer.yml",
+      "name": "project-route",
+      "readOnly": true,
+      "subPath": "role-overlay-reviewer.yml"
+    },
+    {
+      "mountPath": "/etc/legion-operator/role-merger.yml",
+      "name": "project-route",
+      "readOnly": true,
+      "subPath": "role-overlay-merger.yml"
+    },
+    {
+      "mountPath": "/etc/legion-operator/role-controller.yml",
+      "name": "project-route",
+      "readOnly": true,
+      "subPath": "role-overlay-controller.yml"
+    },
+    {
+      "mountPath": "/etc/legion-operator/memory.yml",
+      "name": "project-route",
+      "readOnly": true,
+      "subPath": "memory-overlay.yml"
+    },
+    {
+      "mountPath": "/etc/legion-operator/experiment.alpha.red.alpha-red.yml",
+      "name": "project-experiments",
+      "readOnly": true,
+      "subPath": "experiment.alpha.red.alpha-red.yml"
+    },
+    {
+      "mountPath": "/etc/legion-operator/experiment.beta.blue.beta-teal.yml",
+      "name": "project-experiments",
+      "readOnly": true,
+      "subPath": "experiment.beta.blue.beta-teal.yml"
+    },
+    {
+      "mountPath": "/etc/legion-operator/experiment.beta.green.beta-green.yml",
+      "name": "project-experiments",
+      "readOnly": true,
+      "subPath": "experiment.beta.green.beta-green.yml"
+    },
+    {
+      "mountPath": "/var/run/legion/home/.omp/profiles/legion/agent/lsp.yml",
+      "name": "operator-lsp",
+      "readOnly": true,
+      "subPath": "lsp.yml"
+    },
+    {
+      "mountPath": "/var/run/secrets/transcript-store",
+      "name": "transcript-store-token",
+      "readOnly": true
+    },
+    {
+      "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+      "name": "kube-api",
+      "readOnly": true
+    }
+  ],
+  "volumes": [
+    {
+      "ephemeral": {
+        "volumeClaimTemplate": {
+          "metadata": {},
+          "spec": {
+            "accessModes": ["ReadWriteOnce"],
+            "resources": { "requests": { "storage": "50Gi" } },
+            "storageClassName": "legion-dynamic"
+          }
+        }
+      },
+      "name": "issue"
+    },
+    {
+      "name": "provision",
+      "secret": {
+        "defaultMode": 288,
+        "items": [
+          { "key": "LEGION_PROVISION_TOKEN", "path": "LEGION_PROVISION_TOKEN" },
+          { "key": "LEGION_REPOSITORY_CACHE_TOKEN", "path": "LEGION_REPOSITORY_CACHE_TOKEN" }
+        ],
+        "secretName": "acme-1"
+      }
+    },
+    { "emptyDir": { "medium": "Memory" }, "name": "tmp" },
+    { "emptyDir": { "medium": "Memory" }, "name": "config" },
+    {
+      "name": "launcher-architect",
+      "secret": {
+        "defaultMode": 288,
+        "items": [{ "key": "LAUNCHER_TOKEN", "path": "LAUNCHER_TOKEN" }],
+        "secretName": "acme-2"
+      }
+    },
+    { "emptyDir": { "medium": "Memory" }, "name": "private-architect" },
+    { "emptyDir": { "medium": "Memory" }, "name": "state-architect" },
+    {
+      "name": "gh-architect",
+      "secret": {
+        "defaultMode": 288,
+        "items": [
+          { "key": "github-hosts-acme", "path": "acme/hosts.yml" },
+          { "key": "github-config-acme", "path": "acme/config.yml" },
+          { "key": "github-hosts-globex", "path": "globex/hosts.yml" },
+          { "key": "github-config-globex", "path": "globex/config.yml" },
+          { "key": "github-hosts-initech", "path": "initech/hosts.yml" },
+          { "key": "github-config-initech", "path": "initech/config.yml" },
+          { "key": "github-renames", "path": "renames.txt" }
+        ],
+        "secretName": "acme-2"
+      }
+    },
+    {
+      "name": "launcher-planner",
+      "secret": {
+        "defaultMode": 288,
+        "items": [{ "key": "LAUNCHER_TOKEN", "path": "LAUNCHER_TOKEN" }],
+        "secretName": "acme-3"
+      }
+    },
+    { "emptyDir": { "medium": "Memory" }, "name": "private-planner" },
+    { "emptyDir": { "medium": "Memory" }, "name": "state-planner" },
+    {
+      "name": "gh-planner",
+      "secret": {
+        "defaultMode": 288,
+        "items": [
+          { "key": "github-hosts-acme", "path": "acme/hosts.yml" },
+          { "key": "github-config-acme", "path": "acme/config.yml" },
+          { "key": "github-hosts-globex", "path": "globex/hosts.yml" },
+          { "key": "github-config-globex", "path": "globex/config.yml" },
+          { "key": "github-hosts-initech", "path": "initech/hosts.yml" },
+          { "key": "github-config-initech", "path": "initech/config.yml" },
+          { "key": "github-renames", "path": "renames.txt" }
+        ],
+        "secretName": "acme-3"
+      }
+    },
+    {
+      "name": "launcher-implementer",
+      "secret": {
+        "defaultMode": 288,
+        "items": [{ "key": "LAUNCHER_TOKEN", "path": "LAUNCHER_TOKEN" }],
+        "secretName": "acme-4"
+      }
+    },
+    { "emptyDir": { "medium": "Memory" }, "name": "private-implementer" },
+    { "emptyDir": { "medium": "Memory" }, "name": "state-implementer" },
+    {
+      "name": "gh-implementer",
+      "secret": {
+        "defaultMode": 288,
+        "items": [
+          { "key": "github-hosts-acme", "path": "acme/hosts.yml" },
+          { "key": "github-config-acme", "path": "acme/config.yml" },
+          { "key": "github-hosts-globex", "path": "globex/hosts.yml" },
+          { "key": "github-config-globex", "path": "globex/config.yml" },
+          { "key": "github-hosts-initech", "path": "initech/hosts.yml" },
+          { "key": "github-config-initech", "path": "initech/config.yml" },
+          { "key": "github-renames", "path": "renames.txt" }
+        ],
+        "secretName": "acme-4"
+      }
+    },
+    {
+      "name": "launcher-tester",
+      "secret": {
+        "defaultMode": 288,
+        "items": [{ "key": "LAUNCHER_TOKEN", "path": "LAUNCHER_TOKEN" }],
+        "secretName": "acme-5"
+      }
+    },
+    { "emptyDir": { "medium": "Memory" }, "name": "private-tester" },
+    { "emptyDir": { "medium": "Memory" }, "name": "state-tester" },
+    {
+      "name": "gh-tester",
+      "secret": {
+        "defaultMode": 288,
+        "items": [
+          { "key": "github-hosts-acme", "path": "acme/hosts.yml" },
+          { "key": "github-config-acme", "path": "acme/config.yml" },
+          { "key": "github-hosts-globex", "path": "globex/hosts.yml" },
+          { "key": "github-config-globex", "path": "globex/config.yml" },
+          { "key": "github-hosts-initech", "path": "initech/hosts.yml" },
+          { "key": "github-config-initech", "path": "initech/config.yml" },
+          { "key": "github-renames", "path": "renames.txt" }
+        ],
+        "secretName": "acme-5"
+      }
+    },
+    {
+      "name": "launcher-reviewer",
+      "secret": {
+        "defaultMode": 288,
+        "items": [{ "key": "LAUNCHER_TOKEN", "path": "LAUNCHER_TOKEN" }],
+        "secretName": "acme-6"
+      }
+    },
+    { "emptyDir": { "medium": "Memory" }, "name": "private-reviewer" },
+    { "emptyDir": { "medium": "Memory" }, "name": "state-reviewer" },
+    {
+      "name": "gh-reviewer",
+      "secret": {
+        "defaultMode": 288,
+        "items": [
+          { "key": "github-hosts-acme", "path": "acme/hosts.yml" },
+          { "key": "github-config-acme", "path": "acme/config.yml" },
+          { "key": "github-hosts-globex", "path": "globex/hosts.yml" },
+          { "key": "github-config-globex", "path": "globex/config.yml" },
+          { "key": "github-hosts-initech", "path": "initech/hosts.yml" },
+          { "key": "github-config-initech", "path": "initech/config.yml" },
+          { "key": "github-renames", "path": "renames.txt" }
+        ],
+        "secretName": "acme-6"
+      }
+    },
+    {
+      "name": "launcher-merger",
+      "secret": {
+        "defaultMode": 288,
+        "items": [{ "key": "LAUNCHER_TOKEN", "path": "LAUNCHER_TOKEN" }],
+        "secretName": "acme-7"
+      }
+    },
+    { "emptyDir": { "medium": "Memory" }, "name": "private-merger" },
+    { "emptyDir": { "medium": "Memory" }, "name": "state-merger" },
+    {
+      "name": "gh-merger",
+      "secret": {
+        "defaultMode": 288,
+        "items": [
+          { "key": "github-hosts-acme", "path": "acme/hosts.yml" },
+          { "key": "github-config-acme", "path": "acme/config.yml" },
+          { "key": "github-hosts-globex", "path": "globex/hosts.yml" },
+          { "key": "github-config-globex", "path": "globex/config.yml" },
+          { "key": "github-hosts-initech", "path": "initech/hosts.yml" },
+          { "key": "github-config-initech", "path": "initech/config.yml" },
+          { "key": "github-renames", "path": "renames.txt" }
+        ],
+        "secretName": "acme-7"
+      }
+    },
+    { "emptyDir": {}, "name": "role-homes" },
+    { "emptyDir": {}, "name": "testpg" },
+    {
+      "name": "agent-secrets-token",
+      "projected": {
+        "defaultMode": 288,
+        "sources": [
+          {
+            "serviceAccountToken": {
+              "audience": "acme-14",
+              "expirationSeconds": 3600,
+              "path": "token"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "emptyDir": { "medium": "Memory", "sizeLimit": "1Mi" },
+      "name": "agent-secrets-key-architect"
+    },
+    { "emptyDir": { "medium": "Memory", "sizeLimit": "1Mi" }, "name": "agent-secrets-key-planner" },
+    {
+      "emptyDir": { "medium": "Memory", "sizeLimit": "1Mi" },
+      "name": "agent-secrets-key-implementer"
+    },
+    { "emptyDir": { "medium": "Memory", "sizeLimit": "1Mi" }, "name": "agent-secrets-key-tester" },
+    {
+      "emptyDir": { "medium": "Memory", "sizeLimit": "1Mi" },
+      "name": "agent-secrets-key-reviewer"
+    },
+    { "emptyDir": { "medium": "Memory", "sizeLimit": "1Mi" }, "name": "agent-secrets-key-merger" },
+    {
+      "name": "providers",
+      "secret": {
+        "defaultMode": 288,
+        "items": [{ "key": "SESSION_DSN", "path": "OMP_SESSION_SQL_DSN" }],
+        "secretName": "acme-8"
+      }
+    },
+    {
+      "configMap": {
+        "items": [
+          { "key": "overlay.yml", "path": "overlay.yml" },
+          { "key": "models.yml", "path": "models.yml" }
+        ],
+        "name": "acme-9"
+      },
+      "name": "operator-route"
+    },
+    {
+      "configMap": {
+        "items": [
+          { "key": "role-overlay-architect.yml", "path": "role-overlay-architect.yml" },
+          { "key": "role-overlay-planner.yml", "path": "role-overlay-planner.yml" },
+          { "key": "role-overlay-implementer.yml", "path": "role-overlay-implementer.yml" },
+          { "key": "role-overlay-tester.yml", "path": "role-overlay-tester.yml" },
+          { "key": "role-overlay-reviewer.yml", "path": "role-overlay-reviewer.yml" },
+          { "key": "role-overlay-merger.yml", "path": "role-overlay-merger.yml" },
+          { "key": "role-overlay-controller.yml", "path": "role-overlay-controller.yml" },
+          { "key": "memory-overlay.yml", "path": "memory-overlay.yml" }
+        ],
+        "name": "acme-10"
+      },
+      "name": "project-route"
+    },
+    {
+      "configMap": {
+        "items": [
+          {
+            "key": "experiment.alpha.red.alpha-red.yml",
+            "path": "experiment.alpha.red.alpha-red.yml"
+          },
+          {
+            "key": "experiment.beta.blue.beta-teal.yml",
+            "path": "experiment.beta.blue.beta-teal.yml"
+          },
+          {
+            "key": "experiment.beta.green.beta-green.yml",
+            "path": "experiment.beta.green.beta-green.yml"
+          }
+        ],
+        "name": "acme-10"
+      },
+      "name": "project-experiments"
+    },
+    {
+      "configMap": { "items": [{ "key": "lsp.yml", "path": "lsp.yml" }], "name": "acme-9" },
+      "name": "operator-lsp"
+    },
+    {
+      "name": "model-gateway-token",
+      "projected": {
+        "sources": [
+          {
+            "serviceAccountToken": {
+              "audience": "acme-15",
+              "expirationSeconds": 3600,
+              "path": "token"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "model-gateway-key",
+      "secret": {
+        "items": [{ "key": "LEGION_MODEL_GATEWAY_KEY", "path": "key" }],
+        "secretName": "acme-8"
+      }
+    },
+    {
+      "name": "evals-write-token",
+      "secret": { "items": [{ "key": "token", "path": "token" }], "secretName": "acme-11" }
+    },
+    {
+      "name": "transcript-store-token",
+      "projected": {
+        "sources": [
+          {
+            "serviceAccountToken": {
+              "audience": "acme-16",
+              "expirationSeconds": 3600,
+              "path": "token"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "kube-api",
+      "projected": {
+        "sources": [
+          { "serviceAccountToken": { "expirationSeconds": 3600, "path": "token" } },
+          { "configMap": { "items": [{ "key": "ca.crt", "path": "ca.crt" }], "name": "acme-12" } },
+          {
+            "configMap": {
+              "items": [{ "key": "namespace", "path": "namespace" }],
+              "name": "acme-13"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

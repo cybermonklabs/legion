@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Each member of `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets` carries three
+  optional fields, so a reference to a post can be shown as a citation from the one batched read.
+  `author` is the actor that made the target, on a member naming a comment, a message or an ask, a
+  block of a comment or a message, or a part of an ask: a comment's or a message's author, an
+  ask's asker, and for a part of an ask the one that made that part, the answerer for its answer
+  and the asker for its question and each option. `ask_part` is the type of a part of an ask,
+  `question`, `option` or `answer`, on a member naming that part. `document_name` is the name of
+  the project document an ask or a comment is written on, on a member naming that ask or comment,
+  or a block of one. A gone member carries none of the three, and a deleted post's member, which
+  is not gone, carries its author. Each route's ETag covers all three, so a holder of a tag is
+  answered again once a project document is renamed. The read makes no more statements than it
+  did: each field is read by the statement that reads the member's name.
+time: 2026-11-29T18:22:08Z
+custom:
+    Issue: INFRA-6289

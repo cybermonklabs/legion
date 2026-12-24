@@ -1,0 +1,212 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type projectAccessInput struct {
+	Owner      *string `json:"owner,omitempty" description:"The email of the full member, signed in, to give the project to."`
+	Visibility *string `json:"visibility,omitempty" enum:"public,private" description:"public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE in this release."`
+}
+
+func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
+		return
+	}
+	if s.adminReaches(r, viewer, r.PathValue("key")) {
+		viewer = *model.ServerViewer
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	answer, err := access.ReadProject(r.Context(), pool, r.PathValue("key"), access.VisibilityArgument(viewer))
+	if err != nil {
+		s.writeAccessError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
+	by, ok := s.projectAccessWriter(w, r)
+	if !ok {
+		return
+	}
+	input := v2Body[projectAccessInput](r)
+	if input.Owner == nil && input.Visibility == nil {
+		writeError(w, r, apicode.ProjectAccessInput, "name the owner, the visibility, or both")
+		return
+	}
+	if input.Visibility != nil && *input.Visibility == model.ProjectPrivate {
+		writeError(w, r, apicode.PrivateSwitchUnavailable, "a switch to private is not yet available in this release")
+		return
+	}
+	s.writeProjectAccess(w, r, by, "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
+		var answer model.ProjectAccess
+		var appended []model.Event
+		if input.Visibility != nil {
+			written, event, err := access.SetVisibility(ctx, tx, s.deps.Events, key, *input.Visibility, by)
+			if err != nil {
+				return model.ProjectAccess{}, nil, err
+			}
+			answer, appended = written, append(appended, event)
+		}
+		if input.Owner != nil {
+			written, event, err := access.SetOwner(ctx, tx, s.deps.Events, key, *input.Owner, by)
+			if err != nil {
+				return model.ProjectAccess{}, nil, err
+			}
+			answer = written
+			if event.ID != 0 {
+				appended = append(appended, event)
+			}
+		}
+		return answer, appended, nil
+	})
+}
+
+func (s *server) putProjectAccessPerson(w http.ResponseWriter, r *http.Request) {
+	s.writeProjectAccessPerson(w, r, false)
+}
+
+func (s *server) deleteProjectAccessPerson(w http.ResponseWriter, r *http.Request) {
+	s.writeProjectAccessPerson(w, r, true)
+}
+
+func (s *server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request, remove bool) {
+	by, ok := s.projectAccessWriter(w, r)
+	if !ok {
+		return
+	}
+	person, err := access.PersonPrincipal(r.PathValue("email"))
+	if err != nil {
+		s.writeAccessError(w, r, err)
+		return
+	}
+	removed := ""
+	if remove {
+		removed = person
+	}
+	s.writeProjectAccess(w, r, by, removed, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
+		if !remove {
+			answer, event, err := access.AddPrincipal(ctx, tx, s.deps.Events, key, access.PrincipalPerson, person, by)
+			return answer, []model.Event{event}, err
+		}
+		owes, err := access.RemovalOwes(ctx, tx, key, person)
+		if err != nil {
+			return model.ProjectAccess{}, nil, err
+		}
+		answer, event, err := access.RemovePrincipal(ctx, tx, s.deps.Events, key, access.PrincipalPerson, person, by)
+		if err != nil {
+			return model.ProjectAccess{}, nil, err
+		}
+		if owes {
+			if err := store.RecordMachineLoginRevocation(ctx, tx, person); err != nil {
+				return model.ProjectAccess{}, nil, err
+			}
+		}
+		return answer, []model.Event{event}, nil
+	})
+}
+
+func (s *server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+	by, ok := s.actingPerson(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Actor{}, false
+	}
+	owner, err := access.ReadOwner(r.Context(), pool, r.PathValue("key"))
+	return by, s.mayChangeAccess(w, r, by, owner, err)
+}
+
+func (s *server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by model.Actor, owner *string, err error) bool {
+	if err != nil {
+		s.writeAccessError(w, r, err)
+		return false
+	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if viewer.Restricted || !s.adminReaches(r, viewer, r.PathValue("key")) && (owner == nil || *owner != by.ID) {
+		writeError(w, r, apicode.ProjectOwnerRequired,
+			"only the project's owner or an administrator of this Dispatch changes who may see it")
+		return false
+	}
+	return true
+}
+
+func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor, removed string,
+	write func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error)) {
+	ctx, key := r.Context(), r.PathValue("key")
+	tx, err := s.begin(ctx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	owner, err := access.LockForAccessWrite(ctx, tx, key, "", removed)
+	if !s.mayChangeAccess(w, r, by, owner, err) {
+		return
+	}
+	answer, appended, err := write(ctx, tx, key)
+	if err != nil {
+		s.writeAccessError(w, r, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.publish(ctx, appended...)
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err error) {
+	for _, refusal := range []struct {
+		match error
+		code  apicode.Code
+	}{
+		{access.ErrProjectNotFound, apicode.ProjectNotFound},
+		{access.ErrOwnerNotAllowed, apicode.OwnerNotAllowed},
+		{access.ErrPrincipalInput, apicode.ProjectAccessInput},
+		{access.ErrVisibilityInput, apicode.ProjectAccessInput},
+		{access.ErrListFull, apicode.AccessListFull},
+		{store.ErrMachineLoginApprovalInFlight, apicode.MachineLoginApprovalInFlight},
+	} {
+		if errors.Is(err, refusal.match) {
+			writeError(w, r, refusal.code, err.Error())
+			return
+		}
+	}
+	s.writeHandlerError(w, r, err)
+}
+
+func (s *server) adminReaches(r *http.Request, viewer model.Viewer, key string) bool {
+	if viewer.Restricted || viewer.Person == "" || !slices.Contains(s.deps.Admins, viewer.Person) {
+		return false
+	}
+	caller, ownSignIn, err := s.optionalActor(r)
+	if err != nil {
+		return false
+	}
+	return ownSignIn || key != "" && caller.Credential != nil && slices.Contains(caller.Credential.Projects, key)
+}

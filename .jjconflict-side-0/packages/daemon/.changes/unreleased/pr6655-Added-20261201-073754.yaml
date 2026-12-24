@@ -1,0 +1,37 @@
+kind: Added
+body: |-
+  An issue pod is built with a launcher and Secrets for each role of `roles` beside Legion's six.
+  A launcher is accepted, and the release of a kept volume deletes the role Secret, for each role
+  the deployment defines now and each role the pod's stored template names, so a launcher of a
+  role the deployment dropped since the pod was built still reconnects and stops; a launch that
+  replaces such a pod deletes the dropped role's Secret. The split of a pod's log into the
+  launcher's own lines and its roles' lines, and the bound of each launch try, count the roles the
+  deployment defines now. No operator volume may take the name of a volume of a role of `roles`.
+  `roles` refuses a role named `launcher`, `legion-testpg`, `panic`, `runtime`, `testpg`,
+  `workload-identity` or `session-writer`, names an issue pod uses for itself in its log and its
+  roles directory. `role_config_files` takes a role of `roles`, and the boot's overlay checks read
+  each such role's file, in a pane and in a pod.
+  Roll this release's worker image out before the first `roles` entry. Each workflow role's launch
+  carries `LEGION_ROLE_IDENTITIES`, the table of each role's git identity, and once the deployment
+  defines a role the table holds that role beside Legion's six. The `legion` of a release before
+  cybermonklabs/legion#6423 refuses the whole table when it holds a key outside Legion's six roles:
+  its `legion jj` prints `LEGION_ROLE_IDENTITIES is a table with "<role>", which is no role; the
+  push runs with no author step`, and its push step re-authors no commit, for any role. The
+  `legion` of a release from #6423 on, before this one, reads the table and re-authors the commits
+  of Legion's six roles alone, and its git wrapper and jj overlay write no `Legion-Role` trailer
+  for a role of the deployment, so a commit of such a role keeps the author its agent gave it;
+  this release's git wrapper and jj overlay write that role's trailer, and its `legion jj`
+  re-authors the commit as the role's App. The image probe of an earlier worker image also
+  refuses the overlays the daemon gives it for a role of `roles`, from that role's
+  `role_config_files` entry or from an arm's `config_files` whose experiment names no `roles`, as
+  the `memory` block's does (`legion probe-image` prints `"<role>" is not a Legion role`), so
+  under `runtime: kubernetes` the boot's probe fails while that image is the configured one. An
+  issue pod keeps the worker image it was built on until its idle release, or until a raise of
+  the floor above the contract it was built under; stopping the issue (a move to `backlog`) ends
+  its pod at once. So pin this release's worker image first, and add the first `roles` entry once
+  the daemon's log names no issue pod that runs another image than the configured one (`runs
+  image <image>, the configured image is <image>`).
+time: 2026-12-01T07:37:54Z
+custom:
+    Issue: pr6655
+    Legion-Role: implementer

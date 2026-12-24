@@ -1,0 +1,5 @@
+kind: Fixed
+body: Scope dashboard refreshes for unknown or unreadable live events to their named issue, document or project, and offer Reload immediately instead of refreshing unrelated reads.
+time: 2026-11-29T20:51:45Z
+custom:
+    Issue: pr6348

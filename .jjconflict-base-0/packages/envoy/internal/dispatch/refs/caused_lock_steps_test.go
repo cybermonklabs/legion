@@ -1,0 +1,357 @@
+package refs
+
+import (
+	"context"
+	"encoding/json"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+var (
+	causedFirstVersion = blockDoc{markdown: "aa\nbb\ncc\n", blocks: []model.ArtifactBlock{
+		{ID: "a", Type: "paragraph", From: 0, To: 3},
+		{ID: "b", Type: "paragraph", From: 3, To: 6},
+		{ID: "c", Type: "paragraph", From: 6, To: 9},
+	}}
+	causedSecondVersion = blockDoc{markdown: "aa\nBB\n", blocks: []model.ArtifactBlock{
+		{ID: "a", Type: "paragraph", From: 0, To: 3},
+		{ID: "b", Type: "paragraph", From: 3, To: 6},
+	}}
+)
+
+var causedWriter = model.Actor{Kind: "user", ID: "alice"}
+
+func TestCausedTakesTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+
+	t.Run("it stamps only node rows its pass took before the event", func(t *testing.T) {
+		document, at := newCausedDocument(t, database, "CAUSEDA", "caused-stamp")
+		pass := beginCausedPass(t, database, document, at)
+		if len(pass.write.Nodes) == 0 {
+			t.Fatal("the pass of version 2 stated no node, so Caused has nothing to stamp")
+		}
+
+		probe, releaseProbe := beginCausedHolder(t, database)
+		if free := lockFreeNodeRows(t, probe, pass.write.Nodes); len(free) > 0 {
+			t.Errorf("with the pass's event appended, another transaction still takes the rows of %v, which Caused stamps: the pass did not take them in its node step, so Caused takes a node row after the project of the event", free)
+		}
+		releaseProbe()
+
+		holder, release := beginCausedHolder(t, database)
+		held := lockFreeNodeRows(t, holder, nil)
+		untouched := BlockNodeKind + "/" + document.address("a")
+		if !slices.Contains(held, untouched) {
+			t.Fatalf("the holder does not hold %s, the block the pass left alone (it holds %v)", untouched, held)
+		}
+		done := pass.causeInBackground(ctx)
+		requireCausedUnblocked(t, database, holder, pass.pid, done)
+		release()
+
+		stamped := causedSources(t, database, document)
+		for block, want := range map[string]int64{"a": graphstore.NoEvent, "b": pass.event, "c": pass.event} {
+			if stamped[block] != want {
+				t.Errorf("block %s's node carries source_event %d after Caused, want %d", block, stamped[block], want)
+			}
+		}
+	})
+
+	t.Run("its tuples wait only on their own repeat key, after the event and the node rows", func(t *testing.T) {
+		document, at := newCausedDocument(t, database, "CAUSEDB", "caused-tuples")
+		pass := beginCausedPass(t, database, document, at)
+		var gone *graphstore.Node
+		for index, node := range pass.write.Nodes {
+			if node.State == graphstore.StateGone {
+				gone = &pass.write.Nodes[index]
+			}
+		}
+		if gone == nil {
+			t.Fatalf("the pass of version 2 moved no node to gone (it wrote %v), so Caused states no tuple to hold", pass.write.Nodes)
+		}
+		tuple := graphstore.Tuple{
+			FromKind: gone.Kind, FromID: gone.ID, Kind: graphstore.AttributeState,
+			ToKind: graphstore.KindValue, ToID: graphstore.StateGone,
+			At: gone.MadeAt, Who: gone.MadeBy, SourceEvent: pass.event, Asserted: true,
+		}
+
+		holder, release := beginCausedHolder(t, database)
+		insertCausedTuple(t, holder, tuple)
+		done := pass.causeInBackground(ctx)
+		if answer, early := storetest.WaitForQueuedBehind(t, holder, pass.pid, done); early {
+			t.Fatalf("Caused finished without waiting on the held copy of its %s tuple of %s: %v", tuple.Kind, tuple.FromID, answer)
+		}
+		running := causedStatement(t, database, pass.pid)
+		locked := causedTables(t, database, pass.pid)
+		t.Logf("held at its %s tuple, Caused waits on: %s", tuple.Kind, running)
+		t.Logf("held at its %s tuple, the pass holds locks on: %v", tuple.Kind, locked)
+		if !strings.HasPrefix(strings.TrimSpace(running), "with written as (") {
+			t.Errorf("Caused held at its %s tuple waits on %q, which is not its tuple append", tuple.Kind, running)
+		}
+		for _, earlier := range []struct{ table, step string }{
+			{"events", "the event"},
+			{"graph_nodes", "the node rows"},
+		} {
+			if !slices.Contains(locked, earlier.table) {
+				t.Errorf("held at its %s tuple, the pass holds no lock on %s (it holds %v): it appended a tuple before %s",
+					tuple.Kind, earlier.table, locked, earlier.step)
+			}
+		}
+		release()
+		if err := testwait.Receive(t, "Caused to commit once the holder let go", done); err != nil {
+			t.Fatalf("Caused after the holder let go: %v", err)
+		}
+	})
+	storetest.RequireNoMarkedCause(t, database, "the passes Caused committed")
+}
+
+func newCausedDocument(t *testing.T, database *store.Store, name, slug string) (parentDocument, time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	document := newParentDocument(t, database, name, slug)
+	first := recordCausedVersion(t, database, document, 1, causedFirstVersion.markdown)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the index of version 1: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 1, first, causedFirstVersion.markdown, causedFirstVersion.blocks, nil, nil, text.Origins{}, TypedFacts{})
+	if err != nil || !won {
+		t.Fatalf("index version 1 (won %v): %v", won, err)
+	}
+	if err := graphstore.Caused(ctx, tx, write, graphstore.NoEvent); err != nil {
+		t.Fatalf("append what version 1 stated: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the index of version 1: %v", err)
+	}
+	return document, recordCausedVersion(t, database, document, 2, causedSecondVersion.markdown)
+}
+
+func recordCausedVersion(t *testing.T, database *store.Store, document parentDocument, number int, markdown string) time.Time {
+	t.Helper()
+	authors, err := json.Marshal([]model.Actor{causedWriter})
+	if err != nil {
+		t.Fatalf("encode the version's authors: %v", err)
+	}
+	var at time.Time
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1, $2, $3, $4) returning created_at
+	`, document.artifact, number, markdown, authors).Scan(&at); err != nil {
+		t.Fatalf("write version %d: %v", number, err)
+	}
+	return at
+}
+
+type causedPass struct {
+	conn     *pgxpool.Conn
+	tx       pgx.Tx
+	pid      uint32
+	write    graphstore.Uncaused
+	event    int64
+	finished chan struct{}
+}
+
+func beginCausedPass(t *testing.T, database *store.Store, document parentDocument, at time.Time) *causedPass {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the pass's connection: %v", err)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		conn.Release()
+		t.Fatalf("begin the pass: %v", err)
+	}
+	pass := &causedPass{conn: conn, tx: tx, pid: conn.Conn().PgConn().PID()}
+	t.Cleanup(func() { pass.close(t) })
+	var open bool
+	if err := tx.QueryRow(ctx,
+		`select closed_at is null from issues where key = $1 for no key update`, document.issue).Scan(&open); err != nil {
+		t.Fatalf("take the document's owner row: %v", err)
+	}
+	_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 2, at,
+		causedSecondVersion.markdown, causedSecondVersion.blocks, nil, nil, text.Origins{}, TypedFacts{})
+	if err != nil || !won {
+		t.Fatalf("index version 2 (won %v): %v", won, err)
+	}
+	pass.write = write
+	event, err := events.NewBroker().Append(ctx, tx, model.Event{
+		IssueKey: &document.issue,
+		Type:     "artifact.version",
+		Actor:    causedWriter,
+		Payload:  map[string]any{"artifact_id": document.artifact, "version": map[string]any{"number": 2}},
+	})
+	if err != nil {
+		t.Fatalf("append the version's event: %v", err)
+	}
+	pass.event = event.ID
+	return pass
+}
+
+func (p *causedPass) causeInBackground(ctx context.Context) chan error {
+	done := make(chan error, 1)
+	p.finished = make(chan struct{})
+	go func() {
+		defer close(p.finished)
+		err := graphstore.Caused(ctx, p.tx, p.write, p.event)
+		if err == nil {
+			err = p.tx.Commit(ctx)
+		}
+		done <- err
+	}()
+	return done
+}
+
+func (p *causedPass) close(t *testing.T) {
+	t.Helper()
+	if p.finished != nil {
+		testwait.Receive(t, "the Caused still running in the background on the pass's connection to return", p.finished)
+	}
+	_ = p.tx.Rollback(context.Background())
+	p.conn.Release()
+}
+
+func beginCausedHolder(t *testing.T, database *store.Store) (pgx.Tx, func()) {
+	t.Helper()
+	tx, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin a holder: %v", err)
+	}
+	released := false
+	release := func() {
+		if released {
+			return
+		}
+		released = true
+		_ = tx.Rollback(context.Background())
+	}
+	t.Cleanup(release)
+	return tx, release
+}
+
+func lockFreeNodeRows(t *testing.T, holder pgx.Tx, nodes []graphstore.Node) []string {
+	t.Helper()
+	ctx := context.Background()
+	var rows pgx.Rows
+	var err error
+	if nodes == nil {
+		rows, err = holder.Query(ctx,
+			`select kind || '/' || id from graph_nodes order by kind, id for no key update skip locked`)
+	} else {
+		kinds := make([]string, len(nodes))
+		ids := make([]string, len(nodes))
+		for index, node := range nodes {
+			kinds[index], ids[index] = node.Kind, node.ID
+		}
+		rows, err = holder.Query(ctx, `
+			select n.kind || '/' || n.id from graph_nodes n
+			join unnest($1::text[], $2::text[]) as named(kind, id) on n.kind = named.kind and n.id = named.id
+			order by n.kind, n.id
+			for no key update of n skip locked`, kinds, ids)
+	}
+	if err != nil {
+		t.Fatalf("take the node rows no other transaction holds: %v", err)
+	}
+	taken, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("take the node rows no other transaction holds: %v", err)
+	}
+	return taken
+}
+
+func insertCausedTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
+	t.Helper()
+	who, err := json.Marshal(tuple.Who)
+	if err != nil {
+		t.Fatalf("encode the writer of the held tuple: %v", err)
+	}
+	if _, err := holder.Exec(context.Background(), `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
+		tuple.FromKind, tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.At, string(who),
+		tuple.SourceEvent, tuple.Asserted); err != nil {
+		t.Fatalf("hold the %s tuple of %s under event %d: %v", tuple.Kind, tuple.FromID, tuple.SourceEvent, err)
+	}
+}
+
+func requireCausedUnblocked(t *testing.T, database *store.Store, holder pgx.Tx, pid uint32, done chan error) {
+	t.Helper()
+	finished, early := storetest.WaitForQueuedBehind(t, holder, pid, done)
+	if !early {
+		t.Fatalf("Caused queued behind the holder of the node rows its pass did not take, waiting on %q: it takes a node row after the project of the event that its pass did not take before its projection rows",
+			causedStatement(t, database, pid))
+	}
+	if finished != nil {
+		t.Fatalf("Caused while another transaction holds every other node row: %v", finished)
+	}
+}
+
+func causedSources(t *testing.T, database *store.Store, document parentDocument) map[string]int64 {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(),
+		`select id, source_event from graph_nodes where kind = $1 and id like $2`, BlockNodeKind, document.refKey+"#%")
+	if err != nil {
+		t.Fatalf("read the causes of the document's nodes: %v", err)
+	}
+	defer rows.Close()
+	sources := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var source int64
+		if err := rows.Scan(&id, &source); err != nil {
+			t.Fatalf("scan the cause of a node: %v", err)
+		}
+		sources[strings.TrimPrefix(id, document.refKey+"#")] = source
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the causes of the document's nodes: %v", err)
+	}
+	return sources
+}
+
+var causedSpaces = regexp.MustCompile(`\s+`)
+
+func causedStatement(t *testing.T, database *store.Store, pid uint32) string {
+	t.Helper()
+	var query string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select query from pg_stat_activity where pid = $1`, pid).Scan(&query); err != nil {
+		t.Fatalf("read the statement backend %d is running: %v", pid, err)
+	}
+	return strings.ToLower(causedSpaces.ReplaceAllString(query, " "))
+}
+
+func causedTables(t *testing.T, database *store.Store, pid uint32) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select distinct c.relname::text from pg_locks l
+		join pg_class c on c.oid = l.relation
+		where l.pid = $1 and c.relkind in ('r', 'p')
+		order by 1`, pid)
+	if err != nil {
+		t.Fatalf("read the tables backend %d has locked: %v", pid, err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the tables backend %d has locked: %v", pid, err)
+	}
+	return tables
+}

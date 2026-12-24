@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+    A step's completion is no longer refused for a missing or misplaced rating of the plan
+    (daemon API entry `retro-rating-optional`). The completion that ends a retro, and the report of
+    a retro after a close or beside the merge, are taken with `planRating` and `planReason` or
+    without them: a rated one records its one rating as before, and an unrated one ends the retro
+    passed with no rating. A rating on any other completion, or on a production check's report, is
+    taken and dropped. The report of a retro after a close takes and ignores the commit the Legion
+    plugin attaches to a call with no rating. A rating of the wrong form is still refused
+    `400 PLAN_RATING_INPUT`, and a retro's task still asks for a rating with its reason. Rollback: a
+    release before this one refuses those completions again, and a plugin at this entry's contract
+    meets it only through the boot gate, which holds the two to one number.
+time: 2026-12-22T00:54:36Z
+custom:
+    Issue: INFRA-3570

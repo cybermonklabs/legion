@@ -1,0 +1,59 @@
+package store
+
+import (
+	"context"
+	"reflect"
+	"testing"
+)
+
+const claimStartingSinceVersion = 20261205154717
+
+const claimStartingSinceRelease = "the release that records when a claim's start began"
+
+func TestTheClaimsStartingTimeComesNullAndItsWayBackTakesItOff(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	migrateThrough(t, store, claimStartingSinceVersion-1)
+	const column = `select count(*)::text from information_schema.columns where table_schema = current_schema()
+		and table_name = 'claims' and column_name = 'starting_since'`
+	if got := rowsAsText(t, store, column); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Fatalf("the columns starting_since of claims before the migration count %v, want none: the fixture is not the old shape", got)
+	}
+	execAll(t, store, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ('legion-legion-legion-208-architect', 'legion', 'LEGION-208', 'LEGION-208', 'architect', 1, '', '', 'launching', 0, 0, 0, 0)`)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through the claim's starting time: %v", err)
+	}
+	const claims = `select token || ' ' || state || ' ' || coalesce(starting_since::text, 'none') from claims`
+	want := []string{"legion-legion-legion-208-architect launching none"}
+	if got := rowsAsText(t, store, claims); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the claims after the migration = %v, want %v: the upgrade knows no moment the claim's start began", got, want)
+	}
+	execAll(t, store, `update claims set starting_since = now()`)
+
+	block := wayBackOf(t, claimStartingSinceVersion, claimStartingSinceRelease)
+	const gone = column + `
+		union all select count(*)::text from schema_version where version = $1
+		union all select token || ' ' || state from claims`
+	for _, run := range []string{"first", "second"} {
+		if _, err := store.Pool().Exec(ctx, block); err != nil {
+			t.Fatalf("the %s run of the way back: %v", run, err)
+		}
+		if got, want := rowsAsText(t, store, gone, claimStartingSinceVersion), []string{"0", "0", "legion-legion-legion-208-architect launching"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the column, the version row and the claims after the %s run of the way back = %v, want %v", run, got, want)
+		}
+	}
+
+	applied, err := store.Migrate(ctx)
+	if err != nil {
+		t.Fatalf("roll forward: %v", err)
+	}
+	if applied != 1 {
+		t.Fatalf("the roll forward applied %d migrations, want this one alone, again", applied)
+	}
+	if got := rowsAsText(t, store, claims); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the claims after the roll forward = %v, want %v: the column added again, null", got, want)
+	}
+}

@@ -1,0 +1,191 @@
+package tools
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+)
+
+func sqruffCaptured(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "sqruff", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func sqruffUnreadable(t *testing.T, err error, want ...string) {
+	t.Helper()
+	var unreadable *run.Unreadable
+	if !errors.As(err, &unreadable) {
+		t.Fatalf("err = %v, want *run.Unreadable", err)
+	}
+	for _, w := range want {
+		if !strings.Contains(unreadable.Reason, w) {
+			t.Errorf("reason %q does not hold %q", unreadable.Reason, w)
+		}
+	}
+}
+
+func TestSqruffParsesItsJSON(t *testing.T) {
+	got, err := sqruffParse(output{Stdout: sqruffCaptured(t, "limit.json"), Exit: 1}, []string{"limit.sql"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []diag.Finding{{Tool: "sqruff", Rule: "AM09", Path: "limit.sql", Line: 1, Message: "LIMIT/OFFSET without ORDER BY."}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("sqruffParse = %+v, want %+v", got, want)
+	}
+}
+
+func TestSqruffUnparsableSectionIsUnreadable(t *testing.T) {
+	const migration = "packages/daemon/internal/store/migrations/20261117034837_issue_plans.up.sql"
+	_, err := sqruffParse(output{Stdout: sqruffCaptured(t, "issue_plans.json"), Exit: 1}, []string{migration})
+	sqruffUnreadable(t, err, "Unparsable section", migration+":77")
+}
+
+func TestSqruffParseAndLexErrorsAreUnreadable(t *testing.T) {
+	_, err := sqruffParse(output{Stdout: sqruffCaptured(t, "bracket_and_lex.json"), Exit: 1}, []string{"bracket.sql", "lex.sql"})
+	sqruffUnreadable(t, err,
+		"bracket.sql:1 Couldn't find closing bracket for opening bracket.",
+		"lex.sql:1 Unable to lex characters",
+		"lex.sql:1 Unparsable section")
+
+	templater, err := os.ReadFile(filepath.Join("testdata", "sqruff", "templater.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = sqruffParse(output{Stdout: templater, Exit: 1}, []string{"t.sql"})
+	sqruffUnreadable(t, err, "Unknown param_style 'nosuchstyle'")
+}
+
+func TestSqruffFileAbsentFromItsOutputIsUnreadable(t *testing.T) {
+	const migration = "packages/daemon/internal/store/migrations/20261111225552_phase_entry.up.sql"
+	_, err := sqruffParse(output{Stdout: sqruffCaptured(t, "phase_entry_default_limit.json"), Exit: 0}, []string{migration})
+	sqruffUnreadable(t, err, migration, "left out of sqruff's output")
+}
+
+func TestSqruffExit2IsUnreadable(t *testing.T) {
+	_, err := sqruffParse(output{Stderr: sqruffCaptured(t, "unknown_option.stderr"), Exit: 2}, []string{"limit.sql"})
+	sqruffUnreadable(t, err, "exited 2", "unexpected argument '--no-such-option' found")
+}
+
+func TestSqruffOutputThatDoesNotParseIsUnreadable(t *testing.T) {
+	_, err := sqruffParse(output{Stdout: []byte("== [limit.sql] FAIL\n"), Exit: 1}, []string{"limit.sql"})
+	sqruffUnreadable(t, err, "does not parse")
+}
+
+func TestSqruffAlwaysPassesParsingErrors(t *testing.T) {
+	got, err := sqruffParse(output{Stdout: sqruffCaptured(t, "alter_without_parsing_errors.json"), Exit: 0}, []string{"alter.sql"})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("the output without --parsing-errors read as %+v, %v; want no finding and no error", got, err)
+	}
+	_, err = sqruffParse(output{Stdout: sqruffCaptured(t, "alter.json"), Exit: 1}, []string{"alter.sql"})
+	sqruffUnreadable(t, err, "alter.sql:1 Unparsable section")
+}
+
+func TestSqruffPathWithGlobCharactersIsLiteral(t *testing.T) {
+	files := []string{"a[1] b.sql", "ä.sql", "-a.sql"}
+	got, err := sqruffParse(output{Stdout: sqruffCaptured(t, "literal_paths.json"), Exit: 1}, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, f := range got {
+		if f.Rule != "AM09" {
+			t.Errorf("finding %+v, want AM09", f)
+		}
+		paths = append(paths, f.Path)
+	}
+	if want := []string{"-a.sql", "a[1] b.sql", "ä.sql"}; !reflect.DeepEqual(paths, want) {
+		t.Fatalf("paths %q, want %q", paths, want)
+	}
+}
+
+func TestSqruffVersionIsItsVersionLine(t *testing.T) {
+	got, err := sqruffVersion(output{Stdout: sqruffCaptured(t, "version.txt")})
+	if err != nil || got != SqruffVersion {
+		t.Fatalf("sqruffVersion = %q, %v; want %q", got, err, SqruffVersion)
+	}
+	_, err = sqruffVersion(output{Stderr: []byte("docker: Error response from daemon: manifest unknown\n"), Exit: 125})
+	sqruffUnreadable(t, err, "exited 125", "manifest unknown")
+}
+
+func TestSqruffMissingConfigurationIsUnreadable(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "config", "base", ".sqruff")
+	env := run.Env{ConfigSource: configAt(missing)}
+	_, err := NewSqruff().Run(context.Background(), env, run.Side{Name: "head", Root: t.TempDir(), Files: []string{"a.sql"}}, run.Plan{})
+	sqruffUnreadable(t, err, ".sqruff")
+	if _, statErr := os.Stat(filepath.Dir(missing)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("the configuration's directory %s exists after the run (%v); docker would make it as root", filepath.Dir(missing), statErr)
+	}
+}
+
+func TestIntegrationSqruff(t *testing.T) {
+	requireNativeLint(t, "sqruff")
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+
+	rootConfig, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".sqruff"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	temp := t.TempDir()
+	config := filepath.Join(temp, "config", "base", ".sqruff")
+	if err := os.MkdirAll(filepath.Dir(config), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, rootConfig, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	files := []string{"db/q.sql"}
+	repo := testgit.Init(t, map[string]string{"db/q.sql": "select id from issues order by id limit 1 offset 2;\n"})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	baseRoot := filepath.Join(t.TempDir(), "base")
+	testgit.Git(t, repo, "worktree", "add", "-q", "--detach", baseRoot, base)
+	head := testgit.Commit(t, repo, map[string]string{"db/q.sql": "select id from issues limit 1 offset 2;\n"}, nil, "plant AM09")
+
+	env := run.Env{
+		Repo: repo, BaseRoot: baseRoot, HeadRoot: repo, Base: base, Head: head,
+		Temp: temp, Cache: t.TempDir(),
+		ConfigSource: configAt(config),
+		Classes:      classesAs("sql"),
+		Deadline:     6 * time.Minute,
+	}
+	tool := NewSqruff()
+	plan, err := tool.Plan(ctx, env, files, files, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseResult, err := tool.Run(ctx, env, run.Side{Name: "base", Root: baseRoot, Files: files}, plan)
+	if err != nil {
+		t.Fatalf("base: %v", err)
+	}
+	headResult, err := tool.Run(ctx, env, run.Side{Name: "head", Root: repo, Files: files}, plan)
+	if err != nil {
+		t.Fatalf("head: %v", err)
+	}
+	for _, r := range []run.Result{baseResult, headResult} {
+		if r.Version != "0.44.0" || r.Inputs != 1 {
+			t.Errorf("Version %q, Inputs %d; want 0.44.0 and 1", r.Version, r.Inputs)
+		}
+	}
+	if len(baseResult.Findings) != 0 {
+		t.Errorf("base findings %+v, want none", baseResult.Findings)
+	}
+	want := []diag.Finding{{Tool: "sqruff", Rule: "AM09", Path: "db/q.sql", Line: 1, Message: "LIMIT/OFFSET without ORDER BY."}}
+	if !reflect.DeepEqual(headResult.Findings, want) {
+		t.Fatalf("head findings %+v, want exactly %+v", headResult.Findings, want)
+	}
+}

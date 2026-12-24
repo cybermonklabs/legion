@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The listener takes `keep_for` from a Legion daemon's own broker token as well as from Dispatch's
+  principal, so the daemon's notice core can ask Envoy to keep each notice for its recipient's next
+  holder for the time the core waits on it, and keeps no message of its own. A daemon may ask for
+  at most one hour, Envoy's keep, on a role publish to a role of its own project, naming its own
+  session as the sender: its copy that ends untaken goes to that session as a dead letter and never
+  to Dispatch's expiry lane. Every other caller's `keep_for` is still refused 403, and a keep time
+  makes no publish Dispatch's own: source `dispatch` is taken from Dispatch's principal alone. A
+  daemon may send `keep_for` only once every listener it shares runs this build: an earlier replica
+  answers it 403, and would end a daemon's copy on Dispatch's expiry lane.
+time: 2026-12-18T01:59:09Z
+custom:
+    Issue: INFRA-3570

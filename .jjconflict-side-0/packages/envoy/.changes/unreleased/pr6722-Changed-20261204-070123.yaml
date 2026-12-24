@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Dispatch records CI results from push runs whose caller's single job sets `with.depth` to `ci`
+  or `deep`. The job can still omit `with`. The rule for the caller on main is unchanged.
+time: 2026-12-04T07:01:23Z
+custom:
+    Issue: pr6722

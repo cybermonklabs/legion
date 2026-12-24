@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+    `searchbench.sh` and its two query files are gone.
+    `scripts/search-measure/score_set.py` scores search on the labelled set in their place.
+time: 2026-11-30T09:16:36.000000000Z
+custom:
+    Issue: INFRA-6680

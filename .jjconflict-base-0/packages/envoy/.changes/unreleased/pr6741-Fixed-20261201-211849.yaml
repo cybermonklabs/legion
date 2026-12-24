@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A listener's first kept-role sweep no longer sends JetStream reads that fail for expired role
+  takeovers with nothing left to copy and empty kept lanes. It still copies eligible unread role
+  messages before closing a takeover record.
+time: 2026-12-01T21:18:49Z
+custom:
+    Issue: pr6741

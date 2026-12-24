@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Envoy and Legion plugins ship skills and agents that do not assume they are working on Legion. They follow the target repository’s rules and identify cybermonklabs/legion when they cite the product source.
+time: 2026-12-03T19:12:37.27781795Z
+custom:
+    Issue: pr6928

@@ -1,0 +1,622 @@
+package sessionproxy
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"cloud.google.com/go/cloudsqlconn"
+	sqladmin "google.golang.org/api/sqladmin/v1beta4"
+)
+
+const (
+	podToken               = "pod-token"
+	impersonatedAPIToken   = "impersonated-api-token"
+	impersonatedLoginToken = "impersonated-login-token"
+	federatedToken         = "federated-token"
+)
+
+var (
+	apiScopes   = []string{"https://www.googleapis.com/auth/sqlservice.admin", "https://www.googleapis.com/auth/cloud-platform"}
+	loginScopes = []string{"https://www.googleapis.com/auth/sqlservice.login"}
+)
+
+var impersonatedSources = []struct {
+	name   string
+	scopes []string
+}{{"the API source", apiScopes}, {"the login source", loginScopes}}
+
+const (
+	connectSettingsPath       = "/sql/v1beta4/projects/example-project/instances/example-instance/connectSettings"
+	generateEphemeralCertPath = "/sql/v1beta4/projects/example-project/instances/example-instance:generateEphemeralCert"
+)
+
+func TestTheConnectorSignsInAsTheServiceAccountItImpersonates(t *testing.T) {
+	usePodCredentials(t)
+	const noPrivateIP = `instance does not have IP of type "PRIVATE"`
+
+	for _, tc := range []struct {
+		name                 string
+		account              string
+		apiToken, loginToken string
+	}{
+		{
+			name:       "impersonating legion-sessions@example-project.iam.gserviceaccount.com",
+			account:    "legion-sessions@example-project.iam.gserviceaccount.com",
+			apiToken:   impersonatedAPIToken,
+			loginToken: impersonatedLoginToken,
+		},
+		{name: "as the pod itself", apiToken: podToken, loginToken: podToken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			iam := &iamCredentialsFake{t: t}
+			admin := newAdminAPIFake(t)
+			err := dialThroughConnector(t, Signer{Account: tc.account}, googleEndpoints{iam: handlerTransport{iam}}, admin.url)
+
+			asked := iam.requests()
+			if tc.account == "" {
+				if len(asked) != 0 {
+					t.Errorf("the IAM Credentials fake saw %+v, want no request: with no account, no source impersonates", asked)
+				}
+			} else {
+				checkEachSourceMintedOnce(t, asked, tc.account)
+			}
+
+			checkAdminCalls(t, admin, tc.apiToken, tc.loginToken, "")
+
+			if err == nil || !strings.Contains(err.Error(), noPrivateIP) {
+				t.Errorf("Dial = %v, want the connector's refusal %q: the instance has only a public address, and the connector dials the private one", err, noPrivateIP)
+			}
+		})
+	}
+}
+
+func TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire(t *testing.T) {
+	usePodCredentials(t)
+	const account = "legion-sessions@example-project.iam.gserviceaccount.com"
+	iam := &iamCredentialsFake{t: t, lifetime: time.Second}
+	admin := newAdminAPIFake(t)
+	opts, err := connectorOptions(context.Background(), Signer{Account: account}, googleEndpoints{iam: handlerTransport{iam}}, nil)
+	if err != nil {
+		t.Fatalf("connectorOptions: %v", err)
+	}
+	dialer, err := cloudsqlconn.NewDialer(context.Background(), append(opts, cloudsqlconn.WithAdminAPIEndpoint(admin.url+"/"))...)
+	if err != nil {
+		t.Fatalf("NewDialer: %v", err)
+	}
+	defer func() { _ = dialer.Close() }()
+
+	mints := func(scopes []string) int {
+		n := 0
+		for _, r := range iam.requests() {
+			if r.account == account && slices.Equal(r.scopes, scopes) {
+				n++
+			}
+		}
+		return n
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for mints(apiScopes) < 2 || mints(loginScopes) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("after 20 s of dials, the API source minted %d tokens and the login source %d, want two each: a source that keeps its first token signs in with it after it expires; the fake saw %+v",
+				mints(apiScopes), mints(loginScopes), iam.requests())
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if conn, err := dialer.Dial(ctx, testInstance); conn != nil {
+			_ = conn.Close()
+		} else if err == nil {
+			t.Fatal("Dial returned neither a connection nor an error")
+		}
+		cancel()
+	}
+
+	checkAdminCalls(t, admin, impersonatedAPIToken, impersonatedLoginToken, " after its token expired")
+}
+
+func TestTheConnectorImpersonatesWithTheWriterTokenAndNeverThePodsCredentials(t *testing.T) {
+	neverAskThePodsCredentials(t)
+	const account = "legion-sessions@example-project.iam.gserviceaccount.com"
+	const noPrivateIP = `instance does not have IP of type "PRIVATE"`
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	writeWriterToken(t, tokenFile, "writer-token-1")
+	sts := newSTSFake(t, 3600)
+	iam := &iamCredentialsFake{t: t}
+	admin := newAdminAPIFake(t)
+	err := dialThroughConnector(t, Signer{Account: account, WriterAudience: testWriterAudience, WriterTokenFile: tokenFile},
+		googleEndpoints{iam: handlerTransport{iam}, stsURL: sts.url}, admin.url)
+
+	if got := sts.exchanged(); !slices.Equal(got, []string{"writer-token-1"}) {
+		t.Errorf("the security token service was sent the subject tokens %q, want the token file's contents once: one federated source serves both impersonated sources", got)
+	}
+	asked := iam.requests()
+	checkEachSourceMintedOnce(t, asked, account)
+	checkSignedWithTheFederatedToken(t, asked)
+	checkAdminCalls(t, admin, impersonatedAPIToken, impersonatedLoginToken, "")
+	if err == nil || !strings.Contains(err.Error(), noPrivateIP) {
+		t.Errorf("Dial = %v, want the connector's refusal %q: the instance has only a public address, and the connector dials the private one", err, noPrivateIP)
+	}
+}
+
+func TestTheWriterTokenFileIsReadAgainAtEachExchange(t *testing.T) {
+	neverAskThePodsCredentials(t)
+	const account = "legion-sessions@example-project.iam.gserviceaccount.com"
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	writeWriterToken(t, tokenFile, "writer-token-1")
+	sts := newSTSFake(t, 1)
+	iam := &iamCredentialsFake{t: t, lifetime: time.Second}
+	admin := newAdminAPIFake(t)
+	opts, err := connectorOptions(context.Background(), Signer{Account: account, WriterAudience: testWriterAudience, WriterTokenFile: tokenFile},
+		googleEndpoints{iam: handlerTransport{iam}, stsURL: sts.url}, nil)
+	if err != nil {
+		t.Fatalf("connectorOptions: %v", err)
+	}
+	dialer, err := cloudsqlconn.NewDialer(context.Background(), append(opts, cloudsqlconn.WithAdminAPIEndpoint(admin.url+"/"))...)
+	if err != nil {
+		t.Fatalf("NewDialer: %v", err)
+	}
+	defer func() { _ = dialer.Close() }()
+	dial := func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if conn, err := dialer.Dial(ctx, testInstance); conn != nil {
+			_ = conn.Close()
+		} else if err == nil {
+			t.Fatal("Dial returned neither a connection nor an error")
+		}
+	}
+
+	dial()
+	if len(sts.exchanged()) == 0 {
+		t.Fatal("the first dial made no exchange of the writer token")
+	}
+	writeWriterToken(t, tokenFile, "writer-token-2")
+	deadline := time.Now().Add(20 * time.Second)
+	for !slices.Contains(sts.exchanged(), "writer-token-2") {
+		if time.Now().After(deadline) {
+			t.Fatalf("after 20 s of dials, the exchanges sent the subject tokens %q, want the token file's new contents: a source that keeps what it read first sends an expired token", sts.exchanged())
+		}
+		dial()
+	}
+
+	subjects := sts.exchanged()
+	rewritten := slices.Index(subjects, "writer-token-2")
+	for i, subject := range subjects {
+		want := "writer-token-1"
+		if i >= rewritten {
+			want = "writer-token-2"
+		}
+		if subject != want {
+			t.Errorf("exchange %d of %q sent %q, want %q", i+1, subjects, subject, want)
+		}
+	}
+	checkSignedWithTheFederatedToken(t, iam.requests())
+	checkAdminCalls(t, admin, impersonatedAPIToken, impersonatedLoginToken, " after the writer token was rewritten")
+}
+
+func checkEachSourceMintedOnce(t *testing.T, asked []tokenRequest, account string) {
+	t.Helper()
+	for _, s := range impersonatedSources {
+		n := 0
+		for _, r := range asked {
+			if r.account == account && slices.Equal(r.scopes, s.scopes) {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s asked IAM Credentials for a token as %s with the scopes %v %d times, want once; the fake saw %+v", s.name, account, s.scopes, n, asked)
+		}
+	}
+	if len(asked) != len(impersonatedSources) {
+		t.Errorf("the IAM Credentials fake saw %d requests, want %d, one for each source: %+v", len(asked), len(impersonatedSources), asked)
+	}
+}
+
+func checkSignedWithTheFederatedToken(t *testing.T, asked []tokenRequest) {
+	t.Helper()
+	if len(asked) == 0 {
+		t.Error("the IAM Credentials fake saw no generateAccessToken request")
+	}
+	for _, r := range asked {
+		if want := "Bearer " + federatedToken; r.authorization != want {
+			t.Errorf("generateAccessToken as %s with the scopes %v carried the Authorization %q, want the federated token's %q", r.account, r.scopes, r.authorization, want)
+		}
+	}
+}
+
+func checkAdminCalls(t *testing.T, admin *adminAPIFake, apiToken, loginToken, when string) {
+	t.Helper()
+	calls := admin.requests()
+	for _, path := range []string{connectSettingsPath, generateEphemeralCertPath} {
+		if !slices.ContainsFunc(calls, func(c adminCall) bool { return c.path == path && c.complete }) {
+			t.Errorf("the connector never completed a call to %s; the Admin API fake saw %+v", path, calls)
+		}
+	}
+	for _, c := range calls {
+		if want := "Bearer " + apiToken; c.authorization != want {
+			t.Errorf("the API source signed %s with %q%s, want %q", c.path, c.authorization, when, want)
+		}
+		if c.path == generateEphemeralCertPath && c.complete && c.accessToken != loginToken {
+			t.Errorf("the login source gave generateEphemeralCert the access_token %q%s, want %q", c.accessToken, when, loginToken)
+		}
+	}
+}
+
+func usePodCredentials(t *testing.T) {
+	t.Helper()
+	podCredentialsServedBy(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, map[string]any{"access_token": podToken, "token_type": "Bearer", "expires_in": 3600})
+	})
+}
+
+func neverAskThePodsCredentials(t *testing.T) {
+	t.Helper()
+	podCredentialsServedBy(t, refuseEveryRequest(t, "the token server of the pod's credential file"))
+	metadata := httptest.NewServer(refuseEveryRequest(t, "the metadata server"))
+	t.Cleanup(metadata.Close)
+	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(metadata.URL, "http://"))
+}
+
+func refuseEveryRequest(t *testing.T, who string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("%s was asked %s %s, and nothing may ask it", who, r.Method, r.URL)
+		http.Error(w, "nothing may ask this server", http.StatusForbidden)
+	}
+}
+
+func podCredentialsServedBy(t *testing.T, tokens http.HandlerFunc) {
+	t.Helper()
+	server := httptest.NewServer(tokens)
+	t.Cleanup(server.Close)
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate the pod's key: %v", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatalf("encode the pod's key: %v", err)
+	}
+	credentials, err := json.Marshal(map[string]string{
+		"type":           "service_account",
+		"project_id":     "example-project",
+		"private_key_id": "pod-key",
+		"private_key":    string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+		"client_email":   "legion-pod@example-project.iam.gserviceaccount.com",
+		"token_uri":      server.URL + "/token",
+	})
+	if err != nil {
+		t.Fatalf("encode the pod's credentials: %v", err)
+	}
+	file := filepath.Join(t.TempDir(), "credentials.json")
+	if err := os.WriteFile(file, credentials, 0o600); err != nil {
+		t.Fatalf("write the pod's credentials: %v", err)
+	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", file)
+}
+
+type tokenRequest struct {
+	account       string
+	scopes        []string
+	authorization string
+}
+
+type iamCredentialsFake struct {
+	t        *testing.T
+	lifetime time.Duration
+
+	mu    sync.Mutex
+	asked []tokenRequest
+}
+
+func (f *iamCredentialsFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	account, ok := strings.CutPrefix(r.URL.Path, "/v1/projects/-/serviceAccounts/")
+	if ok {
+		account, ok = strings.CutSuffix(account, ":generateAccessToken")
+	}
+	if !ok || r.Method != http.MethodPost {
+		f.t.Errorf("the IAM Credentials fake was asked %s %s, which is no generateAccessToken request", r.Method, r.URL)
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	var body struct {
+		Scope []string `json:"scope"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		f.t.Errorf("read the body of generateAccessToken: %v", err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	f.asked = append(f.asked, tokenRequest{account: account, scopes: body.Scope, authorization: r.Header.Get("Authorization")})
+	f.mu.Unlock()
+
+	var token string
+	switch {
+	case slices.Equal(body.Scope, apiScopes):
+		token = impersonatedAPIToken
+	case slices.Equal(body.Scope, loginScopes):
+		token = impersonatedLoginToken
+	default:
+		f.t.Errorf("the IAM Credentials fake was asked for a token as %s with the scopes %v, which no source has", account, body.Scope)
+		http.Error(w, "unknown scopes", http.StatusBadRequest)
+		return
+	}
+	lifetime := f.lifetime
+	if lifetime == 0 {
+		lifetime = time.Hour
+	}
+	writeJSON(f.t, w, map[string]string{"accessToken": token, "expireTime": time.Now().Add(lifetime).UTC().Format(time.RFC3339)})
+}
+
+func (f *iamCredentialsFake) requests() []tokenRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.asked)
+}
+
+type stsFake struct {
+	t         *testing.T
+	url       string
+	expiresIn int
+
+	mu       sync.Mutex
+	subjects []string
+}
+
+func newSTSFake(t *testing.T, expiresIn int) *stsFake {
+	t.Helper()
+	f := &stsFake{t: t, expiresIn: expiresIn}
+	server := httptest.NewServer(f)
+	t.Cleanup(func() { stopServing(server) })
+	f.url = server.URL + "/v1/token"
+	return f
+}
+
+func (f *stsFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || r.URL.Path != "/v1/token" {
+		f.t.Errorf("the security token service fake was asked %s %s, which is no token exchange", r.Method, r.URL)
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		f.t.Errorf("read the exchange's form: %v", err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	for name, want := range map[string]string{
+		"grant_type":           "urn:ietf:params:oauth:grant-type:token-exchange",
+		"requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
+		"audience":             testWriterAudience,
+		"subject_token_type":   "urn:ietf:params:oauth:token-type:jwt",
+		"scope":                "https://www.googleapis.com/auth/cloud-platform",
+	} {
+		if got := r.PostForm.Get(name); got != want {
+			f.t.Errorf("the exchange sent %s=%q, want %q", name, got, want)
+		}
+	}
+	f.mu.Lock()
+	f.subjects = append(f.subjects, r.PostForm.Get("subject_token"))
+	f.mu.Unlock()
+	writeJSON(f.t, w, map[string]any{
+		"access_token": federatedToken, "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+		"token_type": "Bearer", "expires_in": f.expiresIn,
+	})
+}
+
+func (f *stsFake) exchanged() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.subjects)
+}
+
+func writeWriterToken(t *testing.T, path, token string) {
+	t.Helper()
+	if err := os.WriteFile(path+".new", []byte(token), 0o600); err != nil {
+		t.Fatalf("write the writer token: %v", err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatalf("replace the writer token: %v", err)
+	}
+}
+
+type handlerTransport struct {
+	handler http.Handler
+}
+
+func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	h.handler.ServeHTTP(w, r)
+	if r.Body != nil {
+		_ = r.Body.Close()
+	}
+	return w.Result(), nil
+}
+
+func stopServing(server *httptest.Server) {
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = server.Config.Shutdown(ended)
+	server.Close()
+}
+
+type adminCall struct {
+	path, authorization, accessToken string
+	complete                         bool
+}
+
+type adminAPIFake struct {
+	t     *testing.T
+	url   string
+	ca    *x509.Certificate
+	caKey *ecdsa.PrivateKey
+	caPEM string
+
+	mu    sync.Mutex
+	calls []adminCall
+}
+
+func newAdminAPIFake(t *testing.T) *adminAPIFake {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate the server CA's key: %v", err)
+	}
+	now := time.Now()
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "example-instance server CA"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatalf("create the server CA: %v", err)
+	}
+	ca, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse the server CA: %v", err)
+	}
+	f := &adminAPIFake{t: t, ca: ca, caKey: key, caPEM: certificatePEM(der)}
+	server := httptest.NewServer(f)
+	t.Cleanup(func() { stopServing(server) })
+	f.url = server.URL
+	return f
+}
+
+func (f *adminAPIFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	call := adminCall{path: r.URL.Path, authorization: r.Header.Get("Authorization")}
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == connectSettingsPath:
+		call.complete = true
+		f.record(call)
+		writeJSON(f.t, w, &sqladmin.ConnectSettings{
+			Region:          "us-central1",
+			DatabaseVersion: "POSTGRES_16",
+			BackendType:     "SECOND_GEN",
+			IpAddresses:     []*sqladmin.IpMapping{{Type: "PRIMARY", IpAddress: "127.0.0.1"}},
+			ServerCaCert:    &sqladmin.SslCert{Cert: f.caPEM},
+		})
+	case r.Method == http.MethodPost && r.URL.Path == generateEphemeralCertPath:
+		i := f.record(call)
+		var body sqladmin.GenerateEphemeralCertRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+				return
+			}
+			f.t.Errorf("read the body of generateEphemeralCert: %v", err)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		f.completeCall(i, body.AccessToken)
+		cert, err := f.issue(body.PublicKey)
+		if err != nil {
+			f.t.Errorf("issue the ephemeral certificate: %v", err)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(f.t, w, &sqladmin.GenerateEphemeralCertResponse{EphemeralCert: &sqladmin.SslCert{Cert: cert}})
+	default:
+		f.record(call)
+		f.t.Errorf("the connector called %s %s, which the Admin API fake does not answer", r.Method, r.URL.Path)
+		http.Error(w, "not found", http.StatusNotFound)
+	}
+}
+
+func (f *adminAPIFake) issue(publicKeyPEM string) (string, error) {
+	block, _ := pem.Decode([]byte(publicKeyPEM))
+	if block == nil {
+		return "", errors.New("the public key is not PEM")
+	}
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return "", err
+	}
+	now := time.Now()
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "legion-sessions"},
+		NotBefore:    now.Add(-time.Minute),
+		NotAfter:     now.Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}, f.ca, key, f.caKey)
+	if err != nil {
+		return "", err
+	}
+	return certificatePEM(der), nil
+}
+
+func (f *adminAPIFake) record(call adminCall) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, call)
+	return len(f.calls) - 1
+}
+
+func (f *adminAPIFake) completeCall(i int, accessToken string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls[i].accessToken = accessToken
+	f.calls[i].complete = true
+}
+
+func (f *adminAPIFake) requests() []adminCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+func dialThroughConnector(t *testing.T, signer Signer, google googleEndpoints, admin string) error {
+	t.Helper()
+	opts, err := connectorOptions(context.Background(), signer, google, nil)
+	if err != nil {
+		t.Fatalf("connectorOptions: %v", err)
+	}
+	dialer, err := cloudsqlconn.NewDialer(context.Background(), append(opts, cloudsqlconn.WithAdminAPIEndpoint(admin+"/"))...)
+	if err != nil {
+		t.Fatalf("NewDialer: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, dialErr := dialer.Dial(ctx, testInstance)
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if err := dialer.Close(); err != nil {
+		t.Errorf("close the connector: %v", err)
+	}
+	return dialErr
+}
+
+func certificatePEM(der []byte) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func writeJSON(t *testing.T, w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		t.Errorf("write the answer: %v", err)
+	}
+}

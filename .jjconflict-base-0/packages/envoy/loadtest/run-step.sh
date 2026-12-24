@@ -1,0 +1,351 @@
+#!/usr/bin/env bash
+# run-step.sh: the one command for a named load step (README.md).
+#
+#   run-step.sh <name> --events <per s> --sessions <n> --requests <per s>
+#     [--duration 180s] [--warmup 30s] [--grace 20s] [--event-mix <preset or kind=w,...>]
+#     [--route-mix <file>] [--human 0.1] [--live <n>] [--rng-seed <n>] [--xact-interval 10ms]
+#     [--heap-samples] [--schedule <factor>x:<duration>,...] [--recovery-ref-p99 <ms>]
+#     [--out <dir>] [--live-resume 0|1] [--live-stale <n>] [--restart-at <duration>]
+#     [--mention-frac <0..1>] [--mentions <n>] [--envoy-rtt <duration>]
+#     [--editors 0] [--editor-rate 2] [--editor-docs 10] [--before-window <script>]
+#
+# --schedule varies the load over the window: each factor multiplies --events and --requests for its
+# duration, and the window is the schedule's total (a --duration given must equal it). Both flags go
+# to `loadgen run` as -schedule and -recovery-ref-p99 (README.md, "Load schedule and recovery").
+#
+#   run-step.sh <name> --replay [--rate F] [--reads RHO] [--read-mix M] [--uploads U]
+#     [--rng-seed N] [--from D --to D] [--roster N] [--keys-file FILE] [--warmup D]
+#     [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE] [--heap-samples] [--out <dir>]
+#
+# From a fresh checkout it sets up, starts and seeds the stack (stack.sh). Then, every step that is
+# not part of a series: it rebuilds the binaries from this checkout (stack.sh setup, incremental) and
+# refuses a build whose highest migration is older than the seed's. A step of run-series.sh skips
+# that: the series did it once, before its first step, and passes its build's commit and dirty flag
+# in LOADTEST_SERIES_BUILD, which a run-step.sh that does not hold the series' lock (common.sh)
+# ignores. Every step then resets the stack to the seed (stack.sh reset: database recreated from
+# dispatch_seed, NATS on a fresh store, listener and Dispatch restarted), runs `loadgen run` and
+# renders `loadgen tables` in the step directory, $LOADTEST_ROOT/runs/<name>/ unless --out names
+# another (it must not exist or be empty). Dispatch's log is the step's dispatch.log. --envoy-rtt
+# starts Dispatch with ENVOY_URL through a latency proxy of that round trip in front of the
+# listener (stack.sh LOADTEST_ENVOY_RTT); every other flag goes to `loadgen run`.
+#
+# Every flag takes a value but --replay and --heap-samples, which take none. --heap-samples passes
+# -heap-samples to `loadgen run`: the sampler then reads Dispatch's heap profile every 15 s inside
+# the window. It is off by default, since Dispatch writes that profile itself, so the read is
+# charged to the CPU the step measures (README.md, "Why the harness reads no heap profile in the
+# window"); without it the heap columns of the tables show -.
+#
+# A --replay step replays the LINUX bundle (README.md, The replay) instead: stack.sh setup
+# (incremental; with --dispatch-commit, envoy-dispatch from that commit, a rev that names no commit
+# refused before anything starts), start, replay-get (the manifest's parts, default
+# replay-2026-10-26.json; nothing to do once done; LOADTEST_REPLAY_ISSUE names the issue they are
+# file artifacts of and is required, refused here before anything starts), replay-prepare (this
+# build's template, once per build) and reset --replay, then `loadgen run -source replay` with the
+# -replay-* flags: --rate, --reads, --read-mix, --uploads, --from, --to, --roster and --keys-file
+# are -replay-rate, -replay-reads, -replay-read-mix, -replay-uploads, -replay-from, -replay-to,
+# -replay-roster and -replay-keys-file. --events, --sessions, --requests and the other flags of
+# the generated load are refused; the synthetic seed and its migration check are not used.
+# Dispatch reaches Postgres directly (LOADTEST_PG_DIRECT=1) unless the environment sets
+# LOADTEST_PG_DIRECT; --gomaxprocs sets LOADTEST_GOMAXPROCS. The reset's replay/last-reset.json is
+# copied into the step directory.
+#
+# Dispatch (and the listener's latency proxy) are stopped when the step ends, pass or fail, so the
+# box is idle between steps; Postgres, the proxy, NATS and the listener keep running (stack.sh stop
+# stops them).
+#
+# One run at a time per LOADTEST_ROOT (common.sh): a run-step.sh or run-series.sh on a root that
+# another run holds is refused before it touches the stack. A step in which a stack process exited,
+# or whose commit rows (public.loadtest_event_commits) could not be read, fails: loadgen run exits
+# non-zero naming why, and so does this script; it still renders TABLES.md, where the row carries
+# the mark.
+#
+# A step that never opens its window leaves a record of that (README.md, "Run one step"): every
+# exit of this script before the window, whatever refuses it (a flag, the lock another run holds, a
+# step directory that already holds a step, the CPU checks, the build, the migration check, the
+# quiet-box gate, the reset, the GOMAXPROCS refusal, `loadgen run` ending before the window, a
+# signal), writes <step dir>.not-run.json beside the step directory (common.sh not_run_record): the
+# step's name and directory, the exit status, the refusal's own message and the last 40 lines the
+# step wrote. An attempt removes the record an earlier one left as it starts, and one that opens
+# its window leaves none. Only a call with no step name, or with a name that is not one, writes no
+# record.
+#
+# The quiet-box gate (common.sh wait_for_quiet_box; README.md, "A quiet box before each step"):
+# after the lock and the stack, while Dispatch is stopped, the step reads how busy the box is with
+# `loadgen box-busy`, the measure of meta.json's box_busy_before. Above LOADTEST_MAX_BUSY_BEFORE
+# (default 0.10) it waits for the box to go quiet, reading it every 30 s until its pauses add up to
+# LOADTEST_QUIET_WAIT seconds (default 900; each reading takes 5 s besides), and starts on the first
+# reading at or under the bar; `loadgen run` gets
+# every reading and the bar (-box-busy-gate, -box-busy-gate-max), which meta.json keeps beside the
+# step's own box_busy_before, read after the gate as before. A box still busy past the wait refuses
+# the step, and its not-run record carries every reading (box_busy_gate_readings), the bar
+# (box_busy_gate_max) and the wait (box_busy_gate_wait_s).
+#
+# A step whose generator sent more than a tenth over its schedule in a second of the window, or
+# recorded nothing scheduled of a kind it was to send, is set aside (README.md, "The set-aside
+# rule"): neither a pass nor a failure. This script says so first in its closing lines, and
+# TABLES.md says so before its first table; it exits 0 for it, as for a step that ran, so a series
+# goes on to its next step.
+#
+# LOADTEST_SERVER_CPUS and LOADTEST_GENERATOR_CPUS (common.sh, CPU pinning) pin the stack and
+# loadgen to two CPU lists. Before anything starts, a list taskset refuses, two lists that overlap,
+# a generator list that with the server list asks for more CPUs than the pod's CPU quota, a
+# LOADTEST_GOMAXPROCS (--gomaxprocs) other than the server list's CPU count and a runtime that
+# does not enforce the pin (gVisor) are refused; beside the server list under a quota, a generator
+# list that is unset or `auto` becomes the CPUs the quota leaves it, which this script names and
+# exports (common.sh generator_cpus). Dispatch's GOMAXPROCS is the server list's CPU
+# count when the list is set (common.sh gomaxprocs); meta.json records the GOMAXPROCS the running
+# Dispatch was started with, read back from its environment, and a step where it is not the list's
+# count is refused before its window opens (loadgen run), which this script says first.
+set -euo pipefail
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+stack=$here/stack.sh
+not_run_stack=$stack
+# shellcheck source=packages/envoy/loadtest/common.sh
+source "$here/common.sh"
+resolve_paths
+export LOADTEST_ENVOY_RTT=
+
+[ $# -ge 1 ] || usage
+name=$1
+shift
+case $name in
+  -h | --help) usage ;;
+  -* | "") die "the step name comes first, before the flags, not '$name'" ;;
+esac
+[[ $name =~ ^[A-Za-z0-9._-]+$ ]] || die "step name '$name' may hold only letters, digits, '.', '_' and '-'"
+
+replay=false
+for flag in "$@"; do
+  [ "$flag" = --replay ] && replay=true
+done
+
+out=$ROOT/runs/$name
+for ((i = 1; i <= $#; i++)); do
+  case ${!i} in
+    --replay | --heap-samples) ;;
+    --out)
+      i=$((i + 1))
+      if ((i <= $#)) && [ -n "${!i}" ]; then out=${!i}; fi
+      ;;
+    *) i=$((i + 1)) ;;
+  esac
+done
+out=$(realpath -m -- "$out")
+
+not_run_name=$name not_run_dir=$out not_run_file=$(not_run_record "$out")
+rm -f -- "$not_run_file"
+not_run_attempt=$(mktemp -d)
+export LOADTEST_DIE_FILE=$not_run_attempt/refusal
+exec > >(trap '' INT TERM HUP && exec tee -a -- "$not_run_attempt/output" 9>&-)
+not_run_tee_out=$!
+exec 2> >(trap '' INT TERM HUP && exec tee -a -- "$not_run_attempt/output" >&2 9>&-)
+not_run_tee_err=$!
+not_run_step_ours=false not_run_dispatch_up=false
+
+finish() {
+  local status=$? refusal="" opened=false exit_status=null reason lines i gate='{}'
+  set +e
+  [ ! -s "$LOADTEST_DIE_FILE" ] || refusal=$(<"$LOADTEST_DIE_FILE")
+  if $not_run_dispatch_up; then "$not_run_stack" stop dispatch envoy_proxy; fi
+  if $not_run_step_ours && window_start "$not_run_dir" >/dev/null; then opened=true; fi
+  exec >/dev/null 2>&1
+  for ((i = 0; i < 100; i++)); do
+    lock_pid_alive "$not_run_tee_out" || lock_pid_alive "$not_run_tee_err" || break
+    sleep 0.05
+  done
+  if $opened; then
+    rm -f -- "$not_run_file"
+  else
+    if ((status == 0)); then
+      reason="${0##*/} was stopped by a signal (SIGTERM, SIGINT or SIGHUP) before the window opened"
+    elif [ -n "$refusal" ]; then
+      exit_status=$status reason=$refusal
+    else
+      exit_status=$status
+      reason="${0##*/} exited $status before the window opened, with no refusal of its own: a command it ran failed (last_lines)"
+    fi
+    lines=$(tail -n 40 -- "$not_run_attempt/output")
+    ((${#QUIET_READINGS[@]} == 0)) ||
+      gate="{\"box_busy_gate_readings\":[$(quiet_readings ,)],\"box_busy_gate_max\":$QUIET_BAR,\"box_busy_gate_wait_s\":$QUIET_WAIT}"
+    mkdir -p -- "$(dirname -- "$not_run_file")" &&
+      jq -n --arg name "$not_run_name" --arg dir "$not_run_dir" --argjson status "$exit_status" \
+        --arg reason "$reason" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson gate "$gate" --arg lines "$lines" \
+        '{name: $name, step_dir: $dir, exit_status: $status, reason: $reason, at: $at} + $gate +
+          {last_lines: (if $lines == "" then [] else ($lines | split("\n")) end)}' >"$not_run_file.tmp" &&
+      mv -f -- "$not_run_file.tmp" "$not_run_file"
+  fi
+  rm -rf -- "$not_run_attempt"
+  exit "$status"
+}
+trap finish EXIT
+
+args=()
+have_events=false have_sessions=false have_requests=false
+manifest="" gomaxprocs="" dispatch_rev=""
+before_window=""
+while [ $# -gt 0 ]; do
+  flag=$1
+  if [ "$flag" = --replay ]; then
+    shift
+    continue
+  fi
+  if [ "$flag" = --heap-samples ]; then
+    args+=(-heap-samples)
+    shift
+    continue
+  fi
+  [ $# -ge 2 ] || die "$flag needs a value"
+  value=$2
+  shift 2
+  if [ "$flag" = --out ]; then
+    [ -n "$value" ] || die "--out needs a directory, not ''"
+    continue
+  fi
+  if [ "$flag" = --before-window ]; then
+    before_window=$(abs_file --before-window "$value")
+    [ -x "$before_window" ] || die "--before-window names $before_window, which is not executable"
+    continue
+  fi
+  if $replay; then
+    case $flag in
+      --events | --sessions | --requests | --duration | --grace | --event-mix | --route-mix | --human | --live | --editors | --editor-rate | --editor-docs)
+        die "$flag is not a replay flag: a --replay step sends the bundle's logged writes"
+        ;;
+      --rate | --reads | --read-mix | --uploads | --from | --to | --roster) flag=--replay-${flag#--} ;;
+      --keys-file)
+        flag=--replay-keys-file
+        value=$(abs_file --keys-file "$value")
+        ;;
+      --warmup | --rng-seed) ;;
+      --gomaxprocs)
+        [[ $value =~ ^[1-9][0-9]*$ ]] || die "--gomaxprocs '$value' is not a positive integer"
+        gomaxprocs=$value
+        continue
+        ;;
+      --dispatch-commit)
+        dispatch_rev=$value
+        continue
+        ;;
+      --manifest)
+        manifest=$(abs_file --manifest "$value")
+        continue
+        ;;
+      *) die "unknown flag '$flag'" ;;
+    esac
+  else
+    case $flag in
+      --events) have_events=true ;;
+      --sessions) have_sessions=true ;;
+      --requests) have_requests=true ;;
+      --duration | --warmup | --grace | --event-mix | --human | --live | --rng-seed | --xact-interval | --schedule | --recovery-ref-p99 | --live-stale | --restart-at | --mention-frac | --mentions) ;;
+      --editors | --editor-rate | --editor-docs) ;;
+      --live-resume)
+        case $value in
+          1) args+=(-live-resume) ;;
+          0) ;;
+          *) die "--live-resume takes 1 or 0, not '$value'" ;;
+        esac
+        continue
+        ;;
+      --envoy-rtt)
+        [[ $value =~ ^[0-9]+(\.[0-9]+)?(ns|us|ms|s|m)$ ]] || die "--envoy-rtt takes a duration such as 200ms, not '$value'"
+        LOADTEST_ENVOY_RTT=$value
+        continue
+        ;;
+      --route-mix) value=$(abs_file --route-mix "$value") ;;
+      *) die "unknown flag '$flag'" ;;
+    esac
+  fi
+  args+=("-${flag#--}" "$value")
+done
+if ! $replay; then
+  $have_events || die "--events is required (0 sends no writes)"
+  $have_sessions || die "--sessions is required"
+  $have_requests || die "--requests is required (0 sends no requests)"
+fi
+if [ -n "$dispatch_rev" ]; then
+  dispatch_commit=$(git -C "$SRC" rev-parse --verify --quiet "$dispatch_rev^{commit}" 2>/dev/null) ||
+    die "--dispatch-commit '$dispatch_rev' names no commit in $SRC"
+fi
+if $replay; then
+  [ -n "${LOADTEST_REPLAY_ISSUE:-}" ] ||
+    die "LOADTEST_REPLAY_ISSUE is required for a --replay step: set it to the issue the replay's parts are file artifacts of"
+fi
+[ -z "$gomaxprocs" ] || export LOADTEST_GOMAXPROCS=$gomaxprocs
+check_cpu_pinning
+
+lock_root "$ROOT"
+
+if [ -e "$out" ] && [ -n "$(ls -A -- "$out")" ]; then
+  die "$out already holds a step; remove it or name another step"
+fi
+not_run_step_ours=true
+
+started=$SECONDS
+if $replay; then
+  export LOADTEST_PG_DIRECT=${LOADTEST_PG_DIRECT-1}
+  [ -z "$dispatch_rev" ] || export LOADTEST_DISPATCH_COMMIT=$dispatch_commit
+  get_args=()
+  [ -z "$manifest" ] || get_args=(--manifest "$manifest")
+  "$stack" setup
+  "$stack" start
+  "$stack" replay-get "${get_args[@]}"
+  "$stack" replay-prepare
+  BUILD=$("$stack" build-info)
+elif $LOCK_INHERITED && [ -n "${LOADTEST_SERIES_BUILD:-}" ]; then
+  BUILD=$LOADTEST_SERIES_BUILD
+else
+  unset LOADTEST_SERIES_BUILD
+  prepare_stack
+fi
+read -r commit dirty <<<"$BUILD"
+
+wait_for_quiet_box
+gate_args=(-box-busy-gate "$(quiet_readings ,)" -box-busy-gate-max "$QUIET_BAR")
+
+mkdir -p -- "$out"
+box_busy=$(box_busy_reading)
+not_run_dispatch_up=true
+if $replay; then
+  "$stack" reset --replay "$out/dispatch.log"
+  cp -- "$ROOT/replay/last-reset.json" "$out/last-reset.json"
+  args=(-source replay -events 0 -requests 0 -replay-inputs "$ROOT/replay/bundle" "${args[@]}")
+else
+  "$stack" reset "$out/dispatch.log"
+fi
+if [ -n "$before_window" ]; then
+  bw_rc=0
+  "$before_window" "$out" || bw_rc=$?
+  if ((bw_rc != 0)); then
+    "$stack" stop dispatch envoy_proxy
+    not_run_dispatch_up=false
+    die "step $name refused before its window: --before-window script $before_window exited $bw_rc"
+  fi
+fi
+rc=0
+"$stack" loadgen run -name "$name" -out "$out" -build-commit "$commit" -build-dirty="$dirty" -box-busy-before "$box_busy" "${gate_args[@]}" "${args[@]}" || rc=$?
+"$stack" stop dispatch envoy_proxy
+not_run_dispatch_up=false
+cp -- "$ROOT/logs/listener.out" "$out/listener.log"
+cp -- "$ROOT/logs/nats.out" "$out/nats.log"
+[ -z "$LOADTEST_ENVOY_RTT" ] || cp -- "$ROOT/logs/envoy-proxy.out" "$out/envoy-proxy.log"
+
+set_aside_note() {
+  local why
+  why=$(jq -er '.set_aside.why // empty' "$out/summary.json" 2>/dev/null) || return 0
+  note "STEP $name IS SET ASIDE, neither a pass nor a failure: $why. Its rows describe the test bed, not Dispatch (summary.json set_aside, $out/arrivals.json); run it again where the generator keeps, and records, its schedule"
+}
+
+if ((rc != 0)); then
+  if why=$(gomaxprocs_refusal "$out/meta.json"); then
+    die "STEP $name IS REFUSED before its window opened, so nothing was measured: $why. stack.sh starts Dispatch with GOMAXPROCS at the list's CPU count unless a GOMAXPROCS line of LOADTEST_DISPATCH_ENV says otherwise (see $out/meta.json and $out/run.log)"
+  fi
+  [ -f "$out/summary.json" ] || die "step $name failed: loadgen run exited $rc before it wrote summary.json (its message above says why); see $out/run.log"
+  "$stack" loadgen tables "$out" || true
+  set_aside_note
+  die "step $name failed: loadgen run exited $rc (its message above says why); $out/TABLES.md holds the step's row for diagnosis; see $out/run.log"
+fi
+"$stack" loadgen tables "$out"
+set_aside_note
+note "step $name done in $((SECONDS - started)) s: $out"
