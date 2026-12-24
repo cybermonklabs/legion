@@ -117,6 +117,12 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	if err != nil {
 		return "", fmt.Errorf("put issue %s: %w", issue.Key, err)
 	}
+	if issue.DispatchRunEpoch > 0 {
+		if _, err := tx.Exec(ctx, `update issues set run_epoch = $2 where key = $1 and run_epoch is distinct from $2`,
+			issue.Key, issue.DispatchRunEpoch); err != nil {
+			return "", fmt.Errorf("bind the observed Dispatch run of %s: %w", issue.Key, err)
+		}
+	}
 	var gatewayKey string
 	if (!before.existed && writtenHigh) || raiseGatewaySeq {
 		target := GatewayClass{Issue: issue.Key}

@@ -106,23 +106,22 @@ func TestEngineRetirementKeepsDeliveryAndTeardownWithoutRelistingStaleStarts(t *
 					Status: status, RunEpoch: epoch, Revision: epoch, Mode: "a1", ModeEpoch: 1, Legion: true, AppliedEventSeq: epoch})
 				return err
 			}
-			queue := func(tx pgx.Tx, kind OutboxKind, body string, epoch int64) int64 {
+			queue := func(tx pgx.Tx, payload OutboxPayload) int64 {
 				t.Helper()
-				id, err := records.EnqueueID(ctx, tx, OutboxRow{Issue: issue, Kind: kind, Payload: []byte(body), NextAt: now, CreatedAt: now})
+				row, err := NewOutboxRow(issue, payload, now)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if epoch != 0 {
-					if _, err := tx.Exec(ctx, `update outbox set run_epoch = $2 where id = $1`, id, epoch); err != nil {
-						t.Fatal(err)
-					}
+				id, err := records.EnqueueID(ctx, tx, row)
+				if err != nil {
+					t.Fatal(err)
 				}
 				return id
 			}
 			var stale, teardown, delivery int64
 			legacy := func(tx pgx.Tx) {
-				teardown = queue(tx, OutboxKindIssueSuspend, `{"generation":1}`, 1)
-				delivery = queue(tx, OutboxKindDispatchMessage, `{"body":"Run stopped"}`, 1)
+				teardown = queue(tx, IssueSuspend{Tree: issue, Generation: 1, TreeGeneration: 1})
+				delivery = queue(tx, MessagePost{Body: "Run stopped"})
 			}
 			transact(func(tx pgx.Tx) error {
 				if err := project(tx, "in_progress", 1); err != nil {
@@ -133,7 +132,7 @@ func TestEngineRetirementKeepsDeliveryAndTeardownWithoutRelistingStaleStarts(t *
 					Generation: 1, Status: "in_progress", Phase: phase.Implementing}, PhaseCopy{Phase: phase.Implementing}); err != nil {
 					return err
 				}
-				stale = queue(tx, OutboxKindSupervise, `{"op":"start","generation":1}`, 1)
+				stale = queue(tx, SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleArchitect, Generation: 1})
 				if !typedFirst {
 					legacy(tx)
 				}
@@ -158,7 +157,7 @@ func TestEngineRetirementKeepsDeliveryAndTeardownWithoutRelistingStaleStarts(t *
 				if typedFirst {
 					legacy(tx)
 				}
-				late := queue(tx, OutboxKindRoleMessage, `{"role":"implementer","body":"Work from epoch one"}`, 0)
+				late := queue(tx, RoleMessage{Role: "legion-test-test-19-implementer", Body: "Work from epoch one"})
 				if _, claimed, err := records.ClaimRow(ctx, tx, late, now, time.Minute); err != nil || claimed {
 					t.Errorf("an old role message queued after the stop was retagged: claimed %t, error %v", claimed, err)
 				}

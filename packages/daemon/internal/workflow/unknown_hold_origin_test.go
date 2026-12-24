@@ -119,7 +119,8 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 
-	wayBacks := []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
+	wayBacks := []int{outboxEpochScopeMigration, engineRunEpochMigration, noRoundCountMigration, signOffTimeMigration,
+		generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
 	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
 		if err != nil {
@@ -142,8 +143,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 
 	if applied, err := st.Migrate(t.Context()); err != nil || applied != len(wayBacks) {
-		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children, the legacy reviewer runs, the generation bounds, the sign-off moment and the round counts' drop again",
-			applied, err, len(wayBacks))
+		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed", applied, err, len(wayBacks))
 	}
 	for _, key := range keys {
 		writtenOver(t, pool, engine, key)

@@ -456,6 +456,10 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		r.holdForRelease(ctx, row)
 		return nil
 	}
+	if row.RunScoped() && r.engineProjectionReady != nil && !r.engineProjectionReady() {
+		r.settle(ctx, row, errEngineProjectionUnavailable)
+		return nil
+	}
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
 	err := r.execute(ctx, row)
 	ended := r.nowFor(row.Kind)

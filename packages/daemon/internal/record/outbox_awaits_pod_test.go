@@ -17,10 +17,10 @@ const (
 	podWaitText  = pods.StartWaitsForPodPrefix + "checker of LEGION-208, in the pod pod-1: the pod was built before the issue's plan named checker"
 )
 
-func podWaitStart(t *testing.T, role claim.Role, task string, nextAt time.Time) OutboxRow {
+func podWaitStart(t *testing.T, issue Issue, role claim.Role, task string, nextAt time.Time) OutboxRow {
 	t.Helper()
-	row, err := NewOutboxRow(podWaitIssue, SuperviseRequest{Op: "start", Tree: podWaitIssue, Role: role, Phase: phase.Implementing,
-		Generation: 1, Task: task}, nextAt)
+	row, err := NewOutboxRow(issue.Key, SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Phase: phase.Implementing,
+		Generation: issue.Generation, Task: task}, nextAt)
 	if err != nil {
 		t.Fatalf("build the start of %s: %v", role, err)
 	}
@@ -46,17 +46,17 @@ func awaitsPodSince(t *testing.T, tx pgx.Tx, id int64) *time.Time {
 	return since
 }
 
-func queueWaitingChecker(t *testing.T, records *Postgres, tx pgx.Tx, at time.Time) int64 {
+func queueWaitingChecker(t *testing.T, records *Postgres, tx pgx.Tx, at time.Time) (int64, Issue) {
 	t.Helper()
 	ctx := context.Background()
-	seedAt(t, tx, issueFixture(podWaitIssue), phase.Implementing)
-	id, err := records.EnqueueID(ctx, tx, podWaitStart(t, "checker", "Check the change.", at))
+	issue := seedAt(t, tx, issueFixture(podWaitIssue), phase.Implementing)
+	id, err := records.EnqueueID(ctx, tx, podWaitStart(t, issue, "checker", "Check the change.", at))
 	must(t, err)
 	triedOnce(t, records, tx, id, at, podWaitText, &at)
 	if since := awaitsPodSince(t, tx, id); since == nil || !since.Equal(at) {
 		t.Fatalf("the checker's start that waits for its pod records its wait from %v, want %s", since, at)
 	}
-	return id
+	return id, issue
 }
 
 func TestRetryOutboxRecordsAWaitForThePodInItsOwnColumn(t *testing.T) {
@@ -73,7 +73,7 @@ func TestRetryOutboxRecordsAWaitForThePodInItsOwnColumn(t *testing.T) {
 		}
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		id := queueWaitingChecker(t, records, tx, first)
+		id, _ := queueWaitingChecker(t, records, tx, first)
 
 		second := first.Add(time.Minute)
 		triedOnce(t, records, tx, id, second, podWaitText, &second)
@@ -116,10 +116,10 @@ func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
 	first := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	second := first.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
-		seedAt(t, tx, issueFixture(podWaitIssue), phase.Implementing)
+		issue := seedAt(t, tx, issueFixture(podWaitIssue), phase.Implementing)
 		ids := map[claim.Role]int64{}
 		for _, role := range []claim.Role{"critic", "checker", claim.RoleTester} {
-			id, err := records.EnqueueID(ctx, tx, podWaitStart(t, role, "Do the step.", first))
+			id, err := records.EnqueueID(ctx, tx, podWaitStart(t, issue, role, "Do the step.", first))
 			must(t, err)
 			ids[role] = id
 		}
@@ -171,15 +171,15 @@ func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
 		_, err = records.StartRun(ctx, tx, current.Ref.Task(),
 			current.Ref.Place().TaskPlace(), runStart(current.Ref.Place(), second, at))
 		must(t, err)
-		unnamed, err := records.EnqueueID(ctx, tx, podWaitStart(t, claim.RoleImplementer, "Do the step.", at))
+		unnamed, err := records.EnqueueID(ctx, tx, podWaitStart(t, seeded, claim.RoleImplementer, "Do the step.", at))
 		must(t, err)
 		row, err := NewOutboxRow(podWaitIssue, SuperviseRequest{Op: "start", Tree: podWaitIssue, Role: claim.RoleImplementer,
-			Phase: phase.Implementing, Generation: 1, Task: "Do the second agent's step.", Claim: second}, at)
+			Phase: phase.Implementing, Generation: seeded.Generation, Task: "Do the second agent's step.", Claim: second}, at)
 		must(t, err)
 		named, err := records.EnqueueID(ctx, tx, row)
 		must(t, err)
 		ownRow, err := NewOutboxRow(podWaitIssue, SuperviseRequest{Op: "start", Tree: podWaitIssue, Role: claim.RoleImplementer,
-			Phase: phase.Implementing, Generation: 1, Task: "Do the role's own step again.", Claim: own}, at)
+			Phase: phase.Implementing, Generation: seeded.Generation, Task: "Do the role's own step again.", Claim: own}, at)
 		must(t, err)
 		ownNamed, err := records.EnqueueID(ctx, tx, ownRow)
 		must(t, err)

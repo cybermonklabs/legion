@@ -19,7 +19,7 @@ type OutboxKind string
 const (
 	OutboxKindDispatchStatus           OutboxKind = "dispatch_status"
 	OutboxKindDispatchMessage          OutboxKind = "dispatch_message"
-	OutboxKindEngineRequest           OutboxKind = "engine_request"
+	OutboxKindEngineRequest            OutboxKind = "engine_request"
 	OutboxKindEngineRunStop            OutboxKind = "engine_run_stop"
 	OutboxKindNotice                   OutboxKind = "notice"
 	OutboxKindControllerNotice         OutboxKind = "controller_notice"
@@ -299,6 +299,11 @@ type OutboxRow struct {
 	StateAt        time.Time
 	StateTx        int64
 	FirstPublish   *FirstPublish
+	runScoped      bool
+	runEpoch       *int64
+	runGeneration  uint64
+	runClaim       claim.Token
+	retroStart     bool
 }
 
 type FirstPublish struct {
@@ -315,7 +320,9 @@ func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (Outbox
 	if err != nil {
 		return OutboxRow{}, fmt.Errorf("encode outbox payload: %w", err)
 	}
-	return OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: encoded, NextAt: nextAt}, nil
+	row := OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: encoded, NextAt: nextAt}
+	row.scopeRun(payload)
+	return row, nil
 }
 
 func DecodeOutboxPayload(row OutboxRow) (OutboxPayload, error) {

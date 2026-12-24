@@ -35,6 +35,7 @@ func TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt(t *testing.T)
 	exec(`update claims set session_agent = 'key:a' where token = 'legion-legion-legion-208-implementer'`)
 
 	const start = `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","entry":2,"task":"Build it.","agent":"key:a"}`
+	rollBackRunEpoch(t, store)
 	exec(wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
 	exec(wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
 	exec(wayBackOf(t, generationBoundsVersion, generationBoundsRelease))
@@ -43,8 +44,8 @@ func TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt(t *testing.T)
 	checkWayBackTakesKeyOff(t, store, claimSessionAgentVersion, claimSessionAgentRelease, "agent", start,
 		[]droppedColumn{{"claims", "session_agent"}})
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward: %v", err)
+	if applied, err := store.Migrate(ctx); err != nil || applied != 8 {
+		t.Fatalf("roll forward: applied %d migrations, %v; want eight", applied, err)
 	}
 	if got := rowsAsText(t, store, `select concat(token, '=', session_agent) from claims order by token`); !reflect.DeepEqual(got,
 		[]string{"legion-legion-legion-208-implementer=", "legion-legion-legion-209-implementer="}) {

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -948,6 +950,65 @@ func TestEngineRunStopReachesSiblingBesideBlockedLifecycleWork(t *testing.T) {
 			testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the sibling's process to stop before the blocked call returns", func() bool {
 				for _, call := range tree.rt.Calls() {
 					if call.Method == "Release" && call.Released.Claim == sibling.Claim && call.Released.Locator != nil {
+						return true
+					}
+				}
+				return false
+			})
+		})
+	}
+}
+
+func TestEngineSnapshotWakesTheStopLaneBeforeTheSweep(t *testing.T) {
+	for _, path := range []string{"boot", "gap"} {
+		t.Run(path, func(t *testing.T) {
+			tree := startLaneTree(t, nil)
+			ctx := t.Context()
+			token := mustClaimToken(t, tree.root.Key, claim.RoleImplementer)
+			session := "old-process"
+			loc, err := tree.rt.Spawn(ctx, runtime.SpawnSpec{Claim: token, Role: claim.RoleImplementer, Generation: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedSessionClaim(t, tree.pool, string(token), "legion", tree.root.Key, tree.root.Key, session)
+			if _, err := tree.pool.Exec(ctx, `update claims set run_epoch=1 where token=$1`, token); err != nil {
+				t.Fatal(err)
+			}
+			sup := tree.runner.supervisor
+			c := supervise.Claim{Token: token, Role: claim.RoleImplementer, Issue: tree.root.Key, Tree: tree.root.Tree,
+				Project: "legion", Generation: 1, Session: session, State: supervise.StateIdle, Locator: &loc}
+			m, err := supervise.NewMachine(ctx, sup.deps, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sup.mu.Lock()
+			sup.add(token, m)
+			sup.mu.Unlock()
+			server := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, req *http.Request) {
+				if req.URL.Path != "/api/v2/engine/snapshot" {
+					t.Errorf("unexpected recovery read: %s", req.URL)
+					http.NotFound(out, req)
+					return
+				}
+				out.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(out, `{"project":"LEGION","watermark":5,"issues":[{"issue_key":%q,"status":"in_progress","revision":7,"run_epoch":2,"mode":"a1","mode_epoch":1,"legion":true,"created_at":%q}],"rank":{"ordered_keys":[]},"obligations":[],"session_requests":[],"plans":[],"architect_authority":[]}`,
+					tree.root.Key, tree.clock.Now().UTC().Format(time.RFC3339Nano))
+			}))
+			defer server.Close()
+			w := &workflowRuntime{pool: tree.pool, records: tree.runner.records, dispatchProject: "LEGION",
+				outbox: tree.runner, now: tree.clock.Now, dispatch: dispatch.New(server.URL, 1, server.Client().Transport)}
+			if path == "boot" {
+				_, err = w.loadEngineSnapshot(ctx, 5)
+			} else {
+				cursor := int64(1)
+				err = w.recoverEngineGap(ctx, &cursor, 1, 5)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the old process to stop without an outbox sweep", func() bool {
+				for _, call := range tree.rt.Calls() {
+					if call.Method == "Release" && call.Released.Claim == token {
 						return true
 					}
 				}

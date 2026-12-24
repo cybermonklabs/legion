@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 type EngineRunStop struct {
@@ -34,15 +35,21 @@ const a1CloseKeepsClaim = `coalesce(
 // RetireEngineRuns uses the committed projection in this transaction. It writes process stops
 // with the ending attempts so a restart cannot lose a stop between recording it and acting on it.
 // An empty issue applies the boot snapshot to the project; an event names just its own issue.
-func RetireEngineRuns(ctx context.Context, tx pgx.Tx, queue engineRequestQueue, project, issue string, at time.Time) error {
+func RetireEngineRuns(ctx context.Context, tx pgx.Tx, queue engineRequestQueue, project, issue string, at time.Time, wake ...func(string)) error {
 	if _, err := tx.Exec(ctx, `with bound as (
 		update issues d set run_epoch = i.run_epoch from engine_issues i
 		where i.project = $1 and i.issue_key = d.key and ($2 = '' or i.issue_key = $2) and d.run_epoch is null
-		  and i.run_epoch = 1 and i.mode = 'a1'
-		returning d.key, d.generation, d.run_epoch
+		  and (i.revision = d.last_dispatch_seq or (i.run_epoch = 1 and i.revision >= d.last_dispatch_seq)
+		       or ($2 = '' and i.revision >= d.last_dispatch_seq))
+		returning d.key, d.generation, d.tree_generation, d.run_epoch,
+			(i.run_epoch = 1 or i.revision = d.last_dispatch_seq) as known
+	), claim_binding as (
+		update claims c set run_epoch = b.run_epoch from bound b
+		where c.issue = b.key and c.serving_generation in (b.generation, b.tree_generation) and c.run_epoch is null and b.known
 	)
-	update claims c set run_epoch = b.run_epoch from bound b
-	where c.issue = b.key and c.serving_generation = b.generation and c.run_epoch is null`, project, issue); err != nil {
+	update outbox o set run_epoch = case when b.known then b.run_epoch else 0 end
+	from bound b where o.issue = b.key and o.run_scoped and o.run_epoch is null
+	  and o.run_generation in (b.generation, b.tree_generation)`, project, issue); err != nil {
 		return err
 	}
 	rows, err := tx.Query(ctx, `with attempts as (
@@ -90,6 +97,9 @@ func RetireEngineRuns(ctx context.Context, tx pgx.Tx, queue engineRequestQueue, 
 		if _, err := queue.EnqueueID(ctx, tx, row); err != nil {
 			return err
 		}
+		if len(wake) != 0 {
+			pg.OnCommit(ctx, func() { wake[0](v.issue) })
+		}
 	}
 	if _, err := tx.Exec(ctx, `update declared_waits w set state = 'superseded'
 		from engine_issues i where i.project = $1 and i.issue_key = w.issue_key
@@ -104,8 +114,7 @@ func RetireEngineRuns(ctx context.Context, tx pgx.Tx, queue engineRequestQueue, 
 		)
 		delete from outbox o using engine_issues i
 		where i.project = $1 and i.issue_key = o.issue and ($2 = '' or i.issue_key = $2)
-		  and ((coalesce(o.run_epoch, 0) < i.run_epoch and not daemon_outbox_epoch_current(o.kind, o.payload, o.run_epoch,
-		           i.run_epoch, i.mode, i.status, i.a1_close_epoch))
+		  and ((o.run_scoped and o.run_epoch < i.run_epoch and not (`+outboxCurrentInProjection+`))
 		       or exists (select 1 from stopped where outbox_id = o.id))`, project, issue, at)
 	return err
 }
@@ -152,14 +161,16 @@ func restoreA1BacklogCursor(ctx context.Context, tx pgx.Tx, issue string, oldGen
 	return err
 }
 
-func CarryReturningA1Backlog(ctx context.Context, tx pgx.Tx, records Store, issue Issue, skipCursor bool) (bool, error) {
+func CarryReturningA1Backlog(ctx context.Context, tx pgx.Tx, records Store, issue Issue, revision, runEpoch int64, skipCursor bool) (bool, error) {
 	if issue.DispatchStatus != "backlog" || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
 	}
 	var advancing, ready *bool
-	if err := tx.QueryRow(ctx, `select e.run_epoch > coalesce(i.run_epoch, 0), e.status <> '' and e.status <> all($2::text[])
+	if err := tx.QueryRow(ctx, `select e.run_epoch > coalesce(i.run_epoch, 0),
+		e.status <> '' and e.status <> all($2::text[]) and
+		(case when $3::bigint > 0 then e.run_epoch = $3 else e.revision >= $4::bigint end)
 		from issues i left join engine_issues e on e.issue_key = i.key and e.mode = 'a1'
-		where i.key = $1`, issue.Key, OutOfWorkflowStatuses).Scan(&advancing, &ready); err != nil {
+		where i.key = $1`, issue.Key, OutOfWorkflowStatuses, runEpoch, revision).Scan(&advancing, &ready); err != nil {
 		return false, fmt.Errorf("read the stopped A1 run of %s: %w", issue.Key, err)
 	}
 	if advancing == nil {
@@ -197,31 +208,4 @@ func ObserveA1Close(ctx context.Context, tx pgx.Tx, fact *engineevent.IssueStatu
 		  and w.issue = e.issue_key and w.write_id = $6 and w.a1_close_from_epoch = $2 - 1`,
 		fact.IssueKey, fact.RunEpoch, fact.Project, fact.Revision, fact.EventSeq, id)
 	return err
-}
-
-func ApplyA1CloseProof(ctx context.Context, tx pgx.Tx, proof []*engineevent.IssueStatusChangedEngine) error {
-	for _, fact := range proof {
-		if err := ObserveA1Close(ctx, tx, fact); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-type A1CloseCandidate struct {
-	Issue, WriteID string
-	FromEpoch      int64
-}
-
-func UnobservedA1Closes(ctx context.Context, db interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, project string) ([]A1CloseCandidate, error) {
-	rows, err := db.Query(ctx, `select w.issue, w.write_id::text, w.a1_close_from_epoch from status_write_ids w
-		left join engine_issues e on e.issue_key = w.issue and e.project = $1
-		where split_part(w.issue, '-', 1) = $1 and w.a1_close_from_epoch > 0
-		  and coalesce(e.run_epoch, 0) <= w.a1_close_from_epoch`, project)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[A1CloseCandidate])
 }

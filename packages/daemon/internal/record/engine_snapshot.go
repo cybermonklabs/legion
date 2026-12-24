@@ -37,17 +37,22 @@ func ReplaceEngineSnapshot(ctx context.Context, tx pgx.Tx, snapshot engineevent.
 			select * from jsonb_to_recordset(coalesce(nullif($3::jsonb, 'null'), '[]')) as i (
 				issue_key text, status text, revision bigint, run_epoch bigint, mode text, mode_epoch bigint,
 				mode_state text, legion boolean, eligible boolean, eligibility_revision bigint,
-				close_basis_holds boolean, basis_revision bigint, created_at timestamptz)
+				close_basis_holds boolean, basis_revision bigint, created_at timestamptz, a1_close_write_id text)
 		), removed as (
 			delete from engine_issues i where i.project = $1 and i.applied_event_seq <= $2
 			and not exists (select 1 from incoming where incoming.issue_key = i.issue_key)
 		)
 		insert into engine_issues (issue_key, project, status, revision, run_epoch, mode, mode_epoch,
-			mode_state, legion, eligible, eligibility_revision, close_basis_holds, basis_revision, created_at, applied_event_seq)
+			mode_state, legion, eligible, eligibility_revision, close_basis_holds, basis_revision, created_at, applied_event_seq, a1_close_epoch)
 		select issue_key, $1, status, revision, run_epoch, mode, mode_epoch,
-			mode_state, legion, eligible, eligibility_revision, close_basis_holds, basis_revision, created_at, $2 from incoming
+			mode_state, legion, eligible, eligibility_revision, close_basis_holds, basis_revision, created_at, $2,
+			case when mode = 'a1' and status = 'done' and exists (
+				select 1 from status_write_ids w where w.issue = incoming.issue_key and w.write_id::text = incoming.a1_close_write_id
+				and w.a1_close_from_epoch = incoming.run_epoch - 1)
+			then run_epoch end from incoming
 		on conflict (issue_key) do update set status = excluded.status, revision = excluded.revision,
 			run_epoch = excluded.run_epoch, mode = excluded.mode, mode_epoch = excluded.mode_epoch,
+			a1_close_epoch = coalesce(excluded.a1_close_epoch, case when excluded.run_epoch = engine_issues.a1_close_epoch then engine_issues.a1_close_epoch end),
 			mode_state = excluded.mode_state, legion = excluded.legion,
 			eligible = case when excluded.eligibility_revision >= engine_issues.eligibility_revision then excluded.eligible else engine_issues.eligible end,
 			eligibility_revision = greatest(excluded.eligibility_revision, engine_issues.eligibility_revision),

@@ -59,6 +59,14 @@ func TestA1BacklogReturnKeepsEachRunningCursorInTheNewEpoch(t *testing.T) {
 	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "epoch-todo", todo, admission.engine, admission); err == nil {
 		t.Fatal("the todo committed with a stopped epoch but no typed status")
 	}
+	projection("todo", 2, 2)
+	todo.RunEpoch = 3
+	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "epoch-todo", todo, admission.engine, admission); err == nil {
+		t.Fatal("the todo committed with the preceding run's active projection")
+	}
+	if got := issue(t, pool, root); got.Generation != 1 {
+		t.Fatalf("the lagging projection opened a new generation: %+v", got)
+	}
 	projection("todo", 2, 3)
 	move("todo", 3)
 	got := issue(t, pool, root)

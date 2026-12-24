@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/url"
 	"os/exec"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
@@ -54,6 +56,12 @@ func readOperatorIssueVerification(ctx context.Context, key string) (dispatch.Is
 	cmd := exec.CommandContext(ctx, "dispatch", "api", "--path", "/api/v1/issues/"+url.PathEscape(key)+"/results")
 	body, err := cmd.Output()
 	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			if detail := strings.TrimSpace(string(exit.Stderr)); detail != "" {
+				return dispatch.IssueResults{}, fmt.Errorf("dispatch api: %w: %s", err, terminalText(detail))
+			}
+		}
 		return dispatch.IssueResults{}, fmt.Errorf("dispatch api: %w", err)
 	}
 	var result dispatch.IssueResults
@@ -62,9 +70,14 @@ func readOperatorIssueVerification(ctx context.Context, key string) (dispatch.Is
 }
 
 func printStateVerification(ctx context.Context, out io.Writer, state api.State) {
-	current := state.Contract != nil && state.Contract.Caller == api.DaemonAPIVersion()
-	for _, issue := range state.Issues {
-		current = current || issue.RunEpoch != nil
+	current := state.Contract != nil && state.Contract.Caller >= api.EngineRunStateVersion()
+	if !current {
+		for _, issue := range state.Issues {
+			if issue.RunEpoch != nil {
+				current = true
+				break
+			}
+		}
 	}
 	if !current {
 		fmt.Fprintln(out, checksSummary(openChecks(state.Issues)))

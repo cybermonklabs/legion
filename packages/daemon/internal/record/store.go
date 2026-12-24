@@ -971,11 +971,17 @@ func pauseFreeClause(holds []pauseHold) string {
 
 func sqlText(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
-const outboxEpochFree = `case when not daemon_outbox_epoch_scoped(outbox.kind, outbox.payload) then true
-		else coalesce((select daemon_outbox_epoch_current(outbox.kind, outbox.payload, outbox.run_epoch,
-			i.run_epoch, i.mode, i.status, i.a1_close_epoch)
-			from engine_issues i where i.issue_key = outbox.issue and i.project = outbox.project),
-			outbox.run_epoch is null and outbox.kind <> 'engine_request') end`
+const outboxCurrentInProjection = `coalesce(
+	(o.run_epoch = i.run_epoch)
+	or (o.run_epoch = i.run_epoch - 1 and i.mode = 'a1' and i.status = 'done' and i.a1_close_epoch = i.run_epoch
+		and (o.retro_start or (o.kind <> 'supervise' and exists (
+			select 1 from claims c where c.token = o.run_claim and c.issue = i.issue_key and ` + a1CloseKeepsClaim + `)))), false)`
+
+const outboxEpochFree = `(not outbox.run_scoped or coalesce((
+		select ` + outboxCurrentInProjection + ` from engine_issues i
+		cross join lateral (select outbox.run_epoch, outbox.retro_start, outbox.kind, outbox.run_claim) o
+		where i.issue_key = outbox.issue and i.project = outbox.project),
+		outbox.run_epoch is null and outbox.kind <> 'engine_request'))`
 
 var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` and ` + outboxLaneFree + ` and ` + outboxPauseFree + ` and ` + outboxEpochFree
 

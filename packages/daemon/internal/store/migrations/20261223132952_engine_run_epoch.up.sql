@@ -38,18 +38,26 @@ alter table claims add column run_epoch bigint check (run_epoch >= 0),
 alter table outbox add column run_epoch bigint check (run_epoch >= 0);
 
 update issues i set run_epoch = e.run_epoch from engine_issues e
-where i.key = e.issue_key and e.run_epoch = 1 and e.mode = 'a1';
+where i.key = e.issue_key and (e.mode = 'a2' or e.run_epoch = 1 or e.revision = i.last_dispatch_seq);
 
 create function daemon_legacy_run_epoch(p_issue text, p_generation bigint) returns bigint
 language sql stable as $$
-    select case when i.generation = p_generation then i.run_epoch else 0 end
+    select case when i.generation = p_generation or coalesce(i.tree_generation, i.generation) = p_generation
+                then i.run_epoch else 0 end
       from issues i where i.key = p_issue
 $$;
 
 create function daemon_bind_issue_run_epoch() returns trigger language plpgsql as $$
 begin
     if tg_op = 'INSERT' or old.generation is distinct from new.generation then
-        select e.run_epoch into new.run_epoch from engine_issues e where e.issue_key = new.key;
+        if tg_op = 'UPDATE' then
+            new.run_epoch := null;
+        end if;
+        if new.run_epoch is null then
+            select e.run_epoch into new.run_epoch from engine_issues e
+             where e.issue_key = new.key and e.project = new.project
+               and (e.revision = new.last_dispatch_seq or (e.run_epoch = 1 and e.revision >= new.last_dispatch_seq));
+        end if;
     end if;
     return new;
 end

@@ -1,8 +1,13 @@
 package api
 
-// engineRunStateContract shows the Dispatch run an issue's daemon work serves. Older
-// readers still receive their historical generation and Dispatch mirrors on this route.
+// engineRunStateContract adds an issue's runEpoch and an attempt's runEpoch and cause.
+// State and issue records stop mirroring generation, ancestry, issue and task pull
+// requests and merge waits, check, productionChecks, and the checks, children, pull
+// requests, approvals and unread details in closeWait. Dispatch owns those facts.
+// A caller below the entry still receives the legacy fields.
 const engineRunStateContract = 20261223140911
+
+func EngineRunStateVersion() int { return entryNumber(engineRunStateContract) }
 
 func init() {
 	registerEntry(contractEntry{

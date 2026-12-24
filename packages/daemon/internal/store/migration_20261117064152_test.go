@@ -183,6 +183,7 @@ func (s rollBackStore) recordID(place string) string {
 
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
+	rollBackRunEpoch(s.t, s.store)
 	s.exec(wayBackOf(s.t, noRoundCountVersion, noRoundCountRelease))
 	s.exec(wayBackOf(s.t, generationBoundsVersion, generationBoundsRelease))
 	s.exec(wayBackOf(s.t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
@@ -193,8 +194,8 @@ func (s rollBackStore) wayBack() {
 
 func (s rollBackStore) rollForward() {
 	s.t.Helper()
-	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 6 {
-		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the six the way back re-armed", applied, err)
+	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 8 {
+		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the eight the way back re-armed", applied, err)
 	}
 }
 

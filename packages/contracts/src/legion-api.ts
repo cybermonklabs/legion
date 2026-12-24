@@ -621,6 +621,7 @@ const legionSubmittedReview = z.object({
   submittedAt: timestamp.optional(),
 });
 
+// State and issue records must still parse the legacy fields served below the engine-run-state entry.
 const legionIssue = z.object({
   key: nonEmptyString.optional(),
   generation: z.number().int().nonnegative().optional(),

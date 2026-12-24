@@ -20,6 +20,7 @@ type Issue struct {
 	Parent                *string
 	Phase                 phase.Phase
 	Generation            uint64
+	DispatchRunEpoch      int64
 	Status                string
 	Rank                  string
 	LingerUntil           *time.Time

@@ -22,11 +22,26 @@ const legacyReviewerRunsVersion = 20261210084214
 
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
+const engineRunEpochVersion = 20261223132952
+
+const outboxEpochScopeVersion = 20261223213027
+
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion,
-	AttestationBlockIdentityVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion, workerEventsFenceVersion}
+	AttestationBlockIdentityVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion, workerEventsFenceVersion,
+	engineRunEpochVersion, outboxEpochScopeVersion}
 
 func notOnMain(migration migrations.Migration) bool {
 	return slices.Contains(notOnMainVersions, migration.Version)
+}
+
+func rollBackRunEpoch(t *testing.T, store *Store) {
+	t.Helper()
+	if timesRecorded(t, store, outboxEpochScopeVersion) != 0 {
+		execAll(t, store, wayBackOf(t, outboxEpochScopeVersion, "the release that fences the outbox by run epoch"))
+	}
+	if timesRecorded(t, store, engineRunEpochVersion) != 0 {
+		execAll(t, store, wayBackOf(t, engineRunEpochVersion, "the release that binds legacy generations to run epochs"))
+	}
 }
 
 const stepRunsKey = `select string_agg(a.attname, ',' order by k.n) from pg_index i
