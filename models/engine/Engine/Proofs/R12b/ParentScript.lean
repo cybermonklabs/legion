@@ -1,8 +1,9 @@
 import Engine.Proofs.R12b.ParentHistory
+import Engine.Proofs.FairContinuation.Script
 
 namespace Engine.V7.Proofs.R12b.ParentTrace
 
-open Engine.V6 Contracts TimedFleet
+open Engine.V6 Contracts TimedFleet FairContinuation
 
 private def root : EscalationKey := ⟨0, 0⟩
 private def child : EscalationKey := ⟨1, 0⟩
@@ -135,13 +136,13 @@ theorem parentRunCausalInputs (merge : OpaqueMerge.State) (faulty : Bool) :
       cases faulty <;> parent_cases n <;> simp at received ⊢
       all_goals first | (cases received; rfl) | (cases received; cases specific)
   refine ⟨⟨native, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
-    sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, ?_⟩, ?_, ?_, ?_⟩
+    ?_, sampleScriptListed, sampleScriptOrdered, ?_⟩, ?_, ?_, ?_⟩
   · intro n id; rw [atEvent]; cases faulty <;> parent_cases n <;> simp [parentAfterPrefixEvent] <;> split <;> simp
   · intro n stop; rw [atEvent]; cases faulty <;> parent_cases n <;> simp [parentAfterPrefixEvent] <;> split <;> simp
   · intro n id seen
     simp only [Seen, atEvent] at seen
     cases faulty <;> parent_cases n <;> simp only [event, tailTimed] at seen <;> simp at seen
-    all_goals first | (cases seen; exact ⟨6, by decide, rfl⟩) | (split at seen <;> cases seen)
+    all_goals first | (subst id; exact ⟨6, by decide, rfl⟩) | (split at seen <;> cases seen)
   · intro n ask seen
     simp only [Seen, atEvent] at seen
     cases faulty <;> parent_cases n <;> simp only [event, tailTimed] at seen <;> simp at seen <;> split at seen <;> cases seen
@@ -155,9 +156,17 @@ theorem parentRunCausalInputs (merge : OpaqueMerge.State) (faulty : Bool) :
   · intro n req; rw [atSender]; cases faulty <;> parent_cases n <;> simp
   · intro n req; rw [atSender]; cases faulty <;> parent_cases n <;> simp
   · intro n req; rw [atSender]; cases faulty <;> parent_cases n <;> simp
-  · intro n e; rw [atOwner, atEvent]; parent_cases n <;> simp
+  · intro n e; rw [atOwner, atEvent]; cases faulty <;> parent_cases n <;> simp
   · intro n e; simp only [Seen, atOwner, atEvent]
     cases faulty <;> parent_cases n <;> simp <;> first | (intro h; cases h; simp) | trivial
+  · apply sampleScriptDelivers
+    intro n entry listed mandatory
+    by_cases optional : n = 25
+    · subst n
+      have same : Input.senderAccepted (.parent duty) = entry := Option.some.inj listed
+      subst entry
+      exact (mandatory trivial).elim
+    · simp [takes, optional]
   · rw [((parentRunBefore merge faulty).1 0 (by decide)).1]; cases faulty <;> rfl
   · intro n id seen
     rw [atEvent] at seen
@@ -212,7 +221,7 @@ theorem oneSlotOfMatchedTemporal (original : CertifiedOriginal Temporal ParentRe
   have bCapacity := (parentPairAtCapacity merge bInput).2
   have ⟨sameStates, sameMoves⟩ := parentCutRunsMatch merge
   have ⟨paid, omits⟩ := parentPairDistinguishesDuty merge
-  have matches : MatchedArrivals aInput bInput 18 true := by
+  have pairMatches : MatchedArrivals aInput bInput 18 true := by
     apply sampleScriptMatches
     · intro n earlier
       have different : n ≠ 25 := by omega
@@ -255,7 +264,7 @@ theorem oneSlotOfMatchedTemporal (original : CertifiedOriginal Temporal ParentRe
       · subst n; contradiction
       · first | exact equalAt n equal | exact (equalAt n equal).symm
   refine ⟨onlyParentFault, original, good, bad, aInput, bInput, 18, duty, aBoot, bBoot, aFit, bFit, rfl,
-    matches, causal, sameStates, sameMoves, aFair, bFair,
+    pairMatches, causal, sameStates, sameMoves, aFair, bFair,
     ⟨aCapacity, parentCutAcceptedChild merge false⟩, ⟨bCapacity, parentCutAcceptedChild merge true⟩,
     ⟨20, by decide, ?_⟩, omits, original good aInput aBoot aFit aFair,
     overdueWithoutDutyRefutesParentRemedy bCapacity.2.2.2.1 omits⟩

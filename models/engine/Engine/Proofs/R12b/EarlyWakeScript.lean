@@ -1,8 +1,9 @@
 import Engine.Proofs.R12b.EarlyDebt
+import Engine.Proofs.FairContinuation.Script
 
 namespace Engine.V7.Proofs.R12b.EarlyAnswerTrace
 
-open Engine.V6 Contracts TimedFleet
+open Engine.V6 Contracts TimedFleet FairContinuation
 
 private def root : EscalationKey := ⟨0, 0⟩
 private def grant : RuleRunner.RequestRef := .grant 3
@@ -127,31 +128,31 @@ theorem wakeFitsInputs (merge : OpaqueMerge.State) (faulty : Bool) : CausalInput
       all_goals first | (cases arrives; rfl) | (cases arrives; cases intake)
   refine ⟨⟨native, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, ?_⟩, ?_, ?_, ?_⟩
-  · intro n id; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> split <;> simp
-  · intro n stop; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> split <;> simp
+  · intro n id; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> try (split <;> simp)
+  · intro n stop; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> try (split <;> simp)
   · intro n id seen
     simp only [Seen, atEvent] at seen
     cases faulty <;> wake_cases n <;> simp only [labelsEvent, tailTimed] at seen <;> simp at seen
-    all_goals first | (cases seen; exact ⟨6, by decide, rfl⟩) | (cases seen; exact ⟨19, by decide, rfl⟩) |
+    all_goals first | (subst id; exact ⟨6, by decide, rfl⟩) | (subst id; exact ⟨19, by decide, rfl⟩) |
       (split at seen <;> cases seen)
   · intro n ask seen
     simp only [Seen, atEvent] at seen
     cases faulty <;> wake_cases n <;> simp only [labelsEvent, tailTimed] at seen <;> simp at seen
     all_goals first
-      | (cases seen; rw [((wakeRunBefore merge _).1 11 (by decide)).1]; exact ⟨_, rfl, rfl⟩)
+      | (subst ask; rw [((wakeRunBefore merge _).1 11 (by decide)).1]; exact ⟨_, rfl, rfl⟩)
       | (split at seen <;> cases seen)
   · intro n episode; simp only [Seen, atEvent]; cases faulty <;> wake_cases n <;>
-      simp only [labelsEvent, tailTimed] <;> simp <;> split <;> simp
-  · intro n episode; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> split <;> simp
-  · intro n id; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> split <;> simp
-  · intro n; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> split <;> simp
+      simp only [labelsEvent, tailTimed] <;> simp <;> try (split <;> simp)
+  · intro n episode; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> try (split <;> simp)
+  · intro n id; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> try (split <;> simp)
+  · intro n; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> try (split <;> simp)
   · intro n e; rw [atSender, atOwner, atEvent]; cases faulty <;> wake_cases n <;> simp
   · intro n req; rw [atSender]; wake_cases n <;> simp
   · intro n req; rw [atSender]; wake_cases n <;> simp
   · intro n req; rw [atSender]; wake_cases n <;> simp
   · intro n e; rw [atOwner, atEvent]; wake_cases n <;> simp
   · intro n e; simp only [Seen, atOwner, atEvent]
-    cases faulty <;> wake_cases n <;> simp <;> first | (intro h; cases h; simp) | trivial
+    cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> try (intro h; cases h; simp)
   · rw [((wakeRunBefore merge faulty).1 0 (by decide)).1]; cases faulty <;> rfl
   · intro n id arrives
     rw [atEvent] at arrives
@@ -194,11 +195,11 @@ theorem wakeComparisonOfTemporal (original : CertifiedOriginal Temporal replay)
     exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), rfl, rfl⟩
   have aFit := wakeFitsInputs merge false
   have bFit := wakeFitsInputs merge true
-  have matches : MatchedArrivals wakeOutside wakeOutside 12 true :=
+  have pairMatches : MatchedArrivals wakeOutside wakeOutside 12 true :=
     sampleScriptMatches (fun _ _ => rfl) (fun _ _ _ _ => rfl)
   have causal : CausalArrivals good bad wakeOutside wakeOutside := by and_intros <;> intros <;> rfl
   refine ⟨onlyWakeFault, original, good, bad, wakeOutside, wakeOutside, 12, (root, 2),
-    aBoot, bBoot, aFit, bFit, rfl, matches, causal, ?_, ?_, aFair, bFair,
+    aBoot, bBoot, aFit, bFit, rfl, pairMatches, causal, ?_, ?_, aFair, bFair,
     ⟨rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl⟩, ⟨13, by decide, rfl, rfl, rfl, ?_⟩,
     ⟨⟨13, by decide, ?_⟩, wakeMutantNeverWakes merge⟩,
     original good wakeOutside aBoot aFit aFair, wakeMutantRefutesReplay merge wakeOutside⟩
