@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  When a tester or reviewer fails a task already reworking the head they read, Legion
+  accepts the report without restarting that work. The worker of the task's last implementation
+  step gets the report in an Envoy message and in later task text for the same rework head.
+time: 2026-12-21T10:31:40Z
+custom:
+    Issue: INFRA-3570

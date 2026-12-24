@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The daemon treats an unreadable 404 from the Envoy listener's role lookup as a wait. The controller keeper logs it once per episode at Error with the HTTP status and keeps retrying. The sandbox runtime, NATS, intake and notifier each classify errors through one policy.
+time: 2026-12-02T05:51:40Z
+custom:
+  Issue: pr6556

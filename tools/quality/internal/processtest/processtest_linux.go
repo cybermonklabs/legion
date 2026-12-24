@@ -1,6 +1,5 @@
 //go:build linux
 
-// Package processtest owns the exact processes and readiness connections of cancellation tests.
 package processtest
 
 import (
@@ -22,7 +21,6 @@ import (
 
 const marker = "quality-session-test"
 
-// Member records an owned process's identity and its group/session at readiness.
 type Member struct {
 	PID, Group, Session int
 	start               string
@@ -34,8 +32,6 @@ type ready struct {
 	PID  int
 }
 
-// Fixture keeps control connections open until assertions finish. Closing them also stops a
-// helper whose readiness was never accepted: the parent kills and waits for its exact child.
 type Fixture struct {
 	t        *testing.T
 	root     string
@@ -55,13 +51,10 @@ func New(t *testing.T) *Fixture {
 	return f
 }
 
-// Args selects exactly one helper test, even if TestMain is absent from a build. Helpers never
-// start another copy when invoked without this marker and the exact -test.run selection.
 func (f *Fixture) Args(testName, mode string) []string {
 	return []string{"-test.run=^" + testName + "$", "--", marker, testName, f.listener.Addr().String(), "parent", mode, f.root}
 }
 
-// Wait returns only once both processes have reported their own PIDs after group/session setup.
 func (f *Fixture) Wait(t *testing.T) (parent, child Member) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -101,7 +94,6 @@ func (f *Fixture) Wait(t *testing.T) (parent, child Member) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Keep the identity before parsing readiness can fail, so Close can clean up safely.
 		m := Member{PID: r.PID, start: fields[19], handle: handle}
 		f.members = append(f.members, m)
 		m.Group, err = strconv.Atoi(fields[2])
@@ -122,8 +114,6 @@ func (f *Fixture) Wait(t *testing.T) (parent, child Member) {
 	return parent, child
 }
 
-// Close kills only recorded identities, never process names or the test runner's session. It
-// does not reap them: they are descendants of the command under test, not this test's children.
 func (f *Fixture) Close() {
 	_ = f.listener.Close()
 	for _, conn := range f.conns {
@@ -172,18 +162,29 @@ func Alive(t *testing.T, m Member) bool {
 	return live
 }
 
-func alive(m Member) (bool, error) {
+func stat(m Member) ([]string, error) {
 	fields, _, err := process.StatAfterComm("/proc", m.PID)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if len(fields) < 20 {
-		return false, fmt.Errorf("pid %d stat holds only %d fields after comm", m.PID, len(fields))
+		return nil, fmt.Errorf("pid %d stat holds only %d fields after comm", m.PID, len(fields))
 	}
-	return m.start != "" && fields[19] == m.start && fields[0] != "Z" && fields[0] != "X" && fields[0] != "x", nil
+	if m.start == "" || fields[19] != m.start {
+		return nil, nil
+	}
+	return fields, nil
+}
+
+func alive(m Member) (bool, error) {
+	fields, err := stat(m)
+	if err != nil || fields == nil {
+		return false, err
+	}
+	return fields[0] != "Z" && fields[0] != "X" && fields[0] != "x", nil
 }
 
 func WaitExited(t *testing.T, m Member) {
@@ -197,9 +198,56 @@ func WaitExited(t *testing.T, m Member) {
 	}
 }
 
-// Helper runs only in an exactly selected helper test. Each process writes its own PID/readiness
-// file, then announces it on its control connection. The child holds inherited stdout open until
-// killed or that connection is closed.
+func WaitReaped(t *testing.T, m Member) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		fields, err := stat(m)
+		if err != nil {
+			t.Fatalf("read owned pid %d: %v", m.PID, err)
+		}
+		if fields == nil {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("owned pid %d is still in /proc (state %s), want it reaped", m.PID, fields[0])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func WaitReparented(t *testing.T, m, leader Member) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		fields, err := stat(m)
+		if err != nil {
+			t.Fatalf("read owned pid %d: %v", m.PID, err)
+		}
+		if fields == nil {
+			t.Fatalf("owned pid %d is gone before it was reparented", m.PID)
+		}
+		parent, err := strconv.Atoi(fields[1])
+		if err != nil {
+			t.Fatalf("owned pid %d's parent %q is not a pid", m.PID, fields[1])
+		}
+		if parent != leader.PID {
+			grand, _, err := process.StatAfterComm("/proc", parent)
+			switch {
+			case errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH):
+			case err != nil || len(grand) < 2:
+				t.Fatalf("read pid %d's parent: %v, %v", parent, grand, err)
+			case grand[1] != strconv.Itoa(leader.PID):
+				return
+			}
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("owned pid %d is still in leader %d's tree (parent %s), want it reparented", m.PID, leader.PID, fields[1])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func Helper(t *testing.T) {
 	t.Helper()
 	for i, arg := range os.Args {
@@ -217,6 +265,19 @@ func Helper(t *testing.T) {
 }
 
 func helper(args []string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	if args[3] == "launcher" {
+		cmd := childCommand(exe, dir, args, "child")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		return cmd.Start()
+	}
 	conn, err := net.DialTimeout("tcp", args[2], 5*time.Second)
 	if err != nil {
 		return err
@@ -232,18 +293,14 @@ func helper(args []string) error {
 		_, _ = io.Copy(io.Discard, conn)
 		return nil
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
+	if args[4] == "orphan" {
+		if err := childCommand(exe, dir, args, "launcher").Run(); err != nil {
+			return err
+		}
+		_, _ = io.Copy(io.Discard, conn)
+		return nil
 	}
-	childArgs := append([]string(nil), args...)
-	childArgs[3] = "child"
-	cmd := exec.Command(exe, append([]string{"-test.run=^" + args[1] + "$", "--"}, childArgs...)...)
-	cmd.Dir, err = os.Getwd()
-	if err != nil {
-		return err
-	}
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd := childCommand(exe, dir, args, "child")
 	switch args[4] {
 	case "group":
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -270,4 +327,13 @@ func helper(args []string) error {
 		<-done
 		return nil
 	}
+}
+
+func childCommand(exe, dir string, args []string, role string) *exec.Cmd {
+	childArgs := append([]string(nil), args...)
+	childArgs[3] = role
+	cmd := exec.Command(exe, append([]string{"-test.run=^" + args[1] + "$", "--"}, childArgs...)...)
+	cmd.Dir = dir
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd
 }

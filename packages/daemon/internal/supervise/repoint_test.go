@@ -1,13 +1,5 @@
 package supervise
 
-// A process the runtime reports StaleAddress — alive, but holding an address a process launched now
-// is not handed (LEGION-592: an address the daemon hands its processes moved, as the worker stream
-// does when the daemon restarts with advertise_host, bind with no advertise_host, or
-// worker_stream_port changed) — is not a death: these tests pin that the claim is relaunched at once
-// through the launch path a death uses (a Resume of its recorded session, or a Spawn when it has
-// none), that the stale observation itself is never charged though a relaunch the runtime refuses
-// is, and that a held suspension ends in a suspension instead.
-
 import (
 	"errors"
 	"testing"
@@ -17,13 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// A claim found at a stale address in any live state is relaunched at once, charged nothing — unlike
-// a death, which always charges a launch failure (TestAProcessFoundGoneIsRelaunchedAsTheSameSession).
-// One whose agent never registered (a first launch's launching, or shim_connected) has no session
-// to resume, so it is relaunched the way a death before registration is: a Spawn again (over its
-// existing Sandbox, under the Sandbox runtime). Every other is a Resume of its recorded session,
-// after the stale incarnation. Either way the relaunch is the next generation, and its agent
-// registers and is ready again.
 func TestAStaleAddressRelaunchesTheClaimChargingNothing(t *testing.T) {
 	t.Parallel()
 	for _, state := range liveStates {
@@ -54,20 +39,11 @@ func TestAStaleAddressRelaunchesTheClaimChargingNothing(t *testing.T) {
 	}
 }
 
-// Every replacement of a process that still runs and that nothing else asked to stop stops it
-// before its start (stopsFirst): a stale address, here the controller's role profile the
-// controller keeper reports on any runtime, a reviewer's moved head, the stall backstop and a
-// controller turn past its bound, beside the stale plugin
-// (TestAStalePluginRelaunchesTheClaimChargingNothing). The fake refuses a Resume over a process
-// nothing stopped, as the tmux runtime does once its stop grace is spent
-// (fake.Runtime.RefuseRunningPrevious), so the one resume each case asks for comes up only because
-// the replacement stopped the running process first, and nothing is charged.
 func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// up walks a claim to where the replacement is raised, and answers what raises it.
-		up func(*testing.T) (*harness, func())
+		up   func(*testing.T) (*harness, func())
 	}{
 		{"a stale address", func(t *testing.T) (*harness, func()) {
 			h := controllerUp(t)
@@ -128,12 +104,6 @@ func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t
 	}
 }
 
-// A stop-first replacement whose stop the runtime refuses goes straight on to its start: the
-// Sandbox runtime refuses at once the stop of a role whose launcher dials a stream this daemon has
-// moved from, a process it reports at a stale address, and its Resume replaces that pod. The
-// refusal is logged at Warn and is no failure of the launch: nothing is charged, the one Resume
-// follows over the process the stop could not reach, and the start that comes up leaves no
-// unconfirmed stop behind.
 func TestAStopFirstReplacementWhoseStopTheRuntimeRefusesGoesStraightOnToItsStart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -176,10 +146,6 @@ func TestAStopFirstReplacementWhoseStopTheRuntimeRefusesGoesStraightOnToItsStart
 	h.wantBudgets(Budgets{})
 }
 
-// A claim mid-launch — relaunching already, its shim not yet connected to this daemon at all —
-// found at a stale address is relaunched again, the same session once more: the runtime has no
-// notion of registration, so a stale pod is reported whatever state the claim's own machine is
-// in, and the machine must not wait for a hello that pod can never send.
 func TestAStaleAddressWhileLaunchingRelaunchesAgainChargingNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -200,9 +166,6 @@ func TestAStaleAddressWhileLaunchingRelaunchesAgainChargingNothing(t *testing.T)
 	h.wantState(StateReady)
 }
 
-// The stale observation is free, but the relaunch it starts is a launch like any other: one the
-// runtime refuses is a launch failure, tried again at once (launch). A death charges one more for
-// the death itself (TestAResumeTheRuntimeRefusesIsALaunchFailure); this charges only the refusal.
 func TestAStaleAddressWhoseRelaunchIsRefusedChargesThatLaunchFailure(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -216,10 +179,6 @@ func TestAStaleAddressWhoseRelaunchIsRefusedChargesThatLaunchFailure(t *testing.
 	h.wantCalls("Resume", 2)
 }
 
-// A process found at a stale address mid-turn is replaced mid-turn: that turn used the addresses
-// the process holds, and the relaunch ends it. The task goes back to waiting first (interrupted),
-// but unlike a death nothing is charged. A turn in flight is lost; the agent resumes from its last
-// saved turn once the relaunch registers.
 func TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -232,8 +191,8 @@ func TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
 
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{})
-	if p := h.pending(); !p.Interrupted || p.ID == sent || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the stale observation = %+v, want the task taken back, unconfirmed and interrupted", p)
+	if p := h.pending(); !p.Interrupted || p.ID != sent || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after the stale observation = %+v, want the task %s taken back, unconfirmed and interrupted", p, sent)
 	}
 	stored := h.store.load(testToken)
 	if stored.Pending == nil || stored.ServingGeneration != 0 {
@@ -241,17 +200,11 @@ func TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
 	}
 
 	h.relaunched()
-	if resent := h.wantPrompts(2)[1]; resent.DeliveryID == sent {
-		t.Fatalf("re-sent %+v under the id the stale process's turn ran under", resent)
+	if resent := h.wantPrompts(2)[1]; resent.DeliveryID != sent {
+		t.Fatalf("re-sent %+v, want the task under its id %s", resent, sent)
 	}
 }
 
-// A held suspension — the workflow asked to suspend a working claim, and the machine is waiting
-// for its turn to end before it acts — is not waited out for a process at a stale address, which
-// is replaced at once whatever it is doing (repoint), and whose turn may never report its end at
-// all when the address that moved is the worker stream's. The stale observation ends the hold as a
-// death does (endHeld): the claim is suspended at once and charged nothing, and no pod is launched
-// only to be suspended by the suspension's retry.
 func TestAStaleAddressWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -280,20 +233,11 @@ func TestAStaleAddressWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *test
 	}
 }
 
-// profileStale is the runtime finding the claim's process at the one address that leaves it
-// working, the role profile it was launched on (runtime.Observation.AfterTurn), as the Sandbox
-// runtime's address record and the controller keeper's claim_launches row report a switch of
-// `role_profile`.
 func profileStale(h *harness) RuntimeObservation {
 	return RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.StaleAddress, At: h.clock.Now(),
 		AfterTurn: true, Detail: "LEGION_ROLE_PROFILE legacy, now rebuilt"}}
 }
 
-// A process whose role profile alone moved keeps the turn it is in: the observation, and every
-// later one while the turn runs, changes nothing, takes no task back and relaunches nothing, and
-// the end of that turn relaunches it once, in its recorded session, charged nothing, as any stale
-// address is (holdRepoint, afterTurn). Every other stale address is replaced mid-turn
-// (TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing).
 func TestAStaleRoleProfileMidTurnRelaunchesOnlyAfterTheTurnEnds(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -324,8 +268,6 @@ func TestAStaleRoleProfileMidTurnRelaunchesOnlyAfterTheTurnEnds(t *testing.T) {
 	h.wantState(StateReady)
 }
 
-// A process whose role profile alone moved and that runs no turn is relaunched at once, as every
-// stale address is: nothing is left to wait for.
 func TestAStaleRoleProfileOutsideATurnRelaunchesAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, state := range []ClaimState{StateReady, StateIdle} {
@@ -342,8 +284,6 @@ func TestAStaleRoleProfileOutsideATurnRelaunchesAtOnce(t *testing.T) {
 	}
 }
 
-// A claim whose process goes while its relaunch waits for the turn drops the hold with that
-// process (letGo): nothing relaunches for a profile the next launch is handed anyway.
 func TestAStaleRoleProfileHeldForATurnIsDroppedWithItsProcess(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

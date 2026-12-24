@@ -1,0 +1,1181 @@
+{
+  "formats": [
+    {
+      "name": "absent",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "format": 1,
+      "status": "supported"
+    },
+    {
+      "name": "a Format key in another case, which names no format",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"Format\":\"x\"}",
+      "format": 1,
+      "status": "supported"
+    },
+    {
+      "name": "a FORMAT key of 0 beside format 1",
+      "body": "{\"format\":1,\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"FORMAT\":0}",
+      "format": 1,
+      "status": "supported"
+    },
+    {
+      "name": "one",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":1}",
+      "format": 1,
+      "status": "supported"
+    },
+    {
+      "name": "two",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":2}",
+      "format": 2,
+      "status": "unsupported"
+    },
+    {
+      "name": "future body",
+      "body": "{\"format\":2,\"sender\":false}",
+      "format": 2,
+      "status": "unsupported"
+    },
+    {
+      "name": "malformed supported",
+      "body": "{\"format\":1,\"sender\":{\"session_id\":\"ses_a\"}}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid format 0",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":0}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid format -1",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":-1}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid format 1.5",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":1.5}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid format \"1\"",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":\"1\"}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid format \"2\"",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":\"2\"}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid format null",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":null}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid format true",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":true}",
+      "status": "malformed"
+    },
+    {
+      "name": "JSON integer 1.0",
+      "body": "{\"format\":1.0,\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "format": 1,
+      "status": "supported"
+    },
+    {
+      "name": "JSON integer 1e0",
+      "body": "{\"format\":1e0,\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "format": 1,
+      "status": "supported"
+    },
+    {
+      "name": "JSON integer 10e-1",
+      "body": "{\"format\":10e-1,\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "format": 1,
+      "status": "supported"
+    },
+    {
+      "name": "higher exponent",
+      "body": "{\"format\":2e0}",
+      "format": 2,
+      "status": "unsupported"
+    },
+    {
+      "name": "large integer",
+      "body": "{\"format\":1e30}",
+      "format": 1e30,
+      "status": "unsupported"
+    },
+    {
+      "name": "unknown delivered keys",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\",\"extra\":1},\"extra\":1}",
+      "format": 1,
+      "status": "supported"
+    },
+    {
+      "name": "unknown root Format",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"Format\":2}",
+      "format": 1,
+      "status": "supported"
+    },
+    {
+      "name": "not envelope not JSON",
+      "body": "not JSON",
+      "status": "malformed"
+    },
+    {
+      "name": "not envelope null",
+      "body": "null",
+      "status": "malformed"
+    },
+    {
+      "name": "not envelope []",
+      "body": "[]",
+      "status": "malformed"
+    },
+    {
+      "name": "not envelope {}",
+      "body": "{}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid body 0",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"\"}}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid body 1",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":12}}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid body 2",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\",\"machine\":12}}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid body 3",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\",\"roles\":[12]}}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid body 4",
+      "body": "{\"event_id\":\"event\",\"source\":\"unknown\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid body 5",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":\"1\",\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid body 6",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":null,\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid body 7",
+      "body": "{\"event_id\":null,\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid body 8",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"role\":\"\"}",
+      "status": "malformed"
+    },
+    {
+      "name": "invalid body 9",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":null}",
+      "status": "malformed"
+    }
+  ],
+  "sender_base": [
+    ["event_id", "\"event\""],
+    ["source", "\"agent\""],
+    ["source_event_id", "\"source\""],
+    ["topic", "\"notifications.agent.INFRA.ses_b\""],
+    ["dedupe_key", "\"dedupe\""],
+    ["issued_at", "1"],
+    ["payload_summary", "\"message\""],
+    ["trace_id", "\"trace\""],
+    ["sender", "{\"session_id\":\"ses_a\"}"]
+  ],
+  "senders": [
+    {
+      "name": "sender",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "sender": "ses_a"
+    },
+    {
+      "name": "no sender",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\"}",
+      "sender": ""
+    },
+    {
+      "name": "not envelope not JSON",
+      "body": "not JSON",
+      "sender": ""
+    },
+    {
+      "name": "not envelope {}",
+      "body": "{}",
+      "sender": ""
+    },
+    {
+      "name": "not envelope {\"sender\":{\"session_id\":\"ses_a\"}}",
+      "body": "{\"sender\":{\"session_id\":\"ses_a\"}}",
+      "sender": ""
+    },
+    {
+      "name": "sender not a native id",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"a sender.with spaces\"}}",
+      "sender": "a sender.with spaces"
+    },
+    {
+      "name": "long sender",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}}",
+      "sender": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+    },
+    {
+      "name": "malformed supported",
+      "body": "{\"format\":1,\"sender\":{\"session_id\":\"ses_a\"}}",
+      "sender": ""
+    },
+    {
+      "name": "invalid format 0",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":0}",
+      "sender": ""
+    },
+    {
+      "name": "invalid format -1",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":-1}",
+      "sender": ""
+    },
+    {
+      "name": "invalid format 1.5",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":1.5}",
+      "sender": ""
+    },
+    {
+      "name": "invalid format \"1\"",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":\"1\"}",
+      "sender": ""
+    },
+    {
+      "name": "invalid format null",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":null}",
+      "sender": ""
+    },
+    {
+      "name": "invalid format true",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":true}",
+      "sender": ""
+    },
+    {
+      "name": "not envelope not JSON",
+      "body": "not JSON",
+      "sender": ""
+    },
+    {
+      "name": "not envelope null",
+      "body": "null",
+      "sender": ""
+    },
+    {
+      "name": "not envelope []",
+      "body": "[]",
+      "sender": ""
+    },
+    {
+      "name": "not envelope {}",
+      "body": "{}",
+      "sender": ""
+    },
+    {
+      "name": "invalid body 0",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"\"}}",
+      "sender": ""
+    },
+    {
+      "name": "invalid body 1",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":12}}",
+      "sender": ""
+    },
+    {
+      "name": "invalid body 2",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\",\"machine\":12}}",
+      "sender": ""
+    },
+    {
+      "name": "invalid body 3",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\",\"roles\":[12]}}",
+      "sender": ""
+    },
+    {
+      "name": "invalid body 4",
+      "body": "{\"event_id\":\"event\",\"source\":\"unknown\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "sender": ""
+    },
+    {
+      "name": "invalid body 5",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":\"1\",\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "sender": ""
+    },
+    {
+      "name": "invalid body 6",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":null,\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "sender": ""
+    },
+    {
+      "name": "invalid body 7",
+      "body": "{\"event_id\":null,\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "sender": ""
+    },
+    {
+      "name": "invalid body 8",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"role\":\"\"}",
+      "sender": ""
+    },
+    {
+      "name": "invalid body 9",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":null}",
+      "sender": ""
+    },
+    {
+      "name": "future",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":2}",
+      "sender": ""
+    },
+    {
+      "name": "issued_at 0",
+      "with": {
+        "issued_at": "0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "issued_at -0",
+      "with": {
+        "issued_at": "-0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "issued_at 1.0",
+      "with": {
+        "issued_at": "1.0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "issued_at 1e0",
+      "with": {
+        "issued_at": "1e0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "issued_at 1e3",
+      "with": {
+        "issued_at": "1e3"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "issued_at -1.0",
+      "with": {
+        "issued_at": "-1.0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "issued_at 1.00000000000000001",
+      "with": {
+        "issued_at": "1.00000000000000001"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "issued_at 1e-400",
+      "with": {
+        "issued_at": "1e-400"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "issued_at 1.5",
+      "with": {
+        "issued_at": "1.5"
+      },
+      "sender": ""
+    },
+    {
+      "name": "issued_at 9007199254740991",
+      "with": {
+        "issued_at": "9007199254740991"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "issued_at -9007199254740991",
+      "with": {
+        "issued_at": "-9007199254740991"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "issued_at 9007199254740992",
+      "with": {
+        "issued_at": "9007199254740992"
+      },
+      "sender": ""
+    },
+    {
+      "name": "issued_at -9007199254740992",
+      "with": {
+        "issued_at": "-9007199254740992"
+      },
+      "sender": ""
+    },
+    {
+      "name": "issued_at 9007199254740993",
+      "with": {
+        "issued_at": "9007199254740993"
+      },
+      "sender": ""
+    },
+    {
+      "name": "issued_at 9223372036854775807",
+      "with": {
+        "issued_at": "9223372036854775807"
+      },
+      "sender": ""
+    },
+    {
+      "name": "issued_at -9223372036854775808",
+      "with": {
+        "issued_at": "-9223372036854775808"
+      },
+      "sender": ""
+    },
+    {
+      "name": "issued_at 9223372036854775808",
+      "with": {
+        "issued_at": "9223372036854775808"
+      },
+      "sender": ""
+    },
+    {
+      "name": "issued_at 1e400",
+      "with": {
+        "issued_at": "1e400"
+      },
+      "sender": ""
+    },
+    {
+      "name": "issued_at null",
+      "with": {
+        "issued_at": "null"
+      },
+      "sender": ""
+    },
+    {
+      "name": "expires_at 0",
+      "with": {
+        "expires_at": "0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "expires_at 1.0",
+      "with": {
+        "expires_at": "1.0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "expires_at 1e0",
+      "with": {
+        "expires_at": "1e0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "expires_at -1.0",
+      "with": {
+        "expires_at": "-1.0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "expires_at 1.00000000000000001",
+      "with": {
+        "expires_at": "1.00000000000000001"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "expires_at 9007199254740991",
+      "with": {
+        "expires_at": "9007199254740991"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "expires_at -9007199254740991",
+      "with": {
+        "expires_at": "-9007199254740991"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "expires_at 9007199254740992",
+      "with": {
+        "expires_at": "9007199254740992"
+      },
+      "sender": ""
+    },
+    {
+      "name": "expires_at -9007199254740992",
+      "with": {
+        "expires_at": "-9007199254740992"
+      },
+      "sender": ""
+    },
+    {
+      "name": "expires_at 9223372036854775807",
+      "with": {
+        "expires_at": "9223372036854775807"
+      },
+      "sender": ""
+    },
+    {
+      "name": "expires_at -9223372036854775808",
+      "with": {
+        "expires_at": "-9223372036854775808"
+      },
+      "sender": ""
+    },
+    {
+      "name": "expires_at 9223372036854775808",
+      "with": {
+        "expires_at": "9223372036854775808"
+      },
+      "sender": ""
+    },
+    {
+      "name": "kept_at 0",
+      "with": {
+        "kept_at": "0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "kept_at 1.0",
+      "with": {
+        "kept_at": "1.0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "kept_at 1e0",
+      "with": {
+        "kept_at": "1e0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "kept_at -1.0",
+      "with": {
+        "kept_at": "-1.0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "kept_at 1.00000000000000001",
+      "with": {
+        "kept_at": "1.00000000000000001"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "kept_at 9007199254740991",
+      "with": {
+        "kept_at": "9007199254740991"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "kept_at -9007199254740991",
+      "with": {
+        "kept_at": "-9007199254740991"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "kept_at 9007199254740992",
+      "with": {
+        "kept_at": "9007199254740992"
+      },
+      "sender": ""
+    },
+    {
+      "name": "kept_at -9007199254740992",
+      "with": {
+        "kept_at": "-9007199254740992"
+      },
+      "sender": ""
+    },
+    {
+      "name": "kept_at 9223372036854775807",
+      "with": {
+        "kept_at": "9223372036854775807"
+      },
+      "sender": ""
+    },
+    {
+      "name": "kept_at -9223372036854775808",
+      "with": {
+        "kept_at": "-9223372036854775808"
+      },
+      "sender": ""
+    },
+    {
+      "name": "kept_at 9223372036854775808",
+      "with": {
+        "kept_at": "9223372036854775808"
+      },
+      "sender": ""
+    },
+    {
+      "name": "expects_reply false",
+      "with": {
+        "expects_reply": "false"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "expects_reply \"optional\"",
+      "with": {
+        "expects_reply": "\"optional\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "expects_reply \"required\"",
+      "with": {
+        "expects_reply": "\"required\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "expects_reply \"\\u006fptional\"",
+      "with": {
+        "expects_reply": "\"\\u006fptional\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "expects_reply \"none\"",
+      "with": {
+        "expects_reply": "\"none\""
+      },
+      "sender": ""
+    },
+    {
+      "name": "expects_reply null",
+      "with": {
+        "expects_reply": "null"
+      },
+      "sender": ""
+    },
+    {
+      "name": "expects_reply true",
+      "with": {
+        "expects_reply": "true"
+      },
+      "sender": ""
+    },
+    {
+      "name": "expects_reply \"\"",
+      "with": {
+        "expects_reply": "\"\""
+      },
+      "sender": ""
+    },
+    {
+      "name": "white space event_id",
+      "with": {
+        "event_id": "\"\\t\\n\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "white space source_event_id",
+      "with": {
+        "source_event_id": "\"\\t\\n\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "white space topic",
+      "with": {
+        "topic": "\"\\t\\n\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "white space dedupe_key",
+      "with": {
+        "dedupe_key": "\"\\t\\n\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "white space payload_summary",
+      "with": {
+        "payload_summary": "\"\\t\\n\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "white space trace_id",
+      "with": {
+        "trace_id": "\"\\t\\n\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "white space source_dedupe_key",
+      "with": {
+        "source_dedupe_key": "\"\\t\\n\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "white space role",
+      "with": {
+        "role": "\"\\t\\n\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "white space in_reply_to",
+      "with": {
+        "in_reply_to": "\"\\t\\n\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "white space supersedes",
+      "with": {
+        "supersedes": "\"\\t\\n\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "white space sender",
+      "with": {
+        "sender": "{\"session_id\":\" \"}"
+      },
+      "sender": " "
+    },
+    {
+      "name": "sender with white space around it",
+      "with": {
+        "sender": "{\"session_id\":\"\\tses_a\\n\"}"
+      },
+      "sender": "\tses_a\n"
+    },
+    {
+      "name": "unknown root Sender beside the sender",
+      "with": {
+        "Sender": "{\"session_id\":\"ses_b\"}"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "only an unknown root Sender",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"Sender\":{\"session_id\":\"ses_a\"}}",
+      "sender": ""
+    },
+    {
+      "name": "unknown Session_ID beside session_id",
+      "with": {
+        "sender": "{\"session_id\":\"ses_a\",\"Session_ID\":\"ses_b\"}"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "only an unknown Session_ID",
+      "with": {
+        "sender": "{\"Session_ID\":\"ses_a\"}"
+      },
+      "sender": ""
+    },
+    {
+      "name": "unknown root Source",
+      "with": {
+        "Source": "\"unknown\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "unknown root Format",
+      "with": {
+        "Format": "2"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "a required key in another case",
+      "body": "{\"Event_ID\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "sender": ""
+    },
+    {
+      "name": "unknown nested sender field",
+      "with": {
+        "sender": "{\"session_id\":\"ses_a\",\"future\":{\"value\":1}}"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "sender an array",
+      "with": {
+        "sender": "[]"
+      },
+      "sender": ""
+    },
+    {
+      "name": "repeated sender, the last counts",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_b\"},\"sender\":{\"session_id\":\"ses_a\"}}",
+      "sender": "ses_a"
+    },
+    {
+      "name": "repeated session_id, the last counts",
+      "with": {
+        "sender": "{\"session_id\":\"ses_b\",\"session_id\":\"ses_a\"}"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "repeated issued_at, the last invalid",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"issued_at\":\"1\"}",
+      "sender": ""
+    },
+    {
+      "name": "repeated issued_at, the last valid",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":\"1\",\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"issued_at\":1}",
+      "sender": "ses_a"
+    },
+    {
+      "name": "repeated format, the last 1",
+      "body": "{\"format\":2,\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":1}",
+      "sender": "ses_a"
+    },
+    {
+      "name": "repeated format, the last 2",
+      "body": "{\"format\":1,\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":2}",
+      "sender": ""
+    },
+    {
+      "name": "record of strings",
+      "with": {
+        "mention_dedupe_keys": "{\"ses_c\":\"key\"}"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "record value not a string",
+      "with": {
+        "mention_dedupe_keys": "{\"ses_c\":12}"
+      },
+      "sender": ""
+    },
+    {
+      "name": "record __proto__ key holding a number",
+      "with": {
+        "mention_dedupe_keys": "{\"__proto__\":12}"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "record keys apart by a lone surrogate",
+      "with": {
+        "mention_dedupe_keys": "{\"\\ud800\":12,\"\\ufffd\":\"key\"}"
+      },
+      "sender": ""
+    },
+    {
+      "name": "record keys apart by two lone surrogates",
+      "with": {
+        "mention_dedupe_keys": "{\"\\ud800\":12,\"\\ud801\":\"key\"}"
+      },
+      "sender": ""
+    },
+    {
+      "name": "record key in two spellings, the last counts",
+      "with": {
+        "mention_dedupe_keys": "{\"\\ud800\":12,\"\\uD800\":\"key\"}"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "record key escaped and raw, the last counts",
+      "with": {
+        "mention_dedupe_keys": "{\"\\ud83d\\ude00\":12,\"😀\":\"key\"}"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "escaped lone surrogate sender",
+      "with": {
+        "sender": "{\"session_id\":\"\\ud800\"}"
+      },
+      "sender": ""
+    },
+    {
+      "name": "escaped lone low surrogate sender",
+      "with": {
+        "sender": "{\"session_id\":\"\\udc00\"}"
+      },
+      "sender": ""
+    },
+    {
+      "name": "escaped reversed surrogates sender",
+      "with": {
+        "sender": "{\"session_id\":\"\\udc00\\ud800\"}"
+      },
+      "sender": ""
+    },
+    {
+      "name": "escaped surrogate pair sender",
+      "with": {
+        "sender": "{\"session_id\":\"\\ud83d\\ude00\"}"
+      },
+      "sender": "😀"
+    },
+    {
+      "name": "raw astral sender",
+      "with": {
+        "sender": "{\"session_id\":\"😀\"}"
+      },
+      "sender": "😀"
+    },
+    {
+      "name": "escaped replacement character sender",
+      "with": {
+        "sender": "{\"session_id\":\"\\ufffd\"}"
+      },
+      "sender": "�"
+    },
+    {
+      "name": "escaped backslash before u in the sender",
+      "with": {
+        "sender": "{\"session_id\":\"\\\\ud800\"}"
+      },
+      "sender": "\\ud800"
+    },
+    {
+      "name": "escaped lone surrogate outside the sender",
+      "with": {
+        "payload": "\"\\ud800\""
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "escaped lone surrogate in an unknown key",
+      "with": {
+        "\\ud800": "1"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "raw lone surrogate in the sender",
+      "with": {
+        "sender": "{\"session_id\":\"SPLICE\"}"
+      },
+      "splice": {
+        "at": "SPLICE",
+        "bytes": [237, 160, 128],
+        "units": [55296]
+      },
+      "sender": ""
+    },
+    {
+      "name": "raw lone surrogate outside the sender",
+      "with": {
+        "payload": "\"SPLICE\""
+      },
+      "splice": {
+        "at": "SPLICE",
+        "bytes": [237, 160, 128],
+        "units": [55296]
+      },
+      "sender": ""
+    },
+    {
+      "name": "invalid byte in the sender",
+      "with": {
+        "sender": "{\"session_id\":\"SPLICE\"}"
+      },
+      "splice": {
+        "at": "SPLICE",
+        "bytes": [255]
+      },
+      "sender": ""
+    },
+    {
+      "name": "invalid byte outside the sender",
+      "with": {
+        "payload": "\"SPLICE\""
+      },
+      "splice": {
+        "at": "SPLICE",
+        "bytes": [255]
+      },
+      "sender": ""
+    },
+    {
+      "name": "truncated UTF-8 in an unknown field",
+      "with": {
+        "extra": "\"SPLICE\""
+      },
+      "splice": {
+        "at": "SPLICE",
+        "bytes": [195]
+      },
+      "sender": ""
+    },
+    {
+      "name": "overlong encoding outside the sender",
+      "with": {
+        "payload": "\"SPLICE\""
+      },
+      "splice": {
+        "at": "SPLICE",
+        "bytes": [192, 175]
+      },
+      "sender": ""
+    },
+    {
+      "name": "byte order mark",
+      "body": "SPLICE{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"}}",
+      "splice": {
+        "at": "SPLICE",
+        "bytes": [239, 187, 191],
+        "units": [65279]
+      },
+      "sender": ""
+    },
+    {
+      "name": "format 1.0",
+      "with": {
+        "format": "1.0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "format 1e0",
+      "with": {
+        "format": "1e0"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "format 10e-1",
+      "with": {
+        "format": "10e-1"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "format 1.00000000000000001",
+      "with": {
+        "format": "1.00000000000000001"
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "format 2e0",
+      "with": {
+        "format": "2e0"
+      },
+      "sender": ""
+    },
+    {
+      "name": "format 1e30",
+      "with": {
+        "format": "1e30"
+      },
+      "sender": ""
+    },
+    {
+      "name": "format 1e400",
+      "with": {
+        "format": "1e400"
+      },
+      "sender": ""
+    },
+    {
+      "name": "an ignored field nested to depth 10000",
+      "with": {
+        "ignored": "NEST"
+      },
+      "nest": {
+        "at": "NEST",
+        "depth": 9999
+      },
+      "sender": "ses_a"
+    },
+    {
+      "name": "an ignored field nested to depth 10001",
+      "with": {
+        "ignored": "NEST"
+      },
+      "nest": {
+        "at": "NEST",
+        "depth": 10000
+      },
+      "sender": ""
+    }
+  ],
+  "refused_ids": [
+    {
+      "name": "invalid byte",
+      "bytes": [255],
+      "sender": "ses_a",
+      "source_stream_id": "n7Kd2pQwZr9xLmTa",
+      "source_seq": "1203",
+      "destination_subject": "notifications.agent.INFRA.ses_b",
+      "digest": "3fcccdc57222583a924140285e3226832205362fcfbdf73f4b5d03818bf2f45d"
+    },
+    {
+      "name": "truncated UTF8",
+      "bytes": [195],
+      "sender": "ses_a",
+      "source_stream_id": "n7Kd2pQwZr9xLmTa",
+      "source_seq": "1203",
+      "destination_subject": "notifications.agent.INFRA.ses_b",
+      "digest": "3fcccdc57222583a924140285e3226832205362fcfbdf73f4b5d03818bf2f45d"
+    },
+    {
+      "name": "surrogate encoding",
+      "bytes": [237, 160, 128],
+      "sender": "ses_a",
+      "source_stream_id": "n7Kd2pQwZr9xLmTa",
+      "source_seq": "1203",
+      "destination_subject": "notifications.agent.INFRA.ses_b",
+      "digest": "3fcccdc57222583a924140285e3226832205362fcfbdf73f4b5d03818bf2f45d"
+    },
+    {
+      "name": "overlong",
+      "bytes": [192, 175],
+      "sender": "ses_a",
+      "source_stream_id": "n7Kd2pQwZr9xLmTa",
+      "source_seq": "1203",
+      "destination_subject": "notifications.agent.INFRA.ses_b",
+      "digest": "3fcccdc57222583a924140285e3226832205362fcfbdf73f4b5d03818bf2f45d"
+    }
+  ]
+}
