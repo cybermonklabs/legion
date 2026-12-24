@@ -316,6 +316,22 @@ func (p *probeProcess) step(t *testing.T, at time.Time) {
 	}
 }
 
+func (p *probeProcess) armedBetween(t *testing.T, what string, from, to time.Time, n int) []time.Time {
+	t.Helper()
+	return testwait.Until(t, "the probe's clock to hold "+what, func() ([]time.Time, bool) {
+		p.requireRunning(t)
+		var armed []time.Time
+		for _, at := range p.clock(t).Armed {
+			if at.After(from) && at.Before(to) {
+				armed = append(armed, at)
+			}
+		}
+		count := len(armed)
+		slices.SortFunc(armed, time.Time.Compare)
+		return slices.CompactFunc(armed, time.Time.Equal), count >= n
+	})
+}
+
 func (p *probeProcess) scrape(t *testing.T) string {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.metrics+"/metrics", nil)
