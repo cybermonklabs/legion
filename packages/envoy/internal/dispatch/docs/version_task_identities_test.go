@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -27,13 +26,7 @@ func (r *rowsReturned) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.Tr
 	r.rows.Add(data.CommandTag.RowsAffected())
 }
 
-// A task's identity reads back only through the versions that still hold it. At version 40, a
-// task first written at version 38 reads its first page, versions 32 to 39, rather than all 39
-// earlier versions; a task held since version 2 reads back to version 2 across pages of 8, 16 and
-// the 15 left, every earlier version once. Version 20 is stored as a delta of version 21, as the
-// versions accessor stores an earlier version (versions.TextOf), and the walk reads its text through
-// that delta: a walk that reads the stored markdown alone stops at it, and dates steady from 21.
-func TestATaskIdentityReadsOnlyTheHistoryItWalks(t *testing.T) {
+func TestTaskIdentityReadsDoNotGrowWithVersionCount(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# Plan\n")
@@ -66,11 +59,12 @@ func TestATaskIdentityReadsOnlyTheHistoryItWalks(t *testing.T) {
 	traced := storetest.Traced(t, database.Pool, returned, nil)
 	const refKey = "DOC-1/plan"
 	for _, test := range []struct {
-		task, start string
-		rows        int64
+		version    int
+		task, want string
 	}{
-		{"fresh", "@38", 8},
-		{"steady", "@2", 39},
+		{9, "steady", "DOC-1/plan#steady@2"},
+		{40, "steady", "DOC-1/plan#steady@2"},
+		{40, "fresh", "DOC-1/plan#fresh@38"},
 	} {
 		var blocks []model.ArtifactBlock
 		for _, block := range listed {
@@ -79,17 +73,19 @@ func TestATaskIdentityReadsOnlyTheHistoryItWalks(t *testing.T) {
 			}
 		}
 		if len(blocks) != 1 {
-			t.Fatalf("version 40 lists %d blocks of %s, want 1", len(blocks), test.task)
+			t.Fatalf("fixture lists %d blocks of %s, want 1", len(blocks), test.task)
 		}
 		before := returned.rows.Load()
-		if err := AddVersionTaskIdentities(ctx, traced, artifactID, refKey, 40, blocks); err != nil {
-			t.Fatalf("identify %s: %v", test.task, err)
+		if err := AddVersionTaskIdentities(ctx, traced, artifactID, refKey, test.version, blocks); err != nil {
+			t.Fatalf("identify %s at version %d: %v", test.task, test.version, err)
 		}
-		if want := refs.BlockAddress(refKey, test.task) + test.start; blocks[0].BlockID != want {
-			t.Errorf("%s's block ID is %q, want %q", test.task, blocks[0].BlockID, want)
+		if blocks[0].BlockID != test.want {
+			t.Errorf("%s at version %d has block ID %q, want %q", test.task, test.version, blocks[0].BlockID, test.want)
 		}
-		if rows := returned.rows.Load() - before; rows != test.rows {
-			t.Errorf("identifying %s returned %d stored versions, want %d", test.task, rows, test.rows)
+		rows := returned.rows.Load() - before
+		t.Logf("version %d task %s: read %d rows", test.version, test.task, rows)
+		if rows > 1 {
+			t.Errorf("version %d task %s: read %d rows, want at most one", test.version, test.task, rows)
 		}
 	}
 }
