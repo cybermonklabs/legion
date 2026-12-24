@@ -2429,7 +2429,6 @@ func spawnPastTheBootTimeout(t *testing.T, g *rig, spec runtime.SpawnSpec) error
 	g.r.clock = fc
 	result := make(chan error, 1)
 	go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
-	awaitArmedAt(t, fc, "the repository cache's Service recheck", rigNow.Add(recheckInterval), func() bool { return len(result) > 0 })
-	fc.Advance(g.r.bootTimeout)
+	g.stepTo(fc, rigNow.Add(g.r.bootTimeout+time.Second), func() bool { return len(result) > 0 })
 	return testwait.Receive(t, "the launch", result)
 }
