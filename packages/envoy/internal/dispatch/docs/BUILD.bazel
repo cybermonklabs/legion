@@ -569,7 +569,10 @@ go_test(
     ],
     deadline = 300,  # keep
     embed = [":docs"],
-    env = {"GODEBUG": "checkfinalizers=1"},  # keep
+    env = {
+        "DISPATCH_TEST_POSTGRES_LOG": "postgres-$${@@//bazel/postgres:server}.log",
+        "GODEBUG": "checkfinalizers=1",
+    },  # keep
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres"],  # keep

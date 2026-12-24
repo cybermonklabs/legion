@@ -27,7 +27,6 @@ SERVICES = {
         env = {
             "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server",
             "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server",
-            "DISPATCH_TEST_POSTGRES_LOG": "postgres-$${@@//bazel/postgres:server}.log",
             "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server",
         },
         data = [],
