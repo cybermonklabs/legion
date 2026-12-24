@@ -216,6 +216,7 @@ const environmentKeys = [
   "LEGION_ROLE",
   "LEGION_ROLE_PROFILE",
   "LEGION_ISSUE",
+  "LEGION_ISSUE_MODE",
   "LEGION_WORKSPACE",
   "LEGION_STATE_DIR",
   "LEGION_SYSTEM_PROMPT_ARMS_FILE",
@@ -3080,6 +3081,26 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(steered(resumed)).toEqual([steeredReminder(STALL_REMINDER)]);
       expect(recorded(resumed)).toEqual([{ state: "active", count: 3, reported: false }]);
     });
+
+    test.each(["a1", "a2"] as const)(
+      "a resumed %s worker only gets a legacy phase reminder in A1",
+      async (mode) => {
+        process.env.LEGION_ISSUE_MODE = mode;
+        const resumed = await bootStalling({
+          branch: branchAt({ state: "open", count: 2, reported: false }),
+        });
+
+        for (const timer of resumed.timers) {
+          if (timer.delayMs === DEFAULT_STALL_LIMITS.resumeMs) await timer.callback();
+        }
+        expect(steered(resumed)).toEqual(mode === "a1" ? [steeredReminder(STALL_REMINDER)] : []);
+        expect(
+          daemonRequests(resumed.requests).filter(
+            (request) => request.path === "/legion/v1/claims/owed"
+          )
+        ).toHaveLength(mode === "a1" ? 1 : 0);
+      }
+    );
 
     test.each(["legion-workspace-recreated", "other-context-note"])(
       "an idle context-only %s message preserves the owed resume reminder",
@@ -8580,6 +8601,65 @@ describe("the stall watch the plugin's entry arms", () => {
     await hook(pane.handlers, "tool_execution_start")(stuckCall, context);
     anHourPasses();
   };
+
+  test.each(["a1", "a2"] as const)(
+    "a stalled %s worker only emits legacy watchdog effects in A1",
+    async (mode) => {
+      process.env.LEGION_ISSUE_MODE = mode;
+      shortLimits();
+      const ended: StallCall[] = [];
+      setLegionStallProcessesForTests(() => fakeProcesses(ended));
+      const key = `legion-stall:${stuckCall.toolCallId}`;
+      const topic = "notifications.role.legion-omp-repo-42-architect";
+      const publish = "/v1/messages/publish";
+      const pane = await bootPane({
+        role: "implementer",
+        sessionId: `ses_stall_${mode}`,
+        extraRoutes: (url) => {
+          if (url.pathname === "/legion/v1/claims/owed") {
+            return Response.json({ owes: false, work: "" });
+          }
+          if (url.pathname === publish) {
+            return Response.json({
+              event_id: "evt-stall",
+              source: "agent",
+              source_event_id: key,
+              topic,
+              dedupe_key: `publish.${key}`,
+              issued_at: 1,
+              payload_summary: "A worker's tool call has not returned.",
+              trace_id: "trace-stall",
+            });
+          }
+          return undefined;
+        },
+      });
+      expect(daemonRequests(pane.requests).map((request) => request.path)).toContain(
+        "/legion/v1/claims/register"
+      );
+      const notices = () => pane.requests.filter((request) => request.path === publish);
+      await callStarts(pane);
+      await loggedWarnings(async () => {
+        for (const tick of pane.intervals) tick();
+        await turn();
+        if (mode === "a1" || records(pane.entries).length > 0) {
+          await until("the stall watch's first recovery step", () =>
+            records(pane.entries).some((record) => record.kind === "step")
+          );
+        }
+      });
+
+      expect(notices().map((request) => request.body)).toEqual(
+        mode === "a1" ? [expect.objectContaining({ topic, idempotency_key: key })] : []
+      );
+      expect(ended.map((call) => call.toolCallId)).toEqual(
+        mode === "a1" ? [stuckCall.toolCallId] : []
+      );
+      expect(records(pane.entries).map((record) => record.kind)).toEqual(
+        mode === "a1" ? ["evidence", "step"] : []
+      );
+    }
+  );
 
   // If this test fails because it is brittle, delete it.
   test("the tool_call handler records the call's arguments and returns at once: it awaits nothing, blocks nothing and revises nothing", async () => {

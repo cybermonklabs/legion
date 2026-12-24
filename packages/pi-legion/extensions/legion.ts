@@ -544,8 +544,10 @@ export default function legionExtension(pi: PiApi): void {
       logger.error(refusal);
       exitProcess(1);
     }
-    armStallWatch(session);
-    context.setInterval(stallSweep, stallSweepMs(limits));
+    if (session.kind === "controller" || process.env.LEGION_ISSUE_MODE !== "a2") {
+      armStallWatch(session);
+      context.setInterval(stallSweep, stallSweepMs(limits));
+    }
     if (session.kind === "controller") {
       await controllerSession.handleSessionStart(context);
     } else {

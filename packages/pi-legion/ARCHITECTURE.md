@@ -24,8 +24,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   It answers only for a claimed role session or the claimed controller, so a `task` subagent cannot use it.
 
 - In A2 the tool posts a work report to Dispatch as the reporting pane's own session, with the request and attempt names from the launch.
-  Repeating a report after a lost answer sends the same request identifier and body.
-  A2 panes do not start A1 phase-reminder turns.
+  A2 panes do not start A1 phase-reminder turns or run the A1 stall watchdog.
 
 - A Legion session's skills are its row of `packages/pi-shared/src/role-skills.json`, with no profile selection, and pi-shared's model-invocation policy applied.
 
