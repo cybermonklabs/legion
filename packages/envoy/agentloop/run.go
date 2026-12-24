@@ -359,6 +359,9 @@ func newCaller(spec callSpec) (*caller, error) {
 		return nil, fmt.Errorf("agentloop: the request's input: %w", err)
 	}
 	messages := append(history, input...)
+	if kind == OpenAIChat {
+		messages = chatToolImages(messages)
+	}
 	var at []int
 	if spec.places {
 		for i, p := range inputAt {
