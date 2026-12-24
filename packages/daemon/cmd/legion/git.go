@@ -112,12 +112,13 @@ func gitBranchPushEnvironment(ctx context.Context, git string, args []string, su
 			return env
 		default:
 			arg = strings.TrimPrefix(arg, "+")
-			if _, to, explicit := strings.Cut(arg, ":"); explicit {
-				arg = to
-			}
-			if arg == "HEAD" || arg == "@" {
-				branch = arg
+			src, to, explicit := strings.Cut(arg, ":")
+			if !explicit && (src == "HEAD" || src == "@") {
+				branch = "HEAD"
 				continue
+			}
+			if explicit {
+				arg = to
 			}
 			if arg != credential.Branch && arg != "refs/heads/"+credential.Branch {
 				return env
@@ -125,7 +126,7 @@ func gitBranchPushEnvironment(ctx context.Context, git string, args []string, su
 			branch = credential.Branch
 		}
 	}
-	if branch == "" || branch == "HEAD" || branch == "@" {
+	if branch == "" || branch == "HEAD" {
 		cmd := exec.CommandContext(ctx, git, append(slices.Clone(args[:sub]), "symbolic-ref", "--short", "HEAD")...)
 		cmd.Env = env
 		if out, err := cmd.Output(); err == nil {

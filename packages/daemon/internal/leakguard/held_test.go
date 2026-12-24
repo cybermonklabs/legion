@@ -283,7 +283,6 @@ func TestTheReadOfWhatTheDestinationHoldsCarriesThePodsCredentialOnItsCommandLin
 	}
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, pathWith(bin),
 		"GIT_DIR="+filepath.Join(req.Dir, ".git"),
-		ghconfig.GitPushCredentialEnv+"=main",
 		"GIT_CONFIG_NOSYSTEM=0", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_CONFIG_GLOBAL="+global,
 		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.https://github.com.helper", "GIT_CONFIG_VALUE_0=!invented git-credential",
 		"GIT_CONFIG_PARAMETERS="+shQuote("credential.helper")+"="+shQuote("!invented git-credential"))
@@ -313,7 +312,6 @@ func TestTheReadOfWhatTheDestinationHoldsCarriesThePodsCredentialOnItsCommandLin
 		{"key0", "GIT_CONFIG_KEY_0", "unset"},
 		{"parameters", "GIT_CONFIG_PARAMETERS", "unset"},
 		{"gitdir", "GIT_DIR", "unset"},
-		{"pushcredential", ghconfig.GitPushCredentialEnv, "unset"},
 	} {
 		if read[entry.key] != entry.want {
 			t.Errorf("the read ran with %s %q, want %q", entry.variable, read[entry.key], entry.want)

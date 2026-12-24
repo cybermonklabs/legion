@@ -70,7 +70,8 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 				var readErr error
 				branch, readErr = r.branchPreparation(ctx, issue, role, token)
 				if readErr != nil {
-					refreshFailed(fmt.Errorf("read the branch preparation: %w", readErr))
+					r.log.Warn("tmux runtime: could not read branch preparation while refreshing the github credential",
+						"claim", token, "role", role, "err", readErr)
 					branch = ""
 				}
 			}

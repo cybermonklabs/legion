@@ -204,7 +204,9 @@ func TestAReviewingTaskWithoutImplementationPreparesBeforeReview(t *testing.T) {
 			if step.task != "join" || step.place != 1 || preparer.role != first {
 				t.Fatalf("the joining task's first step went to %s: %+v; want %s", preparer.token, step, first)
 			}
+			wantLaunches := 1
 			if first == claim.RoleReviewer {
+				wantLaunches = 2
 				earlier := r.stepOf("a", phase.Reviewing, 1)
 				if earlier.token != preparer.token || earlier.session != preparer.session {
 					t.Fatalf("joining task started in %s/%s, want the reviewer of the first input in %s/%s",
@@ -213,6 +215,9 @@ func TestAReviewingTaskWithoutImplementationPreparesBeforeReview(t *testing.T) {
 				if strings.Contains(step.text, reviewround.LaunchHeadLabel) {
 					t.Fatal("the branch preparation brief names the preceding task's recorded review head")
 				}
+			}
+			if got := launchesOfToken(r.rt, preparer.token); got != wantLaunches {
+				t.Fatalf("the claim %s had %d launches by the start of the join, want %d", preparer.token, got, wantLaunches)
 			}
 			launch := lastLaunch(t, r.rt, preparer.token)
 			if !launch.PhaseCommits.Commits || launch.ReviewHead != "" || r.openPullOf(step.branch) != 0 {

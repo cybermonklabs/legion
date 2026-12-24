@@ -60,12 +60,12 @@ func TestABranchPreparingWorkerUsesTheImplementAppThroughTheShippedWrappers(t *t
 			t.Fatal(err)
 		}
 	}
-	repointBranchPreparationWrapper(t, "git", gitShim,
+	leakguardtest.RepointedCopy(t, "git", gitShim, 0o700,
 		[2]string{"real=/usr/bin/git", "real=" + shellprefix.Literal(git)},
 		[2]string{"hooks=/opt/legion/githooks", "hooks=" + shellprefix.Literal(hooks)},
 		[2]string{"legion=/opt/legion/bin/legion", "legion=" + shellprefix.Literal(legion)},
 	)
-	repointBranchPreparationWrapper(t, "jj", jjShim,
+	leakguardtest.RepointedCopy(t, "jj", jjShim, 0o700,
 		[2]string{"real=/usr/local/bin/jj", "real=" + shellprefix.Literal(jj)},
 		[2]string{"wrapper=/opt/legion/bin/git", "wrapper=" + shellprefix.Literal(gitShim)},
 		[2]string{"legion=/opt/legion/bin/legion", "legion=" + shellprefix.Literal(legion)},
@@ -107,9 +107,11 @@ func TestABranchPreparingWorkerUsesTheImplementAppThroughTheShippedWrappers(t *t
 	mustRun(dir, git, "config", "credential.helper", workspace.GitHubCredentialHelper)
 	mustRun(dir, git, "config", "credential.useHttpPath", "true")
 	for _, tc := range []struct{ refspec, want string }{
+		{"HEAD", branch},
+		{"+HEAD", branch},
 		{"@", branch},
-		{"HEAD:HEAD", branch},
-		{"HEAD:@", branch},
+		{"HEAD:HEAD", ""},
+		{"HEAD:" + branch, branch},
 		{"HEAD:refs/heads/main", ""},
 	} {
 		args := []string{"-C", dir, "push", "origin", tc.refspec}
@@ -262,24 +264,6 @@ func TestABranchPreparingWorkerUsesTheImplementAppThroughTheShippedWrappers(t *t
 	}
 	if got := mustRun(dir, git, "ls-remote", "origin", joinRef); !strings.HasPrefix(got, third+"\t") {
 		t.Errorf("git ls-remote with the ordinary credential returned %q, want %s", got, third)
-	}
-}
-
-func repointBranchPreparationWrapper(t *testing.T, name, path string, replacements ...[2]string) {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", "docker", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := string(data)
-	for _, pair := range replacements {
-		if count := strings.Count(script, pair[0]); count != 1 {
-			t.Fatalf("docker/%s has %d copies of %s, want one", name, count, pair[0])
-		}
-		script = strings.Replace(script, pair[0], pair[1], 1)
-	}
-	if err := execfile.Write(path, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
 	}
 }
 

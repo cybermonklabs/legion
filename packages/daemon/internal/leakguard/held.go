@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -315,7 +314,7 @@ func heldReadInherits(base []string) func(name, value string) bool {
 		switch name {
 		case "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
 			"GIT_NAMESPACE", "GIT_OBJECT_DIRECTORY", "GIT_SHALLOW_FILE", "GIT_WORK_TREE",
-			"GIT_QUARANTINE_PATH", ghconfig.GitPushCredentialEnv:
+			"GIT_QUARANTINE_PATH":
 			return false
 		case "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
 			"ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",

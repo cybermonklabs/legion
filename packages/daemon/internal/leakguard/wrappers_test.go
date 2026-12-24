@@ -13,34 +13,14 @@ import (
 
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const wrapperDir = "../../docker"
-
 func wrapperCopy(t *testing.T, dir, name string, repointed ...[2]string) string {
 	t.Helper()
-	return RepointedCopy(t, name, filepath.Join(dir, name), 0o700, repointed...)
-}
-
-func RepointedCopy(t *testing.T, name, path string, mode os.FileMode, repointed ...[2]string) string {
-	t.Helper()
-	read, err := os.ReadFile(filepath.Join(wrapperDir, name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := string(read)
-	for _, pair := range repointed {
-		if !strings.Contains(script, pair[0]) {
-			t.Fatalf("docker/%s holds no %q to repoint", name, pair[0])
-		}
-		script = strings.Replace(script, pair[0], pair[1], 1)
-	}
-	if err := testexec.WriteFile(path, []byte(script), mode); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return leakguardtest.RepointedCopy(t, name, filepath.Join(dir, name), 0o700, repointed...)
 }
 
 func logging(t *testing.T, path, log string) string {

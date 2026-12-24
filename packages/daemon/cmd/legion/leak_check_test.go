@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -168,6 +169,24 @@ func TestLeakCheckPrePushRunsTheGuardOverGitsUpdateLines(t *testing.T) {
 			}
 			says(t, printed, tc.says)
 		})
+	}
+}
+
+func TestThePrePushCheckDoesNotInheritTheBranchPushCredential(t *testing.T) {
+	t.Parallel()
+	dir, url, line := aGuardedPushFixture(t, "a clean commit")
+	record := filepath.Join(t.TempDir(), "credential-selector")
+	check := `printf '%s\n' "${` + ghconfig.GitPushCredentialEnv + `-unset}" > ` + shellprefix.Literal(record) + "\n" + leakguardtest.Passes
+	code, printed := legionLeakCheckPrePush(t, dir, map[string]string{
+		ghconfig.GitPushCredentialEnv: "legion/LEGION-209.join",
+		"PUBLIC_LEAK_CHECK":           leakguardtest.Write(t, t.TempDir(), check),
+		leakguard.RulesFileVar:        leakguardtest.WriteRules(t, t.TempDir()),
+	}, line, url)
+	if code != leakguard.StatusClean {
+		t.Fatalf("legion leak-check pre-push exited %d: %s", code, printed)
+	}
+	if got := readRecord(t, record); got != "unset\n" {
+		t.Errorf("the pre-push check saw the credential selector as %q, want unset", got)
 	}
 }
 
