@@ -43,6 +43,13 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 - The phase reminder runs for every claim the entry boots, an architect's as well as a phase worker's, and the entry wires its task read to the daemon (`POST /legion/v1/claims/task`).
   Sending its task again to an agent idle between turns is the plugin's job and not the daemon's, which keeps the record each answer comes from, so an architect that owes an open acceptance's owner step is asked from its own timer, as a phase worker is.
 
+- The phase reminder's Envoy publisher is built once, on its first use: with Envoy off the reminder goes on reminding its worker and tells no architect, and a build that fails is tried again at the next notice.
+
+- The stall teller sends a notice again for at most `RESEND_CAP_MS`, two of the ladder's step gaps at their default (`DEFAULT_STALL_LIMITS.stepMs`), by which time the ladder has decided the call.
+  The bound does not read the worker's `LEGION_STALL_STEP_MS`, which a test sets to 0, and the re-send's timer holds no process open (`ref: false`), so a process that ends takes its re-sends with it.
+
+- The stall teller asks the daemon which architect owns the stuck worker's claim, bounded by `OWED_READ_BOUND_MS`; a daemon that does not answer leaves the notice to the tree's architect, since an unreachable daemon is when a stuck worker most needs reporting.
+
 ## Build and deploy
 
 `scripts/pi-plugin-prepack.sh`, shared with pi-envoy, bundles the entry into `dist/legion.js` with pi-shared, contracts and envoy-client inlined, and stages the Legion skills the role rows name; the tarball also carries the pinned community skill packages whole.
