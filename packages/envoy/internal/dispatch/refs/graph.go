@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -203,12 +204,16 @@ func edgeFrom(alias string) string {
 // arm's, whose test reads the to_types the index copied into the row: such a row follows a
 // change of the targets only once a version is indexed again. Beyond a mention it tests no row's
 // kind, as the view does not, so a decision's decided_by and from_ask, whose attributes declare no
-// targets, are listed as graph_edges lists them; the references read admits only mentions and the
-// pointer kinds the schema declares (blockRefLinked).
+// targets, are listed as graph_edges lists them; the references read admits only a text link
+// (textLink): a mention, or a pointer of a kind the schema declares (blockRefLinked).
 func blockRefListed(alias, target string) string {
 	return `(case when ` + alias + `.node_kind is null
 		then ` + alias + `.to_types is null or block_ref_listed(` + alias + `.to_types, ` + target + `)
 		else ` + alias + `.kind = 'mentions' or block_ref_listed(block_pointer_targets(` + alias + `.from_node, ` + alias + `.kind), ` + target + `) end)`
+}
+
+func textLink(alias, linkKinds string) string {
+	return `(` + alias + `.kind = 'mentions' or ` + alias + `.kind = any(` + linkKinds + `::text[]))`
 }
 
 // documentBlockIDs is the node id of every current block of the document whose ref_key is the
@@ -574,6 +579,15 @@ const EdgesTag = "/* refs.Edges */"
 // (BacklinkCounts), which the gate equals on every row a writer stores, so a count and the list
 // behind it agree on every such row.
 //
+// Where who's viewer does not see every row (readerAccess), the statement holds each row to the
+// access rule of its other end's kind (sourceReadable) before it orders the rows: on an inbound
+// read every row, whose other end is the node that cites the one read; on an outbound read only a
+// tie, a row that is no text link (textLink), which goes with its far end. A text link out of the
+// node stays a row, as the text that holds it does without the far end: the loader withholds that
+// end, and a block's id stays in the batch the block loader decides a moved block over. On every
+// outbound read a tie to a document's block is held to its document's author reservation too
+// (blockSourceReadable), which the gate passes, since the store reserves no document block.
+//
 // The node's own kind is written into the statement as a literal and only its id is bound, as
 // the count writes the kind it counts for (backlinkCountSQL). graph_edges is a union of
 // arms, most of which fix their from_kind and to_kind as literals of their own, and a kind the
@@ -599,7 +613,9 @@ const EdgesTag = "/* refs.Edges */"
 // graph_tuples_as_of_in and the arms' own indexes keyed on the far end, as the custom plan did
 // (check c-read-cost).
 func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]edgeRow, error) {
-	if _, err := readerAccess(who); err != nil {
+	args := []any{query.ID}
+	viewer, err := readerArgument(binder(&args), who)
+	if err != nil {
 		return nil, err
 	}
 	if !slices.Contains(nodeKinds, query.Kind) {
@@ -611,7 +627,6 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		return []edgeRow{}, nil
 	}
 	kind := `'` + query.Kind + `'`
-	args := []any{query.ID}
 	// The node's id, and the id again as the uuid an item's or a document's blocks are keyed
 	// by, for the reads that need it.
 	id, blocks := "$1", "$2"
@@ -695,6 +710,18 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	var sql strings.Builder
 	sql.WriteString(`select ` + EdgesTag + ` kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind from (` + arms + `)
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind) where true`)
+	switch {
+	case query.Direction == "out":
+		args = append(args, pmdoc.LinkKinds())
+		link := textLink("e", "$"+strconv.Itoa(len(args)))
+		far := `(e.other_kind <> '` + BlockNodeKind + `' or ` + blockSourceReadable("e.other_id", seen, true, nil) + `)`
+		if viewer != nil {
+			far = sourceReadable("e.other_kind", "e.other_id", seen, true, viewer)
+		}
+		sql.WriteString(" and (" + link + " or " + far + ")")
+	case viewer != nil:
+		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", seen, false, viewer))
+	}
 	if len(query.Kinds) > 0 {
 		args = append(args, query.Kinds)
 		sql.WriteString(" and kind = any($" + strconv.Itoa(len(args)) + ")")
