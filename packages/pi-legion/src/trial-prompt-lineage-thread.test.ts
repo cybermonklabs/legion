@@ -115,6 +115,47 @@ if (parentPort) {
   });
 } else {
   const { expect, test } = await import("bun:test");
+  const { join } = await import("node:path");
+  const { bunModuleRoot } = await import("@legion/test-fixtures/bun-module-root");
+  const { fixtureSecret } = await import("@legion/test-fixtures/fixture-secret");
+  const { refusingOrigin } = await import("@legion/test-fixtures/refused-port");
+  const { temporaryDirectories } = await import("@legion/test-fixtures/temporary-directories");
+  const vendorDirectory = temporaryDirectories("vendor-base-thread", { root: bunModuleRoot() });
+
+  async function vendorTrialEnvironment(): Promise<NodeJS.ProcessEnv> {
+    const directory = vendorDirectory();
+    await Bun.write(
+      join(directory, "vendor-base.ts"),
+      'export const VERSION = "v-thread";\n' +
+        'export function vendorBase(blocks) { return ["VENDOR", ...blocks.slice(1)]; }\n' +
+        "export function vendorBasePayload() { return undefined; }\n"
+    );
+    await Bun.write(
+      join(directory, "trial.json"),
+      JSON.stringify({
+        experiment: "vendor-base-hook-4",
+        startsAt: "2026-01-01T00:00:00Z",
+        endsAt: "2099-01-01T00:00:00Z",
+        arms: [
+          { name: "current", weight: 1 },
+          { name: "vendor", weight: 1 },
+        ],
+        vendorArm: "vendor",
+        assignee: "person@example.com",
+        module: "vendor-base.ts",
+      })
+    );
+    return {
+      LEGION_VENDOR_BASE_TRIAL: join(directory, "trial.json"),
+      DISPATCH_URL: refusingOrigin(),
+      DISPATCH_TOKEN: fixtureSecret("dsp"),
+    };
+  }
+
+  const vendorRecordsOf = (answer: unknown) =>
+    ((Reflect.get(Object(answer), "entries") ?? []) as { customType: string; data: unknown }[])
+      .map((entry) => Reflect.get(Object(entry.data), "live"))
+      .filter((live) => Reflect.get(Object(live), "transform") === "vendor-base");
 
   const trial: LaunchTrialPrompt = {
     arms: [
@@ -314,6 +355,48 @@ if (parentPort) {
     } finally {
       ordinary.forget("foreign-root-session");
       optedIn.forget("trial-root-session");
+    }
+  });
+
+  test("a Task worker whose Dispatch read fails takes the assignee the host read, and its root's arm", async () => {
+    const lineage = trialLineageFor({ list: () => [root, child] });
+    lineage.registerIssue("trial-root-session", "REPO-43");
+    lineage.registerAssignee("REPO-43", "person@example.com");
+    try {
+      const answer = await requestOnWorker(
+        { sessionID: "trial-child-session" },
+        await vendorTrialEnvironment()
+      );
+      expect(vendorRecordsOf(answer)).toEqual([
+        expect.objectContaining({
+          experiment: "vendor-base-hook-4",
+          arm: "vendor",
+          issueKey: "REPO-43",
+          status: "applied",
+          version: "v-thread",
+        }),
+      ]);
+      expect(Reflect.get(Object(Reflect.get(Object(answer), "prepared")), "systemPrompt")).toEqual([
+        "VENDOR",
+      ]);
+    } finally {
+      lineage.forget("trial-root-session");
+    }
+  });
+
+  test("a Task worker whose Dispatch read fails, with no read in the host, is left out", async () => {
+    const lineage = trialLineageFor({ list: () => [root, child] });
+    lineage.registerIssue("trial-root-session", "REPO-43");
+    try {
+      const answer = await requestOnWorker(
+        { sessionID: "trial-child-session" },
+        await vendorTrialEnvironment()
+      );
+      expect(vendorRecordsOf(answer)).toEqual([
+        expect.objectContaining({ issueKey: "REPO-43", status: "excluded" }),
+      ]);
+    } finally {
+      lineage.forget("trial-root-session");
     }
   });
 }

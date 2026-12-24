@@ -96,6 +96,7 @@ import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import pkg from "../package.json";
+import { trialLineageFor } from "../src/arm-prompt-exposure";
 import {
   type CapabilityHost,
   ENVOY_TOOL_NAMES,
@@ -9554,10 +9555,12 @@ describe("the vendor base trial", () => {
     );
     process.env.LEGION_VENDOR_BASE_TRIAL = path.join(dir, "trial.json");
     const roster = testAgentRoster();
-    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue({
-      list: () => roster,
-    });
+    const registry = { list: () => roster };
+    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
+      registry
+    );
     onTestFinished(() => {
+      trialLineageFor(registry).forget("ses_vendor_root");
       globalRegistry.mockRestore();
     });
     const worker = await claimPane({
@@ -9632,6 +9635,9 @@ describe("the vendor base trial", () => {
     expect(Reflect.get(Object(childStart), "systemPrompt")).toContain("VENDOR");
     expect(childRequest).toEqual({ system: "VENDOR", messages: [] });
     expect(issueReads.filter((path) => path === "/api/v1/issues/REPO-43").length).toBe(1);
+    expect(
+      await trialLineageFor(hostAgentRegistryMock.AgentRegistry.global()).assigneeOf("REPO-43")
+    ).toBe("person@example.com");
 
     const [record] = child.entries.filter((entry) => entry.customType === "experiments");
     const data = record?.data;

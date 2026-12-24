@@ -1,8 +1,8 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { rootSessionOf, TrialPromptLineage } from "./arm-prompt-exposure";
 import {
   assignArm,
@@ -12,8 +12,7 @@ import {
   type VendorBaseModule,
 } from "./vendor-base-trial";
 
-const dir = mkdtempSync(join(tmpdir(), "vendor-base-trial-"));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const dir = temporaryDirectory("vendor-base-trial");
 const configPath = join(dir, "trial.json");
 const declared = {
   experiment: "vendor-base-test",
@@ -27,8 +26,10 @@ const declared = {
   assignee: "person@example.com",
   module: "vendor-base.ts",
 };
-writeFileSync(configPath, JSON.stringify(declared));
-writeFileSync(join(dir, "vendor-base.ts"), "");
+beforeAll(() => {
+  writeFileSync(configPath, JSON.stringify(declared));
+  writeFileSync(join(dir, "vendor-base.ts"), "");
+});
 const trialConfig = parseTrialConfig(JSON.stringify(declared), configPath);
 const keyIn = (arm: string) => {
   for (let n = 1; n < 100; n++)
