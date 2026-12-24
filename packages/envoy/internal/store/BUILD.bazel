@@ -25,8 +25,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/store",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",
@@ -76,6 +76,7 @@ go_test(
         "role_claim_leader_lost_test.go",
         "role_claim_lost_write_test.go",
         "role_claim_no_process_test.go",
+        "role_claim_read_ended_test.go",
         "role_claim_release_test.go",
         "role_claim_renewal_test.go",
         "role_claim_repair_test.go",
@@ -109,10 +110,10 @@ go_test(
         "resources:memory:1300",
     ],  # keep
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",
