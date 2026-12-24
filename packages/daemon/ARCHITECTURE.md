@@ -30,6 +30,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   On startup the launch and turn delivery workers wait for replay to reach the journal's tail, so retired requests and stale waits do not act on the previous projection during recovery.
   For an engine wait, the daemon makes the attempt ready to receive the agent's next declaration before sending the wake.
   The wake's delivery and its outgoing Dispatch fact have separate durable receipts.
+  The daemon reads the issue's mode from Dispatch before admitting it or applying a legacy outbox effect. An unclassified issue does not start a legacy session.
+  Ending a typed attempt retires its open waits and queues its terminal fact in the same transaction. The outbox retries that fact for the ended attempt, not its replacement.
 
 - Legacy intake facts apply one at a time: admission can write records of a different tree.
   The runner takes the pool's fact gate before it borrows a connection, then takes the exclusive project barrier before any other database lock in that transaction.
@@ -93,7 +95,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Neither a session nor a controller can close it with a status write.
   A person's manual close does not record a check pass.
 
-- For an engine-owned issue, Dispatch decides closure and the daemon discards any queued legacy status writes when it learns the issue is done.
+- For an engine-owned issue, Dispatch decides closure. The daemon discards queued legacy status writes and stops the attempts from the completed run.
 
 - Only an architect grant may `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues below that architect's own.
 
@@ -240,8 +242,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The boot gate checks that Oh My Pi resolves every task agent and skill a prompt names (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 
 - For a requested engine session, tmux resolves the checkout and brief from Dispatch with its runtime credential, which does not go to the worker or the workflow engine.
-  It reads the role overlay at the verified checkout base with the configured Review App read lease, rather than through the worker's shared clone.
-  Agent Sandbox does not start engine sessions.
+  It reads the role overlay from the configured Git origin's default branch with a Review App read lease. The checkout named by the handle does not select the role prompt.
+  Only the Oh My Pi tmux backend can start engine sessions under their reserved identifiers.
 
 ## Build and deploy
 
