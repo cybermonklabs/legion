@@ -1,10 +1,10 @@
 # lib/proofs.bzl
 
 The live proofs of `scripts/e2e` as Bazel tests: each entry script runs whole, as it runs by hand, on inputs its target declares.
-`scripts/BUILD.bazel` calls `live_proofs()`, which declares one test in `//scripts` for each entry script the file lists, named for the script (`conflict-retro.sh` is `//scripts:conflict_retro_test`).
+`scripts/BUILD.bazel` calls `live_proofs()`. The targets are named for the scripts (`conflict-merger.sh` is `//scripts:conflict_merger_test`).
 
 ```sh
-bazel test //scripts:conflict_retro_test
+bazel test //scripts:conflict_merger_test
 ```
 
 `daemon_proof_test` makes such a test of an entry script that ends in [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh)'s run.

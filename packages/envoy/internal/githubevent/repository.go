@@ -19,7 +19,7 @@ import (
 // JSON object encoding/json reads (IsJSON, json.Valid: text JSON.parse refuses too, which the
 // plugin shows raw, or a document nested deeper than 10,000), or whose repository is no
 // owner/name. An event under the CI kind (contracts.IsGithubCIKindSubject) names it in GitHub's
-// own payload (ciRepository), and only when the subject's repository tokens are that repository's
+// own payload (CIRepository), and only when the subject's repository tokens are that repository's
 // as contracts.SanitizeSubjectSegment writes them; every other GitHub event names it in its
 // payload's repo (contracts' githubPayload, and the CI settlement's summary). The payload and
 // each field are read by their exact keys, as the plugin reads the event it shows the session
@@ -39,7 +39,7 @@ func Repository(subject string, data []byte) (owner, name string, named bool, er
 	var repo string
 	ci := contracts.IsGithubCIKindSubject(subject)
 	if ci {
-		repo, named, err = ciRepository(payload)
+		repo, named, err = CIRepository(payload)
 	} else {
 		repo, named, err = ExactString(payload, "repo")
 	}
@@ -60,11 +60,11 @@ func Repository(subject string, data []byte) (owner, name string, named bool, er
 	return owner, name, true, nil
 }
 
-// ciRepository is the repository a CI event's payload names: GitHub's raw repository object, by
+// CIRepository is the repository a CI event's payload names: GitHub's raw repository object, by
 // its full_name or its owner's login and its name, or the oversize marker's repository string
 // beside its body_omitted. A CI payload carries no normalized repo, and a repo field does not stand
 // for either form.
-func ciRepository(payload []byte) (string, bool, error) {
+func CIRepository(payload []byte) (string, bool, error) {
 	repository, found, err := ExactJSONField(payload, "repository")
 	if err != nil || !found {
 		return "", false, err
