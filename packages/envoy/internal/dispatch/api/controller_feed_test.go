@@ -120,6 +120,7 @@ func feedLevel(issue model.Issue, field string, before, after *string) model.Con
 }
 
 func TestAnIssueCreateSendsOneCreatedCopy(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	feedPriority(t, rig, "parent-work", "Parent work")
 	feedPriority(t, rig, "child-work", "Child work")
@@ -138,6 +139,7 @@ func TestAnIssueCreateSendsOneCreatedCopy(t *testing.T) {
 }
 
 func TestACloseSendsOneClosedCopy(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	parent := rig.issue(t, otherControllerProject, "Parent of the closed issue", nil)
 	issue := rig.issue(t, brokerTestProject, "Close this child", map[string]any{"parent": parent.Key})
@@ -156,6 +158,7 @@ func TestACloseSendsOneClosedCopy(t *testing.T) {
 }
 
 func TestALevelChangeSendsOneCopyPerProjectForTheWholeCascade(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	ancestor := rig.issue(t, brokerTestProject, "Source of the priority level", map[string]any{"priority": 2})
 	parent := rig.issue(t, brokerTestProject, "Root of the cascade", map[string]any{"parent": ancestor.Key})
@@ -178,6 +181,7 @@ func TestALevelChangeSendsOneCopyPerProjectForTheWholeCascade(t *testing.T) {
 }
 
 func TestATitleChangeReachesEachMemberProject(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	seedExec(t, rig.database, "completed membership fill", `update priority_members_fill set done = true`)
 	const id = "release"
@@ -196,6 +200,7 @@ func TestATitleChangeReachesEachMemberProject(t *testing.T) {
 }
 
 func TestAMembershipChangeReachesOnlyTheProjectWhoseMemberMoved(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	feedPriority(t, rig, "old-work", "Work before the move")
 	feedPriority(t, rig, "new-work", "Work after the move")
@@ -218,6 +223,7 @@ func TestAMembershipChangeReachesOnlyTheProjectWhoseMemberMoved(t *testing.T) {
 }
 
 func TestADeleteReachesThePreDeleteMemberProjects(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	seedExec(t, rig.database, "completed membership fill", `update priority_members_fill set done = true`)
 	const id = "retire"
@@ -235,6 +241,7 @@ func TestADeleteReachesThePreDeleteMemberProjects(t *testing.T) {
 }
 
 func TestMemberProjectsBeforeTheFillIsDone(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	const id = "unfilled"
 	feedPriority(t, rig, id, "Before filling")
@@ -249,6 +256,7 @@ func TestMemberProjectsBeforeTheFillIsDone(t *testing.T) {
 }
 
 func TestAPriorityCreateSendsNothing(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	from := lastEventID(t, rig.database)
 	feedPriority(t, rig, "new-priority", "A priority without members")
@@ -259,6 +267,7 @@ func TestAPriorityCreateSendsNothing(t *testing.T) {
 }
 
 func TestStatusCommentPlanAndOwnerEditsSendNothing(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	const id = "quiet"
 	feedPriority(t, rig, id, "Quiet priority")
@@ -274,6 +283,7 @@ func TestStatusCommentPlanAndOwnerEditsSendNothing(t *testing.T) {
 }
 
 func TestAnIneligibleProjectGetsNoCopy(t *testing.T) {
+	t.Parallel()
 	rig := newControllerAPIRig(t, testServerOptions{})
 	rig.publishRevision(t, brokerTestProject, nil, 0)
 	seedExec(t, rig.database, "binding without a daemon publication", `insert into project_controllers (project_key, session) values ($1, 'unpublished-binding')`, otherControllerProject)
@@ -290,6 +300,7 @@ func TestAnIneligibleProjectGetsNoCopy(t *testing.T) {
 }
 
 func TestACloseWithALevelEditIsOneCopy(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	issue := rig.issue(t, brokerTestProject, "Close and reprioritize", map[string]any{"priority": 3})
 	from := lastEventID(t, rig.database)
@@ -303,6 +314,7 @@ func TestACloseWithALevelEditIsOneCopy(t *testing.T) {
 }
 
 func TestAFailedWriteLeavesNoCopy(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	issue := rig.issue(t, brokerTestProject, "Refuse this close at commit", nil)
 	from := lastEventID(t, rig.database)
@@ -331,6 +343,7 @@ func TestAFailedWriteLeavesNoCopy(t *testing.T) {
 }
 
 func TestAnIssueImportReplaySendsNoSecondCopy(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	from := lastEventID(t, rig.database)
 	body := controllerIssueBody(brokerTestProject, "Import this issue once", map[string]any{"external": "example/widgets#147"})
@@ -344,6 +357,7 @@ func TestAnIssueImportReplaySendsNoSecondCopy(t *testing.T) {
 }
 
 func TestAPriorityTitleAndRankEditGivesOneCopyWithBothValues(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	feedPriority(t, rig, "first", "Already first")
 	feedPriority(t, rig, "moved", "Old title")
@@ -372,6 +386,7 @@ func TestAPriorityTitleAndRankEditGivesOneCopyWithBothValues(t *testing.T) {
 }
 
 func TestAFeedWriteAndAProjectWriteDoNotDeadlock(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	parent := rig.issue(t, brokerTestProject, "Root that changes level", map[string]any{"priority": 1})
 	rig.issue(t, otherControllerProject, "Child taking the new level", map[string]any{"parent": parent.Key})
@@ -394,6 +409,7 @@ func TestAFeedWriteAndAProjectWriteDoNotDeadlock(t *testing.T) {
 }
 
 func TestAFeedPatchAndAMovingThreadReadDoNotDeadlock(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	project := store.ProjectOwner(brokerTestProject)
 	var number int
@@ -451,6 +467,7 @@ func TestAFeedPatchAndAMovingThreadReadDoNotDeadlock(t *testing.T) {
 }
 
 func TestAFeedPatchLocksIssueBeforeItsProjectRegardlessOfHashOrder(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	project := store.ProjectOwner(brokerTestProject)
 	var number int
@@ -516,6 +533,7 @@ func proveFeedWriterLockOrder(t *testing.T, database *store.Store, first, later 
 }
 
 func TestAnIssueCreateDoesNotTakeRankBeforeItsProjectOwner(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	const project = brokerTestProject
 	tx, err := rig.database.Pool.Begin(t.Context())
@@ -541,6 +559,7 @@ func TestAnIssueCreateDoesNotTakeRankBeforeItsProjectOwner(t *testing.T) {
 }
 
 func TestAPriorityFeedLocksAllMemberProjectsInHashOrder(t *testing.T) {
+	t.Parallel()
 	rig := publishedFeedProjects(t)
 	feedPriority(t, rig, "shared-order", "Shared priority")
 	rig.issue(t, brokerTestProject, "First project's member", map[string]any{"advances": []string{"shared-order"}})
@@ -573,6 +592,7 @@ func (controllerFeedClaims) RoleClaim(_ context.Context, role string) (envoystor
 }
 
 func TestAFeedWriteAnswerOmitsHiddenControllerRecipients(t *testing.T) {
+	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
 	claims := controllerFeedClaims{}
 	rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
@@ -639,6 +659,7 @@ func TestAFeedWriteAnswerOmitsHiddenControllerRecipients(t *testing.T) {
 }
 
 func TestAForeignControllerCopyOmitsPrivateWriterProvenance(t *testing.T) {
+	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
 	rig.makePrivate(t)
 	const title = "Private source plan"
@@ -690,6 +711,7 @@ func TestAForeignControllerCopyOmitsPrivateWriterProvenance(t *testing.T) {
 }
 
 func TestAnOutageWriteTakesTheSameMixedOwnerLockOrder(t *testing.T) {
+	t.Parallel()
 	rig := newOutageRig(t)
 	const project = brokerTestProject
 	seedExec(t, rig.database, "published outage controller", `insert into project_controllers (project_key, publication_revision) values ($1, 0)`, project)
