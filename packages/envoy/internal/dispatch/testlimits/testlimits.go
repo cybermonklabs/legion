@@ -64,8 +64,9 @@ const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 const SuiteHeadroom = 20
 
 // ServerConnections gives the ceiling check a sizing reference for older builds that do not read
-// a pool budget: it leaves out the test hooks' listeners. The pod's legion-testpg allows
-// FullSizeServerConnections plus the superuser reserve, so PoolBudget does not scale down its pools.
+// a pool budget: it leaves out the test hooks' listeners. The pod's legion-testpg allows it plus the
+// superuser reserve, fewer than FullSizeServerConnections, so PoolBudget gives each process there its
+// share, ConnectionsPerProcess.
 const ServerConnections = RequiredConnections + SuiteHeadroom
 
 // FullSizeServerConnections is the fewest connections beyond its superuser reserve

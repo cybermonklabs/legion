@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -635,6 +637,30 @@ func (rig sweepRig) strandSideQuestions(document string, count int, ago string) 
 	return ids
 }
 
+func (rig sweepRig) strandStoppedDefine(document string) string {
+	rig.t.Helper()
+	var id string
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		insert into definitions (id, person, artifact_id, words, attempts, started_at, heartbeat_at, created_at)
+		values (gen_random_uuid(), 'alice', $1::uuid, array['word'], 1, now() - $2::interval, now() - $2::interval, now() - $2::interval)
+		returning id::text
+	`, document, intervalOf(runHeartbeatLapse+5*time.Second)).Scan(&id); err != nil {
+		rig.t.Fatalf("strand a stopped Define: %v", err)
+	}
+	return id
+}
+
+func (rig sweepRig) defineRun(id string) string {
+	rig.t.Helper()
+	var attempts int
+	var heartbeat time.Time
+	if err := rig.database.Pool.QueryRow(context.Background(),
+		`select attempts, heartbeat_at from definitions where id = $1::uuid`, id).Scan(&attempts, &heartbeat); err != nil {
+		rig.t.Fatalf("read Define %s's run: %v", id, err)
+	}
+	return fmt.Sprintf("attempt %d with its heartbeat at %s", attempts, heartbeat.Format(time.RFC3339Nano))
+}
+
 // INFRA-258, INFRA-448. The sweep never sticks on an attempt nothing can send. A closed issue is
 // no longer one of those: every sender takes a delivery there (lockIssue,
 // lockedCommentAllowingClosed), so the attempts a dead process left on a closed issue - a
@@ -1054,6 +1080,64 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 			t.Errorf("listener received %d sends, want %d", len(keys), deliverySweepWorkers)
 		}
 	})
+	t.Run("in the resume of stopped Defines", func(t *testing.T) {
+		t.Parallel()
+		for _, test := range []struct{ name, after string }{
+			{name: "before their read", after: "select id::text from definitions"},
+			{name: "between their read and a resume", after: "select id::text, person from definitions"},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				t.Parallel()
+				ticks := clocktest.New(time.Now())
+				var crossed bool
+				var late []string
+				trace := &sweepQueryTrace{
+					match: func(ctx context.Context, sql string) bool {
+						return ctx.Value(resumeSweepTraceKey{}) == true && sql != "rollback"
+					},
+					start: func(sql string) {
+						if crossed {
+							late = append(late, sql)
+						}
+					},
+					end: func(sql string, data pgx.TraceQueryEndData) {
+						if !crossed && data.Err == nil && strings.Contains(sql, test.after) {
+							crossed = true
+							ticks.Advance(MaintenanceSweepInterval)
+						}
+					},
+				}
+				listener, _ := newBroadcastListener(t, agentSessions)
+				handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+					envoyURL: listener.URL, clock: clocktest.Held(), tracer: trace,
+					rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
+				})
+				rig := sweepRig{t: t, database: database}
+				createTestIssue(t, handler, "STOP", "Stopped Defines at the cutoff")
+				document := createProjectDocument(t, handler, "STOP", "Glossary", "# Glossary\n\nA word.\n").ID
+				stopped := rig.strandStoppedDefine(document)
+				run := rig.defineRun(stopped)
+				// A pass's own context ends at its cutoff (withSweepCutoff), so a statement runs late only
+				// when it starts between the cutoff and that end: this context outlives the cutoff to hold
+				// that gap open.
+				pass := context.WithValue(context.Background(), sweepCutoffKey{},
+					sweepCutoff{clock: ticks, at: ticks.Now().Add(MaintenanceSweepInterval)})
+				if err := served.settleOwedDeliveries(context.WithValue(pass, resumeSweepTraceKey{}, true)); err != nil {
+					t.Fatal(err)
+				}
+				if !crossed || len(late) != 0 {
+					t.Errorf("cutoff crossed=%t; %d statements started after it", crossed, len(late))
+					if len(late) != 0 {
+						t.Logf("first late statement: %s", late[0])
+					}
+				}
+				if resumed := rig.defineRun(stopped); resumed != run {
+					t.Errorf("the stopped Define went from %s to %s; want it left for a later pass, the cutoff having come %s",
+						run, resumed, test.name)
+				}
+			})
+		}
+	})
 }
 
 type settlementLockTrace struct {
@@ -1263,6 +1347,63 @@ func TestAResumePassSendsTheOwedSideQuestionsBeforeItSettles(t *testing.T) {
 	}
 	if failed := rig.count(`select count(*) from comment_deliveries where state = 'failed' and comment_id = any($1::uuid[])`, unsendable); failed != len(unsendable) {
 		t.Errorf("failed unsendable attempts: %d, want %d", failed, len(unsendable))
+	}
+}
+
+// A failed read of the stopped Defines a pass would resume costs the pass nothing else: the pass
+// logs it and still clears the side question whose wait ended, sends the owed one and settles the
+// mention attempt nothing can send. The read fails on a column of definitions that only it reads
+// (heartbeat_at), renamed in this test's own database.
+//
+// Negative control: the resume of stopped Defines run first and its error returned.
+func TestAFailedReadOfTheStoppedDefinesLeavesTheRestOfTheResumePass(t *testing.T) {
+	t.Parallel()
+	readFailure := make(chan error, 1)
+	trace := &sweepQueryTrace{
+		match: func(_ context.Context, sql string) bool {
+			return strings.Contains(sql, "select id::text, person from definitions")
+		},
+		end: func(_ string, data pgx.TraceQueryEndData) {
+			select {
+			case readFailure <- data.Err:
+			default:
+			}
+		},
+	}
+	listener, sends := newBroadcastListener(t, agentSessions)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, clock: clocktest.Held(), tracer: trace,
+		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
+	})
+	rig := sweepRig{t: t, database: database}
+	issue := createTestIssue(t, handler, "UNREAD", "A failed read of the stopped Defines")
+	unsendable := rig.strandMentions(issue, 1, "10 minutes", false)[0]
+	document := createProjectDocument(t, handler, "UNREAD", "Glossary", "# Glossary\n\nA word.\n").ID
+	owed := rig.strandSideQuestions(document, 1, "30 seconds")[0]
+	lapsed := rig.strandSideQuestions(document, 1, fmt.Sprintf("%d seconds", int((sideQuestionWait+time.Second).Seconds())))[0]
+	rig.exec(`alter table definitions rename column heartbeat_at to heartbeat_at_renamed`)
+
+	if err := served.settleOwedDeliveries(context.Background()); err != nil {
+		t.Fatalf("the pass returned %v; want the failed read of the stopped Defines logged, not the pass's failure", err)
+	}
+	select {
+	case err := <-readFailure:
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42703" {
+			t.Fatalf("the read of the stopped Defines answered %v; want 42703 for its renamed column", err)
+		}
+	default:
+		t.Fatal("the pass never read the stopped Defines, so the failure this test makes never came")
+	}
+	if cleared := rig.count(`select count(*) from definitions
+		where id = $1::uuid and not question_owed and writer is null and agent_question is null`, lapsed); cleared != 1 {
+		t.Errorf("the side question whose wait ended is cleared: %d, want 1", cleared)
+	}
+	if keys := keysOf(sends); !slices.Equal(keys, []string{"definition:" + owed}) {
+		t.Errorf("listener receipt keys: %v, want the owed side question's alone: definition:%s", keys, owed)
+	}
+	if failed := rig.count(`select count(*) from comment_deliveries where state = 'failed' and comment_id = $1::uuid`, unsendable); failed != 1 {
+		t.Errorf("failed unsendable attempts: %d, want 1", failed)
 	}
 }
 

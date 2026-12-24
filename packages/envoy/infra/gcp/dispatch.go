@@ -648,7 +648,6 @@ type dispatchSettings struct {
 	signInWorkspaceDomains                      []string
 	migrateStep                                 bool
 	migrateDeadlineSeconds                      int
-	migrateJobConnections                       int
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
 	issueCreateOutageProjects                   []string
@@ -1900,9 +1899,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.signIn.clientID = args.SignInClientId
 	s.signIn.domain = strings.TrimSpace(args.SignInDomain)
 	s.migrateStep = args.MigrateStep
-	if s.migrateStep {
-		s.migrateJobConnections = dispatchConnectionsPerPod
-	}
 	if s.migrateDeadlineSeconds, err = newDispatchMigrateDeadline(args); err != nil {
 		return dispatchSettings{}, err
 	}

@@ -4,15 +4,19 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+var defaultSharedPoolSize = *store.DefaultPoolSizes(roles.All).Shared
 
 var _ = declareSettingGroup(settingGroup{
 	Order: 30,
 	Settings: []setting{
 		{Name: "DISPATCH_ROLES", Default: "`all`", Required: "no",
 			Description: "Run one or more of `api`, `rooms` and `worker`, separated by commas, or `all` for all three. Any other word refuses startup and is named in the error."},
-		{Name: "DISPATCH_POOL_SIZE_SHARED", Default: "`64`", Required: "no",
-			Description: "Shared pool size, default 64 and minimum 2: the decision step holds one shared connection for its lock while its statements take another. A size for a pool the process's roles do not open refuses startup."},
+		{Name: "DISPATCH_POOL_SIZE_SHARED", Default: fmt.Sprintf("`%d`", defaultSharedPoolSize), Required: "no",
+			Description: fmt.Sprintf("Shared pool size, default %d and minimum 2: the decision step holds one shared connection for its lock while its statements take another. A size for a pool the process's roles do not open refuses startup.", defaultSharedPoolSize)},
 		{Name: "DISPATCH_POOL_SIZE_ROOMS", Default: "`4`", Required: "no",
 			Description: "Document rooms pool size, default 4 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
 		{Name: "DISPATCH_POOL_SIZE_ROOM_APPENDS", Default: "`8`", Required: "no",

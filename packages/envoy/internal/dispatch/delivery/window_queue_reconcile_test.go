@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -140,6 +141,79 @@ func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
 				t.Fatalf("the old write changed the repository to %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+// A repair pass that is not caught up leaves read_at where it was, so read_at cannot order a former
+// holder's late complete read after its successor's repair; the start of the queue read each pass
+// records does.
+func TestARepositoryReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsRules(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r, fake := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
+	r.WithEventFeed(caughtUpFeed())
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the cold start: %v", err)
+	}
+	cold, _ := windowReadAt(t, ctx, r.pool)
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	answer := sync.OnceFunc(func() { close(release) })
+	fake.mu.Lock()
+	fake.beforeList = sync.OnceFunc(func() { close(entered); <-release })
+	fake.mu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- r.Pass(ctx)
+	}()
+	defer func() {
+		cancel()
+		answer()
+		<-done
+	}()
+	testwait.Receive(t, "the former holder's list of open pull requests", entered)
+
+	fake.mu.Lock()
+	fake.reply = func(w http.ResponseWriter, path, _ string) bool {
+		if path != "/repos/acme/widgets/rules/branches/main" {
+			return false
+		}
+		mustEncode(t, w, []any{
+			map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "successor-check"}}}},
+			map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 2}},
+		})
+		return true
+	}
+	fake.mu.Unlock()
+	lagging := caughtUpFeed()
+	lagging.consumer.AckFloor, lagging.consumer.Pending = lagging.stream.LastSeq-1, 1
+	successor := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, r.logger).WithEventFeed(lagging)
+	successor.clock = clocktest.New(windowTestStart)
+	if err := successor.Repair(ctx); err != nil {
+		t.Fatalf("the successor's repair pass: %v", err)
+	}
+	recorded := func() string {
+		t.Helper()
+		read, err := ReadWindow(ctx, r.pool, "acme/widgets")
+		if err != nil || read.Repository == nil {
+			t.Fatalf("read the repository: %+v, %v", read.Repository, err)
+		}
+		return fmt.Sprintf("checks=%v approvals=%d read_at_cold=%t",
+			read.Repository.RequiredChecks, read.Repository.Reviews.Approvals, read.Repository.ReadAt.Equal(cold))
+	}
+	const want = "checks=[successor-check] approvals=2 read_at_cold=true"
+	if got := recorded(); got != want {
+		t.Fatalf("control: the successor's repair pass recorded %s, want %s", got, want)
+	}
+
+	answer()
+	if err := testwait.Receive(t, "the former holder's complete pass", done); err != nil {
+		t.Fatalf("the former holder's pass: %v", err)
+	}
+	if got := recorded(); got != want {
+		t.Fatalf("the repository after the former holder's late complete read = %s, want its successor's %s", got, want)
 	}
 }
 

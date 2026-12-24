@@ -89,6 +89,7 @@ const (
 	jobDeliveryResume
 	jobRegistryPrune
 	jobEventStoreMigrations
+	jobDeferredIndexMigrations
 	jobBootRepairs
 	jobCIIntake
 	jobPrivateProjects
@@ -174,6 +175,7 @@ var jobs = [...]struct {
 	jobDeliveryResume:                 {"delivery resume", workerRole, []string{"delivery resume"}, []string{api.DeliveryResumeLease}},
 	jobRegistryPrune:                  {"registry prune", workerRole, []string{"process registry prune"}, []string{"server-processes"}},
 	jobEventStoreMigrations:           {"event store migrations", workerRole, nil, nil},
+	jobDeferredIndexMigrations:        {"deferred index migrations", workerRole, nil, nil},
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
 	jobPrivateProjects:                {"private projects", workerRole, nil, nil},

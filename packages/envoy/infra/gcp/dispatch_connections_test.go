@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -115,7 +116,7 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 	withJob.MaxConnections += dispatchConnectionsPerPod
 	withJob.Roles = maps.Clone(b.Roles)
 	withJob.Roles[dispatchServerRole] += dispatchConnectionsPerPod
-	settings.migrateJobConnections = dispatchConnectionsPerPod
+	settings.migrateStep = true
 	budgets, err = newDispatchConnectionBudget(&withJob, settings)
 	require.NoError(t, err, "infra/docs/gcp-dispatch-inputs.md says its block, with roles.server and maxConnections each one dispatchConnectionsPerPod higher, holds the migrate Job; it is refused")
 	got = budgets[settings.hostname]
@@ -148,7 +149,9 @@ func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
 				MigrateStep:        row.step,
 			})
 			require.NoError(t, err)
-			require.Equal(t, row.want, s.migrateJobConnections)
+			terms := slices.Collect(dispatchRoleConnectionTerms(s))
+			require.Len(t, terms, 1)
+			require.Equal(t, row.want, terms[0].MigrateJobConnections)
 		})
 	}
 }

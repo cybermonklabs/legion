@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	t.Parallel()
 	run := startGroupCancelRun(t, true, groupCancelProcesses...)

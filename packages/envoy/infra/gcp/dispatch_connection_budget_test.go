@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const perPod = gcp.DispatchConnectionsPerPod
@@ -153,6 +155,81 @@ func TestDispatchPreviewsEachRoleEntrysConnectionBudget(t *testing.T) {
 				env := dispatchRoleEnv(t, m, row.term.Name)
 				require.Equal(t, strconv.Itoa(row.budget), env["DISPATCH_CONNECTION_BUDGET"], row.term.Name)
 				require.Equal(t, strconv.FormatUint(row.term.PodsAtOneTime, 10), env["DISPATCH_CONNECTION_PROCESSES"], row.term.Name)
+			}
+		})
+	}
+}
+
+// The migrate Job runs the api entry's container, whose start check counts it beside the entry's
+// pods at the entry's own demand per pod (store.ConnectionsFor), so preview counts it at that
+// demand too, above dispatchConnectionsPerPod or below it: a roles.server that holds the pods and
+// the Job at that demand is taken and renders on the entry's pods and on the Job, and one
+// connection less is refused, naming the entry and the Job.
+func TestDispatchPreviewCountsTheMigrateJobAtTheAPIEntrysDemand(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		roles []string
+		mask  roles.Set
+		sizes *gcp.DispatchPoolSizesArgs
+		above bool
+		short bool
+	}{
+		{"demand above perPod fits exactly", []string{"all"}, roles.All, &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(52)}, true, false},
+		{"demand above perPod one short", []string{"all"}, roles.All, &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(52)}, true, true},
+		{"demand below perPod fits exactly", []string{"rooms", "api"}, roles.Of(roles.API, roles.Rooms), nil, false, false},
+		{"demand below perPod one short", []string{"rooms", "api"}, roles.Of(roles.API, roles.Rooms), nil, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var sizes store.PoolSizes
+			if row.sizes != nil {
+				sizes.Shared = row.sizes.Shared
+			}
+			demand := store.ConnectionsFor(row.mask, sizes)
+			require.Equal(t, row.above, demand > perPod, "the api entry's demand %d against perPod %d", demand, perPod)
+			args := dispatchRoleArgs()
+			args.MigrateStep = true
+			args.Roles[0].Roles, args.Roles[0].PoolSizes = row.roles, row.sizes
+			terms, _, err := gcp.DispatchRoleConnections(args)
+			require.NoError(t, err)
+			require.Len(t, terms, 2)
+			api, worker := terms[0], terms[1]
+			require.Equal(t, roleDispatchName, api.Name)
+			require.Equal(t, demand, api.ConnectionsPerPod, "preview's demand per pod is the one the api entry's container checks")
+			pods := int(api.PodsAtOneTime)
+			apiBudget := (pods + 1) * demand
+			workerBudget := int(worker.PodsAtOneTime) * worker.ConnectionsPerPod
+			server := apiBudget
+			if row.short {
+				server--
+			}
+			args.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{
+				MaxConnections: apiBudget + workerBudget + 3,
+				Roles:          map[string]int{"server": server, roleDispatchWorker: workerBudget},
+			}
+
+			m := newMocks()
+			m.Preview = true
+			err = runDispatchOnMocks(t, m, args.Hostname, args, newGCPProvider, newRandomProvider, newTailscaleProvider)
+			if row.short {
+				require.ErrorContains(t, err, fmt.Sprintf("connectionBudget.roles.server %d is under the %d connections role entry %q can hold with %d pods and the migrate Job at one time",
+					server, apiBudget, roleDispatchName, pods))
+				require.ErrorContains(t, err, fmt.Sprintf("role entry %q: %d pods × %d connections + migrate Job 1 × %d = %d against roles.server %d",
+					roleDispatchName, pods, demand, demand, apiBudget, server))
+				require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", apiBudget))
+				_, err = gcp.ResolveDispatch(args)
+				requireInputError(t, err, "connectionBudget.roles")
+				require.ElementsMatch(t, dispatchProvidersOnly, m.Types(), "nothing registered beyond the test's providers")
+				return
+			}
+			require.NoError(t, err)
+			job := podContainer(t, renderedPodTemplate(m.One(t, dispatchMigrateJobType)), "envoy-dispatch")
+			for name, env := range map[string]map[string]any{
+				"the api entry's pods": dispatchRoleEnv(t, m, roleDispatchName),
+				"the migrate Job":      containerEnv(t, job),
+			} {
+				require.Equal(t, strconv.Itoa(apiBudget), env["DISPATCH_CONNECTION_BUDGET"], name)
+				require.Equal(t, strconv.Itoa(pods+1), env["DISPATCH_CONNECTION_PROCESSES"], name)
 			}
 		})
 	}

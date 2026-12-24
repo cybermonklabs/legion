@@ -14,7 +14,7 @@ type connectionBudget struct{ Budget, Processes, ConnectionsPerProcess int }
 
 func (b connectionBudget) connections() int { return b.Processes * b.ConnectionsPerProcess }
 
-func collectConnectionBudget(env settingValues, set roles.Set, sizes store.PoolSizes, problems *settingProblems) connectionBudget {
+func collectConnectionBudget(env settingValues, perProcess int, problems *settingProblems) connectionBudget {
 	const budgetSetting, processesSetting = "DISPATCH_CONNECTION_BUDGET", "DISPATCH_CONNECTION_PROCESSES"
 	budget, err := positiveSetting(env, budgetSetting)
 	problems.invalid(budgetSetting, err)
@@ -33,16 +33,9 @@ func collectConnectionBudget(env settingValues, set roles.Set, sizes store.PoolS
 		problems.add(budgetSetting, "required", fmt.Errorf("DISPATCH_CONNECTION_PROCESSES=%d is set without DISPATCH_CONNECTION_BUDGET, the most connections those processes may hold together, which they are checked against: set both, or neither", processes))
 		return connectionBudget{}
 	}
-	if err := sizes.Check(set); err != nil {
-		var refused *store.PoolSizeError
-		if errors.As(err, &refused) {
-			problems.invalid(refused.Setting, err)
-		} else {
-			problems.group("invalid", err, budgetSetting, processesSetting)
-		}
+	if perProcess == 0 {
 		return connectionBudget{}
 	}
-	perProcess := store.ConnectionsFor(set, sizes)
 	if processes > budget/perProcess {
 		product := new(big.Int).Mul(big.NewInt(int64(processes)), big.NewInt(int64(perProcess)))
 		problems.group("invalid", fmt.Errorf("DISPATCH_CONNECTION_PROCESSES=%d processes at up to %d connections each may hold %s connections together, more than DISPATCH_CONNECTION_BUDGET=%d: raise the budget to at least %[3]s, or lower the processes",
@@ -50,6 +43,24 @@ func collectConnectionBudget(env settingValues, set roles.Set, sizes store.PoolS
 		return connectionBudget{}
 	}
 	return connectionBudget{Budget: budget, Processes: processes, ConnectionsPerProcess: perProcess}
+}
+
+func poolDemand(set roles.Set, sizes store.PoolSizes, problems *settingProblems) int {
+	err := sizes.Check(set)
+	if err == nil {
+		return store.ConnectionsFor(set, sizes)
+	}
+	var refused *store.PoolSizeError
+	if errors.As(err, &refused) {
+		problems.invalid(refused.Setting, err)
+		return 0
+	}
+	for _, pool := range sizes.Settings() {
+		if *pool.Size != nil {
+			problems.invalid(pool.Setting, err)
+		}
+	}
+	return 0
 }
 
 func logConnectionBudget(budget connectionBudget) {

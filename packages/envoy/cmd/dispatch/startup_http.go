@@ -294,23 +294,9 @@ func (state *startupState) serve() {
 		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
 		repairParentStatuses: boot.MigrateStep,
 	})
+	deferredIndexesDone := state.startDeferredIndexMigrations()
 	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
 	close(serving)
-	deferredIndexesDone := make(chan struct{})
-	if boot.MigrateStep {
-		close(deferredIndexesDone)
-	} else {
-		go func() {
-			defer close(deferredIndexesDone)
-			slog.Info(deferredIndexBuildLine)
-			if err := database.MigrateDeferredIndexes(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("dispatch: apply deferred index migrations", "error", err)
-			}
-			if boot.TestHooksEnabled {
-				slog.Info(deferredIndexBuildDoneLine)
-			}
-		}()
-	}
 	waitBackground := func() {
 		background.Wait()
 		repairWorkers.Wait()
@@ -320,7 +306,7 @@ func (state *startupState) serve() {
 		waitShares()
 		waitCancel()
 		state.waitPush()
-		<-deferredIndexesDone
+		waitForJob(deferredIndexesDone)
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if !boot.MigrateStep {
@@ -371,4 +357,19 @@ const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ende
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)
 	state.runner.startJob(jobStartupAnnouncer, func() { state.announcer.Run(state.ctx) })
+}
+
+func (state *startupState) startDeferredIndexMigrations() <-chan struct{} {
+	if state.boot.MigrateStep {
+		return nil
+	}
+	return state.runner.startTrackedJob(jobDeferredIndexMigrations, func() {
+		slog.Info(deferredIndexBuildLine)
+		if err := state.database.MigrateDeferredIndexes(state.ctx); err != nil && state.ctx.Err() == nil {
+			slog.Error("dispatch: apply deferred index migrations", "error", err)
+		}
+		if state.boot.TestHooksEnabled {
+			slog.Info(deferredIndexBuildDoneLine)
+		}
+	})
 }

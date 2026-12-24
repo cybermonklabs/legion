@@ -317,7 +317,11 @@ func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnec
 	return func(yield func(dispatchRoleConnectionTerm) bool) {
 		if len(s.roles) == 0 {
 			pods := dispatchRolePods(s.replicas, s.replicas, dispatchDefaultMaxSurge, s.replaceUnderHold)
-			yield(dispatchRoleConnectionTerm{s.hostname, pods.total(), dispatchConnectionsPerPod, s.migrateJobConnections})
+			var migrateJob int
+			if s.migrateStep {
+				migrateJob = dispatchConnectionsPerPod
+			}
+			yield(dispatchRoleConnectionTerm{s.hostname, pods.total(), dispatchConnectionsPerPod, migrateJob})
 			return
 		}
 		for _, entry := range s.roles {
@@ -326,11 +330,12 @@ func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnec
 				maximum = entry.autoscaler.MaxReplicas
 			}
 			pods := dispatchRolePods(entry.strategyReplicas, maximum, entry.maxSurge, s.replaceUnderHold)
+			demand := dispatchRoleDemand(entry.roles, entry.poolSizes)
 			var migrateJob int
-			if entry.hasAPI() {
-				migrateJob = s.migrateJobConnections
+			if s.migrateStep && entry.hasAPI() {
+				migrateJob = demand
 			}
-			if !yield(dispatchRoleConnectionTerm{entry.name, pods.total(), dispatchRoleDemand(entry.roles, entry.poolSizes), migrateJob}) {
+			if !yield(dispatchRoleConnectionTerm{entry.name, pods.total(), demand, migrateJob}) {
 				return
 			}
 		}

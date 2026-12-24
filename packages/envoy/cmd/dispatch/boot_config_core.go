@@ -63,7 +63,12 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		problems.invalid("DISPATCH_ROLES", fmt.Errorf("DISPATCH_ROLES: %w", err))
 	}
 	boot.Roles = set
+	before := len(problems.found)
 	boot.PoolSizes = collectPoolSizes(env, problems)
+	var perProcess int
+	if err == nil && len(problems.found) == before {
+		perProcess = poolDemand(boot.Roles, boot.PoolSizes, problems)
+	}
 	if boot.ExtraLeaseCaller = env.get("DISPATCH_TEST_EXTRA_LEASE_CALLER"); boot.ExtraLeaseCaller != "" && !boot.TestHooksEnabled {
 		problems.invalid("DISPATCH_TEST_EXTRA_LEASE_CALLER", errors.New("DISPATCH_TEST_EXTRA_LEASE_CALLER requires DISPATCH_TEST_HOOKS=1"))
 	}
@@ -72,7 +77,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	} else {
 		problems.invalid("DATABASE_URL", pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL))
 	}
-	boot.ConnectionBudget = collectConnectionBudget(env, boot.Roles, boot.PoolSizes, problems)
+	boot.ConnectionBudget = collectConnectionBudget(env, perProcess, problems)
 	if boot.GitHubAPIBase != "" {
 		problems.invalid("DISPATCH_GITHUB_API_BASE", gitHubAPIBaseRefusal(boot.GitHubAPIBase))
 	}

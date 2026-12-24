@@ -148,11 +148,12 @@ func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.L
 }
 
 // RunBM25CountsFillAfterSearchItems runs RunBM25CountsFill once the search items fill's record
-// reads done, or the fill has no progress row to read, reading it every retry
-// (searchItemsFillRetry when retry is zero), and the pass tries the lease again after the same
-// retry. The two fills share searchItemsFillLease, and a BM25 pass that took it first would hold
-// it through its pauses while search answers SEARCH_ITEMS_NOT_FILLED until the search items fill
-// takes it.
+// reads done, reading it every retry (searchItemsFillRetry when retry is zero), and the pass tries
+// the lease again after the same retry. The two fills share searchItemsFillLease, and a BM25 pass
+// that took it first would hold it through its pauses while search answers
+// SEARCH_ITEMS_NOT_FILLED until the search items fill takes it. A record that is not there to read
+// (store.ErrSearchItemsFillGone) stops it for good without a pass, as it stops RunSearchItemsFill:
+// waiting brings neither the row nor its table back, so that fill never reads done.
 func RunBM25CountsFillAfterSearchItems(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}, retry time.Duration) {
 	retry = cmp.Or(retry, searchItemsFillRetry)
 	if awaitSearchItemsFill(ctx, clock.Real(), database, retry) {
@@ -166,8 +167,12 @@ func awaitSearchItemsFill(ctx context.Context, c clock.Clock, database *store.St
 		switch {
 		case ctx.Err() != nil:
 			return false
-		case done, errors.Is(err, store.ErrSearchItemsFillGone):
+		case done:
 			return true
+		case errors.Is(err, store.ErrSearchItemsFillGone):
+			slog.Error("dispatch: the search items fill has no record to read, so this process will not run the BM25 count fill",
+				"error", err, "progress_table", "search_items_fill")
+			return false
 		case err != nil:
 			slog.Warn("dispatch: BM25 count fill could not read whether the search items fill is done", "error", err)
 		default:

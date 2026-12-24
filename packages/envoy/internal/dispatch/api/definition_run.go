@@ -295,25 +295,30 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *server) resumeStoppedDefinitions(ctx context.Context) error {
-	if s.deps.RewriteDefine == nil {
-		return nil
+func (s *server) resumeStoppedDefinitions(ctx context.Context) {
+	if s.deps.RewriteDefine == nil || sweepStopped(ctx) {
+		return
 	}
+	type stopped struct{ ID, Person string }
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select id::text, person from definitions d where `+pendingDefinition+` and `+stoppedRun("d", s.defineBound())+`
 		order by heartbeat_at limit $1`, s.sweepBatchSize())
-	if err != nil {
-		return err
+	var batch []stopped
+	if err == nil {
+		batch, err = pgx.CollectRows(rows, pgx.RowToStructByPos[stopped])
 	}
-	type stopped struct{ ID, Person string }
-	batch, err := pgx.CollectRows(rows, pgx.RowToStructByPos[stopped])
 	if err != nil {
-		return err
+		if err := sweepPassError(ctx, err); err != nil {
+			slog.Warn("dispatch: read the stopped Defines to resume", "error", err)
+		}
+		return
 	}
 	for _, row := range batch {
+		if sweepStopped(ctx) {
+			return
+		}
 		if err := s.resumeDefinition(ctx, row.ID, row.Person); err != nil {
 			slog.Warn("dispatch: resume a stopped Define", "definition", row.ID, "error", err)
 		}
 	}
-	return nil
 }

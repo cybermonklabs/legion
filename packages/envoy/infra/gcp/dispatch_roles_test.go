@@ -427,9 +427,11 @@ func TestTheMigrateJobRunsTheAPIEntrysPodBeforeEveryEntry(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, terms, 2)
 	api, worker := terms[0], terms[1]
-	require.Equal(t, perPod, api.MigrateJobConnections, "the Job counts beside the api entry")
+	apiDemand := store.ConnectionsFor(roles.Of(roles.API, roles.Rooms), store.PoolSizes{})
+	require.Equal(t, apiDemand, api.ConnectionsPerPod, "the api entry's demand per pod")
+	require.Equal(t, apiDemand, api.MigrateJobConnections, "the Job counts beside the api entry, at its demand per pod")
 	require.Zero(t, worker.MigrateJobConnections, "the Job counts beside no other entry")
-	apiBudget := int(api.PodsAtOneTime)*api.ConnectionsPerPod + perPod
+	apiBudget := (int(api.PodsAtOneTime) + 1) * apiDemand
 	workerBudget := int(worker.PodsAtOneTime) * worker.ConnectionsPerPod
 	require.Equal(t, apiBudget+workerBudget, total)
 	args.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{
@@ -476,7 +478,7 @@ func TestTheMigrateJobRunsTheAPIEntrysPodBeforeEveryEntry(t *testing.T) {
 	require.ErrorContains(t, err, fmt.Sprintf("connectionBudget.roles.server %d is under the %d connections role entry %q can hold with %d pods and the migrate Job at one time",
 		apiBudget-1, apiBudget, roleDispatchName, api.PodsAtOneTime))
 	require.ErrorContains(t, err, fmt.Sprintf("role entry %q: %d pods × %d connections + migrate Job 1 × %d = %d against roles.server %d",
-		roleDispatchName, api.PodsAtOneTime, api.ConnectionsPerPod, perPod, apiBudget, apiBudget-1))
+		roleDispatchName, api.PodsAtOneTime, apiDemand, apiDemand, apiBudget, apiBudget-1))
 	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", apiBudget))
 }
 

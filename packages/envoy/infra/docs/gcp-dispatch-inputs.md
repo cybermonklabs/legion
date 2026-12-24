@@ -467,7 +467,7 @@ Use the fixed replica count or the autoscaler's maximum as the pod count for eac
 For a rolling update, count that many new and terminating pods plus the entry's `maxSurge` pods (one by default).
 For `Recreate`, including under `replaceUnderHold`, count only the new pods.
 Multiply each entry's peak pod count by its per-pod demand and add the results.
-With `migrateStep`, add `ConnectionsPerProcess` for the migrate Job, which runs beside the pods of the entry that runs `api`.
+With `migrateStep`, count one more pod in the entry that runs `api`: the migrate Job runs that entry's pod beside the entry's pods, at the same per-pod demand; without `roles`, that demand is `ConnectionsPerProcess`.
 Choose a `databaseTier` whose `max_connections`, less PostgreSQL's three superuser-reserved slots,
 can fit that total and the connections used by any other clients.
 On an instance that `existingDatabaseInstance` names, every Dispatch and every other program on
@@ -575,7 +575,8 @@ Its fields:
 `DISPATCH_CONNECTION_PROCESSES` is the most pods of that Deployment that hold connections at one time under its update rule ([The pods](gcp-dispatch-operations.md#the-pods)).
 Rolled, that is the new replicas, the `maxSurge` pods, and as many old pods as the replicas still in their grace period. Recreated, it is the replicas alone.
 An autoscaled Deployment uses its minimum to select the update rule and its maximum to count the pods.
-With `migrateStep`, the Deployment of the entry that runs `api`, or the single app Deployment without role entries, counts the migrate Job as one more process, at `dispatchConnectionsPerPod` connections (`store.ConnectionsPerProcess`, which `TestDispatchConnectionsPerPodIsTheServers` holds it to), in either rule: it runs beside the earlier build's pods before the roll, and can run beside a roll that an earlier apply left unfinished.
+With `migrateStep`, the Deployment of the entry that runs `api`, or the single app Deployment without role entries, counts the migrate Job as one more process in either rule: it runs beside the earlier build's pods before the roll, and can run beside a roll that an earlier apply left unfinished.
+The Job runs that Deployment's pod, so it counts at that Deployment's demand per pod: the entry's with role entries, and `dispatchConnectionsPerPod` (`store.ConnectionsPerProcess`, which `TestDispatchConnectionsPerPodIsTheServers` holds it to) for the single app.
 The component refuses `connectionBudget.roles` if an entry's peak pod count times its demand per pod, with the migrate Job's connections in the entry that runs `api`, exceeds the entry's budget, naming the least budget that fits. Demand uses that entry's roles and configured pool sizes, or all roles at default sizes when there are no role entries.
 It refuses `connectionBudget` if the sum of all role budgets and each other process's count times its connections exceeds `maxConnections` less `otherDatabases` less the 3 connections PostgreSQL reserves for a superuser.
 The refusal shows the account, naming every term, its count and its connections. It also refuses out-of-range fields, missing required budget keys and empty role names.
@@ -804,11 +805,12 @@ before updating the app Deployment, or with `roles` every entry's Deployment, an
 pod of the entry that runs `api` ([Dispatch role Deployments](gcp-dispatch.md#dispatch-role-deployments)).
 Set it only with an `envoyImage` that contains the migrate command.
 The Job uses the app's database credentials and the Cloud SQL Proxy, not a transaction pooler.
-The Job can use up to one app pod's Postgres connections while the existing pods still serve:
-allow for that demand when sizing the instance. With `connectionBudget`, the Deployment that
-`roles.server` budgets, the entry that runs `api` or the single app, counts the Job as one more
-process, so `roles.server` holds one more `dispatchConnectionsPerPod`, and the preview refuses a
-smaller one, naming the Job's term. With `clusterOnly`, the component refuses
+The Job can use up to one pod's Postgres connections, of the entry that runs `api` or of the
+single app, while the existing pods still serve: allow for that demand when sizing the instance.
+With `connectionBudget`, the Deployment that `roles.server` budgets, the entry that runs `api` or
+the single app, counts the Job as one more process at that Deployment's demand per pod, so
+`roles.server` holds one more pod's demand, `dispatchConnectionsPerPod` for the single app, and
+the preview refuses a smaller one, naming the Job's term. With `clusterOnly`, the component refuses
 `migrateStep: true`.
 
 `migrateDeadlineSeconds`, 1800 by default, is the migrate Job's `activeDeadlineSeconds` and the

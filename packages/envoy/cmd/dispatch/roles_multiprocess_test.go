@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -53,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -733,7 +736,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 			})
 			p.WaitExit(t, test.key)
 			requireRoleBootRefused(t, p, database)
-			if fields := roleLogFields(t, p, "dispatch: check pool sizes"); !strings.Contains(fields["error"], test.want) {
+			if fields := roleLogFields(t, p, "dispatch: resolve boot config"); !strings.Contains(fields["error"], test.want) {
 				t.Errorf("pool refusal = %q, want %s", fields["error"], test.want)
 			}
 		})
@@ -1137,11 +1140,10 @@ const (
 	takeoverOutboxTitle   = "Worker takeover marker"
 	takeoverWorkerC       = "takeover-c"
 	takeoverWorkerD       = "takeover-d"
+	takeoverPushHold      = "push-sender"
 )
 
 const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"
-
-const ciLaneTakeoverTest = "TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt"
 
 const takeoverFillIssues = max(store.EmbeddingProjectKeyBatch, store.SearchItemsFillBatch) + 1
 
@@ -1179,9 +1181,9 @@ var workerTakeovers = []workerTakeover{
 		doneSQL: `select exists (select from delivery_run_jobs where repo = 'acme/deploy' and run_id = 500 and name = 'production' and conclusion = 'success')`},
 	{name: "delivery-intake-" + bus.DispatchCICopiesPosition, pull: bus.DispatchCICopiesPosition,
 		doneSQL: `select exists (select from ci_event_positions where durable = '` + bus.DispatchCICopiesPosition + `' and last_applied_seq > 0)`},
-	{name: "delivery-intake-" + cievidence.ReceiptsDurable, otherTest: ciLaneTakeoverTest},
-	{name: "delivery-intake-" + bus.DispatchCINotificationsDurable, otherTest: ciLaneTakeoverTest},
-	{name: "push-sender", otherTest: "TestTheNextHolderSendsTheDueDeliveries"},
+	{name: "delivery-intake-" + cievidence.ReceiptsDurable, otherTest: "TestAChangeOfHolderBindsTheReceiptsDurableAndNeverDeletesIt"},
+	{name: "delivery-intake-" + bus.DispatchCINotificationsDurable, otherTest: "TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt"},
+	{name: takeoverPushHold, doneSQL: duePushSent},
 	{name: "delivery-consumer-" + bus.DispatchLegionStateDurable},
 	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, durable: bus.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
@@ -1236,11 +1238,13 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	push := webpushtest.New(t)
 	rig := workerTakeoverRig{
 		t: t, database: database, js: js, ci: ciStateBucket(t, natsURL),
 		bindingRig: &dispatchPair{database: database, natsServer: natsServer},
 		bindings:   make(map[string]durableBinding),
 		pulls:      make(map[string]durableHold),
+		pushDevice: push.Subscribe(t),
 	}
 	listener := startFakeListener(t, resumeSession)
 	architecture := startArchitectureGitHub(t, takeoverArchitecture, map[string]map[string]string{
@@ -1256,6 +1260,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 
 	options.Env = github
 	maps.Copy(options.Env, listener.processEnv())
+	maps.Copy(options.Env, pushSenderEnv(t, push))
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL",
 		"DISPATCH_TEST_REDELIVERY_INTERVAL", "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
@@ -1298,6 +1303,8 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				})
 			case row.wake != "":
 				rig.wakeAfterPass(c, row)
+			case row.name == takeoverPushHold:
+				testwait.Eventually(t, "C's live push sender hold", func() bool { return rig.pushHolder(true) != "" })
 			default:
 				testwait.Eventually(t, "C to log a completed pass", func() bool {
 					return countLease(c, leaseRan, row.name) > 0
@@ -1356,6 +1363,10 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			if !workerHoldIs(t, database, row.name, rig.outboxC) {
 				t.Fatal("C lost the outbox hold before SIGKILL")
 			}
+		case row.name == takeoverPushHold:
+			if rig.pushC = rig.pushHolder(false); rig.pushC == "" || len(push.Requests()) != 0 {
+				t.Fatalf("%s: C's hold row is gone or a push was sent before SIGKILL", row.name)
+			}
 		}
 		if row.doneSQL != "" && rig.sqlBool(row.doneSQL) {
 			t.Fatalf("%s: its work was already done before SIGKILL", row.name)
@@ -1398,6 +1409,13 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				requireMergeWindowOff(t, d)
 				return
 			case row.otherTest != "":
+				return
+			case row.name == takeoverPushHold:
+				testwait.Eventually(t, "D to send the due push delivery", func() bool { return rig.sqlBool(row.doneSQL) })
+				requireOneDuePush(t, push, rig.pushDevice)
+				if holder := rig.pushHolder(true); holder == "" || holder == rig.pushC {
+					t.Fatalf("the live push sender hold after the send is %q, want D's and not C's %q", holder, rig.pushC)
+				}
 				return
 			case row.name == cireconcile.Lease:
 				awaitCIReconcileHeadRecord(t, rig.ci, ciKey)
@@ -1473,6 +1491,8 @@ type workerTakeoverRig struct {
 	bindings       map[string]durableBinding
 	pulls          map[string]durableHold
 	outboxC        string
+	pushDevice     webpushtest.Subscription
+	pushC          string
 	compactionHead int64
 }
 
@@ -1483,6 +1503,17 @@ func (r *workerTakeoverRig) sqlBool(query string, args ...any) bool {
 		r.t.Fatalf("read %s: %v", query, err)
 	}
 	return yes
+}
+
+func (r *workerTakeoverRig) pushHolder(live bool) string {
+	r.t.Helper()
+	var holder string
+	if err := r.database.Pool.QueryRow(testwait.Context(r.t), `
+		select coalesce((select holder::text from duty_holds where name = $1 and (not $2 or expires_at > now())), '')
+	`, takeoverPushHold, live).Scan(&holder); err != nil {
+		r.t.Fatalf("read the push sender hold: %v", err)
+	}
+	return holder
 }
 
 func (r *workerTakeoverRig) fillPending(row workerTakeover) bool {
@@ -1739,6 +1770,7 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	appendUpdates(takeoverSettlementDoc, "The version that the surviving worker settles.")
 	r.exec(tx, `update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = `+takeoverSettlementDoc)
 	r.appendEvent(tx, "TAKE-1", "issue.updated", map[string]any{"key": "TAKE-1", "title": takeoverOutboxTitle})
+	seedDuePush(func(query string, args ...any) { r.exec(tx, query, args...) }, "TPUSH", r.pushDevice)
 	return tx
 }
 
@@ -2061,11 +2093,7 @@ var workerAloneWork = []workerAloneRow{
 	}},
 	{job: jobMergeBot, unitTests: []string{"TestMergeBotStagingRuntime"}},
 	{job: jobMergeGroupCancel, unitTests: []string{"TestMergeGroupCancelInTwoDispatchProcesses"}},
-	{job: jobPushSender, unitTests: []string{
-		"TestSenderSendsOnePushForEachWait",
-		"TestTwoServersSendOnePush",
-		"TestTheNextHolderSendsTheDueDeliveries",
-	}},
+	{job: jobPushSender, seed: (*workerAloneRig).seedPush, check: (*workerAloneRig).checkPush},
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},
 	{job: jobDeliveryReconcile, seed: (*workerAloneRig).seedDeliverySettings, check: (*workerAloneRig).checkDeliveryReconcile},
@@ -2095,6 +2123,10 @@ var workerAloneWork = []workerAloneRow{
 		"TestRunTriesAgainUntilARunAppliesEveryMigration",
 		"TestRunStoresTheBootSnapshotAfterTheMigrations",
 	}},
+	{job: jobDeferredIndexMigrations, seed: (*workerAloneRig).seedDeferredIndex, check: workerAloneSQL(`select
+		exists (select from schema_migrations where version = 20261222175305)
+		and exists (select from pg_index where indexrelid = to_regclass('public.issue_task_progress_rules_rule')
+			and indisvalid and indisready and indislive)`)},
 	{job: jobBootRepairs, seed: (*workerAloneRig).seedLegacyReview, check: workerAloneSQL(`select exists (
 		select from artifact_reviews r join artifacts a on a.id = r.artifact_id
 		where a.slug = 'legacy-review' and r.content_sha256_source = 'backfill'
@@ -2153,7 +2185,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	defer cancel()
 	r := workerAloneRig{
 		t: t, ctx: ctx, db: db, listener: listener, conn: conn, js: js, ci: ciStateBucket(t, natsURL),
-		natsServer: natsServer, webhook: webhook, pulls: pulls,
+		natsServer: natsServer, webhook: webhook, pulls: pulls, push: webpushtest.New(t),
 	}
 	r.seedIssues()
 	for _, row := range workerAloneWork {
@@ -2163,6 +2195,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	}
 	maps.Copy(env, devEmbedderOptions.Env)
 	maps.Copy(env, listener.quickSweepEnv())
+	maps.Copy(env, pushSenderEnv(t, r.push))
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
 		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL",
@@ -2251,6 +2284,8 @@ type workerAloneRig struct {
 	ci         natsgo.KeyValue
 	webhook    *githubtest.Webhook
 	pulls      *mergedPullRequestFake
+	push       *webpushtest.Service
+	pushDevice webpushtest.Subscription
 
 	settlement, compaction, excerpt, editNotice, blockIndex, refsForms string
 	compactionHead                                                     int64
@@ -2402,6 +2437,70 @@ func (r *workerAloneRig) checkPrivateProject() {
 	})
 }
 
+func (r *workerAloneRig) seedPush() {
+	r.pushDevice = r.push.Subscribe(r.t)
+	seedDuePush(r.exec, "ALONEPUSH", r.pushDevice)
+}
+
+func (r *workerAloneRig) checkPush() {
+	r.waitSQL(duePushSent)
+	requireOneDuePush(r.t, r.push, r.pushDevice)
+}
+
+const (
+	duePushRecipient = "push-recipient@example.test"
+	duePushAsk       = "50000000-0000-0000-0000-000000000001"
+	duePushSent      = `select exists (select from push_deliveries where ask_id = '` + duePushAsk + `' and sent_at is not null)`
+)
+
+func pushSenderEnv(t *testing.T, service *webpushtest.Service) map[string]string {
+	t.Helper()
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{
+		pushVAPIDSetting + "_FILE": writeFile(t, "vapid", base64.RawURLEncoding.EncodeToString(key.Bytes())),
+		pushOriginsSetting:         service.URL(),
+	}
+}
+
+func seedDuePush(exec func(string, ...any), project string, device webpushtest.Subscription) {
+	issue := project + "-1"
+	exec(`insert into people (email, last_request_at) values ($1, now())`, duePushRecipient)
+	exec(`insert into projects (key, name, default_assignee) values ($1, 'Push recipient', $2)`, project, duePushRecipient)
+	exec(`insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1, $2, 1, 'Due push', '{"kind":"user","id":"author"}', 'U')`, issue, project)
+	exec(`insert into asks (id, issue_key, author, question) values ($1, $2, '{"kind":"user","id":"author"}', 'Is the due push sent?')`, duePushAsk, issue)
+	exec(`insert into push_subscriptions (endpoint, login, p256dh, auth, origin, session_generation, device_label)
+		values ($1, $2, $3, $4, 'http://127.0.0.1', 0, 'multiprocess')`, device.Endpoint, duePushRecipient,
+		base64.RawURLEncoding.EncodeToString(device.P256dh), base64.RawURLEncoding.EncodeToString(device.Auth))
+	exec(`insert into push_waits (ask_id, login, found_at) values ($1, $2, now())`, duePushAsk, duePushRecipient)
+	exec(`insert into push_deliveries (ask_id, login, endpoint, found_at, next_attempt_at) values ($1, $2, $3, now(), now())`,
+		duePushAsk, duePushRecipient, device.Endpoint)
+}
+
+func requireOneDuePush(t *testing.T, service *webpushtest.Service, device webpushtest.Subscription) {
+	t.Helper()
+	requests := service.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("the loopback push service received %d pushes, want one", len(requests))
+	}
+	if requests[0].Err != nil || requests[0].Endpoint != device.Endpoint {
+		t.Fatalf("the push to %s was refused or went to another endpoint: %v", requests[0].Endpoint, requests[0].Err)
+	}
+	var message struct {
+		Notification struct {
+			Data struct {
+				AskID string `json:"ask_id"`
+			} `json:"data"`
+		} `json:"notification"`
+	}
+	if err := json.Unmarshal(requests[0].Plaintext, &message); err != nil || message.Notification.Data.AskID != duePushAsk {
+		t.Fatalf("the push names ask %q, want %s: %v", message.Notification.Data.AskID, duePushAsk, err)
+	}
+}
+
 func (r *workerAloneRig) seedEmbeddingProjectKey() {
 	r.exec(`update embeddings set project_key = null where kind = 'issue' and id = 'ACME-1'`)
 	r.exec(`update embeddings_project_key_backfill set kind = '', id = '', done = false`)
@@ -2417,6 +2516,11 @@ func (r *workerAloneRig) seedRetiredIndexes() {
 	for _, statement := range store.RetiredIndexRebuildsForTest() {
 		r.exec(statement)
 	}
+}
+
+func (r *workerAloneRig) seedDeferredIndex() {
+	r.exec(`delete from schema_migrations where version = 20261222175305`)
+	r.exec(`drop index issue_task_progress_rules_rule`)
 }
 
 func (r *workerAloneRig) seedPriorityMembersFill() {

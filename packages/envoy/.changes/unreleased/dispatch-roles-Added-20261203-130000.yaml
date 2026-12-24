@@ -11,7 +11,8 @@ body: |-
   Every role runs room sync and serves `/healthz`, `/livez` and `/metrics`. A process reserves only
   the lease callers and opens only the pools of its roles. An unknown role stops the boot
   and names the word it refused. Each pool size is a
-  setting with today's size as its default and a floor below which the boot stops:
+  setting with today's size as its default and a floor below which the boot, `config check`
+  and `migrate` refuse it:
   `DISPATCH_POOL_SIZE_SHARED` (51), `_ROOMS` (4), `_ROOM_APPENDS` (8), `_COMPACTION` (2),
   `_EVENT_HORIZON` (2), `_OUTBOX` (2), `_TEXT_TREES` (2) and `_LEASES` (the callers the roles
   declare). Each process logs `dispatch: roles`, with its roles, its pool sizes, its connection

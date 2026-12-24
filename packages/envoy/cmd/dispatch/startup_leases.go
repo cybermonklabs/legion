@@ -8,12 +8,6 @@ import (
 )
 
 func reserveLeases(boot bootConfig) (runner jobRunner, leaseCallers *store.LeaseCallers, leases bootLeases, declaredCallers []string) {
-	if boot.ConnectionBudget.Budget == 0 {
-		if err := boot.PoolSizes.Check(boot.Roles); err != nil {
-			slog.Error("dispatch: check pool sizes", "error", err)
-			os.Exit(1)
-		}
-	}
 	runner = jobRunner{roles: boot.Roles}
 	leaseCallers = store.NewLeaseCallers(boot.Roles)
 	var err error

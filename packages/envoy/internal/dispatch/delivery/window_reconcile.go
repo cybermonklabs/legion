@@ -715,7 +715,20 @@ func (r *WindowReconcile) writeRepository(ctx context.Context, full string, queu
 		apps = map[string][]int64{}
 	}
 	reviews := rules.reviews
-	_, err := r.pool.Exec(ctx, `
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	var superseded bool
+	if err := tx.QueryRow(ctx, `select started > $2 from merge_window_queue_reads where repo = $1 for share`, full, queue.started).Scan(&superseded); err != nil {
+		return err
+	}
+	if superseded {
+		r.logger.Info("dispatch: a newer merge window queue read stands; the repository read is not recorded", "repo", full, "started", queue.started)
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
 			required_reviewers, reviews_read, private, complete_read_at, code_owners_owed)
@@ -741,8 +754,10 @@ func (r *WindowReconcile) writeRepository(ctx context.Context, full string, queu
 		where merge_window_repositories.read_at < excluded.read_at`,
 		full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
 		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
-		complete, queue.started, unknown, queue.private)
-	return err
+		complete, queue.started, unknown, queue.private); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowRepo, rules windowRulesRead, cost *windowPassCost) (string, error) {

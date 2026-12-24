@@ -18,6 +18,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker"}); boot.Roles.String() != "worker" {
 			t.Errorf("DISPATCH_ROLES=worker: roles = %v", boot.Roles)
 		}
+		refusedWith(t, map[string]string{"DISPATCH_ROLES": "web", "DISPATCH_CONNECTION_BUDGET": "1000", "DISPATCH_CONNECTION_PROCESSES": "1"},
+			`DISPATCH_ROLES: unknown role "web"`)
 	},
 	"DISPATCH_LISTEN_HOST": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_LISTEN_HOST": "[::1]"}); boot.ListenAddr != "[::1]:8766" {
@@ -198,10 +200,9 @@ func TestAPoolSizeIsRefusedOnlyBelowItsFloorForTheProcesssRoles(t *testing.T) {
 	}
 
 	const refusal = "DISPATCH_POOL_SIZE_COMPACTION: pool compaction size 0 is below its floor of 1"
-	worker := resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0"})
-	if err := worker.PoolSizes.Check(worker.Roles); err == nil || err.Error() != refusal {
-		t.Errorf("worker with DISPATCH_POOL_SIZE_COMPACTION=0: %v, want %q", err, refusal)
-	}
+	refusedWith(t, map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0"}, refusal)
 	refusedWith(t, map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0",
 		"DISPATCH_CONNECTION_BUDGET": "1000", "DISPATCH_CONNECTION_PROCESSES": "1"}, refusal)
+	refusedWith(t, map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_OUTBOX": "2"},
+		"DISPATCH_POOL_SIZE_OUTBOX: pool is outside the process's roles: pool outbox is not open for roles api")
 }

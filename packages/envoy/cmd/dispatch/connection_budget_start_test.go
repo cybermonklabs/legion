@@ -97,7 +97,7 @@ func TestTheConnectionBudgetRefusesAProductAboveIt(t *testing.T) {
 	}
 	for _, row := range rows {
 		var problems settingProblems
-		got := collectConnectionBudget(envGetter(row.values), roles.All, store.PoolSizes{}, &problems)
+		got := collectConnectionBudget(envGetter(row.values), demand, &problems)
 		err := problems.first()
 		if row.refusal == nil {
 			if err != nil || got != row.want {
