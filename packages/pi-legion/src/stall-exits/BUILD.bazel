@@ -17,7 +17,7 @@ bun_test(
     size = "small",
     srcs = ["stall-exits.test.ts"],
     data = [
-        "stall-exits.ts",
+        ":srcs",
         "//packages/contracts:srcs",
         "//packages/envoy-client:srcs",
         "//packages/pi-legion:reads_stall_exits",
