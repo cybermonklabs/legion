@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -62,6 +63,7 @@ type retroLive struct {
 	liveProof
 	rt               *fake.Runtime
 	built            *built
+	supervisor       *supervisor
 	github           *stepRecordsGitHub
 	links            *linkedDispatch
 	listener         *idleRigListener
@@ -154,7 +156,12 @@ func newRetroLive(t *testing.T) *retroLive {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.outboxSweep = time.Second
 	o.githubAPI = r.github.url
+	ready := make(chan *supervisor, 1)
+	o.supervising = func(s *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		ready <- s
+	}
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
+	r.supervisor = testwait.ReceiveWithin(t, retroWait, "the supervisor to be installed", "the proof waits for the real machine's in-flight sends", ready)
 	r.root = r.register(r.tree, r.tree, claim.RoleArchitect)
 	r.note("booted the daemon over the proof's nats-server and its own PostgreSQL, with the Envoy listener beside the stand-ins; registered and readied %s's architect as session %s", r.tree, r.root.session)
 	return r
@@ -576,6 +583,9 @@ func (r *retroLive) todoDropsHeldTask() {
 	implementer.endOwnTurn()
 	r.awaitRetroEffects(c)
 	implementer.flushTurnEffects()
+	if held := r.d.claim(implementer.token).Pending; held != nil && retroTaskText(held.Task, true) {
+		r.fail("%s still holds the ended retro's task %s after the todo", implementer.token, held.ID)
+	}
 	got := r.retroTasksSince(c, claim.RoleImplementer, mark, false)
 	r.note("read back: after its own turn ended, %s's implementer was given %d retro tasks; its pending task %s", c, got, pending())
 	r.person(c, "done", r.tree, false)
@@ -684,6 +694,15 @@ func (r *retroLive) todoEndsLingeringTreesLastRetro() {
 	before := r.retrosEndedRows(r.tree)
 	r.awaitRetroEffects(r.tree)
 	r.root.flushTurnEffects()
+	r.until("due architect suspension and linger close effects of "+r.tree+" to finish", retroWait, func() bool {
+		var due bool
+		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists(select 1 from outbox
+			where issue = $1 and next_at <= now() and (kind = 'linger_close' or
+			(kind = 'supervise' and payload->>'op' = 'suspend' and payload->>'role' = 'architect')))`, r.tree).Scan(&due); err != nil {
+			r.fail("read due architect suspension and linger close effects of %s: %v", r.tree, err)
+		}
+		return !due
+	})
 	if held := r.d.claim(token); held.State != string(supervise.StateIdle) {
 		r.fail("T's architect %s stands %s before the todo, want idle", token, held.State)
 	}
@@ -988,13 +1007,11 @@ func (a *retroAgent) serve() {
 				return
 			}
 		case shimwire.Prompt:
-			a.mu.Lock()
-			a.prompts = append(a.prompts, f)
-			a.mu.Unlock()
 			if !a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true}) {
 				return
 			}
 			a.mu.Lock()
+			a.prompts = append(a.prompts, f)
 			if a.role == claim.RoleArchitect && !a.inTurn {
 				a.aloneTurns.queue(a.sh, &a.mu, func(beforeEnd func()) {
 					a.turnAlone(f, beforeEnd)
@@ -1667,7 +1684,7 @@ func (r *retroLive) awaitRetroEffects(issue string) {
 		var queued bool
 		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists(select 1 from outbox where issue = $1 and
 			(kind in ('step_record', 'dispatch_status', 'issue_suspend') or
-			(kind = 'supervise' and ((payload->>'op' = 'start' and payload->>'phase' = 'retro')
+			(kind = 'supervise' and ((payload->>'op' = 'start' and (payload->>'phase' = 'retro' or payload->>'retroRun' is not null))
 				or (payload->>'op' = 'suspend' and payload->>'role' = 'implementer')
 				or payload->>'op' in ('issue_close', 'tree_close')))))`, issue).Scan(&queued); err != nil {
 			r.fail("read the queued retro effects of %s: %v", issue, err)
@@ -1683,8 +1700,9 @@ func (a *retroAgent) flushTurnEffects() {
 	bound := testwait.Bounded(r.t, retroWait, time.Second)
 	ctx, cancel := context.WithTimeout(r.t.Context(), bound)
 	defer cancel()
+	machine, supervised := r.supervisor.supervisedMachine(a.token)
 	conn, ok := listener.Conn(a.token)
-	if !ok {
+	if !ok || !supervised {
 		testwait.ReceiveWithin(r.t, bound, "the disconnected shim to finish reading prompts", "a retired claim's connection must close", a.readerDone)
 		return
 	}
@@ -1700,6 +1718,12 @@ func (a *retroAgent) flushTurnEffects() {
 	}
 	if probe() {
 		testwait.ReceiveWithin(r.t, bound, "the shim's queued stream decisions to finish", "the daemon must apply the turn before the second probe", listener.Drain(a.token))
+		done := make(chan struct{})
+		go func() {
+			machine.Wait()
+			close(done)
+		}()
+		testwait.ReceiveWithin(r.t, bound, "the machine's sends to finish", "ending a turn can send a pending prompt asynchronously", done)
 		probe()
 	}
 }
