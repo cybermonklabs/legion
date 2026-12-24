@@ -70,7 +70,7 @@ func TestTheInPackageTestServiceSetsItsHubRule(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: make the service: %v", row.name, err)
 		}
-		err = service.hubGate(natsversion.ServiceCatchUp, client.Connection).Serving(testwait.Context(t))
+		err = service.hubGate(natsversion.ServiceCatchUp, client).Serving(testwait.Context(t))
 		if (err == nil) != row.passes {
 			t.Errorf("%s: the service's hub check of an in-process server answers %v, want it to pass: %t", row.name, err, row.passes)
 		}
