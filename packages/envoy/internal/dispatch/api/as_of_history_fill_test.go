@@ -45,74 +45,86 @@ type historyFillRead struct{ route, target string }
 // Negative control: a shadow that reads its history rows while its fill is owed reads no row of
 // the events stored before the triggers, and its read with the fill owed differs from its read once
 // the fill is done.
+//
+//nolint:paralleltest // it runs alone: beside the rest of the api package its reads at each stage of its fill took 2.5 times as long as alone, past the 60 s case cap.
 func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill(t *testing.T) {
-	t.Parallel()
 	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, historyFillReadsOfNoTestOfTheirOwn(t))
 }
 
 // TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill's run for the issues.
+//
+//nolint:paralleltest // it runs alone: beside the rest of the api package its reads at each stage of its fill took 2.5 times as long as alone, past the 60 s case cap.
 func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFillOfIssues(t *testing.T) {
-	t.Parallel()
 	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, []string{"issues"})
 }
 
 // TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill's run for the issues' links.
+//
+//nolint:paralleltest // it runs alone: beside the rest of the api package its reads at each stage of its fill took 2.5 times as long as alone, past the 60 s case cap.
 func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFillOfIssueLinks(t *testing.T) {
-	t.Parallel()
 	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, []string{"issue_links"})
 }
 
 // TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill's run for the issues' external links.
+//
+//nolint:paralleltest // it runs alone: beside the rest of the api package its reads at each stage of its fill took 2.5 times as long as alone, past the 60 s case cap.
 func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFillOfIssueExternalLinks(t *testing.T) {
-	t.Parallel()
 	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, []string{"issue_external_links"})
 }
 
 // TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill's run for the issues' components.
+//
+//nolint:paralleltest // it runs alone: beside the rest of the api package its reads at each stage of its fill took 2.5 times as long as alone, past the 60 s case cap.
 func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFillOfIssueComponents(t *testing.T) {
-	t.Parallel()
 	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, []string{"issue_components"})
 }
 
 // TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill's run for the projects.
+//
+//nolint:paralleltest // it runs alone: beside the rest of the api package its reads at each stage of its fill took 2.5 times as long as alone, past the 60 s case cap.
 func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFillOfProjects(t *testing.T) {
-	t.Parallel()
 	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, []string{"projects"})
 }
 
 // TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill's run for the asks.
+//
+//nolint:paralleltest // it runs alone: beside the rest of the api package its reads at each stage of its fill took 2.5 times as long as alone, past the 60 s case cap.
 func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFillOfAsks(t *testing.T) {
-	t.Parallel()
 	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, []string{"asks"})
 }
 
 // TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill's run for the asks' followers.
+//
+//nolint:paralleltest // it runs alone: beside the rest of the api package its reads at each stage of its fill took 2.5 times as long as alone, past the 60 s case cap.
 func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFillOfAskFollowers(t *testing.T) {
-	t.Parallel()
 	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, []string{"ask_followers"})
 }
 
 // TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill's run for the comments.
+//
+//nolint:paralleltest // it runs alone: beside the rest of the api package its reads at each stage of its fill took 2.5 times as long as alone, past the 60 s case cap.
 func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFillOfComments(t *testing.T) {
-	t.Parallel()
 	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, []string{"comments"})
 }
 
 // TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill's run for the messages.
+//
+//nolint:paralleltest // it runs alone: beside the rest of the api package its reads at each stage of its fill took 2.5 times as long as alone, past the 60 s case cap.
 func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFillOfMessages(t *testing.T) {
-	t.Parallel()
 	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, []string{"messages"})
 }
 
 // TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill's run for the comments' delivery attempts.
+//
+//nolint:paralleltest // it runs alone: beside the rest of the api package its reads at each stage of its fill took 2.5 times as long as alone, past the 60 s case cap.
 func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFillOfCommentDeliveries(t *testing.T) {
-	t.Parallel()
 	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, []string{"comment_deliveries"})
 }
 
 // TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill's run for the messages' delivery attempts.
+//
+//nolint:paralleltest // it runs alone: beside the rest of the api package its reads at each stage of its fill took 2.5 times as long as alone, past the 60 s case cap.
 func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFillOfMessageDeliveries(t *testing.T) {
-	t.Parallel()
 	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, []string{"message_deliveries"})
 }
 
