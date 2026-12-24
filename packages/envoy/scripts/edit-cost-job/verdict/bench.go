@@ -24,9 +24,15 @@ type benchSample struct {
 	Metrics map[string]float64
 }
 
-// benchRuns is the number of samples each row carries: -benchtime=6x -count=6 runs each row six
-// times, and the verdict takes the median of the six.
-const benchRuns = 6
+// benchRuns is the number of samples each row of a tree carries. The head's rows hold the bounds,
+// so job.sh runs them six times (-benchtime=6x -count=6) and the verdict takes the median of the
+// six; another tree's rows hold no bound and are posted as they are, so they run once.
+func benchRuns(tree string) int {
+	if tree == "head" {
+		return 6
+	}
+	return 1
+}
 
 // bytesPerOp and markdownBytes are the metrics the bounds read.
 const (
@@ -167,7 +173,7 @@ func medians(rows map[string][]benchSample, runs int) (map[string]map[string]flo
 	}
 	if len(wrong) > 0 {
 		slices.Sort(wrong)
-		return nil, fmt.Errorf("%d benchmark rows are not six runs of one row:\n  %s", len(wrong), strings.Join(wrong, "\n  "))
+		return nil, fmt.Errorf("%d benchmark rows are not %d runs of one row:\n  %s", len(wrong), runs, strings.Join(wrong, "\n  "))
 	}
 	return taken, nil
 }
@@ -344,7 +350,7 @@ func bench(w io.Writer, mode, out string) error {
 		return fmt.Errorf("the acceptance run holds no benchmark row of the head tree, where the two allocation bounds are measured")
 	}
 	for _, tree := range slices.Sorted(maps.Keys(byTree)) {
-		taken, err := medians(byTree[tree], benchRuns)
+		taken, err := medians(byTree[tree], benchRuns(tree))
 		if err != nil {
 			return fmt.Errorf("the %s tree: %w", tree, err)
 		}
@@ -377,9 +383,9 @@ func bench(w io.Writer, mode, out string) error {
 	return nil
 }
 
-// printRows prints every row of one tree, its median over the six runs.
+// printRows prints every row of one tree, its median over the tree's runs.
 func printRows(w io.Writer, tree string, taken map[string]map[string]float64) error {
-	if _, err := fmt.Fprintf(w, "\nthe %s tree, the median of %d runs of each row\n", tree, benchRuns); err != nil {
+	if _, err := fmt.Fprintf(w, "\nthe %s tree, the median of %d runs of each row\n", tree, benchRuns(tree)); err != nil {
 		return err
 	}
 	table := tabwriter.NewWriter(w, 2, 8, 2, ' ', tabwriter.AlignRight)

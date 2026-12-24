@@ -8,11 +8,12 @@
 //
 // outcomes reads each tree's `go test -json` files and holds every test its table (table.go)
 // names to the outcome the table expects in that tree and that mode. bench reads the benchmark
-// lines out of the same files, takes each row's median over its six runs, prints them, and at the
-// head of an acceptance run holds the bounded rows to their allocation bounds. replay-compare
-// checks each replay file's digests, renames the ids the edits' generator minted, and compares the
-// two files column by column. linear reads the scattered-replacement benchmarks' text output and
-// holds each series to the linear-walk bound by its medians' confidence intervals (linear.go).
+// lines out of the same files, takes each row's median over its runs (six at the head, one in
+// another tree), prints them, and at the head of an acceptance run holds the bounded rows to their
+// allocation bounds. replay-compare checks each replay file's digests, renames the ids the edits'
+// generator minted, and compares the two files column by column. linear reads the
+// scattered-replacement benchmarks' text output and holds each series to the linear-walk bound by
+// its medians' confidence intervals (linear.go).
 //
 // --out names the directory the Job wrote, which holds runs.jsonl, one JSON object per command the
 // Job ran (runRecord), and the `go test -json` file each of them names. --base-dir and --head-dir

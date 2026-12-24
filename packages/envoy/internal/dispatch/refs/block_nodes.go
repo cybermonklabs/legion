@@ -254,6 +254,7 @@ func (b *BlockIndexing) planBlockParents(
 	refKey := b.refKey
 	b.placedIDs = make([]string, len(placed))
 	b.placedParents = make([]*string, len(placed))
+	b.placedPositions = make([]int32, len(placed))
 	wanted := make([]blockFarEnd, len(placed))
 	var asks []*string
 	if len(askParents) > 0 {
@@ -261,6 +262,7 @@ func (b *BlockIndexing) planBlockParents(
 	}
 	for position, block := range placed {
 		b.placedIDs[position] = nodes.id(block)
+		b.placedPositions[position] = int32(block)
 		parent := ""
 		if parents[position] >= 0 {
 			b.placedParents[position] = &nodes.blocks[parents[position]].ID
@@ -364,13 +366,14 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 	}
 	batch.Queue(fmt.Sprintf("project the parents of the blocks of %s", b.artifactID), `
 		update document_blocks d
-		set node_kind = $3, node_address = $4 || '#' || p.block_id, parent_block_id = p.parent
-		from unnest($2::text[], $5::text[]) as p (block_id, parent)
+		set node_kind = $3, node_address = $4 || '#' || p.block_id, parent_block_id = p.parent, position = p.position
+		from unnest($2::text[], $5::text[], $6::integer[]) as p (block_id, parent, position)
 		where d.artifact_id = $1::uuid and d.block_id = p.block_id
 		  and (d.parent_block_id is distinct from p.parent
+		       or d.position is distinct from p.position
 		       or d.node_kind is distinct from $3
 		       or d.node_address is distinct from $4 || '#' || p.block_id)
-	`, b.artifactID, b.placedIDs, BlockNodeKind, b.refKey, b.placedParents)
+	`, b.artifactID, b.placedIDs, BlockNodeKind, b.refKey, b.placedParents, b.placedPositions)
 }
 
 func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {

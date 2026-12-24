@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"maps"
 	"os"
@@ -151,7 +152,7 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 		if len(rows) != 8 {
 			t.Fatalf("bench.json holds %d rows, and the capture ran 8", len(rows))
 		}
-		taken, err := medians(rows, benchRuns)
+		taken, err := medians(rows, benchRuns("head"))
 		if err != nil {
 			t.Fatalf("the medians of bench.json: %v", err)
 		}
@@ -169,13 +170,62 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 		}
 	})
 
+	t.Run("a base tree that ran each row once beside a head that ran each six times", func(t *testing.T) {
+		t.Parallel()
+		captured, err := os.ReadFile(filepath.Join("testdata", "bench.json"))
+		if err != nil {
+			t.Fatalf("read bench.json: %v", err)
+		}
+		var once []string
+		seen := map[string]bool{}
+		for _, line := range strings.Split(strings.TrimSuffix(string(captured), "\n"), "\n") {
+			var event struct{ Output string }
+			if err := json.Unmarshal([]byte(line), &event); err != nil {
+				t.Fatalf("read a line of bench.json: %v", err)
+			}
+			if sample, ok := parseBenchLine(event.Output); ok {
+				if seen[sample.Name] {
+					continue
+				}
+				seen[sample.Name] = true
+			}
+			once = append(once, line)
+		}
+		run := func(base string) error {
+			out := t.TempDir()
+			files := map[string]string{"base-bench-docs.json": base, "head-bench-docs.json": string(captured)}
+			var records strings.Builder
+			for _, tree := range []string{"base", "head"} {
+				if err := os.WriteFile(filepath.Join(out, tree+"-bench-docs.json"), []byte(files[tree+"-bench-docs.json"]), 0o600); err != nil {
+					t.Fatalf("write the %s tree's capture: %v", tree, err)
+				}
+				records.WriteString(`{"mode":"baseline","tree":"` + tree + `","name":"bench-docs","pkg":"./internal/dispatch/docs/",` +
+					`"run":"^$","bench":"^BenchmarkSample$","trees":"base,head","json":"` + tree + `-bench-docs.json","exit":0}` + "\n")
+			}
+			if err := os.WriteFile(filepath.Join(out, "runs.jsonl"), []byte(records.String()), 0o600); err != nil {
+				t.Fatalf("write runs.jsonl: %v", err)
+			}
+			return bench(io.Discard, "baseline", out)
+		}
+		if err := run(strings.Join(once, "\n") + "\n"); err != nil {
+			t.Fatalf("a base tree's one run of each row beside the head's six runs was refused: %v", err)
+		}
+		err = run(string(captured))
+		if err == nil {
+			t.Fatal("a base tree that ran each row six times was read as one run of each")
+		}
+		if !strings.Contains(err.Error(), "the base tree") || !strings.Contains(err.Error(), "ran 6 times, not 1") {
+			t.Fatalf("the refusal reads %v, and it does not name the base tree's six runs", err)
+		}
+	})
+
 	t.Run("a missing benchmark row", func(t *testing.T) {
 		t.Parallel()
 		rows, err := readBench(filepath.Join("testdata", "bench-missing.json"))
 		if err != nil {
 			t.Fatalf("read bench-missing.json: %v", err)
 		}
-		_, err = medians(rows, benchRuns)
+		_, err = medians(rows, benchRuns("head"))
 		if err == nil {
 			t.Fatal("the medians of a file with a benchmark line cut were taken all the same")
 		}
@@ -205,7 +255,7 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read bench.json: %v", err)
 		}
-		taken, err := medians(rows, benchRuns)
+		taken, err := medians(rows, benchRuns("head"))
 		if err != nil {
 			t.Fatalf("the medians of bench.json: %v", err)
 		}
@@ -266,7 +316,7 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read bench-no-benchmem.json: %v", err)
 		}
-		taken, err := medians(rows, benchRuns)
+		taken, err := medians(rows, benchRuns("head"))
 		if err != nil {
 			t.Fatalf("the medians of bench-no-benchmem.json: %v", err)
 		}

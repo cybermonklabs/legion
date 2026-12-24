@@ -59,8 +59,9 @@ readonly short=${head:0:12}
 # than measure it.
 readonly testTimeout=60m
 
-# The benchmark commands run six samples of six iterations, each followed by document compaction
-# outside the timer. They have their own longer timeout; other commands keep testTimeout.
+# The head's benchmark commands run six samples of six iterations and another tree's run one, each
+# followed by document compaction outside the timer. They have their own longer timeout; other
+# commands keep testTimeout.
 readonly benchTimeout=480m
 
 # The benchstat that posts the linear-walk series. Its median intervals are the ones
@@ -469,7 +470,11 @@ runOne() {
   local file="$tree-$name.json" stderr="$tree-$name.stderr" status=0 started=$SECONDS
   local -a arguments=(-json -count=1 -run "$runPattern")
   if [ -n "$benchPattern" ]; then
-    arguments+=(-bench "$benchPattern" -benchmem -benchtime=6x -count=6)
+    # Only the head's rows hold bounds, read from the median of six runs; another tree's rows are
+    # posted as they are, so one run gives their figure (verdict/bench.go, benchRuns).
+    local runs=1
+    [ "$tree" = head ] && runs=6
+    arguments+=(-bench "$benchPattern" -benchmem -benchtime=6x -count="$runs")
   fi
   arguments+=("$@")
   (
