@@ -52,6 +52,7 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	tour.publishRoleHolderSessionSet(t, issue, tourSessionHolders(issue))
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": sightHidden, "title": "A finished HIDDEN issue", "spec": "# Spec\n\nHIDDEN's finished passage.",
+		"labels": []string{"HIDDEN-area"},
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("file HIDDEN's finished issue: %d %s", created.Code, created.Body.String())
