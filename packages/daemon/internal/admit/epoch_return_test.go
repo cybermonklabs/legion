@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func TestA1BacklogReturnKeepsEachRunningCursorInTheNewEpoch(t *testing.T) {
@@ -47,7 +48,7 @@ func TestA1BacklogReturnKeepsEachRunningCursorInTheNewEpoch(t *testing.T) {
 			Seq: seq, Type: "issue.updated", Status: status, Title: root, Rank: "A", HandedOver: true}, admission.engine)
 	}
 	move("backlog", 2)
-	todo := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+	todo := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
 		Status: "todo", Title: root, Rank: "A", HandedOver: true}
 	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "epoch-todo", todo, admission.engine, admission); err == nil {
 		t.Fatal("the early todo committed before the stopped epoch had arrived")
@@ -59,7 +60,7 @@ func TestA1BacklogReturnKeepsEachRunningCursorInTheNewEpoch(t *testing.T) {
 	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "epoch-todo", todo, admission.engine, admission); err == nil {
 		t.Fatal("the todo committed with a stopped epoch but no typed status")
 	}
-	projection("todo", 2, 2)
+	projection("todo", 2, 3)
 	todo.RunEpoch = 3
 	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "epoch-todo", todo, admission.engine, admission); err == nil {
 		t.Fatal("the todo committed with the preceding run's active projection")
@@ -67,8 +68,10 @@ func TestA1BacklogReturnKeepsEachRunningCursorInTheNewEpoch(t *testing.T) {
 	if got := issue(t, pool, root); got.Generation != 1 {
 		t.Fatalf("the lagging projection opened a new generation: %+v", got)
 	}
-	projection("todo", 2, 3)
-	move("todo", 3)
+	projection("todo", 3, 4)
+	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "epoch-todo", todo, admission.engine, admission); err != nil {
+		t.Fatalf("readmit the same observation after its engine projection: %v", err)
+	}
 	got := issue(t, pool, root)
 	if got.Generation != 2 || !got.HandedOver {
 		t.Fatalf("return did not open a new daemon run: %+v", got)
@@ -82,18 +85,64 @@ func TestA1BacklogReturnKeepsEachRunningCursorInTheNewEpoch(t *testing.T) {
 		var position int
 		var epoch int64
 		if err := pool.QueryRow(ctx, q, root, want.task).Scan(&state, &position, &epoch); err != nil ||
-			state != want.state || position != want.position || epoch != 2 {
-			t.Errorf("returned task %s: %s at step %d epoch %d, error %v; want %s at %d in epoch 2", want.task, state, position, epoch, err, want.state, want.position)
+			state != want.state || position != want.position || epoch != 3 {
+			t.Errorf("returned task %s: %s at step %d epoch %d, error %v; want %s at %d in epoch 3", want.task, state, position, epoch, err, want.state, want.position)
 		}
 	}
 	spPass(t, pool, admission)
-	var starts []string
-	if err := pool.QueryRow(ctx, `select coalesce(array_agg(payload->>'planTask' order by payload->>'planTask'), '{}') from outbox
-		where issue=$1 and kind='supervise' and payload->>'op'='start' and payload ? 'planTask'
-		and coalesce(payload->>'task','') <> '' and run_epoch=2`, root).Scan(&starts); err != nil {
+	finish := func(id int64) bool {
+		row, claimed := keptClaim(t, pool, id)
+		if !claimed {
+			return false
+		}
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return true
+	}
+	predecessors, err := pool.Query(ctx, `select id from outbox
+		where issue = $1 and kind in ('issue_release', 'issue_branch') order by id`, root)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(starts) != 2 || starts[0] != "a" || starts[1] != "b" {
-		t.Fatalf("the return queued %v; want one start for each open task a and b in run epoch 2", starts)
+	ids, err := pgx.CollectRows(predecessors, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if !finish(id) {
+			t.Fatalf("the lane could not finish preceding teardown or branch row %d", id)
+		}
+	}
+	rows, err := pool.Query(ctx, `select id, payload->>'planTask' from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload ? 'planTask'
+		and coalesce(payload->>'task', '') <> '' order by id`, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type owedStart struct {
+		id   int64
+		task string
+	}
+	starts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedStart, error) {
+		var start owedStart
+		err := row.Scan(&start.id, &start.task)
+		return start, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(starts) != 2 || starts[0].task == starts[1].task {
+		t.Fatalf("the return queued %v; want one start for each open task a and b", starts)
+	}
+	for _, start := range starts {
+		if start.task != "a" && start.task != "b" {
+			t.Fatalf("the return queued start for stopped or unstarted task %q", start.task)
+		}
+		if !finish(start.id) {
+			t.Fatalf("the lane could not claim the new run's start for task %s", start.task)
+		}
 	}
 }
