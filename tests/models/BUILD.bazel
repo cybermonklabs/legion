@@ -111,6 +111,30 @@ with_tools_test(
 
 agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
 
+with_tools_test(
+    name = "formal_model_agentsession_liveness",
+    size = "small",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "agentsession-liveness",
+    ],
+    data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    deadline = 59,
+    tags = ["block-network", "cpu:4"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "model_tools",
+        "source_tree",
+    ],
+)
+
 # keep
 exports_files(
     ["manifest.json"],

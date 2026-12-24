@@ -114,6 +114,14 @@ A branch listed twice is the same branch, so the two steps have the same transit
 [`steps-agree.sh`](steps-agree.sh) holds the four lists to that, and the `//tests/models:agentsession_steps` target runs it: it exits 1 naming a branch that one list has and another lacks, and 2 when a list is not one line of action names or is empty, so that a list it cannot read never passes.
 Keep each list on one line.
 
+## Turn liveness
+
+[`liveness.qnt`](liveness.qnt) checks `TurnEventuallyEnds` with the TLA+ Model Checker (TLC): after `turn_started`, the driver eventually records `turn_ended` or sets the session aside with a nonempty reason. The check uses `protocol.qnt` after a fixed one-input startup, with one tool call, two drivers and two lease epochs. It includes `settleUnreachable`; the safety sampler and its action census are unchanged.
+
+Weak fairness means a continuously enabled protocol progress step or retry of a known bad session cannot be postponed forever. The finite lease model assumes a healthy active turn does not lose its last available epoch. A recorded resume failure represents a permanently bad session; two further attempts set it aside. Operator release starts a separate recovery regime. This is not a claim about permanently unavailable Postgres or an unbounded number of crashes.
+
+Run `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession-liveness --depth ci --enforce-limit`, or use `//tests/models:formal_model_agentsession_liveness`.
+
 ## Properties
 
 | Property | Holds when |

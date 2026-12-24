@@ -406,6 +406,33 @@
       "inputs": []
     },
     {
+      "id": "agentsession-liveness",
+      "kind": "quint",
+      "protocol": "A started harness turn ends or the driver sets the session aside with a recorded reason, under fair progress and recovery.",
+      "owner": "INFRA-9156",
+      "dir": "tests/models/agentsession",
+      "code": [
+        "packages/daemon/internal/agentsession/driver",
+        "packages/daemon/internal/agentsession/executor",
+        "packages/envoy/agentloop"
+      ],
+      "quint": { "main": "liveness.qnt", "module": "liveness" },
+      "properties": [
+        { "name": "TurnEventuallyEnds", "kind": "hold", "temporal": true }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "45s", "timeouts": { "transpile": "12s" } }
+        },
+        "deep": {
+          "limit": "55s",
+          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "45s", "timeouts": { "transpile": "12s" } }
+        }
+      },
+      "inputs": []
+    },
+    {
       "id": "revocation",
       "kind": "quint",
       "protocol": "The revocation bound: each holder of a broker answer counts its validity from its own send of the introspection, so it admits a revoked token at most 10 seconds after the revocation commits.",
