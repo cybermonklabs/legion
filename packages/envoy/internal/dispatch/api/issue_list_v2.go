@@ -1589,7 +1589,10 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		if err != nil {
 			return err
 		}
-		if !read.texts.counted || len(keys) == 0 {
+		switch {
+		case read.page.Offset == 0 && len(keys) < read.page.Limit:
+			total = len(keys)
+		case !read.texts.counted || len(keys) == 0:
 			countText, err := read.text(true, false)
 			if err != nil {
 				return err

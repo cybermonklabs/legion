@@ -545,6 +545,59 @@ func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 	}
 }
 
+// On AccessTree's corpus, as its owner: a first page shorter than its limit answers as its total
+// the number of its items and sends no count, for a q page and for the plain page of a project; a
+// whole page of q, and a later page of q, read their keys in one statement with no window count (a
+// _keys text, not a _counted_keys one) and count in another (a _count text), and each total is
+// the short first page's.
+//
+// At the base, a short first page sends a count beside its keys, and a q page reads its keys with
+// a window count: this test fails naming what each page sent.
+func TestAShortFirstV2PageCountsItsItemsAndAQPageCountsApart(t *testing.T) {
+	t.Parallel()
+	database, corpus := openSeededCorpus(t, issuelistseed.AccessTree)
+	rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
+	names := v2TextNames()
+	read := func(target string) (v2IssueListTestPage, []string) {
+		t.Helper()
+		response, report := rig.measureRequestThatMayReadNothing(t, newDispatchRequest(t, http.MethodGet, target, nil, corpus.Owner))
+		var sent []string
+		for _, statement := range report.Statements {
+			sent = append(sent, cmp.Or(names[statement.sql], "a text the /api/v2 builder does not write"))
+		}
+		return decodeV2IssueListPage(t, response), sent
+	}
+	counts := func(sent []string) int {
+		return len(slices.DeleteFunc(slices.Clone(sent), func(name string) bool { return !strings.HasSuffix(name, "_count") }))
+	}
+	const q = "/api/v2/issues?q=PA-1"
+	for _, short := range []string{q + "&limit=250", "/api/v2/issues?q=Zqxv&limit=50", "/api/v2/projects/" + corpus.PrivateProject + "/issues?limit=250"} {
+		page, sent := read(short)
+		if len(page.Items) >= page.Limit {
+			t.Fatalf("%s answered %d issues, a whole page of %d: the corpus gives this form no short first page", short, len(page.Items), page.Limit)
+		}
+		if page.Total == nil || *page.Total != len(page.Items) || counts(sent) != 0 {
+			t.Errorf("%s answered %d issues with total %v and sent %v, want the total %d and no _count text", short, len(page.Items), page.Total, sent, len(page.Items))
+		}
+	}
+	first, _ := read(q + "&limit=250")
+	for _, later := range []string{q + "&limit=50", q + "&limit=50&offset=100"} {
+		page, sent := read(later)
+		var keys []string
+		for _, name := range sent {
+			if strings.Contains(name, "_keys") {
+				keys = append(keys, name)
+			}
+		}
+		if len(keys) != 1 || strings.Contains(keys[0], "_counted") || counts(sent) != 1 {
+			t.Errorf("%s sent %v, want one _keys text with no window count and one _count text", later, sent)
+		}
+		if page.Total == nil || first.Total == nil || *page.Total != *first.Total {
+			t.Errorf("%s answered total %v, want %v, the short first page's", later, page.Total, first.Total)
+		}
+	}
+}
+
 // A route_status page in the status order, either way, on both routes, read as person-0 on
 // Production's corpus with the listener stand-in's roster, for a state it lists issues in and for
 // one it does not: it reads the keys and the routes of its candidates in one statement (a _routes

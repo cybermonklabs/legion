@@ -1667,10 +1667,14 @@ explain_pass() {
   while IFS= read -r item; do
     form=$(jq -r .form <<<"$item") i=$(jq -r .i <<<"$item") args=$(jq -r .args <<<"$item") sql=$(jq -r .sql <<<"$item")
     work_mem=$(jq -r .work_mem <<<"$item")
-    for plan in custom generic; do
+    for plan in custom generic serial; do
+      if [ "$plan" = serial ] && ! grep -q '"Workers Planned"' "$dir/$form.$i.custom.json" 2>/dev/null; then
+        continue
+      fi
       note "explain: $form statement $i, the $plan plan"
       {
-        printf 'set plan_cache_mode = force_%s_plan;\n' "$plan"
+        printf 'set plan_cache_mode = force_%s_plan;\n' "${plan/serial/custom}"
+        [ "$plan" != serial ] || printf 'set max_parallel_workers_per_gather = 0;\n'
         printf "set statement_timeout = '%s';\n" "$explain_statement_timeout"
         [ -z "$work_mem" ] || printf "set work_mem = '%s';\n" "$work_mem"
         printf 'prepare issue_list_form as %s;\n' "$sql"
@@ -2202,7 +2206,8 @@ v2_explain_report() {
       | {form: $f.form, mix_form: $f.mix_form, page: $f.page, path: $f.path, identity: $f.identity, status: $f.status, error_code: $f.error_code,
          bytes: $f.bytes, client_total_s: $f.total_s, server: (if $s == null then null else $s | del(.form) end),
          statements: [$f.statements | to_entries[] | select(.value.sql | test("^\\s*fetch\\s"; "i") | not)
-           | {statement: .key, sql: .value.sql, args: .value.args, custom: plan($plans; $f.form; .key; "custom"), generic: plan($plans; $f.form; .key; "generic")}]}];
+           | {statement: .key, sql: .value.sql, args: .value.args, custom: plan($plans; $f.form; .key; "custom"), generic: plan($plans; $f.form; .key; "generic"),
+              serial: plan($plans; $f.form; .key; "serial")}]}];
     def timed($server; $form): [$server[] | select(.form | startswith($form + "~")) | {n: (.form | ltrimstr($form + "~") | tonumber)} + del(.form)] | sort_by(.n);
     [$gate[] | .form] as $gateForms
     | entries($forms; $plans; $server) as $done
@@ -2240,11 +2245,18 @@ v2_explain_report() {
     jq -r '"| Form | Page | Fills | Status | Bytes | Server ms | db ms | db calls | Statements | Path |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
       ((.forms[] | {fills: "done"} + .), (.forms_fills_not_done[] | {fills: "not done"} + .)
         | "| \(.mix_form) | \(.page) | \(.fills) | \(.status)\(if .error_code != "" then " " + .error_code else "" end) | \(.bytes) | \(.server.elapsed_ms // "-") | \(.server.db_ms // "-") | \(.server.db_calls // "-") | \(.statements | length) | \(.path | if length > 160 then .[0:160] + "…" else . end | gsub("\\|"; "/")) |")' "$out/explain-v2.json"
+    printf '\n## The forms whose statements plan parallel workers, without them\n\n'
+    printf 'Postgres ran in this Job'"'"'s container: %s. A statement whose custom plan names Workers Planned is EXPLAINed again under the custom plan with max_parallel_workers_per_gather = 0 (serial). Custom ms sums each statement'"'"'s custom execution; Serial ms sums the serial execution where the statement has one and its custom execution where not.\n\n' "$(cgroup_reading)"
+    jq -r '"| Form | Page | Fills | Server ms | Custom ms | Serial ms | Statements run serial |", "| --- | --- | --- | --- | --- | --- | --- |",
+      ((.forms[] | {fills: "done"} + .), (.forms_fills_not_done[] | {fills: "not done"} + .)
+        | select(any(.statements[]; .serial != null))
+        | "| \(.mix_form) | \(.page) | \(.fills) | \(.server.elapsed_ms // "-") | \([.statements[] | .custom.execution_ms // 0] | add | . * 1000 | round / 1000) | \([.statements[] | (.serial // .custom) | .execution_ms // 0] | add | . * 1000 | round / 1000) | \([.statements[] | select(.serial != null) | .statement] | map(tostring) | join(", ")) |")' "$out/explain-v2.json"
     printf '\n## Each statement\n\n'
     jq -r 'def terms: [.terms[]? | select(.share != null)] | sort_by(-.share) | map("\(.term) \(.share)%") | join("; ");
       "| Form | Page | Fills | Statement | Plan | Execution ms | Planning ms | Shared hit | Shared read | Rows | Terms: share of the execution time |",
       "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-      ((.forms[] | {fills: "done"} + .), (.forms_fills_not_done[] | {fills: "not done"} + .)) as $f | $f.statements[] as $s | ["custom", "generic"][] as $p | $s[$p] as $r
+      ((.forms[] | {fills: "done"} + .), (.forms_fills_not_done[] | {fills: "not done"} + .)) as $f | $f.statements[] as $s | ["custom", "generic", "serial"][] as $p | $s[$p] as $r
+        | select($p != "serial" or $r != null)
         | "| \($f.mix_form) | \($f.page) | \($f.fills) | \($s.statement): \($s.sql | gsub("\\s+"; " ") | .[0:80] | gsub("\\|"; "/")) | \($p) | "
           + (if $r == null then "- | - | - | - | - | - |"
              elif $r.error then "error: \($r.error | gsub("\\|"; "/")) | - | - | - | - | - |"
