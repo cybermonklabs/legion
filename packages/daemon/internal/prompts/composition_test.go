@@ -76,7 +76,7 @@ func syntheticParts(t *testing.T) map[string][]byte {
 func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	t.Helper()
 	source := syntheticParts(t)
-	composer, err := newComposer(t.TempDir(), source, ReviewApprove)
+	composer, err := newComposer(t.TempDir(), source, ReviewApprove, modeA1, compositions)
 	if err != nil {
 		t.Fatalf("snapshot and assemble the synthetic parts: %v", err)
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -625,6 +626,10 @@ func (r *statusRecorder) OutageJoin(context.Context, dispatch.OutageJoin) (strin
 }
 func (r *statusRecorder) OutageEnd(context.Context, string, int64, int64) error {
 	return errNoOutageRoute
+}
+
+func (r *statusRecorder) RuntimeHandle(context.Context, string) (engineevent.EngineRuntimeHandle, error) {
+	return engineevent.EngineRuntimeHandle{}, errors.New("this recorder reads no runtime handle")
 }
 
 func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _ string) (string, error) {

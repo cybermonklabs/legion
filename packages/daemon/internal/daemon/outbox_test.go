@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
@@ -329,6 +330,10 @@ func (noArtifacts) OutageJoin(context.Context, dispatch.OutageJoin) (string, err
 	return "", errNoOutageRoute
 }
 func (noArtifacts) OutageEnd(context.Context, string, int64, int64) error { return errNoOutageRoute }
+
+func (noArtifacts) RuntimeHandle(context.Context, string) (engineevent.EngineRuntimeHandle, error) {
+	return engineevent.EngineRuntimeHandle{}, errors.New("this fake reads no runtime handle")
+}
 
 func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
 	return nil, nil
