@@ -442,10 +442,8 @@ var (
 	NearCopyCheckIDInput     = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
 	NearCopyCheckNotFound    = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
 	NeedsInput               = both("NEEDS_INPUT", http.StatusBadRequest)
-	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass of a
-	// before_merge check whose input carries an empty negative_control, or one of whitespace
-	// alone: a passing before_merge result states the negative control that would have caught its
-	// failure.
+	// NegativeControlRequired is the 400 returned by a result write or dry run only for a
+	// before_merge pass whose negative_control is absent, empty or whitespace alone.
 	NegativeControlRequired = both("NEGATIVE_CONTROL_REQUIRED", http.StatusBadRequest)
 	NotAnIssueMessage       = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
 	NotAnswerer             = both("NOT_ANSWERER", http.StatusForbidden)
@@ -497,8 +495,10 @@ var (
 	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
 	PausePointInput       = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
 	PlanApprovedByReview  = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
-	PossibleDuplicate     = both("POSSIBLE_DUPLICATE", http.StatusConflict)
-	PostDeleted           = both("POST_DELETED", http.StatusConflict)
+	// PodViewUnavailable refuses a configured pod view that cannot read its bindings or series.
+	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable)
+	PossibleDuplicate  = both("POSSIBLE_DUPLICATE", http.StatusConflict)
+	PostDeleted        = both("POST_DELETED", http.StatusConflict)
 	// PreconditionFailed means a write's precondition no longer holds. For
 	// PUT /api/v2/comments/{id}/body, another save or block-index pass changed the body ETag
 	// after the caller read it. Nothing is written; the message names the current ETag and
@@ -792,6 +792,9 @@ var (
 	// model group for them (DISPATCH_REWRITE_DEFINE_MODEL_*).
 	RewriteNoModel = both("REWRITE_NO_MODEL", http.StatusServiceUnavailable)
 	DefineNoModel  = both("DEFINE_NO_MODEL", http.StatusServiceUnavailable)
+	// RewriteInstructionsTooLong refuses a Rewrite whose instructions pass their bound, before a
+	// run starts.
+	RewriteInstructionsTooLong = both("REWRITE_INSTRUCTIONS_TOO_LONG", http.StatusBadRequest)
 	// DefinitionInput refuses a Define no definition can be made of: no words, too many or too
 	// long selections, neither or both of an ask and a document, a document with no words, or a
 	// version with an ask that is no decision block's.
@@ -979,8 +982,18 @@ var (
 	// row served at /api/v2 alone whose answer names a private project's repositories, to an
 	// authenticated caller other than a verified service-account token whose subject
 	// DISPATCH_PROJECT_REPOSITORY_READERS lists. The rule is the api package's
-	// readsProjectRepositories (project_repositories.go).
+	// listsServiceAccount (project_repositories.go).
 	ProjectRepositoryReaderRequired = v2Only("PROJECT_REPOSITORY_READER_REQUIRED", http.StatusForbidden)
+	// SessionMoveConsumerRequired refuses POST /api/v2/session-moves/consume and /assign
+	// to an authenticated caller other than a verified service account in DISPATCH_SESSION_MOVE_CONSUMERS.
+	// The session watch uses both routes to retain a session's id on its Sandbox.
+	SessionMoveConsumerRequired = v2Only("SESSION_MOVE_CONSUMER_REQUIRED", http.StatusForbidden)
+	// SessionMoveNonPerson refuses a move whose confirmed registration names a service, not a person.
+	SessionMoveNonPerson = v2Only("SESSION_MOVE_NON_PERSON", http.StatusForbidden)
+	// SessionMoveNotFound is a consume of a Sandbox uid no reservation holds unconsumed and
+	// unexpired: none was made for it, it expired, or it was consumed already, once being all a
+	// reservation serves.
+	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound)
 
 	RunNeedsPersonCredential = v2Only("RUN_NEEDS_PERSON_CREDENTIAL", http.StatusForbidden)
 	RunModeUnknown           = v2Only("RUN_MODE_UNKNOWN", http.StatusBadRequest)
@@ -1076,14 +1089,6 @@ var (
 	ServiceLogsInWithToken   = v2Only("SERVICE_LOGS_IN_WITH_TOKEN", http.StatusBadRequest)
 	SigninIDInput            = v2Only("SIGNIN_ID_INPUT", http.StatusBadRequest)
 	StateInput               = v2Only("STATE_INPUT", http.StatusBadRequest)
-
-	// The broker's refusals of Dispatch's own call, which it answers on any of those routes
-	// before the route runs (accountAuth in its route table), each under the broker's name: those
-	// of Dispatch's own ServiceAccount token, RATE_LIMITED, which spends the bucket of the
-	// address Dispatch calls from before any token is verified, and ISSUER_UNAVAILABLE, its 503
-	// when it could not check that token at all. The broker refused Dispatch, not the caller, so
-	// none is answered at the 401, 403 or 429 the broker wrote, which would tell the caller its own
-	// credential failed or that it sent too many.
 
 	// AccountLacksPower is the broker's 403 to Dispatch's account, listed in its
 	// BROKER_API_ACCOUNTS without the power the route needs. It is answered 502: the broker

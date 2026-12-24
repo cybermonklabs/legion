@@ -16,11 +16,8 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// readCommit is the commit every run of these tests ran at.
 var readCommit = strings.Repeat("a", 40)
 
-// pushRead is Dispatch's read of attempt 2 of push run 41 of ACME's default repository, which
-// GitHub spells as its owner does.
 func pushRead() RunRead {
 	return RunRead{
 		RunKey:  RunKey{Repository: "Example-Org/Example-Repo", RunID: 41, Attempt: 2},
@@ -28,8 +25,6 @@ func pushRead() RunRead {
 	}
 }
 
-// resultOf is the result of check, with verdict, that the job go-checks of the workflow read's run
-// called reported: a row of read's run and attempt, at its commit.
 func resultOf(read RunRead, check, verdict string) Row {
 	return Row{
 		Project: read.Project, Check: check, ProcedureDigest: "sha256:" + strings.Repeat("d", 64), Job: "go-checks",
@@ -44,7 +39,6 @@ func resultOf(read RunRead, check, verdict string) Row {
 	}
 }
 
-// committed runs write in a transaction of its own on database and commits it.
 func committed(t *testing.T, database *store.Store, write func(tx pgx.Tx)) {
 	t.Helper()
 	ctx := context.Background()
@@ -59,7 +53,6 @@ func committed(t *testing.T, database *store.Store, write func(tx pgx.Tx)) {
 	}
 }
 
-// storedResults is how many rows spec_check_results holds.
 func storedResults(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
@@ -69,7 +62,6 @@ func storedResults(t *testing.T, database *store.Store) int {
 	return count
 }
 
-// readOf is the read recorded under key, failing the test where there is none.
 func readOf(t *testing.T, database *store.Store, key RunKey) StoredRead {
 	t.Helper()
 	read, found, err := ReadOf(context.Background(), database.Pool, key)
@@ -79,11 +71,6 @@ func readOf(t *testing.T, database *store.Store, key RunKey) StoredRead {
 	return read
 }
 
-// TestAFirstReadOfARunIsRecordedAndASecondWritesNothing: no read of a run is recorded before the
-// first; the first records the run as recorded with the count of the results it wrote, under the
-// repository in lower case; a second read of the same run and attempt, the repository spelled in
-// another case, finds it read and writes no result and no refusal. Another attempt of the run is
-// another read.
 func TestAFirstReadOfARunIsRecordedAndASecondWritesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -142,11 +129,6 @@ func TestAFirstReadOfARunIsRecordedAndASecondWritesNothing(t *testing.T) {
 	}
 }
 
-// TestTwoReadersOfOneRunAtOnceWriteItsResultsOnce: of two transactions that read one run and
-// attempt at once, the second's write waits on the first's row, and once the first commits it
-// finds the run read and writes nothing, so the run's results are written once. Control in the
-// same test: where the first rolls back, the second, waiting the same way, writes the run's
-// results itself.
 func TestTwoReadersOfOneRunAtOnceWriteItsResultsOnce(t *testing.T) {
 	t.Parallel()
 	for _, first := range []struct {
@@ -223,9 +205,6 @@ func TestTwoReadersOfOneRunAtOnceWriteItsResultsOnce(t *testing.T) {
 	}
 }
 
-// TestARefusedReadKeepsItsCodeAndWords: a refused read is recorded with its code and its words as
-// given, and no result; the record refuses a refusal with no code or no words, which writes
-// nothing.
 func TestARefusedReadKeepsItsCodeAndWords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -261,12 +240,6 @@ func TestARefusedReadKeepsItsCodeAndWords(t *testing.T) {
 	}
 }
 
-// TestAResultOfTheReadNamesTheReadAsItsRecorder: each result a read writes carries Dispatch's
-// read as its recorder, whatever recorder its row named: the read's session, the principal of the
-// run's workflow as a results token of it proves it, and the run and attempt read, under the
-// repository in lower case. The row's session column holds the read's session, and the recorder
-// as JSON holds the read beside the two members a release before it knows. A result of another
-// run is refused before anything is written.
 func TestAResultOfTheReadNamesTheReadAsItsRecorder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -298,7 +271,6 @@ func TestAResultOfTheReadNamesTheReadAsItsRecorder(t *testing.T) {
 	if session != ReadSession {
 		t.Fatalf("the row's session is %q, want %q", session, ReadSession)
 	}
-	// A release before the read member knows the recorder as its session and principal alone.
 	var known struct{ Session, Principal string }
 	var whole model.SpecCheckRecorder
 	if err := json.Unmarshal([]byte(recorder), &known); err != nil || known.Session != want.Session || known.Principal != want.Principal {

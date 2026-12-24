@@ -5,13 +5,6 @@ import (
 	"time"
 )
 
-// TestATurnThePassAllowanceCutsIsNotRecorded: 100 pull requests of acme/widgets, each held by the
-// third of three deploys, cost three calls each, so the first pass's allowance
-// (attributionPassCalls, 100) attributes #1 to #33 and runs out in the turn of #34, after its
-// first call. The allowance is the pass's, not the pull request's, so the step records no end of
-// #34's turn (attribution_tried_at): after the first pass no turn of the repository is recorded,
-// and the second pass takes #34 first, before the pull requests no turn has tried, and attributes
-// it. A recorded end would put #34 behind #35 to #100, past the second pass's allowance.
 func TestATurnThePassAllowanceCutsIsNotRecorded(t *testing.T) {
 	t.Parallel()
 	rig := newAttributionRig(t)

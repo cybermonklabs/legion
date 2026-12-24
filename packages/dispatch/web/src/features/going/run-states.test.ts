@@ -3,10 +3,6 @@ import { GOING_ERROR_AGENT_UNAVAILABLE, GOING_ERROR_NO_MODEL_CONFIGURED } from "
 
 import { endWords, NO_MODEL_WORDS, providerRefused, reasonCode, withdrawalOf } from "./run-states";
 
-// How each end reason the run frames carry reads for the person (design v2, state 9): one
-// sentence and one action, never the reason's code or its own words, which are a developer's.
-// The reasons are the agent's (`going/agent/run.go`, `levels.go`, `history.go`) and the server's
-// (`api/going_grant.go`, `going_run_stream.go`, `going_agent_supervision.go`).
 test("a bound reads as a pause at the run's level with what it did so far, and offers Continue", () => {
   expect(
     endWords(
@@ -21,8 +17,6 @@ test("a bound reads as a pause at the run's level with what it did so far, and o
     noModel: false,
     text: "Stopped at Standard's time limit · read 14 items so far",
   });
-  // A time stop whose model calls the agent's pacer held for more than half the time says how
-  // long the model was busy (`busyWords`, `going/agent/levels.go`).
   expect(
     endWords(
       "stopped_bound",
@@ -53,9 +47,6 @@ test("a bound reads as a pause at the run's level with what it did so far, and o
   );
 });
 
-// A Stop is the person's own pause (design v3, state 9): it says what the run did
-// before it, "Stopped · read 1 item" - "kept what it did: read 1 item" read as if the reading kept
-// something - and offers Continue, never Try again, since the person stopped it on purpose.
 test("a Stop says what the run did before it, offers Continue, and never repeats the reason's code", () => {
   expect(endWords("stopped_person", "STOPPED: its person stopped it", "standard", "")).toEqual({
     action: "continue",
@@ -66,7 +57,6 @@ test("a Stop says what the run did before it, offers Continue, and never repeats
   expect(
     endWords("stopped_person", "STOPPED: its person stopped it", "standard", "read 1 item")?.text
   ).toBe("Stopped · read 1 item");
-  // A stop its grant ended says why, and offers no Try again that the lapsed grant would refuse.
   expect(
     endWords("stopped_person", "SESSION_ENDED: the person this run acts for signed out", "fast", "")
   ).toEqual({
@@ -80,14 +70,6 @@ test("a Stop says what the run did before it, offers Continue, and never repeats
   );
 });
 
-// A run the model's provider stopped - its content filter refused a model call of the run, also
-// with every result the agent could not vouch for withheld (`filterStopped`,
-// `going/agent/run.go`) - says so in words, never its code: what the provider refused to read, as
-// the reason says it (part of what the run found, or, where the refused call held nothing the run
-// found, what the person asked), and what the person can do: Continue, or ask in other words,
-// where its end offers Continue (a stop that offers it is `stopped_bound`), else ask in other
-// words. Continue in Deep is no help with a refusal, which Deep would meet again, so it is not
-// offered.
 test("a stop the model's provider refused says so, with Continue where its end offers it, else Ask in other words", () => {
   const refused =
     "MODEL_CONTENT_FILTER: the chat model's provider refused to read part of what this run found, also with the 3 results it could not vouch for withheld (jailbreak); Continue starts a follow-up with a new budget, or ask in other words";
@@ -188,9 +170,6 @@ test("a run that has not stopped or failed has no end words, and a reason's code
   expect(reasonCode("")).toBe("");
 });
 
-// A run another writer's delete withdrew and one only its own plan's deletes withdrew end with two
-// codes, one the start of the other: each is read by its whole code, never as the other, and each
-// says its own sentence with no next step.
 test("a withdrawal by another writer's delete and one by the run's own delete are told apart by their whole code", () => {
   const byRun = "ANSWER_WITHDRAWN_BY_RUN: every post this run read that is gone it deleted itself";
   const byOther = "ANSWER_WITHDRAWN: a comment or an issue message this run read was deleted";

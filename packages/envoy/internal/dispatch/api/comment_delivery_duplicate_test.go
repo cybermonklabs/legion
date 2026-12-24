@@ -61,8 +61,6 @@ func TestCommentMentionThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(
 			listenerState.delivered[key] = struct{}{}
 			listenerState.Unlock()
 			if missing {
-				// The send lands; the answer misses the client's window, which ends on the
-				// server's clock where the test moves it (stepListenerWaits).
 				done := calls.holding()
 				<-r.Context().Done()
 				done()
@@ -85,9 +83,6 @@ func TestCommentMentionThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "The mention landed; the answer did not.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	// A receipt timeout is a transport failure, which the relay tries again for a day before it
-	// records the attempt failed, so the test runs that day out (dispatch://INFRA-7343's outcome
-	// table); its wait moves the clock through the window of each call the stand-in holds.
 	relayOutOfItsRetriesOn(t, database, clock, &calls, comment.ID)
 	deliveries := settledCommentDeliveriesOn(t, database, comment.ID, clock, &calls)
 	if len(deliveries) != 1 || deliveries[0].State != "failed" {
@@ -144,9 +139,6 @@ func TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer calls.took()()
 		if r.Method == http.MethodGet && (r.URL.Path == "/v1/registry/s1" || r.URL.Path == "/v1/sessions") {
-			// The lookup is never answered: what ends it is the window the client gives the
-			// call, on the server's clock, which the test moves to the window's end once the
-			// lookup is held here (answerWhileCallsAreHeld).
 			defer calls.holding()()
 			select {
 			case <-held:

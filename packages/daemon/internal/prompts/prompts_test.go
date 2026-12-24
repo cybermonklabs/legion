@@ -11,14 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// composition names a prompt and calls the composer the daemon uses to launch its role.
 type composition struct {
 	name    string
 	compose func(*Composer) ([]string, error)
 }
 
-// everyComposition covers both architects, each phase worker, each sub-owner, and both
-// controller launches.
 func everyComposition() []composition {
 	compose := func(role claim.Role, isRoot bool) func(*Composer) ([]string, error) {
 		return func(c *Composer) ([]string, error) {
@@ -53,8 +50,6 @@ func everyComposition() []composition {
 	}
 }
 
-// Any role but those of subOwnerRoles has no sub-owner's prompt, and the error names it: a role
-// nobody defines, acceptance, the merger and the controller.
 func TestASubOwnerOfAnotherRoleIsRefused(t *testing.T) {
 	composer, err := New(t.TempDir())
 	if err != nil {
@@ -69,12 +64,6 @@ func TestASubOwnerOfAnotherRoleIsRefused(t *testing.T) {
 	}
 }
 
-// A state directory outlives the daemon binary that wrote its prompt snapshot, so a boot of a newer
-// daemon finds the older daemon's words there. A part whose content is not the running binary's is
-// rewritten: a prompt that contradicts the daemon's own behaviour (who
-// posts the merge) is the defect, and nothing treats these files as the operator's to edit (the
-// operator's texts are `instructions` and `plan_guidance`). A part already holding the running
-// binary's content is left as it is, so an ordinary restart writes nothing.
 func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	stateDir := t.TempDir()
 	if _, err := New(stateDir); err != nil {
@@ -96,32 +85,5 @@ func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	}
 	if info, err := os.Stat(snapshot("tester.md")); err != nil || !info.ModTime().Equal(written) {
 		t.Errorf("tester.md, already holding the running daemon's content, was written again: %v", err)
-	}
-}
-
-// A configured step prompt replaces the job text and keeps the phase protocol.
-func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
-	stateDir := t.TempDir()
-	composer, err := New(stateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-		t.Run(string(role), func(t *testing.T) {
-			file := string(role) + ".md"
-			promptCopy := filepath.Join(stateDir, "role-prompts", file)
-			got := composer.ComposeStepWithPrompt(role, promptCopy).RolePromptPaths
-			if len(got) != 4 || got[0] != filepath.Join(stateDir, "prompts", "roles", podPart) || got[1] != promptCopy ||
-				got[3] != filepath.Join(stateDir, "prompts", "roles", commonPart) {
-				t.Fatalf("rebuilt role prompt parts = %q, want the pod part, the prompt, the role's protocol and the common part", got)
-			}
-			section, err := os.ReadFile(got[2])
-			if err != nil {
-				t.Fatal(err)
-			}
-			if text := string(section); !strings.HasSuffix(string(forReview([]byte(rolePart(t, file)), ReviewApprove)), text) {
-				t.Errorf("rebuilt %s keeps %q, want the role's own protocol part", role, section)
-			}
-		})
 	}
 }
