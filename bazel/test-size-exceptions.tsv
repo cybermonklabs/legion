@@ -1070,7 +1070,6 @@
 //packages/envoy/internal/dispatch/store/projectowners:projectowners_test	medium	moderate	-
 //packages/envoy/internal/dispatch/store/storetest/hubtest:hubtest_test	medium	moderate	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	medium	eternal	1800
-//packages/envoy/internal/dispatch/store:added_migrations_test	medium	moderate	300	//packages/envoy/internal/dispatch/retry:retry_test
 //packages/envoy/internal/dispatch/store:store_down_files_test	medium	moderate	120
 //packages/envoy/internal/dispatch/store:store_drop_index_wait_test	medium	moderate	120
 //packages/envoy/internal/dispatch/store:store_test	medium	eternal	1800

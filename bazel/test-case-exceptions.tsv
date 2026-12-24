@@ -13333,7 +13333,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestEachSessionTakesEachEventOnceAndInOrderAcrossTwoProcesses"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestEveryProcessOfAPairReportsALostStream"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestFiveReadersPlacingCursorsAtOnceAreAllSeenOnTheOtherProcess"]	300	-
-//packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestIndexBuildASmallBuildBehindTheJobsPartialBuildIsRecordedOwed"]	300	["//packages/envoy/internal/dispatch/retry:retry_test","go",["TestABackoffDoublesFromItsBaseToItsCap"]]
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestNATSTapFindsAnEnvelopeAcrossInterleavedConnections"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsKilled"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased"]	300	-
@@ -27525,7 +27524,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestAGuardedDropWaitsOutAMaintenanceLockOnItsTablesTOAST"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_27","go",["TestAGuardedDropWaitsOutAMaintenanceLockOnItsTablesTOAST"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestAHoldOfThePartitionKeyWhoseWorkPanicsGivesTheKeyBack"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_7","go",["TestAHoldOfThePartitionKeyWhoseWorkPanicsGivesTheKeyBack"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestALastReleaseOwnerLockCallThatWaitsBehindTheGateRetirementAnswersOnceItCommits"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_16","go",["TestALastReleaseOwnerLockCallThatWaitsBehindTheGateRetirementAnswersOnceItCommits"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestALaterMigrationKeepsOffAMarkedBuildsIndex"]	300	["//packages/envoy/internal/dispatch/retry:retry_test","go",["TestABackoffNeverOverflows"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_16","go",["TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestAManyRowWriteBumpsItsDocumentOnce"]	1800	-
 //packages/envoy/internal/dispatch/store:store_test	go	["TestAMultiVersionInsertReVectorsItsIssueOnce"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_23","go",["TestAMultiVersionInsertReVectorsItsIssueOnce"]]
@@ -27537,7 +27535,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestARefreshOutcomeEndsReleasesOrNeverAsks"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_21","go",["TestARefreshOutcomeEndsReleasesOrNeverAsks"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_23","go",["TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestARefusalStampLogsNoDeliveryChange"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_22","go",["TestARefusalStampLogsNoDeliveryChange"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestAReleaseListsAnIndexBeforeALaterOneRetiresIt"]	300	["//packages/envoy/internal/dispatch/retry:retry_test","go",["TestABackoffReadsAnAttemptBelowOneAsTheFirst"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestAReleasedConnectionKeepsNoLargeArguments"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_29","go",["TestAReleasedConnectionKeepsNoLargeArguments"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestARemovalRecordedAgainIsNotSettledByAnEarlierClaim"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_10","go",["TestARemovalRecordedAgainIsNotSettledByAnEarlierClaim"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestARenameMovesTheTexts"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_21","go",["TestARenameMovesTheTexts"]]
