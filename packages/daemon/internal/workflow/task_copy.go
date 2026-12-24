@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -54,11 +55,30 @@ func (e *Engine) StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return err
 	}
+	task, _ := s.plan.TaskOf(id)
+	if restart == nil && unprepared(s.plan, task) {
+		if stopped, err := e.stopUnjoined(ctx, tx, s); err != nil || stopped {
+			return err
+		}
+	}
 	if restart == nil {
-		task, _ := s.plan.TaskOf(id)
 		restart = &task.WaitedStart
 	}
 	return e.startWaited(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), *restart, startMarks{freshSession: restart.StartFresh})
+}
+
+func (e *Engine) stopUnjoined(ctx context.Context, tx pgx.Tx, s TaskScope) (bool, error) {
+	from, task := s.standsAt(), s.walk.Task
+	why := fmt.Sprintf("task %s of %s was stopped before its step %d, which was to start on input commits that nobody joined into the task's branch: "+
+		"this release of Legion joins no branch itself, and of the plan's roles only the implementer prepares a branch and opens its pull request. "+
+		"Give a later version of the plan that puts the implementer before step %d.",
+		task, s.issue.Key, s.walk.Place.Position, plan.PreparationAt(s.plan.Steps[task], planStepOf))
+	s.walk.Wait = record.StepWaitJoin
+	refusal, err := e.stopTask(ctx, tx, s, why, why, stepStopped, false)
+	if err != nil || refusal != nil {
+		return false, err
+	}
+	return true, e.notice(ctx, tx, s.issue.Key, record.Notice{Kind: "task-stopped", Role: claim.RoleArchitect, Phase: from, Reason: why})
 }
 
 func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoined) (intake.Result, error) {

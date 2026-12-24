@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    The upgrade from a release that prepared task branches no longer refuses to start when an owner-plan task has no implementer to prepare its branch. Migration `20261224031758_task_preparation_removed` changes no plan row. When such a task first starts with no run of its own, or its plan is carried into a new run, the daemon adds an implementer step before its first step that reads the prepared branch, moves the later steps down by one, and tells the issue's architect once with a `plan-not-taken` notice. A task that already ran keeps its steps. If such a task's saved start waited for its inputs to be joined, the daemon stops it and tells the architect once with a `task-stopped` notice that names where the implementer goes, because no other role joins inputs or opens the pull request. The task-preparation precheck is gone.
+time: 2026-12-24T19:50:37Z
+custom:
+    Issue: INFRA-3570
