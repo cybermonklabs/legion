@@ -179,7 +179,6 @@ func (w workflows) doc(t *testing.T, file string) workflow {
 	return workflow{}
 }
 
-// workflowFile reads a workflow the production slot neither runs nor calls.
 func (w workflows) workflowFile(t *testing.T, file string) workflow {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(w.root, ".github", "workflows", file))
@@ -355,7 +354,6 @@ func readSlot(t *testing.T, raw any, ctx object) slot {
 	return s
 }
 
-// Arrivals are at group-request time, not workflow dispatch time.
 type queue struct {
 	active    map[string]int64
 	pending   map[string][]int64
@@ -544,7 +542,6 @@ func (w workflows) reachedBuilds(t *testing.T, ctx object, gates, builds names, 
 		}
 		delete(visiting, name)
 		var d *decision
-		// An unfinished gate blocks the job; a completed empty pin still evaluates its condition.
 		if len(deps) == len(job.Needs) {
 			d = &decision{status: "skipped"}
 			if jobEnabled(t, job, with(ctx, "needs", deps)) {

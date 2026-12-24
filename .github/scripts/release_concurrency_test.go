@@ -28,7 +28,6 @@ func TestCICompletionDoesNotStartReleaseOrReplacePendingPush(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := finalPush.as(-6, "workflow_run")
-			// GitHub sets the receiver's ref to the default branch, even for staging CI.
 			ctx := w.context(t, run, packagesFile, &tc.source)
 			if receives(t, packages, ctx) {
 				t.Error("CI completion starts a Release Packages run")
@@ -249,7 +248,6 @@ func TestProductionPushAndDispatchOverlap(t *testing.T) {
 					"GITHUB_WORKFLOW_REF": repoName + "/.github/workflows/" + packagesFile + "@" + ref}, object{"inputs": inputs})
 				buildCtx := with(with(req.ctx, "inputs", inputs), "needs", object{"ref": success(refOutputs).context()})
 				want(t, "Listener build admitted", jobEnabled(t, jobNamed(t, listener, "release_build"), buildCtx), true)
-				// The checkout is shallow so the real history step must fetch the preceding release tag.
 				repo.git(t, "fetch", "--no-tags", "--depth=1", "origin", pin)
 				history := repo.listenerStep(t, "release_build", "", "Fetch the run's history and the legion-envoy-v* tags")
 				repo.shellStep(t, history, pin, true, map[string]string{"RELEASE_SHA": pin}, nil)
@@ -272,7 +270,6 @@ func TestProductionPushAndDispatchOverlap(t *testing.T) {
 			const tag = "legion-envoy-v1.0.1"
 			firstTag := repo.git(t, "rev-parse", "refs/tags/"+tag)
 			want(t, "first tag", firstTag, repo.older)
-			// Persist the actual tag in the bare origin; the pending build must fetch it.
 			repo.git(t, "--git-dir", repo.origin(), "update-ref", "refs/tags/"+tag, firstTag)
 			repo.git(t, "tag", "-d", tag)
 			want(t, "first tag is absent locally", repo.git(t, "tag", "--list", tag), "")
@@ -370,7 +367,7 @@ func TestTheProductionSlotStartsTheAWSProviderBuildInASlotOfItsOwn(t *testing.T)
 	}{
 		{success(object{"action": "build"}), true},
 		{success(object{"action": "finish"}), true},
-		{success(object{"action": "nothing"}), false},
+		{success(object{"action": "none"}), false},
 		{&decision{status: "failure", outputs: object{"action": "build"}}, false},
 	} {
 		needs := object{"ref": success(nil).context(), "aws-provider": tc.decision.context()}
