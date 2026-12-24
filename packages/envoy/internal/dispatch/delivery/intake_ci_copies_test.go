@@ -32,12 +32,16 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T
 		event, token, _ := strings.Cut(kind, ".")
 		publishSubject(t, js, contracts.GithubCICopySubject("acme", "widgets", event, token))
 	}
+	publishSubject(t, js, contracts.GithubSubject("acme", "widgets", "ci.receipt"))
 	for _, kind := range []string{"stream.7.merge_conflict", "stream.7.read", "stream.7.unwatched"} {
 		publishSubject(t, js, contracts.GithubSubject("acme", "widgets", kind))
 	}
-	wanted := []string{contracts.GithubSubject("acme", "widgets", "stream.7.merge_conflict")}
+	wanted := []string{
+		contracts.GithubSubject("acme", "widgets", "stream.7.merge_conflict"),
+		"notifications.github.acme.widgets.readiness",
+	}
 	for _, kind := range contracts.GithubTopicKinds {
-		if kind == contracts.GithubCIKind || kind == contracts.GithubEventStreamsKind {
+		if contracts.GithubKindNamedOnly(kind) {
 			continue
 		}
 		wanted = append(wanted, contracts.GithubSubject("acme", "widgets", kind), contracts.GithubSubject("acme", "widgets", kind+".7"))
@@ -66,7 +70,7 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T
 		heard = append(heard, msg.Subject())
 	}
 	if !slices.Equal(heard, wanted) {
-		t.Fatalf("the durable's filters %q %q take %q, want merge_conflict and every kind but raw CI copies and other Event Streams events, in order: %q",
+		t.Fatalf("the durable's filters %q %q take %q, want merge_conflict, readiness and every ordinary kind, in order: %q",
 			deployed.FilterSubject, deployed.FilterSubjects, heard, wanted)
 	}
 	info, err := probe.Info(t.Context())

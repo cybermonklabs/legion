@@ -2303,7 +2303,7 @@ func checkOrder(a, b Check) int {
 	return cmp.Or(
 		cmp.Compare(a.CheckRunID, b.CheckRunID),
 		observedOrder(a.ObservedAt, b.ObservedAt),
-		cmp.Compare(progressRank(a.Status), progressRank(b.Status)),
+		cmp.Compare(CheckRunProgressRank(a.Status), CheckRunProgressRank(b.Status)),
 		concludedOrder(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Status, b.Status),
@@ -2325,7 +2325,7 @@ func appRunOrder(a, b AppRun) int {
 	}
 	return cmp.Or(
 		observedOrder(a.ObservedAt, b.ObservedAt),
-		cmp.Compare(progressRank(a.Status), progressRank(b.Status)),
+		cmp.Compare(CheckRunProgressRank(a.Status), CheckRunProgressRank(b.Status)),
 		concludedOrder(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Status, b.Status),
@@ -2335,7 +2335,7 @@ func appRunOrder(a, b AppRun) int {
 func suiteOrder(a, b Suite) int {
 	return cmp.Or(
 		observedOrder(a.ObservedAt, b.ObservedAt),
-		cmp.Compare(progressRank(reportedStatus(a)), progressRank(reportedStatus(b))),
+		cmp.Compare(CheckRunProgressRank(reportedStatus(a)), CheckRunProgressRank(reportedStatus(b))),
 		concludedOrder(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Status, b.Status),
@@ -2373,13 +2373,16 @@ func observedOrder(a, b string) int {
 	return 0
 }
 
-func progressRank(status string) int {
-	switch status {
-	case "completed":
+// CheckRunProgressRank orders REST and GraphQL check-run states without regard
+// to case. Completed is furthest along, then in progress, then queued. Other
+// states do not prove progress past queued.
+func CheckRunProgressRank(status string) int {
+	switch {
+	case strings.EqualFold(status, "completed"):
 		return 3
-	case "in_progress":
+	case strings.EqualFold(status, "in_progress"):
 		return 2
-	case "queued":
+	case strings.EqualFold(status, "queued"):
 		return 1
 	}
 	return 0
