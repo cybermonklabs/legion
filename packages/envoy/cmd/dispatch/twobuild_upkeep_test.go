@@ -460,7 +460,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	heads := make([]upkeepHead, 2)
 	for i := range heads {
 		heads[i].tag = fmt.Sprintf("head-%d", i+1)
-		heads[i].model = heldUpkeepModel(t)
+		heads[i].model = heldUpkeepModelOf(t, func([]string) bool { return true })
 		heads[i].process = startTaggedCurrent(t, b, heads[i].model.env, heads[i].tag)
 	}
 	for _, head := range heads {
@@ -505,6 +505,15 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 		}
 		return heads[0].model.String() + "; " + heads[1].model.String(), false
 	})
+	claimed := false
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline) && !claimed; time.Sleep(200 * time.Millisecond) {
+		claimed = upkeepSQLBool(t, db, `select exists (select from embeddings where id <> $1
+			and embedded_hash is distinct from content_hash and next_attempt_at > now() + interval '1 minute')`, x.Key)
+	}
+	t.Logf("CONTROL: the release before claimed a row other than X while the first head held Y: %t", claimed)
+	if !claimed {
+		t.Errorf("CONTROL: the release before claimed no row other than X")
+	}
 	var former string
 	var expires time.Time
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select holder::text, expires_at from duty_holds
