@@ -17,15 +17,11 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/ciruns"
 )
 
-// tree is what ci-size reads: a git work tree's index, or a plain directory's files.
 type tree interface {
 	ciruns.Tree
 	close() error
 }
 
-// gitTree reads the tree of git's index in the working directory: membership and modes from
-// `git ls-files -s -z`, contents from `git cat-file --batch` of the index's blobs, read when a rule
-// needs a file. So an unstaged edit of the working tree changes nothing it reads.
 type gitTree struct {
 	files []ciruns.File
 	blobs map[string]string
@@ -35,8 +31,6 @@ type gitTree struct {
 	out   *bufio.Reader
 }
 
-// gitEnv is the process environment without any inherited GIT_* variable: a GIT_DIR names
-// another repository and outranks the working directory.
 func gitEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -59,15 +53,12 @@ func git(args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// errRefused is a tree or a graph that ci-size refuses to read, with exit status 2.
 type errRefused struct{ msg string }
 
 func (e errRefused) Error() string { return e.msg }
 
 func refuse(format string, args ...any) error { return errRefused{fmt.Sprintf(format, args...)} }
 
-// openTree reads the working directory: git's index where it is a git work tree, else its plain
-// files.
 func openTree() (tree, error) {
 	probe := exec.Command("git", "rev-parse", "--is-inside-work-tree")
 	probe.Env = gitEnv()
@@ -199,8 +190,6 @@ func treeID() (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// plainTree is the plain files under the working directory; a link to a file reads as that file,
-// as a runfiles tree links each file it holds.
 type plainTree struct {
 	files []ciruns.File
 }

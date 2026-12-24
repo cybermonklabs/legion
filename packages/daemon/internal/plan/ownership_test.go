@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// ownedPlan is the plan the tests of who changes a task hold: f names a sub-owner, f1 and f2 are
-// its parts, and h needs the whole of f. The parts come before their task, and f2 before f1, so
-// an answer in the order of the ids is not the document's order.
 func ownedPlan() Plan {
 	implementer := []Step{{Role: "implementer"}}
 	return Plan{ArtifactID: "plan-md", Version: 1, Tasks: []Task{
@@ -19,14 +16,11 @@ func ownedPlan() Plan {
 	}}
 }
 
-// twoLevelPlan is ownedPlan with a sub-owner of its own on the part f1, whose part is f1a.
 func twoLevelPlan() Plan {
 	return edited(ownedPlan(), map[string]func(*Task){"f1": func(task *Task) { task.Owner, task.Steps = "architect", nil }}, nil,
 		Task{ID: "f1a", PartOf: "f1", Steps: []Step{{Role: "implementer"}}, Text: "A part of the first part."})
 }
 
-// edited is p with each task id names changed by edit, each id gone names taken away, and each
-// task of added put at the end.
 func edited(p Plan, edit map[string]func(*Task), gone []string, added ...Task) Plan {
 	next := Plan{ArtifactID: p.ArtifactID, Version: p.Version + 1}
 	for _, task := range p.Tasks {
@@ -42,8 +36,6 @@ func edited(p Plan, edit map[string]func(*Task), gone []string, added ...Task) P
 	return next
 }
 
-// A part of a task is written by that task's sub-owner, and a task of the top level by the owner
-// of the issue (WriterOf). A part of a part is written by the sub-owner of the part it is in.
 func TestTheWriterOfEachTask(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -64,16 +56,6 @@ func TestTheWriterOfEachTask(t *testing.T) {
 	}
 }
 
-// Each task that a version adds, changes or removes is its writer's to change, in the plan held
-// and in the version: the owner of the issue changes the tasks of the top level, and the sub-owner
-// of a task changes its parts. A version that changes another writer's task is refused, one reason
-// for each such task in the order of the ids. Each reason names the task and who writes it, so a
-// part of a part is named as its own task's, a task of the top level as the owner's, and the
-// owner's reason says what the owner can do instead. A change of a part's text alone is a change
-// of the part, so the owner's is refused and its sub-owner's is taken. A first version is compared
-// with an empty plan, so an owner's first version that writes a part is refused as a later one
-// is. A task that the version removes takes its parts with it, so the owner removes a task with
-// its parts and is refused nothing for the parts.
 func TestEachTaskIsItsWritersToChange(t *testing.T) {
 	partsReason := func(id, task string) string {
 		return "task " + id + " is a part of task " + task + ", and only the sub-owner of task " + task + " changes the parts of " + task + "."
@@ -87,7 +69,6 @@ func TestEachTaskIsItsWritersToChange(t *testing.T) {
 	text := func(text string) func(*Task) { return func(task *Task) { task.Text = text } }
 	held := ownedPlan()
 	twoLevels := twoLevelPlan()
-	// twoOwned is ownedPlan with a second task with a sub-owner, g, which has no part yet.
 	twoOwned := edited(held, nil, nil, Task{ID: "g", Owner: "architect", Text: "Another whole task, in parts."})
 	implementer := []Step{{Role: "implementer"}}
 	for _, tc := range []struct {
@@ -154,7 +135,8 @@ func TestEachTaskIsItsWritersToChange(t *testing.T) {
 			if tc.held != nil {
 				before = *tc.held
 			}
-			if got := OwnershipRefusals(before, tc.next, ChangedTasks(before, tc.next), tc.giver); !reflect.DeepEqual(got, tc.want) {
+			_, changes := CompareTasks(before, tc.next, nil)
+			if got := OwnershipRefusals(before, tc.next, changes.Changed, tc.giver); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("OwnershipRefusals(giver %q) = %#v, want %#v", tc.giver, got, tc.want)
 			}
 		})

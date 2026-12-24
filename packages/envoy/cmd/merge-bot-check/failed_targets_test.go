@@ -69,7 +69,6 @@ ext.pin(file = "//:tool.pin")
 	write("leg/tools.txt", "//tools:x.go\n//tools:BUILD.bazel\n")
 	write("leg/ci-executed.json", `{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":["//tools:x"]}`)
 	write("leg/rules.jsonl", `{"type":"RULE","rule":{"name":"//a:a_test","ruleClass":"sh_test","attribute":[{"name":"tags","stringListValue":[]},{"name":"local","type":"BOOLEAN","booleanValue":false}]}}`+"\n")
-	// The out-of-memory killer's count before and after the run, unchanged, as ci-leg.sh writes it.
 	write("leg/oom-kills.json", `{"vmstat":{"before":3,"after":3},"cgroup":{"before":0,"after":0}}`+"\n")
 	leg := filepath.Join(dir, "leg")
 	return legWorkspace{dir: dir, in: failedTargetsInput{
@@ -215,8 +214,6 @@ func TestFailedTargetsIsIncompleteForATestThatCanReadUndeclaredState(t *testing.
 	}{
 		{"sandboxed", rule(`{"name":"tags","stringListValue":["block-network"]},{"name":"local","booleanValue":false}`), ""},
 		{"no-sandbox", rule(`{"name":"tags","stringListValue":["no-sandbox","external"]}`), "no-sandbox"},
-		// bazel/go/services.bzl's service_test_tags takes a service owner's sandbox exits away and
-		// keeps external: its tests still read the checkout and the host's tools, which no input holds.
 		{"external", rule(`{"name":"tags","stringListValue":["block-network","deadline:65","external"]},{"name":"local","booleanValue":false}`), "(external)"},
 		{"the local tag", rule(`{"name":"tags","stringListValue":["local"]}`), "(local)"},
 		{"local = True", rule(`{"name":"tags","stringListValue":[]},{"name":"local","booleanValue":true}`), "(local = True)"},
@@ -315,7 +312,6 @@ func TestFailedTargetsKeepsOnlyTargetsThatFailed(t *testing.T) {
 			t.Parallel()
 			w := newLegWorkspace(t)
 			rewrite(t, w.in.verdict, passed, tc.b)
-			// //a:a_test failed to build on a compile error: its class and log line name the member.
 			rewrite(t, w.in.verdict, `"status":"FAILED"`, `"status":"FAILED_TO_BUILD","failure":{"class":"spawn.NON_ZERO_EXIT","log":"a/a_test.sh:1: syntax error"}`)
 			if err := os.WriteFile(filepath.Join(w.in.inputs, "2.txt"), []byte("//b:b_test\n//b:BUILD.bazel\n//b:real.txt\n"), 0o644); err != nil {
 				t.Fatal(err)
@@ -412,14 +408,66 @@ func TestFailedTargetsLimitedKeepsTheSmallestEntriesStrictlyBelowTheLimit(t *tes
 	}
 }
 
+func TestFailedTargetsLimitedDiscardsRecordsBeforeTargets(t *testing.T) {
+	t.Parallel()
+	noLegDefects := []string{}
+	file := mergebot.FailedTargetsFile{
+		Version: 2, Complete: true, BazelOptions: []string{"--cpu=k8"}, LegDefects: &noLegDefects,
+		GlobalNames: []string{"MODULE.bazel"}, Packages: []string{"", "a", "b", "c", "d"},
+	}
+	for _, pkg := range []string{"a", "b", "c", "d"} {
+		file.Targets = append(file.Targets, mergebot.FailedTarget{
+			Label: "//" + pkg + ":test", Status: "FAILED", Inputs: []string{pkg + "/BUILD.bazel"}, WholeTree: true,
+		})
+	}
+	want, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := strings.Repeat("x", failedTargetLogLimit)
+	for i := range file.Targets {
+		file.Targets[i].Records = []string{log}
+		file.Targets[i].NamedPaths = file.Targets[i].Inputs
+	}
+	data, got, err := limited(file, mergebotgithub.FailedTargetsLimit)
+	if err != nil || len(data)+1 > mergebotgithub.FailedTargetsLimit || !bytes.Equal(data, want) {
+		t.Fatalf("optional evidence displaced target fields: complete %t, %d targets, reason %q, %d bytes, error %v", got.Complete, len(got.Targets), got.Reason, len(data), err)
+	}
+	if len(file.Targets[0].Records) != 1 || len(file.Targets[0].NamedPaths) != 1 {
+		t.Fatal("limiting the written file changed its input")
+	}
+}
+
+func TestFailedTargetsLimitedDropsOptionalEvidenceBeforeTargets(t *testing.T) {
+	t.Parallel()
+	plain := mergebot.FailedTargetsFile{
+		Version: 2, Complete: false, Reason: "//a:test can read a state no input shows (external)",
+		GlobalNames: []string{"MODULE.bazel"}, Packages: []string{"", "a"},
+		Targets: []mergebot.FailedTarget{{Label: "//a:test", Status: "FAILED", Inputs: []string{"a/BUILD.bazel"}}},
+	}
+	want, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := plain
+	file.Targets = slices.Clone(plain.Targets)
+	noLegDefects := []string{}
+	file.LegDefects = &noLegDefects
+	file.BazelOptions = []string{"--cpu=k8"}
+	file.Targets[0].WholeTree = true
+	file.Targets[0].Defects = []string{"external"}
+	data, got, err := limited(file, len(want)+1)
+	if err != nil || !bytes.Equal(data, want) {
+		t.Fatalf("the file without optional evidence fits: got %d targets, complete %t, reason %q, error %v", len(got.Targets), got.Complete, got.Reason, err)
+	}
+}
+
 // The reader refuses a file past mergebotgithub.FailedTargetsLimit and holds the run as a read error
 // it retries. Past the limit the file keeps whole the failed targets whose entries are smallest that
 // fit, as compact JSON, and is not complete: the reader still reads it, and no group lands on it.
 func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 	t.Parallel()
 	w := newLegWorkspace(t)
-	// About 3.3 KB a path (13 directories of 250 bytes), 1,000 paths CI executes, each an input of
-	// every failed target: 3.3 MB a target, so 11 failed targets pass the 32 MiB limit.
 	dir := "long"
 	for range 13 {
 		dir = filepath.Join(dir, strings.Repeat("d", 250))
@@ -546,16 +594,16 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 	const unchanged = `{"machine":0,"cgroup":0}`
 	paths := []struct {
 		name     string
-		failure  string // //a:a_test's verdict entry after its label, or "" to keep its failed test
-		exit     bool   // the run exited 36
-		omit     bool   // no query names //a:a_test's inputs
-		cut      bool   // cut until the file holds //b:b_test alone
-		oom      string // ci-leg.sh's oom-kills.json, or "" for counts that did not change
-		noOOM    bool   // the file --oom-kills names is missing
+		failure  string
+		exit     bool
+		omit     bool
+		cut      bool
+		oom      string
+		noOOM    bool
 		mark     string
 		kept     []string
-		oomKills string // the file's oom_kills
-		control  string // the file's oom_control
+		oomKills string
+		control  string
 	}{
 		{name: "an exit of none of 0, 1 and 3", exit: true, mark: "Bazel exited 36, none of 0, 1 and 3", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
 		{name: "an infrastructure class", failure: `"spawn.REMOTE_CACHE_EVICTED","log":"` + line + `"`,
@@ -605,7 +653,6 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newLegWorkspace(t)
-			// //b:b_test failed too, and its inputs read whole: #8 alone reaches it.
 			rewrite(t, w.in.verdict, `{"label":"//b:b_test","outcome":"PASS","complete":true,"reasons":[],"status":"PASSED"}`,
 				`{"label":"//b:b_test","outcome":"FAIL","complete":true,"reasons":["TestSummary reports FAILED"],"status":"FAILED"}`)
 			if err := os.WriteFile(filepath.Join(w.in.inputs, "2.txt"), []byte("//b:b_test\n//b:BUILD.bazel\n//b:real.txt\n"), 0o644); err != nil {

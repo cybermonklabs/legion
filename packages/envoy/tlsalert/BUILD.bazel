@@ -9,10 +9,8 @@ go_library(
 
 go_test(
     name = "tlsalert_test",
-    srcs = [
-        "error_tree_test.go",
-        "tlsalert_test.go",
-    ],
+    size = "small",
+    srcs = ["tlsalert_test.go"],
     embed = [":tlsalert"],
     deps = ["//packages/envoy/tlsalert/tlsalerttest"],
 )

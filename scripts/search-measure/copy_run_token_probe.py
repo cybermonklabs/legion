@@ -27,7 +27,7 @@ def main(argv=None, *, clock=time):
         try:
             exp = token_expiry(args.file.read_text(encoding="ascii").strip())
         except (OSError, UnicodeError, InvalidToken) as error:
-            # An unreadable file cannot prove that the token stayed unexpired.
+
             record = {"at": at, "error": type(error).__name__}
             failed = True
         else:

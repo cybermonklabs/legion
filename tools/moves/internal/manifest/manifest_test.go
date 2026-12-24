@@ -102,8 +102,8 @@ func registry(id string) string { return manifest.RegistryDir + "/" + id + "/man
 // Read returns the map together with the repository-relative directory that held it, so callers
 // can preserve that exact tree directory without rebuilding a path from the map ID.
 func TestReadReturnsLoadedMapAndDirectory(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	id := "20261201120000-read"
 	dir := testrepo.Init(t, map[string]string{
 		"src/a.txt":  "a\n",
@@ -126,8 +126,8 @@ func TestReadReturnsLoadedMapAndDirectory(t *testing.T) {
 
 // A missing map reports the Git object that was read without presenting its repository path raw.
 func TestReadMissingMapKeepsGitDiagnosticSafe(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	dir := testrepo.Init(t, map[string]string{"src/a.txt": "a\n"})
 	r, err := gitx.Open(ctx, dir)
 	if err != nil {
@@ -160,12 +160,11 @@ func TestReadMissingMapKeepsGitDiagnosticSafe(t *testing.T) {
 // backdated branch added in a merge comes after the one main took first, a map only the branch
 // holds is not listed, and the branch's copy of a map never replaces the target's.
 func TestManifestEnumerationFromTargetHistory(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	dir := testrepo.Init(t, map[string]string{"src/a.txt": "a\n", registry("20261201100000-old"): mapJSON("20261201100000-old", "old")})
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 
-	// A backdated side branch: its map has the earlier ID and its commit the earlier author date.
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "side", base)
 	testrepo.Write(t, dir, map[string]string{registry("20261201120000-a"): mapJSON("20261201120000-a", "dst-a")})
 	testrepo.Git(t, dir, "add", "-A")
@@ -177,7 +176,6 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	testrepo.Git(t, dir, "merge", "-q", "--no-ff", "-m", "merge the backdated branch", side)
 	target := testrepo.Git(t, dir, "rev-parse", "HEAD")
 
-	// The branch: a map of its own, and its own copy of map b naming another destination.
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
 	testrepo.Commit(t, dir, map[string]string{
 		registry("20261201140000-h"): mapJSON("20261201140000-h", "dst-h"),
@@ -213,9 +211,6 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 		t.Fatalf("Enumerate(target, target) = %v, %v; want nothing", none, err)
 	}
 
-	// A stacked parent's carried head: one merge [the parent, main] brings both maps at once,
-	// and the child carries over the parent's old head. The two maps keep main's order, map b
-	// then map a, though one first-parent commit adds both and map a's ID sorts first.
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "parent", base)
 	parentOld := testrepo.Commit(t, dir, map[string]string{"p.txt": "p\n"}, nil, "parent work")
 	testrepo.Git(t, dir, "merge", "-q", "--no-ff", "-m", "the parent carries main", target)
@@ -232,7 +227,6 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 		t.Fatalf("over the parent's carried head Enumerate listed %v, want main's order [20261201130000-b 20261201120000-a]", ids)
 	}
 
-	// One commit that is no merge and adds two maps gives no order between them: refused.
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "both", base)
 	both := testrepo.Commit(t, dir, map[string]string{
 		registry("20261201150000-café"): mapJSON("20261201150000-café", "dst-c"),
