@@ -74,10 +74,9 @@ function listedRows(view: View, seeded: Seeded): string[] {
     case "/":
       return [...seeded.asks, ...seeded.replies, ...seeded.agents].sort();
     case "/?type=agent":
-      return [...seeded.agents].sort();
     case "/?type=reply":
     case "/replies":
-      return [...seeded.replies].sort();
+      return [...seeded.replies, ...seeded.agents].sort();
   }
 }
 
