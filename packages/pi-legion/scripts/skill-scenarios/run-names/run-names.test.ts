@@ -1,10 +1,8 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
-import { fileRowLimit, SCRIPT_RUN } from "../test-limit";
+import { SCRIPT_RUN } from "../test-limit";
 import { FORWARD_WORLDS, runFields, scoredRunScenario } from "./run-names";
-
-setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "run-names.ts" }));
 
 test("runFields reads each scenario's name, its case when it carries one, and a label with hyphens", () => {
   expect(runFields("tester-proof-ablate-head-12")).toEqual({
