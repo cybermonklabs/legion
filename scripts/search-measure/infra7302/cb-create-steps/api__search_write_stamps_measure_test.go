@@ -44,8 +44,9 @@ const (
 // and each adjacent pair of blocks (0 and 1, 2 and 3, ...) holds one block of each arm.
 var keptCountsStampOrder = []bool{true, false, false, true, true, false, false, true}
 
-// keptCountsStampBlock is how long the load writes in each block.
-const keptCountsStampBlock = 5 * time.Minute
+// keptCountsStampBlock is how long the load writes in each block; the smoke switch shortens it
+// (keptCountsSmoke).
+var keptCountsStampBlock = 5 * time.Minute
 
 // keptCountsStampWait bounds how long a reading of a create's commit waits for the process's line of
 // it, which the process writes once the create's Commit has returned, before or just after its answer.

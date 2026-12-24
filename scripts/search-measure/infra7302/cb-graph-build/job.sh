@@ -22,8 +22,9 @@ step place-head place_measurement "$head_root" || exit "$first"
 step build-head build_test "$head_root" store /work/tmp/bin/store-head.test || exit "$first"
 step restore restore_seed || exit "$first"
 DISPATCH_BENCH_DATABASE_URL=$(admin_url "$seed_database")
-export DISPATCH_BENCH_DATABASE_URL DISPATCH_BENCH_TIMING=1 \
-	DISPATCH_GRAPH_MEASURE_BACKUP_REF="a restored copy of rt-store $seed_key/$seed_object (sha256 $seed_sha256), discarded with this Job"
+backup_ref="a restored copy of rt-store $seed_key/$seed_object (sha256 $seed_sha256), discarded with this Job"
+[[ -z $smoke ]] || backup_ref="a database cmd/dispatch-seed built in this Job at scale $smoke_scale, discarded with it"
+export DISPATCH_BENCH_DATABASE_URL DISPATCH_BENCH_TIMING=1 DISPATCH_GRAPH_MEASURE_BACKUP_REF=$backup_ref
 step graph-builds measure
 grep -h 'GRAPH_MEASURE' "$out/graph-builds.log" | sed 's/^.*GRAPH_MEASURE //' >"$out/graph-measure.jsonl"
 printf 'graph measure lines: %s\n' "$(wc -l <"$out/graph-measure.jsonl")"

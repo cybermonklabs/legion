@@ -31,7 +31,10 @@ for name in measure.py job.sh near_copy_replay_measure_test.go.txt; do
 	git -C "$repo" show "$MEASURE_REF:$relative/$name" 2>/dev/null | cmp -s - "$here/$name" ||
 		{ printf '%s/%s at %s is not this copy\n' "$relative" "$name" "$MEASURE_REF" >&2; exit 2; }
 done
-exec bash "${LEGION_REMOTE_TEST:?Set LEGION_REMOTE_TEST to the runner of the deployment}" "${dry[@]}" \
+runner=${LEGION_REMOTE_TEST:?Set LEGION_REMOTE_TEST to the runner of the deployment}
+[[ $(sha256sum "$runner" | cut -d' ' -f1) == 5cdd6e11b959498171f7eee4e981dc55cd5722581156ccae2616552389fd0897 ]] ||
+	{ printf 'the deployment runner changed; review it first\n' >&2; exit 2; }
+exec bash "$runner" "${dry[@]}" \
 	--ref "$MEASURE_REF" --second-ref "$HEAD_REF" \
 	--class build-nosandbox --one-shot \
 	--cpus 4 --request-limits --mem 16Gi --mem-request 12Gi --work-disk 32Gi \

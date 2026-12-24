@@ -22,7 +22,7 @@ root=scripts/search-measure/infra7302
 words='^[a-z0-9/ -]*$'
 [[ ${VET_SETS:-} =~ $words ]] || { echo 'VET_SETS holds a word no set has' >&2; exit 64; }
 # The runner this Job was dry-run with; a changed runner is read again before RUNNER_SHA256 names it.
-[[ $(sha256sum "$runner" | cut -d' ' -f1) == "${RUNNER_SHA256:-bfc09524c2e90459f3728454dd89fb418de49cd51a8a27759397af07434e530c}" ]] ||
+[[ $(sha256sum "$runner" | cut -d' ' -f1) == "${RUNNER_SHA256:-5cdd6e11b959498171f7eee4e981dc55cd5722581156ccae2616552389fd0897}" ]] ||
 	{ echo 'the deployment runner changed; review it first' >&2; exit 2; }
 for ref in "$MEASURE_REF" "$HEAD_REF"; do
 	git -C "$repo" cat-file -e "$ref^{commit}" 2>/dev/null || { echo "fetch $ref into $repo first" >&2; exit 2; }

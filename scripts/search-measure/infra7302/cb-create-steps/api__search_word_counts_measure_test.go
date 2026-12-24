@@ -64,29 +64,9 @@ const (
 	// keptCountsSettle is how long the walk's measurement waits, once the writes stop, for the
 	// worker's line of taking each write made during the walk (keptCountsStampBook.awaitTaken).
 	keptCountsSettle = 2 * time.Minute
-	// keptCountsBacklogCreates is how many creates the backlog measurement reads in each of its
-	// projects at each backlog.
-	keptCountsBacklogCreates = 10
-	// keptCountsBacklogFirst is the first backlog after the empty queue that the measurement reads
-	// at (keptCountsNextBacklog).
-	keptCountsBacklogFirst = 100
-	// keptCountsBacklogDoubled is the backlog up to which each backlog the measurement reads at is
-	// twice the one before, and keptCountsBacklogStep the most queue rows between two backlogs
-	// past it.
-	keptCountsBacklogDoubled = 20000
-	keptCountsBacklogStep    = 5000
-	// keptCountsBacklogLongest bounds how long the backlog measurement lets the queue grow while it
-	// looks for the backlog at which the gate's whole read reaches its bound; a run that reaches that
-	// time reports the largest backlog it read and that the read stayed under its bound there. The
-	// paced load alone makes the queue grow by about 550 rows a minute, so the measurement fills the
-	// queue between its steps (keptCountsLoad.fill).
-	keptCountsBacklogLongest = 3*time.Hour + 30*time.Minute
-	// keptCountsBacklogLeast is the least backlog, in queue rows, at or below which the gate's whole
-	// read must not reach its bound at its median (keptCountsBars), and keptCountsBacklogFar the
-	// queue whose queued items the cache of the queued items' live rows must hold at production's
-	// memory limit (requireKeptCountsCacheHolds).
-	keptCountsBacklogLeast = 45000
-	keptCountsBacklogFar   = 90000
+	// keptCountsBacklogFar is the queue whose queued items the cache of the queued items' live rows
+	// must hold at production's memory limit (requireKeptCountsCacheHolds).
+	keptCountsBacklogFar = 90000
 	// keptCountsFillWriters is how many writers the fill sends its writes from at once
 	// (keptCountsLoad.fill), and keptCountsFillRoute what a fill's write's route is printed with.
 	keptCountsFillWriters = 16
@@ -100,9 +80,6 @@ const (
 	// on the backlog measurement's server's pool and its measured creates' pool
 	// (keptCountsSlowPlans).
 	keptCountsSlowStatement = 500 * time.Millisecond
-	// keptCountsNearCopies is how many near-copy creates each step of the backlog measurement
-	// sends (keptCountsLoad.nearCopies).
-	keptCountsNearCopies = 10
 	// keptCountsBoundStep is the longest a gate step its bound ended may take: the bound
 	// (duplicateGateTimeout) and the rollback after it.
 	keptCountsBoundStep = 2200 * time.Millisecond
@@ -127,6 +104,63 @@ const (
 	// create's number, so its access-log line can be told from every other.
 	keptCountsAgent = "dispatch-kept-counts-load/"
 )
+
+// The backlog measurement's sizes, which the smoke switch shrinks (keptCountsSmoke).
+var (
+	// keptCountsBacklogCreates is how many creates the backlog measurement reads in each of its
+	// projects at each backlog.
+	keptCountsBacklogCreates = 10
+	// keptCountsBacklogFirst is the first backlog after the empty queue that the measurement reads
+	// at (keptCountsNextBacklog).
+	keptCountsBacklogFirst = 100
+	// keptCountsBacklogDoubled is the backlog up to which each backlog the measurement reads at is
+	// twice the one before, and keptCountsBacklogStep the most queue rows between two backlogs
+	// past it.
+	keptCountsBacklogDoubled = 20000
+	keptCountsBacklogStep    = 5000
+	// keptCountsBacklogLongest bounds how long the backlog measurement lets the queue grow while it
+	// looks for the backlog at which the gate's whole read reaches its bound; a run that reaches that
+	// time reports the largest backlog it read and that the read stayed under its bound there. The
+	// paced load alone makes the queue grow by about 550 rows a minute, so the measurement fills the
+	// queue between its steps (keptCountsLoad.fill).
+	keptCountsBacklogLongest = 3*time.Hour + 30*time.Minute
+	// keptCountsBacklogLeast is the least backlog, in queue rows, at or below which the gate's whole
+	// read must not reach its bound at its median (keptCountsBars).
+	keptCountsBacklogLeast = 45000
+	// keptCountsNearCopies is how many near-copy creates each step of the backlog measurement
+	// sends (keptCountsLoad.nearCopies).
+	keptCountsNearCopies = 10
+)
+
+// keptCountsSmokeEnv names the switch that a seed Job's --smoke alone sets, under which the
+// measurements run every phase on a small database that cmd/dispatch-seed builds, in minutes: their
+// sizes shrink to what that database holds, and a bar that only the full seed's size can meet is
+// printed and not judged (keptCountsJudge), so that the smoke fails on a fault of the harness alone.
+const keptCountsSmokeEnv = "DISPATCH_BENCH_SMOKE"
+
+var keptCountsSmoke = os.Getenv(keptCountsSmokeEnv) == "1"
+
+func init() {
+	if !keptCountsSmoke {
+		return
+	}
+	keptCountsBacklogCreates, keptCountsNearCopies = 3, 3
+	keptCountsBacklogFirst, keptCountsBacklogDoubled, keptCountsBacklogStep = 25, 100, 100
+	keptCountsBacklogLeast = 300
+	keptCountsBacklogExplained = []int{100, 200, keptCountsBacklogLeast}
+	keptCountsBacklogLongest = 3 * time.Minute
+	keptCountsStampBlock = 10 * time.Second
+	relatedPickTimingTexts = 20
+}
+
+// keptCountsJudge is how t fails on a bar that only the full seed's size can meet: t.Errorf, or under
+// the smoke switch a line that says the bar was not judged.
+func keptCountsJudge(t testing.TB) func(format string, args ...any) {
+	if !keptCountsSmoke {
+		return t.Errorf
+	}
+	return func(format string, args ...any) { t.Logf("smoke, not judged at this size: "+format, args...) }
+}
 
 // keptCountsLargestQueueEnv names, where it is set, the most rows search_items_queue held during a
 // run with the search items worker running under writes at keptCountsMultiple: the backlog
@@ -259,7 +293,11 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 	stamps := installKeptCountsStamps(t)
 	migrateKeptCountsDatabase(t, ctx, database)
 	requireKeptCountsStamps(t, ctx, database.Pool)
-	if listed := logKeptCountsCensus(t, ctx, database.Pool, "after the migration"); listed == 0 {
+	listed := logKeptCountsCensus(t, ctx, database.Pool, "after the migration")
+	if listed == 0 && keptCountsSmoke {
+		listed = relistKeptCountsSmoke(t, ctx, database)
+	}
+	if listed == 0 {
 		t.Fatal("no project is on the search word counts' list, so the walk has nothing to count: restore the dump again, which predates the counts' migration")
 	}
 
@@ -542,7 +580,7 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 	requireKeptCountsWritesAnswered(t, writes)
 
 	if !reached {
-		t.Errorf("the gate's whole read did not reach its %v bound at its median in %v, so no step past it ran", duplicateGateTimeout, keptCountsBacklogLongest)
+		keptCountsJudge(t)("the gate's whole read did not reach its %v bound at its median in %v, so no step past it ran", duplicateGateTimeout, keptCountsBacklogLongest)
 	}
 	requireKeptCountsBars(t, curve, reached, bars)
 	requireKeptCountsCacheHolds(t, curve)
@@ -557,13 +595,35 @@ func TestRelatedTermsPickBacklogOnTheSeededDatabase(t *testing.T) {
 		t.Errorf("no near-copy step ran at no more than half of %d queue rows", limit)
 	}
 	if reached && past == nil {
-		t.Errorf("the queue did not reach 1.5 times %d rows in as long again as it took to reach them, so no step past the bound ran", last.after.rows)
+		keptCountsJudge(t)("the queue did not reach 1.5 times %d rows in as long again as it took to reach them, so no step past the bound ran", last.after.rows)
 	}
 	if past != nil {
 		past.requireLetIn(t, true)
 	}
 	largest.requireLetIn(t, false)
 	smallest.requireAnsweredAsRecorded(t)
+}
+
+// relistKeptCountsSmoke puts every project back on the counts' list (store.RecountSearchWordCounts)
+// and answers how many are listed. The smoke's database is seeded at this head, so its counts'
+// migration ran before its projects existed and listed none, where the full seed predates that
+// migration and has every project listed by it.
+func relistKeptCountsSmoke(t *testing.T, ctx context.Context, database *store.Store) int {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `select key from projects order by key`)
+	if err != nil {
+		t.Fatalf("read the projects to put back on the counts' list: %v", err)
+	}
+	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the projects to put back on the counts' list: %v", err)
+	}
+	for _, project := range projects {
+		if err := database.RecountSearchWordCounts(ctx, project); err != nil {
+			t.Fatalf("put %s back on the counts' list: %v", project, err)
+		}
+	}
+	return logKeptCountsCensus(t, ctx, database.Pool, "after the smoke put every project back on the counts' list")
 }
 
 // migrateKeptCountsDatabase brings the restored database to this head's schema as a database
@@ -1253,10 +1313,10 @@ func requireKeptCountsBars(t testing.TB, curve []keptCountsBacklogPoint, reached
 	for _, bar := range bars {
 		switch {
 		case reached && last.size <= bar.rows:
-			t.Errorf("%s: the gate's whole read reached its %v bound at its median at the step at %d queue rows (a backlog of %d to %d rows), at or below the bar",
+			keptCountsJudge(t)("%s: the gate's whole read reached its %v bound at its median at the step at %d queue rows (a backlog of %d to %d rows), at or below the bar",
 				bar.name, duplicateGateTimeout, last.size, last.before.rows, last.after.rows)
 		case !reached && last.size < bar.rows:
-			t.Errorf("%s: no step reached the bar in %v, so it was not judged; the read stayed under its %v bound at its median up to the step at %d queue rows",
+			keptCountsJudge(t)("%s: no step reached the bar in %v, so it was not judged; the read stayed under its %v bound at its median up to the step at %d queue rows",
 				bar.name, keptCountsBacklogLongest, duplicateGateTimeout, last.size)
 		}
 	}
@@ -1415,7 +1475,7 @@ func requireKeptCountsCacheHolds(t *testing.T, curve []keptCountsBacklogPoint) {
 		last.size, last.caches[0].bytes, last.caches[0].entries, last.caches[1].bytes, last.caches[1].entries)
 	perEntry := keptCountsPerEntry(last.caches[0])
 	if perEntry == 0 || last.after.rows == 0 {
-		t.Errorf("the measured creates' server's cache held no entry at %d queue rows, so the memory a queue of %d rows needs was not measured", last.after.rows, keptCountsBacklogFar)
+		keptCountsJudge(t)("the measured creates' server's cache held no entry at %d queue rows, so the memory a queue of %d rows needs was not measured", last.after.rows, keptCountsBacklogFar)
 		return
 	}
 	itemsPerRow := float64(last.after.items) / float64(last.after.rows)
@@ -1423,7 +1483,7 @@ func requireKeptCountsCacheHolds(t *testing.T, curve []keptCountsBacklogPoint) {
 	t.Logf("a queue of %d rows of the load's mix names %.0f items (%d items in %d rows at the last step); at %.0f bytes an entry they need %d bytes, against the cache's share of production's memory limit, %d bytes",
 		keptCountsBacklogFar, float64(keptCountsBacklogFar)*itemsPerRow, last.after.items, last.after.rows, perEntry, need, keptCountsCacheLimit())
 	if keptCountsCacheLimit() < need {
-		t.Errorf("the cache's share of production's memory limit, %d bytes, holds less than the %d bytes the queued items of %d queue rows need", keptCountsCacheLimit(), need, keptCountsBacklogFar)
+		keptCountsJudge(t)("the cache's share of production's memory limit, %d bytes, holds less than the %d bytes the queued items of %d queue rows need", keptCountsCacheLimit(), need, keptCountsBacklogFar)
 	}
 }
 
@@ -2213,29 +2273,30 @@ func (s keptCountsNearCopyStep) requireRefused(t *testing.T) {
 // and one commit that waited on the disk under the load's writes does not.
 func (s keptCountsNearCopyStep) requireLetIn(t *testing.T, committed bool) {
 	t.Helper()
+	judge := keptCountsJudge(t)
 	var commits []time.Duration
 	for _, create := range s.creates {
 		gate, timed := create.took("near_copy_ms")
 		if step := create.line["near_copy_step"]; step != accesslog.CreateStepBound || !timed || gate > keptCountsBoundStep {
-			t.Errorf("%s: the near copy sent as %s recorded its gate step %q in %s ms, not %q within %v",
+			judge("%s: the near copy sent as %s recorded its gate step %q in %s ms, not %q within %v",
 				s.name, create.agent, step, cmp.Or(create.line["near_copy_ms"], "-"), accesslog.CreateStepBound, keptCountsBoundStep)
 		}
 		if create.status != http.StatusCreated {
-			t.Errorf("%s: the near copy sent as %s answered %d %s %s, not %d", s.name, create.agent, create.status,
+			judge("%s: the near copy sent as %s answered %d %s %s, not %d", s.name, create.agent, create.status,
 				cmp.Or(create.code, "-"), create.other, http.StatusCreated)
 			continue
 		}
 		if after, read := create.afterGate(); read {
 			commits = append(commits, after)
 		} else if committed {
-			t.Errorf("%s: the near copy sent as %s, %s, has no commit or gate time to read its commit after the gate by", s.name, create.agent, create.key)
+			judge("%s: the near copy sent as %s, %s, has no commit or gate time to read its commit after the gate by", s.name, create.agent, create.key)
 		}
 	}
 	if !committed || len(commits) == 0 {
 		return
 	}
 	if median := relatedSpreadOf(commits).p50; median > keptCountsCommitAfterGate {
-		t.Errorf("%s: the median of %d creates' commits after their gate step ended is %v, not within %v",
+		judge("%s: the median of %d creates' commits after their gate step ended is %v, not within %v",
 			s.name, len(commits), relatedTimingRound(median), keptCountsCommitAfterGate)
 	}
 }
@@ -2296,7 +2357,7 @@ func keptCountsListedSteps(
 			t.Fatalf("read whether %s is on the counts' list: %v", listed, err)
 		}
 		if !still {
-			t.Errorf("%s left the counts' list during its step, so its creates did not all read it listed", listed)
+			keptCountsJudge(t)("%s left the counts' list during its step, so its creates did not all read it listed", listed)
 		}
 	}
 	return largest, smallest

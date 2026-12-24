@@ -18,7 +18,8 @@ runner=${LEGION_REMOTE_TEST:?the pod names the remote runner in LEGION_REMOTE_TE
 : "${HEAD_REF:?Set the search pull request head}"
 [[ $MEASURE_REF =~ ^[0-9a-f]{40}$ && $HEAD_REF =~ ^[0-9a-f]{40}$ && (-z ${MAIN_REF:-} || $MAIN_REF =~ ^[0-9a-f]{40}$) ]] ||
   { printf 'MEASURE_REF, HEAD_REF and MAIN_REF are 40-hex commits\n' >&2; exit 64; }
-printf 'runner %s sha256 %s\n' "$runner" "$(sha256sum "$runner" | cut -d' ' -f1)"
+[[ $(sha256sum "$runner" | cut -d' ' -f1) == 5cdd6e11b959498171f7eee4e981dc55cd5722581156ccae2616552389fd0897 ]] ||
+  { printf 'the deployment runner changed; review it first\n' >&2; exit 2; }
 exec bash "$runner" "${dry[@]}" \
   --ref "$MEASURE_REF" --second-ref "$HEAD_REF" \
   --class build-nosandbox --one-shot \

@@ -38,12 +38,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+// relatedPickTimingTexts is how many issues of the largest project lend their title and spec as the
+// text of one create each, and relatedPickTimingRounds how many warm rounds read each of them: each
+// step then has 400 warm readings, so its p99 is the fifth slowest rather than the second. The smoke
+// switch shrinks the texts (keptCountsSmoke).
+var relatedPickTimingTexts = 200
+
 const (
-	// relatedPickTimingTexts is how many issues of the largest project lend their title and spec
-	// as the text of one create each, and relatedPickTimingRounds how many warm rounds read each
-	// of them: each step then has 400 warm readings, so its p99 is the fifth slowest rather than
-	// the second.
-	relatedPickTimingTexts  = 200
 	relatedPickTimingRounds = 2
 
 	// nearCopyGateBound is the bound a measured gate read takes in place of production's

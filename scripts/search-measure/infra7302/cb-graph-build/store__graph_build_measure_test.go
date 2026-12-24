@@ -32,20 +32,37 @@ const (
 )
 
 const (
-	// graphMeasureEvery is how often the sampler reads the builds and the server's memory.
-	graphMeasureEvery = time.Second
 	// graphMeasureOverheadEvery is how often it reads the memory during the overhead build, which is
 	// short.
 	graphMeasureOverheadEvery = 200 * time.Millisecond
 	// graphMeasureRestingReadings is how many readings the resting memory is the median of.
 	graphMeasureRestingReadings = 10
-	// graphMeasureOverheadLeast is the fewest rows the overhead build's graph holds, so its build is
-	// a build of a graph and not of an empty partition.
-	graphMeasureOverheadLeast = 100
 	// graphMeasureSnapshotWait is the phase of a concurrent build after its build proper, from which
 	// the build's CPU no longer counts against the budget.
 	graphMeasureSnapshotWait = "waiting for old snapshots"
 )
+
+// graphMeasureSmokeEnv names the switch that a seed Job's --smoke alone sets, under which the
+// measurement runs every phase on a small database that cmd/dispatch-seed builds, in minutes: its
+// graphs build in a fraction of a second, so the sampler reads more often and the overhead build
+// takes any graph, and a bar that only the full seed's graphs can meet is printed, not judged.
+const graphMeasureSmokeEnv = "DISPATCH_BENCH_SMOKE"
+
+var graphMeasureSmoke = os.Getenv(graphMeasureSmokeEnv) == "1"
+
+var (
+	// graphMeasureEvery is how often the sampler reads the builds and the server's memory.
+	graphMeasureEvery = time.Second
+	// graphMeasureOverheadLeast is the fewest rows the overhead build's graph holds, so its build is
+	// a build of a graph and not of an empty partition.
+	graphMeasureOverheadLeast int64 = 100
+)
+
+func init() {
+	if graphMeasureSmoke {
+		graphMeasureEvery, graphMeasureOverheadLeast = 100*time.Millisecond, 1
+	}
+}
 
 // The files the server's memory is read from, by the server itself (pg_read_file): its cgroup's
 // memory.stat under cgroup v2, else under cgroup v1.
@@ -528,7 +545,7 @@ func judgeGraphMeasure(t *testing.T, budget GraphBuildBudget, resting, overhead 
 	}
 	most, largestCPUs := 0, 0
 	var peakMemory, peakBound int64
-	var failures []string
+	var failures, sized []string
 	for _, sample := range samples {
 		cpus, bound := 0, resting
 		for _, build := range sample.Builds {
@@ -553,19 +570,26 @@ func judgeGraphMeasure(t *testing.T, budget GraphBuildBudget, resting, overhead 
 				peakMemory, peakBound = sample.Memory, bound
 			}
 			if sample.Memory > bound {
-				failures = append(failures, fmt.Sprintf("at %s, with %d builds at once, the server held %d bytes, past its bound of %d", sample.At.Format(time.TimeOnly), len(sample.Builds), sample.Memory, bound))
+				sized = append(sized, fmt.Sprintf("at %s, with %d builds at once, the server held %d bytes, past its bound of %d", sample.At.Format(time.TimeOnly), len(sample.Builds), sample.Memory, bound))
 			}
 		}
 	}
 	if most < 2 {
-		failures = append(failures, fmt.Sprintf("at most %d build ran at once, and the measurement needs two", most))
+		sized = append(sized, fmt.Sprintf("at most %d build ran at once, and the measurement needs two", most))
 	}
-	verdict, _ := json.Marshal(failures)
+	verdict, _ := json.Marshal(slices.Concat(failures, sized))
 	emitGraphMeasure(t, "verdict", map[string]any{"most_builds_at_once": most, "largest_cpu_sum": largestCPUs, "cpu_budget": budget.CPUs,
 		"resting_memory_bytes": resting, "overhead_bytes": overhead, "peak_memory_at_once_bytes": peakMemory, "bound_at_that_peak_bytes": peakBound,
 		"readings": len(samples), "failures": json.RawMessage(verdict)})
 	for _, failure := range failures {
 		t.Error(failure)
+	}
+	for _, failure := range sized {
+		if graphMeasureSmoke {
+			t.Log("smoke, not judged at this size: " + failure)
+		} else {
+			t.Error(failure)
+		}
 	}
 }
 

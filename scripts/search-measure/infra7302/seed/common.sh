@@ -21,6 +21,21 @@ seed_generation=1797655595626487
 seed_sha256=8a9e2b95dca8213fff818081437efdea347674126578a209b0d6e7d59971b120
 seed_database=dispatch_bench
 
+# SEED_SMOKE is set by a launcher's --smoke alone. A smoke builds a small database with the head's
+# own cmd/dispatch-seed in place of the restored seed and runs every step on it in minutes; the
+# measurements read DISPATCH_BENCH_SMOKE to shrink their sizes and to print, not judge, the bars that
+# only the full seed's size can meet.
+smoke=${SEED_SMOKE:-}
+case $smoke in
+"") ;;
+1) export DISPATCH_BENCH_SMOKE=1 ;;
+*) printf 'SEED_SMOKE is %q; only the launcher sets it, to 1\n' "$smoke" >&2; exit 64 ;;
+esac
+# smoke_scale seeds about 160 issues and 3,800 search_items rows in expert-press: the least at which
+# every subject the measurements choose (a public project of 10 issues, a title phrase, words of
+# several item counts) is there.
+smoke_scale=0.01
+
 step() {
 	local name=$1
 	shift
@@ -41,7 +56,7 @@ identity() {
 	git -C "$measure_root" rev-parse HEAD "HEAD^{tree}" &&
 		git -C "$head_root" rev-parse HEAD "HEAD^{tree}" &&
 		go version && psql --version && pg_restore --version &&
-		test -n "${DISPATCH_TEST_DATABASE_URL:-}" && test -n "${RT_STORE:-}" &&
+		test -n "${DISPATCH_TEST_DATABASE_URL:-}" && { [[ -n $smoke ]] || test -n "${RT_STORE:-}"; } &&
 		psql "$DISPATCH_TEST_DATABASE_URL" -X -At -c 'select version()' -c 'show shared_buffers' -c 'show max_connections' \
 			-c "select extname || ' ' || extversion from pg_available_extensions join pg_extension using (extname) order by 1" \
 			-c "select current_setting('is_superuser')" &&
@@ -58,36 +73,73 @@ PY
 }
 
 # restore_seed fetches the seed from rt-store, holds it to its SHA-256, and restores it into
-# $seed_database, then analyzes it and prints its census, which must be the seed's.
+# $seed_database, then analyzes it and prints its census, which must be the seed's. A smoke seeds
+# $seed_database with the head's cmd/dispatch-seed instead (seed_small).
 restore_seed() {
+	[[ -z $smoke ]] || { seed_small; return; }
 	"$RT_STORE" get "$seed_object" /work/tmp/seed.tar || return 1
 	local sum
 	sum=$(sha256sum /work/tmp/seed.tar | cut -d' ' -f1)
 	[[ $sum == "$seed_sha256" ]] || { printf 'the seed is %s, not %s\n' "$sum" "$seed_sha256"; return 1; }
 	mkdir -p /work/tmp/seed && tar -xf /work/tmp/seed.tar -C /work/tmp/seed && rm -f /work/tmp/seed.tar || return 1
 	psql "$DISPATCH_TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "create database $seed_database" || return 1
-	# pg_restore exits 1 on any error it passed over, such as an object the target server already
-	# has (the public schema); the census below is what holds the restored data to the seed's.
-	pg_restore --jobs 4 --no-owner --no-privileges -d "$(admin_url "$seed_database")" /work/tmp/seed/expert-press-scale1 ||
-		printf 'pg_restore exited %d; its errors are above\n' "$?"
+	# A parallel index build takes a shared memory segment of maintenance_work_mem on the sidecar's
+	# /dev/shm, a 1Gi volume, so the restore's concurrent HNSW builds each run without workers, in
+	# 1GB of their own memory whatever the Job's server sets: four at most, beside shared_buffers in
+	# the sidecar's 16Gi. pg_restore exits 1 on any error it passed over; the one a restore of the
+	# seed may pass over is the public schema, which a new database already holds.
+	PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB' pg_restore --jobs 4 \
+		--no-owner --no-privileges -d "$(admin_url "$seed_database")" /work/tmp/seed/expert-press-scale1 2>/work/tmp/restore.err
+	local rc=$?
+	cat /work/tmp/restore.err
 	rm -rf /work/tmp/seed
+	if grep 'pg_restore: error:' /work/tmp/restore.err | grep -qv 'schema "public" already exists'; then
+		printf 'pg_restore exited %d and failed on an object of the seed; its errors are above\n' "$rc"
+		return 1
+	fi
 	psql "$(admin_url "$seed_database")" -X -v ON_ERROR_STOP=1 -c 'vacuum (analyze)' || return 1
 	seed_census
 }
 
+# seed_small fills a new $seed_database with the head's cmd/dispatch-seed, the expert-press profile at
+# $smoke_scale, which migrates it to the head as the measurements' first step migrates the full seed.
+# That migration gives the server's role its default statement_timeout in this database (store
+# migration 20261224031500), which the full seed's sessions meet from that first step on.
+seed_small() {
+	(cd "$head_root/packages/envoy" && go build -o /work/tmp/bin/dispatch-seed ./cmd/dispatch-seed) || return 1
+	psql "$DISPATCH_TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "create database $seed_database" || return 1
+	/work/tmp/bin/dispatch-seed --database-url "$(admin_url "$seed_database")" --profile expert-press --scale "$smoke_scale" || return 1
+	psql "$(admin_url "$seed_database")" -X -v ON_ERROR_STOP=1 -c 'vacuum (analyze)' || return 1
+	seed_census
+}
+
+# seed_census prints the database's counts and the settings a new session of the measurements' role
+# starts with; it holds a done search_items fill, and the full seed to its own counts.
 seed_census() {
-	psql "$(admin_url "$seed_database")" -X -v ON_ERROR_STOP=1 -At -F $'\t' <<'SQL'
+	psql "$(admin_url "$seed_database")" -X -v ON_ERROR_STOP=1 -v smoke="${smoke:-0}" -At -F $'\t' <<'SQL'
 select 'issues', count(*) from issues;
 select 'search_items', count(*) from search_items;
 select 'search_items_queue', count(*) from search_items_queue;
 select 'search_items_fill_done', done from search_items_fill;
 select 'embeddings', count(*) from embeddings;
 select 'database_bytes', pg_database_size(current_database());
+select 'session statement_timeout', current_setting('statement_timeout');
+select 'role setting', coalesce(r.rolname, 'every role'), array_to_string(s.setconfig, ',')
+  from pg_db_role_setting s left join pg_roles r on r.oid = s.setrole
+ where s.setdatabase in (0, (select oid from pg_database where datname = current_database()));
 do $$ begin
-  if (select count(*) from issues) <> 16371 or (select count(*) from search_items) <> 383525 or not (select done from search_items_fill) then
-    raise exception 'the restored database is not the expert-press scale-1 seed: 16,371 issues, 383,525 search_items rows and a done search_items fill';
+  if not (select done from search_items_fill) then
+    raise exception 'the database''s search_items fill is not done';
   end if;
 end $$;
+\if :smoke
+\else
+do $$ begin
+  if (select count(*) from issues) <> 16371 or (select count(*) from search_items) <> 383525 then
+    raise exception 'the restored database is not the expert-press scale-1 seed: 16,371 issues and 383,525 search_items rows';
+  end if;
+end $$;
+\endif
 SQL
 }
 

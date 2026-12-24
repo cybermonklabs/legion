@@ -19,7 +19,8 @@ runner=${LEGION_REMOTE_TEST:?the pod names the remote runner in LEGION_REMOTE_TE
 : "${MEASURE_REF:?Set the pushed commit of legion/INFRA-7302-measure that holds this directory}"
 : "${HEAD_REF:?Set the pushed search head}"
 [[ $MEASURE_REF =~ ^[0-9a-f]{40}$ && $HEAD_REF =~ ^[0-9a-f]{40}$ ]] || { printf 'MEASURE_REF and HEAD_REF are 40-hex commits\n' >&2; exit 64; }
-printf 'runner %s sha256 %s\n' "$runner" "$(sha256sum "$runner" | cut -d' ' -f1)"
+[[ $(sha256sum "$runner" | cut -d' ' -f1) == 5cdd6e11b959498171f7eee4e981dc55cd5722581156ccae2616552389fd0897 ]] ||
+	{ printf 'the deployment runner changed; review it first\n' >&2; exit 2; }
 # A Bazel action that gets a network namespace of its own fails under gVisor, so the class is
 # native; Bazel may plan for three quarters of the container's 48 GiB (run.sh's second argument).
 exec bash "$runner" "${dry[@]}" \
