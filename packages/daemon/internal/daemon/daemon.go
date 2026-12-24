@@ -316,7 +316,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.enqueue = workflow.enqueueOutbox
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.prepareReview, plan.reviewHead = workflow.ensureReviewObjects, workflow.reviewHead
-		plan.firstMessageKeepEnds = workflow.firstMessageKeepEnds
+		plan.firstMessageHeld = workflow.firstMessageHeld
 		plan.reviewCommits = workflow.reviewCommits
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
 		plan.repositoryRoles = workflow.roleFiles.definedRoles

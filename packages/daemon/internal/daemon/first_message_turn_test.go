@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -68,14 +67,14 @@ func TestAFirstMessageStartStaysWantedUntilItsFirstTurnEnds(t *testing.T) {
 	}
 }
 
-func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testing.T) {
+func TestAFirstMessageStartHoldsTheRolesPhaseStartUntilItFinishes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name            string
 		pullRequestWait bool
 		firstRun        time.Duration
 	}{
-		{name: "the keep ends before the reviewer's pull request is recorded", pullRequestWait: true},
+		{name: "the reviewer waits for its pull request", pullRequestWait: true},
 		{name: "the launch waits longer than an hour", firstRun: 2 * time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -84,8 +83,6 @@ func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testin
 			rig := newAgentStartRig(t, false)
 			putTwoStepPlan(t, rig)
 			rig.runner.engine = workflow.New(rig.runner.records, workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
-			var logs syncBuffer
-			rig.runner.log = slog.New(slog.NewJSONHandler(&logs, nil))
 			if tc.pullRequestWait {
 				reviewerWaitRig(t, rig.runner.supervisor, rig.runner.pool)
 			}
@@ -153,25 +150,11 @@ func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testin
 				}
 			}
 			at = queued.Add(tc.firstRun + time.Hour + time.Minute)
-			waits("an hour past its run, inside the keep's bound")
+			waits("an hour past its run")
 			if reviewDue() {
 				t.Fatalf("the reviewer's phase start %d is due while the first-message start %d waits", review.ID, first.ID)
 			}
 
-			at = queued.Add(firstMessageKeepBound + time.Minute)
-			if err := rig.runner.execute(ctx, first); err != nil {
-				t.Fatalf("the first-message start past its message's keep = %v, want it finished", err)
-			}
-			released := 0
-			for line := range strings.SplitSeq(logs.String(), "\n") {
-				if strings.Contains(line, `"msg":"first-message start released`) && strings.Contains(line, `"level":"INFO"`) &&
-					strings.Contains(line, `"claim":"`+string(token)+`"`) && strings.Contains(line, `"state":"`+string(machine.Claim().State)+`"`) {
-					released++
-				}
-			}
-			if released != 1 {
-				t.Fatalf("logged %d INFO releases of %s's first-message start naming its state, want one: %s", released, token, logs.String())
-			}
 			if _, err := rig.runner.pool.Exec(ctx, `delete from outbox where id = $1`, first.ID); err != nil {
 				t.Fatalf("finish the first-message start: %v", err)
 			}

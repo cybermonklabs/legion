@@ -58,7 +58,7 @@ func reviewerWaitRig(t *testing.T, sup *supervisor, pool *store.Pool) *heldClock
 		}, reviewCommits: workflow.reviewCommits}
 	clock := &heldClock{}
 	sup.deps.Specs, sup.deps.Clock, sup.deps.ReviewHead = builder, clock, workflow.reviewHead
-	sup.deps.FirstMessageKeepEnds = workflow.firstMessageKeepEnds
+	sup.deps.FirstMessageHeld = workflow.firstMessageHeld
 	sup.deps.Timeouts.Probe = time.Hour
 	return clock
 }
@@ -415,27 +415,6 @@ func TestAWaitingReviewerTakesNoPacedWake(t *testing.T) {
 	if starts := rt.CallsOf("Spawn"); len(starts) != 1 || starts[0].Spec.ReviewHead != reviewWaitHead {
 		t.Fatalf("launches = %+v, want one at %s", starts, reviewWaitHead)
 	}
-}
-
-func TestAFirstMessageReviewersWaitEndsAtTheBound(t *testing.T) {
-	t.Parallel()
-	_, sup, pool := runnerIn(t, phase.Implementing, "in_progress", &holderPublisher{}, quietLogger())
-	clock := reviewerWaitRig(t, sup, pool)
-	machine, _ := waitingReviewer(t, sup, pool)
-	clock.advance(firstMessageKeepBound - time.Minute)
-	if n := clock.fire(30 * time.Second); n != 1 {
-		t.Fatalf("the retry inside the bound fired %d timers, want the one the wait armed", n)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if c := machine.Claim(); c.State != supervise.StateLaunching || c.Budgets.LaunchFailures != 0 || len(sup.deps.Runtime.(*fake.Runtime).CallsOf("Spawn")) != 0 {
-		t.Fatalf("the claim a minute inside the bound = %s with %d launch failures, want launching, waiting with no charge and no process",
-			c.State, c.Budgets.LaunchFailures)
-	}
-	clock.advance(2 * time.Minute)
-	if n := clock.fire(30 * time.Second); n != 1 {
-		t.Fatalf("the retry past the bound fired %d timers, want the one the wait armed", n)
-	}
-	failsAsOnMain(t, sup, machine, nil)
 }
 
 func nextChangeWithoutPullRequest(t *testing.T, pool *store.Pool, at phase.Phase) {

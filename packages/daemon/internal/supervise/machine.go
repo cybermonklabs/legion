@@ -397,7 +397,7 @@ type Deps struct {
 	DeliveryWaits           func(c Claim, reviews bool, source string) error
 	DeliveryHoldEnds        func(c Claim, source string)
 	ReviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
-	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
+	FirstMessageHeld        func(ctx context.Context, c Claim) (bool, error)
 	StepStands              func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	WaitHolds               func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	WaitTaskCurrent         func(ctx context.Context, c Claim, id string) (bool, error)
@@ -1862,14 +1862,10 @@ var ErrNoReviewPullRequest = errors.New("a reviewer reviews only commits the rec
 var ErrReviewPullRequestWaits = fmt.Errorf("the reviewer waits for a recorded pull request: %w", ErrLaunchWaits)
 
 func (m *Machine) firstMessageWaits(ctx context.Context) (bool, error) {
-	if m.deps.FirstMessageKeepEnds == nil {
+	if m.deps.FirstMessageHeld == nil {
 		return false, nil
 	}
-	ends, err := m.deps.FirstMessageKeepEnds(ctx, m.current())
-	if err != nil || ends.IsZero() {
-		return false, err
-	}
-	return m.deps.Clock.Now().Before(ends), nil
+	return m.deps.FirstMessageHeld(ctx, m.current())
 }
 
 func (m *Machine) reviewRefusal(ctx context.Context, err error) error {

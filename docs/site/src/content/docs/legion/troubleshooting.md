@@ -1784,17 +1784,16 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   wakes; it logs this line again at each try. Any other timer's try that waits again logs
   **`supervise: a timer's relaunch waits again`** (WARN). Only the reviewer whose claim its first
   message's start made (the start row marked `firstMessage`), before its own step, waits for its
-  pull request, and only while that row is queued and less than 3 hours 5 minutes old, the longest
-  that message can stay in Envoy's keep. If the reviewer's own step comes during that wait, the
-  wait goes on to its bound unless the pull request is recorded first, because the claim's start
-  that carries the step is held behind the first message's start row (next entry). Every other
-  reviewer launch whose issue has no recorded pull request is refused and counted, as before first
-  messages started a role: its step's start, a wake, a retry, and the first message's own launch
-  past that bound. It logs **`supervise: launch failed`** with
+  pull request, and only while that row is queued; the row stays queued until the first turn its
+  message started ends. If the reviewer's own step comes during that wait, the wait goes on until
+  the pull request is recorded, because the claim's start that carries the step is held behind the
+  first message's start row. Every other reviewer launch whose issue has no recorded pull request
+  is refused and counted, as before first messages started a role: its step's start, a wake and a
+  retry. It logs **`supervise: launch failed`** with
   `no pull request is recorded for <issue>` at each try, and the claim fails once
   `launch_failure_limit` tries are refused, so the issue's architect is told. A waiting reviewer
   starts at the recorded head once its pull request is recorded; the first message waits in Envoy's
-  keep meanwhile, and its sender gets a dead letter when the keep ends first. When the issue leaves
+  keep meanwhile. When the issue leaves
   the workflow, the next try ends the claim's session instead of launching it, and the claim stays
   queued with its session kept; it is over, so it holds no role.
   If the task needs its own pull request and lacks an implementation step, ask the architect to add
@@ -1802,18 +1801,6 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   the architect stops it before registering the revised plan. Keep qualifying tester or reviewer
   steps for the input tasks that implement: the reviewer after preparation attests only the prepared task.
   Otherwise, a transient launch wait needs no action.
-- **`first-message start released: its message's keep has ended and no turn started from it, so
-  the claim's later starts run`** (INFO) means a role started by its first message (the start row
-  marked `firstMessage`) took no turn from that message within 3 hours 5 minutes of the row's
-  making (`bound`): the longest Envoy keeps a role message for a holder that has not come, plus
-  five minutes for Dispatch's reads of its expiry notices between its keeps. The daemon cannot see
-  that a kept copy was dropped, so it waits that long, holding the claim's starts that carry a
-  phase or a task behind the row so the message is read first. Past it the message can no longer
-  arrive, so the row finishes and those starts run. The line names the row, the issue, the claim,
-  its state and when the row was queued: `launching` is most often a reviewer whose pull request
-  was recorded after the keep, `ready` a launch the pause or the wake pacing held past it. The
-  message's sender got Envoy's dead letter, or Dispatch's expiry notice, when its keep ended, and
-  can send it again. Nothing to do.
 - **`supervise: this claim's launches failed launch_failure_limit times within the hour; it takes
   no turn of the wake pacing and is launched again when the oldest of those failures is an hour
   old`** (WARN) means a claim's role failed to start `launch_failure_limit` times within the last

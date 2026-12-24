@@ -2752,21 +2752,14 @@ func wakeReason(kind, detail string) string {
 	}
 }
 
-func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, issue string, token claim.Token, c supervise.Claim) error {
+func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, token claim.Token, c supervise.Claim) error {
 	if c.LastTurnEnd.After(row.CreatedAt) {
 		return nil
 	}
 	if c.LastTurnStart.After(row.CreatedAt) {
 		return wait.Routine(wait.Errorf("first message for %s started a turn that has not ended", token))
 	}
-	if ends := row.CreatedAt.Add(firstMessageKeepBound); r.now().Before(ends) {
-		return wait.Routine(wait.Errorf("first message for %s has not started a turn; its keep ends by %s",
-			token, ends.UTC().Format(time.RFC3339)))
-	}
-	r.log.Info("first-message start released: its message's keep has ended and no turn started from it, so the claim's later starts run",
-		"row", row.ID, "issue", issue, "claim", string(token), "state", string(c.State), "queuedAt", row.CreatedAt.UTC(),
-		"bound", firstMessageKeepBound.String())
-	return nil
+	return wait.Routine(wait.Errorf("first message for %s has not started a turn", token))
 }
 
 func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload record.SuperviseRequest) error {
@@ -3280,7 +3273,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if payload.FirstMessage {
-			return r.awaitFirstMessageTurn(row, issue.Key, token, machine.Claim())
+			return r.awaitFirstMessageTurn(row, token, machine.Claim())
 		}
 		return nil
 	case "end_session", "step_stop":
