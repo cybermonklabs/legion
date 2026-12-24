@@ -195,11 +195,25 @@ With every rule (`task_take_test_all`, 12 passing; `task_take_test_person_restar
 With the page's rules only (`task_take_test_page`): a take after X was removed, or after W reopened, is refused; a take after W's pass stopped counting is granted (P4 fails; see "Open cases").
 Without RESTART, with a person's release (`task_take_test_person`, 4 passing): the person releases X of a daemon that never came back, and P2 holds; the person cannot release while the old agent runs; the failed round whose check K1 lost its daemon finishes only after a person releases K1, D2 takes K1 and K1 reports (X then has attempt 2, still held by D1).
 
+Random runs (`quint run task_take_checks.qnt --main=<instance> --invariant=<p> --seed=0x3570`), samples x steps:
+
+| Instance | Result |
+| --- | --- |
+| `task_take_all_ready` (every rule and R-ready) | P1 `[ok]` 10,000 x 40; P2 `[ok]` 500 x 30; P1a, P3, P4, P5 `[ok]` 10,000 x 40 on the model before CONFIRM, which CONFIRM only restricts (it disables launches), so they carry over. `liveWitness` `[violation]`: an agent runs. |
+| `task_take_all` (the page's rules) | P4 `[violation]`: the voided-input take of open case 1. |
+| `task_take_person` (no RESTART, a person's release) | P1 `[ok]` 10,000 x 40; P2 `[ok]` 500 x 30. |
+| `task_take_person_restart` | P1 `[ok]` 10,000 x 40 (before CONFIRM it was `[violation]`, the trace in the CONFIRM row above). |
+| `task_take_no_confirm` | P1 `[violation]` |
+| `task_take_no_plan` | P4 `[violation]` |
+| `task_take_no_idem`, `task_take_no_restart` | P2 `[violation]` (1,000 x 20) |
+| `task_take_no_take`, `task_take_no_exist` | P1 `[violation]` |
+| `task_take_no_stop`, `task_take_no_dset`, `task_take_no_rid`, `task_take_person_nocheck` | not found at 10,000 x 40; the scripted runs show them. |
+
 ## Open cases
 
 1. **The comparison in rule 8 does not give P4.** A test's or review's pass can stop counting without a new plan version and without a new attempt of the input. Trace (`task_take_test_page`, `voidedInputPassesComparisonTest`): D1 reads X (plan version 1, W attempt 0); W's pass stops counting, so X is no longer ready; D1's take names version 1 and W attempt 0, both unchanged, and is granted. Proposed rule (R-ready): Dispatch also checks at the take that the task is in the plan and ready; or a pass that stops counting changes something the take names.
 2. **R-record adds nothing here.** With Dispatch recording the holder and attempt at the take, and the daemon acting on that record (R-idem) and the launch key (R-exist), a daemon that launches before recording breaks no property.
 3. **The launch key is what keeps one agent per attempt.** The existence check cannot see a launch still in flight; without the key, a daemon that crashed with a launch in flight starts a second agent. With the key, the check, R-seen and the same-step take each matter to nothing in P1; they still save work.
-4. **Two takes in one step without compare-and-set** are answered with the same attempt, and the key starts only one agent, so both daemons believe they run X. The model shows no property failing; which daemon's agent runs is decided by the process layer, not by Dispatch.
+4. **Two takes in one step without compare-and-set** are answered with the same attempt. Dispatch's holder is the last writer, so CONFIRM stops the other daemon's launch, and the launch key would start only one agent anyway. Without both, the two daemons would each believe they run X.
 5. **A daemon that never comes back** keeps its tasks for good (`task_take_test_no_restart`). Owner (6): a person may release them after the old agents have ended; a release while an agent runs breaks P1, so the person must first check that the old agents have ended.
 6. **A person's release needs CONFIRM.** A grant answer can wait in the queue of a daemon that is down; after a person releases its task, the daemon comes back, receives that answer, and records the start. Only the confirmation in rule 8 (the team still has the task) stops the launch. Rule 8 should say the confirmation is made in Dispatch at the launch, and that no launch happens while Dispatch cannot confirm.
