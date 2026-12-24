@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -28,9 +27,6 @@ const controllerInboundPerson = "inbound-person@example.test"
 var controllerInboundScenarios = map[string]func(*testing.T){}
 
 func TestControllerInboundLive(t *testing.T) {
-	if os.Getenv("LIVE_RIG_LISTENER") != "checkout" || os.Getenv("LEGION_E2E_RIG_DISPATCH_BINARY") == "" {
-		t.Skipf("run %s to build both checkout services", controllerInboundScript)
-	}
 	if len(controllerInboundScenarios) == 0 {
 		t.Fatal("no controller inbound scenarios registered")
 	}
@@ -51,7 +47,7 @@ func prepareControllerInboundRig(t *testing.T, script, project string, at phase.
 	t.Helper()
 	issuer, identity := firstMessageIdentity(t)
 	opts := rigOptions{
-		script: script, model: rigModelStandin, project: project, dispatch: true, dispatchTokenFile: identity,
+		script: script, model: rigModelStandin, project: project, dispatch: true, dispatchTokenFile: identity, headListener: true,
 		dispatchEnv: []string{"DISPATCH_IDENTITY=cookie", "DISPATCH_DEV_SIGNIN=1", "DISPATCH_INSECURE_COOKIE=1"},
 		listenerEnv: []string{
 			"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
@@ -59,8 +55,8 @@ func prepareControllerInboundRig(t *testing.T, script, project string, at phase.
 		},
 	}
 	r := &controllerInboundRig{rig: startRig(t, opts)}
-	if r.listener == nil || r.scratch == nil || os.Getenv("LIVE_RIG_LISTENER") != "checkout" || os.Getenv("LEGION_E2E_RIG_DISPATCH_BINARY") == "" {
-		t.Fatal("the controller inbound proof needs both checkout services from scripts/e2e/lib/live-rig.sh")
+	if r.listener == nil || r.scratch == nil {
+		t.Fatal("the controller inbound proof needs both checkout services")
 	}
 	r.person = controllerInboundSignIn(t, r.scratch.base)
 	r.person.request(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Controller inbound " + r.cfg.Project}, http.StatusCreated, nil)

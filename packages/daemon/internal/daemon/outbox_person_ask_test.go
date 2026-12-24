@@ -16,6 +16,7 @@ import (
 )
 
 func TestAPersonAskRetriesTheSameDispatchWrite(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	var firstKey atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -70,6 +70,7 @@ const ApprovalMoved = `(a.kind = 'approval'
 // the reply that was newest when it ran (handed_back_reply_id), so the request waits on the human
 // until a newer reply's turn decides it. Every other ask follows its newest reply's turn.
 const WaitingOnExpression = `case
+	when ` + DaemonAskID + ` then 'human'
 	when ` + ApprovalMoved + `
 	then 'agent'
 	when a.kind = 'approval' and lr.id = a.handed_back_reply_id

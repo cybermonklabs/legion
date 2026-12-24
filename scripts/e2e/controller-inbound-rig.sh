@@ -18,6 +18,5 @@ controller_rig_omp_binary
 controller_rig_unset_session
 controller_rig_prebuilt "${LIVE_RIG_PREBUILT:-}" "$root"
 export LEGION_E2E_REPO_ROOT="$root"
-LIVE_RIG_LISTENER=checkout LIVE_RIG_DISPATCH=checkout \
-  live_rig_proof 'controller inbound rig' controller-inbound-rig '^TestControllerInboundLive$' \
-    "${CONTROLLER_INBOUND_EVIDENCE_DIR:-}" pass standin
+live_rig_proof 'controller inbound rig' controller-inbound-rig '^TestControllerInboundLive$' \
+  "${CONTROLLER_INBOUND_EVIDENCE_DIR:-}" pass standin
