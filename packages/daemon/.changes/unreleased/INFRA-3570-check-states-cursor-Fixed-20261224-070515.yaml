@@ -8,13 +8,15 @@ body: |-
   cursor to that event's sequence in the same transaction, when every earlier state event of the
   issue is applied: Dispatch numbers an issue's state events 1, 2, 3 (`serial`), and the new column
   `issues.check_states_serial` (migration `20261224064840_check_states_serial`) holds the highest
-  serial at and below which every one is applied. An event the live consumer never received, or
-  one it applied out of order after a redelivery, leaves the cursor below it, so the next boot
-  applies it and each state event after it. The column starts at 0 on every issue, and the boot's
-  catch-up records the serial of each state event it applies, so the live consumer raises an
-  issue's cursor from the issue's first state event, or once a boot's catch-up applied one of its
-  state events: the first boot of this release still applies every state event since the last
-  finished catch-up.
+  serial at and below which every one is applied. An event the live consumer never received leaves
+  the cursor below it, so the next boot applies it and each state event after it; an event it
+  applied after a later one (a nak and a redelivery) raises the cursor to itself only, and the next
+  boot applies the later ones again. The column starts at 0 on every issue, and the boot's catch-up
+  records the serial of each state event it applies, so the live consumer raises an issue's cursor
+  from the issue's first state event, or once a boot's catch-up applied one of its state events.
+  The first boot of this release still applies every state event since the last finished catch-up,
+  and an issue that had no state event since then is raised live only after a later boot applies
+  one of its state events, so that boot applies again what the live consumer applied before it.
 time: 2026-12-24T07:05:15Z
 custom:
     Issue: INFRA-3570

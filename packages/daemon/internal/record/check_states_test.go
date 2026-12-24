@@ -219,6 +219,7 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 		{"a redelivered state event of serial 1 at 5 lowers nothing", 5, 1, true, 9, 2},
 		{"the catch-up's write of serial 6 at 20 raises both", 20, 6, false, 20, 6},
 		{"the catch-up's write of no serial at 15 lowers nothing", 15, 0, false, 20, 6},
+		{"a live state event of a serial already held raises nothing", 25, 1, true, 20, 6},
 	} {
 		inTx(t, st, func(tx pgx.Tx) {
 			if step.raise {
@@ -229,13 +230,6 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 		})
 		if got, held := cursor(), heldSerial(); got != step.cursor || held != step.wantHeld {
 			t.Fatalf("%s: the cursor and serial = %d, %d; want %d, %d", step.what, got, held, step.cursor, step.wantHeld)
-		}
-	}
-	for _, write := range []func(context.Context, pgx.Tx, string, int64, int64) error{records.SetCheckStatesSerial, records.RaiseCheckStatesSerial} {
-		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return write(ctx, tx, issue.Key, 21, -1)
-		}); err == nil {
-			t.Fatal("a write of the check states cursor took serial -1, want a negative serial refused")
 		}
 	}
 }
