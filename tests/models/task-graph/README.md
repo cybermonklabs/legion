@@ -77,7 +77,7 @@ Run from this directory with Quint 0.35.0 (Rust evaluator). Holds are `quint run
 | Every rule stops those runs | `quint test task_graph_test.qnt --main=task_graph_test_all` | 5 passing; after the void with M started, the merge is refused and P3 holds |
 | Without R7 no property fails | `quint test task_graph_test.qnt --main=task_graph_test_no_r7` | 1 passing: T's told pass is stale after J runs again, so M cannot start |
 
-Random simulation did not break P2 without R6, nor P4 without R1 or R3, in 20,000 samples of 60 steps, nor in 10,000 samples of 50 steps after faults were weighted to one step in eight; each of those breaks needs a fault late in a run and then one particular interleaving, so the scripted runs show them. The holds above are therefore weaker evidence for P2 and P4 than for P1 and P3.
+Random simulation did not break P2 without R6, nor P4 without R1 or R3, in 20,000 samples of 60 steps, nor in 10,000 samples of 50 steps after faults were weighted to one step in eight; nor P2 without MC in 10,000 samples of 50 steps. Each of those breaks needs a fault late in a run and then one particular interleaving, so the scripted runs show them. The holds above are therefore weaker evidence for P2 and P4 than for P1 and P3.
 
 `quint verify` (Apalache) runs on this model, but on `task_graph_no_r3` it reached depth 5 of 15 in ten minutes, so no exhaustive result is reported.
 The model is not listed in `tests/models/manifest.json`: its mutants are rule flags, not the fault patches the model runner applies.
