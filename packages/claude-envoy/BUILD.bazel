@@ -340,6 +340,7 @@ genrule(
             "ATTEMPT_ORDERS_SHARD": "%d/%d" % (shard, count),
         },
         script = "test:orders:" + host,
+        store_in_copy = True,
     )
     for host, count in _ORDER_SHARDS.items()
     for shard in range(count)

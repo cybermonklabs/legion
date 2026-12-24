@@ -279,6 +279,7 @@ _ORDER_SHARDS = 64
         },
         overlay = API_GENERATED,
         script = "test:orders:pi",
+        store_in_copy = True,
     )
     for shard in range(_ORDER_SHARDS)
 ]
