@@ -85,7 +85,8 @@ if command == "build" and os.environ.get("FAKE_BAZEL_STUCK"):
     pid = os.path.join(root, "server", "server.pid.txt")
     if os.path.exists(pid):
         os.remove(pid)
-    server = subprocess.Popen([sys.executable, os.path.join(root, "server.py"), root], start_new_session=True)
+    marker = [] if os.environ.get("FAKE_SERVER_PLAIN") else [f"--output_base={root}"]
+    server = subprocess.Popen([sys.executable, os.path.join(root, "server.py"), root, *marker], start_new_session=True)
     with open(os.path.join(root, "servers"), "a") as servers:
         servers.write(f"{server.pid}\\n")
     for _ in range(100):
@@ -125,10 +126,18 @@ class RecordingNotices(list):
         super().append(notice)
 
 
+def running(pid):
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
 class BuildOutputsTest(unittest.TestCase):
     targets = [f"{CLI}:legion_cli_fixture", DAEMON]
 
-    def build(self, status=0, sleep=0, stuck=False):
+    def build(self, status=0, sleep=0, stuck=False, plain=False):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "bazel.py").write_text(FAKE_BAZEL)
@@ -138,11 +147,21 @@ class BuildOutputsTest(unittest.TestCase):
             settings = {"FAKE_BAZEL_ROOT": temp, "FAKE_BAZEL_STATUS": str(status), "FAKE_BAZEL_SLEEP": str(sleep)}
             if stuck:
                 settings["FAKE_BAZEL_STUCK"] = "1"
+            if plain:
+                settings["FAKE_SERVER_PLAIN"] = "1"
             notices = RecordingNotices(log)
             limits = [mock.patch.object(fixtures, name, seconds, create=True)
-                      for name, seconds in (("BUILD_TIMEOUT", 1), ("STOP_TIMEOUT", 1), ("BAZEL_TIMEOUT", 5))]
-            worker = threading.Thread(target=fixtures.build_outputs,
-                                      args=([sys.executable, str(root / "bazel.py")], [], self.targets, None, notices))
+                      for name, seconds in (("BUILD_TIMEOUT", 1), ("STOP_TIMEOUT", 1), ("BAZEL_TIMEOUT", 2))]
+            outcome = {}
+
+            def work():
+                try:
+                    outcome["paths"] = fixtures.build_outputs(
+                        [sys.executable, str(root / "bazel.py")], [], self.targets, None, notices)
+                except Exception as error:
+                    outcome["error"] = error
+
+            worker = threading.Thread(target=work)
             with mock.patch.dict(os.environ, settings), open(os.devnull, "w") as quiet, \
                     mock.patch.object(sys, "stderr", quiet), limits[0], limits[1], limits[2]:
                 try:
@@ -151,9 +170,11 @@ class BuildOutputsTest(unittest.TestCase):
                     ended = not worker.is_alive()
                 finally:
                     servers = root / "servers"
-                    for pid in servers.read_text().split() if servers.exists() else []:
+                    self.servers = [int(pid) for pid in servers.read_text().split()] if servers.exists() else []
+                    self.alive = [pid for pid in self.servers if running(pid)]
+                    for pid in self.servers:
                         try:
-                            os.kill(int(pid), signal.SIGKILL)
+                            os.kill(pid, signal.SIGKILL)
                         except ProcessLookupError:
                             pass
                     worker.join(30)
@@ -198,6 +219,16 @@ class BuildOutputsTest(unittest.TestCase):
             self.assertEqual(calls[before - 1][0], "build", "the notice came after a later Bazel call")
         self.assertIn(["shutdown"], calls)
         self.assertIn(["info", "execution_root"], [argv[:2] for argv in calls])
+        self.assertTrue(self.servers)
+        self.assertNotIn(self.servers[0], self.alive, "the server named in its pid file was not stopped")
+
+    def test_the_server_stop_kills_no_process_whose_command_line_is_not_that_server(self):
+        _, notices, ended = self.build(stuck=True, plain=True)
+        self.assertTrue(ended, "the fixture step did not end while the server held its lock")
+        self.assertTrue(self.servers)
+        self.assertIn(self.servers[0], self.alive, "the step killed a process that is not the Bazel server")
+        self.assertTrue(any(str(self.servers[0]) in notice and "--output_base" in notice for notice in notices),
+                        notices)
 
 
 class NoticesTest(unittest.TestCase):

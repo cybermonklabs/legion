@@ -126,7 +126,7 @@ def bazel_output(command, env):
         return ""
 
 
-def stop_server(bazel, output_base):
+def stop_server(bazel, output_base, notices):
     try:
         subprocess.run([*bazel, "shutdown"], stdout=sys.stderr, check=False, timeout=STOP_TIMEOUT)
         return
@@ -137,8 +137,21 @@ def stop_server(bazel, output_base):
     if output_base is None:
         return
     try:
-        os.kill(int((Path(output_base) / "server" / "server.pid.txt").read_text()), signal.SIGKILL)
+        pid = int((Path(output_base) / "server" / "server.pid.txt").read_text())
     except (OSError, ValueError):
+        return
+    marker = f"--output_base={output_base}".encode()
+    try:
+        command_line = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0") if pid > 0 else []
+    except OSError:
+        command_line = []
+    if marker not in command_line:
+        notices.append(f"Bazel's server did not stop, and the Job killed nothing: process {pid}, which "
+                       f"{output_base}/server/server.pid.txt names, has no {marker.decode()} argument.")
+        return
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
         pass
 
 
@@ -154,7 +167,7 @@ def run_build(bazel, command, phase, env, notices, output_base):
             client.kill()
             client.wait()
         notices.append(f"Bazel's {phase} build of the fixtures did not finish in {BUILD_TIMEOUT} s and was stopped.")
-        stop_server(bazel, output_base)
+        stop_server(bazel, output_base, notices)
         return
     if status:
         notices.append(f"Bazel's {phase} build of the fixtures exited {status}; "
@@ -293,7 +306,7 @@ def prepare(directory, config, daemon_helper):
         notices.append("Bazel could not locate the built fixtures. The fixture steps run without them.")
     finally:
         if patterns:
-            stop_server(bazel, output_base)
+            stop_server(bazel, output_base, notices)
     for n, (group, step) in enumerate(zip(groups, bindings), start=1):
         if relevant.intersection(group.values()):
             helper = daemon_helper if config["steps"][n - 1]["dir"] == "packages/daemon" else ""
