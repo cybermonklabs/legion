@@ -1279,6 +1279,9 @@ With `--test_output=errors` in `.bazelrc`, a passing target's output is absent f
 A failed target's complete log appears there.
 
 Look up `//packages/dispatch:e2e_multiprocess` suite members by label in the `test-x86_64` legs' artifacts.
+`e2e_multiprocess_define_recovery` runs the committed-answer and single-loss cases.
+`e2e_multiprocess_define_repeated_recovery` runs the three-loss case under its own 60-second guard.
+Only the three-loss case advances the dead owner's lease timestamps and the page clock; it charges all advanced time to its end-to-end bound.
 The cross-build label `//packages/dispatch:e2e_cross_build_previous` also runs in `test-x86_64`.
 Its complete log is retained in the same layout.
 
