@@ -50,21 +50,23 @@ type legionHandoffTarget struct {
 var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, which says whose agent it is")
 
 type legionHandoff struct {
-	client       *bus.Client
-	registry     *store.Registry
-	sessions     *session.SessionRegistry
-	agents       *legionAgentRegistry
-	logger       *logging.Logger
-	clock        clock.Clock
-	privateWakes map[string]string
-	landed       chan string
-	owedWakes    *metrics.Counter
-	wakesLost    *metrics.Counter
-	owedGauge    *metrics.Gauge
-	owedBound    atomic.Int64
-	owedMu       sync.Mutex
-	heldOwed     []owedWake
-	owedRetries  map[string]time.Time
+	client        *bus.Client
+	registry      *store.Registry
+	sessions      *session.SessionRegistry
+	agents        *legionAgentRegistry
+	logger        *logging.Logger
+	clock         clock.Clock
+	privateWakes  map[string]string
+	sharedCut     map[string]bool
+	sharedRestore bool
+	landed        chan string
+	owedWakes     *metrics.Counter
+	wakesLost     *metrics.Counter
+	owedGauge     *metrics.Gauge
+	owedBound     atomic.Int64
+	owedMu        sync.Mutex
+	heldOwed      []owedWake
+	owedRetries   map[string]time.Time
 }
 
 func (h *legionHandoff) clk() clock.Clock {

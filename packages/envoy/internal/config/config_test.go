@@ -508,3 +508,68 @@ func TestPrivateWakeProjectsAreOffUnlessNamedAndRefusedNamingTheVariable(t *test
 		t.Errorf("%s beside %s: error %v, want a refusal naming both", PrivateWakeProjectsEnvVar, EdgeProjectsEnvVar, err)
 	}
 }
+
+func TestSharedWakeCutProjectsAreNoneUnlessNamedAndRefusedNamingTheVariable(t *testing.T) {
+	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
+	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
+	for _, name := range []string{EdgeProjectsEnvVar, PrivateWakeProjectsEnvVar, SharedWakeCutProjectsEnvVar, SharedWakeRestoreEnvVar} {
+		fixtureenv.Unset(t, name)
+	}
+	if service, err := Load(9020); err != nil || service.SharedWakeCutProjects != nil || service.SharedWakeRestore {
+		t.Fatalf("%s and %s unset: cut %q, restore %t, error %v; want nothing cut and restore mode off",
+			SharedWakeCutProjectsEnvVar, SharedWakeRestoreEnvVar, service.SharedWakeCutProjects, service.SharedWakeRestore, err)
+	}
+	for _, tc := range []struct {
+		value string
+		want  []string
+	}{
+		{"", nil},
+		{"INFRA", []string{"INFRA"}},
+		{"VLX, INFRA", []string{"INFRA", "VLX"}},
+		{"VLX INFRA", []string{"INFRA", "VLX"}},
+	} {
+		t.Setenv(SharedWakeCutProjectsEnvVar, tc.value)
+		service, err := Load(9020)
+		if err != nil || !slices.Equal(service.SharedWakeCutProjects, tc.want) {
+			t.Errorf("%s=%q: SharedWakeCutProjects %q, error %v; want %q", SharedWakeCutProjectsEnvVar, tc.value, service.SharedWakeCutProjects, err, tc.want)
+		}
+	}
+	for _, value := range []string{"infra", "INFRA,INFRA", "INFRA.X", "I", ",", " , "} {
+		t.Setenv(SharedWakeCutProjectsEnvVar, value)
+		if _, err := Load(9020); err == nil || !strings.Contains(err.Error(), SharedWakeCutProjectsEnvVar) {
+			t.Errorf("%s=%q: error %v, want a refusal naming %s", SharedWakeCutProjectsEnvVar, value, err, SharedWakeCutProjectsEnvVar)
+		}
+	}
+	t.Setenv(SharedWakeCutProjectsEnvVar, "INFRA")
+	t.Setenv(EdgeProjectsEnvVar, "INFRA")
+	if _, err := Load(9020); err == nil || !strings.Contains(err.Error(), SharedWakeCutProjectsEnvVar) || !strings.Contains(err.Error(), EdgeProjectsEnvVar) {
+		t.Errorf("%s beside %s: error %v, want a refusal naming both", SharedWakeCutProjectsEnvVar, EdgeProjectsEnvVar, err)
+	}
+	fixtureenv.Unset(t, EdgeProjectsEnvVar)
+	t.Setenv(SharedWakeCutProjectsEnvVar, "INFRA, VAULT")
+	t.Setenv(PrivateWakeProjectsEnvVar, "VAULT")
+	if _, err := Load(9020); err == nil || !strings.Contains(err.Error(), "VAULT") || !strings.Contains(err.Error(), PrivateWakeProjectsEnvVar) {
+		t.Errorf("%s naming the private project VAULT: error %v, want a refusal naming VAULT and %s", SharedWakeCutProjectsEnvVar, err, PrivateWakeProjectsEnvVar)
+	}
+}
+
+func TestSharedWakeRestoreIsOnOnlyWhenTrue(t *testing.T) {
+	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
+	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
+	fixtureenv.Unset(t, EdgeProjectsEnvVar)
+	t.Setenv(SharedWakeCutProjectsEnvVar, "INFRA")
+	for value, want := range map[string]bool{"": false, "false": false, "true": true} {
+		t.Setenv(SharedWakeRestoreEnvVar, value)
+		service, err := Load(9020)
+		if err != nil || service.SharedWakeRestore != want || !slices.Equal(service.SharedWakeCutProjects, []string{"INFRA"}) {
+			t.Errorf("%s=%q: restore %t, cut %q, error %v; want restore %t with the cut list kept", SharedWakeRestoreEnvVar, value,
+				service.SharedWakeRestore, service.SharedWakeCutProjects, err, want)
+		}
+	}
+	for _, value := range []string{"on", "1", "TRUE", " true"} {
+		t.Setenv(SharedWakeRestoreEnvVar, value)
+		if _, err := Load(9020); err == nil || !strings.Contains(err.Error(), SharedWakeRestoreEnvVar) {
+			t.Errorf("%s=%q: error %v, want a refusal naming %s", SharedWakeRestoreEnvVar, value, err, SharedWakeRestoreEnvVar)
+		}
+	}
+}

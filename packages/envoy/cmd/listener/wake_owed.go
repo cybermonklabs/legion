@@ -87,6 +87,18 @@ func newPrivateWakeLanes(projects []string) (map[string]string, error) {
 	return lanes, nil
 }
 
+func newSharedWakeCut(projects []string) (map[string]bool, error) {
+	cut := make(map[string]bool, len(projects))
+	for _, project := range projects {
+		token, err := listenerwire.LegionProjectToken(project)
+		if err != nil {
+			return nil, err
+		}
+		cut[token] = true
+	}
+	return cut, nil
+}
+
 func (h *legionHandoff) routed(p wakeProject) wakeProject {
 	if h == nil {
 		return p
@@ -94,6 +106,10 @@ func (h *legionHandoff) routed(p wakeProject) wakeProject {
 	if lane, private := h.privateWakes[p.token]; private && p.lane != "" {
 		p.lane = lane
 	}
+	cut := !h.sharedRestore && len(h.sharedCut) > 0
+	p.projectOnly = cut && p.lane != "" && h.sharedCut[p.token]
+	// An owed wake keeps its shared copy: no project names it yet, so no project's cut covers it.
+	p.unstored = cut && p.lane == "" && p.cause != "" && !p.pending()
 	if p.lane != "" || p.pending() {
 		p.handoff = h
 	}
@@ -456,7 +472,7 @@ func (h *legionHandoff) settleWake(ctx context.Context, owed *owedWake, project 
 		h.logger.Warn("listener could not store an owed legion wake's "+copy+"; the next pass tries again", append(attrs, slog.String("error", err.Error()))...)
 		return owedStays, moved
 	}
-	if !owed.Shared {
+	if !owed.Shared && !project.projectOnly && !project.unstored {
 		twin, _, err := storeSharedCopy(ctx, clk, h.client, item)
 		if err != nil {
 			return unstored("shared copy", err)
@@ -470,6 +486,9 @@ func (h *legionHandoff) settleWake(ctx context.Context, owed *owedWake, project 
 		}
 		h.logger.Info("legion wake owed its project lane published", append(attrs, slog.String("subject", project.lane))...)
 		return owedPublished, true
+	case project.unstored && !owed.Shared:
+		h.logger.Info("legion wake owed names no project, and the shared copy is cut, so it is not stored", append(attrs, slog.String("cause", project.cause))...)
+		return owedEnded, true
 	case !project.pending():
 		h.logger.Info("legion wake owed its project lane has none: its copy on notifications.legion.wake is its record", append(attrs, slog.String("cause", project.cause))...)
 		return owedEnded, true

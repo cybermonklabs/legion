@@ -2508,8 +2508,13 @@ Any other owed wake stays owed until no copy of it is left in the stream: at its
 The listener whose write of the record takes counts what that write ended, lost or `published`, so two listeners settling one record count it once.
 `envoy_listener_owed_wakes_total{outcome}` counts the wakes `kept` owed and `published` once their project resolved.
 
-A project that `ENVOY_PRIVATE_WAKE_PROJECTS` names, by its Dispatch key, has its project copies stored on `private.<KEY>.notifications.legion.<project token>.wake` (`listenerwire.ProjectWakeSubject`) and never on `notifications.legion.<project token>.wake` (`legionHandoff.routed`); its wakes' shared copy on `notifications.legion.wake` continues until the cut of the shared copy.
+A project that `ENVOY_PRIVATE_WAKE_PROJECTS` names, by its Dispatch key, has its project copies stored on `private.<KEY>.notifications.legion.<project token>.wake` (`listenerwire.ProjectWakeSubject`) and never on `notifications.legion.<project token>.wake` (`legionHandoff.routed`); its wakes' shared copy on `notifications.legion.wake` continues, and no private project may be cut.
 The setting is empty by default, and a project goes on it only once its daemon reads its private lane; the copies of every other project, a private one included, keep the public project lane.
+
+A project that `ENVOY_SHARED_WAKE_CUT_PROJECTS` names has each wake whose project resolves to it stored on its project lane alone, with no shared copy (`wakeProject.projectOnly`, set by `legionHandoff.routed`, which `storeWakeCopies` and `legionHandoff.settleWake` follow); every other project keeps both copies, a project whose daemon has not run yet among them.
+While the list names a project, a wake of cause `not_a_legion_role` or `no_registry_key`, which no project can ever name, is counted and not stored (`wakeProject.unstored`); a wake of cause `no_entry` or `unread` keeps its shared copy while it is owed, since no project's cut covers a wake no project names yet, and `listener_ready`, which names none, stays shared.
+A wake held in memory still has its shared copy stored first (`legionHandoff.hold`).
+`ENVOY_SHARED_WAKE_RESTORE=true` is restore mode: every wake's shared copy is stored, whatever the list names, so a daemon whose project copies land at or below its boundary after a stream restore still gets each wake; the hub guide's restore runbook turns it on first ([nats-hub.md](../infra/docs/nats-hub.md#restore-mode)).
 
 The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).
 An agent wake's key is `legion.wake.agent.<session>.<dedupe key>`, with the dedupe key of the message to the session (`agentWakeID`).

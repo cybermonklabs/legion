@@ -1358,8 +1358,21 @@ func main() {
 			logger.Info("listener stores these projects' Legion wake project copies on their private lanes, not their public project lanes; each wake's shared copy on "+bus.LegionWakeTopic+" continues",
 				slog.Any("projects", cfg.PrivateWakeProjects))
 		}
+		sharedCut, err := newSharedWakeCut(cfg.SharedWakeCutProjects)
+		if err != nil {
+			logger.Error("the projects of "+config.SharedWakeCutProjectsEnvVar+" refused", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		switch {
+		case cfg.SharedWakeRestore:
+			logger.Warn("restore mode ("+config.SharedWakeRestoreEnvVar+"=true): listener stores every Legion wake's shared copy on "+bus.LegionWakeTopic+", whatever "+config.SharedWakeCutProjectsEnvVar+" names",
+				slog.Any("cut_projects", cfg.SharedWakeCutProjects))
+		case len(sharedCut) > 0:
+			logger.Info("listener stores these projects' Legion wakes on their project lanes alone, with no copy on "+bus.LegionWakeTopic+", and stores no wake that no project can name; listener_ready and a wake owed until its project resolves keep their shared copy",
+				slog.Any("projects", cfg.SharedWakeCutProjects))
+		}
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger,
-			privateWakes: privateWakes, landed: make(chan string, owedWakeHints),
+			privateWakes: privateWakes, sharedCut: sharedCut, sharedRestore: cfg.SharedWakeRestore, landed: make(chan string, owedWakeHints),
 			owedWakes: newOwedWakesCounter(met), wakesLost: newWakesLostCounter(met), owedGauge: newOwedWakesGauge(met)}
 	}
 	deliveryConfig := listenerDeliveryHandlerConfig{

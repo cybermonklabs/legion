@@ -1,0 +1,13 @@
+kind: Added
+body: >-
+  `GET /legion/v1/state` gains `wakeLanes` (daemon API contract entry 20261224221523, wake-lanes):
+  the daemon's reading of its two Legion wake lanes over the 24-hour window of the shared copy's
+  per-project cut. It gives the project durable it reads, since when it has read both lanes with no
+  start or stall between, how many wakes for its own sessions came on its project lane, its
+  shared-only misses (a wake it applied from the shared lane for its own session with no project
+  copy of the same event within 15 minutes) with the newest 64 by session and event, and the gate's
+  `verdict` (`pass`, `refused` or `unknown`) with its reason. Each miss logs
+  `intake: shared-only wake miss` with `project`, `session`, `event_id`, `applied_at` and `window`.
+time: 2026-12-24T22:31:51Z
+custom:
+    Issue: INFRA-9380

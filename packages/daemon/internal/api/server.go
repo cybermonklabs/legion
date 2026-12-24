@@ -45,6 +45,7 @@ type Options struct {
 	StateTransactions       store.TxPool
 	StateReadBound          time.Duration
 	ConsumerLag             func(ctx context.Context) []intake.ConsumerLag
+	WakeLanes               func() intake.WakeLaneReading
 	Intake                  GiveUps
 	Supervisor              Supervisor
 	AwaitStream             func(ctx context.Context, token claim.Token)
@@ -142,6 +143,7 @@ type server struct {
 	stateTransactions         store.TxPool
 	stateBound                time.Duration
 	consumerLag               func(ctx context.Context) []intake.ConsumerLag
+	wakeLanes                 func() intake.WakeLaneReading
 	giveUps                   GiveUps
 	callerPod                 func(addr netip.Addr) (runtime.CallerPod, bool)
 	supervisor                Supervisor
@@ -242,6 +244,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		stateTransactions:        opts.StateTransactions,
 		stateBound:               opts.StateReadBound,
 		consumerLag:              opts.ConsumerLag,
+		wakeLanes:                opts.WakeLanes,
 		giveUps:                  opts.Intake,
 		callerPod:                opts.CallerPod,
 		supervisor:               opts.Supervisor,

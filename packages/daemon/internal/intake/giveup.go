@@ -142,6 +142,7 @@ type consumerRun struct {
 	applied      *appliedEvents
 	projectWake  *projectWake
 	wakeStreamID string
+	lanes        *wakeLanes
 }
 
 func (r consumerRun) streamMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata) context.Context {

@@ -1,0 +1,14 @@
+kind: Added
+body: >-
+  `ENVOY_SHARED_WAKE_CUT_PROJECTS` lists Dispatch project keys whose Legion wakes the listener stores
+  on their project lanes alone, with no copy on `notifications.legion.wake`; every other project
+  keeps both copies, and the list is empty by default. While it names a project, a wake no project
+  can name (`not_a_legion_role`, `no_registry_key`) is counted on
+  `envoy_listener_wakes_without_project_total` and not stored; `listener_ready`, an owed wake and a
+  wake held in memory keep their shared copy. `ENVOY_SHARED_WAKE_RESTORE=true` is restore mode, which
+  stores every wake's shared copy again. The list is refused beside `ENVOY_EDGE_PROJECTS` and for a
+  project `ENVOY_PRIVATE_WAKE_PROJECTS` names. The hub guide's restore runbook turns restore mode on
+  first, and its new section lists the gates a project passes before it joins the cut.
+time: 2026-12-24T22:31:51Z
+custom:
+    Issue: INFRA-9380

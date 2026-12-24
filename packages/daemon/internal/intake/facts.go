@@ -1633,6 +1633,9 @@ type Result struct {
 	WaitEnded  bool
 	Started    []claim.Role
 	OutdatedBy int64
+	// WakeReached names the session, or else the role, of the daemon's own claim a ListenerWake
+	// reached; empty for a wake of no claim of this daemon.
+	WakeReached string
 }
 
 type Refusal struct {
@@ -2053,6 +2056,9 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 			result.Started = applied.Started
 		}
 		result.Unspent = result.Unspent || applied.Unspent
+		if result.WakeReached == "" {
+			result.WakeReached = applied.WakeReached
+		}
 	}
 	return result, nil
 }

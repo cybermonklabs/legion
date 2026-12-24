@@ -193,7 +193,7 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, err
 	}
 	if found {
-		return intake.Result{}, e.listenerWakeInRelease(ctx, tx, held, marked, kind, detail, fact)
+		return intake.Result{WakeReached: wakeReached(held)}, e.listenerWakeInRelease(ctx, tx, held, marked, kind, detail, fact)
 	}
 	named, found, err := readNamed(ctx, tx, name)
 	if err != nil {
@@ -201,22 +201,30 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	}
 	if !found {
 		if fact.Kind == intake.ListenerWakeRole && fact.Kept {
-			return intake.Result{}, e.firstMessageWake(ctx, tx, claim.Token(fact.Role))
+			return intake.Result{WakeReached: fact.Role}, e.firstMessageWake(ctx, tx, claim.Token(fact.Role))
 		}
 		return intake.Result{Unspent: fact.Kind == intake.ListenerWakeFollowed}, nil
 	}
+	reached := intake.Result{WakeReached: wakeReached(named)}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
 	}
 	switch {
 	case named.Released():
-		return intake.Result{}, e.listenerWakeReleased(ctx, tx, named, kind, detail)
+		return reached, e.listenerWakeReleased(ctx, tx, named, kind, detail)
 	case named.ExitSuspended():
-		return intake.Result{}, e.listenerWakeExited(ctx, tx, named, kind, detail, fact.Kind)
+		return reached, e.listenerWakeExited(ctx, tx, named, kind, detail, fact.Kind)
 	case fact.Kind == intake.ListenerWakeRole:
-		return intake.Result{}, e.retroWake(ctx, tx, named)
+		return reached, e.retroWake(ctx, tx, named)
 	}
-	return intake.Result{}, nil
+	return reached, nil
+}
+
+func wakeReached(held supervise.Claim) string {
+	if held.Session != "" {
+		return held.Session
+	}
+	return string(held.Token)
 }
 
 func (e *Engine) markMessage(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) error {

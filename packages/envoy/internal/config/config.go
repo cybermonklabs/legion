@@ -34,6 +34,8 @@ type Service struct {
 	HostListener             bool
 	EdgeProjects             []string
 	PrivateWakeProjects      []string
+	SharedWakeCutProjects    []string
+	SharedWakeRestore        bool
 	ProfileAddress           string
 	RelayLog                 bool
 }
@@ -141,12 +143,29 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if err != nil {
 		return Service{}, err
 	}
-	privateWakeProjects, err := parsePrivateWakeProjects(getenv(PrivateWakeProjectsEnvVar))
+	privateWakeProjects, err := parseWakeProjects(PrivateWakeProjectsEnvVar, getenv(PrivateWakeProjectsEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
 	if len(privateWakeProjects) > 0 && len(edgeProjects) > 0 {
 		return Service{}, fmt.Errorf("%s is set beside %s: an edge listener publishes no Legion wake, so unset it", PrivateWakeProjectsEnvVar, EdgeProjectsEnvVar)
+	}
+	sharedWakeCut, err := parseWakeProjects(SharedWakeCutProjectsEnvVar, getenv(SharedWakeCutProjectsEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
+	if len(sharedWakeCut) > 0 && len(edgeProjects) > 0 {
+		return Service{}, fmt.Errorf("%s is set beside %s: an edge listener publishes no Legion wake, so unset it", SharedWakeCutProjectsEnvVar, EdgeProjectsEnvVar)
+	}
+	for _, key := range sharedWakeCut {
+		if slices.Contains(privateWakeProjects, key) {
+			return Service{}, fmt.Errorf("%s names %s, which %s names too: restore mode turns back on only a public wake's shared copy, so a private project keeps its shared copy",
+				SharedWakeCutProjectsEnvVar, key, PrivateWakeProjectsEnvVar)
+		}
+	}
+	sharedWakeRestore, err := parseSharedWakeRestore(getenv(SharedWakeRestoreEnvVar))
+	if err != nil {
+		return Service{}, err
 	}
 	if allowMsgTTL && (hostListener || len(edgeProjects) != 0) {
 		return Service{}, fmt.Errorf("%s=true requires a shared stream-owning listener", bus.NotificationsAllowMsgTTLEnvVar)
@@ -178,6 +197,8 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 		HostListener:             hostListener,
 		EdgeProjects:             edgeProjects,
 		PrivateWakeProjects:      privateWakeProjects,
+		SharedWakeCutProjects:    sharedWakeCut,
+		SharedWakeRestore:        sharedWakeRestore,
 		ProfileAddress:           profileAddress,
 		RelayLog:                 relayLog,
 	}, nil
@@ -262,24 +283,44 @@ const PrivateWakeProjectsEnvVar = "ENVOY_PRIVATE_WAKE_PROJECTS"
 
 var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-func parsePrivateWakeProjects(raw string) ([]string, error) {
+// SharedWakeCutProjectsEnvVar names the projects whose known-project Legion wakes the listener
+// stores on their project lane alone, with no copy on notifications.legion.wake
+// (Service.SharedWakeCutProjects). A project goes on this list only once its daemon passes the
+// cut's per-project gate; every other project's wakes keep both copies.
+const SharedWakeCutProjectsEnvVar = "ENVOY_SHARED_WAKE_CUT_PROJECTS"
+
+// SharedWakeRestoreEnvVar, set to true, turns restore mode on (Service.SharedWakeRestore): the
+// listener stores every Legion wake's shared copy again, whatever SharedWakeCutProjectsEnvVar names.
+const SharedWakeRestoreEnvVar = "ENVOY_SHARED_WAKE_RESTORE"
+
+func parseWakeProjects(variable, raw string) ([]string, error) {
 	projects := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
 	if len(projects) == 0 {
 		if strings.TrimSpace(raw) != "" {
-			return nil, fmt.Errorf("%s=%q names no project: set it to project keys, or leave it empty for none", PrivateWakeProjectsEnvVar, raw)
+			return nil, fmt.Errorf("%s=%q names no project: set it to project keys, or leave it empty for none", variable, raw)
 		}
 		return nil, nil
 	}
 	for _, key := range projects {
 		if !projectKey.MatchString(key) {
-			return nil, fmt.Errorf("%s: %q is not a project key: %s", PrivateWakeProjectsEnvVar, key, contracts.ProjectKeyRule)
+			return nil, fmt.Errorf("%s: %q is not a project key: %s", variable, key, contracts.ProjectKeyRule)
 		}
 	}
 	slices.Sort(projects)
 	for i := 1; i < len(projects); i++ {
 		if projects[i] == projects[i-1] {
-			return nil, fmt.Errorf("%s names %s twice", PrivateWakeProjectsEnvVar, projects[i])
+			return nil, fmt.Errorf("%s names %s twice", variable, projects[i])
 		}
 	}
 	return projects, nil
+}
+
+func parseSharedWakeRestore(raw string) (bool, error) {
+	switch raw {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	}
+	return false, fmt.Errorf("invalid %s %q: want true for restore mode, or false or unset for none", SharedWakeRestoreEnvVar, raw)
 }

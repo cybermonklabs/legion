@@ -926,6 +926,27 @@ const legionConsumerLag = z.object({
   unavailable: nonEmptyString.optional(),
 });
 
+export const LEGION_WAKE_LANE_GATE_VERDICTS = ["pass", "refused", "unknown"] as const;
+
+const legionWakeLanes = z.object({
+  projectLane: z.string(),
+  readingBothSince: timestamp.nullable(),
+  windowSeconds: z.number().int().positive(),
+  ownLaneApplied: z.number().int().nonnegative(),
+  sharedOnlyMisses: z.number().int().nonnegative(),
+  misses: z.array(
+    z.object({
+      session: nonEmptyString,
+      eventId: nonEmptyString,
+      appliedAt: timestamp,
+    }),
+  ),
+  gate: z.object({
+    verdict: z.enum(LEGION_WAKE_LANE_GATE_VERDICTS),
+    reason: nonEmptyString,
+  }),
+});
+
 const legionReleasedAsk = z.object({
   token: nonEmptyString.optional(),
   role: stepRole.optional(),
@@ -1106,6 +1127,7 @@ export const LegionStateResponse = z.object({
   repositories: legionRepositories.optional(),
   settings: legionSettings.optional(),
   consumers: z.array(legionConsumerLag).optional(),
+  wakeLanes: legionWakeLanes.optional(),
   lowestPluginContract: z.number().int().positive().optional(),
   intakeGiveUps: legionIntakeGiveUps.optional(),
   projectRelease: LegionProjectReleaseResponse.optional(),

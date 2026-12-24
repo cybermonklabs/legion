@@ -138,7 +138,7 @@ var wakesWithoutProjectSeries = []struct{ kind, cause string }{
 
 func newWakesWithoutProjectCounter(met *metrics.Registry) *metrics.Counter {
 	counter := met.NewCounter(wakesWithoutProjectMetric,
-		"Wake decisions for which this listener knew no project, by kind and cause: not_a_legion_role, no_entry, no_registry_key (a session id the Legion agent registry cannot key, so no entry ever names its project), or unread (a registry read that failed or ran past its bound, a registry not open, an entry that does not decode); each report goes on notifications.legion.wake, and one of cause no_entry or unread is also kept as an owed wake (envoy_listener_owed_wakes_total) until its project resolves")
+		"Wake decisions for which this listener knew no project, by kind and cause: not_a_legion_role, no_entry, no_registry_key (a session id the Legion agent registry cannot key, so no entry ever names its project), or unread (a registry read that failed or ran past its bound, a registry not open, an entry that does not decode); each report goes on notifications.legion.wake, and one of cause no_entry or unread is also kept as an owed wake (envoy_listener_owed_wakes_total) until its project resolves; while ENVOY_SHARED_WAKE_CUT_PROJECTS names a project and restore mode is off, a report of cause not_a_legion_role or no_registry_key is not stored")
 	for _, series := range wakesWithoutProjectSeries {
 		counter.Declare([2]string{"kind", series.kind}, [2]string{"cause", series.cause})
 	}
@@ -146,10 +146,12 @@ func newWakesWithoutProjectCounter(met *metrics.Registry) *metrics.Counter {
 }
 
 type wakeProject struct {
-	token   string
-	lane    string
-	cause   string
-	handoff *legionHandoff
+	token       string
+	lane        string
+	cause       string
+	handoff     *legionHandoff
+	projectOnly bool
+	unstored    bool
 }
 
 func projectWake(token string) wakeProject {
@@ -159,7 +161,12 @@ func projectWake(token string) wakeProject {
 func (p wakeProject) subject() string { return p.lane }
 
 func (p wakeProject) subjects() []string {
-	if p.lane != "" {
+	switch {
+	case p.unstored:
+		return nil
+	case p.projectOnly:
+		return []string{p.lane}
+	case p.lane != "":
 		return []string{bus.LegionWakeTopic, p.lane}
 	}
 	return []string{bus.LegionWakeTopic}
@@ -238,6 +245,16 @@ func agentWakeProject(ctx context.Context, clk clock.Timeouts, h *legionHandoff,
 }
 
 func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, project wakeProject) (held bool, err error) {
+	switch {
+	case project.unstored:
+		return false, nil
+	case project.projectOnly:
+		stored, err := storeProjectCopy(ctx, clk, client, item, project.lane)
+		if err != nil {
+			return false, err
+		}
+		return stored.Duplicate, nil
+	}
 	if project.lane == "" && (!project.pending() || project.handoff == nil) {
 		shared, err := publishWithinBudget(ctx, clk, client, bus.LegionWakeTopic, item, item.DedupeKey)
 		if err != nil {
@@ -349,7 +366,10 @@ func publishWithinBudget(budget context.Context, clk clock.Clock, client *bus.Cl
 
 func logStoredWake(logger *logging.Logger, report wakeReport, key string, project wakeProject, attempt int, held bool) {
 	msg := "legion wake report published"
-	if held {
+	switch {
+	case project.unstored:
+		msg = "legion wake report not stored: no project can name it, and the shared copy is cut"
+	case held:
 		msg = "legion wake report was already stored"
 	}
 	attrs := []slog.Attr{slog.String("kind", report.Kind),

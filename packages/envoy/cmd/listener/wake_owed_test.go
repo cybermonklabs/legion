@@ -72,25 +72,37 @@ func TestAnUnreadRegistryReadStillStoresTheProjectWakeOnce(t *testing.T) {
 	t.Parallel()
 	type unreadable func(t *testing.T, rig *wakeCopiesRig, follower, topic string) (deliver, answer func())
 	unread := func(what string, setUp unreadable) {
-		t.Run(what, func(t *testing.T) {
-			t.Parallel()
-			rig := newWakeCopiesRig(t)
-			client := rig.harness.client
-			follower, topic := "ses_owed_unread_"+id.New(), owedTopic("unread")
-			putStoppedFollower(t, rig.harness, follower, topic)
-			deliver, answer := setUp(t, rig, follower, topic)
-			if deliver == nil {
-				deliver = func() { rig.deliverFollowed(t, rig.cfg(), topic) }
-			}
-			deliver()
-			requireSharedWakeAlone(t, "the wake whose registry read "+what, followedCopiesOn(t, client, follower, topic))
-			answer()
-			for range 2 {
-				retryOwedWakes(t, rig.deps.handoff)
-			}
-			requireOneWakeOnEachSubject(t, "the wake once the registry answers", followedCopiesOn(t, client, follower, topic),
-				followedRaised(follower, topic), wakeRowProjectSubject)
-		})
+		for _, cut := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, its project's shared copy cut %t", what, cut), func(t *testing.T) {
+				t.Parallel()
+				rig := newWakeCopiesRig(t)
+				client := rig.harness.client
+				if cut {
+					cutSharedWakes(t, rig.deps.handoff, strings.ToUpper(wakeRowProject))
+				}
+				daemon := projectDaemonReader(t, client, wakeRowProjectSubject)
+				follower, topic := "ses_owed_unread_"+id.New(), owedTopic("unread")
+				putStoppedFollower(t, rig.harness, follower, topic)
+				deliver, answer := setUp(t, rig, follower, topic)
+				if deliver == nil {
+					deliver = func() { rig.deliverFollowed(t, rig.cfg(), topic) }
+				}
+				deliver()
+				requireSharedWakeAlone(t, "the wake whose registry read "+what, followedCopiesOn(t, client, follower, topic))
+				if read := daemon.read(t, 1); read[0].subject != bus.LegionWakeTopic || !wakeNamed(read[0].report, wakeKindFollowed, follower) {
+					t.Fatalf("the project's daemon read %v while the registry read %s, want the wake of %s on %s", read, what, follower, bus.LegionWakeTopic)
+				}
+				answer()
+				for range 2 {
+					retryOwedWakes(t, rig.deps.handoff)
+				}
+				requireOneWakeOnEachSubject(t, "the wake once the registry answers", followedCopiesOn(t, client, follower, topic),
+					followedRaised(follower, topic), wakeRowProjectSubject)
+				if read := daemon.read(t, 1); read[0].subject != wakeRowProjectSubject || !wakeNamed(read[0].report, wakeKindFollowed, follower) {
+					t.Fatalf("the project's daemon read %v once the registry answered, want the wake of %s on %s", read, follower, wakeRowProjectSubject)
+				}
+			})
+		}
 	}
 
 	unread("fails", func(t *testing.T, rig *wakeCopiesRig, follower, _ string) (func(), func()) {
@@ -272,7 +284,8 @@ func TestOnlyATargetNoEntryCanNameIsDroppedAndAnUnnamedWakeIsLostAtTheStreamsMax
 func slotsTakenByNoLegionWakes(t *testing.T, rig *wakeCopiesRig) *wakeReporter {
 	t.Helper()
 	// Role wakes of no Legion project keep no wake owed, so on a closed bus they hold their slots
-	// until the reporter ends.
+	// until the reporter ends. Under the cut they are not stored and hold no slot, so a test takes
+	// the slots before it cuts.
 	closed, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
@@ -298,38 +311,59 @@ func slotsTakenByNoLegionWakes(t *testing.T, rig *wakeCopiesRig) *wakeReporter {
 
 func TestAReportPastTheReportersSlotsIsKeptOwedAndPublished(t *testing.T) {
 	t.Parallel()
-	rig := newWakeCopiesRig(t)
-	client := rig.harness.client
-	slotsTakenByNoLegionWakes(t, rig)
-	target, dedupeKey := "ses_owed_past_slots_"+id.New(), id.New()
-	rig.agentOf(t, target, wakeRowProject)
-	reportAgentWake(rig.deps, logging.NewWithWriter("test", &lockedBuffer{}), target, dedupeKey, legionEntryRead{})
-	if copies := storedWakeCopies(t, client, wakeKindAgent, target); len(copies) != 0 {
-		t.Fatalf("the report past the slots was stored as %v before any owed-wake pass", copies)
-	}
+	for _, cut := range []bool{false, true} {
+		t.Run(fmt.Sprintf("its project's shared copy cut %t", cut), func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeCopiesRig(t)
+			client := rig.harness.client
+			slotsTakenByNoLegionWakes(t, rig)
+			if cut {
+				cutSharedWakes(t, rig.deps.handoff, strings.ToUpper(wakeRowProject))
+			}
+			target, dedupeKey := "ses_owed_past_slots_"+id.New(), id.New()
+			rig.agentOf(t, target, wakeRowProject)
+			reportAgentWake(rig.deps, logging.NewWithWriter("test", &lockedBuffer{}), target, dedupeKey, legionEntryRead{})
+			if copies := storedWakeCopies(t, client, wakeKindAgent, target); len(copies) != 0 {
+				t.Fatalf("the report past the slots was stored as %v before any owed-wake pass", copies)
+			}
 
-	retryOwedWakes(t, rig.deps.handoff)
-	requireOneWakeOnEachSubject(t, "the report past the slots", storedWakeCopies(t, client, wakeKindAgent, target),
-		wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}, wakeRowProjectSubject)
+			retryOwedWakes(t, rig.deps.handoff)
+			raised := wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}
+			copies := storedWakeCopies(t, client, wakeKindAgent, target)
+			if cut {
+				requireProjectWakeAlone(t, "the report past the slots, its project's shared copy cut", copies, raised, wakeRowProjectSubject)
+				return
+			}
+			requireOneWakeOnEachSubject(t, "the report past the slots", copies, raised, wakeRowProjectSubject)
+		})
+	}
 }
 
 func TestAWakeHeldWhileTheRegistryIsNotOpenHasItsSharedCopyStoredFirst(t *testing.T) {
 	t.Parallel()
-	rig := newWakeCopiesRig(t)
-	client := rig.harness.client
-	slotsTakenByNoLegionWakes(t, rig)
-	target, dedupeKey := "ses_owed_held_"+id.New(), id.New()
-	rig.agentOf(t, target, wakeRowProject)
-	closed := &legionAgentRegistry{}
-	closed.state.Store(&legionAgentState{unavailable: "the test opened no bucket"})
-	rig.deps.handoff.agents = closed
-	reportAgentWake(rig.deps, logging.NewWithWriter("test", &lockedBuffer{}), target, dedupeKey, legionEntryRead{})
-	raised := wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}
-	requireSharedWakeAlone(t, "the report past the slots, held in memory while the registry is not open: its record across a restart", storedWakeCopies(t, client, wakeKindAgent, target))
+	for _, cut := range []bool{false, true} {
+		t.Run(fmt.Sprintf("its project's shared copy cut %t", cut), func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeCopiesRig(t)
+			client := rig.harness.client
+			slotsTakenByNoLegionWakes(t, rig)
+			if cut {
+				cutSharedWakes(t, rig.deps.handoff, strings.ToUpper(wakeRowProject))
+			}
+			target, dedupeKey := "ses_owed_held_"+id.New(), id.New()
+			rig.agentOf(t, target, wakeRowProject)
+			closed := &legionAgentRegistry{}
+			closed.state.Store(&legionAgentState{unavailable: "the test opened no bucket"})
+			rig.deps.handoff.agents = closed
+			reportAgentWake(rig.deps, logging.NewWithWriter("test", &lockedBuffer{}), target, dedupeKey, legionEntryRead{})
+			raised := wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}
+			requireSharedWakeAlone(t, "the report past the slots, held in memory while the registry is not open: its record across a restart", storedWakeCopies(t, client, wakeKindAgent, target))
 
-	closed.state.Store(&legionAgentState{store: rig.agents})
-	retryOwedWakes(t, rig.deps.handoff)
-	requireOneWakeOnEachSubject(t, "the held report once the registry opened", storedWakeCopies(t, client, wakeKindAgent, target), raised, wakeRowProjectSubject)
+			closed.state.Store(&legionAgentState{store: rig.agents})
+			retryOwedWakes(t, rig.deps.handoff)
+			requireOneWakeOnEachSubject(t, "the held report once the registry opened", storedWakeCopies(t, client, wakeKindAgent, target), raised, wakeRowProjectSubject)
+		})
+	}
 }
 
 func TestASendRoutesWakeWhosePublishFailsIsKeptOwedAndPublished(t *testing.T) {
