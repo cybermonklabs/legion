@@ -185,6 +185,7 @@ const TOMBSTONE = object(
   member("owner", OWNER),
   member("actor", ACTOR),
   member("binding_generation", NUMBER),
+  member("case", CASE),
   member("n", NUMBER),
   member("deleted_at", TIME),
   member("version", NUMBER),
@@ -415,11 +416,13 @@ export interface MarkRecord {
   readonly term: MarkTerm;
 }
 
-/** A deleted record's copy, and a create's `prior`. */
+/** A deleted record's copy, and a create's `prior`, with `case` the end case of the record it
+ *  replaces, which a late mark of its binding at or below its N is answered ended by. */
 export interface MarkTombstone {
   readonly owner: string;
   readonly actor: string;
   readonly binding_generation: number;
+  readonly case: MarkEndCase;
   readonly n: number;
   readonly deleted_at: string;
   readonly version: number;
@@ -783,11 +786,12 @@ function readRecord(r: RecordReader): MarkRecord {
 }
 
 function readTombstone(r: RecordReader): MarkTombstone {
-  r.keys(["owner", "actor", "binding_generation", "n", "deleted_at", "version", "term"]);
+  r.keys(["owner", "actor", "binding_generation", "case", "n", "deleted_at", "version", "term"]);
   return {
     owner: owner(r),
     actor: actor(r),
     binding_generation: r.integer("binding_generation"),
+    case: r.oneOf("case", MARK_END_CASES),
     n: n(r),
     deleted_at: r.time("deleted_at"),
     version: n(r, "version"),

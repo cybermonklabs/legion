@@ -152,7 +152,7 @@ var (
 const (
 	MarkSourceMaxBytes           = 2212
 	MarkRecordMaxBytes           = 6265
-	MarkCopyMaxBytes             = 7431
+	MarkCopyMaxBytes             = 7442
 	MarkEndMaxBytes              = 216
 	EndAnsweredMaxBytes          = 165
 	LaneMessageMaxBytes          = 124039

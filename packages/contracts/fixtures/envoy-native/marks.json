@@ -421,7 +421,7 @@
         },
         {
           "name": "a create's copy over a tombstone, holding it as prior",
-          "encoded": "{\"record\":{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}},\"prior\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}}}"
+          "encoded": "{\"record\":{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}},\"prior\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"case\":\"a\",\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}}}"
         },
         {
           "name": "a copy a reconcile flagged restored",
@@ -432,12 +432,24 @@
           "encoded": "{\"record\":{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":2,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"state\":{\"standing\":{}},\"version\":3,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}},\"pending\":{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\"}}"
         },
         {
-          "name": "a tombstone",
-          "encoded": "{\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}}}"
+          "name": "a tombstone of an end (a)",
+          "encoded": "{\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"case\":\"a\",\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}}}"
+        },
+        {
+          "name": "a tombstone of an end (b)",
+          "encoded": "{\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"case\":\"b\",\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}}}"
+        },
+        {
+          "name": "a tombstone of an end (c)",
+          "encoded": "{\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"case\":\"c\",\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}}}"
+        },
+        {
+          "name": "a tombstone of an end (m)",
+          "encoded": "{\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"case\":\"m\",\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}}}"
         },
         {
           "name": "a tombstone holding pending",
-          "encoded": "{\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}},\"pending\":{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\"}}"
+          "encoded": "{\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"case\":\"a\",\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}},\"pending\":{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\"}}"
         },
         {
           "name": "a key that holds only pending",
@@ -449,20 +461,20 @@
         },
         {
           "name": "the largest copy: a record at every bound, restored, a prior and pending at their bounds",
-          "encoded": "{\"record\":{\"owner\":\"{{o*64}}\",\"actor\":\"{{a*128}}\",\"binding_generation\":9007199254740991,\"n\":9007199254740991,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.{{o*64}}\",\"source\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"marked_at\":\"2026-12-24T23:59:59.999999999Z\",\"host\":\"{{\\u0001*64}}\",\"title\":\"{{\\u0001*256}}\",\"visibility\":{\"projects\":[\"A000000000\",\"A000000001\",\"A000000002\",\"A000000003\",\"A000000004\",\"A000000005\",\"A000000006\",\"A000000007\",\"A000000008\",\"A000000009\",\"A000000010\",\"A000000011\",\"A000000012\",\"A000000013\",\"A000000014\",\"A000000015\",\"A000000016\",\"A000000017\",\"A000000018\",\"A000000019\",\"A000000020\",\"A000000021\",\"A000000022\",\"A000000023\",\"A000000024\",\"A000000025\",\"A000000026\",\"A000000027\",\"A000000028\",\"A000000029\",\"A000000030\",\"A000000031\",\"A000000032\",\"A000000033\",\"A000000034\",\"A000000035\",\"A000000036\",\"A000000037\",\"A000000038\",\"A000000039\",\"A000000040\",\"A000000041\",\"A000000042\",\"A000000043\",\"A000000044\",\"A000000045\",\"A000000046\",\"A000000047\",\"A000000048\",\"A000000049\",\"A000000050\",\"A000000051\",\"A000000052\",\"A000000053\",\"A000000054\",\"A000000055\",\"A000000056\",\"A000000057\",\"A000000058\",\"A000000059\",\"A000000060\",\"A000000061\",\"A000000062\",\"A000000063\"]},\"state\":{\"ended\":{\"case\":\"a\",\"n\":9007199254740991,\"applied\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\",\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991}}},\"prior_ends\":[{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"},{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"},{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"},{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"},{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"},{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"},{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"},{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"}],\"version\":9007199254740991,\"term\":{\"counter\":9007199254740991,\"stream_id\":\"{{x*64}}\"}},\"restored\":{\"id\":\"{{x*64}}\"},\"prior\":{\"owner\":\"{{o*64}}\",\"actor\":\"{{a*128}}\",\"binding_generation\":9007199254740991,\"n\":9007199254740991,\"deleted_at\":\"2026-12-24T23:59:59.999999999Z\",\"version\":9007199254740990,\"term\":{\"counter\":9007199254740991,\"stream_id\":\"{{x*64}}\"}},\"pending\":{\"owner\":\"{{o*64}}\",\"actor\":\"{{a*128}}\",\"binding_generation\":9007199254740991,\"n\":9007199254740991,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.{{o*64}}\",\"source\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"marked_at\":\"2026-12-24T23:59:59.999999999Z\"}}",
+          "encoded": "{\"record\":{\"owner\":\"{{o*64}}\",\"actor\":\"{{a*128}}\",\"binding_generation\":9007199254740991,\"n\":9007199254740991,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.{{o*64}}\",\"source\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"marked_at\":\"2026-12-24T23:59:59.999999999Z\",\"host\":\"{{\\u0001*64}}\",\"title\":\"{{\\u0001*256}}\",\"visibility\":{\"projects\":[\"A000000000\",\"A000000001\",\"A000000002\",\"A000000003\",\"A000000004\",\"A000000005\",\"A000000006\",\"A000000007\",\"A000000008\",\"A000000009\",\"A000000010\",\"A000000011\",\"A000000012\",\"A000000013\",\"A000000014\",\"A000000015\",\"A000000016\",\"A000000017\",\"A000000018\",\"A000000019\",\"A000000020\",\"A000000021\",\"A000000022\",\"A000000023\",\"A000000024\",\"A000000025\",\"A000000026\",\"A000000027\",\"A000000028\",\"A000000029\",\"A000000030\",\"A000000031\",\"A000000032\",\"A000000033\",\"A000000034\",\"A000000035\",\"A000000036\",\"A000000037\",\"A000000038\",\"A000000039\",\"A000000040\",\"A000000041\",\"A000000042\",\"A000000043\",\"A000000044\",\"A000000045\",\"A000000046\",\"A000000047\",\"A000000048\",\"A000000049\",\"A000000050\",\"A000000051\",\"A000000052\",\"A000000053\",\"A000000054\",\"A000000055\",\"A000000056\",\"A000000057\",\"A000000058\",\"A000000059\",\"A000000060\",\"A000000061\",\"A000000062\",\"A000000063\"]},\"state\":{\"ended\":{\"case\":\"a\",\"n\":9007199254740991,\"applied\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\",\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991}}},\"prior_ends\":[{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"},{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"},{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"},{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"},{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"},{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"},{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"},{\"owner\":\"{{o*64}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"snapshot\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"at\":\"2026-12-24T23:59:59.999999999Z\"}],\"version\":9007199254740991,\"term\":{\"counter\":9007199254740991,\"stream_id\":\"{{x*64}}\"}},\"restored\":{\"id\":\"{{x*64}}\"},\"prior\":{\"owner\":\"{{o*64}}\",\"actor\":\"{{a*128}}\",\"binding_generation\":9007199254740991,\"case\":\"a\",\"n\":9007199254740991,\"deleted_at\":\"2026-12-24T23:59:59.999999999Z\",\"version\":9007199254740990,\"term\":{\"counter\":9007199254740991,\"stream_id\":\"{{x*64}}\"}},\"pending\":{\"owner\":\"{{o*64}}\",\"actor\":\"{{a*128}}\",\"binding_generation\":9007199254740991,\"n\":9007199254740991,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.{{o*64}}\",\"source\":{\"stream_id\":\"{{x*64}}\",\"seq\":9007199254740991},\"marked_at\":\"2026-12-24T23:59:59.999999999Z\"}}",
           "largest": true
         }
       ],
       "refused": [
         {
           "name": "a create copy whose prior lacks its version",
-          "encoded": "{\"record\":{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}},\"prior\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}}}",
+          "encoded": "{\"record\":{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}},\"prior\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"case\":\"a\",\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}}}",
           "field": "version",
           "reason": "missing field version"
         },
         {
           "name": "a prior whose version is not below the record's",
-          "encoded": "{\"record\":{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"state\":{\"standing\":{}},\"version\":3,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}},\"prior\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}}}",
+          "encoded": "{\"record\":{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"state\":{\"standing\":{}},\"version\":3,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}},\"prior\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"case\":\"a\",\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}}}",
           "field": "version",
           "reason": "version is not above its prior's"
         },
@@ -486,19 +498,31 @@
         },
         {
           "name": "a tombstone with a term that has no identity",
-          "encoded": "{\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4}}}",
+          "encoded": "{\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"case\":\"a\",\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4}}}",
           "field": "stream_id",
           "reason": "missing field stream_id"
         },
         {
+          "name": "a tombstone without case",
+          "encoded": "{\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}}}",
+          "field": "case",
+          "reason": "missing field case"
+        },
+        {
+          "name": "a tombstone of case d",
+          "encoded": "{\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"case\":\"d\",\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}}}",
+          "field": "case",
+          "reason": "case \"d\" is none of"
+        },
+        {
           "name": "a tombstone flagged restored",
-          "encoded": "{\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}},\"restored\":{\"id\":\"MARKS8d4Zp\"}}",
+          "encoded": "{\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"case\":\"a\",\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}},\"restored\":{\"id\":\"MARKS8d4Zp\"}}",
           "field": "restored",
           "reason": "unknown field restored"
         },
         {
           "name": "both a record and a tombstone",
-          "encoded": "{\"record\":{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}},\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}}}",
+          "encoded": "{\"record\":{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legion\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\",\"state\":{\"standing\":{}},\"version\":4,\"term\":{\"counter\":5,\"stream_id\":\"FANOUT5c2W\"}},\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"case\":\"a\",\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}}}",
           "field": "",
           "reason": "a copy of more than one form"
         },
@@ -516,7 +540,7 @@
         },
         {
           "name": "pending of another owner's lane",
-          "encoded": "{\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}},\"pending\":{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legionx\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\"}}",
+          "encoded": "{\"tombstone\":{\"owner\":\"legion\",\"actor\":\"actor-6\",\"binding_generation\":1,\"case\":\"a\",\"n\":2,\"deleted_at\":\"2026-12-24T10:05:30Z\",\"version\":3,\"term\":{\"counter\":4,\"stream_id\":\"FANOUT5c2W\"}},\"pending\":{\"owner\":\"legion\",\"actor\":\"actor-7\",\"binding_generation\":2,\"n\":3,\"publication_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"lane\":\"notifications.envoy.ownerwake.legionx\",\"source\":{\"stream_id\":\"NOTIF7a1Qx\",\"seq\":120},\"marked_at\":\"2026-12-24T10:00:00.123456789Z\"}}",
           "field": "lane",
           "reason": "lane is not the owner's lane"
         },
