@@ -433,7 +433,7 @@ test("a press on a task's box before the editor arrives ticks that task once it 
   expect(drawn(first), "the stand-in draws an open task's box as the editor does").toBe(standIn[0]);
 });
 
-test("a press made before the editor arrives is not replayed on a text someone else changed meanwhile", async () => {
+test("a press made before the editor arrives is not replayed on a text someone else changed meanwhile, and is offered as the reader's text", async () => {
   const user = userEvent.setup();
   const { description, writtenElsewhere } = page();
   const box = await descriptionBox();
@@ -455,6 +455,7 @@ test("a press made before the editor arrives is not replayed on a text someone e
       .map((task) => (task as HTMLInputElement).checked)
   ).toEqual([false, false, false]);
   expect(handle.getMarkdown()).not.toContain("[x]");
+  expect(await screen.findByRole("button", { name: "Use my text" })).toBeDefined();
 });
 
 test("a writer's description is not announced as read-only while its editor loads", async () => {

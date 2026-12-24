@@ -1,4 +1,4 @@
-import type { EarlyInput } from "@legion/proof-editor";
+import type { DocumentJSON, EarlyInput } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   type EditorReferences,
@@ -46,7 +46,7 @@ type Step =
   | { readonly kind: "caret"; readonly at: Spot }
   | { readonly kind: "range"; readonly anchor: Spot; readonly head: Spot }
   | { readonly kind: "block"; readonly at: Spot }
-  | { readonly kind: "task"; readonly at: Spot }
+  | { readonly kind: "task"; readonly index: number }
   | Extract<EarlyInput, { readonly kind: "text" | "paste" | "key" }>;
 
 type View = EditorHandle["view"];
@@ -141,15 +141,23 @@ function positioned(view: View, field: HTMLElement, steps: readonly Step[]): Ear
   const origin = field.getBoundingClientRect();
   const at = ({ left, top }: Spot) =>
     view.posAtCoords({ left: origin.left + left, top: origin.top + top })?.pos;
+  const tasks: number[] = [];
+  view.state.doc.descendants((node, position) => {
+    if (typeof node.attrs.checked === "boolean") tasks.push(position + 1);
+    return true;
+  });
   const inputs: EarlyInput[] = [];
   for (const step of steps) {
     if (step.kind === "caret" || step.kind === "range") {
       const anchor = at(step.kind === "caret" ? step.at : step.anchor);
       const head = at(step.kind === "caret" ? step.at : step.head);
       if (anchor !== undefined && head !== undefined) inputs.push({ anchor, head, kind: "select" });
-    } else if (step.kind === "block" || step.kind === "task") {
+    } else if (step.kind === "block") {
       const position = at(step.at);
-      if (position !== undefined) inputs.push({ at: position, kind: step.kind });
+      if (position !== undefined) inputs.push({ at: position, kind: "block" });
+    } else if (step.kind === "task") {
+      const position = tasks[step.index];
+      if (position !== undefined) inputs.push({ at: position, kind: "task" });
     } else {
       inputs.push(step);
     }
@@ -168,7 +176,7 @@ function seedFirst(
   };
 }
 
-function useDescriptionEntrance(): DescriptionEntrance {
+function useDescriptionEntrance(offer: (mine: string) => void): DescriptionEntrance {
   const [requested, setRequested] = useState(false);
   const [ready, setReady] = useState(false);
   const [answers, setAnswers] = useState<EditorReferences>();
@@ -180,6 +188,8 @@ function useDescriptionEntrance(): DescriptionEntrance {
   const inside = useRef(false);
   const keys = useRef(NO_OFFERS);
   const told = useRef<EditorReferences | undefined>(undefined);
+  const offers = useRef(offer);
+  offers.current = offer;
 
   useEffect(() => {
     if (!requested || ready) return;
@@ -227,8 +237,18 @@ function useDescriptionEntrance(): DescriptionEntrance {
       (field.contains(active) || (inside.current && (active === null || active === document.body)));
     const taken = steps.current;
     steps.current = [];
-    if (field !== null && taken.length > 0 && stepsOn.current === drawn && handle.view.editable) {
-      handle.replayEarlyInput(positioned(handle.view, field, taken));
+    if (field !== null && taken.length > 0 && handle.view.editable) {
+      if (stepsOn.current === drawn) {
+        handle.replayEarlyInput(positioned(handle.view, field, taken));
+      } else {
+        const theirs = handle.view.state.doc.toJSON() as DocumentJSON;
+        const theirText = handle.getMarkdown();
+        handle.setMarkdown(stepsOn.current);
+        handle.replayEarlyInput(positioned(handle.view, field, taken));
+        const mine = handle.getMarkdown();
+        handle.setDocumentJSON(theirs);
+        if (mine !== theirText) offers.current(mine);
+      }
     }
     if (kept) handle.view.focus();
     setReady(true);
@@ -297,8 +317,10 @@ function useDescriptionEntrance(): DescriptionEntrance {
         const origin = currentTarget.getBoundingClientRect();
         const spot = (x: number, y: number) => ({ left: x - origin.left, top: y - origin.top });
         if (task !== null) {
-          const { height, left, top, width } = task.getBoundingClientRect();
-          take({ at: spot(left + width / 2, top + height / 2), kind: "task" });
+          const drawn = [...currentTarget.querySelectorAll(TASK_BOX)].filter(
+            (one) => one.closest(LIVE_EDITOR) === null
+          );
+          take({ index: drawn.indexOf(task), kind: "task" });
         } else if (nativeEvent.detail >= 3) {
           take({ at: spot(clientX, clientY), kind: "block" });
         } else {
@@ -362,5 +384,7 @@ function useDescriptionEntrance(): DescriptionEntrance {
 export function PriorityDescriptionOnDemand(
   props: Omit<ComponentProps<typeof PriorityDescription>, "entrance">
 ): ReactNode {
-  return createElement(PriorityDescription, { ...props, entrance: useDescriptionEntrance() });
+  const { kept, onKeptChange } = props;
+  const entrance = useDescriptionEntrance((mine) => onKeptChange?.([...(kept ?? []), mine]));
+  return createElement(PriorityDescription, { ...props, entrance });
 }
