@@ -66,7 +66,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"RankDecisionRead":            RankDecisionRead{Ask: RankAsk{Starting: []string{issue}}},
 		"RankExpired":                 RankExpired{},
 		"ReconcileTick":               ReconcileTick{},
-		"ControllerNoticeDeadLetter":  ControllerNoticeDeadLetter{},
 		"ControllerMemoryGuardKill":   ControllerMemoryGuardKill{},
 		"EntrySweep":                  EntrySweep{},
 		"OwedPass":                    OwedPass{},

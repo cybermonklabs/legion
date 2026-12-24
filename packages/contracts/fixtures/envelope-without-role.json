@@ -7,8 +7,6 @@
   "source_dedupe_key": "legion-outbox:13",
   "topic": "notifications.agent.ses_role_field",
   "dedupe_key": "agent.ses_role_field.0123456789abcdef0123456789abcdef",
-  "origin_key": "agent.ses_role_field.0123456789abcdef0123456789abcdef",
-  "origin_session": "ses_sender",
   "issued_at": 1794992400000,
   "expires_at": 1794996000000,
   "kept_at": 1794992700000,

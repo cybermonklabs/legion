@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/sessiontiming"
 	"github.com/sjawhar/envoy/subjectforms"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -26,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const noticeExceptionSubjects = "notifications.envoy.exceptions." + notify.RoleTopicPrefix + ">"
@@ -155,11 +153,6 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		return err
 	}
 	state := held.State
-	if record.ClaimEnded(state) {
-		if finished, err := r.rootArchitectDeathDisposition(ctx, row, payload, architect, held); err != nil || finished {
-			return err
-		}
-	}
 	if ended := architectEnded(tree, state); ended != "" {
 		var coming bool
 		if payload.Kind == "worker-died" && payload.Role == claim.RoleArchitect && row.Issue == tree.root.Key &&
@@ -193,63 +186,6 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			fmt.Sprintf("not delivered: its architect %s will not hold its role again: %s", architect, ended))
 	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
-}
-
-func (r *outbox) rootArchitectDeathDisposition(ctx context.Context, row record.OutboxRow, payload record.Notice,
-	architect claim.Token, held supervise.ClaimView,
-) (finished bool, err error) {
-	if payload.Kind != "worker-died" || payload.Role != claim.RoleArchitect {
-		return false, nil
-	}
-	var ended string
-	var waits bool
-	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		root, err := r.records.Issue(ctx, tx, row.Issue)
-		if err != nil {
-			return err
-		}
-		var run string
-		err = tx.QueryRow(ctx, `select event_id from processed_events where source = $1`,
-			workflow.RootArchitectDeathReceipt(row, payload)).Scan(&run)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		isRoot := root != nil && claim.IsTreeRoot(root.Key, root.Tree)
-		if run == "" {
-			return nil
-		}
-		if !isRoot || run != workflow.RootArchitectDeathRun(*root) || !record.InWorkflow(*root) || root.Lingers() {
-			ended = "the notice does not belong to an open run of this root"
-			return nil
-		}
-		owner, err := record.OwnerClaim(*root)
-		if err != nil {
-			return err
-		}
-		if owner != architect || held.RuleHolds() || (record.ClaimEnded(held.State) && held.State != supervise.StateFailed) {
-			ended = "its architect is unavailable for recovery"
-			return nil
-		}
-		if held.State != supervise.StateFailed {
-			return nil
-		}
-		waits, err = admit.RootArchitectRecoveryPending(ctx, tx, r.records, *root, architect, r.project, r.gatedSteps, r.now())
-		if err == nil && !waits {
-			ended = "the failed architect has no pending recovery or recheck"
-		}
-		return err
-	})
-	switch {
-	case err != nil:
-		return false, err
-	case waits:
-		return false, wait.Routine(fmt.Errorf("%w: the death notice for %s waits for its architect's recovery", errNoticeWaits, row.Issue))
-	case ended != "":
-		r.log.Info("outbox notice finished undelivered: "+ended, "row", row.ID, "kind", payload.Kind, "issue", row.Issue)
-		return true, nil
-	default:
-		return false, nil
-	}
 }
 
 func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {

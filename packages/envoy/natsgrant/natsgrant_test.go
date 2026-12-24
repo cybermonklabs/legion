@@ -29,16 +29,6 @@ func readJSON(t *testing.T, path string, into any) {
 
 const streamNames = "$JS.API.STREAM.NAMES"
 
-func TestAHostCanReadButCannotWriteMessageWithdrawals(t *testing.T) {
-	t.Parallel()
-	const read = "$JS.API.STREAM.MSG.GET.KV_envoy_withdrawn"
-	const write = "$KV.envoy_withdrawn.*"
-	host := natsgrant.Host("fixture")
-	require.Contains(t, host.Publish, read)
-	require.NotContains(t, host.Publish, write)
-	require.Contains(t, natsgrant.ListenerHost("fixture").Publish, write)
-}
-
 const mergeStatePurge = "$JS.API.STREAM.PURGE.KV_envoy_merge_state"
 
 // Only a listener retires merge-state records, so only the listener sets hold the purge of that

@@ -56,7 +56,6 @@ func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) 
 
 type ConsumerSpec struct {
 	Project                  string
-	ControllerReports        bool
 	Repositories             []ghrepo.Repository
 	RankWatch                func(key string, blockers []string) bool
 	Renames                  ghrepo.Renames
@@ -165,17 +164,12 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, fmt.Errorf("open the GitHub durable consumer: %w", err)
 	}
-	wakeConfig := jetstream.ConsumerConfig{
+	consumers.wake, err = consumers.open(ctx, jetstream.ConsumerConfig{
 		Durable:       WakeConsumerName(spec.Project),
 		FilterSubject: legionWakeSubject,
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       spec.AckWait,
-	}
-	if spec.ControllerReports {
-		wakeConfig.FilterSubject = ""
-		wakeConfig.FilterSubjects = []string{legionWakeSubject, controllerReportSubject(spec.Project)}
-	}
-	consumers.wake, err = consumers.open(ctx, wakeConfig)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("open the listener wake durable consumer: %w", err)
 	}
@@ -610,40 +604,6 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 
 var errFirstStoredFound = errors.New("the first stored message was found")
 
-func (c *Consumers) replayControllerReports(ctx context.Context, handlers []Handler) error {
-	stream, err := c.js.Stream(ctx, notificationStream)
-	if err != nil {
-		return fmt.Errorf("read the controller report replay boundary: %w", err)
-	}
-	info := stream.CachedInfo()
-	subject := controllerReportSubject(c.spec.Project)
-	for seq := info.State.FirstSeq; seq != 0 && seq <= info.State.LastSeq; {
-		item, err := stream.GetMsg(ctx, seq, jetstream.WithGetMsgSubject(subject))
-		if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("read retained controller reports: %w", err)
-		}
-		if item.Sequence > info.State.LastSeq {
-			break
-		}
-		seq = item.Sequence + 1
-		report, err := decodeMessage(subject, c.spec.Project, nil, nil, item.Data, nil)
-		if err != nil {
-			c.spec.Logger.Warn("could not read a retained controller report", "sequence", item.Sequence, "error", err)
-			continue
-		}
-		if report.Fact == nil {
-			continue
-		}
-		if _, err := ApplyFact(ctx, c.pool, report.Source, report.EventID, report.Fact, handlers...); err != nil {
-			return fmt.Errorf("apply retained controller report %s: %w", report.EventID, err)
-		}
-	}
-	return nil
-}
-
 func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	c.mu.Lock()
 	dispatch, github := c.dispatch, c.github
@@ -656,14 +616,6 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 		return c.consumeConsumer(consumeContext, github, c.progress.github, handlers)
 	})
 	group.Go(func() error {
-		if c.spec.ControllerReports {
-			if err := c.replayControllerReports(consumeContext, handlers); err != nil {
-				if consumeContext.Err() != nil {
-					return nil
-				}
-				return err
-			}
-		}
 		return c.consumeConsumer(consumeContext, c.wake, c.progress.wake, handlers)
 	})
 	group.Go(func() error {

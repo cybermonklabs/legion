@@ -740,7 +740,7 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 		bus.WithStreamMaxBytes(cfg.StreamMaxBytes),
 		bus.WithStreamMessageTTL(cfg.NotificationsAllowMsgTTL),
 		bus.WithInterestRetention(cfg.InterestRetention),
-		bus.WithKeptBuckets(append(bus.ListenerBuckets(), bus.WithdrawalBucket)...),
+		bus.WithKeptBuckets(bus.ListenerBuckets()...),
 		bus.WithCopiedBucketNoGrantBackoff(listenerCopiedBucketNoGrantBackoff),
 		bus.WithSilentCutDetection(),
 		bus.WithConsumerNames(cfg.ConsumerNames),
@@ -1094,14 +1094,6 @@ func main() {
 	if err := awaitBuckets(); err != nil {
 		log.Fatalf("await the copied KV buckets: %v", err)
 	}
-	var withdrawals bus.KeyValue
-	if edge == nil {
-		var openErr error
-		withdrawals, openErr = openMessageWithdrawals(starting, client, cfg.NATSReplicas)
-		if openErr != nil {
-			logger.Error("listener message withdrawal is unavailable; ordinary delivery continues", slog.String("error", openErr.Error()))
-		}
-	}
 	var ciStore *cistore.Store
 	var ciLane webhook.CILane
 	var renames ghrename.Renames
@@ -1303,7 +1295,6 @@ func main() {
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		edge:                  edge,
-		withdrawals:           withdrawals,
 		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
 		sessions:              sessions,

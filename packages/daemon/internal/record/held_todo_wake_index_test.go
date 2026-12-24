@@ -33,10 +33,10 @@ func TestHeldTodoWakeReadsOnlyItsProjectsHeldRows(t *testing.T) {
 		inserted = n
 		meter := pgplan.New(t, "outbox")
 		inTx(t, st, func(tx pgx.Tx) {
-			row, err := HeldTodoWake(ctx, meter.Tx(tx), "LEGION")
+			row, covered, err := HeldTodoWake(ctx, meter.Tx(tx), "LEGION")
 			must(t, err)
-			if row.Issue != "LEGION-1" {
-				t.Fatalf("held wake = %+v; want LEGION-1", row)
+			if row.Issue != "LEGION-1" || !covered {
+				t.Fatalf("held wake = %+v, covered=%t; want LEGION-1, covered", row, covered)
 			}
 		})
 		statements := meter.Statements()
@@ -44,19 +44,12 @@ func TestHeldTodoWakeReadsOnlyItsProjectsHeldRows(t *testing.T) {
 			t.Fatalf("captured %d statements, want one", len(statements))
 		}
 		for _, measured := range statements[0].Measured {
-			nodes := pgplan.Nodes(t, measured.Plan)
-			outboxReads := 0
-			for _, node := range nodes {
-				if node.Relation == "outbox" {
-					outboxReads++
-				}
+			for _, node := range pgplan.Nodes(t, measured.Plan) {
 				if node.Relation == "outbox" && (node.Type == "Seq Scan" || node.Type == "Parallel Seq Scan") {
 					t.Errorf("%s plan scans outbox whole", measured.Form)
 				}
 			}
-			if outboxReads != 1 {
-				t.Errorf("%s plan has %d outbox reads; want only the locked held-row read", measured.Form, outboxReads)
-			}
+			nodes := pgplan.Nodes(t, measured.Plan)
 			blocks := pgplan.SharedBlocks(t, measured.Plan)
 			growth[measured.Form] = append(growth[measured.Form], pgplan.OutboxGrowth{
 				Read: measured.RowsRead, Returned: int64(nodes[0].Rows * nodes[0].Loops), Blocks: blocks.Hit + blocks.Read})
@@ -104,10 +97,10 @@ func TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment(t *testing.T) {
 	}
 	meter := pgplan.New(t, "outbox")
 	inTx(t, st, func(tx pgx.Tx) {
-		row, err := HeldTodoWake(ctx, meter.Tx(tx), "LEGION")
+		row, covered, err := HeldTodoWake(ctx, meter.Tx(tx), "LEGION")
 		must(t, err)
-		if row.Issue != "LEGION-1" {
-			t.Fatalf("held wake = %+v; want LEGION-1", row)
+		if row.Issue != "LEGION-1" || !covered {
+			t.Fatalf("held wake = %+v, covered=%t; want LEGION-1, covered", row, covered)
 		}
 	})
 	statements := meter.Statements()

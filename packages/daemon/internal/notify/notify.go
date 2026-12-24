@@ -80,10 +80,9 @@ type Publisher interface {
 }
 
 type HTTPPublisher struct {
-	baseURL         string
-	token           string
-	client          *http.Client
-	brokerTransport bool
+	baseURL string
+	token   string
+	client  *http.Client
 }
 
 func New(baseURL, token string) *HTTPPublisher {
@@ -95,66 +94,6 @@ func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublishe
 		Timeout: requestTimeout, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
-}
-
-func NewWithBrokerTransport(baseURL string, transport http.RoundTripper) *HTTPPublisher {
-	p := NewWithTransport(baseURL, transport)
-	p.brokerTransport = transport != nil
-	return p
-}
-
-func (p *HTTPPublisher) CanWithdraw() bool {
-	return p.brokerTransport
-}
-
-var ErrWithdrawalRequiresBroker = errors.New("controller notice withdrawal requires a broker transport")
-
-type WithdrawalRefused struct {
-	Status int
-	answer string
-}
-
-func (e *WithdrawalRefused) Error() string { return "listener returned " + e.answer }
-
-func (p *HTTPPublisher) Withdraw(ctx context.Context, role string, keys []string) error {
-	if !p.CanWithdraw() {
-		return ErrWithdrawalRequiresBroker
-	}
-	body, err := json.Marshal(listenerwire.WithdrawalRequest{Role: role, Keys: keys})
-	if err != nil {
-		return fmt.Errorf("encode notice withdrawal for %s: %w", role, err)
-	}
-	route := p.baseURL + "/v1/messages/withdraw"
-	request, err := p.newJSONPost(ctx, route, body)
-	if err != nil {
-		return fmt.Errorf("build notice withdrawal request for %s: %w", role, err)
-	}
-	response, err := p.client.Do(request)
-	if err != nil {
-		return fmt.Errorf("withdraw notices for %s: %w", role, redact.RequestError(listenerServer, route, err))
-	}
-	defer response.Body.Close()
-	if response.StatusCode >= 200 && response.StatusCode < 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit))
-		return nil
-	}
-	answered, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
-	return fmt.Errorf("withdraw notices for %s: %w", role, &WithdrawalRefused{
-		Status: response.StatusCode,
-		answer: response.Status + ": " + excerpt(answered, cut),
-	})
-}
-
-func (p *HTTPPublisher) newJSONPost(ctx context.Context, route string, body []byte) (*http.Request, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
-	if err != nil {
-		return nil, redact.RequestError(listenerServer, route, err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	if p.token != "" {
-		request.Header.Set("Authorization", "Bearer "+p.token)
-	}
-	return request, nil
 }
 
 func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error) {
@@ -187,9 +126,13 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, fmt.Errorf("encode notice for %s: %w", topic, err)
 	}
 	route := p.baseURL + "/v1/messages/publish"
-	request, err := p.newJSONPost(ctx, route, body)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
 	if err != nil {
-		return published{}, fmt.Errorf("build notice publish request for %s: %w", topic, err)
+		return published{}, fmt.Errorf("build notice publish request for %s: %w", topic, redact.RequestError(listenerServer, route, err))
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if p.token != "" {
+		request.Header.Set("Authorization", "Bearer "+p.token)
 	}
 	response, err := p.client.Do(request)
 	if err != nil {

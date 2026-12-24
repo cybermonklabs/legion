@@ -1059,10 +1059,12 @@ rest on its approval or its open Dispatch children, and the refusal names which)
 and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A hold whose `holdReason`
 is `plan-sinks` is no failure either: the issue's plan has two or more tasks and records no needs
 for any of them, and only a later version of the plan ends it (see `PLAN_SINKS_HELD` under the refused completions
-below). When a root's architect fails, `legion state --json` shows `architect.state` as `failed`.
-The daemon retries an eligible claim and queues a `worker-died` notice for the root's architect, not the controller.
-See [A tree does not move after a restart](#a-tree-does-not-move-after-a-restart), or [An acceptance waits and its architect says nothing](#an-acceptance-waits-and-its-architect-says-nothing) for a failure during acceptance.
-The controller's `retry` and the operator's `legion claims retry` remain available for manual recovery.
+below). When a root's architect fails (`architect.state` is `failed`), the daemon retries an
+eligible claim and logs a continuing stall. See [A tree does not move after a
+restart](#a-tree-does-not-move-after-a-restart), or [An acceptance waits and its architect says
+nothing](#an-acceptance-waits-and-its-architect-says-nothing) for a failure during acceptance.
+The controller's `retry` and the operator's `legion claims retry` remain available for manual
+recovery.
 A child's own architect
 that failed holds nothing and wakes no controller: the architect above it is told with a
 `worker-died` and takes the child's notices, and the child's next phase start starts it again.

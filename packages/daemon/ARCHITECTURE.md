@@ -233,9 +233,6 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   If the issue where the person decided moves to another tree, the decision follows it.
 
 - The reconciliation tick does not wake the controller.
-  The outbox settles notice kinds that no longer have a controller destination without publishing them.
-  The daemon matches a listener delivery report to the original notice by project and time-bearing outbox key, not by report text.
-  It checks retained reports before following new ones because the wake durable does not replay a newly added subject behind its cursor.
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
 

@@ -206,7 +206,7 @@ func listenerUnanswered(err error) bool {
 
 func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 	if c.transport != nil {
-		return notify.NewWithBrokerTransport(envoyURL, c.transport)
+		return notify.NewWithTransport(envoyURL, c.transport)
 	}
 	return notify.New(envoyURL, c.bearer)
 }

@@ -92,7 +92,6 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.PendingBasisRead{}, intake.BasisChangesRead{},
 		intake.ReparentRead{}, intake.TaskJoined{}, intake.MergeRead{}, intake.MergeUnread{},
 		intake.WaitDeclared{}, intake.WaitNews{}, intake.WaitDue{},
-		intake.ControllerNoticeDeadLetter{},
 	} {
 		rows = append(rows, row{fact: fact})
 	}

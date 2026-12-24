@@ -202,51 +202,6 @@ func canRecheckArchitect(root record.Issue, run record.RoleRun, facts record.Lin
 	return true
 }
 
-func RootArchitectRecoveryPending(ctx context.Context, tx pgx.Tx, records record.Store, root record.Issue, token claim.Token,
-	project string, steps []record.DesignStep, now time.Time,
-) (bool, error) {
-	run, err := records.RoleRun(ctx, tx, token, root, claim.RoleArchitect)
-	if err != nil || run.Claim == nil {
-		return false, err
-	}
-	if run.Claim.State != supervise.StateFailed {
-		return !record.ClaimEnded(run.Claim.State), nil
-	}
-	roots := []record.Issue{root}
-	lifecycles, err := record.ReadLifecycles(ctx, tx, records, project, roots)
-	if err != nil {
-		return false, err
-	}
-	if root.AwaitingPerson() {
-		return run.Claim.Tree == root.Tree && !run.Claim.SuspendedBy.Holds() &&
-			root.Hold == nil && !root.Lingers() && lifecycles[root.Key].OpenUnderWorkflow(), nil
-	}
-	gates, err := record.ReadTreeGates(ctx, tx, records, roots, steps)
-	if err != nil || !canRecheckArchitect(root, run, record.LineFacts{Lifecycles: lifecycles, Gates: gates}) {
-		return false, err
-	}
-	pause, found, err := store.OpenOrLastPauseTx(ctx, tx, root.Project)
-	if err != nil {
-		return false, err
-	}
-	if found && !pause.Ended() {
-		return true, nil
-	}
-	switch workflow.ArchitectRelaunchOf(run, root, pause.EndedAt, now) {
-	case workflow.RelaunchNext:
-		return true, nil
-	case workflow.RelaunchNone:
-		if root.ReleasedForWaitAt != nil || record.MainRule.InSlotlessPhase(root) {
-			return true, nil
-		}
-		var slotted bool
-		err := tx.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, root.Key).Scan(&slotted)
-		return slotted, err
-	default:
-		return false, nil
-	}
-}
-
 func (a *Admission) recoverStalledArchitects(ctx context.Context, tx pgx.Tx, stalls []architectStall) error {
 	if len(stalls) == 0 {
 		return nil

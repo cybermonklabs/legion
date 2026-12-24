@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"time"
 
@@ -40,7 +39,6 @@ import (
 
 type overrides struct {
 	runtime                 runtimeFactory
-	listenerTransport       http.RoundTripper
 	clock                   supervise.Clock
 	podStartClock           supervise.Clock
 	noWakeJitter            bool

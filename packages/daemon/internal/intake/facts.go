@@ -548,10 +548,6 @@ type ReconcileTick struct {
 
 func (ReconcileTick) namedIssue() (string, bool) { return "", false }
 
-type ControllerNoticeDeadLetter struct{ Key string }
-
-func (ControllerNoticeDeadLetter) namedIssue() (string, bool) { return "", false }
-
 type EntrySweep struct{}
 
 func (EntrySweep) namedIssue() (string, bool) { return "", false }

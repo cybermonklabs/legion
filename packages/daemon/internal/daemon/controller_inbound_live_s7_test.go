@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -16,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
@@ -28,19 +25,11 @@ func init() {
 func controllerInboundS7(t *testing.T) {
 	r := prepareControllerInboundRig(t, controllerInboundScript, "INBOUNDS", phase.Accepting, testbuild.EnvoyBinary(t, "./cmd/listener"))
 	firstMessagePauseRuntime(t, r.rig)
-	r.cfg.LaunchFailureLimit = 1
 	r.bootControllerInbound()
 
-	controller, architect := r.observe(r.controller), r.observe(r.architect)
+	controller := r.observe(r.controller)
 	marker := "s7-" + randomSuffix(t)
-	r.s7Barrier(controller, marker+"-before-death")
-	r.s7SettleArchitectBoot(architect)
-	old, replacement := r.s7KillArchitect(architect, marker+"-architect-turn")
-	t.Logf("root %s: architect session %s resumed in shim %d after shim %d exited", r.rootIssue, architect.session, replacement.pid, old.pid)
-	const died = "worker-died"
-	r.s7DrainNotices(r.rootIssue, died)
-	r.s7Barrier(controller, marker+"-after-death")
-	r.s7AssertArchitectFailure(architect)
+	r.s7Barrier(controller, marker+"-before-pause")
 
 	if state := r.d.state(); state.Paused != nil {
 		t.Fatalf("before pause: project already paused: %+v", *state.Paused)
@@ -70,12 +59,11 @@ func controllerInboundS7(t *testing.T) {
 	r.s7DrainNotices(r.cfg.Project, unpaused)
 	r.s7Barrier(controller, marker+"-after-resume")
 
-	r.s7AssertControllerQuiet(controller, died, r.rootIssue)
 	r.s7AssertControllerQuiet(controller, paused, r.cfg.Project)
 	r.s7AssertControllerQuiet(controller, unpaused, r.cfg.Project)
-	t.Logf("s7: completed all three audience checks for controller session %s", controller.session)
+	t.Logf("s7: completed both audience checks for controller session %s", controller.session)
 	if !t.Failed() {
-		t.Logf("controller session %s: no worker-died, project-paused or project-resumed delivery", controller.session)
+		t.Logf("controller session %s: no project-paused or project-resumed delivery", controller.session)
 	}
 }
 
@@ -120,88 +108,6 @@ func (r *controllerInboundRig) s7Publish(token claim.Token, marker string) {
 	}
 }
 
-func (r *controllerInboundRig) s7SettleArchitectBoot(observer controllerInboundObserver) {
-	r.t.Helper()
-	for _, kind := range []string{"catch-up", "owner-step"} {
-		var notices []rigNotice
-		r.await("the listener to store the architect's boot "+kind, paneReady, func() bool {
-			notices = r.noticesFor(observer.session, kind)
-			return len(notices) > 0
-		})
-		event := s7NoticeEvent(r.t, notices[0])
-		observer.await(r.t, func(input controllerInboundInput) bool {
-			return input.EventID == event && input.Card
-		})
-		r.s7DrainNotices(r.rootIssue, kind)
-	}
-	r.awaitInboundIdle(r.architect)
-	r.t.Logf("s7: architect session %s received catch-up and owner-step; boot notice rows settled", observer.session)
-}
-
-func (r *controllerInboundRig) s7KillArchitect(observer controllerInboundObserver, marker string) (*localPane, *localPane) {
-	r.t.Helper()
-	old := r.rt.current(r.architect)
-	if old == nil || !old.running() {
-		r.t.Fatal("kill architect: no running launch")
-	}
-	pid := rigChildRunning(old.pid, r.omp)
-	if pid == 0 {
-		r.t.Fatalf("kill architect: shim %d has no live Oh My Pi child", old.pid)
-	}
-	entered := r.standin.holdTurnWithPrompt(marker)
-	r.t.Cleanup(r.standin.releaseTurn)
-	r.s7Publish(r.architect, marker)
-	card := observer.await(r.t, func(input controllerInboundInput) bool {
-		return input.Card && strings.Contains(input.Text, marker)
-	})
-	r.await("the architect's real turn to be in flight", paneReady, func() bool {
-		select {
-		case <-entered:
-			held, found := r.heldClaim(r.architect)
-			return found && held.Session == observer.session && held.State == string(supervise.StateWorking)
-		default:
-			inputs, err := observer.read()
-			if err == nil && slices.ContainsFunc(inputs, func(input controllerInboundInput) bool {
-				return input.Card && input.EventID == card.EventID && input.StartedTurn
-			}) {
-				r.t.Fatalf("architect session %s answered marker event %s without the model request entering the hold (%d requests containing %q)",
-					observer.session, card.EventID, r.standin.turnsHolding(marker), marker)
-			}
-			return false
-		}
-	})
-	r.t.Logf("s7: held the marked architect model request: session=%s event=%s", observer.session, card.EventID)
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		r.t.Fatalf("find Oh My Pi process %d: %v", pid, err)
-	}
-	defer proc.Release()
-	if r.rt.current(r.architect) != old || rigChildRunning(old.pid, r.omp) != pid {
-		r.t.Fatalf("kill architect: process %d is no longer the architect's Oh My Pi child", pid)
-	}
-	if err := proc.Kill(); err != nil {
-		r.t.Fatalf("kill architect's Oh My Pi process %d: %v", pid, err)
-	}
-	r.t.Logf("sent SIGKILL to architect session %s's Oh My Pi PID %d only", observer.session, pid)
-	if !waitGone(old, localStopGrace) {
-		r.t.Fatalf("kill architect: shim %d did not exit after its Oh My Pi child died", old.pid)
-	}
-	r.standin.releaseTurn()
-
-	var replacement *localPane
-	r.await("supervision to launch a replacement architect", paneReady, func() bool {
-		replacement = r.rt.current(r.architect)
-		return replacement != nil && replacement != old && replacement.running() && rigChildRunning(replacement.pid, r.omp) != 0
-	})
-	if session := r.inboundRoleSession(r.architect); session != observer.session {
-		r.t.Fatalf("recovered architect session = %s, want %s", session, observer.session)
-	}
-	if resumed := r.observe(r.architect); resumed.file != observer.file {
-		r.t.Fatalf("recovered architect transcript = %s, want %s", resumed.file, observer.file)
-	}
-	return old, replacement
-}
-
 func (r *controllerInboundRig) s7ProjectAction(action string, body, response any) {
 	r.t.Helper()
 	status, raw := r.d.request(http.MethodPost, "/legion/v1/operator/project/"+action, body, true)
@@ -225,49 +131,6 @@ func (r *controllerInboundRig) s7DrainNotices(issue, kind string) {
 		}
 		return !pending
 	})
-}
-
-func (r *controllerInboundRig) s7AssertArchitectFailure(observer controllerInboundObserver) {
-	r.t.Helper()
-	notices := r.noticesFor(observer.session, "worker-died")
-	if len(notices) != 1 {
-		r.t.Fatalf("architect session %s got %d worker-died deliveries, want exactly one", observer.session, len(notices))
-	}
-	var envelope struct {
-		PayloadSummary string `json:"payload_summary"`
-		Payload        string `json:"payload"`
-	}
-	var notice record.Notice
-	if err := json.Unmarshal(notices[0].data, &envelope); err != nil {
-		r.t.Fatal(err)
-	}
-	if err := json.Unmarshal([]byte(envelope.Payload), &notice); err != nil {
-		r.t.Fatal(err)
-	}
-	if envelope.PayloadSummary != "worker-died on "+r.rootIssue || notice.Role != claim.RoleArchitect || notice.Phase != phase.Accepting {
-		r.t.Fatalf("architect failure: summary = %q, payload = %s; want the accepting architect of %s", envelope.PayloadSummary, envelope.Payload, r.rootIssue)
-	}
-	failure := notice.Failure
-	if failure == nil || failure.Cause != "died" || failure.Detail != "deaths with work outstanding ran out" ||
-		!strings.HasPrefix(failure.Death, "gone") || failure.StartFailure != "" ||
-		failure.Deaths != (record.FailureBudget{Count: 1, Limit: 1}) || failure.LaunchFailures != (record.FailureBudget{Limit: 1}) ||
-		failure.PromptFailures != (record.FailureBudget{Limit: 3}) || failure.PromptRetires != (record.FailureBudget{Limit: 2}) {
-		r.t.Fatalf("architect failure fields = %s; want one charged death with a runtime account and no other charges", envelope.Payload)
-	}
-	event := s7NoticeEvent(r.t, notices[0])
-	observer.await(r.t, func(input controllerInboundInput) bool {
-		return input.EventID == event && input.Card && input.StartedTurn
-	})
-	copies := 0
-	for _, input := range observer.snapshot(r.t) {
-		if input.EventID == event {
-			copies++
-		}
-	}
-	if copies != 1 {
-		r.t.Fatalf("architect session %s recorded %d inputs for %s, want one", observer.session, copies, event)
-	}
-	r.t.Logf("architect session %s: one answered failure %s: %s", observer.session, event, envelope.Payload)
 }
 
 func s7NoticeEvent(t *testing.T, notice rigNotice) string {

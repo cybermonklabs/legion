@@ -43,7 +43,6 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 
 type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
-	withdrawals                bus.KeyValue
 	edge                       *edgeGrant
 	forwardRole                roleForwardStart
 	roleForwards               *roleForwarder
