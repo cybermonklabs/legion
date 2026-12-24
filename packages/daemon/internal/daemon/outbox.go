@@ -283,11 +283,7 @@ func (r *outbox) heldBack(ctx context.Context, topic, dedupeKey string) error {
 				return fmt.Errorf("ask whether %s holds its session before publishing to it: %w", token, err)
 			}
 			if _, seen := r.unheldWarned.LoadOrStore(token, true); !seen {
-				log := r.log
-				if log == nil {
-					log = slog.Default()
-				}
-				log.Warn("outbox: not publishing to a claim that records a session it does not hold",
+				r.logger().Warn("outbox: not publishing to a claim that records a session it does not hold",
 					"topic", topic, "claim", token, "key", dedupeKey, "error", err)
 			}
 			return fmt.Errorf("%w: %s records a session it does not hold, so nothing is published to it: %w", notify.ErrNoHolder, token, err)
@@ -345,6 +341,13 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 		_ = r.runRow(ctx, row)
 	}
 	return nil
+}
+
+func (r *outbox) logger() *slog.Logger {
+	if r.log == nil {
+		return slog.Default()
+	}
+	return r.log
 }
 
 const outboxErrorInFull = "outbox row's error in full; the row and the lines about it keep its start"
@@ -541,7 +544,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		follow = func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, notice) }
 		told = func() {
-			r.log.Error("outbox Dispatch message refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
+			r.logger().Error("outbox Dispatch comment refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
 		}
 	case record.ClaimRelease:
 		refusal, _ := dispatch.PermanentRefusal(cause)
@@ -721,7 +724,7 @@ const messageRefusedPreview = 200
 
 func messagePostRefused(issue string, payload record.MessagePost, cause error) record.Notice {
 	return record.Notice{Kind: "message-refused", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("Dispatch refused the message Legion was posting on %s, so it is on no issue and the daemon will not post it again. The message is %d characters and begins %q. Dispatch answered: %s",
+		Reason: fmt.Sprintf("Dispatch refused the comment Legion was posting on %s, so it is on no issue and the daemon will not post it again. The comment is %d characters and begins %q. Dispatch answered: %s",
 			issue, utf8.RuneCountInString(payload.Body), refusedPreview(payload.Body), storetext.FarSideError(cause.Error()))}
 }
 
@@ -1548,8 +1551,8 @@ func (r *outbox) fenceUnlanded(ctx context.Context, row record.OutboxRow, payloa
 	if payload.Kind != record.ReassertStatusRow || issue.LastSeq != payload.ObservedSeq || issue.Status == payload.ObservedStatus {
 		return issue, nil
 	}
-	fence := fmt.Sprintf("The daemon's %s write of %s may not have landed when it was made: this message ends any chance that it lands later. "+
-		"If it landed before this message, the daemon writes %s back.", payload.ObservedStatus, row.Issue, payload.Status)
+	fence := fmt.Sprintf("The daemon's %s write of %s may not have landed when it was made: this comment ends any chance that it lands later. "+
+		"If it landed before this comment, the daemon writes %s back.", payload.ObservedStatus, row.Issue, payload.Status)
 	if err := r.message(ctx, row, record.MessagePost{Body: fence}); err != nil {
 		return issue, fmt.Errorf("post the fence of %s's %s write: %w", row.Issue, payload.ObservedStatus, err)
 	}
@@ -1894,12 +1897,14 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 		return errors.New("dispatch message executor has no Dispatch client")
 	}
 	marker := record.MessageMarker(row.ID)
-	bodies, err := r.dispatch.MessageBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
+	posts, err := r.dispatch.NoticeBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
 	if err != nil {
-		return fmt.Errorf("read Dispatch messages for %s: %w", row.Issue, err)
+		return fmt.Errorf("read Dispatch posts for %s: %w", row.Issue, err)
 	}
-	for _, body := range bodies {
-		if strings.Contains(body, marker) {
+	for _, post := range posts {
+		if strings.Contains(post.Body, marker) {
+			r.logger().Info("outbox notice found posted already, so it is not posted again",
+				"row", row.ID, "issue", row.Issue, "event", post.Event)
 			return nil
 		}
 	}
@@ -1909,21 +1914,21 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 			return err
 		}
 		if refusal != nil {
-			payload.Body += fmt.Sprintf("\n\nDispatch refused the full list that this message links, with status %d and code %s.", refusal.Status, refusal.Code)
+			payload.Body += fmt.Sprintf("\n\nDispatch refused the full list that this comment links, with status %d and code %s.", refusal.Status, refusal.Code)
 		}
 	}
 	key := messageKey(r.dispatchProject, row.ID)
-	err = r.dispatch.PostMessage(ctx, row.Issue, payload.Posted(row.ID), key)
+	err = r.dispatch.PostComment(ctx, row.Issue, payload.Posted(row.ID), key)
 	switch dispatch.VerdictOf(err) {
 	case dispatch.Landed, dispatch.Committed:
 		return nil
 	case dispatch.Refused:
 		var refusal *dispatch.Error
 		if errors.As(err, &refusal) && refusal.Code == dispatch.IdempotencyKeyReused {
-			return fmt.Errorf("post Dispatch message for %s under %s: %v", row.Issue, key, err)
+			return fmt.Errorf("post Dispatch comment for %s under %s: %v", row.Issue, key, err)
 		}
 	}
-	return fmt.Errorf("post Dispatch message for %s: %w", row.Issue, err)
+	return fmt.Errorf("post Dispatch comment for %s: %w", row.Issue, err)
 }
 
 func messageKey(project string, row int64) string {
@@ -1940,15 +1945,15 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 		slug, err = r.dispatch.UploadArtifact(ctx, row.Issue, artifact.Name, artifact.Content)
 	}
 	if refusal, permanent := dispatch.PermanentRefusal(err); permanent {
-		r.log.Error("outbox Dispatch message's document refused by Dispatch; the message is posted and says so",
+		r.logger().Error("outbox Dispatch comment's document refused by Dispatch; the comment is posted and says so",
 			"row", row.ID, "issue", row.Issue, "artifact", artifact.Name, "status", refusal.Status, "code", refusal.Code, "error", err)
 		return refusal, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("put the document %s of a Dispatch message on %s: %w", artifact.Name, row.Issue, err)
+		return nil, fmt.Errorf("put the document %s of a Dispatch comment on %s: %w", artifact.Name, row.Issue, err)
 	}
 	if slug != artifact.Name {
-		return nil, fmt.Errorf("put the document %s of a Dispatch message on %s: Dispatch filed it under %s, so the message's link would name no document", artifact.Name, row.Issue, slug)
+		return nil, fmt.Errorf("put the document %s of a Dispatch comment on %s: Dispatch filed it under %s, so the comment's link would name no document", artifact.Name, row.Issue, slug)
 	}
 	return nil, nil
 }
@@ -2989,6 +2994,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					return err
 				}
 				payload = started
+			}
+			if !retroStartTaskHolds(payload, roleRun) {
+				r.log.Info("outbox retro start names another task than its claim's run; finished without acting", "row", row.ID, "issue", issue.Key,
+					"task", payload.PlanTask, "runTask", roleRun.Ref.Task().String(), "entry", payload.Entry, "role", payload.Role)
+				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
 		}
 	}
@@ -4595,7 +4605,7 @@ func (r *outbox) releaseStoppedInRun(ctx context.Context, token claim.Token, pay
 }
 
 func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue string, token claim.Token, payload record.SuperviseRequest) (bool, error) {
-	stands, err := stepStandsIn(ctx, tx, records, issue, payload.Generation, token, payload.Phase)
+	stands, err := stepStandsIn(ctx, tx, records, issue, payload.Generation, token, payload.Phase, payload.PlanTask)
 	if err != nil || stands || payload.Op != "start" || payload.Task != "" ||
 		payload.Entry != 0 || payload.News || payload.ResumeTask {
 		return stands, err
@@ -5343,7 +5353,7 @@ func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation ui
 		if err != nil || issue == nil || generation != 0 && generation != issue.Generation {
 			return err
 		}
-		stands, err := stepStandsIn(ctx, tx, r.records, key, issue.Generation, held.Token, phase.Merging)
+		stands, err := stepStandsIn(ctx, tx, r.records, key, issue.Generation, held.Token, phase.Merging, "")
 		if err != nil || !stands {
 			return err
 		}

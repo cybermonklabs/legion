@@ -2,7 +2,12 @@
 
 The daemon's Go tests run against the server `LEGION_TEST_PG_DSN` names.
 In CI, a test target that names `services = ["postgres"]` starts its own server, `//bazel/postgres:server` (PostgreSQL 18 with `pg_textsearch` preloaded, `bazel/postgres/pg_server.sh`), which gives it `LEGION_TEST_PG_DSN`.
-A target that still reads the job's server is tagged `external`, and its server is the test legs' `services:` Postgres in `.github/workflows/ci.yaml`: the pgvector-textsearch row of `.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded).
+The load tool's Postgres tests (`//packages/envoy/loadtest:loadtest_postgres_test`) name `services = ["postgres_commit_ts"]` instead:
+the same server with `track_commit_timestamp=on` (`//bazel/postgres:server_commit_ts`), which the editors' durable probe reads each marker's store commit through.
+That target sets `LOADTEST_PG_TESTS=required`, so a test of it fails rather than skips when the server is missing or keeps no commit times;
+the package's own `loadtest_test` skips those tests, saying why.
+A target that still reads the job's server is tagged `external`, and its server is the test legs' `services:` Postgres in `.github/workflows/ci.yaml`:
+the pgvector-textsearch row of `.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded).
 18 is Cloud SQL's major too.
 On a development box, run the test under Bazel: `bazel test <the test's target>`, whose postgres service (`services = ["postgres"]` in its `BUILD.bazel`) starts one and sets the variable, as the daemon's skip message says (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/testdb.go`).
 A daemon test skips with that message where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows; in a Legion pod, its `legion-testpg` line starts the pod's own server and names it in the variable.

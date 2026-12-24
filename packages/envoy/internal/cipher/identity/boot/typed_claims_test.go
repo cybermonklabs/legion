@@ -15,17 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
 
-// githubCorpus is the one corpus of a real GitHub Actions token: successful run 45247120378 of the
-// workflow at commit 25f70cc40a8030d240f353ed739d971fedf8c0a7. It is read in place, never copied.
 const githubCorpus = "../../../cipherclient/testdata/github-actions-token.json"
 
-// theConsumedShapes are the verified token shapes the identity providers consume, each observed in
-// a capture: a mounted pod's projection, a Compute Engine VM's identity, a Google identity minted
-// off Compute, a consented person's ID token, and a GitHub workflow run's token.
 var theConsumedShapes = []string{"kubernetes-pod", "google-compute", "google-noncompute", "google-person", "github-workflow"}
 
-// typedClaimsRow is one consumed shape read through its provider's typed reader. observed rows are
-// captured shapes; the rest are derived controls, each named so.
 type typedClaimsRow struct {
 	shape    string
 	observed bool
@@ -33,18 +26,6 @@ type typedClaimsRow struct {
 	check    func(t *testing.T, claims map[string]any)
 }
 
-// TestEveryIdentityProviderHasATypedClaimsFixture: each verified token shape a provider consumes
-// has an observed row, read through that provider's own typed reader (kubernetes.ReadPodToken,
-// google.ReadIdentity for a machine and a sign-in's delegation actor, google.ReadPerson,
-// github.ReadWorkflowClaims and ReadResultClaims), with the captured JSON types: a pod's uid, name and
-// registered fields, Compute's project, zone, instance and id strings, a non-Compute identity's
-// email with no instance, a person's sub, email and hd, email_verified a JSON boolean, and the
-// four workflow strings and seven result strings of the GitHub corpus. The derived controls are
-// labelled so: email_verified as the string "true", which Google writes on some endpoints, a pod
-// token with no sub, or one whose sub is a number, which is refused, and a result token with no
-// check run, or one whose check run is a number, which is refused.
-//
-// Control: drop a field from a provider's typed reader (say the pod uid); its observed row fails.
 func TestEveryIdentityProviderHasATypedClaimsFixture(t *testing.T) {
 	raw, err := os.ReadFile("testdata/verified-claims.json")
 	if err != nil {

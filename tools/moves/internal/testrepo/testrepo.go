@@ -41,7 +41,6 @@ func WithGitIdentity(ctx context.Context) context.Context {
 	return gitx.WithCommandEnv(ctx, gitIdentity...)
 }
 
-// Env replaces Git and Jujutsu variables in a fixture child's environment.
 func Env(base []string) []string {
 	return append(slices.DeleteFunc(base, func(entry string) bool {
 		return strings.HasPrefix(entry, "GIT_") || strings.HasPrefix(entry, "JJ_")
