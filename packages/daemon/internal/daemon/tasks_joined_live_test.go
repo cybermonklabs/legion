@@ -475,8 +475,8 @@ func (j *joinedRun) postFixUnattested() {
 		plan.Steps["c"] = slices.DeleteFunc(slices.Clone(j.ownPass.Steps["c"]), func(step record.PlanStep) bool { return step.Position != certA.Position })
 		return &plan
 	}
-	pre := workflow.TaskAttested(fixture(j.finalA), "a", evidence)
-	post := workflow.TaskAttested(fixture(j.fixA), "a", evidence)
+	pre := workflow.TaskAttested(fixture(j.finalA), "a", evidence, nil)
+	post := workflow.TaskAttested(fixture(j.fixA), "a", evidence, nil)
 	j.note("the fixture's certificates: %s; %s; c's steps cut to step %d", describeCert(passing), describeCert(certB), certA.Position)
 	j.note("workflow.TaskAttested (workflow's taskAttested) of a: %t with a's implementation commit at its final commit %s, %t with it at its fixed commit %s", pre, j.finalA, post, j.fixA)
 	if !pre {
@@ -956,7 +956,7 @@ func (j *joinedRun) ownPassGated() {
 		return
 	}
 	j.ownPass = now.plan
-	attested, merged := workflow.TaskAttested(now.plan, "a", now.evidence), j.mergeOfC()
+	attested, merged := workflow.TaskAttested(now.plan, "a", now.evidence, nil), j.mergeOfC()
 	line := fmt.Sprintf("once a's and b's own steps passed: workflow.TaskAttested (workflow's taskAttested), called for a at its implementation commit %s with its own-step pass (a stands %s) and none of the %d certificates of the run of it, answered %t; of c's merge the daemon had made: %q",
 		j.finalA, a.State, len(now.evidence), attested, merged)
 	j.gated = append(j.gated, line)
@@ -972,7 +972,7 @@ func (j *joinedRun) fixGated() {
 	j.t.Helper()
 	now := j.recordNow(j.joined)
 	a, _ := now.plan.TaskOf("a")
-	merged, attested := j.mergeOfC(), workflow.TaskAttested(now.plan, "a", now.evidence)
+	merged, attested := j.mergeOfC(), workflow.TaskAttested(now.plan, "a", now.evidence, nil)
 	var held []string
 	covered := false
 	for _, cert := range certsOf(now.evidence, "a") {

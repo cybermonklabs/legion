@@ -477,10 +477,10 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.ClaimFailed{}, intake.SessionLost{}, intake.SessionStoreFault{},
 		intake.TaskJoined{}, intake.WaitDeclared{}, intake.WaitDue{}, intake.WaitNews{},
 		intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.ControllerMemoryGuardKill{}, intake.VolumeNearFull{}, intake.ClaimReady{},
-		intake.ClaimLaunched{},
+		intake.ClaimLaunched{}, intake.OlderPluginTask{},
 		intake.GateRequestFound{}, intake.LingerExpired{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},
 		intake.CheckWakeDue{}, intake.CheckLookEnded{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{},
-		intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.DefectReport{}, intake.DefectWithdrawal{},
+		intake.DefectReport{}, intake.DefectWithdrawal{},
 	} {
 		rows[factName(fact)] = row{rule: owesItsPass, arrange: waiting(fact)}
 	}

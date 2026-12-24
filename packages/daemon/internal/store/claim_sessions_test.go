@@ -624,6 +624,7 @@ func secondStore(t *testing.T, store *Store, configure func(*pgxpool.Config)) *S
 		t.Fatal(err)
 	}
 	other := &Store{pool: NewPool(raw)}
+	other.Pool().UseProject(store.Pool().Project())
 	t.Cleanup(other.Close)
 	return other
 }

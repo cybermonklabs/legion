@@ -99,6 +99,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.engine = w.engine
 	if w.engine != nil {
 		supervision.finalKept = w.engine.CountLateFinal
+		supervision.olderPluginTasks = w.olderPluginTasks
 	}
 	w.outbox.catchUps = w.catchUps
 	if w.gatewayClassLane.Load() != nil {
@@ -107,8 +108,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
 	supervision.supervisor.OnDurableState(w.claimDurableState)
-	supervision.applySweepFacts = w.applySweepFacts
-	supervision.openRuns = w.openRuns
 	if w.pauses != nil {
 		w.outbox.refreshPause = w.pauses.service.Refresh
 	}

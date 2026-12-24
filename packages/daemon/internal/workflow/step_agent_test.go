@@ -88,6 +88,8 @@ func assertStartAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	}
 }
 
+// Each resume path names the agent of the worker's own step: sendOwedEntry, readyWorkerTask
+// and startSuspendedOwner. The non-joined cases name step:1:a for the implementer.
 func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 	t.Parallel()
 
@@ -141,17 +143,6 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 		assertStartAgent(t, pool, "LEGION-208", claim.RoleImplementer, "step:1:a")
 	})
 
-	t.Run("the silence repair", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		seedSilence(t, pool, aSilentTester())
-		seedRunningPlan(t, pool, silenceIssue, 1, 3, "implementer", "reviewer", "tester")
-		if err := applySilence(t, pool, testEngine(config.DesignGateRootIssues, nil), aSilenceOf(claim.RoleTester, 1)); err != nil {
-			t.Fatalf("apply the silence: %v", err)
-		}
-		assertStartAgent(t, pool, silenceIssue, claim.RoleTester, "step:3:a")
-	})
-
 	for _, join := range []struct {
 		words string
 		at    phase.Phase
@@ -161,20 +152,18 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 		{words: "reviewer+tester", at: phase.Reviewing, roles: []claim.Role{claim.RoleReviewer, claim.RoleTester}},
 	} {
 		for i, role := range join.roles {
-			for _, path := range []string{"owed entry", "ready", "boot resume", "silence repair"} {
+			for _, path := range []string{"owed entry", "ready", "boot resume"} {
 				t.Run(join.words+"/"+string(role)+"/"+path, func(t *testing.T) {
 					t.Parallel()
 					pool := migratedPool(t)
 					engine := testEngine(config.DesignGateRootIssues, nil)
-					issue := record.Issue{Key: silenceIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-						Tree: silenceIssue, Project: "LEGION", Title: "a joined task", Phase: join.at, Generation: 1,
+					issue := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+						Tree: "LEGION-209", Project: "LEGION", Title: "a joined task", Phase: join.at, Generation: 1,
 						Status: "in_progress", Rank: "U", HandedOver: true}
 					seedIssue(t, pool, issue)
 					seedRunningPlan(t, pool, issue.Key, issue.Generation, 2, "implementer", join.words)
 					token := claim.Token(treeRoleToken(t, issue.Key, role))
 					switch path {
-					case "silence repair":
-						seedSilentWorker(t, pool, issue, role)
 					case "boot resume":
 						seedSlot(t, pool, record.Slot{Issue: issue.Key, Index: 0})
 						seedQueuedClaim(t, pool, issue.Key, role)
@@ -195,8 +184,6 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 						seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: role, Claim: token, StepTask: "a", StepPlace: i + 2})
 						seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: i + 2}, token,
 							record.RunEntry{Entry: entry, Task: "Continue the current step."}, stepClock, true)
-					case "silence repair":
-						entry = silenceEntry
 					}
 					switch path {
 					case "owed entry", "ready":
@@ -208,10 +195,6 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 						if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1",
 							intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 							t.Fatalf("apply the boot: %v", err)
-						}
-					case "silence repair":
-						if err := applySilence(t, pool, engine, aSilenceOf(role, issue.Generation)); err != nil {
-							t.Fatalf("apply the silence: %v", err)
 						}
 					}
 					starts := roleStartsOf(t, pool, issue.Key, role)

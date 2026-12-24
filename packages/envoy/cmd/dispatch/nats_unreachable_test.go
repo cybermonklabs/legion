@@ -71,7 +71,7 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	process.waitForHealth(t, 30*time.Second, "nats true and missing_streams []", func(health healthBody) bool {
 		return health.OK && health.NATS != nil && *health.NATS && health.MissingStreams != nil && len(*health.MissingStreams) == 0
 	})
-	js, err := testnats.Connect(t, natsURL).JetStream()
+	js, err := testnats.Connect(t, natsURL).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}

@@ -39,13 +39,14 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	}
 	widened := false
 	for _, migration := range all {
-		if withheldWithTheFence(migration.Version) {
+		if migration.Version > workerEventsFenceMigration {
 			continue
 		}
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-			ownerPlanSelectionMigration, attestationBlockIdentityStamp:
+			ownerPlanSelectionMigration, attestationBlockIdentityStamp, treeFenceMigration, sharedReturnReportsFenceMigration,
+			blockerMergeReadsMigration, workerEventsFenceMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

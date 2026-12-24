@@ -47,6 +47,7 @@ go_library(
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
@@ -179,6 +180,7 @@ go_test(
         "x86_64",
     ],  # keep
     tools = [
+        "gh",
         "git",
         "jj",
         "tmux",

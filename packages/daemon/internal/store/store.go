@@ -29,11 +29,11 @@ type Store struct {
 }
 
 func Open(ctx context.Context, dsn string) (*Store, error) {
-	return OpenTraced(ctx, dsn, nil)
+	return OpenGated(ctx, dsn, pg.Gate{}, nil)
 }
 
-func OpenTraced(ctx context.Context, dsn string, tracer pgx.QueryTracer) (*Store, error) {
-	pool, err := pg.Open(ctx, dsn, pg.WithTracer(tracer))
+func OpenGated(ctx context.Context, dsn string, gate pg.Gate, tracer pgx.QueryTracer) (*Store, error) {
+	pool, err := pg.Open(ctx, dsn, pg.WithTracer(tracer), pg.WithGate(gate))
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
 	}
@@ -115,7 +115,10 @@ func (s *Store) RecordWorkflowBoot(ctx context.Context, project string, at time.
 
 func insertBoot(ctx context.Context, tx pgx.Tx, project string, at time.Time) (int64, error) {
 	var id int64
-	err := tx.QueryRow(ctx, "insert into daemon_boot (project, started_at) values ($1, $2) returning id", project, at).Scan(&id)
+	if err := tx.QueryRow(ctx, "insert into daemon_boot (project, started_at) values ($1, $2) returning id", project, at).Scan(&id); err != nil {
+		return 0, err
+	}
+	_, err := tx.Exec(ctx, "update leader set boot = $1 where project = $2", id, project)
 	return id, err
 }
 

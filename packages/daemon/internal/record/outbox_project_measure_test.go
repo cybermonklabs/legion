@@ -216,8 +216,8 @@ func returnedOutboxRows(t *testing.T, name string, plan json.RawMessage) int64 {
 	return 0
 }
 
-func measureProjectOutboxStatements(t *testing.T) {
-	t.Helper()
+func TestOutboxProjectReadsUseTheProjectIndex(t *testing.T) {
+	t.Parallel()
 	capture := captureProjectOutboxStatements(t)
 	if len(capture.cases) != 19 {
 		t.Fatalf("captured %d outbox cases, want 19", len(capture.cases))
@@ -512,7 +512,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	for _, tc := range cases {
 		meter := pgplan.New(t, "outbox", openWrite)
 		witness := &pgplan.SourceWitness{Meter: meter}
-		st, err := store.OpenTraced(ctx, fixtureDSN, witness)
+		st, err := store.OpenGated(ctx, fixtureDSN, pg.Gate{}, witness)
 		if err != nil {
 			t.Fatal(err)
 		}

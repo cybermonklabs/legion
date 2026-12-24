@@ -297,14 +297,29 @@ func TestAStoreThatDoesNotPublishQueuesNothing(t *testing.T) {
 
 type transactionsBegun struct{ begun atomic.Int64 }
 
-func (c *transactionsBegun) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.SQL)), "begin") {
+func (c *transactionsBegun) count(sql string) {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(sql)), "begin") {
 		c.begun.Add(1)
 	}
+}
+
+func (c *transactionsBegun) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.count(data.SQL)
 	return ctx
 }
 
 func (c *transactionsBegun) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *transactionsBegun) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		c.count(query.SQL)
+	}
+	return ctx
+}
+
+func (c *transactionsBegun) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (c *transactionsBegun) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func tracedStore(t *testing.T, s *Store, publishes bool) (*Store, *transactionsBegun) {
 	t.Helper()

@@ -52,6 +52,7 @@ func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) re
 	return issue
 }
 
+// A re-admission's promotion is tested in admit's TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion. Each
 func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 	t.Parallel()
 	t.Run("the ready of a claim", func(t *testing.T) {
@@ -103,29 +104,6 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 				}
 				if !h.held() && (len(rows) != 1 || rows[0].role != h.role() || rows[0].task == "") {
 					t.Fatalf("the start rows of %s after the boot = %+v, want the one resume of its %s carrying its task", key, rows, h.role())
-				}
-			})
-		}
-	})
-
-	t.Run("the silence repair", func(t *testing.T) {
-		for _, h := range heldWorks {
-			t.Run(h.name, func(t *testing.T) {
-				pool := migratedPool(t)
-				issue := h.stand(t, pool, record.Issue{Key: silenceIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: silenceIssue, Project: "LEGION", Title: "a worker that stopped taking turns", Generation: 1, Status: "in_progress", Rank: "U"})
-				seedSilentWorker(t, pool, issue, h.role())
-
-				if err := applySilence(t, pool, testEngine(config.DesignGateRootIssues, nil), aSilenceOf(h.role(), 1)); err != nil {
-					t.Fatalf("apply the silence: %v", err)
-				}
-				rows, notices := silenceSuperviseRows(t, pool), noticesOfKind(t, pool, silenceIssue, workerSilentNotice)
-				if h.held() && (len(rows) != 0 || len(notices) != 0) {
-					t.Fatalf("after the silence of its %s, %s has supervise rows %+v and %d %s notices, want none", h.role(), silenceIssue, rows, len(notices), workerSilentNotice)
-				}
-				if !h.held() && (len(rows) != 1 || rows[0].op != "start" || rows[0].role != h.role() || rows[0].task == "" || len(notices) != 1) {
-					t.Fatalf("after the silence of its %s, %s has supervise rows %+v and %d %s notices, want its one start carrying its task and the one notice",
-						h.role(), silenceIssue, rows, len(notices), workerSilentNotice)
 				}
 			})
 		}
@@ -197,23 +175,5 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func seedSilentWorker(t *testing.T, pool *pgxpool.Pool, issue record.Issue, role claim.Role) {
-	t.Helper()
-	if record.KeepsSlot(issue) {
-		seedSlot(t, pool, record.Slot{Issue: issue.Key, Index: 0, AdmittedAt: silenceClock()})
-	} else {
-		seedTreeLifecycle(t, pool, issue.Key)
-	}
-	token := silenceToken(t, role)
-	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: role, Claim: token})
-	seedEntry(t, pool, issue.Key, role, record.RunEntry{Entry: silenceEntry, Task: silenceEntryTask}, silenceStep())
-	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, update_round, step_at, activity_background, given_entry, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $2, $3, $4, 'ses', '/sessions/ses.jsonl', 'ready', '', $5, false, $6, 0, 0, 0, 0)`,
-		string(token), issue.Key, string(role), int64(issue.Generation), silenceStep(), int64(silenceEntry)); err != nil {
-		t.Fatalf("seed the %s's claim of %s: %v", role, issue.Key, err)
 	}
 }

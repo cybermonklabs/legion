@@ -1108,9 +1108,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkWorkerSilence(cfg); err != nil {
 		return Config{}, err
 	}
-	if err := checkWorkerBackground(cfg); err != nil {
-		return Config{}, err
-	}
 	if err := checkMemory(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1257,16 +1254,8 @@ func checkWorkerSilence(cfg Config) error {
 	if cfg.WorkerSilence >= minWorkerSilence {
 		return nil
 	}
-	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
+	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would list as silent a worker whose own reminder is about to start a turn",
 		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence)
-}
-
-func checkWorkerBackground(cfg Config) error {
-	if cfg.WorkerBackground > cfg.WorkerSilence {
-		return nil
-	}
-	return fmt.Errorf("%s is at or below %s: the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again",
-		keyWithDuration("worker_background_hours", cfg.WorkerBackground), keyWithDuration("worker_silence_minutes", cfg.WorkerSilence))
 }
 
 func resolveStage2(file fileConfig, configDir string, cfg *Config) error {

@@ -402,6 +402,7 @@ var rebuildFields = map[string]string{
 	"askConfirmed":          built,
 	"askRetired":            built,
 	"staleRelaunch":         built,
+	"floorHeld":             built,
 	"turnRepoint":           built,
 	"busyTurn":              built,
 	"turnsDelivery":         built,

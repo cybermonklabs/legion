@@ -4,12 +4,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -70,38 +68,6 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return owedStep{}, false, err
 	}
-	return e.owedOwnersStepOn(ctx, tx, issue, s)
-}
-
-func (e *Engine) owedOwnersSteps(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]owedStep, error) {
-	if !record.InWorkflow(issue) {
-		return nil, nil
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return nil, err
-	}
-	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return nil, err
-	}
-	var owed []owedStep
-	for _, s := range scopesOn(issue, stored) {
-		if s.taskID.String() != "" {
-			s.attachRun(runs)
-		}
-		step, ok, err := e.owedOwnersStepOn(ctx, tx, issue, s)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			owed = append(owed, step)
-		}
-	}
-	return owed, nil
-}
-
-func (e *Engine) owedOwnersStepOn(ctx context.Context, tx pgx.Tx, issue record.Issue, s TaskScope) (owedStep, bool, error) {
 	step, ok := ownersAcceptance(s)
 	if !ok {
 		return owedStep{}, false, nil
@@ -121,6 +87,9 @@ func (e *Engine) owedOwnersStepOn(ctx context.Context, tx pgx.Tx, issue record.I
 	if pending, err := e.store.OwnerStepPending(ctx, tx, issue.Key, runs[open].Ref.Notice()); err != nil || pending {
 		return owedStep{}, false, err
 	}
+	if holds, err := e.ownerHoldsAcceptanceTask(ctx, tx, issue, runs[open].Ref.Notice()); err != nil || holds {
+		return owedStep{}, false, err
+	}
 	if runs, err = e.store.OpenRuns(ctx, tx, []string{issue.Key}); err != nil {
 		return owedStep{}, false, err
 	}
@@ -133,6 +102,19 @@ func (e *Engine) owedOwnersStepOn(ctx context.Context, tx pgx.Tx, issue record.I
 		return owedStep{}, false, err
 	}
 	return owedStep{step: step, run: runs[open], task: task, head: head}, true, nil
+}
+
+func (e *Engine) ownerHoldsAcceptanceTask(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.NoticeStep) (bool, error) {
+	owner, err := record.OwnerClaim(issue)
+	if err != nil {
+		return false, nil
+	}
+	held, err := e.store.RoleClaims(ctx, tx, []claim.Token{owner})
+	if err != nil || held[owner] == nil {
+		return false, err
+	}
+	p := held[owner].Pending
+	return p != nil && p.ConfirmedAt.IsZero() && p.OwnerStep != nil && record.NoticeStep(*p.OwnerStep) == step, nil
 }
 
 func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Issue, owed owedStep, launch uint64) (bool, error) {
@@ -179,62 +161,8 @@ func (e *Engine) tellOwedStep(ctx context.Context, tx pgx.Tx, issue record.Issue
 const (
 	toldByCatchUp     = "the owner's catch-up at its launch"
 	toldByTreeCatchUp = "a catch-up that no launch wrote: a hand-over, an adoption or a release of decisions"
-	toldByPass        = "the periodic pass over a silent owner"
 	toldByRepair      = "the boot's repair of an owner a release before left failed"
 )
-
-func OwnerSilentSince(lastStep time.Time, run record.Run) time.Time {
-	since := lastStep
-	for _, at := range []time.Time{run.StartedAt, run.NoticeEndedAt} {
-		if at.After(since) {
-			since = at
-		}
-	}
-	return since
-}
-
-func OwnerSilentPast(since time.Time, bound time.Duration, now time.Time) bool {
-	return since.IsZero() || bound <= 0 || PastBound(since, bound, now)
-}
-
-func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerSilent) (intake.Result, error) {
-	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil {
-		return intake.Result{}, err
-	}
-	owner, err := record.OwnerClaim(*issue)
-	if err != nil {
-		return intake.Result{}, nil
-	}
-	run, err := e.store.RoleRun(ctx, tx, owner, *issue, claim.RoleArchitect)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	c := run.Claim
-	if c == nil || (c.State != supervise.StateReady && c.State != supervise.StateIdle) || c.UpdateRound != "" ||
-		c.Step.LastStep().After(fact.LastStep) {
-		return intake.Result{}, nil
-	}
-	if c.ActivityBackground {
-		return intake.Result{Unspent: true}, nil
-	}
-	owed, err := e.owedOwnersSteps(ctx, tx, *issue)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	now := e.now()
-	var result intake.Result
-	for _, step := range owed {
-		if !OwnerSilentPast(OwnerSilentSince(fact.LastStep, step.run), SilenceBound(*issue, fact.Bound), now) {
-			result.Unspent = true
-			continue
-		}
-		if err := e.tellOwedStep(ctx, tx, *issue, step, toldByPass); err != nil {
-			return intake.Result{}, err
-		}
-	}
-	return result, nil
-}
 
 type ownerRestart int
 

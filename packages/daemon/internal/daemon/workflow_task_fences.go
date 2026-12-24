@@ -39,13 +39,18 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		if err != nil || !stands {
 			return err
 		}
-		if d.ID != "" && d.Phase != "" && d.PlanTask == "" {
+		if d.ID != "" && d.Phase != "" && d.PlanTask == "" && d.OwnerStep == nil {
 			task, bound, err := w.unnamedTaskOf(ctx, tx, c, d, generation)
 			if err != nil || !bound {
 				stands = false
 				return err
 			}
 			d.PlanTask = task
+		}
+		if d.OwnerStep != nil {
+			if stands, err = ownerStepRunsIn(ctx, tx, w.records, *issue, record.NoticeStep(*d.OwnerStep)); err != nil || !stands {
+				return err
+			}
 		}
 		if (d.Entry > 0 || d.PlanTask != "") && d.Phase != "" {
 			run, found, err := w.records.RunOfClaim(ctx, tx, c.Issue, generation, c.Token)

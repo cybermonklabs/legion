@@ -543,3 +543,25 @@ func TestPodUpdateBackgroundIsReadFromTheStoreAcrossARestart(t *testing.T) {
 		}
 	}
 }
+
+func (r *podUpdateRig) reportsBackgroundWork(role claim.Role, kinds ...string) time.Time {
+	r.t.Helper()
+	at := r.clock.Now().UTC()
+	known, err := r.st.PutClaimActivity(r.ctx, r.tokens[role], r.claimOf(role).Generation, claim.SessionActivity{
+		At:             at,
+		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: kinds},
+	})
+	if err != nil || !known {
+		r.t.Fatalf("report the background work of the %s: known %v, %v", role, known, err)
+	}
+	return at
+}
+
+func (r *podUpdateRig) reportsNothingRunning(role claim.Role) {
+	r.t.Helper()
+	known, err := r.st.PutClaimActivity(r.ctx, r.tokens[role], r.claimOf(role).Generation, claim.SessionActivity{
+		At: r.clock.Now().UTC()})
+	if err != nil || !known {
+		r.t.Fatalf("report that nothing of the %s runs: known %v, %v", role, known, err)
+	}
+}

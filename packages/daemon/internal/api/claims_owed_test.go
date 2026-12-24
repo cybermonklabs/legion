@@ -931,6 +931,7 @@ func (unreadableIssues) Issue(context.Context, pgx.Tx, string) (*record.Issue, e
 	return nil, errors.New("the database refused the read")
 }
 
+// claim owes nothing.
 func TestClaimOwedIsAFailureWhereTheDaemonCannotReadTheIssueRecord(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

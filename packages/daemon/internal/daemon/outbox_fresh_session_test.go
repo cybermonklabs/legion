@@ -326,6 +326,7 @@ func TestAStaleStartRecordsNoAgentOnARunningClaimThatRecordsNone(t *testing.T) {
 	}
 }
 
+// boot's resume of a suspended owner can both send at entry 0 — suspends a
 func TestAnEntryZeroResumeForAnotherAgentStartsTheClaimInANewSession(t *testing.T) {
 	t.Parallel()
 	r := newAgentStartRig(t, false)

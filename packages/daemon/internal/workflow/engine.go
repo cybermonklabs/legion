@@ -34,6 +34,7 @@ type Config struct {
 	IssueLocks           *issuelock.Locks
 	Steps                []record.DesignStep
 	Linger               time.Duration
+	TaskPluginFloor      int
 	LaunchFailureLimit   int
 	ProductionCheckBound time.Duration
 	ProductionCheckRole  claim.Role
@@ -292,10 +293,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.waitDue(ctx, tx, fact)
 	case intake.VolumeNearFull:
 		return e.volumeNearFull(ctx, tx, fact)
-	case intake.WorkerSilent:
-		return e.workerSilent(ctx, tx, fact)
-	case intake.WorkerBackgroundStalled:
-		return e.workerBackgroundStalled(ctx, tx, fact)
+	case intake.OlderPluginTask:
+		return e.olderPluginTask(ctx, tx, fact)
 	case intake.ControllerTick:
 		if err := e.keepStaleTodo(ctx, tx, fact.Observed); err != nil {
 			return intake.Result{}, err
