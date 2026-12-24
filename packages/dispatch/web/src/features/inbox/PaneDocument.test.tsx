@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { api } from "../../api/client";
+import { issueDocumentAsksQuery, issueOpenAsksQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
@@ -171,8 +172,10 @@ function renderPane(
     client.setQueryData(["artifact", id, "text"], { markdown: "", version: null });
     client.setQueryData(["artifact", id, "blocks"], []);
     client.setQueryData(["artifact", id, "asks"], []);
+    client.setQueryData(issueDocumentAsksQuery("CORE-1", id).queryKey, []);
   }
   client.setQueryData(["asks", "CORE-1"], []);
+  client.setQueryData(issueOpenAsksQuery("CORE-1").queryKey, []);
   const tree = (row: MyReplyThreadRow) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
