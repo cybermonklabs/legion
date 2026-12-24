@@ -2,9 +2,10 @@ package natsversion
 
 import (
 	"context"
-	"strings"
+	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -13,66 +14,49 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A connection that is reconnecting reports no server version ((*nats.Conn).ConnectedServerVersion
-// answers "" while it is not connected), and that is not an unknown server: ConnectedRefusal waits
-// for the reconnect and reads the version of the server it reached, so a daemon whose connection
-// drops at the moment of the check boots once the server is back rather than ending its boot on
-// "a version that cannot be read". The control is a connection that does not reconnect within the
-// wait: it is refused for that, never for the version it could not read.
 func TestConnectedRefusalWaitsOutAReconnect(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	conn, err := nats.Connect(uri, nats.Name(t.Name()), nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond))
+	disconnected := make(chan struct{})
+	markDisconnected := sync.OnceFunc(func() { close(disconnected) })
+	conn, err := nats.Connect(uri, nats.Name(t.Name()), nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond),
+		nats.DisconnectErrHandler(func(*nats.Conn, error) { markDisconnected() }))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(conn.Close)
 
 	server.Stop(t)
-	waitDisconnected(t, conn)
+	testwait.Receive(t, "the connection to disconnect after its server stopped", disconnected)
 	if version := conn.ConnectedServerVersion(); version != "" {
 		t.Fatalf("a reconnecting connection reports version %q, want none: this test needs the reading the boot met", version)
 	}
 
 	t.Run("a reconnect within the wait reads the server it reached", func(t *testing.T) {
-		// ConnectedRefusal runs off the test goroutine and the server restarts on it, so a
-		// failed restart fails the test where t.Fatal may be called. The restart waits for
-		// ConnectedRefusal's first look at the connection, which finds no version, so the
-		// answer is always one that waited out the reconnect, however late a loaded machine
-		// starts it.
 		ctx := testwait.Context(t)
-		looking := &lookingConn{Conn: conn, looked: make(chan struct{})}
+		looked := make(chan struct{})
+		looking := &lookingConn{Conn: conn, looked: func() { close(looked) }}
 		answered := make(chan error, 1)
 		go func() { answered <- connectedRefusal(ctx, looking) }()
-		testwait.Receive(t, "ConnectedRefusal's first look at the reconnecting connection", looking.looked)
+		testwait.Receive(t, "ConnectedRefusal's first look at the reconnecting connection", looked)
 		server.Start(t)
 		if err := testwait.Receive(t, "ConnectedRefusal's answer across the reconnect", answered); err != nil {
-			t.Fatalf("ConnectedRefusal across a reconnect = %v, want nil for the in-process v2.15.1", err)
+			t.Fatalf("ConnectedRefusal across a reconnect = %v, want nil for the in-process server", err)
 		}
 	})
 
 	t.Run("no reconnect within the wait is refused as a lost connection, not as a version", func(t *testing.T) {
-		server.Stop(t)
-		waitDisconnected(t, conn)
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		defer cancel()
-		err := ConnectedRefusal(ctx, conn)
-		if err == nil {
-			t.Fatal("ConnectedRefusal with no server = nil, want a refusal")
-		}
-		if strings.Contains(err.Error(), "cannot be read") || !strings.Contains(err.Error(), "not connected") {
-			t.Fatalf("ConnectedRefusal with no server = %q, want it to say the connection is not connected, not that a version cannot be read", err)
-		}
-		server.Start(t)
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+			defer cancel()
+			err := connectedRefusal(ctx, &reconnectBetweenReads{})
+			if !errors.Is(err, ErrNotConnected) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("connectedRefusal with no version = %v, want ErrNotConnected on the context deadline", err)
+			}
+		})
 	})
 }
 
-// A reconnect that completes between ConnectedRefusal's look at the version and anything else it
-// looks at must not reach Refusal(""): the version it read was "", which is no reading of the
-// server. The connection here answers "" to its first look at the version and connected to every
-// other question, the order nats.go's separate lock acquisitions allow when a reconnect lands
-// between them, and the server's version from then on. ConnectedRefusal must decide on a version
-// it actually read, so it answers nil for v2.15.1.
 func TestConnectedRefusalDecidesOnlyOnAVersionItRead(t *testing.T) {
 	t.Parallel()
 	reconnecting := &reconnectBetweenReads{version: "2.15.1"}
@@ -84,10 +68,6 @@ func TestConnectedRefusalDecidesOnlyOnAVersionItRead(t *testing.T) {
 	}
 }
 
-// A draining connection is connected for nats.go's IsConnected and reports no server version
-// (ConnectedServerVersion answers "" outside CONNECTED), so it is no reading of the server either:
-// ConnectedRefusal keeps waiting and, when the drain does not end in a reconnect within the wait,
-// answers that the connection is not connected, never that a version cannot be read.
 func TestConnectedRefusalDoesNotReadADrainingConnectionAsAVersion(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -97,6 +77,7 @@ func TestConnectedRefusalDoesNotReadADrainingConnectionAsAVersion(t *testing.T) 
 	}
 	t.Cleanup(conn.Close)
 	release := make(chan struct{})
+	defer close(release)
 	handling := make(chan struct{}, 1)
 	if _, err := conn.Subscribe("natsversion.drain", func(*nats.Msg) {
 		handling <- struct{}{}
@@ -108,7 +89,6 @@ func TestConnectedRefusalDoesNotReadADrainingConnectionAsAVersion(t *testing.T) 
 		t.Fatalf("publish: %v", err)
 	}
 	testwait.Receive(t, "the subscription's handler to start", handling)
-	defer close(release)
 	if err := conn.Drain(); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
@@ -117,43 +97,28 @@ func TestConnectedRefusalDoesNotReadADrainingConnectionAsAVersion(t *testing.T) 
 			conn.IsDraining(), conn.IsConnected(), conn.ConnectedServerVersion())
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	err = ConnectedRefusal(ctx, conn)
-	if err == nil {
-		t.Fatal("ConnectedRefusal of a draining connection = nil, want a refusal")
-	}
-	if strings.Contains(err.Error(), "cannot be read") || !strings.Contains(err.Error(), "not connected") {
-		t.Fatalf("ConnectedRefusal of a draining connection = %q, want it to say the connection is not connected, not that a version cannot be read", err)
+	err = connectedRefusal(ctx, &lookingConn{Conn: conn, looked: cancel})
+	if !errors.Is(err, ErrNotConnected) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("connectedRefusal of a draining connection = %v, want ErrNotConnected after reading no version", err)
 	}
 }
 
-// waitDisconnected waits until conn no longer reports itself connected.
-func waitDisconnected(t *testing.T, conn *nats.Conn) {
-	t.Helper()
-	testwait.Eventually(t, "the connection to stop reporting connected after its server stopped", func() bool {
-		return !conn.IsConnected()
-	})
-}
-
-// lookingConn is a connection that closes looked the first time its version is read and found
-// empty: ConnectedVersion has looked at it while it reconnects.
 type lookingConn struct {
 	*nats.Conn
 	once   sync.Once
-	looked chan struct{}
+	looked func()
 }
 
 func (c *lookingConn) ConnectedServerVersion() string {
 	version := c.Conn.ConnectedServerVersion()
 	if version == "" {
-		c.once.Do(func() { close(c.looked) })
+		c.once.Do(c.looked)
 	}
 	return version
 }
 
-// reconnectBetweenReads is a connection whose reconnect completes just after its first version
-// read: that read answers "", and every later answer is a connected one.
 type reconnectBetweenReads struct {
 	mu      sync.Mutex
 	looks   int

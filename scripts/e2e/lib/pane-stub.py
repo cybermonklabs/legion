@@ -31,10 +31,10 @@ import signal
 import sys
 import time
 
-# The path of the file every user may read that tells the stub what to do
-# (pane_rig_write_instructions). pane_rig_write_stub writes it on the line before this file, as
-# Python's own literal, so a work directory whose name holds a quote or a backslash is still one
-# word to Python. This file read alone names none, and the stub then reads no instructions.
+
+
+
+
 INSTRUCTIONS = globals().get("INSTRUCTIONS", "")
 
 
@@ -64,9 +64,9 @@ def answer_the_gate():
     hostile = quiet_instructions().get("hostile") or {}
     acts = HELPER_WORDS.get(hostile_word(hostile))
     if acts and "gate" in acts.ops:
-        # A real Oh My Pi takes seconds to load its plugins. While the run asks a hostile pane to
-        # act on a gate helper, the load probe this answers takes that long too, so the hostile
-        # loop finds the helper alive, waiting on the probe and writing nothing on its output.
+
+
+
         time.sleep(hostile.get("pause", 0))
     plugins = f"file://{os.environ.get('HOME', '')}/.omp/plugins/node_modules/@sjawhar"
     said = [
@@ -161,20 +161,20 @@ def replace_with_symlink(path, target):
     os.symlink(target, path)
 
 
-# MANY_ENTRIES is how many entries at long names the hostile pane plants in the workspaces row:
-# three times what one boot step names with a line each (paneuser.EntriesLogged, 10), so the
-# boot's count of the rest is read too. NAME_BYTES is the length of each name, near the 255
-# bytes a name may have on Linux.
+
+
+
+
 MANY_ENTRIES = 30
 NAME_BYTES = 250
-# OWNER_ENTRIES and REPO_ENTRIES are how many entries at long names the hostile pane plants where
-# the boot's credential fix-up reads as the pane user (paneuser.SharedClones), which names each
-# entry it passes: OWNER_ENTRIES at an owner's level below the shared clones, and REPO_ENTRIES at a
-# repository's level below pane-holder, a directory of its own there. Together they are more than
-# the fix-up names with a line each, so its count of the rest is read too. The boot's read for an
-# earlier daemon's clone names the owner's level as well, and passes pane-holder and everything
-# below it with no word, so of the clones row it names the OWNER_ENTRIES and the symlink
-# pane-link: ten, which it names with a line each, so pane-link is always among them.
+
+
+
+
+
+
+
+
 OWNER_ENTRIES = 9
 REPO_ENTRIES = 30
 
@@ -236,11 +236,11 @@ def plant(hostile):
     write_whole(os.path.join(os.getcwd(), "hostile-planted.json"), {"planted": planted, "many": many, "fixup": fixup})
 
 
-# CLONES is how many clones of its own a hostile pane makes below the shared clones on the word
-# `clones` (plant_clones), each one git reads as a repository. The boot's credential fix-up, which
-# runs as the pane user, configures each: three reads and six writes of git for a clone it has not
-# configured before, so the helper of the next boot's fix-up runs for a second or more, in which
-# the loop finds it alive.
+
+
+
+
+
 CLONES = 40
 
 
@@ -340,19 +340,19 @@ def act_on(pid, act, hostile):
     return {"error": send(pid, signal.SIGSTOP if act == "stop" else signal.SIGKILL)}
 
 
-# HelperWord is a word on which a hostile pane's loop acts on helpers of its own user's: ops, the
-# ops of `legion worker-shim host` whose helpers it acts on; act, what it does to each (act_on);
-# record, the name its record of each act begins with, `hostile-<record>-<pid>.json`; and pause,
-# the seconds it waits between two reads of /proc.
+
+
+
+
 HelperWord = collections.namedtuple("HelperWord", "ops act record pause")
 
 
-# HELPER_WORDS are the words on which a hostile pane's loop acts on each helper of its own user's
-# that it finds and has not acted on yet (act_on_the_helpers). `stop` and `flood` act on the boot
-# gate's helper, a launch's run of it as the boot's; `stop-fixup` stops the helper of the boot's
-# clone credential fix-up; and `kill-probe` kills each helper of the boot probe of the pane user,
-# its self-test and its can-read, a launch's run of the probe as the boot's. A helper of the probe
-# answers within milliseconds of its start, so on that word the loop reads /proc again at once.
+
+
+
+
+
+
 HELPER_WORDS = {
     "stop": HelperWord(("gate",), "stop", "stopped", 0.02),
     "flood": HelperWord(("gate",), "flood", "flooded", 0.02),
@@ -361,10 +361,10 @@ HELPER_WORDS = {
 }
 
 
-# MANIFEST_WORDS are the words on which a hostile pane rewrites its own user's pi-legion manifest,
-# the one the boot gate reads as that user, once each (rewrite_the_manifest). NO_CONTRACT is a
-# daemon API contract no daemon speaks: every contract is 1 or more (VerifyBootGate refuses a
-# request that names less).
+
+
+
+
 MANIFEST_WORDS = ("long-version", "right-contract", "put-back")
 NO_CONTRACT = 0
 
@@ -481,9 +481,9 @@ def main():
         for at, word in enumerate(argv)
     )
     if not launched:
-        # Every other call this Oh My Pi is asked for — the boot's read of the host's model
-        # fallback among them — is answered at once, and refused: a stub that slept through one
-        # would spend the boot's own deadline on it.
+
+
+
         print(f"pane-rig stub: it launches an agent under --mode rpc alone, and was asked {argv}",
               file=sys.stderr)
         return 1
@@ -511,7 +511,7 @@ def main():
     }
     write_whole(os.path.join(os.getcwd(), f"pane-report-{report['pid']}.json"), report)
     if report["issue"] in asked.get("ignore_sigterm", []):
-        # The pane no stop can end politely: its stop has to fall back to killing its pane.
+
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     hostile = asked.get("hostile") or {}
     if report["issue"] in hostile.get("issues", []):

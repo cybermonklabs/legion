@@ -1,0 +1,5 @@
+kind: Fixed
+body: A pull request title that names one issue of its repository takes precedence over issue keys found only in the body or its commits. A commit trailer can still attribute a pull request that names no issue in its title or head branch.
+time: 2026-12-22T23:50:00Z
+custom:
+  Issue: INFRA-6481

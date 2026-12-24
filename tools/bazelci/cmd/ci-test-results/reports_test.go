@@ -24,8 +24,6 @@ const (
 	fixtureConfig = "3333333333333333333333333333333333333333333333333333333333333333"
 )
 
-// goTestLog is the test.log of a Go test binary under Bazel: test-setup.sh's header, then the
-// binary's verbose output, whose framing lines -test.v=test2json starts with \x16.
 const goTestLog = "exec ${PAGER:-/usr/bin/less} \"$0\" || exit 1\n" +
 	"Executing tests from " + apiTestLabel + "\n" +
 	"-----------------------------------------------------------------------------\n" +
@@ -35,7 +33,6 @@ const goTestLog = "exec ${PAGER:-/usr/bin/less} \"$0\" || exit 1\n" +
 	"\x16--- PASS: TestBeta (0.50s)\n" +
 	"\x16PASS\n"
 
-// plainGoTestLog is ordinary -test.v output without test2json framing.
 const plainGoTestLog = "exec ${PAGER:-/usr/bin/less} \"$0\" || exit 1\n" +
 	"Executing tests from " + apiTestLabel + "\n" +
 	"-----------------------------------------------------------------------------\n" +
@@ -43,7 +40,6 @@ const plainGoTestLog = "exec ${PAGER:-/usr/bin/less} \"$0\" || exit 1\n" +
 	"--- PASS: TestAlpha (0.25s)\n" +
 	"PASS\n"
 
-// goTestEvents is what the producer keeps as go-json events for goTestLog's result.
 const goTestEvents = `{"Action":"start","Package":"` + apiPackage + `"}
 {"Action":"run","Package":"` + apiPackage + `","Test":"TestAlpha"}
 {"Action":"pass","Package":"` + apiPackage + `","Test":"TestAlpha","Elapsed":0.25}
@@ -54,17 +50,12 @@ const goTestEvents = `{"Action":"start","Package":"` + apiPackage + `"}
 
 type object = map[string]any
 
-// bindingCase is one report bound to one executed BEP result, using the test-arm64 leg's
-// artifact and its ordinary/bep.json, testlogs and Go events layout. Both wrapper evidence and
-// current producer binding use this fixture.
 type bindingCase struct {
-	kind   string // the target kind its TargetConfigured event names
+	kind   string
 	log    string
-	events string // a go-json report when set, otherwise a test-log report
+	events string
 }
 
-// prepare writes the source members and runs prepareReports on a manifest that validate accepts,
-// as diagnose does after extracting those members.
 func (c bindingCase) prepare(t *testing.T) (*invocation, []string, error) {
 	t.Helper()
 	if _, err := exec.LookPath("go"); err != nil {
@@ -139,7 +130,6 @@ func (c bindingCase) prepare(t *testing.T) (*invocation, []string, error) {
 		t.Fatalf("fixture manifest: %v", err)
 	}
 	record := &invocation{output: t.TempDir()}
-	// The fixture binds no measurement commit, so prepareReports reads no source repository.
 	prepared, err := prepareReports(context.Background(), m, files, nil, t.TempDir(), record)
 	var head []string
 	for _, p := range prepared {
@@ -150,8 +140,6 @@ func (c bindingCase) prepare(t *testing.T) (*invocation, []string, error) {
 	return record, head, err
 }
 
-// requireAccepted checks that the one report bound and converted to passing Go test events, and
-// returns its observation and its events file.
 func requireAccepted(t *testing.T, c bindingCase) (reportObservation, string) {
 	t.Helper()
 	record, head, err := c.prepare(t)
@@ -168,8 +156,6 @@ func requireAccepted(t *testing.T, c bindingCase) (reportObservation, string) {
 	return obs, head[0]
 }
 
-// api_test is a wrapped go_test: an sh_test that runs the go_test api_test_inner, so the Go test
-// binary writes the public test's own test.log.
 func TestWrapperResultBindsThroughItsOwnGoTestLog(t *testing.T) {
 	t.Parallel()
 	obs, events := requireAccepted(t, bindingCase{kind: "sh_test rule", log: goTestLog})
@@ -193,8 +179,6 @@ func TestGoTestResultBindsAsBefore(t *testing.T) {
 	})
 }
 
-// verifyOutputBinding holds the member and the stream to one producer itself: an output of the
-// same path and bytes in another job's artifact is refused.
 func TestVerifyOutputBindingRefusesAMemberOfAnotherProducer(t *testing.T) {
 	t.Parallel()
 	member := "testlogs/packages/contracts/bun_test/test.xml"
@@ -269,7 +253,6 @@ func writeEvents(t *testing.T, lines ...string) string {
 	return name
 }
 
-// passingDocs are the events of one passing test of docsPackage and the package's result.
 var passingDocs = []string{
 	`{"Action":"start","Package":"` + docsPackage + `"}`,
 	`{"Action":"run","Package":"` + docsPackage + `","Test":"TestA"}`,
@@ -277,8 +260,6 @@ var passingDocs = []string{
 	`{"Action":"pass","Package":"` + docsPackage + `","Elapsed":0.2}`,
 }
 
-// go test -json reports the build of a package's test binary under its ImportPath, with no
-// Package; these events must not count as test events.
 func TestInspectEventsReadsATestBinarysBuildEventsAsNoTestEvent(t *testing.T) {
 	t.Parallel()
 	for _, importPath := range []string{docsPackage, docsPackage + ".test", docsPackage + " [" + docsPackage + ".test]"} {

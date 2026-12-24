@@ -14,27 +14,11 @@ import { createComment, createIssue, createMessage, createProject } from "./api"
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * A role no live session holds, whose role read says on its 404 that its project's daemon answers
- * (`answering`), is published for: Dispatch publishes a person's message to it on the role's topic
- * through the listener's publish route, naming the comment or message it delivers
- * (`dispatch_post`). These rows take the listener's `202` kept answer, which this fake listener
- * gives since it hands no role publish off: the listener keeps the message on the role's kept lane
- * for an hour and wakes the role, and Dispatch records the attempt taken. The card says so, and
- * offers no Retry. A publish that names no session is kept only for the post it names, so one
- * naming none is the listener's no-holder 404. A role whose role read does not say so keeps the
- * listener's no-holder failure, and nothing is published.
- *
- * The sentence is spelt out here rather than imported from the SPA, so a change to the SPA's
- * wording fails a row here rather than passing with it.
- */
 const KEPT = (role: string) =>
   `Kept for ${role}: the role's next session gets it if one takes the role within one hour`;
 
-/** The Legion project token every role token here is written under. */
 const LEGION_PROJECT = "e2elegion";
 
-/** A top-level Conversation turn containing `text` exactly. */
 function turn(page: Page, text: string): Locator {
   return page
     .getByRole("list", { name: "Conversation turns" })
@@ -42,9 +26,6 @@ function turn(page: Page, text: string): Locator {
     .filter({ has: page.getByText(text, { exact: true }) });
 }
 
-/** An issue of its own and its planner role's token, which no live session holds. The role
- *  read's 404 says the project answers when `answering` is set, and leaves `answering` out
- *  otherwise. */
 async function plannerRoleOf(
   title: string,
   { answering }: { answering: boolean }
@@ -73,8 +54,6 @@ test("a person's message to a role with no entry, of a project that answers, is 
     await expect(turn(page, body)).toContainText(KEPT(role));
     await expect(turn(page, body)).not.toContainText("no holder");
     await expect(turn(page, body)).not.toContainText("is stopped");
-    // Kept is the listener having taken it for the role, so the publish is real and Retry is not
-    // offered: a second copy is exactly what the kept message makes unnecessary.
     await expect(turn(page, body).getByRole("button", { name: "Retry" })).toHaveCount(0);
     const published = await getPublishedMessages();
     expect(published).toHaveLength(1);
@@ -124,9 +103,6 @@ test("a mention of a role with no entry, of a project that answers, is kept for 
   }
 });
 
-// The other half of the rule: a role whose role read does not say its project answers is not
-// published for, so its message keeps the listener's own no-holder answer, with nothing published
-// and nothing sent.
 test("a message to a role of a project that does not answer fails with no holder", async ({
   browser,
 }) => {

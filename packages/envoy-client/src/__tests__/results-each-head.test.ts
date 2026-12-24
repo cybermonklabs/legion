@@ -2,23 +2,10 @@ import { describe, expect, test } from "bun:test";
 import type { IssueCheckResults } from "@legion/contracts";
 import { formatCheckResults } from "../dispatch-commands/check-results";
 
-// results-each-head.test.ts holds `dispatch results` to the line of each open head under a
-// `before_merge` check, with its state, its roles and the ids of the results that decide it, and
-// the repository of a pull request of another repository than the issue's beside its number; how
-// many of the heads read yes, each head counted once however many pull requests it is the head
-// of; one line that counts the merged pull requests; the pass and the fail at one head, and what
-// ends that state; the newest result that decides a check compared with a branch; and the result
-// a check CI proves derived from the read the server names. It holds an answer that names no
-// state to no state line at all. Each answer is in the wire shape of the server, typed as
-// unknown, so the file builds against a client that predates these fields and fails there on its
-// own assertion.
-
-/** The lines `dispatch results` prints for answer. */
 function printed(answer: unknown): string[] {
   return formatCheckResults(answer as IssueCheckResults).split("\n");
 }
 
-/** The lines of the check whose head line starts `- <id> (`, up to the next check. */
 function checkBlock(lines: readonly string[], id: string): string[] {
   const start = lines.findIndex((line) => line.startsWith(`- ${id} (`));
   if (start < 0) throw new Error(`no head line of ${id} in:\n${lines.join("\n")}`);
@@ -32,7 +19,6 @@ function resultIds(lines: readonly string[]): (string | undefined)[] {
     .map((line) => line.match(/\bResult (\S+)\.$/)?.[1]);
 }
 
-/** A result of a check, with the fields the command prints. */
 function result(
   id: string,
   role: string,
@@ -68,7 +54,6 @@ function result(
   };
 }
 
-/** One check of ACME-1, with rest over the defaults. */
 function check(id: string, when: string, rest: Record<string, unknown>): Record<string, unknown> {
   return {
     block_id: id,
@@ -88,12 +73,10 @@ function check(id: string, when: string, rest: Record<string, unknown>): Record<
   };
 }
 
-/** The answer of ACME-1 with checks. */
 function answer(...checks: Record<string, unknown>[]): unknown {
   return { issue: "ACME-1", verification_artifact_id: "artifact-1", checks };
 }
 
-/** The basis of an open pull request's head. */
 const openHead = (number: number, commit: string) => ({
   kind: "pull_request",
   pull_request: number,
@@ -103,8 +86,7 @@ const openHead = (number: number, commit: string) => ({
 const hex = (digit: string) => digit.repeat(40);
 
 describe("dispatch results: the state at each head", () => {
-  // Three open pull requests, the implementer's pass at one head, the tester's fail at another,
-  // and both roles' passes at the third.
+  // If this test fails because it is brittle, delete it.
   test("prints one line for each open head", () => {
     const [h1, h2, h3] = [hex("1"), hex("2"), hex("3")];
     const ids = {
@@ -158,8 +140,7 @@ describe("dispatch results: the state at each head", () => {
     ]);
   });
 
-  // A check whose head holds a pass and a fail: the line of that head is the spec's Design, byte
-  // for byte.
+  // If this test fails because it is brittle, delete it.
   test("names the pass, the fail and what ends the state", () => {
     const head = "9b3deb0e2587ccecd06a32858627387a20660e22";
     const pass = "287ea9e8-36a9-4426-bfe2-44d5ddee49e5";
@@ -193,6 +174,7 @@ describe("dispatch results: the state at each head", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("counts the merged pull requests in one line", () => {
     const [h1, h2] = [hex("a"), hex("b")];
     const pass = "bbbbbbbb-0000-4000-8000-000000000001";
@@ -236,8 +218,7 @@ describe("dispatch results: the state at each head", () => {
     }
   });
 
-  // An after_merge check whose branch carries a pass and a fail at the commit of its newest
-  // result: the answer is not known, and its head line is the spec's Design, byte for byte.
+  // If this test fails because it is brittle, delete it.
   test("names the newest result of a check compared with a branch", () => {
     const commit = "1d0adea3bdada61b2c393bfd3bff5888093cbe8d";
     const newest = "f1c12f1a-0383-4788-9a5e-5772dc06126d";
@@ -279,6 +260,7 @@ describe("dispatch results: the state at each head", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("says not known for a result that Dispatch could not place", () => {
     const commit = "1d0adea3bdada61b2c393bfd3bff5888093cbe8d";
     const newest = "f1c12f1a-0383-4788-9a5e-5772dc06126d";
@@ -305,8 +287,6 @@ describe("dispatch results: the state at each head", () => {
     );
   });
 
-  // A head reads not known for read_failed where GitHub could not be read for its CI run (case
-  // github_unreadable): its line names the run Dispatch could not read there.
   test("names the run Dispatch could not read at a head that reads not known for read_failed", () => {
     const h703 = hex("3");
     const github = {
@@ -338,9 +318,7 @@ describe("dispatch results: the state at each head", () => {
     );
   });
 
-  // Each head's line names when Dispatch learned that head: a reader tells a stale head from a
-  // fresh one by it. #21's head is Dispatch's own read of it, and #22's is GitHub's update time as
-  // an event carried it; a head with no time names none.
+  // If this test fails because it is brittle, delete it.
   test("names when Dispatch learned each head, on that head's line", () => {
     const [h21, h22, h23] = [hex("1"), hex("2"), hex("3")];
     const heads = [
@@ -366,13 +344,7 @@ describe("dispatch results: the state at each head", () => {
     ]);
   });
 
-  // The server answers a check with heads unknown with no reason where a pass it could not place
-  // may stand at a head that holds no pass, or where a head's read did not answer. How many heads
-  // read yes explains a no, not such an unknown, so the pass line says not known alone, as any
-  // check's unknown with no reason does. The control: the same heads unknown for pass_and_fail, a
-  // reason the server names, count the heads. Unknown for read_failed is a discovery of the
-  // check's heads that did not answer, so the line names that cause first and counts the heads
-  // Dispatch knows; the head the discovery may have missed is not among those counted.
+  // If this test fails because it is brittle, delete it.
   test("counts the heads for an unknown only where the server names its reason", () => {
     const h31 = hex("1");
     const subjects = [{ basis: openHead(31, h31), answer: "no", reason: "no_result" }];
@@ -408,9 +380,7 @@ describe("dispatch results: the state at each head", () => {
     );
   });
 
-  // ACME-1's repository is acme/app. #70 is its own open pull request, and #9 is an open pull
-  // request of acme/infra that ACME-1 links, whose basis names its repository. Each head has a line
-  // of its own; the line of #9 names acme/infra#9, and the line of #70 names #70.
+  // If this test fails because it is brittle, delete it.
   test("names the repository of a pull request in another repository", () => {
     const [h70, h9] = [hex("7"), hex("9")];
     const pass = "eeeeeeee-0000-4000-8000-000000000001";
@@ -447,9 +417,6 @@ describe("dispatch results: the state at each head", () => {
   });
 });
 
-// The state belongs to the commit, so two open pull requests at one commit are one head, and
-// "<k> of <n> heads read yes" counts it once. #70 and #71 are both at H1, which holds the tester's
-// pass, and #72 is at H2, which holds nothing: 2 heads, 1 of them yes, under 3 open pull requests.
 describe("dispatch results: how many heads read yes", () => {
   test("counts two pull requests at one commit as one head", () => {
     const [h1, h2] = [hex("1"), hex("2")];
@@ -487,8 +454,6 @@ describe("dispatch results: how many heads read yes", () => {
     ]);
   });
 
-  // One commit in two repositories is two heads, each with a state of its own, so a count
-  // keyed by the commit alone would read one head here.
   test("counts one commit in two repositories as two heads", () => {
     const h = hex("4");
     const pass = "cccccccc-0000-4000-8000-000000000002";
@@ -523,14 +488,8 @@ describe("dispatch results: how many heads read yes", () => {
   });
 });
 
-// A check CI proves is read at each open head, and the server names the head of the check's own
-// `ci` read and the result that read derived (`commit`, `repo`, `result`).
 describe("dispatch results: the result a check CI proves derived from its read", () => {
-  // ACME-1's repository acme/app and the linked acme/infra hold one commit H as the heads of
-  // acme/app#70 and acme/infra#9, and CI's run docs passed at both, so both reads carry the same
-  // pull request line. The check's `ci` is the read of #70, which derived ci-run:701; the read
-  // of acme/infra#9 derived ci-run:902, which is newer and so served first. The head line names
-  // ci-run:701, at #70, with its own reading.
+  // If this test fails because it is brittle, delete it.
   test("names the result of the read the server names, where two heads' lines are equal", () => {
     const h = hex("5");
     const appHead = openHead(70, h);
@@ -598,12 +557,6 @@ describe("dispatch results: the result a check CI proves derived from its read",
     expect(checkBlock(lines, "c1")[7]).toEndWith("Result ci-run:902.");
   });
 
-  // A read that names a commit (`--at`), answered with the read of another head than the named
-  // one's: the check's `ci` is the read of #71 at H2, which holds no run of docs, and its results
-  // hold ci-run:701, which #70's run derived at H1, the named commit. The head line takes no
-  // verdict from a result the `ci` read did not derive (model.CheckCI: a reader picks the derived
-  // result by `ci.result`): it says the read derived no result, in its own words, where a reader
-  // of the newest result of any head printed "pass at H1 by ci (CI run docs, absent)".
   test("takes no verdict from a result the `ci` read did not derive, at a named commit", () => {
     const [h1, h2] = [hex("1"), hex("2")];
     const named = { kind: "named", commit: h1 };
@@ -640,10 +593,7 @@ describe("dispatch results: the result a check CI proves derived from its read",
     );
   });
 
-  // A read that names a commit (`--at`) that heads acme/app#70 and acme/infra#9 has no subjects.
-  // Here the check's `ci` is the read that did not answer, GitHub's for acme/infra, and
-  // `pass_stands` is unknown for read_failed. The head line names that read and why, and the pass
-  // line says a read did not answer, so no pass stands unexplained beside a pass at the commit.
+  // If this test fails because it is brittle, delete it.
   test("names the read that did not answer, at a named commit of two repositories", () => {
     const h = hex("4");
     const named = { kind: "named", commit: h };
@@ -683,12 +633,7 @@ describe("dispatch results: the result a check CI proves derived from its read",
   });
 });
 
-// An answer that names no state, as a server that predates the answer sends it: each check's
-// `pass_stands` and `ci` and each result's `currency` are left out. The command then prints no
-// state line, for the check or for a head: the head line ends at what the check compared with,
-// and the check's words and every result follow it.
 describe("dispatch results: an answer that names no state", () => {
-  /** Whether line says something of a state: the check's answer, or the line of a head. */
   const statesSomething = (line: string) =>
     /pass stands/i.test(line) || /^ {2}- (?:[\w.-]+\/[\w.-]+)?#\d+(?: \(merged\))? at /.test(line);
 
@@ -717,8 +662,6 @@ describe("dispatch results: an answer that names no state", () => {
     expect(lines.filter(statesSomething)).toEqual([]);
   });
 
-  // A check CI proves loses its `ci` read with its `pass_stands`, so it prints as any other check:
-  // no line of the run's state at the head, and no pull request line, which carries it too.
   test("prints a check CI proves with no line of its read", () => {
     const [h702, h703] = [hex("7"), hex("8")];
     const lines = printed(

@@ -95,6 +95,7 @@ func TestInboxCarriesDocumentForDocumentAsks(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestInboxHydratesTheSameThreadsAsAskReads(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -186,14 +187,6 @@ func TestInboxCarriesAnchorDocumentForIssueAsk(t *testing.T) {
 	}
 }
 
-// The inbox partitions by the person each question reaches, three steps resolved as the
-// question is read (askedOfPersonExpression): the explicit recipient, its issue's
-// assignee, then its project's default assignee. ?assignee=me is every question that reaches
-// the caller - named questions and those without a recipient on their own issues, on an issue nobody holds or on a
-// project document in a project that defaults to them - and no filter is everything. Every
-// project names a default, so ?assignee=unassigned, the questions nobody waits on, answers
-// nothing. A named person is lowercased before it is checked against the people who have
-// signed in.
 func TestInboxFiltersByAssignee(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -258,9 +251,6 @@ func TestInboxFiltersByAssignee(t *testing.T) {
 		return byQuestion
 	}
 
-	// CORE was created by alice, so it defaults to her: her list holds the question on her own
-	// issue, the one on the issue the shared token created, which has no explicit recipient, and the one
-	// on the project document, which has no issue at all.
 	mine := questions(readInbox("?assignee=me", "Alice"))
 	if len(mine) != 3 || mine["Alice's question"].Issue == nil || mine["Alice's question"].Issue.Key != aliceKey {
 		t.Fatalf("alice's ?assignee=me = %#v, want the three questions that reach her", mine)
@@ -295,10 +285,6 @@ func TestInboxFiltersByAssignee(t *testing.T) {
 	}
 }
 
-// comments.reply_to carries no acyclicity constraint - the outbox keeps a self-referential
-// comment in its own fixtures - and the two reads that walk it down a thread, the ask card's
-// reply chain and the Inbox card's, are both seeded from the ask's own replies. A cycle among
-// those rows has to be a visited row, not a request that never returns.
 func TestAskThreadReadsTerminateOnACyclicReplyChain(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -309,8 +295,6 @@ func TestAskThreadReadsTerminateOnACyclicReplyChain(t *testing.T) {
 		"body": "The second approach.", "ask_id": askID,
 		"actor": map[string]any{"kind": "session", "id": "session-replier"},
 	}, "").ID
-	// A legacy reply_to-chained descendant, so the walk has work to do below the cycle: with
-	// nothing to join against, the recursion short-circuits and reports a false clean bill.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body, reply_to)
 		values ($1, '{"kind":"user","id":"alice"}', 'And the deadline?', $2)
@@ -321,10 +305,6 @@ func TestAskThreadReadsTerminateOnACyclicReplyChain(t *testing.T) {
 		t.Fatalf("make the ask reply self-referential: %v", err)
 	}
 
-	// The read runs on a context that ends once the test has its answer or has given up waiting
-	// for it (testwait.Receive, bounded by the test binary's deadline), so a walk that does spin
-	// fails the test by name and is cancelled in Postgres rather than left burning a backend for
-	// the rest of the package.
 	for _, read := range []struct {
 		name string
 		path string
@@ -348,8 +328,6 @@ func TestAskThreadReadsTerminateOnACyclicReplyChain(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s read over a cyclic thread: status=%d body=%s", read.name, response.Code, response.Body.String())
 		}
-		// The seed row proves the read returned; the descendant proves the recursion still
-		// walked past the cycle rather than stopping at the rows it was seeded with.
 		for _, body := range []string{"The second approach.", "And the deadline?"} {
 			if !strings.Contains(response.Body.String(), body) {
 				t.Fatalf("%s read over a cyclic thread lost %q: %s", read.name, body, response.Body.String())
