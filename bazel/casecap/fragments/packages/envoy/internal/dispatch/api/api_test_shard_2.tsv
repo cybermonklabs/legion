@@ -63,7 +63,6 @@
 ["TestOverlappingCommitsEachAddToTheWatermark"]	300
 ["TestPingsKeepAnIdleSocketOpen"]	300
 ["TestPlanReviewTakesAPlanRowThatCarriesNoRole"]	300
-["TestQuiesceDocumentsHookIsGatedByTestHooksEnabled"]	300
 ["TestRelatedCheckMeaningEmbedderFailingSearchesByKeywordsOnly"]	300
 ["TestRepliesReadByIDRefuseAnythingButTheSessionsOwnMessages"]	300
 ["TestRouteStatusFilterListsOnlyOpenIssuesInThatState"]	300

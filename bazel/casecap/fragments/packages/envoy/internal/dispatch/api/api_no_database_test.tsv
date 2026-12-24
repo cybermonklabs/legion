@@ -124,7 +124,6 @@
 ["TestLayoutIssueMapSeed"]	300
 ["TestLegionIssueAndBoardKeepEqualDependencySpellings"]	300
 ["TestMarkSnippetEscapesMarkupBeforeInjectingSearchMarks"]	300
-["TestMatchingTopics"]	300
 ["TestNewDeliveryRowGivesEveryColourFacetAValue"]	300
 ["TestNewDepsRefusesAnInputWithNoDocumentService"]	300
 ["TestNewDepsRefusesNewIssueSettingsNoIssueCouldTake"]	300
@@ -154,7 +153,6 @@
 ["TestServedOpenAPIDocument"]	300
 ["TestShutdownEndsPendingLateStopWork"]	300
 ["TestShutdownStillHandsAnInTimeStopAnswerToTheCaller"]	300
-["TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot"]	300
 ["TestSubscribersShowADeadSessionsLastHeartbeat"]	300
 ["TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames"]	300
 ["TestTheApprovePolicyRefusesAListThatDoesNotMapOntoTheTable"]	300
