@@ -2,10 +2,11 @@
 ["TestAControllerTurnOpenPastItsBoundIsEnded"]	120
 ["TestALaunchUnderARoundReadsThePauseHoldsAgainAfterItsWorkspaceRead"]	120
 ["TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch"]	120
+["TestARecoveryHeldPastItsBoundTellsItsReleaseWaitsOnce"]	120
 ["TestAReleaseIsRefusedWhileItsProjectIsPaused"]	120
-["TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles"]	120
 ["TestARepairTickDuringASignOffWritesNothingOverItsAcceptance"]	120
-["TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound"]	120
+["TestAReviewStepsNewsOnlyTaskEndsWithTheCommitItsRowHolds"]	120
+["TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled"]	120
 ["TestAnEndedClaimRecordsWithNoRoleInScratchDispatch"]	120
 ["TestAnImpossibleControllerReservationLeavesTheImageProbeItsOwn"]	120
 ["TestControllerAgentActionsMatchBeforeAndAfterEviction"]	120
@@ -13,6 +14,5 @@
 ["TestEvictedHeldTopicDoesNotPublishWhenClaimReadFails"]	120
 ["TestPodReplacementPreparationSurvivesDeletionOfItsNoticeRecord"]	120
 ["TestPodUpdateRoundListsNameEveryClaim"]	120
-["TestSupervisorEvictsEachCleanRetirement"]	120
-["TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow"]	120
 ["TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff"]	120
+["TestTheStartReadReadsAfterItsBoundAndSaysSo"]	120

@@ -1,13 +1,13 @@
 ["TestABootWritesNothingToTheWorkflowCoreOfAnIssueThatOwesNoWork"]	120
 ["TestACloseReadCarriesTheStatesBack"]	120
+["TestAForcePushBackFromTheNewestPushIsNewestWhereAHeadReadLagsIt"]	120
+["TestAHolderWhoseProcessTheDaemonDisplacedInATurnIsWorkingSinceTheRelaunch"]	120
 ["TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder"]	120
-["TestALiveRecoveryReadRestoresTheTurnItsFalseDeathClosed"]	120
 ["TestAPauseStopCommittedBetweenTheTeardownsViewsAndItsCommitCancelsTheRelease"]	120
 ["TestAPodClosedBetweenThePassReadsIsNotClosedAgain"]	120
 ["TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository"]	120
-["TestARepositorysRoleFileIsReadAtItsBranchsHeadCommit"]	120
+["TestARestartRaisesTheWakesStillWaitingAndEachHappensOnce"]	120
 ["TestARetryOfAClaimThatKeptItsPhasesTaskDeliversNothingMore"]	120
-["TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch"]	120
 ["TestAStartsWaitKeepsItsDateAcrossARestart"]	120
 ["TestAWorkflowMoveWithAReasonPostsItBeforeItMovesTheIssue"]	120
 ["TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTheUpgrade"]	120
@@ -15,3 +15,4 @@
 ["TestBlockerMergeBlockerEditDoesNotMarkAcceptedHolderWaitingLive"]	120
 ["TestEachReadByBranchTakesEveryOpenPullRequestOnIt"]	120
 ["TestProjectReleaseReadsNoPodThroughTheReviewersShim"]	120
+["TestRegisterPlanKeepsWaitingTaskWithWork"]	120

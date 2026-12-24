@@ -1,13 +1,10 @@
 ["TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession"]	120
-["TestAFactNakedBehindItsOpenedIsKeptAndApplied"]	120
-["TestALateFirstDeliveryOfAnAdmissionEventIsPreparedAsDispatchNowShowsIt"]	120
+["TestAKeptPodIsReadAgainAfterARoleOfItRanAgain"]	120
 ["TestALaunchsKeepOfAPodAPauseStoppedARoleInStandsUntilSomethingCanChangeItsRead"]	120
-["TestANumberedAgentsConflictNoticeNamesItsRoleHeldOrEvicted"]	120
+["TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus"]	120
 ["TestARowTheProjectReleaseHoldsSpendsNoAttempt"]	120
 ["TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement"]	120
 ["TestDefaultBranchesSharesOneReadInFlight"]	120
+["TestIdleReleaseKeepsFallbackUnpushedWork"]	120
 ["TestMessageKeyAnswersSettleOnlyWhenTheySaySo"]	120
-["TestNoReaderNonbreakingRoundNotifiesBothOnce"]	120
-["TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven"]	120
 ["TestTheAnswerOfAHandoffSaysWhetherTheSessionWasShortened"]	120
-["TestTheStallBackstopTellsNobodyOfATurnItDidNotEnd"]	120

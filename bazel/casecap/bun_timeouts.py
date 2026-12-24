@@ -535,7 +535,7 @@ def compact_timeout_input(value):
 
 def require_table_bootstrap_inputs(base, graph, launch_files):
     data = (CHECKER / "bun-table-timeout-inputs.json").read_bytes()
-    expected = "9a07e4671a0a67a987d8368f5700d15518f6445cec168c69c392f593d315886f"
+    expected = "09e0cf646528390ac653e91673c51195439cd4f4542c167b400e21eb95c1f165"
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError("UNKNOWN: Bun table bootstrap input manifest does not match the audited census")
     audited = json.loads(data)

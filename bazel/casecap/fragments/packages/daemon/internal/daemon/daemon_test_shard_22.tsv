@@ -1,5 +1,5 @@
-["TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot"]	120
-["TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet"]	120
+["TestABootWhoseBootEventIsRefusedRollsBackItsResetAndItsMarker"]	120
+["TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead"]	120
 ["TestAOneReadSurvivesAFailedPullRequestRecordRead"]	120
 ["TestAPromotionsStartOfARoleThatRanComesBackAtAnotherRolesStep"]	120
 ["TestPodUpdateBackgroundNoReportAtAllHoldsTheRound"]	120

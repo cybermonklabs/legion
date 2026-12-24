@@ -1,4 +1,3 @@
-["TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt"]	120
 ["TestAHelpersAnswerIsLoggedCutToTheBound"]	120
 ["TestALevelReadTakesTheRowsTitleAndRank"]	120
 ["TestAPlanRolesModelAndAnExperimentArmBothReachItsLaunch"]	120
@@ -7,8 +6,10 @@
 ["TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce"]	120
 ["TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim"]	120
 ["TestOutboxRoleMessageToAWokenRoleWaitsUntilItsSessionHoldsItsTopic"]	120
+["TestProjectVisibilityCompletesAfterCallerCancels"]	120
+["TestResolveToolsRefusesAScriptAsTheRealGh"]	120
 ["TestTheBootsLinkReadCountsUnderItsOwnKind"]	120
-["TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout"]	120
 ["TestTheDaemonReadsEachPullRequestInItsOwnRepository"]	120
 ["TestTheGatewayClassLaneRunsWhileTheBootsListingIsHeld"]	120
 ["TestTheStateNamesTheWakeThePacingHoldsUntilItRuns"]	120
+["TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse"]	120

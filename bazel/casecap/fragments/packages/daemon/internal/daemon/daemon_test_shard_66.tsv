@@ -4,9 +4,8 @@
 ["TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused"]	120
 ["TestAReleasesResumeLeavesTheTaskOfAnEntryTheClaimHolds"]	120
 ["TestAResumeWaitsForAStopTransactionUnderWay"]	120
-["TestProjectVisibilityCompletesAfterCallerCancels"]	120
+["TestARoleOfAPlanLaunchesWithThePlansPromptAndModel"]	120
+["TestProjectVisibilityCountsUnderItsOwnKind"]	120
 ["TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected"]	120
-["TestResolveToolsRefusesAScriptAsTheRealGh"]	120
 ["TestTheCloseReadJoinsEachTaskToItsOwnPullRequestByID"]	120
 ["TestTheOutboxStartsATaskWhileItsSiblingWaitsForChildren"]	120
-["TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse"]	120

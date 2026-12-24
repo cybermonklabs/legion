@@ -281,9 +281,15 @@ if [ "$junit" = true ]; then
   export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws"
 fi
 
+trap '' TERM INT HUP
 status=0
 if [ "$junit" = true ]; then
-  XML_OUTPUT_FILE="$report" "${command[@]}" || status=$?
+  XML_OUTPUT_FILE="$report" env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
+else
+  env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
+fi
+trap - TERM INT HUP
+if [ "$junit" = true ]; then
   if [ "$status" -eq 0 ]; then
     # Bun applies its command, preload and file defaults while the case runs. The
     # checker applies the separate 60-second policy cap to the completed record.
@@ -294,8 +300,6 @@ if [ "$junit" = true ]; then
     echo "runner.sh: could not retain Bun's report at $XML_OUTPUT_FILE" >&2
     [ "$status" -ne 0 ] || status=2
   fi
-else
-  "${command[@]}" || status=$?
 fi
 
 if [ "$status" -eq 0 ] && [ -n "$check" ]; then

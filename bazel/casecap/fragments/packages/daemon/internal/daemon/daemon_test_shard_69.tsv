@@ -3,9 +3,12 @@
 ["TestALegacyWaitForAnAgentStartsItsStepOnceTheAgentIsFreeAfterTheMigration"]	120
 ["TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksHoldsNothingAfterTheResume"]	120
 ["TestAQueuedMoveALevelReadPassedStopsNothing"]	120
-["TestAReturnToTheRetroReachesDispatchAsPlaceZero"]	120
+["TestARepositoryGitHubStillRateLimitsIsServedOnItsHeldBranchUntilGitHubAnswers"]	120
+["TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk"]	120
+["TestAStepRecordSendsItsVariantAfterItsRecord"]	120
 ["TestOneStartRowDoesTheWholeStart"]	120
 ["TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession"]	120
+["TestResolveClaudeNamesEveryGap"]	120
 ["TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches"]	120
 ["TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds"]	120
 ["TestTheLaterVerdictOfOneAttemptIsTheOneDispatchHolds"]	120

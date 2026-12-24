@@ -1,11 +1,13 @@
-["TestABootAnswersHealthzBeforeItRelaunchesAnUnfinishedLaunchAndTheRelaunchRegisters"]	120
 ["TestACatchUpWhoseDigestSettlesDuringItsPublishKeepsTheKeptApprovalItWithheld"]	120
 ["TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent"]	120
 ["TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast"]	120
 ["TestAFailedReadOfTheMergedHeadsKeepsThePodAsAnUnreadDecline"]	120
 ["TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain"]	120
 ["TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent"]	120
+["TestAQueuedNewsOnlyStartOfTheTreesRunIsTheRootArchitectsOnlyOneAfterItsRootsNextChange"]	120
 ["TestAReleaseThatCouldNotFinishRecordsItsHold"]	120
+["TestAResumeAndTheCatchUpOfItsLaunchStateOneGateVersion"]	120
+["TestARoundOverTheAccountFollowsTheKeepOfARoundOpenWhenTheAccountDrifted"]	120
 ["TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease"]	120
 ["TestASubArchitectsStartIsQueuedForItsAcceptingChild"]	120
 ["TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops"]	120

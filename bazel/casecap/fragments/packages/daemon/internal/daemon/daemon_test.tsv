@@ -1,10 +1,8 @@
-["TestANextChangeStartWithNoHeadOnItsRowTakesTheStartMergesHead"]	120
-["TestAPauseStopAfterAConfirmedAllHeadsCheckCancelsTheRelease"]	120
+["TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIsNewer"]	120
+["TestANoReaderCheckWaitsWhileAMachineOfItsIssueDecides"]	120
 ["TestAPauseStopOfAStepsWorkerArmsItsBackstop"]	120
-["TestAPendingGrantForOneOwnerHoldsNoOtherOwnersPermissionRead"]	120
 ["TestAPostPauseRoundKeepsAnUnusedDiskBelowTheMergedHeadsEntryWhoseReadFindsWork"]	120
 ["TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry"]	120
-["TestAReturnWithAChildMergedDuringTheWaitSendsTheLaterText"]	120
 ["TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp"]	120
 ["TestAWorkspaceRemovalRemovesTheReviewCloneWithIt"]	120
 ["TestAnIdleReleaseAtAStepReadsThroughTheRoleOfTheStep"]	120
@@ -14,7 +12,9 @@
 ["TestPodUpdateNamesNoWaitingMemberThatAnsweredWhileItsMachineDecides"]	120
 ["TestProductionLookRetryReachesItsLiveTester"]	120
 ["TestProjectReleaseHeldByNamesKeyedAgents"]	120
+["TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack"]	120
 ["TestTheAddressingNamesTheIssuesOwnArchitect"]	120
 ["TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch"]	120
 ["TestTheMergeQueueReadAppliesNoSynchronize"]	120
 ["TestTokenModeFailedInstallationListWritesARateError"]	120
+["TestUnderOneAppForBothRolesOnlyAPersonsWriteAccessDecides"]	120

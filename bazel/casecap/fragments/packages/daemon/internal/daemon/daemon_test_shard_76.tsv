@@ -1,9 +1,8 @@
 ["TestABootListingReadsWhoseMoveDecidesOnceForTheListing"]	120
 ["TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser"]	120
+["TestABootWithARecordedDefaultBranchComesUpAtOnceThroughARateLimit"]	120
 ["TestACatchUpDeliveredInAFillWindowKeepsTheKeptApprovalItWithholds"]	120
 ["TestADaemonThatLosesItsProjectToAnotherExitsAtOnce"]	120
-["TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent"]	120
-["TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain"]	120
 ["TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt"]	120
 ["TestANewsOnlyStartWakesAClaimAnIdleReleaseSuspended"]	120
 ["TestANoticeOfAnotherKindPublishesWithNoIssueRead"]	120
@@ -17,3 +16,4 @@
 ["TestLinkedWebhookBootDoesNotMemoizeFailedLookupForSameRepository"]	120
 ["TestTheGateSeedResetsAGateAboveTheVersionDispatchHolds"]	120
 ["TestTheIdleReleaseCheckSendsTheMergedHeadsTheRecordNames"]	120
+["TestTheResumeOfACancelledReleaseBringsARootArchitectBackOnTheTreesRunAfterItsRootsNextChange"]	120

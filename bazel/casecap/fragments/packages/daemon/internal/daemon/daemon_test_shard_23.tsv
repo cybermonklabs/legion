@@ -1,10 +1,8 @@
-["TestABootSuspendsAClaimRecordingANameNoRowCanHold"]	120
 ["TestALaunchUnderARoundWithNoProcessIsLaunchedOnce"]	120
 ["TestARealWriteTheDatabaseIsSlowToTakeIsNotCutShortByTheRowsBound"]	120
-["TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinishedLaunch"]	120
 ["TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames"]	120
 ["TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGivenBack"]	120
-["TestAWakeOfANumberedAgentIsStampedAndAwaitedOnItsOwnResume"]	120
+["TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingReady"]	120
 ["TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport"]	120
 ["TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered"]	120
 ["TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound"]	120
@@ -13,4 +11,3 @@
 ["TestStepStandsAnswersFromTheClaimsCustomStep"]	120
 ["TestThePendingBasisSeedReadsTheCloseOnlyWhereTheApprovalShowsTheRequestClosed"]	120
 ["TestThePeriodicTurnUsesTheSameProjectBlockerEvidenceSnapshot"]	120
-["TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds"]	120

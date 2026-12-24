@@ -7,7 +7,7 @@
   "//packages/pi-legion:bun_test_plugin_service": "cd6ab500c662ed19d0d2cb35352ae8e7084fab799ad8c8587ca18d85d26f71c6",
   "//packages/pi-legion:bun_test_service": "4f5fcd9b8d927edf43af545af956fd2cdbf57113f4ca173d11061f952396ce0d",
   "bazel/bun/defs.bzl": "7d48832c5ccef4a273081423207bca5d457b24350faed8dd6161abef74d6aefa",
-  "bazel/bun/runner.sh": "7283104d00f71ea8a3605ee13264b3b41535d6c8a62af11cbaabaa00f2728c81",
+  "bazel/bun/runner.sh": "0fef999c2fd35861eefcd4e00efc60d7c1dc621589a14159a8ccf2afcb9af308",
   "packages/contracts/src/held-secrets-test-preload.ts": "733a593041ddf29d0f50735ceb4343739e3f23079b19a1fdbbc8c370ebc9b5f9",
   "packages/pi-legion/BUILD.bazel": "bc6cac344d0bc12700649cf041042a9d4c77360e140c5a7386baa64ba273ece9",
   "packages/pi-legion/bunfig.toml": "7e5b109e22c03d0bff2f75a881bdf5bc1faf3356f7940d56642dba6bf0302cc8",

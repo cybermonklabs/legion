@@ -1,11 +1,11 @@
 ["TestA200SecondaryLimitHoldsTheInstallationBeforeAnySplit"]	120
-["TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed"]	120
+["TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecordedHead"]	120
+["TestAHeadReadAPushOvertakesIsAskedAgain"]	120
 ["TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo"]	120
+["TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectSends"]	120
 ["TestAPostPauseReleaseRetellsAWakeTakenAfterThePodWentButBeforeTheRecord"]	120
 ["TestARefusedCloseRootReopensItsDispatchChild"]	120
 ["TestARootMovedUnderAParentOfAnotherProjectKeepsWhatAMoveToNoParentKeeps"]	120
-["TestASecond404AtAPushedCommitKeepsTheLastCopyAndTheNextLaunchReadsTheHead"]	120
-["TestASetBackFinishedUnderAPersonsMoveAwayQueuesNoSeed"]	120
 ["TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks"]	120
 ["TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover"]	120
 ["TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImplementation"]	120
@@ -13,8 +13,6 @@
 ["TestPodUpdateSuspensionHoldsThePodPastTheBoundUntilTheOperatorResumes"]	120
 ["TestProjectReleaseLeavesAPodWhoseAskLandedAtTheBound"]	120
 ["TestRateReadingRejectsConflictingWindows"]	120
-["TestReviewerWaitingForPullRequestStopsWhenIssueLeaves"]	120
 ["TestTheLoadProbeQuotesNoWordOfTheLaunchPrefix"]	120
 ["TestThePendingBasisSeedLogsTheNonPersonsApprovalItRefuses"]	120
-["TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite"]	120
 ["TestWithNoPaneUserTheWorkspaceLayoutKeepsTheModeItsWriterAlwaysLeft"]	120

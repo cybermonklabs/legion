@@ -1,6 +1,6 @@
+["TestABootAnswersHealthzBeforeItRelaunchesAnUnfinishedLaunchAndTheRelaunchRegisters"]	120
 ["TestAProjectMovesBackToTheFirstCluster"]	120
 ["TestAPullRequestMergedWhileTheDaemonWasDownSettlesAfterBoot"]	120
-["TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid"]	120
 ["TestAStartOfALeftIssueRetiresItsUnstartedClaim"]	120
 ["TestAWorkerLaunchCarriesTheMergedHeadsItsRecordNames"]	120
 ["TestCatchUpAttemptStopsWhenItsParentIsCancelled"]	120

@@ -1,8 +1,8 @@
 ["TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange"]	120
-["TestABootWithARecordedDefaultBranchComesUpAtOnceThroughARateLimit"]	120
 ["TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead"]	120
 ["TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord"]	120
 ["TestALingeringTreesSummaryIsLeftWithNothingToSay"]	120
+["TestAMergeStepEndPublishesItsPullRequest"]	120
 ["TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner"]	120
 ["TestAReadTakesTheLinksAndTheMergeReadOfARootAtDone"]	120
 ["TestARoundOnlyAClaimsWaitOpenedOpensAgainAfterARestart"]	120
@@ -14,4 +14,4 @@
 ["TestPauseStopMatchesBeforeAndAfterEviction"]	120
 ["TestTheBackfillNamesTheFirstEntriesAPaneLeftAndCountsTheRest"]	120
 ["TestTheBootKeepsTheCopyOfALiveClaimAndRemovesTheCopyOfAClaimWithNoProcess"]	120
-["TestTheResumeOfACancelledReleaseBringsARootArchitectBackOnTheTreesRunAfterItsRootsNextChange"]	120
+["TestTheBootNamesARecordWithNoGitHubSpellingBeforeSubscribing"]	120

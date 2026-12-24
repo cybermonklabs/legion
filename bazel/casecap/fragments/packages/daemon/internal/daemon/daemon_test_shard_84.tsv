@@ -5,9 +5,8 @@
 ["TestANoAgentStartDoesNotDropAHeldStepSuspension"]	120
 ["TestAStopEndsBootWhileTheCatchUpDocumentReadIsHeld"]	120
 ["TestCatchUpAwaitingBoundsEachRootAndResumesAfterTheRootsItFinished"]	120
-["TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord"]	120
 ["TestProjectReleaseAsksAndWaitsForALoneReviewerWhoseReportNamesBackgroundWork"]	120
-["TestStallNoticeSynchronizeBurstReadsTheNewestHead"]	120
-["TestTheBootLineNamesTheImplementCredential"]	120
+["TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds"]	120
 ["TestTheGenerationBoundsUpgradeLetsTheSettleEndAStaleRun"]	120
 ["TestTheIdleReleaseReadsEveryHeadOfAPodAPauseStoppedARoleIn"]	120
+["TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts"]	120

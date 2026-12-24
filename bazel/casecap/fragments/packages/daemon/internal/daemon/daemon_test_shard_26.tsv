@@ -1,15 +1,10 @@
-["TestABackstopThatCameDueWhileTheDaemonWasDownFiresAfterItStarts"]	120
-["TestABootHoldsWhatARolledBackDaemonRecorded"]	120
 ["TestACheckLookRowOfNoCheckOrAReplacedOneAppliesNothing"]	120
+["TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot"]	120
 ["TestAFirstChildRecordingAdoptsAQueuedRootWhoseAncestryHasNotChanged"]	120
-["TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered"]	120
-["TestALaunchReadsTheBranchsHeadAfterAPushThatDoesNotFollowItsCommitOrAnHour"]	120
+["TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet"]	120
 ["TestALeftoverGateSeedEndsAtAFailureADayAfterItsQueueing"]	120
-["TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends"]	120
 ["TestNoReaderConfirmationCannotReplaceAPauseStoppedPod"]	120
 ["TestProjectReleaseNamesARoundItCouldNotEnd"]	120
-["TestRepositoryCorrectionFollowsAChangeOfTheProjectsDefaultRepositoryForEveryIssueThatInheritsIt"]	120
 ["TestRoundWaitsForASlowWorkspaceReadAndKeepsUncommittedWork"]	120
 ["TestTheLoadProbeRefusesAPluginAtAnotherEnvoyInterface"]	120
 ["TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch"]	120
-["TestTheStateRouteEndsItsTransactionAtItsDeadline"]	120
