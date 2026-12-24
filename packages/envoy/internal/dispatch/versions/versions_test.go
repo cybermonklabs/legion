@@ -969,6 +969,41 @@ func TestDeleteVersionsOfDeletesOneDocumentsVersionsWithTheirFormRows(t *testing
 	}
 }
 
+func TestTaskRunStartsFillPassesAnAlreadyStoredPrefix(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	document := seedDocument(t, db, "FILL", "FILL-1", 1, "plan")
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	if _, err := db.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown)
+		select $1, n, case when n = 1026 then 'No tasks.' else $2 end
+		from generate_series(1, 1027) n`, document, task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `
+		insert into artifact_version_forms (version_id, task_run_starts)
+		select id, '{"review": 1}' from artifact_versions where artifact_id = $1 and number <= 1024`, document); err != nil {
+		t.Fatal(err)
+	}
+	if filled, err := store.FillTaskRunStarts(ctx, db.Pool); err != nil || filled != 3 {
+		t.Fatalf("filled %d versions after the prefix, want three: %v", filled, err)
+	}
+	var tail string
+	if err := db.Pool.QueryRow(ctx, `
+		select jsonb_agg(f.task_run_starts order by v.number)::text
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number > 1024`, document).Scan(&tail); err != nil {
+		t.Fatal(err)
+	}
+	if want := `[{"review": 1}, {}, {"review": 1027}]`; tail != want {
+		t.Errorf("backfill after the stored prefix = %s, want %s", tail, want)
+	}
+	if filled, err := store.FillTaskRunStarts(ctx, db.Pool); err != nil || filled != 0 {
+		t.Errorf("filled %d already stored versions on the second call, want zero: %v", filled, err)
+	}
+}
+
 func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
