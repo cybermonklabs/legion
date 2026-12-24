@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
@@ -717,21 +718,60 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 			if len(copies) != 1 || len(copies[bus.LegionWakeTopic]) != 1 {
 				t.Fatalf("wakes = %v, want exactly one shared copy", copies)
 			}
+		})
+	}
+}
 
-			const role = "legion-acme-acme-1-reviewer"
-			logs := &lockedBuffer{}
-			reporter := newWakeReporter(ctx, client)
-			reporter.store = store
-			reportRoleWake(&listenerDeps{wakes: reporter}, logging.NewWithWriter("test", logs), role, false)
-			want := "legion wake report not published"
-			if row.host {
-				want = "legion wake report published"
+func TestAHostListenerStoresEachWakeOnTheSharedSubjectAloneWhereItMayPublishTheProjectCopy(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	host := wakeStore{sharedOnly: true}
+	rig.deps.wakes.store = host
+	rig.deps.delivery.wakeStore = host
+	for _, producer := range wakeProducers() {
+		t.Run(producer.site, func(t *testing.T) {
+			raised := producer.raise(t, rig, wakeRowProject)
+			requireSharedWakeAlone(t, producer.site, storedWakeCopies(t, rig.harness.client, raised.kind, raised.name))
+		})
+	}
+}
+
+func TestAListenerStartedWithTheHostRoleStoresARouteWakeOnTheSharedSubjectAlone(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "envoy-listener")
+	for _, row := range []struct {
+		name, machine string
+		env           []string
+		projectCopies int
+	}{
+		{"host", "host-wake-host", []string{bus.ListenerRoleEnvVar + "=" + bus.ListenerRoleHost}, 0},
+		{"control: a listener of no role", "host-wake-plain", nil, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			// A host's listener owns no stream, so the test makes the stream it reads.
+			reader := setupPublishTestClientOn(t, uri)
+			listener := startListenerProcess(t, binary, uri, row.machine, row.env...)
+			listener.waitHealthy(t)
+			role := legionclaim.RoleToken(wakeRowProject, "ACME-1", "reviewer")
+			status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/publish",
+				fmt.Sprintf(`{"topic":%q,"message":"is anyone there?"}`, contracts.RoleTopicPrefix+role))
+			if status != http.StatusNotFound {
+				t.Fatalf("the publish to %s, which no session holds: status %d, body %s; want 404", role, status, body)
 			}
-			testwait.Eventually(t, "the route reports the wake outcome under the same policy", func() bool {
-				return strings.Contains(logs.String(), want)
+			testwait.Until(t, "the listener to finish the role wake of "+role, func() (string, bool) {
+				output := listener.Output.String()
+				for line := range strings.Lines(output) {
+					if strings.Contains(line, `"msg":"legion wake report published"`) && strings.Contains(line, `"role":"`+role+`"`) {
+						return "", true
+					}
+				}
+				return output, false
 			})
-			if copies := storedWakeCopies(t, client, wakeKindRole, role); len(copies) != 1 || len(copies[bus.LegionWakeTopic]) != 1 {
-				t.Fatalf("route wakes = %v, want one shared copy", copies)
+			copies := storedWakeCopies(t, reader, wakeKindRole, role)
+			if len(copies[bus.LegionWakeTopic]) != 1 || len(copies[wakeRowProjectSubject]) != row.projectCopies || len(copies) != 1+row.projectCopies {
+				t.Fatalf("the stream holds the role wake %v, want one copy on %s and %d on %s", copies, bus.LegionWakeTopic, row.projectCopies, wakeRowProjectSubject)
 			}
 		})
 	}
