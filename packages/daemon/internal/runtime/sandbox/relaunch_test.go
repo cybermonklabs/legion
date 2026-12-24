@@ -1332,7 +1332,7 @@ func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T)
 					from = s.Generation
 				}
 				close(hold)
-				old := g.pod(name) // the pod that died, nil for a first launch
+				old := g.pod(name)
 				g.launcher(spec.Claim)
 				result := spawnAsync(g, spec)
 				ended := func() bool { return len(result) > 0 }

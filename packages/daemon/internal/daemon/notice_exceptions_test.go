@@ -1117,7 +1117,7 @@ func TestANoticeWaitsForAnArchitectWhoseStartIsQueued(t *testing.T) {
 		t.Fatal(err)
 	}
 	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
-	notice := record.Notice{Kind: record.BranchRefusedNotice, Role: claim.RoleArchitect, Reason: "GitHub refused the branch's create"}
+	notice := noStartMergedHeadNotice(root, record.SuperviseRequest{Phase: phase.Implementing}, claim.IssueBranch(root.Key))
 	row := mustOutboxRow(t, root.Key, notice, time.Now())
 	row.ID = 72
 	noHolder := fmt.Errorf("publish notice: %w", notify.ErrNoHolder)
@@ -1162,7 +1162,7 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 		t.Fatalf("make the architect's failed claim: %v", err)
 	}
 	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
-	notice := record.Notice{Kind: record.BranchRefusedNotice, Role: claim.RoleArchitect, Reason: "GitHub refused the branch's create"}
+	notice := noStartMergedHeadNotice(root, record.SuperviseRequest{Phase: phase.Implementing}, claim.IssueBranch(root.Key))
 	row := mustOutboxRow(t, root.Key, notice, time.Now())
 	row.ID = 74
 	noHolder := fmt.Errorf("publish notice: %w", notify.ErrNoHolder)
@@ -1235,7 +1235,7 @@ func TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads(t *testing.T) {
 	}}
 	runner := &outbox{supervisor: sup, records: landing, pool: pool, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
-	notice := record.Notice{Kind: record.BranchRefusedNotice, Role: claim.RoleArchitect, Reason: "GitHub refused the branch's create"}
+	notice := noStartMergedHeadNotice(root, record.SuperviseRequest{Phase: phase.Implementing}, claim.IssueBranch(root.Key))
 	row := mustOutboxRow(t, root.Key, notice, time.Now())
 	row.ID = 73
 	noHolder := fmt.Errorf("publish notice: %w", notify.ErrNoHolder)

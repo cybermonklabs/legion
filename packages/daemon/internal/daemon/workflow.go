@@ -105,6 +105,7 @@ type workflowRuntime struct {
 	controllerFirstWake                                                time.Duration
 	controllerTicks                                                    <-chan time.Time
 	workerTicks                                                        <-chan time.Time
+	owedWorkerEvents                                                   func(context.Context)
 	keptSweepTicks                                                     <-chan time.Time
 	idleStore                                                          *store.Store
 	idleRuntime                                                        issuePods
