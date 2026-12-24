@@ -72,7 +72,12 @@ func dataObject(t testing.TB, symbol string, value uint32, library string) []byt
 	return object
 }
 
-func archive(t testing.TB, member string, object []byte, symbol string) []byte {
+type member struct {
+	name, symbol string
+	object       []byte
+}
+
+func archive(t testing.TB, members ...member) []byte {
 	t.Helper()
 	entry := func(name string, body []byte) []byte {
 		b := fmt.Appendf(nil, "%-16s%-12s%-6s%-6s%-8s%-10d`\n", name, "0", "0", "0", "644", len(body))
@@ -82,11 +87,17 @@ func archive(t testing.TB, member string, object []byte, symbol string) []byte {
 		}
 		return b
 	}
-	index := binary.BigEndian.AppendUint32(nil, 1)
-	index = binary.BigEndian.AppendUint32(index, 0)
-	index = append(index, symbol+"\x00"...)
+	index := binary.BigEndian.AppendUint32(nil, uint32(len(members)))
+	index = append(index, make([]byte, 4*len(members))...)
+	for _, m := range members {
+		index = append(index, m.symbol+"\x00"...)
+	}
 	symbols := entry("/", index)
 	const magic = "!<arch>\n"
-	binary.BigEndian.PutUint32(symbols[64:], uint32(len(magic)+len(symbols)))
-	return slices.Concat([]byte(magic), symbols, entry(member+"/", object))
+	out := slices.Concat([]byte(magic), symbols)
+	for i, m := range members {
+		binary.BigEndian.PutUint32(out[len(magic)+60+4+4*i:], uint32(len(out)))
+		out = append(out, entry(m.name+"/", m.object)...)
+	}
+	return out
 }

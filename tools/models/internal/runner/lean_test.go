@@ -82,6 +82,13 @@ func TestComparison(t *testing.T) {
 	return r, m, out, &omitFaultLibrary
 }
 
+func TestLinkedLeanBuildGoLinksTheLakeOutput(t *testing.T) {
+	r, m, _, _ := linkedLeanFixture(t)
+	if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLeanGoCheckCompilesAgainstLakeOutput(t *testing.T) {
 	r, m, out, omitFaultLibrary := linkedLeanFixture(t)
 	t.Run("run", func(t *testing.T) {
@@ -92,11 +99,6 @@ func TestLeanGoCheckCompilesAgainstLakeOutput(t *testing.T) {
 			t.Fatal(out)
 		}
 		file(t, r.Root, "wire/answer.h", "#define ANSWER 42\n")
-	})
-	t.Run("build-go", func(t *testing.T) {
-		if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err != nil {
-			t.Fatal(err)
-		}
 	})
 	t.Run("fault", func(t *testing.T) {
 		file(t, r.Root, "fault.patch", `--- a/wire/answer.h
@@ -236,8 +238,8 @@ func writeLakeCgo(t *testing.T, dir, header string) {
 	t.Helper()
 	file(t, dir, ".lake/build/cgo/include/answer.h", header)
 	named := filepath.Join(dir, ".lake", "toolchain", "libnamed.a")
-	file(t, dir, ".lake/toolchain/libnamed.a", string(archive(t, "named.o", dataObject(t, "legion_named_answer", 42, "legion_lean_missing_named"), "legion_named_answer")))
-	file(t, dir, ".lake/build/cgo/libanswer.a", string(archive(t, "answer.o", dataObject(t, "legion_direct_answer", 42, "legion_lean_missing_direct"), "legion_direct_answer")))
+	file(t, dir, ".lake/toolchain/libnamed.a", string(archive(t, member{"named.o", "legion_named_answer", dataObject(t, "legion_named_answer", 42, "legion_lean_missing_named")})))
+	file(t, dir, ".lake/build/cgo/libanswer.a", string(archive(t, member{"answer.o", "legion_direct_answer", dataObject(t, "legion_direct_answer", 42, "legion_lean_missing_direct")})))
 	file(t, dir, ".lake/build/cgo/libmodel.a", "GROUP ( "+named+" )\n")
 }
 

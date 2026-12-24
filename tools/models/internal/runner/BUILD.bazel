@@ -52,6 +52,7 @@ go_test(
         "fault_test.go",
         "faults_ready_test.go",
         "go_limit_test.go",
+        "go_tree_test.go",
         "interrupt_report_test.go",
         "lean_test.go",
         "limit_test.go",
@@ -74,6 +75,7 @@ go_test(
             "TestBuildGoLeavesRunsGoTestNothingToCompile",
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
             "TestLeanGoCheckCompilesAgainstLakeOutput",
+            "TestLinkedLeanBuildGoLinksTheLakeOutput",
             "TestLinkedLeanFaultsStayWithinTheirInputs",
         ]),
     ],  # keep
@@ -161,6 +163,7 @@ go_test_part(
             "TestBuildGoLeavesRunsGoTestNothingToCompile",
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
             "TestLeanGoCheckCompilesAgainstLakeOutput",
+            "TestLinkedLeanBuildGoLinksTheLakeOutput",
             "TestLinkedLeanFaultsStayWithinTheirInputs",
         ]),
     ],
