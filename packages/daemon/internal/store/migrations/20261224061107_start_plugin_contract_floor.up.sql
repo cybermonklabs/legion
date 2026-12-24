@@ -1,4 +1,4 @@
--- 20261224011707_start_plugin_contract_floor.up.sql — the release that holds a claim's start to
+-- 20261224061107_start_plugin_contract_floor.up.sql — the release that holds a claim's start to
 -- its minimum plugin contract. It changes no table, and carries that release's way back.
 --
 -- A claim's start work keeps its minimum plugin contract in claims.start_obligation under the key
@@ -11,5 +11,5 @@
 -- begin;
 -- update claims set start_obligation = start_obligation - 'minPluginContract'
 -- where start_obligation ? 'minPluginContract';
--- delete from schema_version where version = 20261224011707;
+-- delete from schema_version where version = 20261224061107;
 -- commit;
