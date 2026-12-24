@@ -152,8 +152,9 @@
                 const claiming = ignored(session.tool("envoy_role_set", { role: REVIEWER }));
                 await until("the session's claim at the listener", rowProbe(() => claim.arrived()));
                 const from = session.received.length;
+                let forked: Promise<unknown> | undefined;
                 if (kind === "moved") {
-                  await session.host.switchTo(next, "new");
+                  forked = ignored(session.host.switchTo(next, "new"));
                   await until(
                     "the next session's first registration",
                     rowProbe(() => registrationsOf(session, next, from).length > 0)
@@ -162,6 +163,7 @@
                 }
                 claim.release();
                 await claiming;
+                await forked;
                 await settle();
                 if (kind === "moved") await session.host.switchTo(id, "resume");
                 await session.reconnect();

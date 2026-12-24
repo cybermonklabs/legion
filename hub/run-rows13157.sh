@@ -7,7 +7,7 @@ P=$H/head13157/packages
 REPO=/legion/workspaces/cybermonklabs/legion/infra-9352
 HEAD=$1
 MAIN=d1915a4eb8458c1b1530c965b74af921f317b907
-R=$H/rows-${HEAD:0:8}; rm -rf "$R"; mkdir -p "$R"
+R=$H/rows-${HEAD:0:8}${SUFFIX:-}; rm -rf "$R"; mkdir -p "$R"
 PROD="pi-envoy/extensions/envoy.ts pi-envoy/src/registration-state.ts envoy-client/src/relay-registration.ts envoy-client/src/consumer-delivery.ts"
 set_code() { for f in $PROD; do git -C "$REPO" show "$1:packages/$f" > "$P/$f"; done; }
 at_head() { for f in $PROD pi-envoy/extensions/registration-retry.test.ts; do git -C "$REPO" show "$HEAD:packages/$f" | cmp -s - "$P/$f" || return 1; done; }
@@ -25,7 +25,7 @@ assert src.endswith(end), "the file no longer ends with its describe's close"
 open(out, "w").write(src[: -len(end)] + "\n" + rows + end)
 PY
 run() {
-  (cd "$P/pi-envoy" && timeout 900 bun test --timeout 50000 --reporter=junit --reporter-outfile="$R/$1.xml" extensions/tester-registration-retry.test.ts -t 'tester [0-9]') > "$R/$1.log" 2>&1
+  (cd "$P/pi-envoy" && timeout 900 bun test --timeout 50000 --reporter=junit --reporter-outfile="$R/$1.xml" extensions/tester-registration-retry.test.ts -t "${FILTER:-tester [0-9]}") > "$R/$1.log" 2>&1
   echo "$1 exit=$? $(date -u +%T)" >> "$R/results.txt"
 }
 run head
