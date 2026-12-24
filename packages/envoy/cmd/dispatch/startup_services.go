@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -183,6 +185,9 @@ func (startup *startupState) configureRuntime() {
 		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
 		return approxBytes
 	})
+
+	ciphertoken.RegisterGauges(met, "envoy_dispatch", "this process", func() *ciphertoken.Verifier { return brokerTokens })
+
 	built.Metrics = met
 	api.RegisterGitHubCalls(met, gitHubCalls)
 	if brokerTokens != nil {
@@ -248,6 +253,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.OutageIssueProjects = boot.OutageIssueProjects
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
+	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.SearchItemsWorkerRuns = true
@@ -267,5 +273,10 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.RUM = boot.RUM
 	built.LargeFileStorage = boot.LargeFileStorage
 	built.Telemetry = telemetry.NewReader(boot.ClickHouse)
+	built.DispatchChecks = dispatchChecks(boot)
 	return built
+}
+
+func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
+	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID, Approval: boot.MergeWindowApprovalCheck}
 }

@@ -3,6 +3,7 @@ package launcher
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -61,6 +62,7 @@ type containedRemover struct {
 	at       map[*sweepDir]int
 	said     *saidBuffer
 	gone     error
+	grace    time.Duration
 }
 
 func startContainedRemover(guard *pidGuard, microVM bool, cover RoleCover, dirs []*sweepDir) (*containedRemover, error) {
@@ -175,7 +177,7 @@ func (r *containedRemover) close() {
 	go func() { ended <- r.cmd.Wait() }()
 	select {
 	case <-ended:
-	case <-time.After(volumeRemoverGrace):
+	case <-time.After(cmp.Or(r.grace, volumeRemoverGrace)):
 		_ = r.cmd.Process.Kill()
 		<-ended
 	}

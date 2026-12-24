@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The two pins of the supervision table (supervise_table_pins_test).
 # keep
 TABLE_PINS = [
     "TestNoTwoEventTypesShareAKind",
@@ -11,6 +10,7 @@ go_library(
     name = "supervise",
     srcs = [
         "answer.go",
+        "asked.go",
         "budgets.go",
         "compact.go",
         "delivery.go",
@@ -81,6 +81,7 @@ go_test(
         "abandonedsession_test.go",
         "agedsession_test.go",
         "answer_test.go",
+        "asked_test.go",
         "backgroundturn_test.go",
         "boundwrite_test.go",
         "budgets_test.go",
@@ -91,6 +92,7 @@ go_test(
         "compact_test.go",
         "completion_interleaving_test.go",
         "controller_hold_test.go",
+        "credential_retry_test.go",
         "credit_paths_test.go",
         "cyberpolicy_test.go",
         "deadprocess_test.go",
@@ -255,8 +257,6 @@ go_test(
         anchored(TABLE_PINS),
     ],  # keep
     embed = [":supervise"],
-    # The tests that read a claim back from a real store clone their databases from the target's
-    # postgres service, a Postgres of its own, which gives them LEGION_TEST_PG_DSN (testpg).
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     deps = [
@@ -303,13 +303,10 @@ go_test_part(
         "-test.run",
         anchored(TABLE_PINS),
     ],
-    # It opens no database: no Postgres of supervise_test's.
     services = [],
-    # Its own tags, not supervise_test's: no x86_64, so it runs in test-arm64.
     tags = [],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_any_go_but_all_any_test_go",

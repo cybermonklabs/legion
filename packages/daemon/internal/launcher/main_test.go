@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ import (
 )
 
 var helperChildVariables = []string{
-	launcherChildEnv, launcherProcessEnv, launcherTermDialerEnv, namespaceHelperEnv, pidOneHelperEnv,
+	launcherChildEnv, launcherTermDialerEnv, namespaceHelperEnv, pidOneHelperEnv,
 	roleInitEnv, roleProbeEnv, peerPlanEnv, peerStandInEnv,
 }
 
@@ -50,7 +51,7 @@ func TestMain(m *testing.M) {
 			os.Exit(testwait.Run(m))
 		}
 	}
-	if runWithSandboxScratch != nil && os.Getenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH") == "1" {
+	if runWithSandboxScratch != nil && os.Getenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH") == "1" && !listsOnly() {
 		if err := runWithSandboxScratch(); err != nil {
 			if status, ok := err.(*exec.ExitError); ok {
 				os.Exit(status.ExitCode())
@@ -68,6 +69,12 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(testwait.Run(m))
+}
+
+func listsOnly() bool {
+	return slices.ContainsFunc(os.Args[1:], func(arg string) bool {
+		return strings.HasPrefix(strings.TrimLeft(arg, "-"), "test.list")
+	})
 }
 
 func childRaceOptions(options string) string {

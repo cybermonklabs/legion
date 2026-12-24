@@ -19,6 +19,7 @@ const noRoundCountMigration = 20261217084908
 const generationBoundsMigration = 20261215102522
 
 func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
+	t.Parallel()
 	ctx, records := context.Background(), NewStore()
 	st := releaseBeforeTheStepRuns(t)
 	const root, converted, duringRollback = "LEGION-300", "LEGION-301", "LEGION-302"

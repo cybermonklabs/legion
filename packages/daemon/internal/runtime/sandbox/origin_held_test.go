@@ -204,7 +204,10 @@ func TestAReadWhoseCloneLacksTheHistoryUnderItsShallowTipFails(t *testing.T) {
 	if listed = strings.TrimSpace(listed); listed != "older\nfirst" {
 		t.Fatalf("jj lists %q as work, want the older branch's commits, older and first, for the read to decide", listed)
 	}
-	for name, read := range map[string]func() (string, bool, []string, error){"the read": func() (string, bool, []string, error) { return f.readWork(nil) }, "the paused disk's read": f.readAllWork} {
+	for name, read := range map[string]func() (string, bool, []string, error){
+		"the read":               func() (string, bool, []string, error) { return f.readWork(nil) },
+		"the paused disk's read": func() (string, bool, []string, error) { return f.readAllWork() },
+	} {
 		if _, _, work, err := read(); err == nil || !strings.Contains(err.Error(), "git fetch --unshallow origin") {
 			t.Errorf("%s answered the work %v and %v, want a failure that names `git fetch --unshallow origin`", name, work, err)
 		}
@@ -234,10 +237,53 @@ func newDepthFetchFixture(t *testing.T, tc depthFetchCase) *originFixture {
 	return f
 }
 
-func (f *originFixture) readAllWork() (string, bool, []string, error) {
+func (f *originFixture) readAllWork(heads ...string) (string, bool, []string, error) {
 	return workspace.ReadAllWork(func(args ...string) (string, error) {
 		return workspace.RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), f.env, f.ws, nil, args)
-	}, "jj", f.ws, f.t.TempDir(), nil)
+	}, "jj", f.ws, f.t.TempDir(), heads)
+}
+
+func TestAPausedDiskLeavesOutPublishedNotesButKeepsUnpublishedWork(t *testing.T) {
+	t.Parallel()
+	f := newRemoteFixture(t, "first", "second")
+	f.git(f.remote, "config", "uploadpack.allowFilter", "true")
+	const progress = "refs/notes/progress"
+	f.git(f.seed, "notes", "--ref=progress", "add", "-m", "first grade", "HEAD~")
+	f.git(f.seed, "notes", "--ref=progress", "add", "-m", "second grade", "HEAD")
+	f.git(f.seed, "push", "--quiet", f.remote, progress)
+	f.cloneAndAdd("")
+	f.git(f.clone, "fetch", "--quiet", "origin", progress+":"+progress)
+
+	g := newRig(t, nil, withOriginTips(f), withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+		answer, _ := shimwire.AnswerWorkspaceWork(request, func() (string, bool, []string, error) {
+			return f.readAllWork(request.MergedHeads...)
+		})
+		answer.AllHeads = request.AllHeads && answer.OK
+		return answer
+	}))
+	g.spawn(workerSpec(t))
+	check := func(state string, want ...string) {
+		t.Helper()
+		work, err := g.r.PodWorkspaceWork(g.ctx, testTree, true, nil)
+		if err != nil {
+			t.Fatalf("%s: the all-head read failed: %v", state, err)
+		}
+		if work.Changed || work.Count != len(want) || !slices.Equal(slices.Sorted(slices.Values(work.Commits)), slices.Sorted(slices.Values(want))) {
+			t.Errorf("%s: the all-head read listed %v (count %d, changed %t), want %v and no working-copy change", state, work.Commits, work.Count, work.Changed, want)
+		}
+	}
+	check("only published notes")
+	f.git(f.seed, "notes", "--ref=progress", "append", "-m", "the remote grade", "HEAD")
+	f.git(f.seed, "push", "--quiet", f.remote, progress)
+	check("only published notes, behind origin's notes tip")
+
+	branch := f.git(f.clone, "commit-tree", "origin/main^{tree}", "-p", "origin/main", "-m", "an unpublished branch commit")
+	f.git(f.clone, "update-ref", "refs/heads/unpublished", branch)
+	check("with an unpublished branch", branch)
+
+	f.git(f.clone, "notes", "--ref=progress", "append", "-m", "an unpublished grade", "origin/main")
+	localNote := f.git(f.clone, "rev-parse", progress)
+	check("with an unpublished branch and a local note over the published chain", branch, localNote)
 }
 
 func TestAReadThroughThePodsLauncherLeavesOutTheWorkATagAtOriginHolds(t *testing.T) {
@@ -272,7 +318,7 @@ func TestAReadOfOriginThatFailsLeavesTheWorkAsThePodRead(t *testing.T) {
 	preserved := f.commit("preserved")
 	f.git(f.clone, "push", "--quiet", "origin", preserved+":refs/tags/preserve/"+testTree+"/keep")
 	g := newRig(t, nil, withOptions(func(o *Options) {
-		read, err := workspace.NewOriginTips(workspace.GitOrigin{Base: f.origin.Base}, f.origin.CA, func(context.Context, ghrepo.Repository) (string, error) {
+		read, err := workspace.NewOriginTips(procgroup.NoReaper, workspace.GitOrigin{Base: f.origin.Base}, f.origin.CA, func(context.Context, ghrepo.Repository) (string, error) {
 			return "ghs_refused", nil
 		})
 		if err != nil {
@@ -293,6 +339,29 @@ func TestAReadOfOriginThatFailsLeavesTheWorkAsThePodRead(t *testing.T) {
 	}
 	if asked := shim.asked(); len(asked) != 1 {
 		t.Fatalf("the shim was asked %d reads, want one: no read of origin left anything out", len(asked))
+	}
+}
+
+func TestAReadUsesVerifiedOriginTipsWhenNotesFetchFails(t *testing.T) {
+	t.Parallel()
+	f := newOriginFixture(t)
+	preserved := f.commit("preserved by a tag")
+	unpushed := f.commit("unpushed")
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.OriginTips = func(context.Context, ghrepo.Repository) (map[string]bool, error) {
+			return map[string]bool{preserved: true}, errors.New("the notes fetch failed after reading refs")
+		}
+	}))
+	loc := g.spawn(workerSpec(t))
+	first := f.read(nil)
+	first.PodUID = loc.Sandbox.PodUID
+	work := g.r.leaveOutOriginHeld(g.ctx, testTree, nil, first, func(heads []string) (runtime.WorkspaceWork, error) {
+		again := f.read(heads)
+		again.PodUID = first.PodUID
+		return again, nil
+	})
+	if work.Count != 1 || !slices.Equal(work.Commits, []string{unpushed}) || !slices.Equal(work.OriginHeld, []string{preserved}) {
+		t.Fatalf("the read with a failed notes fetch = %+v, want only %s as work and %s held by origin", work, unpushed, preserved)
 	}
 }
 
@@ -319,6 +388,41 @@ func TestAReadAgainThatFailsLeavesTheWorkAsThePodFirstRead(t *testing.T) {
 	}
 }
 
+func TestOriginRechecksAPublishedWorkingCopyMissingFromTheCommitList(t *testing.T) {
+	t.Parallel()
+	f := newOriginFixture(t)
+	published := f.commit("published working copy")
+	f.run.Run(f.ws, "jj", "edit", "-R", f.ws, published)
+	f.git(f.clone, "push", "--quiet", f.remote, published+":refs/heads/legion/"+testTree)
+	g := newRig(t, nil, withOriginTips(f))
+	loc := g.spawn(workerSpec(t))
+	first := runtime.WorkspaceWork{Head: published, Changed: true, PodUID: loc.Sandbox.PodUID}
+	reads := 0
+	read := func(heads []string) (runtime.WorkspaceWork, error) {
+		reads++
+		if !slices.Equal(heads, []string{published}) {
+			t.Fatalf("read again with %v, want the verified head %s", heads, published)
+		}
+		again := f.read(heads)
+		again.PodUID = first.PodUID
+		return again, nil
+	}
+	work := g.r.leaveOutOriginHeld(g.ctx, testTree, nil, first, read)
+	if reads != 1 || work.Changed || work.Count != 0 || !slices.Equal(work.OriginHeld, []string{published}) {
+		t.Errorf("the published working copy read = %+v, after %d new reads; want no work", work, reads)
+	}
+	f.write(f.ws, "a-new-edit.txt")
+	work = g.r.leaveOutOriginHeld(g.ctx, testTree, nil, first, read)
+	if reads != 2 || !work.Changed || work.Count == 0 || work.Head == published {
+		t.Errorf("the working copy edited between reads = %+v, after %d new reads; want the new unpublished work", work, reads)
+	}
+}
+
+// A read again that reads another pod than the first read is no answer for the first pod: a pod
+// that took its place holds another disk, so the first read stands, every commit it listed stays
+// work, and none is named as held by origin. Neither reader answers so today, since each read again
+// goes to the first read's pod, so the weighing is driven directly with a read again that names
+// another pod.
 func TestAReadAgainOfAnotherPodLeavesTheWorkAsThePodFirstRead(t *testing.T) {
 	t.Parallel()
 	f := newOriginFixture(t)
@@ -383,7 +487,7 @@ var testRepository = ghrepo.MustParse("sjawhar/legion-smoke")
 
 func withOriginTips(f *originFixture) rigOption {
 	return withOptions(func(o *Options) {
-		read, err := workspace.NewOriginTips(workspace.GitOrigin{Base: f.origin.Base}, f.origin.CA, o.Tokens.Token)
+		read, err := workspace.NewOriginTips(procgroup.NoReaper, workspace.GitOrigin{Base: f.origin.Base}, f.origin.CA, o.Tokens.Token)
 		if err != nil {
 			f.t.Fatal(err)
 		}
