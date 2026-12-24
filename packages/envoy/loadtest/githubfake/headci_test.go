@@ -165,6 +165,33 @@ func TestAHeadsCIIsOneRecordMadeWhenTheFakeIsTold(t *testing.T) {
 	}
 }
 
+// Two repositories at one commit hold two CI records: GitHub numbers check suites, check runs and
+// workflow runs across every repository, so a head's ids are drawn from its repository and its SHA,
+// and no id of one repository's record is an id of the other's.
+func TestTwoRepositoriesAtOneCommitHoldDistinctCIIDs(t *testing.T) {
+	t.Parallel()
+	const widgets, plant = "acme/widgets", "globex/plant"
+	sample := sampleOf(nil, 4)
+	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone, Sample: sample})
+	sha := githubfake.HeadSHA(widgets, 1)
+	made := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	owner := map[int64]string{}
+	for _, repository := range []string{widgets, plant} {
+		ci := readHeadCI(t, base, mint(t, base, repository), repository, sha)
+		checkOneRecord(t, ci, sha, 4, made)
+		ids := []int64{ci.suites[0].ID}
+		for _, r := range ci.runs {
+			ids = append(ids, r.ID)
+		}
+		for _, id := range ids {
+			if other, taken := owner[id]; taken {
+				t.Errorf("%s and %s at %s both answer id %d; want each repository's suite, workflow run and check runs under ids of its own", other, repository, sha, id)
+			}
+			owner[id] = repository
+		}
+	}
+}
+
 const backfillEpoch = int64(1766000000000000)
 
 func activateLane(t *testing.T, pool *store.Pool, at time.Time) {

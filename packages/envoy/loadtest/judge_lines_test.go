@@ -491,40 +491,65 @@ func TestTheBusStreamLineNamesAllowBatchedAndHowItWasSet(t *testing.T) {
 	}
 }
 
-func TestTheCILaneLineNamesTheModeTheSwitchAndTheBackfill(t *testing.T) {
-	t.Parallel()
-	dir := judgeInputFixture(t)
-	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: []string{partCILane}})
-	line := func(raw string) measure {
-		t.Helper()
-		_ = os.Remove(filepath.Join(dir, ciLaneFile))
-		if raw != "" {
-			if err := os.WriteFile(filepath.Join(dir, ciLaneFile), []byte(raw), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		readAssembledInput(t, dir)
-		in, _, err := readJudgeInput(dir)
-		if err != nil {
+func ciLaneLine(t *testing.T, dir, raw string) (measure, []string) {
+	t.Helper()
+	_ = os.Remove(filepath.Join(dir, ciLaneFile))
+	if raw != "" {
+		if err := os.WriteFile(filepath.Join(dir, ciLaneFile), []byte(raw), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		ms := runJudgeMeasures(in)
-		if _, named := reportExit(ms); slices.Contains(named, measureCILaneMode) {
+	}
+	readAssembledInput(t, dir)
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := runJudgeMeasures(in)
+	_, named := reportExit(ms)
+	return measureByID(t, ms, measureCILaneMode), named
+}
+
+func ciLaneFixture(t *testing.T) string {
+	t.Helper()
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: []string{partCILane}})
+	return dir
+}
+
+const (
+	ciLaneWindowServing = `"window":{"at":"2026-12-24T10:30:00Z","mode":"serving","check_runs":true}`
+	ciLaneMain          = "8badd79155ba78e2fa01a3d4a4b10ad1c3a7d75b"
+	ciLaneHead          = "e3ca0b8513e3ca0b8513e3ca0b8513e3ca0b8513"
+	ciLaneBackfillJSON  = `"backfill":{"started_at":"2026-12-24T09:12:00Z","ended_at":"2026-12-24T10:02:30Z","heads_listed":1300,"heads_written":1234,"objects_published":5678,` +
+		`"last_line":"ci-backfill: started 2026-12-24T09:12:00Z","spacing":"50ms","fake_core_limit":250000,"fake_core_limit_after":15000,` +
+		`"commit":"` + ciLaneHead + `","image":"ghcr.io/cybermonklabs/legion/envoy@sha256:bb","pod":"ci-backfill","measured_commit":"` + ciLaneMain + `"}`
+)
+
+func TestTheCILaneLineNamesTheModeTheSwitchAndTheBackfill(t *testing.T) {
+	t.Parallel()
+	dir := ciLaneFixture(t)
+	line := func(raw string) measure {
+		t.Helper()
+		m, named := ciLaneLine(t, dir, raw)
+		if slices.Contains(named, measureCILaneMode) {
 			t.Errorf("the verdict names the CI lane line: %v", named)
 		}
-		return measureByID(t, ms, measureCILaneMode)
+		return m
 	}
-	const window = `"window":{"at":"2026-12-24T10:30:00Z","mode":"serving","check_runs":true}`
 	const why = "--ci-lane serve, and the copy serves the CI lane as restored, from its latest control, generation 3"
-	const backfill = `"backfill":{"started_at":"2026-12-24T09:12:00Z","ended_at":"2026-12-24T10:02:30Z","heads_listed":1300,"heads_written":1234,"objects_published":5678,` +
-		`"last_line":"ci-backfill: started 2026-12-24T09:12:00Z","spacing":"50ms","fake_core_limit":250000,"fake_core_limit_after":15000}`
-	m := line(`{"copied":{"generation":3,"op":"activate","serving":true},"switched":true,"why":"` + why + `","suspended":4,"activated":5,` + backfill + `,` + window + `}`)
-	want := "serving at the window (2026-12-24T10:30:00Z); the run switched it (" + why + "): suspended the copy's activation at generation 4, " +
-		"activated generation 5, ran the full backfill from 2026-12-24T09:12:00Z to 2026-12-24T10:02:30Z (50m30s, counted in run.ready_to_start_hours), " +
-		"each installation's calls at least 50ms apart against the GitHub fake's core rate limit of 250000 (15000 again after it), " +
-		"which wrote 1234 heads of the 1300 it listed (5678 objects published), and served it"
-	if m.Gated || m.State != measurePass || m.Reason != want || m.Value == nil || *m.Value != 1234 || m.Unit != unitCount {
-		t.Errorf("from a run that switched the lane the line is %+v, want reported, its value the 1234 heads written: %q", m, want)
+	switched := `{"copied":{"generation":3,"op":"activate","serving":true},"switched":true,"why":"` + why + `","suspended":4,"activated":5,`
+	head := "envoy-dispatch of commit " + ciLaneHead + " (image ghcr.io/cybermonklabs/legion/envoy@sha256:bb) in a pod of its own, ci-backfill, beside the measured build of commit " + ciLaneMain
+	own := "the measured build's own envoy-dispatch (commit " + ciLaneMain + ", image ghcr.io/cybermonklabs/legion/envoy@sha256:aa) in its pod dispatch-5d9c"
+	inPod := strings.NewReplacer(`"commit":"`+ciLaneHead, `"commit":"`+ciLaneMain, "envoy@sha256:bb", "envoy@sha256:aa", `"pod":"ci-backfill"`, `"pod":"dispatch-5d9c"`).Replace(ciLaneBackfillJSON)
+	for _, c := range []struct{ backfill, build string }{{ciLaneBackfillJSON, head}, {inPod, own}} {
+		m := line(switched + c.backfill + `,` + ciLaneWindowServing + `}`)
+		want := "serving at the window (2026-12-24T10:30:00Z); the run switched it (" + why + "): suspended the copy's activation at generation 4, " +
+			"activated generation 5, ran the full backfill from 2026-12-24T09:12:00Z to 2026-12-24T10:02:30Z (50m30s, counted in run.ready_to_start_hours) with " + c.build + ", " +
+			"each installation's calls at least 50ms apart against the GitHub fake's core rate limit of 250000 (15000 again after it), " +
+			"which wrote 1234 heads of the 1300 it listed (5678 objects published), and served it"
+		if m.Gated || m.State != measurePass || m.Reason != want || m.Value == nil || *m.Value != 1234 || m.Unit != unitCount {
+			t.Errorf("from a run that switched the lane the line is %+v, want reported, its value the 1234 heads written: %q", m, want)
+		}
 	}
 	for _, c := range []struct{ raw, want string }{
 		{`{"copied":{"generation":3,"op":"activate","serving":false},"switched":false,"window":{"at":"2026-12-24T10:30:00Z","mode":"legacy","check_runs":false}}`,
@@ -537,18 +562,39 @@ func TestTheCILaneLineNamesTheModeTheSwitchAndTheBackfill(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ raw, want string }{
-		{`{"unread":"run lt-x's database is outside the pod, where cluster.sh reads no table"}`, "the run did not read the copy's CI lane: run lt-x's database is outside the pod"},
 		{"", ciLaneFile},
 		{`{"copied":null,"switched":false}`, "holds no read of the lane as the window opened"},
-		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + window + `}`, "holds no reason, activation or backfill with its start and end"},
-		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + strings.Replace(backfill, `"spacing":"50ms",`, "", 1) + `,` + window + `}`,
+		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + ciLaneWindowServing + `}`, "holds no reason, activation or backfill with its start and end"},
+		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + strings.Replace(ciLaneBackfillJSON, `"spacing":"50ms",`, "", 1) + `,` + ciLaneWindowServing + `}`,
 			"holds no spacing of the backfill's calls or no core rate limit the GitHub fake answered during and after it"},
-		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + strings.Replace(backfill, `"fake_core_limit":250000,`, "", 1) + `,` + window + `}`,
+		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + strings.Replace(ciLaneBackfillJSON, `"fake_core_limit":250000,`, "", 1) + `,` + ciLaneWindowServing + `}`,
 			"holds no spacing of the backfill's calls or no core rate limit the GitHub fake answered during and after it"},
+		{`{"copied":null,"switched":true,"why":"--ci-lane serve","activated":1,` + strings.Replace(ciLaneBackfillJSON, `"pod":"ci-backfill",`, "", 1) + `,` + ciLaneWindowServing + `}`,
+			"names no commit, image or pod of the backfill's envoy-dispatch, or no commit of the measured build"},
 		{`{"copied":null,"switched":false,"window":{"at":"2026-12-24T10:30:00Z","mode":"event"}}`, `"event", neither legacy nor serving`},
 	} {
 		if m := line(c.raw); m.Gated || m.State != measureUnmeasured || !strings.Contains(m.Reason, c.want) {
 			t.Errorf("from %q the line is %+v, want reported unmeasured saying %q", c.raw, m, c.want)
+		}
+	}
+}
+
+// TestTheCILaneLineFailsAWindowModeTheSetupDidNotChoose: a run whose setup switched the lane to
+// serving and whose window read legacy, or whose setup left it legacy and whose window read serving,
+// measured another mode than it set up, so the line fails and the verdict names it.
+func TestTheCILaneLineFailsAWindowModeTheSetupDidNotChoose(t *testing.T) {
+	t.Parallel()
+	dir := ciLaneFixture(t)
+	for _, c := range []struct{ raw, want string }{
+		{`{"copied":{"generation":2,"op":"suspend","serving":false},"switched":true,"why":"--ci-lane serve","activated":3,` + ciLaneBackfillJSON +
+			`,"window":{"at":"2026-12-24T10:30:00Z","mode":"legacy","check_runs":true}}`,
+			"legacy at the window (2026-12-24T10:30:00Z), and the run's setup left the lane serving (switched true): the window measured another mode than the run set up"},
+		{`{"copied":{"generation":2,"op":"suspend","serving":false},"switched":false,` + ciLaneWindowServing + `}`,
+			"serving at the window (2026-12-24T10:30:00Z), and the run's setup left the lane legacy (switched false): the window measured another mode than the run set up"},
+	} {
+		m, named := ciLaneLine(t, dir, c.raw)
+		if !m.Gated || m.State != measureFail || m.Reason != c.want || !slices.Contains(named, measureCILaneMode) {
+			t.Errorf("from %s the line is %+v (verdict naming %v), want failed and gated, the verdict naming it: %q", c.raw, m, named, c.want)
 		}
 	}
 }
