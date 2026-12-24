@@ -625,7 +625,7 @@ func TestLegacyMoveRegistrationReplacesOnlyExactStoppedKey(t *testing.T) {
 		status                        int
 	}{
 		{"wrong prior key", sandbox, "service:" + legacy, false, http.StatusForbidden},
-		{"wrong prior principal", sandbox, "service:other", true, http.StatusForbidden},
+		{"wrong prior principal", sandbox, "service:system:serviceaccount:example-legacy:other-runner", true, http.StatusForbidden},
 		{"unattested Sandbox", "", "service:" + legacy, true, http.StatusForbidden},
 		{"exact keyed move", sandbox, "service:" + legacy, true, http.StatusOK},
 	} {
@@ -687,7 +687,6 @@ func TestLegacyMoveRegistrationReplacesOnlyExactStoppedKey(t *testing.T) {
 				}
 			}
 			if tc.status == http.StatusOK {
-				// Advance the leader revision between admission and the registration's write.
 				targetDeps.afterRegistrationUnlock = func(id string) {
 					if err := reader.RecordWithin(t.Context(), session.KnownSession{
 						SessionID: id, Title: "intervening write", Topics: []string{registrationKeyTopic},

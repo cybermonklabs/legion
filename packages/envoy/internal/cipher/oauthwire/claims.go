@@ -496,8 +496,6 @@ func readRun(value any) (*CIRun, error) {
 	return &run, nil
 }
 
-// readPriorRegistration reads the object WriteExtra stores: exactly a principal and a key
-// thumbprint, both strings and both set.
 func readPriorRegistration(value any) (*PriorRegistration, error) {
 	object, ok := value.(map[string]any)
 	if !ok {

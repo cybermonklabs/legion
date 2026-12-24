@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/podperson/podpersontest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -259,6 +261,34 @@ func TestTheBrokerMovesOnlyAnAttestedLegacySession(t *testing.T) {
 				}
 			} else if exists {
 				t.Errorf("prior_registration = %v; want no field", got)
+			}
+			if row.keyed {
+				read := url.Values{}
+				for key, values := range form {
+					read[key] = values
+				}
+				read.Set("scope", oauthwire.ScopeRead)
+				status, body := destination.exchange(t, read)
+				requireHandoverToken(t, status, body)
+				stored := func(table string, withPrior bool) int {
+					t.Helper()
+					var n int
+					if err := db.QueryRow(t.Context(), `select count(*) from `+table+`
+						where request #>> '{session,extra,session}' = $1 and (not $2 or request #> '{session,extra}' ? 'prior_registration')`,
+						name, withPrior).Scan(&n); err != nil {
+						t.Fatal(err)
+					}
+					return n
+				}
+				if stored("oauth_access_tokens", true) == 0 {
+					t.Fatal("the write token's stored claims hold no prior_registration, so the read token's check below could not see one")
+				}
+				if stored("oauth_narrowed_access_tokens", false) == 0 {
+					t.Fatal("found no stored read token for the moved session")
+				}
+				if n := stored("oauth_narrowed_access_tokens", true); n != 0 {
+					t.Errorf("%d stored read tokens hold prior_registration; want none", n)
+				}
 			}
 			if oldFormReady {
 				status, body := oldTrade(t, name)
