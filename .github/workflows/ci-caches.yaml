@@ -848,7 +848,11 @@ jobs:
         if: runner.os == 'Linux' && runner.arch == 'X64'
         env:
           LEGION_BASE_SHA: ${{ github.sha }}
-        run: bazel build --config=ci --nobuild @pmdoc_base_proxy//:proxy
+        run: |
+          snapshots="$(mktemp -d "$RUNNER_TEMP/pmdoc-base.XXXXXX")/snapshots"
+          python3 bazel/stage-change-base.py --fetch-missing-blobs --repository pmdoc_base_modules \
+            "$LEGION_BASE_SHA" "$snapshots"
+          LEGION_BASE_SNAPSHOTS="$snapshots" bazel build --config=ci --nobuild @pmdoc_base_proxy//:proxy
       # setup-bazel's path, outside the runner's work directory: a container job's restore hashes
       # this same string into the entry's version, where it would see runner.temp as /__w/_temp/...
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
