@@ -299,11 +299,16 @@ private theorem capturedAuthorIsNative {s t : RuleRunner.State} {p event e key i
 
 /-- A stored ticket keeps the stamp of its actual native authoring edge.
 The row at that edge supplies the lower bound on any later mode epoch. -/
-theorem storedTicketHasNativeStamp (r : Runner Original) (input : InputTrace)
+theorem storedTicketHasOwnedNativeStamp (r : Runner Original) (input : InputTrace)
     (boot : Boots r) (causal : CausalInputs r input) (sample id : Nat) (ticket : StartClock)
     (stored : (timed (r.state sample)).starts id = some ticket) :
     ∃ authored < sample, ∃ row,
       (world (r.state authored)).dispatch.issues ticket.key.issue = some row ∧
+      RuleRunner.nativeDeciderOwns (r.state authored).native.drain (timed (r.state authored)) ticket.key ∧
+      StartWritten r authored id ticket ∧
+      ((r.state authored).native.drain.rows ticket.key.issue).effects (.start, id) = none ∧
+      ((r.state (authored + 1)).native.drain.rows ticket.key.issue).effects (.start, id) =
+        some ⟨id, .start, .a2, row.modeEpoch⟩ ∧
       row.modeEpoch = (project r input).attemptMode id ∧
       ((r.state sample).native.drain.rows ticket.key.issue).effects (.start, id) =
         some ⟨id, .start, .a2, row.modeEpoch⟩ := by
@@ -320,16 +325,43 @@ theorem storedTicketHasNativeStamp (r : Runner Original) (input : InputTrace)
   have edge := r.nativeStepAt authored _ rfl (by intro _ sender; rw [sender] at label; cases label)
   have uniform : r.policy authored = Original := by simp [Runner.policy]
   rw [uniform] at edge
-  obtain ⟨current, shown, _, mode, _⟩ := capturedAuthorIsNative config edge label selection
+  have owns := capturedAuthorIsNative config edge label selection
+  have authorMode := owns
+  obtain ⟨current, shown, _, mode, _⟩ := authorMode
   have identity := Option.some.inj (shown.symm.trans found)
   subst current
   have typed : NativeDrain.issueMode row = .a2 := by simp [NativeDrain.issueMode, mode]
+  have queued : NativeDrain.captureQueue (r.state authored).native.drain
+      (timed (r.state authored)) (timed (r.state (authored + 1))) e ticket.key.issue (.start, id) =
+        some ⟨id, .start, .a2, row.modeEpoch⟩ := by
+    rcases selection with rfl | rfl <;>
+      change (if decide (id = id ∧ ticket.key.issue = ticket.key.issue ∧
+          (timed (r.state authored)).starts id = none) &&
+        ((timed (r.state (authored + 1))).starts id).any (fun t => decide (t.key = ticket.key)) then
+        ((world (r.state authored)).dispatch.issues ticket.key.issue).map
+          (fun x => (⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect)) else none) = _
+    all_goals simp [found, written.1, written.2.1, typed]
+  have fresh := ((edge.captureEdge enabled label).1.2.1 ticket.key.issue (.start, id) _ queued).2.1
   rw [typed] at stamp
   have saved := R9.queuedEffectPersists r (authored + 1) ticket.key.issue (.start, id)
     ⟨id, .start, .a2, row.modeEpoch⟩ stamp sample (Nat.succ_le_of_lt earlier)
   have boundaryStamp := Ownership.projectedAuthorStamp r input authored id ticket row written found
     (fun j other recorded => (R9A.startWrittenUnique r authored j id ticket other written recorded).1.symm)
-  exact ⟨authored, earlier, row, found, boundaryStamp.symm, saved⟩
+  exact ⟨authored, earlier, row, found, owns, written, fresh, stamp, boundaryStamp.symm, saved⟩
+
+#print axioms storedTicketHasOwnedNativeStamp
+
+theorem storedTicketHasNativeStamp (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (sample id : Nat) (ticket : StartClock)
+    (stored : (timed (r.state sample)).starts id = some ticket) :
+    ∃ authored < sample, ∃ row,
+      (world (r.state authored)).dispatch.issues ticket.key.issue = some row ∧
+      row.modeEpoch = (project r input).attemptMode id ∧
+      ((r.state sample).native.drain.rows ticket.key.issue).effects (.start, id) =
+        some ⟨id, .start, .a2, row.modeEpoch⟩ := by
+  obtain ⟨authored, earlier, row, found, _, _, _, _, stamp, saved⟩ :=
+    storedTicketHasOwnedNativeStamp r input boot causal sample id ticket stored
+  exact ⟨authored, earlier, row, found, stamp, saved⟩
 
 #print axioms storedTicketHasNativeStamp
 
@@ -525,7 +557,7 @@ theorem freshPairedAtCoveredConclusion (r : Runner Original)
 
 #print axioms freshPairedAtCoveredConclusion
 
-private theorem noPendingAfterExactTicketExit (r : Runner Original) (boot : Boots r) {n id : Nat}
+theorem noPendingAfterExactTicketExit (r : Runner Original) (boot : Boots r) {n id : Nat}
     {ticket : StartClock} (stored : (timed (r.state n)).starts id = some ticket)
     (ended : ¬ (timed (r.state n)).pending id ticket) :
     ∀ m ≥ n, ∀ actual, ¬ (timed (r.state m)).pending id actual := by
@@ -541,6 +573,8 @@ private theorem noPendingAfterExactTicketExit (r : Runner Original) (boot : Boot
   obtain ⟨next, still, never⟩ := R9A.nonpendingAttemptNeverPending r n id attempt found settled m later
   have same := Option.some.inj (still.symm.trans pending.2.2)
   exact never (congrArg Attempt.phase same)
+
+#print axioms noPendingAfterExactTicketExit
 
 private theorem ticketUnprotectedInDrain (s : RuleRunner.State) (id : Nat) (ticket : StartClock)
     (stored : s.fleet.starts id = some ticket) {old target : OpaqueModeDrain.Mode}

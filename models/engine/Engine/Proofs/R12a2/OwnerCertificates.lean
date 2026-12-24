@@ -11,19 +11,19 @@ import Engine.Proofs.R12a2.Originals
 
 namespace Engine.V7.Contracts.Proofs.R12a2
 
-theorem row09OfLiveDelivery (live : CertifiedOriginal Temporal LiveDelivery) :
+theorem row09 :
     CertifiedOriginal Temporal GrantProgress ∧
       r12_09_staleGrant { admission := .ignoresGrantRevision } ∧ r12_09_lastSlot := by
   have safe : CertifiedOriginal Temporal GrantSafe :=
     fun r input boot causal _ => Engine.V7.Proofs.R12b.originalGrantSafe r boot input causal.1
-  have original := originalGrantOfR9 (R9A.r9AOfLiveDelivery live) R9.certifiedR9B safe
+  have original := originalGrantOfR9 R9A.certifiedR9A R9.certifiedR9B safe
   exact ⟨original, staleGrantOfOriginal original, lastSlotOfGrantProgress original⟩
 
-theorem row11OfLiveDelivery (live : CertifiedOriginal Temporal LiveDelivery) :
+theorem row11 :
     CertifiedOriginal Temporal SessionRecovery ∧ r12_11_exhaustedArchitect ∧
       r12_11_childFailure { parent := .dropsChildFailureDuty } ∧
       r12_11_readyThenTimeout { fleet := .ignoresReadyPriority } := by
-  have original := originalRecoveryOfR9 (R9A.r9AOfLiveDelivery live) R9.certifiedR9B
+  have original := originalRecoveryOfR9 R9A.certifiedR9A R9.certifiedR9B
   exact ⟨original, ArchitectExhaustion.exhaustedArchitectOfOriginal original,
     ChildFailure.childFailureOfOriginal original, readyThenTimeoutOfSessionRecovery original⟩
 
@@ -39,8 +39,8 @@ theorem row13 : CertifiedOriginal Temporal ReleaseProgress ∧
   ⟨certifiedReleaseProgress, undrainedPauseOfReleaseProgress certifiedReleaseProgress,
     repeatedReleaseOfOriginal certifiedReleaseProgress, staleCompletionControlOfReleaseProgress certifiedReleaseProgress⟩
 
-#print axioms row09OfLiveDelivery
-#print axioms row11OfLiveDelivery
+#print axioms row09
+#print axioms row11
 #print axioms certifiedReleaseProgress
 #print axioms row13
 

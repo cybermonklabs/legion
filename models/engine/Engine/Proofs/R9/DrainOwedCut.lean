@@ -168,9 +168,7 @@ private def childLinked (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := parentCreated merge
   let w := world s
   captureBase s (.engine (.engine (.reparented 0))) { fleet s with
-    engine := { (fleet s).engine with world := { w with dispatch := { w.dispatch with
-      parents := put w.dispatch.parents 0 (some 1)
-      issues := put w.dispatch.issues 0 (some linkedChild) } } } }
+    engine := { (fleet s).engine with world := { w with dispatch := w.dispatch.reparentIssue 0 1 fencedChild } } }
 
 private theorem childLinkedStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (parentCreated merge) .dispatch (.fleet (worldEvent (.reparented 0))) (childLinked merge) := by
@@ -185,7 +183,7 @@ private theorem childLinkedStep (merge : OpaqueMerge.State) :
     have eq : fencedChild = existing := Option.some.inj known
     subst existing
     exact ⟨linkedChild, rfl, rfl, rfl⟩
-  · exact ⟨existing, by simpa [put, same] using known, rfl, rfl⟩
+  · exact ⟨existing, by simpa [Dispatch.reparentIssue, put, same] using known, rfl, rfl⟩
 
 private noncomputable def cascade (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := childLinked merge
