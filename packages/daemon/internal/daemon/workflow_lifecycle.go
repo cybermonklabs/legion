@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -40,7 +41,8 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	servesNone := len(w.repositories.liveNames()) == 0
 	spec := intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
-		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
+		ControllerReports: true,
+		WatchedWorkflows:  cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
 		NakDelay: time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow}, KeptSweepTicks: w.keptSweepTicks,
 		ReviewPermission:  w.reviewerCanWrite,
@@ -139,6 +141,12 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (w *workflowRuntime) run(ctx context.Context) error {
+	if err := w.outbox.settleHeldControllerTodos(pg.Worker(ctx, pg.ClassSupervise)); err != nil {
+		if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return fmt.Errorf("settle old held controller todo rows: %w", err)
+	}
 	group, running := errgroup.WithContext(ctx)
 	group.Go(func() error {
 		if err := w.consumers.Run(pg.Worker(running, pg.ClassSupervise), w.consumerHandlers()...); err != nil {
@@ -169,7 +177,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		w.tickController(pg.Worker(running, pg.ClassSupervise))
+		w.tickReconcile(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {

@@ -66,7 +66,7 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 			Tree: child, Parent: record.ParentOf(child), Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "C", LastDispatchSeq: 20})
 		want := putCopyRowAt10(t, pool, member)
 
-		if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "tick", intake.ControllerTick{},
+		if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "tick", intake.ReconcileTick{},
 			blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission); err != nil {
 			t.Fatalf("ApplyFact tick: %v", err)
 		}

@@ -31,6 +31,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+<<<<<<< HEAD
+||||||| 74d3
+// stopTickInterval is how often the daemon of the stop's tests applies its controller tick, which
+// is one admission pass each (workflowRuntime.tickController). They drive the daemon's own
+// ticks rather than applying a ControllerTick of their own, as boot_slots_test.go and
+// hold_place_test.go do, because what each test reads is what the outbox did with the rows a pass
+// wrote: a pass of the test's own writes through a store that wakes no outbox lane, so a row it
+// wrote would wait up to one outbox lease (30 seconds) before the daemon ran it, while a row the
+// daemon's own pass writes wakes its lane at the commit. The tick's period is the whole wait in
+// these tests, so it is short; no other timer of the daemon is armed anywhere near as soon.
+=======
+// wrote would wait up to one outbox lease (30 seconds) before the daemon ran it, while a row the
+// daemon's own pass writes wakes its lane at the commit. The tick's period is the whole wait in
+// these tests, so it is short; no other timer of the daemon is armed anywhere near as soon.
+>>>>>>> e25
 const stopTickInterval = 20 * time.Millisecond
 
 func stoppedWorkerDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *fake.Runtime) {
@@ -47,6 +62,17 @@ func stoppedWorkerDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *
 	return pool, cfg, o, rt
 }
 
+<<<<<<< HEAD
+||||||| 74d3
+// controllerTicks is how many controller ticks this database has recorded. Each tick's event id
+// is its own — the project, the boot and the tick's time — and every one of them is applied under
+// the source `controller` (workflowRuntime.applyControllerTick), so counting the rows of that
+// source counts the admission passes the daemon has actually made, across a restart as well.
+=======
+// controllerTicks is how many controller ticks this database has recorded. Each tick's event id
+// is its own — the project, the boot and the tick's time — and every one of them is applied under
+// source counts the admission passes the daemon has actually made, across a restart as well.
+>>>>>>> e25
 func controllerTicks(t *testing.T, pool *store.Pool) int {
 	t.Helper()
 	var ticks int

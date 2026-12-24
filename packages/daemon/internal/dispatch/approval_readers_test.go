@@ -25,6 +25,14 @@ var updateApprovalReads = flag.Bool("update", false, "rewrite packages/contracts
 
 var approvalReaderFixtures = filepath.Join("..", "..", "..", "contracts", "fixtures", "approval-readers")
 
+<<<<<<< HEAD
+||||||| parent of bed01cc66cf0 (fix(legion): stop sending board wakes to the controller (INFRA-9487))
+// carriedReason is the reason Dispatch wrote on the approval it carried to version 3 of the
+// captured notes. CarriesVersion, not these words, identifies the carry.
+=======
+// carriedReason is the reason Dispatch wrote on the approval it carried to version 3 of the
+// captured notes. Dispatch identifies the carry by carries_version, never by these words.
+>>>>>>> bed01cc66cf0 (fix(legion): stop sending board wakes to the controller (INFRA-9487))
 const carriedReason = "Carried forward from the approval of version 1: this version's text is that version's, unchanged."
 
 func approvalReaderAnswers(t *testing.T, name string) map[string]json.RawMessage {

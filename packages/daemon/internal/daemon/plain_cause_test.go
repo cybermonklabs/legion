@@ -22,6 +22,13 @@ import (
 type toldNotice struct {
 	outbox, kind string
 	failure      *record.NoticeFailure
+<<<<<<< HEAD
+||||||| 74d3
+	reason       string
+	inReason     bool
+=======
+	reason       string
+>>>>>>> e25
 }
 
 func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) {
@@ -100,6 +107,20 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 					t.Errorf("notice %d is a %s %s, want a %s %s", i, got.outbox, got.kind, want.outbox, want.kind)
 					continue
 				}
+<<<<<<< HEAD
+||||||| 74d3
+				if want.inReason {
+					if got.failure != nil || !strings.Contains(got.reason, death) {
+						t.Errorf("the %s %s carries the failure %+v and the reason %q, want no failure record and %q in the reason",
+							got.outbox, got.kind, got.failure, got.reason, death)
+					}
+					continue
+				}
+=======
+				if strings.Contains(got.reason, death) {
+					t.Errorf("the %s %s repeats the structured death evidence in its reason %q", got.outbox, got.kind, got.reason)
+				}
+>>>>>>> e25
 				if got.failure == nil || got.failure.Death != death {
 					t.Errorf("the %s %s carries the failure %+v, want failure.death %q", got.outbox, got.kind, got.failure, death)
 				}

@@ -113,6 +113,7 @@ type Config struct {
 	Projects                    map[string]Project
 	Gates                       Gates
 	GitHubApps                  GitHubApps
+<<<<<<< HEAD
 	Linger                      time.Duration
 	ProductionCheckBound        time.Duration
 	PodUpdateGrace              time.Duration
@@ -141,6 +142,341 @@ type Config struct {
 	ConsumerNames               consumernames.Mode
 	Hooks                       []Hook
 	Warnings                    []string
+||||||| parent of bed01cc66cf0 (fix(legion): stop sending board wakes to the controller (INFRA-9487))
+	// Linger is how long a finished tree keeps its workspace before it closes (`linger_hours`).
+	Linger time.Duration
+	// ProductionCheckBound is how long a merged issue's production check stays open from its
+	// opening before its last look (`production_check_hours`, 14 days by default): the check's
+	// bound_at is its open plus this, and the look that starts there is the last one, told that
+	// the bound is up. Nothing waits on a deploy: a look is due at the moment the checking agent
+	// named for itself, at the retry of a look nobody reported, or at this bound.
+	ProductionCheckBound time.Duration
+	// PodUpdateGrace is how long a pod's update round waits for its roles after it opens
+	// (`pod_update_grace_minutes`, thirty minutes by default): an answer from every role the round
+	// asks ends the round before it once no turn runs and no claim's activity report holds it
+	// (internal/daemon's roundEnd.holding), and no answer, turn or background work holds the round
+	// past it. It is a decimal number of minutes, as `worker_silence_minutes` is, so a live proof
+	// can drive the bound inside one run.
+	PodUpdateGrace time.Duration
+	// StalledTreeNotice bounds the stalled-tree notice (`stalled_tree_notice_hours`, six hours by
+	// default, a decimal number of hours as `production_check_hours` is): when a tree this daemon
+	// runs has been quiet for longer than this and nothing of it is at work, the daemon tells the
+	// project's controller once for that tree, unless the tree waits by design (admit's
+	// tellStalledTrees, dispatch://INFRA-2560 R5). The quiet time and the work are what
+	// `record.QuietTrees` measures — the tree's own now less the newest movement of its root, of
+	// the issues under it the workflow still runs and of those issues' claims' steps — and it is
+	// the one measure both the admission pass and the
+	// state read, so a notice and a reported quiet time can never disagree. The pass that sends
+	// the notice is the admission pass (admit's tellStalledTrees), which reads this key on every
+	// pass it makes and tells the controller once for each stall: the root it names carries the
+	// movement it was told for, and the tree is told again only once it moves past that mark.
+	//
+	// No value turns the notice off: readHours refuses zero here as it does for every key in
+	// hours, and a deployment told about more trees than it wants to read raises the number, to
+	// 596 hours at most. Six is the default because a tree between two turns is quiet for minutes
+	// rather than hours, so a tree still quiet after six has stopped rather than paused.
+	StalledTreeNotice time.Duration
+	// WorkerSilence is how long a phase worker's last recorded step may be in the past before the
+	// daemon reads that worker as one nothing will prompt and sends it its phase's task again
+	// (`worker_silence_minutes`, thirty minutes by default): workflow.SilentPhaseWorker takes it as
+	// the bound it judges a worker that is up, between turns and holding no task by. The key is a
+	// number of minutes rather than of hours because the bound is tens of minutes (readMinutes),
+	// and no deployment may set it under its floor (minWorkerSilence, checkWorkerSilence).
+	WorkerSilence time.Duration
+	// WorkerBackground is the age that triggers an architect notice for background work a session
+	// has reported running in every report since it began (supervise.Claim's
+	// ActivityBackgroundSince) (`worker_background_hours`, default four hours). The notice does not
+	// prompt a worker. The key must exceed WorkerSilence.
+	WorkerBackground time.Duration
+	// PodUpdateMaxOpenRounds is how many issues may hold an open pod-update round at once
+	// (`pod_update_max_open_rounds`), and PodUpdateRoundsPerMinute how many rounds one sweep may
+	// open in a minute (`pod_update_rounds_per_minute`). Both are pointers because a file that
+	// leaves the key out asks for no limit at all, which no number says: there is no default to
+	// fall back on, and nil is how a sweep reads "open as many as the fleet needs".
+	PodUpdateMaxOpenRounds   *int
+	PodUpdateRoundsPerMinute *int
+	// ControllerWakeInterval is the period of the daemon's `tick` controller wake
+	// (`controller_wake_interval_seconds`, an hour by default); when a tick wakes the controller is
+	// admission's rule (admit.Admission.wakeController and its callers). The same tick runs the
+	// workflow's status repair (workflow.Engine.correctStatuses), so this period is also how long
+	// an issue's Dispatch status can stand wrong before the daemon puts it back: an operator who
+	// raises it to quiet the controller slows that repair by as much.
+	ControllerWakeInterval time.Duration
+	// ControllerLaunch is who launches the project's controller (`controller`): the operator unless
+	// the file says the daemon does.
+	ControllerLaunch ControllerLaunch
+	// ControllerP0 is `controller_p0`: whether the daemon publishes the registered controller's
+	// session to Dispatch, where it lets that session's broker credential make work of the project
+	// P0 with no `p0` scope (internal/daemon's publishProjectController). Off by default, and then
+	// each publication clears the binding, so Dispatch refuses the controller's P0 write as any
+	// other role's. Only a daemon under DispatchTokenBroker publishes at all: under the shared token
+	// the key changes nothing, which the loader warns of (resolveControllerP0).
+	ControllerP0 bool
+	// ControllerTurnBound is `controller_turn_bound_minutes`: how long a turn of the daemon's own
+	// controller (`controller: daemon`) may stay open before its keeper ends that launch, whether
+	// or not steps still arrive in the turn, and counts the end against the session
+	// (internal/daemon's controllerKeeper, dispatch://INFRA-2045 R2). Ninety minutes by default,
+	// above every turn of a measured week of INFRA's controller but one (defaultControllerTurnBound);
+	// 0 turns the rule off.
+	ControllerTurnBound time.Duration
+	// ControllerSessionMaxAge is `controller_session_max_age_hours`: how old the session of the
+	// daemon's own controller may grow, read from its id (a UUIDv7), before a relaunch the daemon
+	// makes of it starts a fresh session in its place (supervise.Deps.ControllerSessionMaxAge,
+	// dispatch://INFRA-2045 R3); the daemon stops no live controller for it. Seventy-two hours by
+	// default (defaultControllerSessionMaxAge); 0 turns the rule off.
+	ControllerSessionMaxAge time.Duration
+	// Capabilities is the `capabilities` block; the zero value with none.
+	Capabilities Capabilities
+	// Roles is `roles`: the roles the deployment defines of its own, in the file's order, each
+	// with its type, prompt file, model and GitHub App (Role); nil while the file defines none.
+	Roles []Role
+	// RoleTypes is `role_types`: the types of a step the deployment adds to Legion's five, in the
+	// file's order; nil while the file names none.
+	RoleTypes []plan.Type
+	// WorkerBackends is `worker_backends`: the phase-worker roles that run on a backend other than
+	// Oh My Pi, by role; a role it leaves out runs on Oh My Pi (BackendFor).
+	WorkerBackends map[claim.Role]runtime.Backend
+	// Answers is the `answers` block, settled: the model loop that answers a question to an agent
+	// that is not running, from its own conversation. Nil while the loop is off: the file sets no
+	// block, or sets one that names no model provider or no conversation store its runtime needs,
+	// or sets one beside `dispatch_token_broker: true`, and the loader then adds the warning that
+	// says why (resolveAnswers). The daemon then answers nothing, as before the block existed.
+	Answers *Answers
+	// RoleConfigFiles is `role_config_files`: the Oh My Pi settings overlays one role names in its
+	// PI_CONFIG_FILES and no other role does, by role, each after the overlays every role names
+	// (runtime.tmux.pi_config_files, or runtime.kubernetes.pod.env's PI_CONFIG_FILES); a role it
+	// leaves out names those alone. Nil while the file names none.
+	RoleConfigFiles map[claim.Role][]string
+	// RolePromptFiles is `role_prompt_files`: replacements for built-in step role job text.
+	// Paths are resolved against legion.yaml. Nil while the file names none.
+	RolePromptFiles map[claim.Role]RolePromptFile
+	// Models is `models`: the models the file lists, in the file's order; nil while the file names
+	// none. The models a role an owner's plan defines may name are ListedModels: these, then the
+	// model of each role of `roles` that they do not name.
+	Models []string
+	// WorkerStallBackstops is `worker_stall_backstop_hours`: how long after a role's recorded
+	// last step the daemon ends the turn that step belongs to itself, by role, 0 being the
+	// backstop off for that role (INFRA-1274). A role the file leaves out is not here and runs
+	// on its own ladder's length (StallBackstopFor); nil while the file names none.
+	WorkerStallBackstops map[claim.Role]time.Duration
+	// StallLimits are the worker stall-watch numbers this daemon's own environment sets, which
+	// it passes on to every session it starts. They are no legion.yaml key: the daemon holds
+	// them because the floor under WorkerStallBackstops is computed from them.
+	StallLimits StallLimits
+	// RepositoryRenames is `repository_renames`: the repository pairs this deployment treats as
+	// one repository wherever a name is compared, because a repository moved while Legion's
+	// records keep the name each was written under. The zero value, which answers as
+	// strings.EqualFold does, while the file configures none.
+	RepositoryRenames ghrepo.Renames
+	// PrepushRepositories is `prepush_repositories`: the repository URLs a push from a Legion pod
+	// runs the push step for, which the Kubernetes runtime writes into every role's gh bundle
+	// (ghconfig.PrepushRepositoriesFile), in file order and as written. Empty, which trusts no
+	// repository, while the file names no key or writes `prepush_repositories: []`.
+	PrepushRepositories []string
+	// LeakCheck is `leak_check`, or leakguard.RepositoryVar and leakguard.ManifestVar in the
+	// daemon's environment, which the file's members override one by one: the repository the
+	// deployment's shared public leak check is read from and the check's manifest digest
+	// (leakguard.Manifest). The zero Setting is a deployment that runs no shared leak check of its
+	// own (resolveLeakCheck).
+	LeakCheck leakguard.Setting
+	// ConsumerNames is `consumer_names`: how the daemon names its durable consumers. An absent key,
+	// one with no value (null) and `fixed` are the fixed names legion-go-<project>-<kind>, and
+	// `fresh` a fresh physical name at each creation behind the selection record of
+	// intake_consumers (intake.ConsumerSpec.Names). Any other value refuses the load, naming it, an
+	// empty string included: only an absent key or one with no value is the default. The listener
+	// reads its own choice from ENVOY_CONSUMER_NAMES; the daemon reads its settings from this file
+	// alone, and never that variable.
+	ConsumerNames consumernames.Mode
+	// Hooks is `hooks`: the deployment's own prompts, each put in front of named roles every
+	// Every moves back of the moves it selects. DefaultHooks() while the file names no key, and
+	// empty where it writes `hooks: []`, which runs none. A `prompt_file` is resolved against
+	// this file's directory and kept as a path: boot reads the words (ReadHookPrompt).
+	Hooks []Hook
+	// Warnings are what the loader has to say to the operator and nothing the daemon runs on, in
+	// file order; empty for a file that raises none. One line names each key the file carries that
+	// this daemon accepts and reads nothing from (warnedKeys, readKeys), and one each place
+	// a project still sets such a key (readProject's `deploys`): the key is accepted and warned
+	// about rather than refused, since the deployment that writes it releases on its own schedule
+	// (docs/solutions/envoy/a-setting-another-repositorys-deployment-sets-is-removed-in-two-releases-pr2674.md).
+	// After them comes the line of `controller_p0: true` beside a shared Dispatch token, where the
+	// file sets it (controllerP0WithoutBroker), then at most one: the line saying the answer loop
+	// is off because the file sets `answers` beside `dispatch_token_broker: true`
+	// (answersOffUnderBroker), or names no model provider (answersOffWithNoProvider) or, naming
+	// one, no connection to the conversation store (answersOff). Under the broker it is the broker
+	// line alone; when both of the others are missing it is the provider line alone, which then
+	// names both (resolveAnswers); the loader settles `answers` only once it has read every key.
+	// Last comes one line for each reason a project's `default_steps` leave the task `default` with
+	// a step of the type implementation that no step attests, the projects in key order
+	// (checkDefaultSteps): the loader takes such steps, and a later release refuses them.
+	// `legion start` logs each before any other work this boot does with the configuration, and
+	// `legion config check` prints each right after its OK line, so an operator reads the
+	// same sentence either way.
+	Warnings []string
+=======
+	// Linger is how long a finished tree keeps its workspace before it closes (`linger_hours`).
+	Linger time.Duration
+	// ProductionCheckBound is how long a merged issue's production check stays open from its
+	// opening before its last look (`production_check_hours`, 14 days by default): the check's
+	// bound_at is its open plus this, and the look that starts there is the last one, told that
+	// the bound is up. Nothing waits on a deploy: a look is due at the moment the checking agent
+	// named for itself, at the retry of a look nobody reported, or at this bound.
+	ProductionCheckBound time.Duration
+	// PodUpdateGrace is how long a pod's update round waits for its roles after it opens
+	// (`pod_update_grace_minutes`, thirty minutes by default): an answer from every role the round
+	// asks ends the round before it once no turn runs and no claim's activity report holds it
+	// (internal/daemon's roundEnd.holding), and no answer, turn or background work holds the round
+	// past it. It is a decimal number of minutes, as `worker_silence_minutes` is, so a live proof
+	// can drive the bound inside one run.
+	PodUpdateGrace time.Duration
+	// StalledTreeNotice bounds the stalled-tree notice (`stalled_tree_notice_hours`, six hours by
+	// default, a decimal number of hours as `production_check_hours` is): when a tree this daemon
+	// runs has been quiet for longer than this and nothing of it is at work, the daemon tells the
+	// project's controller once for that tree, unless the tree waits by design (admit's
+	// tellStalledTrees, dispatch://INFRA-2560 R5). The quiet time and the work are what
+	// `record.QuietTrees` measures — the tree's own now less the newest movement of its root, of
+	// the issues under it the workflow still runs and of those issues' claims' steps — and it is
+	// the one measure both the admission pass and the
+	// state read, so a notice and a reported quiet time can never disagree. The pass that sends
+	// the notice is the admission pass (admit's tellStalledTrees), which reads this key on every
+	// pass it makes and tells the controller once for each stall: the root it names carries the
+	// movement it was told for, and the tree is told again only once it moves past that mark.
+	//
+	// No value turns the notice off: readHours refuses zero here as it does for every key in
+	// hours, and a deployment told about more trees than it wants to read raises the number, to
+	// 596 hours at most. Six is the default because a tree between two turns is quiet for minutes
+	// rather than hours, so a tree still quiet after six has stopped rather than paused.
+	StalledTreeNotice time.Duration
+	// WorkerSilence is how long a phase worker's last recorded step may be in the past before the
+	// daemon reads that worker as one nothing will prompt and sends it its phase's task again
+	// (`worker_silence_minutes`, thirty minutes by default): workflow.SilentPhaseWorker takes it as
+	// the bound it judges a worker that is up, between turns and holding no task by. The key is a
+	// number of minutes rather than of hours because the bound is tens of minutes (readMinutes),
+	// and no deployment may set it under its floor (minWorkerSilence, checkWorkerSilence).
+	WorkerSilence time.Duration
+	// WorkerBackground is the age that triggers an architect notice for background work a session
+	// has reported running in every report since it began (supervise.Claim's
+	// ActivityBackgroundSince) (`worker_background_hours`, default four hours). The notice does not
+	// prompt a worker. The key must exceed WorkerSilence.
+	WorkerBackground time.Duration
+	// PodUpdateMaxOpenRounds is how many issues may hold an open pod-update round at once
+	// (`pod_update_max_open_rounds`), and PodUpdateRoundsPerMinute how many rounds one sweep may
+	// open in a minute (`pod_update_rounds_per_minute`). Both are pointers because a file that
+	// leaves the key out asks for no limit at all, which no number says: there is no default to
+	// fall back on, and nil is how a sweep reads "open as many as the fleet needs".
+	PodUpdateMaxOpenRounds   *int
+	PodUpdateRoundsPerMinute *int
+	ControllerWakeInterval time.Duration
+	// ControllerLaunch is who launches the project's controller (`controller`): the operator unless
+	// the file says the daemon does.
+	ControllerLaunch ControllerLaunch
+	// ControllerP0 is `controller_p0`: whether the daemon publishes the registered controller's
+	// session to Dispatch, where it lets that session's broker credential make work of the project
+	// P0 with no `p0` scope (internal/daemon's publishProjectController). Off by default, and then
+	// each publication clears the binding, so Dispatch refuses the controller's P0 write as any
+	// other role's. Only a daemon under DispatchTokenBroker publishes at all: under the shared token
+	// the key changes nothing, which the loader warns of (resolveControllerP0).
+	ControllerP0 bool
+	// ControllerTurnBound is `controller_turn_bound_minutes`: how long a turn of the daemon's own
+	// controller (`controller: daemon`) may stay open before its keeper ends that launch, whether
+	// or not steps still arrive in the turn, and counts the end against the session
+	// (internal/daemon's controllerKeeper, dispatch://INFRA-2045 R2). Ninety minutes by default,
+	// above every turn of a measured week of INFRA's controller but one (defaultControllerTurnBound);
+	// 0 turns the rule off.
+	ControllerTurnBound time.Duration
+	// ControllerSessionMaxAge is `controller_session_max_age_hours`: how old the session of the
+	// daemon's own controller may grow, read from its id (a UUIDv7), before a relaunch the daemon
+	// makes of it starts a fresh session in its place (supervise.Deps.ControllerSessionMaxAge,
+	// dispatch://INFRA-2045 R3); the daemon stops no live controller for it. Seventy-two hours by
+	// default (defaultControllerSessionMaxAge); 0 turns the rule off.
+	ControllerSessionMaxAge time.Duration
+	// Capabilities is the `capabilities` block; the zero value with none.
+	Capabilities Capabilities
+	// Roles is `roles`: the roles the deployment defines of its own, in the file's order, each
+	// with its type, prompt file, model and GitHub App (Role); nil while the file defines none.
+	Roles []Role
+	// RoleTypes is `role_types`: the types of a step the deployment adds to Legion's five, in the
+	// file's order; nil while the file names none.
+	RoleTypes []plan.Type
+	// WorkerBackends is `worker_backends`: the phase-worker roles that run on a backend other than
+	// Oh My Pi, by role; a role it leaves out runs on Oh My Pi (BackendFor).
+	WorkerBackends map[claim.Role]runtime.Backend
+	// Answers is the `answers` block, settled: the model loop that answers a question to an agent
+	// that is not running, from its own conversation. Nil while the loop is off: the file sets no
+	// block, or sets one that names no model provider or no conversation store its runtime needs,
+	// or sets one beside `dispatch_token_broker: true`, and the loader then adds the warning that
+	// says why (resolveAnswers). The daemon then answers nothing, as before the block existed.
+	Answers *Answers
+	// RoleConfigFiles is `role_config_files`: the Oh My Pi settings overlays one role names in its
+	// PI_CONFIG_FILES and no other role does, by role, each after the overlays every role names
+	// (runtime.tmux.pi_config_files, or runtime.kubernetes.pod.env's PI_CONFIG_FILES); a role it
+	// leaves out names those alone. Nil while the file names none.
+	RoleConfigFiles map[claim.Role][]string
+	// RolePromptFiles is `role_prompt_files`: replacements for built-in step role job text.
+	// Paths are resolved against legion.yaml. Nil while the file names none.
+	RolePromptFiles map[claim.Role]RolePromptFile
+	// Models is `models`: the models the file lists, in the file's order; nil while the file names
+	// none. The models a role an owner's plan defines may name are ListedModels: these, then the
+	// model of each role of `roles` that they do not name.
+	Models []string
+	// WorkerStallBackstops is `worker_stall_backstop_hours`: how long after a role's recorded
+	// last step the daemon ends the turn that step belongs to itself, by role, 0 being the
+	// backstop off for that role (INFRA-1274). A role the file leaves out is not here and runs
+	// on its own ladder's length (StallBackstopFor); nil while the file names none.
+	WorkerStallBackstops map[claim.Role]time.Duration
+	// StallLimits are the worker stall-watch numbers this daemon's own environment sets, which
+	// it passes on to every session it starts. They are no legion.yaml key: the daemon holds
+	// them because the floor under WorkerStallBackstops is computed from them.
+	StallLimits StallLimits
+	// RepositoryRenames is `repository_renames`: the repository pairs this deployment treats as
+	// one repository wherever a name is compared, because a repository moved while Legion's
+	// records keep the name each was written under. The zero value, which answers as
+	// strings.EqualFold does, while the file configures none.
+	RepositoryRenames ghrepo.Renames
+	// PrepushRepositories is `prepush_repositories`: the repository URLs a push from a Legion pod
+	// runs the push step for, which the Kubernetes runtime writes into every role's gh bundle
+	// (ghconfig.PrepushRepositoriesFile), in file order and as written. Empty, which trusts no
+	// repository, while the file names no key or writes `prepush_repositories: []`.
+	PrepushRepositories []string
+	// LeakCheck is `leak_check`, or leakguard.RepositoryVar and leakguard.ManifestVar in the
+	// daemon's environment, which the file's members override one by one: the repository the
+	// deployment's shared public leak check is read from and the check's manifest digest
+	// (leakguard.Manifest). The zero Setting is a deployment that runs no shared leak check of its
+	// own (resolveLeakCheck).
+	LeakCheck leakguard.Setting
+	// ConsumerNames is `consumer_names`: how the daemon names its durable consumers. An absent key,
+	// one with no value (null) and `fixed` are the fixed names legion-go-<project>-<kind>, and
+	// `fresh` a fresh physical name at each creation behind the selection record of
+	// intake_consumers (intake.ConsumerSpec.Names). Any other value refuses the load, naming it, an
+	// empty string included: only an absent key or one with no value is the default. The listener
+	// reads its own choice from ENVOY_CONSUMER_NAMES; the daemon reads its settings from this file
+	// alone, and never that variable.
+	ConsumerNames consumernames.Mode
+	// Hooks is `hooks`: the deployment's own prompts, each put in front of named roles every
+	// Every moves back of the moves it selects. DefaultHooks() while the file names no key, and
+	// empty where it writes `hooks: []`, which runs none. A `prompt_file` is resolved against
+	// this file's directory and kept as a path: boot reads the words (ReadHookPrompt).
+	Hooks []Hook
+	// Warnings are what the loader has to say to the operator and nothing the daemon runs on, in
+	// file order; empty for a file that raises none. One line names each key the file carries that
+	// this daemon accepts and reads nothing from (warnedKeys, readKeys), and one each place
+	// a project still sets such a key (readProject's `deploys`): the key is accepted and warned
+	// about rather than refused, since the deployment that writes it releases on its own schedule
+	// (docs/solutions/envoy/a-setting-another-repositorys-deployment-sets-is-removed-in-two-releases-pr2674.md).
+	// After them comes the line of `controller_p0: true` beside a shared Dispatch token, where the
+	// file sets it (controllerP0WithoutBroker), then at most one: the line saying the answer loop
+	// is off because the file sets `answers` beside `dispatch_token_broker: true`
+	// (answersOffUnderBroker), or names no model provider (answersOffWithNoProvider) or, naming
+	// one, no connection to the conversation store (answersOff). Under the broker it is the broker
+	// line alone; when both of the others are missing it is the provider line alone, which then
+	// names both (resolveAnswers); the loader settles `answers` only once it has read every key.
+	// Last comes one line for each reason a project's `default_steps` leave the task `default` with
+	// a step of the type implementation that no step attests, the projects in key order
+	// (checkDefaultSteps): the loader takes such steps, and a later release refuses them.
+	// `legion start` logs each before any other work this boot does with the configuration, and
+	// `legion config check` prints each right after its OK line, so an operator reads the
+	// same sentence either way.
+	Warnings []string
+>>>>>>> bed01cc66cf0 (fix(legion): stop sending board wakes to the controller (INFRA-9487))
 }
 
 const (

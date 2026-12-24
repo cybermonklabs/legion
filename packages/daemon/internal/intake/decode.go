@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -82,15 +83,16 @@ type checksRefusal struct {
 var errIssueNameInNeitherForm = errors.New("issue event named in neither form of an issue's name")
 
 type envoyEnvelope struct {
-	EventID        string `json:"event_id"`
-	Source         string `json:"source"`
-	SourceEventID  string `json:"source_event_id"`
-	Topic          string `json:"topic"`
-	DedupeKey      string `json:"dedupe_key"`
-	IssuedAt       int64  `json:"issued_at"`
-	PayloadSummary string `json:"payload_summary"`
-	Payload        string `json:"payload"`
-	TraceID        string `json:"trace_id"`
+	EventID         string `json:"event_id"`
+	Source          string `json:"source"`
+	SourceEventID   string `json:"source_event_id"`
+	SourceDedupeKey string `json:"source_dedupe_key"`
+	Topic           string `json:"topic"`
+	DedupeKey       string `json:"dedupe_key"`
+	IssuedAt        int64  `json:"issued_at"`
+	PayloadSummary  string `json:"payload_summary"`
+	Payload         string `json:"payload"`
+	TraceID         string `json:"trace_id"`
 }
 
 func decodeMessage(subject, project string, repositories []ghrepo.Repository, links *linkIndex, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
@@ -105,7 +107,8 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return decodedMessage{}, fmt.Errorf("decode Envoy envelope: %w", err)
 	}
-	if err := envelope.valid(); err != nil {
+	report := strings.HasSuffix(subject, ".reports") && subject == controllerReportSubject(project)
+	if err := envelope.valid(!report); err != nil {
 		return decodedMessage{}, err
 	}
 
@@ -123,6 +126,24 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 			return decodedMessage{}, fmt.Errorf("the listener wake subject has envelope source %q", envelope.Source)
 		}
 		fact, err = decodeListenerWake(envelope.EventID, project, envelope.Payload)
+	case report:
+		if envelope.Source != "envoy" {
+			return decodedMessage{}, fmt.Errorf("the listener report subject has envelope source %q", envelope.Source)
+		}
+		role := claim.ControllerToken(strings.ToLower(project))
+		key := envelope.SourceDedupeKey
+		if _, _, valid := record.ParseOutboxKey(key); valid {
+			dedupe := envelope.DedupeKey
+			if strings.HasPrefix(dedupe, listenerwire.WithdrawalReportKeyPrefix) {
+				if dedupe == listenerwire.WithdrawalReportKey(string(role), key) {
+					fact = ControllerNoticeDeadLetter{Key: key}
+				}
+			} else if sequence, deadLetter := strings.CutPrefix(dedupe, "envoy.dead-letter."+string(role)+"."); deadLetter {
+				if seq, err := strconv.ParseUint(sequence, 10, 64); err == nil && seq != 0 {
+					fact = ControllerNoticeDeadLetter{Key: key}
+				}
+			}
+		}
 	case strings.HasPrefix(subject, subjectforms.IssueTopicPrefix):
 		if envelope.Source != "dispatch" {
 			return decodedMessage{}, fmt.Errorf("Dispatch subject has envelope source %q", envelope.Source)
@@ -160,7 +181,12 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 	if _, rank := fact.(ProjectUpdated); rank {
 		eventID = rankEventID(project, eventID)
 	}
-	return decodedMessage{Source: envelope.Source, EventID: eventID, EnvelopeID: envelope.EventID, Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
+	source := envelope.Source
+	if report {
+		source = "envoy-controller-report"
+		eventID = project + ":" + eventID + ":" + envelope.SourceDedupeKey
+	}
+	return decodedMessage{Source: source, EventID: eventID, EnvelopeID: envelope.EventID, Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
 		ForeignHead: foreign, IssueKey: issueKey, ProjectKey: projectKey, ClaimedSeq: claimedSeq}, nil
 }
 
@@ -168,7 +194,7 @@ func rankEventID(project, eventID string) string {
 	return "rank:" + project + ":" + eventID
 }
 
-func (e envoyEnvelope) valid() error {
+func (e envoyEnvelope) valid(jsonPayload bool) error {
 	switch {
 	case strings.TrimSpace(e.EventID) == "":
 		return fmt.Errorf("Envoy envelope has no event_id")
@@ -186,7 +212,7 @@ func (e envoyEnvelope) valid() error {
 		return fmt.Errorf("Envoy envelope has no payload_summary")
 	case strings.TrimSpace(e.TraceID) == "":
 		return fmt.Errorf("Envoy envelope has no trace_id")
-	case !json.Valid([]byte(e.Payload)):
+	case jsonPayload && !json.Valid([]byte(e.Payload)):
 		return fmt.Errorf("Envoy envelope payload is not JSON")
 	}
 	return nil
@@ -201,6 +227,9 @@ func (e envoyEnvelope) factID() string {
 
 const legionWakeSubject = "notifications.legion.wake"
 
+func controllerReportSubject(project string) string {
+	return "notifications.legion." + project + ".reports"
+}
 func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	var report struct {
 		Kind    string          `json:"kind"`
@@ -343,7 +372,7 @@ func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, wat
 		return decoded
 	}
 	decoded.EnvelopeID = envelope.EventID
-	if envelope.valid() != nil || envelope.Source != "dispatch" {
+	if envelope.valid(true) != nil || envelope.Source != "dispatch" {
 		return decoded
 	}
 	event, err := decodeForeignIssueEvent(key, []byte(envelope.Payload), watch)

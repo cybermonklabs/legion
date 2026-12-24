@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/natsgrant"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -62,12 +63,59 @@ const rigRunEnv = "LEGION_E2E_RUN"
 var rigListenerClient = &http.Client{Timeout: 10 * time.Second}
 
 type rigOptions struct {
+<<<<<<< HEAD
 	script              string
 	model               rigModel
 	dispatch            bool
 	listenerBinary      string
 	listenerEnv         []string
 	dispatchTokenFile   string
+||||||| 74d3
+	// script is the proof's entry script under scripts/e2e, which a rig missing an input names.
+	script string
+	// model is the model the proof runs on (rigModelFor): rigModelStandin for a proof whose claims
+	// must each do what it names, rigModelGateway for one that needs a real model's turns, and
+	// rigModelEither for one that passes on either.
+	model rigModel
+	// dispatch starts a scratch Dispatch that publishes its events on the rig's NATS, which every
+	// pane is told (DISPATCH_URL, DISPATCH_TOKEN_FILE). The daemon's own Dispatch stays the
+	// stand-in unless the proof points it there before it boots.
+	dispatch    bool
+	dispatchEnv []string
+	project     string
+	// A second project needs its own daemon and store, but receives through the same bus.
+	shared *rig
+	// listenerBinary replaces the pinned listener when the proof tests this checkout's listener.
+	listenerBinary string
+	// listenerEnv configures the listener process for the proof.
+	listenerEnv []string
+	// dispatchTokenFile names Dispatch's identity for calls to this run's listener.
+	dispatchTokenFile string
+	// listenerPublishDeny adds a NATS fault for a proof of a refused listener write.
+=======
+	// script is the proof's entry script under scripts/e2e, which a rig missing an input names.
+	script string
+	// model is the model the proof runs on (rigModelFor): rigModelStandin for a proof whose claims
+	// must each do what it names, rigModelGateway for one that needs a real model's turns, and
+	// rigModelEither for one that passes on either.
+	model rigModel
+	// dispatch starts a scratch Dispatch that publishes its events on the rig's NATS, which every
+	// pane is told (DISPATCH_URL, DISPATCH_TOKEN_FILE). The daemon's own Dispatch stays the
+	// stand-in unless the proof points it there before it boots.
+	dispatch    bool
+	dispatchEnv []string
+	project     string
+	// A second project needs its own daemon and store, but receives through the same bus.
+	shared *rig
+	// listenerBinary replaces the pinned listener when the proof tests this checkout's listener.
+	listenerBinary string
+	checkoutListenerGrant bool
+	// listenerEnv configures the listener process for the proof.
+	listenerEnv []string
+	// dispatchTokenFile names Dispatch's identity for calls to this run's listener.
+	dispatchTokenFile string
+	// listenerPublishDeny adds a NATS fault for a proof of a refused listener write.
+>>>>>>> e25
 	listenerPublishDeny []string
 	supervising         func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
 	headListener        bool
@@ -124,8 +172,29 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	if leaveOut != "" && leaveOut != rigLeaveOutListener {
 		t.Fatalf("%s is %q: it takes %q, which leaves the listener out, or the empty value, which runs every part", rigLeaveOutEnv, leaveOut, rigLeaveOutListener)
 	}
+<<<<<<< HEAD
 	grants := readRigGrants(t, os.Getenv(rigGrantsEnv))
 	grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
+||||||| 74d3
+	var grants rigGrants
+	if opts.shared == nil {
+		grants = readRigGrants(t, os.Getenv(rigGrantsEnv))
+		grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
+	}
+=======
+	var grants rigGrants
+	if opts.shared == nil {
+		grants = readRigGrants(t, os.Getenv(rigGrantsEnv))
+		if opts.checkoutListenerGrant {
+			g := natsgrant.ListenerHost(grants.Machine)
+			grants.Listener = natsGrant{
+				Publish:   natsRules{Allow: g.Publish, Deny: g.PublishDeny},
+				Subscribe: natsRules{Allow: g.Subscribe, Deny: g.SubscribeDeny},
+			}
+		}
+		grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
+	}
+>>>>>>> e25
 	listenerBinary, listenerRevision := opts.listenerBinary, ""
 	if opts.headListener {
 		listenerBinary, listenerRevision = rigHeadListener(t)

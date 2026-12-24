@@ -27,27 +27,26 @@ func TestTheHeldTodoWakeReadKeepsItsProjectKindAndOriginalEvent(t *testing.T) {
 		})
 		return row
 	}
-	read := func(project string) (OutboxRow, bool) {
+	read := func(project string) OutboxRow {
 		t.Helper()
 		var row OutboxRow
-		var covered bool
 		inTx(t, st, func(tx pgx.Tx) {
 			var err error
-			row, covered, err = HeldTodoWake(ctx, tx, project)
+			row, err = HeldTodoWake(ctx, tx, project)
 			must(t, err)
 		})
-		return row, covered
+		return row
 	}
-	if row, covered := read("LEGION"); row.ID != 0 || covered {
-		t.Fatalf("empty outbox answered %+v, covered=%t", row, covered)
+	if row := read("LEGION"); row.ID != 0 {
+		t.Fatalf("empty outbox answered %+v; want no held row", row)
 	}
 	held := insert("LEGION-FIRST", ControllerNotice{Kind: TodoNotice}, TodoHeldAt)
 	insert("OTHER-1", ControllerNotice{Kind: TodoNotice}, TodoHeldAt)
 	insert("LEGION-TICK", ControllerNotice{Kind: TickNotice}, TodoHeldAt)
 	insert("OTHER-2", ControllerNotice{Kind: TodoNotice}, created)
-	row, covered := read("LEGION")
-	if covered || row.ID != held.ID || row.Issue != held.Issue || !row.CreatedAt.Equal(created) || !row.NextAt.Equal(TodoHeldAt) {
-		t.Fatalf("held wake = %+v, covered=%t; want original %+v uncovered", row, covered, held)
+	row := read("LEGION")
+	if row.ID != held.ID || row.Issue != held.Issue || !row.CreatedAt.Equal(created) || !row.NextAt.Equal(TodoHeldAt) {
+		t.Fatalf("held wake = %+v; want original %+v", row, held)
 	}
 	payload, err := DecodeOutboxPayload(row)
 	must(t, err)
@@ -67,8 +66,8 @@ func TestTheHeldTodoWakeReadKeepsItsProjectKindAndOriginalEvent(t *testing.T) {
 		}
 	})
 	insert("LEGION-PUBLISHABLE", ControllerNotice{Kind: TodoNotice}, created.Add(30*time.Second))
-	if row, covered := read("LEGION"); row.ID != held.ID || !covered {
-		t.Fatalf("held wake beside a publishable todo = %+v, covered=%t; want row %d covered", row, covered, held.ID)
+	if row := read("LEGION"); row.ID != held.ID {
+		t.Fatalf("held wake beside a publishable todo = %+v; want held row %d", row, held.ID)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		moved, err := records.ExpediteOutbox(ctx, tx, held, created.Add(30*time.Second))
@@ -77,7 +76,7 @@ func TestTheHeldTodoWakeReadKeepsItsProjectKindAndOriginalEvent(t *testing.T) {
 			t.Fatal("the judged held row was not released at its original due time")
 		}
 	})
-	if row, _ := read("LEGION"); row.ID != 0 {
+	if row := read("LEGION"); row.ID != 0 {
 		t.Fatalf("released row still reads held: %+v", row)
 	}
 }

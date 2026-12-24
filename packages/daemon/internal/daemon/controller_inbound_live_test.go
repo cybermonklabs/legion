@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -27,6 +29,9 @@ const controllerInboundPerson = "inbound-person@example.test"
 var controllerInboundScenarios = map[string]func(*testing.T){}
 
 func TestControllerInboundLive(t *testing.T) {
+	if os.Getenv(rigGrantsEnv) == "" {
+		t.Skipf("run %s to set up the live rig", controllerInboundScript)
+	}
 	if len(controllerInboundScenarios) == 0 {
 		t.Fatal("no controller inbound scenarios registered")
 	}
@@ -47,7 +52,8 @@ func prepareControllerInboundRig(t *testing.T, script, project string, at phase.
 	t.Helper()
 	issuer, identity := firstMessageIdentity(t)
 	opts := rigOptions{
-		script: script, model: rigModelStandin, project: project, dispatch: true, dispatchTokenFile: identity, headListener: true,
+		script: script, model: rigModelStandin, project: project, dispatch: true, dispatchTokenFile: identity,
+		listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener"),
 		dispatchEnv: []string{"DISPATCH_IDENTITY=cookie", "DISPATCH_DEV_SIGNIN=1", "DISPATCH_INSECURE_COOKIE=1"},
 		listenerEnv: []string{
 			"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
@@ -84,13 +90,17 @@ func prepareControllerInboundRig(t *testing.T, script, project string, at phase.
 }
 
 func (r *controllerInboundRig) bootControllerInbound() {
-	t := r.t
-	t.Helper()
 	r.boot()
 	r.controllerSession()
 	r.inboundRoleSession(r.architect)
 	r.awaitInboundIdle(r.controller)
 	r.awaitInboundIdle(r.architect)
+	r.awaitInboundPublication()
+}
+
+func (r *controllerInboundRig) awaitInboundPublication() {
+	t := r.t
+	t.Helper()
 	r.await("Dispatch to record the daemon's controller publication", time.Minute, func() bool {
 		var publication struct {
 			Session  *string `json:"session"`

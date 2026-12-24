@@ -35,6 +35,11 @@ func (l *servingLatch) reach() { l.served.Store(true) }
 func (l *servingLatch) serving() bool { return l.served.Load() }
 
 func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt time.Time, bootID int64, listener net.Listener, s *supervision, p plan, workflow *workflowRuntime, quota *gitHubQuotaListener) error {
+	if workflow != nil {
+		withdraw, cancel := bootBudget(pg.Worker(ctx, pg.ClassSupervise))
+		workflow.outbox.withdrawRetiredControllerNotices(withdraw)
+		cancel()
+	}
 	records := record.Store(projectRecords{Store: record.NewStore(), project: cfg.Project})
 	var handlers []intake.Handler
 	var client dispatch.Client
