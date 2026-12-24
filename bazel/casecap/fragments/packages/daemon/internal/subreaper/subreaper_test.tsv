@@ -1,6 +1,5 @@
 ["TestAFailedPassIsTriedAgainWithNoFurtherEvent"]	300
 ["TestAGuardedChildAndAnOrphanEndingTogetherAreEachReapedOnce"]	300
-["TestAHelperErrorWithTheReaperParkedReachesTheTest"]	300
 ["TestAnEarlierDoneLeavesALaterChildOfTheSamePidHeld"]	300
 ["TestAnOrphanComesToTheGuardsProcessAndIsReapedThere"]	300
 ["TestTheReaperDoesNotSpinOnAnExitedGuardedChild"]	300
