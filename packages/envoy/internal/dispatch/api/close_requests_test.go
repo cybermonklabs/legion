@@ -50,6 +50,47 @@ func testEmptyCloseRefusal(t *testing.T, mode string) {
 	}
 }
 
+func TestRefusedClosePublishesBasisWithoutRolledBackSessionRequest(t *testing.T) {
+	t.Parallel()
+	rig, caller, key, revision := newWorkLedgerRig(t)
+	verification := uploadDocument(t, rig.handler, "/api/v1/issues/"+key, "verification.md", "The protected merge delivers the work.\n")
+	approveVersion(t, rig.handler, verification.Artifact.ID, "alice", verification.Version.Number)
+	seedReviewCloseDelivery(t, rig, key, verification.Version.Number)
+	body := workLedgerBody(revision)
+	body["expected_record_revision"] = 1
+	body["actions"] = []any{
+		map[string]any{
+			"action_id": uuid.NewString(), "kind": "session_request", "task_id": "implementation",
+			"role": "implementer", "model": nil, "work_label": "Build", "agent_key": nil,
+			"brief": "Start another task.", "inputs": []string{},
+			"checkout": map[string]any{"repo": "test/example", "ref": "main", "commit": nil, "base": nil, "copy_key": "shared", "pod_key": "isolated"},
+		},
+		engineevent.EngineCloseAction{ActionID: uuid.NewString(), Kind: "close", Result: "verified", TargetIssue: key},
+	}
+	response := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+key+"/work-record/decisions", "architect", body))
+	requireTaken(t, "close is refused by the attempted session request", response, http.StatusConflict)
+	answer := decodeBody[engineevent.EngineHTTPAnswer](t, response)
+	var result engineevent.EngineRequestCloseBasisUnmetResult
+	if answer.Answer != "refused" || answer.Reason == nil || *answer.Reason != "close_basis_unmet" ||
+		json.Unmarshal(answer.Result, &result) != nil || len(result.Unmet) != 1 || result.Unmet[0].Condition != "request" {
+		t.Fatalf("refusal did not report the request that blocked the attempt: %s", response.Body)
+	}
+	var requestExists, storedHolds, factHolds bool
+	var storedUnmet, factUnmet []engineevent.EngineCloseCondition
+	var storedRevision int64
+	err := rig.database.Pool.QueryRow(t.Context(), `select
+		exists(select from work_session_requests where request_id=$2),
+		b.holds, b.work_record_revision, b.unmet, (e.payload->'payload'->>'holds')::boolean, e.payload->'payload'->'unmet'
+		from issue_close_basis b join lateral (
+			select payload from events where issue_key=b.issue_key and type='issue.close_basis' order by seq desc limit 1
+		) e on true where b.issue_key=$1`, key, result.Unmet[0].Ref).
+		Scan(&requestExists, &storedHolds, &storedRevision, &storedUnmet, &factHolds, &factUnmet)
+	if err != nil || requestExists || !storedHolds || storedRevision != 1 || len(storedUnmet) != 0 || !factHolds || len(factUnmet) != 0 {
+		t.Fatalf("the request exists=%t; stored basis holds=%t, revision=%d, unmet=%v; persisted fact holds=%t, unmet=%v; error=%v",
+			requestExists, storedHolds, storedRevision, storedUnmet, factHolds, factUnmet, err)
+	}
+}
+
 func TestCloseBasisNamesBothPendingCheckAndOpenMergerRequest(t *testing.T) {
 	t.Parallel()
 	rig, caller, key, revision := newWorkLedgerRig(t)

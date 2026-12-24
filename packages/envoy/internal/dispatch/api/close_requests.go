@@ -16,13 +16,26 @@ import (
 
 type refusedCloseContextKey struct{}
 
-type refusedEngineClose struct {
-	issue engineIssue
-	basis engineCloseBasis
+func (s *server) saveRefusedEngineCloseBasis(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
+	issue, err := scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key=$1`, key))
+	if err != nil {
+		return err
+	}
+	revision, err := closeWorkRecordRevision(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	basis, err := s.currentEngineCloseBasis(ctx, tx, issue, revision)
+	if err != nil {
+		return err
+	}
+	return s.persistEngineCloseBasis(ctx, tx, issue, actor, basis, true)
 }
 
-func (s *server) saveEngineCloseBasis(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, basis engineCloseBasis) error {
-	return s.persistEngineCloseBasis(ctx, tx, issue, actor, basis, true)
+func closeWorkRecordRevision(ctx context.Context, tx pgx.Tx, key string) (int64, error) {
+	var revision int64
+	err := tx.QueryRow(ctx, `select coalesce((select record_revision from work_records where issue_key=$1),0)`, key).Scan(&revision)
+	return revision, err
 }
 
 func (s *server) persistEngineCloseBasis(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, basis engineCloseBasis, force bool) error {
@@ -85,8 +98,8 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 			return seesAnswerProject(ctx, projectOfWorkActor(actor), child.project, child.private)
 		})...)
 		if len(unmet) != 0 {
-			if refused, ok := ctx.Value(refusedCloseContextKey{}).(*refusedEngineClose); ok {
-				*refused = refusedEngineClose{issue, basis}
+			if refused, ok := ctx.Value(refusedCloseContextKey{}).(*string); ok {
+				*refused = issue.Key
 			}
 			answer := engineAnswerRefused("close_basis_unmet")
 			answer.Result, err = encodeJSON(engineevent.EngineRequestCloseBasisUnmetResult{Unmet: unmet})
@@ -134,7 +147,7 @@ func (s *server) applyWorkClose(ctx context.Context, tx pgx.Tx, origin engineIss
 		if err != nil {
 			return engineevent.EngineHTTPAnswer{}, err
 		}
-		if err := tx.QueryRow(ctx, `select coalesce((select record_revision from work_records where issue_key=$1),0)`, target.Key).Scan(&revision); err != nil {
+		if revision, err = closeWorkRecordRevision(ctx, tx, target.Key); err != nil {
 			return engineevent.EngineHTTPAnswer{}, err
 		}
 	}

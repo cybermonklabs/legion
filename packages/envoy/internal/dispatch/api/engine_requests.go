@@ -298,7 +298,7 @@ func (s *server) storeEngineRequest(
 		defer attempt.Rollback(ctx)
 		var actions []model.Event
 		applyCtx := context.WithValue(ctx, engineCommitEventsKey{}, &actions)
-		var refusedClose refusedEngineClose
+		var refusedClose string
 		applyCtx = context.WithValue(applyCtx, refusedCloseContextKey{}, &refusedClose)
 		answer, err = apply(applyCtx, attempt, issue, actor)
 		if err != nil {
@@ -309,8 +309,8 @@ func (s *server) storeEngineRequest(
 			if closeWork, ok := ctx.Value(engineCloseRequestKey{}).(*engineCloseRequestContext); ok {
 				closeWork.closes.Discard()
 			}
-			if err == nil && refusedClose.issue.Key != "" {
-				err = s.saveEngineCloseBasis(ctx, tx, refusedClose.issue, actor, refusedClose.basis)
+			if err == nil && refusedClose != "" {
+				err = s.saveRefusedEngineCloseBasis(ctx, tx, refusedClose, actor)
 			}
 		} else {
 			answer.Answer = "committed"
