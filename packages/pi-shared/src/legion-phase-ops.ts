@@ -822,7 +822,7 @@ export async function executePhaseOp(
       return releaseRecords(runtime, args.since);
     case "declare_wait": {
       const { LEGION_ISSUE_MODE: issueMode } = runtime.env ?? process.env;
-      const typed = runtime.engineWait === true || issueMode === "a2";
+      const typed = runtime.engineWait ?? issueMode === "a2";
       const predicates = typed && (args.endsOn !== undefined || args.waitId !== undefined);
       const answer = await daemon.declareWait({
         claimToken: claim.claimToken,

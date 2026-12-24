@@ -63,7 +63,7 @@ func moveEngineFixtureToReview(t *testing.T, ctx context.Context, w *workflowRun
 	}
 }
 
-func TestA2DropsAnOldRunRequest(t *testing.T) {
+func TestA2StartsOnlyRequestedSessions(t *testing.T) {
 	t.Parallel()
 	w, rt, fact := newEngineRequestFixture(t)
 	ctx, cancel := context.WithTimeout(pg.Worker(t.Context(), pg.ClassFacts), 15*time.Second)
@@ -108,14 +108,17 @@ func TestA2RequestStartsInAWorkingDisplayStage(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	applyEngineRequestAndStart(t, ctx, w, fact)
-	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the request in testing to launch", func() bool { return len(rt.CallsOf("Spawn")) > 0 })
+	if err := w.applyA2SessionRequest(ctx, fact); err != nil {
+		t.Fatal(err)
+	}
+	startPendingRequests(t, w, ctx)
+	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the testing-stage worker", func() bool { return len(rt.CallsOf("Spawn")) > 0 })
 	if got := len(rt.CallsOf("Spawn")); got != 1 {
 		t.Fatalf("a current request during testing started %d sessions, want one", got)
 	}
 }
 
-func TestA2StartsOnlyRequestedSessions(t *testing.T) {
+func TestA2SequencedReportDoesNotStartAnotherSession(t *testing.T) {
 	t.Parallel()
 	w, rt, request := newEngineRequestFixture(t)
 	request.Type = engineevent.EngineEventWorkSessionRequested
@@ -139,7 +142,7 @@ func TestA2StartsOnlyRequestedSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 		startPendingRequests(t, w, t.Context())
-		testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the requested worker to launch", func() bool { return len(rt.CallsOf("Spawn")) > 0 })
+		testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the requested worker", func() bool { return len(rt.CallsOf("Spawn")) > 0 })
 		if spawned := len(rt.CallsOf("Spawn")); spawned != 1 {
 			t.Fatalf("after %T, started %d processes; only the requested worker should start", event, spawned)
 		}
@@ -159,7 +162,7 @@ func TestEngineRequestIntakeDoesNotRunTheLaunch(t *testing.T) {
 	}
 	cancel()
 	startPendingRequests(t, w, t.Context())
-	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the durable request to launch", func() bool { return len(rt.CallsOf("Spawn")) > 0 })
+	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the acknowledged worker", func() bool { return len(rt.CallsOf("Spawn")) > 0 })
 	if got := len(rt.CallsOf("Spawn")); got != 1 {
 		t.Fatalf("the durable request started %d processes after the delivery ended, want one", got)
 	}
@@ -345,7 +348,8 @@ func TestA2CancelEndsOnReceiptOrAtGrace(t *testing.T) {
 					t.Fatalf("expected %s for the exact request, got %+v", state, fact)
 				}
 			}
-			if err := w.deliverEngineFirstTurns(ctx, make(engineDeliveryRetries)); err != nil {
+			retries := make(engineDeliveryRetries)
+			if err := w.deliverEngineFirstTurns(ctx, retries); err != nil {
 				t.Fatal(err)
 			}
 			if test.status == "needs_review" {
@@ -359,7 +363,6 @@ func TestA2CancelEndsOnReceiptOrAtGrace(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			retries := make(engineDeliveryRetries)
 			settle := func() *time.Time {
 				t.Helper()
 				due, err := w.engineWaitPass(ctx, retries)

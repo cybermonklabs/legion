@@ -1926,6 +1926,8 @@ type launchTry struct {
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
 
+var ErrEngineTerminationPending = wait.New("the engine request owes termination")
+
 var ErrNoReviewPullRequest = errors.New("a reviewer reviews only commits the record holds")
 
 var ErrReviewPullRequestWaits = fmt.Errorf("the reviewer waits for a recorded pull request: %w", ErrLaunchWaits)
@@ -2051,6 +2053,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				"generation", m.claim.Generation, "error", err)
 			m.relaunchAtProbe(l)
 			return errors.Join(err, m.persist(starting))
+		}
+		if errors.Is(err, ErrEngineTerminationPending) {
+			return errors.Join(m.stopPrevious(starting), m.persist(starting))
 		}
 		if errors.Is(err, ErrNoReviewPullRequest) {
 			err = m.reviewRefusal(starting, err)
@@ -2947,7 +2952,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 	return nil
 }
 
-func (m *Machine) retire(ctx context.Context, cause string, released bool, kind ClaimEndKind) error {
+func (m *Machine) retire(ctx context.Context, cause string, released bool, engineCause string) error {
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
 	if !released {
@@ -2968,6 +2973,10 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool, kind 
 	}
 	var eventErr error
 	if m.deps.RecordClaimEnd != nil {
+		kind := ClaimEndExited
+		if engineCause == "cancelled" {
+			kind = ClaimEndStopped
+		}
 		eventErr = m.deps.RecordClaimEnd(ctx, m.current(), kind)
 	}
 	return errors.Join(eventErr, m.answerAskFirstAfterDrop(ctx))

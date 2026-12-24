@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import type { z } from "zod";
-import { type LegionEngineWaitRequest, LegionWaitEnd, LegionWaitRequest, LegionWaitResponse } from "./legion-api";
+import {
+  type LegionEngineWaitRequest,
+  LegionWaitEnd,
+  LegionWaitRequest,
+  LegionWaitResponse,
+} from "./legion-api";
 
 test("the wait codecs preserve a typed predicate and still accept an untyped request", () => {
   const wakeAt = "2026-12-23T09:00:00Z";

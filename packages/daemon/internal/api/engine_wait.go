@@ -43,11 +43,11 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 			case "work.obligation_opened":
 			case "ask.answered", "issue.status_changed":
 				if strings.TrimSpace(predicate.ID) == "" {
-					s.refuseBadBody(w, r, errors.New("ask.answered and issue.status_changed predicates require an id"))
+					s.refuseBadBody(w, r, errors.New("endsOn needs the ask ID or child issue key"))
 					return
 				}
 			default:
-				s.refuseBadBody(w, r, errors.New("endsOn must name work.obligation_opened, ask.answered, or issue.status_changed predicates"))
+				s.refuseBadBody(w, r, errors.New("endsOn contains an unsupported predicate"))
 				return
 			}
 		}

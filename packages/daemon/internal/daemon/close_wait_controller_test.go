@@ -201,8 +201,10 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 					and written.payload->>'op' = 'start' and (written.payload->>'checkLook')::int = 2`, m).Scan(&ran); err != nil {
 					t.Fatal(err)
 				}
-				return ran && readProductionCheck(t, pool, r.records, m).Looks == 2
+				last := readProductionCheck(t, pool, r.records, m)
+				return ran && last.Looks == 2 && last.LookOpen
 			})
+			bringDue(m, string(record.OutboxKindSupervise))
 			_, lastID, _ := r.lookOf(checker, 2, stepRecordsWait)
 			endedAt := r.reportLook(checker, opened, 2, lastID, "pending", nil)
 			checker.endTurn()

@@ -90,7 +90,8 @@ func MarkEngineReportCompleted(ctx context.Context, tx pgx.Tx, issue, requestID,
 func PendingEngineCompletions(ctx context.Context, tx pgx.Tx, project string) ([]SessionAttempt, error) {
 	rows, err := tx.Query(ctx, `select `+sessionAttemptColumns+` from session_attempts a
 		where `+currentA2Request+` and `+liveSessionAttempt+`
-		and a.completed_at is not null and a.receipt_at is not null and a.cancel_due_at is null
+		and a.completed_at is not null and a.cancel_due_at is null
+		and (a.receipt_at is not null or (a.state = 'wanted' and a.replaces_attempt_id is not null))
 		order by a.completed_at, a.attempt_id`, project)
 	if err != nil {
 		return nil, err
