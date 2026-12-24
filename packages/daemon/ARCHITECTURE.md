@@ -39,6 +39,9 @@ The daemon is one pipeline, and each stage has one home:
   The newest of them, `20261211045931_issues_lingering_roots`, builds `claims_issue_lifecycle`: claim writes wait for it within the migration step's own bound, and an operator may build it beforehand with `create index concurrently`, which the migration then skips.
 
 - The rules that decide what an event does to the record are pure functions (`internal/classify`).
+  The pull request fold has a Lean copy beside its Go package.
+  The formal model runner links that copy into the Go comparison test, which compares the whole record after each event.
+  The production binary runs the Go fold and does not link Lean.
 
 - One state machine per role claim (`internal/supervise`) is the only place process facts, agent facts, timers and API requests meet.
   It holds its lock through each runtime call, so an event during a relaunch meets the claim the relaunch left.

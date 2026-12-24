@@ -1,4 +1,11 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/tools:defs.bzl", "with_tools_test")
+
+# gazelle:exclude classify_lean_link_test.go
+# gazelle:exclude classify_lean_nocgo_test.go
+# gazelle:exclude classify_lean_readme_test.go
+# gazelle:exclude lean/**
 
 go_library(
     name = "classify",
@@ -22,6 +29,10 @@ go_test(
     name = "classify_test",
     size = "small",
     srcs = [
+        "classify_lean_link_test.go",  # keep
+        "classify_lean_nocgo_test.go",  # keep
+        "classify_lean_readme_test.go",  # keep
+        "classify_lean_test.go",
         "decisions_export_test.go",
         "deploy_order_test.go",
         "fixtures_test.go",
@@ -45,7 +56,7 @@ go_test(
         "statuses_test.go",
         "tree_steps_test.go",
     ],
-    data = [
+    data = glob(["testdata/fuzz/**"]) + [
         "//packages/contracts:files_fixtures_classification_all",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     ],
@@ -58,6 +69,67 @@ go_test(
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
+        "//packages/envoy/commitid",
+        "//packages/envoy/leanwire",
         "//packages/envoy/testcheckout",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "formal_model_go_srcs",
+    testonly = True,
+    deps = [":classify_test"],
+)
+
+# keep
+filegroup(
+    name = "manifest_paths",
+    srcs = glob([
+        "classify_lean*_test.go",
+        "testdata/**",
+    ]) + [
+        "attempts.go",
+        "decisions.go",
+        "run.go",
+        "settlement.go",
+        "//packages/daemon/internal/classify/lean:model_files",
+    ],
+    visibility = ["//tests/models:__pkg__"],
+)
+
+# keep
+with_tools_test(
+    name = "formal_model_classify",
+    size = "small",
+    timeout = "moderate",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "classify-fold",
+    ],
+    data = [
+        ":formal_model_go_srcs",
+        "//:MODULE.bazel",
+        "//tests/models:model_reads",
+        "//tools/models/cmd/models",
+    ],
+    tags = [
+        "block-network",
+        "cpu:16",
+        "resources:memory:16000",
+        "x86_64",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "cc",
+        "git",
+        "go",
+        "jq",
+        "lean",
+        "source_tree",
     ],
 )

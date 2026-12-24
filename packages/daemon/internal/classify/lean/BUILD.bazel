@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# keep
+filegroup(
+    name = "model_files",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            ".lake/**",
+            "lake-manifest.json",
+        ],
+    ),
+    visibility = ["//packages/daemon/internal/classify:__pkg__"],
+)
+
+go_library(
+    name = "lean",
+    srcs = ["doc.go"],
+    cgo = True,
+    importpath = "github.com/sjawhar/legion/daemon/internal/classify/lean",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
