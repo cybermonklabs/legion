@@ -23,10 +23,10 @@ import (
 // next read (Changes). ID is the newest event at or below the read's horizon, every event at or
 // below which is final, 0 for a log that held none; CreatedAt is that event's created_at, which
 // tells the event from another the id names once the log is reset. Unsettled is the oldest time
-// from which the reading session's rows of event_recipients or its delivery intents can still
-// change below ID after the read took the position, zero where none can (positionQuery): an item
-// is in a session's list while its row exists or its intent is pending, and such a change below ID
-// comes with no event that an after read walks.
+// from which the session's rows of event_recipients, or its delivery intents whose posts the
+// reader may read, can still change below ID after the read took the position, zero where none
+// can (positionQuery): an item is in a session's list while its row exists or its intent is
+// pending, and such a change below ID comes with no event that an after read walks.
 type Position struct {
 	ID        int64
 	CreatedAt time.Time
@@ -104,9 +104,9 @@ func fromMicroseconds(us int64) time.Time {
 }
 
 // positionQuery reads the position at the horizon $1 (Position) for the session $2 whose list
-// starts at $3: the newest event at or below the horizon, read backward along the primary key,
-// and the oldest of the times from which the sources of the session's list can still change below
-// it.
+// starts at $3, as the viewer $4 reads it (access.VisibilityArgument): the newest event at or
+// below the horizon, read backward along the primary key, and the oldest of the times from which
+// the sources of the session's list can still change below it.
 //
 //   - A person's event of the five types at or below it that the outbox has not published, read
 //     through the outbox's own index of the events it has not published (events_outbox_owner,
@@ -122,10 +122,13 @@ func fromMicroseconds(us int64) time.Time {
 //     candidate is read through events_person_words_with_declines. Marks are not evidence that
 //     catch-up cannot add a row, and maintenance removes old marks altogether.
 //   - A delivery intent to the session that is still pending, of those the list's intent arms read
-//     (created since an hour before the list's start, pendingIntents), read through
+//     (created since an hour before the list's start, pendingIntents), whose post the viewer may
+//     read as the list reads it (readablePost, readableMessage), read through
 //     delivery_intents_session_target over that range alone: the relay can settle it with no
 //     event that names its post (api's settleRelayIntent, where another sender settled its attempt
-//     first). Another session's intent is no source of this list, however long it stays pending.
+//     first). Another session's intent is no source of this list, however long it stays pending,
+//     and neither is an intent whose post the viewer may not read: the viewer's list never holds
+//     it, and its time in the cursor would tell the viewer of a post it may not see.
 var positionQuery = `
 	select coalesce(p.id, 0), p.created_at, least(u.unpublished, c.uncaught, n.uncursored, i.pending)
 	from (select 1) one
@@ -160,21 +163,27 @@ var positionQuery = `
 		order by e.created_at limit 1
 	) n on true
 	cross join lateral (
-		select min(i.created_at) as pending
-		from delivery_intents i
-		where i.target = 'session:' || $2 and i.created_at >= $3::timestamptz - interval '1 hour'
-		  and i.settled_at is null
+		select min(di.created_at) as pending
+		from delivery_intents di
+		where di.target = 'session:' || $2 and di.created_at >= $3::timestamptz - interval '1 hour'
+		  and di.settled_at is null
+		  and case when di.post_kind = '` + model.IntentPostComment + `' then exists (
+				select from comments c` + postOwnerJoins("c", false) + `
+				where c.id = di.post_id and ` + readablePost("$4", false) + `)
+			else exists (
+				select from messages m` + issueOwnerJoin("m", false) + `
+				where m.id = di.post_id and ` + readableMessage("$4", false) + `) end
 	) i`
 
 // PositionAt is the position at horizon, an event id at or below which every event is final (api's
-// sinceHorizon), for session's list from since, as a read of the present takes it before it reads
-// the list: a row or an intent that changes after this read reached the list's read, or changes
-// from the position's Unsettled on. An after read takes its next position in its own snapshot
-// (Changes).
-func PositionAt(ctx context.Context, db queryRower, horizon int64, session string, since time.Time) (Position, error) {
+// sinceHorizon), for session's list from since as viewer reads it, as a read of the present takes
+// it before it reads the list: a row or an intent that changes after this read reached the list's
+// read, or changes from the position's Unsettled on. An after read takes its next position in its
+// own snapshot (Changes).
+func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon int64, session string, since time.Time) (Position, error) {
 	var position Position
 	var createdAt, unsettled *time.Time
-	if err := db.QueryRow(ctx, positionQuery, horizon, session, since).Scan(&position.ID, &createdAt, &unsettled); err != nil {
+	if err := db.QueryRow(ctx, positionQuery, horizon, session, since, access.VisibilityArgument(viewer)).Scan(&position.ID, &createdAt, &unsettled); err != nil {
 		return Position{}, fmt.Errorf("read the answers position at event %d: %w", horizon, err)
 	}
 	if createdAt != nil {
@@ -430,7 +439,7 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 		if err = checkCursor(ctx, tx, after, upTo, since); err != nil {
 			return err
 		}
-		if change.Next, err = PositionAt(ctx, tx, upTo, session, since); err != nil {
+		if change.Next, err = PositionAt(ctx, tx, viewer, upTo, session, since); err != nil {
 			return err
 		}
 		touched, err := readTouched(ctx, tx, session, after, upTo, since)

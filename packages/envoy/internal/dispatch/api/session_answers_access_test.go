@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -293,5 +295,70 @@ func checkAnswerAccessReads(t *testing.T, session, cursor string, read func(*tes
 				check(t, items)
 			}
 		})
+	}
+}
+
+// The answers cursor carries the time of a session's pending intent only to a reader who may read
+// its post (sessionanswers.PositionAt): with the session's comment on a now private project
+// published and passed by the catch-up pass, a pending intent of that comment leaves a
+// nonmember's cursor, from the full read and from the changes read alike, at the two numbers it
+// read before the intent, and gives the member the intent's created_at as the third.
+func TestTheAnswersCursorCarriesAPendingIntentOnlyToAReaderOfItsPost(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	seedMember(t, f.database, f.deps, "alice", "full", "")
+	seedMember(t, f.database, f.deps, "bob", "full", "")
+	f.route(t, "session:"+answersSession)
+	comment := f.comment(t, map[string]any{"body": "The private queue needs an index."}, "alice")
+	f.publishOutbox(t)
+	makeAnswersProjectPrivate(t, f)
+	f.publishOutbox(t)
+	catchUpPublished(t, f)
+	full := "/api/v1/agents/" + answersSession + "/answers"
+	cursor := func(t *testing.T, login, path string, changes bool) string {
+		t.Helper()
+		response := dispatchRequest(t, f.handler, http.MethodGet, path, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s reads %s: status=%d body=%s", login, path, response.Code, response.Body.String())
+		}
+		if changes {
+			return decodeBody[displaymodel.SessionAnswersChanges](t, response).Cursor
+		}
+		return decodeBody[displaymodel.SessionAnswersResponse](t, response).Cursor
+	}
+	before := cursor(t, "bob", full, false)
+	if strings.Count(before, ".") != 1 {
+		t.Fatalf("the nonmember's cursor before the intent is %q, want two numbers, or the reads below prove nothing", before)
+	}
+	at := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	if _, err := f.database.Pool.Exec(t.Context(), `
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at,
+		                              next_attempt_at)
+		values ('comment', $1::uuid, 'session:' || $2, 1, $2, 'mention', 'steer', gen_random_uuid()::text, $3,
+		        now() + interval '1 hour')
+	`, comment, answersSession, at); err != nil {
+		t.Fatalf("write the pending intent, which the fixture's relay leaves for an hour: %v", err)
+	}
+	withThird := before + "." + strconv.FormatInt(at.UnixMicro(), 10)
+	changes := full + "?after=" + url.QueryEscape(before)
+	for _, read := range []struct {
+		login, path string
+		changes     bool
+		want        string
+	}{
+		{"bob", full, false, before},
+		{"bob", changes, true, before},
+		{"alice", full, false, withThird},
+		{"alice", changes, true, withThird},
+	} {
+		if got := cursor(t, read.login, read.path, read.changes); got != read.want {
+			t.Errorf("%s reads %s with cursor %q, want %q", read.login, read.path, got, read.want)
+		}
+	}
+	var pending bool
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		select settled_at is null from delivery_intents where post_id = $1::uuid and target = 'session:' || $2
+	`, comment, answersSession).Scan(&pending); err != nil || !pending {
+		t.Fatalf("the intent is pending=%t after the reads (%v), want pending, or the reads above prove nothing", pending, err)
 	}
 }

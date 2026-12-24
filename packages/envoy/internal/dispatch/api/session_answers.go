@@ -76,14 +76,22 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
 	}
+	needsCursor, listed := !atCut && !limited, !since.After(now)
+	var viewer model.Viewer
+	if needsCursor || listed {
+		if viewer, err = s.viewerAt(r.Context(), caller); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	var cursor string
-	if !atCut && !limited {
+	if needsCursor {
 		horizon, err := s.sinceHorizon(r.Context())
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		position, err := sessionanswers.PositionAt(r.Context(), s.deps.Store.Pool, horizon, session, since)
+		position, err := sessionanswers.PositionAt(r.Context(), s.deps.Store.Pool, viewer, horizon, session, since)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -91,12 +99,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		cursor = position.Cursor()
 	}
 	items := []model.SessionAnswer{}
-	if !since.After(now) {
-		viewer, err := s.viewerAt(r.Context(), caller)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	if listed {
 		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

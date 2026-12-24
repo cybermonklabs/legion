@@ -53,7 +53,7 @@ func (f *answersFixture) newest(t *testing.T) int64 {
 
 func (f *answersFixture) position(t *testing.T) Position {
 	t.Helper()
-	position, err := PositionAt(context.Background(), f.database.Pool, f.newest(t), answersReader, time.Now().Add(-7*24*time.Hour))
+	position, err := PositionAt(context.Background(), f.database.Pool, *model.ServerViewer, f.newest(t), answersReader, time.Now().Add(-7*24*time.Hour))
 	if err != nil {
 		t.Fatalf("read the position at the newest event: %v", err)
 	}
@@ -312,7 +312,7 @@ func TestAnAfterReadCarriesARowTheCatchUpPassWroteAfterTheCursor(t *testing.T) {
 						t.Fatal("the commit-time recipient's list lacks the comment before the catch-up pass")
 					}
 				}
-				cursor, err := PositionAt(t.Context(), f.database.Pool, f.newest(t), session, time.Now().Add(-7*24*time.Hour))
+				cursor, err := PositionAt(t.Context(), f.database.Pool, *model.ServerViewer, f.newest(t), session, time.Now().Add(-7*24*time.Hour))
 				if err != nil {
 					t.Fatalf("read the position before the catch-up pass: %v", err)
 				}
@@ -365,7 +365,7 @@ func TestPublishedEventsOutsideTheAfterWindowKeepNoPositionUnsettled(t *testing.
 			`)
 			f.send()
 
-			position, err := PositionAt(t.Context(), f.database.Pool, f.newest(t), session, time.Now().Add(-7*24*time.Hour))
+			position, err := PositionAt(t.Context(), f.database.Pool, *model.ServerViewer, f.newest(t), session, time.Now().Add(-7*24*time.Hour))
 			if err != nil {
 				t.Fatalf("read the position with an old published event: %v", err)
 			}
@@ -822,10 +822,10 @@ func TestAnAfterReadReadsTheSessionsIntentsThroughTheirIndex(t *testing.T) {
 	}
 	defer connection.Release()
 	newest, since := f.newest(t), time.Now().Add(-7*24*time.Hour)
-	position := []any{newest, answersReader, since}
+	position := []any{newest, answersReader, since, serverVisibility}
 	everySession := strings.Replace(positionQuery,
-		"where i.target = 'session:' || $2 and i.created_at >= $3::timestamptz - interval '1 hour'",
-		"where i.state = 'pending' and i.target like 'session:%' and $2::text is not null and $3::timestamptz is not null", 1)
+		"where di.target = 'session:' || $2 and di.created_at >= $3::timestamptz - interval '1 hour'",
+		"where di.state = 'pending' and di.target like 'session:%' and $2::text is not null and $3::timestamptz is not null", 1)
 	if everySession == positionQuery {
 		t.Fatal("the control's text names no read of the session's pending intents to replace")
 	}
@@ -969,7 +969,7 @@ func TestAnAfterReadReadsPublishedEventsThroughBoundedIndexes(t *testing.T) {
 			if _, err := f.database.Pool.Exec(ctx, `analyze event_recipients_catch_up`); err != nil {
 				t.Fatalf("analyze event_recipients_catch_up: %v", err)
 			}
-			arguments := []any{newest, answersReader, test.since}
+			arguments := []any{newest, answersReader, test.since, serverVisibility}
 			parameters, literals := benchtime.PreparedArguments(t, test.name, arguments...)
 			for textNumber, text := range []struct {
 				name, statement string
@@ -1072,5 +1072,49 @@ func TestAnAfterReadRefusesACursorTooFarBehindTheHorizon(t *testing.T) {
 	_, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), since, false)
 	if !errors.Is(err, ErrCursorStale) {
 		t.Fatalf("an after read with %d events after its cursor answers %v, want ErrCursorStale", maxAfterEvents+1, err)
+	}
+}
+
+// A cursor tells its reader nothing of a pending intent whose post the reader may not read
+// (positionQuery): after a pending intent to the session of a comment, and of a message, on a
+// private project's issue, a reader who does not see the project gets the cursor it got before
+// the intent, and a reader who sees the project gets the intent's created_at as the cursor's
+// Unsettled.
+func TestACursorCarriesNoPendingIntentWhosePostItsReaderMayNotRead(t *testing.T) {
+	t.Parallel()
+	member := model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}}
+	nonmember := model.Viewer{Person: "bob", Open: true, AnyPrivate: true}
+	for _, kind := range []string{model.IntentPostComment, model.IntentPostMessage} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			f := newCommandAnswersFixture(t)
+			f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
+			f.issue("AN-1", 1, "A private issue", nil, nil)
+			f.send()
+			since := f.now.Add(-7 * 24 * time.Hour)
+			cursor := func(viewer model.Viewer) Position {
+				t.Helper()
+				position, err := PositionAt(t.Context(), f.database.Pool, viewer, f.newest(t), answersReader, since)
+				if err != nil {
+					t.Fatalf("read %s's position: %v", viewer.Person, err)
+				}
+				return position
+			}
+			before := cursor(nonmember)
+			at := f.now.Add(-10 * time.Minute)
+			post, reason := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "A private mention.", at: at}).ID, model.IntentReasonMention
+			if kind == model.IntentPostMessage {
+				target := "session:" + answersReader
+				post, reason = f.message(fixtureMessage{issue: "AN-1", author: alice, body: "A private message.", target: &target, at: at}).ID, model.IntentReasonDirect
+			}
+			f.intent(kind, post, "session:"+answersReader, answersReader, reason, "steer", model.IntentPending, at, nil)
+			f.send()
+			if got := cursor(nonmember); got.Cursor() != before.Cursor() {
+				t.Errorf("a reader who does not see the project gets cursor %s after the pending %s intent, want %s, the one before it", got.Cursor(), kind, before.Cursor())
+			}
+			if got := cursor(member); !got.Unsettled.Equal(at) {
+				t.Errorf("a reader who sees the project gets Unsettled %v, want the pending %s intent's created_at %v", got.Unsettled, kind, at)
+			}
+		})
 	}
 }
