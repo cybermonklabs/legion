@@ -523,7 +523,7 @@ func main() {
 	api.Register(mux, deps)
 	answers := answer.NewAnswers(registry)
 	srv := &http.Server{
-		Handler:           withRequestDeadline(answer.Middleware(mux, answers), requestDeadline),
+		Handler:           withRequestDeadline(answer.Middleware(refuseActorAssertion(mux), answers), requestDeadline),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      writeTimeout,
@@ -585,7 +585,7 @@ func main() {
 	}
 	var callout atomic.Pointer[natscallout.Service]
 	metricsServer := &http.Server{
-		Handler:           metricsHandler(registry, &callout),
+		Handler:           refuseActorAssertion(metricsHandler(registry, &callout)),
 		ReadHeaderTimeout: srv.ReadHeaderTimeout,
 		ReadTimeout:       srv.ReadTimeout,
 		WriteTimeout:      srv.WriteTimeout,
